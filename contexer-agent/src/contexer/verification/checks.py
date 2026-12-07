@@ -497,8 +497,11 @@ class CheckResult(BaseModel):
     # Evidence files, when the runner was given an artifacts directory.
     screenshot: str | None = None
     trace: str | None = None
-    # The first replay failed and the second, after a reset, passed. The check counts as passed, and is
-    # named wherever the result is shown: an intermittent bug looks the same as a slow page.
+    # The first replay failed and the second, after a reset, passed (a run marks one that failed in an earlier
+    # attempt on the same files too). The check counts as passed: an intermittent bug looks the same as a slow
+    # page. It is named, with ``flaky_line``, in each check's row of the terminal and of report.html, and the
+    # gate's decision lists it with a reason, which the job summary and the commit status carry. The previews
+    # of a draft before it is approved (`contract draft`, an issue's checks) count it among those that pass.
     flaky: bool = False
     # What the first replay saw, when ``flaky``.
     first_failure: str = ""
@@ -526,6 +529,13 @@ class CheckResult(BaseModel):
             return proven
         failed = [o for o in self.outcomes if not o.passed]
         return "; ".join(f"expected {o.description}, got {o.actual}" for o in failed)
+
+    def flaky_line(self) -> str:
+        """For a flaky check, one line that says so and what it saw when it failed; '' for any other check."""
+        if not self.flaky:
+            return ""
+        first = " ".join(self.first_failure.split()) or "not recorded"
+        return f"It failed once and then passed on the same code. First failure: {first}"
 
     def redacted(self, values: list[str]) -> CheckResult:
         """A copy with sensitive values (expanded ``${NAME}`` secrets) masked in every text field."""

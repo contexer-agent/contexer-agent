@@ -41,6 +41,9 @@ class GateDecision(BaseModel):
     # Checks of earlier contracts ("contract/check") that already failed before the run and fail now. They did
     # not count toward the outcome, and they are not proven. Only a run has a baseline to know this from.
     stale: list[str] = Field(default_factory=list)
+    # Checks ("contract/check") that failed once and then passed on the same code. They count as verified and
+    # change no outcome; each has a reason too, so the terminal, the job summary and the commit status name it.
+    flaky: list[str] = Field(default_factory=list)
     # Checks of earlier contracts that passed before the run and fail now -> the attempt that broke them.
     regressions: dict[str, int] = Field(default_factory=dict)
 
@@ -55,7 +58,8 @@ class GateDecision(BaseModel):
             "needs_action": "NEEDS ACTION",
             "error": "ERROR",
         }[self.outcome]
-        counts = f"{self.verified} verified, {self.refuted} refuted, {self.unverified} unverified"
+        flaky = f" ({len(self.flaky)} flaky)" if self.flaky else ""  # among the verified ones
+        counts = f"{self.verified} verified{flaky}, {self.refuted} refuted, {self.unverified} unverified"
         if self.advisory:
             counts += f", {self.advisory} advisory"
         if self.stale:
