@@ -25,9 +25,11 @@ from contexer.verification.runner import CheckRunner
 
 pytestmark = pytest.mark.anyio
 
-# The pages of the app, by path. {third} is another origin that answers 500 to everything, {dead} a port nobody
-# listens on. Each page writes "done ..." once every request it makes has been answered, so a check that waits
-# for that text counts errors after the last response.
+# The pages of the app, by path. {third} is another host that answers 500 to everything, {dead} a port nobody
+# listens on there, and {api} the app's own API on another port of the app's machine. Each page writes
+# "done ..." once every request it makes has been answered, so a check that waits for that text counts errors
+# after the last response. Another host is a second loopback address: another port of 127.0.0.1 is the app's.
+THIRD_HOST = "127.0.0.2"
 PAGES = {
     "/handled.html": """<!doctype html><meta charset="utf-8"><title>Handled</title>
 <p id="out">...</p>
@@ -72,6 +74,14 @@ PAGES = {
   setTimeout(() => location.assign("/next.html"), 300);
 </script>""",
     "/next.html": """<!doctype html><meta charset="utf-8"><title>Next</title><p>Next page</p>""",
+    "/split.html": """<!doctype html><meta charset="utf-8"><title>Split</title>
+<p id="out">...</p>
+<script>
+  (async () => {
+    const boom = await fetch("{api}/api/boom");
+    document.getElementById("out").textContent = `done ${boom.status}`;
+  })();
+</script>""",
     "/console.html": """<!doctype html><meta charset="utf-8"><title>Console</title>
 <p id="out">ready</p>
 <script>console.error("Failed to load resource: the draft could not be saved");</script>""",
@@ -99,17 +109,17 @@ class _Quiet(http.server.BaseHTTPRequestHandler):
             pass
 
 
-def _serve(handler: type[http.server.BaseHTTPRequestHandler]) -> http.server.ThreadingHTTPServer:
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+def _serve(handler: type[http.server.BaseHTTPRequestHandler], host: str = "127.0.0.1") -> http.server.ThreadingHTTPServer:
+    server = http.server.ThreadingHTTPServer((host, 0), handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server
 
 
 def _dead_origin() -> str:
     with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
+        probe.bind((THIRD_HOST, 0))
         port = probe.getsockname()[1]
-    return f"http://127.0.0.1:{port}"
+    return f"http://{THIRD_HOST}:{port}"
 
 
 @pytest.fixture(scope="module")
@@ -120,15 +130,34 @@ def app() -> Iterator[str]:
         def do_GET(self) -> None:
             self.send(500, "down", "text/plain")
 
-    third = _serve(ThirdParty)
+    class Api(_Quiet):  # the app's own API, on its own port
+        def send(self, status: int, body: str, content_type: str = "application/json") -> None:
+            data = body.encode("utf-8")
+            self.send_response(status)
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self) -> None:
+            self.send(500, '{"error": "boom"}')
+
+    try:
+        third = _serve(ThirdParty, THIRD_HOST)
+    except OSError:  # macOS answers on 127.0.0.1 alone unless told otherwise
+        pytest.skip(f"this machine does not answer on {THIRD_HOST}, which stands for another host")
+    api = _serve(Api)
     dead = _dead_origin()
-    third_origin = f"http://127.0.0.1:{third.server_address[1]}"
+    third_origin = f"http://{THIRD_HOST}:{third.server_address[1]}"
+    api_origin = f"http://127.0.0.1:{api.server_address[1]}"
 
     class App(_Quiet):
         def do_GET(self) -> None:
             path = self.path.split("?")[0]
             if path in PAGES:
-                self.send(200, PAGES[path].replace("{third}", third_origin).replace("{dead}", dead), "text/html")
+                page = PAGES[path].replace("{third}", third_origin).replace("{dead}", dead).replace("{api}", api_origin)
+                self.send(200, page, "text/html")
             elif path == "/api/me":
                 self.send(401, '{"error": "sign in first"}')
             elif path == "/api/boom":
@@ -147,6 +176,7 @@ def app() -> Iterator[str]:
     finally:
         server.shutdown()
         third.shutdown()
+        api.shutdown()
 
 
 def _check(done: str) -> Check:
@@ -178,6 +208,14 @@ async def test_a_500_from_the_apps_own_api_fails_no_errors_and_the_report_names_
     assert "GET /api/boom 500" in result.outcomes[1].actual
     assert "GET /api/boom 500" in result.summary()  # what the terminal, --json and report.html show
     assert "Failed to load resource" not in result.summary()
+
+
+async def test_a_500_from_the_apps_api_on_another_port_fails_no_errors(app: str) -> None:
+    # A front end on 5173 that calls its API on 8000, with no proxy: the API is the app's own server.
+    result = await _replay(app + "split.html", "done 500")
+
+    assert not result.passed
+    assert result.network_errors == ["GET /api/boom 500"]
 
 
 async def test_a_request_to_the_app_that_fails_outright_fails_no_errors(app: str) -> None:
@@ -233,10 +271,35 @@ async def test_the_query_of_a_request_is_never_shown(app: str) -> None:
 # -- the agents' browser and the first look at the app ----------------------------------------------
 
 
+def test_a_request_that_got_an_answer_and_then_failed_is_said_once() -> None:
+    # Chromium follows a 404 for a worker script with a requestfailed of the same request (net::ERR_FAILED).
+    from contexer.observer.network import watch_requests
+
+    class Request:
+        method, url, resource_type, failure = "GET", APP + "worker.js", "script", "net::ERR_FAILED"
+
+    class Response:
+        request, url, status = Request(), APP + "worker.js", 404
+
+    handlers: dict[str, Any] = {}
+
+    class Page:
+        def on(self, event: str, handler: Any) -> None:
+            handlers[event] = handler
+
+    sink: list[str] = []
+    watch_requests(Page(), APP, "own-5xx", sink)  # type: ignore[arg-type]
+    handlers["response"](Response())
+    handlers["requestfailed"](Response.request)
+
+    assert sink == ["GET /worker.js 404"]
+
+
 async def test_the_agents_browser_judges_no_errors_the_same_way(app: str) -> None:
     from contexer.browser.tools import BrowserSession
 
-    async with BrowserSession(app + "handled.html") as session:
+    # handled.html fetches a port nobody listens on: on Windows a refused connection takes about 2 s.
+    async with BrowserSession(app + "handled.html", timeout_scale=4.0) as session:
         assert "PASS" in await session.expect(kind="visible", target={"text": "done 401 unreachable refused"})
         assert (await session.expect(kind="no_errors")).startswith("e2 PASS")
         assert "401" in await session.read_errors()  # still there for the agent to read
@@ -276,7 +339,9 @@ APP = "http://127.0.0.1:5173/"
         ("http://127.0.0.1:5173/api/me", 401, "own-5xx", None),
         ("http://127.0.0.1:5173/api/me", 401, "own-4xx-5xx", "GET /api/me 401"),
         ("http://127.0.0.1:5173/api/me", 200, "own-4xx-5xx", None),
-        ("http://127.0.0.1:8000/api/boom", 500, "own-5xx", None),  # another port is another origin
+        ("http://127.0.0.1:8000/api/boom", 500, "own-5xx", "GET /api/boom 500"),  # the app's API on its own port
+        ("http://localhost:8000/api/boom", 500, "own-5xx", "GET /api/boom 500"),
+        ("http://api.example.com/boom", 500, "own-5xx", None),  # another host is another site
         ("https://cdn.example.com/lib.js", 500, "own-4xx-5xx", None),
         ("http://127.0.0.1:5173/favicon.ico", 404, "own-4xx-5xx", None),
         ("http://127.0.0.1:5173/api/boom", 500, "off", None),

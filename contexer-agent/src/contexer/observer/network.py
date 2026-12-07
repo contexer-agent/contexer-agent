@@ -8,14 +8,17 @@ handles a 401 for a visitor, a blocked analytics script and a third-party reques
 ``[checks] network_errors`` in ``contexer.toml``:
 
 * ``own-5xx`` (the default): a response with a 5xx status, or a request that failed outright, to the app's own
-  origin, and the app's own script or stylesheet answered with a 4xx (no page can handle that: a missing
+  server, and the app's own script or stylesheet answered with a 4xx (no page can handle that: a missing
   ``/app.js`` is the app broken, where a 401 from ``/api/me`` can be the app working);
-* ``own-4xx-5xx``: those, and a response with a 4xx status from the app's own origin;
+* ``own-4xx-5xx``: those, and a response with a 4xx status from the app's own server;
 * ``off``: no request counts.
 
-The app's own origin is the address the app is served at for the run (scheme, host and port; ``localhost``,
-``127.0.0.1`` and ``::1`` are the same machine). A request to any other origin never counts, and neither does
-one the browser cancelled: a navigation that replaced the page, an aborted fetch or prefetch.
+The app's own server is the host the app is served at for the run, on any port (``localhost``, ``127.0.0.1``
+and ``::1`` are the same machine): a front end on 5173 that calls its API on 8000 calls its own server, and a
+5xx there, a refused connection or a CORS refusal is the app failing. A request to another host never counts
+(an analytics script, a CDN, a third party), and neither does one the browser cancelled: a navigation that
+replaced the page, an aborted fetch or prefetch. A request that got an answer and then failed is said once, as
+its answer.
 
 What counts is said as the request: method, path and status (``GET /api/boom 500``). Never the query, which can
 carry a token.
@@ -23,7 +26,7 @@ carry a token.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Literal, get_args
+from typing import TYPE_CHECKING, Any, Literal, get_args
 from urllib.parse import urlsplit
 
 if TYPE_CHECKING:
@@ -53,10 +56,16 @@ def site(address: str) -> str:
     return f"{parts.scheme}://{host}:{port or (443 if parts.scheme == 'https' else 80)}"
 
 
+def _host(address: str) -> str:
+    host = (urlsplit(address).hostname or "").lower()
+    return "localhost" if host in ("127.0.0.1", "::1") else host
+
+
 def _own(url: str, app_url: str) -> bool:
+    """True for a request to the host the app is served at, on any port: the app's own server."""
     if urlsplit(url).scheme not in ("http", "https"):
         return False
-    return site(url) == site(app_url) and not (urlsplit(url).path or "/").endswith(IGNORED_PATH_SUFFIXES)
+    return _host(url) == _host(app_url) and not (urlsplit(url).path or "/").endswith(IGNORED_PATH_SUFFIXES)
 
 
 def _request(method: str, url: str) -> str:
@@ -95,16 +104,18 @@ def watch_requests(page: Page, app_url: str, mode: NetworkErrors, sink: list[str
     """Add to ``sink`` every request of ``page`` that counts against ``no_errors`` under ``mode``."""
     if mode == "off":
         return
-    page.on(
-        "response",
-        lambda response: _keep(
-            sink,
-            response_error(
-                response.request.method, response.url, response.status, app_url, mode, response.request.resource_type
-            ),
-        ),
-    )
-    page.on(
-        "requestfailed",
-        lambda request: _keep(sink, failure_error(request.method, request.url, request.failure, app_url, mode)),
-    )
+    # A request that got an answer and then failed (Chromium does this for a worker script's 404) is said once,
+    # as its answer: the answer says what the server did.
+    answered: set[Any] = set()
+
+    def on_response(response: Any) -> None:
+        answered.add(response.request)
+        said = response_error(response.request.method, response.url, response.status, app_url, mode, response.request.resource_type)
+        _keep(sink, said)
+
+    def on_failed(request: Any) -> None:
+        if request not in answered:
+            _keep(sink, failure_error(request.method, request.url, request.failure, app_url, mode))
+
+    page.on("response", on_response)
+    page.on("requestfailed", on_failed)

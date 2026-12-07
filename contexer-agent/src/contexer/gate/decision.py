@@ -23,8 +23,9 @@ The rules are deliberately fail-safe:
   replay, and a failing approved check fails there;
 * a check that failed once and then passed on the same code (flaky) counts as
   verified and changes no outcome or exit code, but it is listed and given a
-  reason, after the reasons that decided the outcome: a pass with no word of it
-  was a green status for a check that had failed on that commit (#216).
+  caveat (never a reason: what reads the reasons takes them for what to fix): a
+  pass with no word of it was a green status for a check that had failed on
+  that commit (#216).
 """
 
 from __future__ import annotations
@@ -54,7 +55,7 @@ def decide(
     counts = {"verified": 0, "refuted": 0, "unverified": 0, "advisory": 0}
     left_out: list[str] = []
     flaky: list[str] = []
-    flaky_reasons: list[str] = []
+    caveats: list[str] = []
 
     def escalate(level: GateOutcome, reason: str) -> None:
         nonlocal worst
@@ -110,7 +111,7 @@ def decide(
             check = result.check_result
             if verdict == "verified" and check is not None and check.flaky:
                 flaky.append(f"{cid}/{result.criterion_id}")
-                flaky_reasons.append(
+                caveats.append(
                     f"[{cid}/{result.criterion_id}] {result.description}: counts as passed, but it is flaky. {check.flaky_line()}"
                 )
             if verdict == "refuted":
@@ -125,8 +126,8 @@ def decide(
 
     return GateDecision(
         outcome=worst,
-        # After what decided the outcome: the commit status of a decision that needs action shows its first reason.
-        reasons=reasons + flaky_reasons,
+        reasons=reasons,
+        caveats=caveats,
         verified=counts["verified"],
         refuted=counts["refuted"],
         unverified=counts["unverified"],

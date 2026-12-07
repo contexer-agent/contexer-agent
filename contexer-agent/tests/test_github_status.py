@@ -135,6 +135,16 @@ def test_the_job_summary_of_a_pass_with_a_flaky_check_says_it() -> None:
     assert "| ⚠️ | `greets` Shows a greeting | proven, flaky |" in md
 
 
+def test_on_a_fail_a_flaky_pass_is_a_caveat_not_a_reason_why() -> None:
+    result = _flaky_result()
+    result.decision = result.decision.model_copy(
+        update={"outcome": "fail", "refuted": 1, "reasons": ["[home/count] Counts: expected 2, got 3"]}
+    )
+    md = step_summary(result)
+    why, caveats = md.index("**Why**"), md.index("**Caveats**")
+    assert why < md.index("[home/count] Counts") < caveats < md.index("[home/greets] Shows a greeting: counts as passed")
+
+
 def test_the_status_and_summary_of_a_clean_pass_are_unchanged() -> None:
     decision = GateDecision(outcome="pass", verified=2)
     assert status_description(decision) == "All checks proven in a browser: 2 verified, 0 refuted, 0 unverified"

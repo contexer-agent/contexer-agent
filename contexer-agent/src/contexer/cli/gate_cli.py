@@ -544,6 +544,9 @@ def render_decision(console: Console, result: RunResult) -> None:
     term.bullets(console, [escape(reason) for reason in d.reasons[:6]])
     if len(d.reasons) > 6:
         console.print(f"  [dim]… {len(d.reasons) - 6} more in the report[/]")
+    term.bullets(console, [escape(caveat) for caveat in d.caveats[:6]])  # flaky passes: true of it, not why
+    if len(d.caveats) > 6:
+        console.print(f"  [dim]… {len(d.caveats) - 6} more in the report[/]")
     rows: list[tuple[str, str]] = []
     # Checks from fixed rules are not offered for approval as they are: the reason above says what to do first.
     drafts = [o.contract.id for o in result.contracts if o.contract.status != "approved" and o.contract.source != "rules"]

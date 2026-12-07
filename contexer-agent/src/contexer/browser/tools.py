@@ -305,7 +305,8 @@ class BrowserSession:
             )
         else:
             outcome = await self._runner.evaluate(page, expectation, None)
-        crashed = expectation.kind == "no_errors" and not outcome.passed and bool(self._page_errors)
+        # The app broke: an uncaught exception, or its own server failing (a 5xx, a refused request: #211).
+        crashed = expectation.kind == "no_errors" and not outcome.passed and bool(self._page_errors or self._network_errors)
         messages = [] if outcome.passed else await self._visible_messages(page)
         observation = self.recorder.add_observation(expectation, outcome.passed, outcome.actual, crashed, messages)
         if outcome.passed:

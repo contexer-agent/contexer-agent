@@ -307,8 +307,9 @@ class ChecksSettings(BaseModel):
     ```
 
     ``network_errors`` says which requests ``no_errors`` counts. ``own-5xx``: a 5xx answer, or a request that
-    failed outright, from the app's own origin. ``own-4xx-5xx``: a 4xx answer from it too. Another origin and a
-    request the browser cancelled never count (``observer/network.py``).
+    failed outright, from the app's own server (its host, on any port), and a 4xx for its own script or
+    stylesheet. ``own-4xx-5xx``: every 4xx answer from it too. Another host and a request the browser cancelled
+    never count (``observer/network.py``).
     """
 
     model_config = ConfigDict(extra="forbid")

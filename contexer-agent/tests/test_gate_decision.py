@@ -133,24 +133,25 @@ def test_a_flaky_check_stays_a_pass_and_the_decision_names_it() -> None:
     assert decision.outcome == "pass" and decision.exit_code == 0
     assert decision.verified == 2  # it counts as passed
     assert decision.flaky == ["c/b"]
-    assert decision.reasons == [
+    assert decision.reasons == []  # nothing decided the outcome against it: a reason is why it is what it is
+    assert decision.caveats == [
         "[c/b] b: counts as passed, but it is flaky. It failed once and then passed on the same code. "
         'First failure: expected heading "Ready", got "Loading"'
     ]
     assert decision.headline() == "PASS: 2 verified (1 flaky), 0 refuted, 0 unverified"
 
 
-def test_a_flaky_reason_comes_after_what_blocks_and_changes_no_outcome() -> None:
-    """The commit status shows the first reason of a decision that needs action: it is what blocks, not the flaky check."""
+def test_a_flaky_check_is_a_caveat_never_a_reason_and_changes_no_outcome() -> None:
+    """What reads the reasons as what to fix (the MCP server, the stop hook, a repair prompt) never gets a flaky pass."""
     decision = decide([_outcome([_flaky("a"), _result("b", False, blocked=True)])])
 
     assert decision.outcome == "needs_action" and decision.exit_code == 2
-    assert decision.reasons[0].startswith("[c/b] could not be checked")
-    assert decision.reasons[1].startswith("[c/a] a: counts as passed, but it is flaky.")
+    assert len(decision.reasons) == 1 and decision.reasons[0].startswith("[c/b] could not be checked")
+    assert len(decision.caveats) == 1 and decision.caveats[0].startswith("[c/a] a: counts as passed, but it is flaky.")
     assert decide([_outcome([_flaky("a"), _result("b", False)])]).outcome == "fail"
 
 
 def test_a_decision_with_no_flaky_check_is_what_it_was() -> None:
     decision = decide([_outcome([_result("a", True), _result("b", True)])])
-    assert decision.flaky == [] and decision.reasons == []
+    assert decision.flaky == [] and decision.reasons == [] and decision.caveats == []
     assert decision.headline() == "PASS: 2 verified, 0 refuted, 0 unverified"

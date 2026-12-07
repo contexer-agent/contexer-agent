@@ -53,6 +53,7 @@ def render_report(result: RunResult) -> str:
     sections = [
         _header(result, project),
         _reasons(result),
+        _caveats(result),
         _earlier_section(result),
         _agent_run_section(result),
         *(_contract_section(o, result.run_dir, set(decision.stale)) for o in _ordered(result.contracts)),
@@ -128,6 +129,15 @@ def _reasons(result: RunResult) -> str:
     items = "".join(f"<li>{_e(r)}</li>" for r in reasons[:30])
     more = f"<li class='muted'>… and {len(reasons) - 30} more</li>" if len(reasons) > 30 else ""
     return f'<section class="card reasons"><h2>Why</h2><ul>{items}{more}</ul></section>'
+
+
+def _caveats(result: RunResult) -> str:
+    """What is true of the decision without having decided it: the checks that passed only on a second replay."""
+    caveats = result.decision.caveats
+    if not caveats:
+        return ""
+    items = "".join(f"<li>{_e(c)}</li>" for c in caveats[:30])
+    return f'<section class="card reasons"><h2>Caveats</h2><ul>{items}</ul></section>'
 
 
 def _earlier_section(result: RunResult) -> str:

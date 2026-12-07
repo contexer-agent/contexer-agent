@@ -124,8 +124,9 @@ def step_summary(result: RunResult) -> str:
     icon = {"pass": "✅", "fail": "❌", "needs_action": "⚠️", "error": "❌"}[d.outcome]
     lines = [f"## {icon} Contexer acceptance gate: {d.headline()}", ""]
     if d.reasons:
-        # `decide` gives a pass reasons only for the checks that failed once and then passed (flaky): it stays a pass.
-        lines += ["**Why**" if d.outcome != "pass" else "**Caveats**", ""] + [f"- {_md(r)}" for r in d.reasons[:15]] + [""]
+        lines += ["**Why**", ""] + [f"- {_md(r)}" for r in d.reasons[:15]] + [""]
+    if d.caveats:  # flaky passes: they change no outcome
+        lines += ["**Caveats**", ""] + [f"- {_md(c)}" for c in d.caveats[:15]] + [""]
     for outcome in result.contracts:
         contract = outcome.contract
         lines += [f"### {_md(contract.goal)}", f"`{contract.id}` · {contract.status}", ""]

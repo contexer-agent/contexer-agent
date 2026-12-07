@@ -427,8 +427,8 @@ test id), not by CSS paths that break.
 
 `no_errors` fails on an uncaught exception, on an error the page's own script
 logs, and on a 5xx answer (or a request that failed outright) from the app's
-own server, named as `GET /api/boom 500`, and on the app's own script or
-stylesheet missing. A 401 the page handles, another origin's failure and a
+own server (its host, on any port), named as `GET /api/boom 500`, and on the app's own script or
+stylesheet missing. A 401 the page handles, another host's failure and a
 cancelled prefetch do not count. `[checks]
 network_errors = "own-4xx-5xx"` in `contexer.toml` counts the app's 4xx
 answers too, and `"off"` counts no request.
@@ -452,9 +452,10 @@ find may mean the feature is missing or that the check named it wrongly.
 The gate still blocks on it (exit 2). Nothing undecided passes quietly.
 
 A check that fails once and passes on an immediate second replay is marked
-**flaky**: it counts as passed, its row shows a `!` with its first failure,
-the gate's decision names it in a reason (the outcome stays a pass), and a
-pull request made from that run is opened as a draft.
+**flaky**: it counts as passed, its row in `verify`, `replay` and
+`report.html` shows a `!` with its first failure, the gate's decision names
+it as a caveat (the outcome stays a pass), and a pull request made from that
+run is opened as a draft.
 
 ### 5.3 The run loop
 

@@ -108,11 +108,11 @@ def test_verify_names_a_flaky_check_everywhere_and_still_passes(tmp_path: Path, 
     assert "PASS: 1 verified (1 flaky), 0 refuted, 0 unverified" in terminal
     assert "[status/ready] The status page says Ready: counts as passed, but it is flaky." in terminal
 
-    # --json: the decision lists it, and its reasons name it.
+    # --json: the decision lists it, and its caveats name it (its reasons are what decided the outcome).
     decision = json.loads(result.stdout)["decision"]
     assert decision["outcome"] == "pass"
-    assert decision["flaky"] == ["status/ready"]
-    assert any("[status/ready]" in reason and "flaky" in reason and '"Loading"' in reason for reason in decision["reasons"])
+    assert decision["flaky"] == ["status/ready"] and decision["reasons"] == []
+    assert any("[status/ready]" in said and "flaky" in said and '"Loading"' in said for said in decision["caveats"])
 
     # report.html: the row is marked flaky and says what the first replay saw.
     run = sorted((project / ".contexer" / "runs").iterdir())[-1]
@@ -229,7 +229,9 @@ def test_the_report_row_of_a_flaky_check_names_it_with_its_first_failure() -> No
         "visible, got not found"
     ) in row[0]
     assert '<span class="lbl">Flaky</span>' in report  # the header counts it
-    assert "[home/greets] Shows a greeting: counts as passed, but it is flaky." in report  # and "Why" says it
+    caveats = re.search(r"<h2>Caveats</h2>.*?</section>", report, re.DOTALL)
+    assert caveats is not None and "[home/greets] Shows a greeting: counts as passed, but it is flaky." in caveats[0]
+    assert "<h2>Why</h2>" not in report  # a pass has nothing that decided it against the change
 
 
 def test_the_report_of_a_run_with_no_flaky_check_says_nothing_of_it() -> None:

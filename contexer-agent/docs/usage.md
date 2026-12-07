@@ -304,9 +304,9 @@ Where a flaky check is marked:
 - **`contexer verify` and `contexer replay`** (which the CI gate runs): the
   check's row has a `!` mark, the word `flaky` and its first failure, in the
   terminal and in `report.html`. The verdict stays PASS, with exit code 0,
-  and the decision gives a reason that names the check, so the job summary
+  and the decision gives a caveat that names the check, so the job summary
   (under "Caveats") and the commit status say it too; `--json` lists the
-  flaky checks in `decision.flaky`.
+  flaky checks in `decision.flaky` and the sentences in `decision.caveats`.
 
 `contexer run` finds two more kinds. The checks of earlier contracts that
 fail in an attempt (not those that were already failing before the run) are

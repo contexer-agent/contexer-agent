@@ -42,8 +42,11 @@ class GateDecision(BaseModel):
     # not count toward the outcome, and they are not proven. Only a run has a baseline to know this from.
     stale: list[str] = Field(default_factory=list)
     # Checks ("contract/check") that failed once and then passed on the same code. They count as verified and
-    # change no outcome; each has a reason too, so the terminal, the job summary and the commit status name it.
+    # change no outcome; each has a caveat, so the terminal, the report, the job summary and the status name it.
     flaky: list[str] = Field(default_factory=list)
+    # What is true of a decision without having decided it: a flaky pass. Never in `reasons`, which say why the
+    # outcome is what it is, and which the MCP server, the stop hook and a repair prompt read as what to fix.
+    caveats: list[str] = Field(default_factory=list)
     # Checks of earlier contracts that passed before the run and fail now -> the attempt that broke them.
     regressions: dict[str, int] = Field(default_factory=dict)
 
