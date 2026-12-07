@@ -529,11 +529,14 @@ def _command_line(data: dict[str, Any]) -> str:
     command = escape(str(data.get("command") or data.get("name") or "a project command"))
     status = str(data.get("status") or "")
     took = term.duration(float(data.get("seconds") or 0.0))
+    if status == "passed" and data.get("retried"):  # failed, then passed on the same files (REL-19)
+        return f"{term.mark('warn')} {command} failed, then passed with no change: unstable [dim]·[/] {took}"
     if status == "passed":
         return f"{term.mark('info')} {command} passed [dim]·[/] {took}"
     if status == "failed":
         code = data.get("exit_code")
         failed = f"failed with exit code {code}" if code is not None else "failed"
+        failed += " twice in a row" if data.get("retried") else ""
         return f"{term.mark('warn')} {command} {failed} [dim]·[/] {took}"
     return f"{term.mark('warn')} {command} did not finish [dim]·[/] stopped after {took}"
 

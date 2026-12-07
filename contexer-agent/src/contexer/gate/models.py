@@ -166,6 +166,10 @@ class CommandRow(BaseModel):
     limit: float | None = None
     # For a command that was not run: why.
     output_tail: str = ""
+    # It failed and was run once more with no change: how that first run ended. The fields above are the second run.
+    retried: bool = False
+    first_exit_code: int | None = None
+    first_seconds: float = 0.0
 
 
 class AgentRow(BaseModel):

@@ -202,14 +202,19 @@ class RunContext:
         if ran is None:
             self.event("command-start", f"Running {command.shown}", name=command.name, command=command.shown)
             return
+        said = f"{command.shown} {ran.status.replace('_', ' ')} in {ran.seconds:g}s"
+        if ran.retried:  # run twice on the same files (REL-19): both ends are said
+            said = f"{command.shown} failed in {ran.first_seconds:g}s, then {ran.status.replace('_', ' ')} in {ran.seconds:g}s"
+            said += " with no change: unstable" if ran.unstable else ""
         self.event(
             "command",
-            f"{command.shown} {ran.status.replace('_', ' ')} in {ran.seconds:g}s",
+            said,
             name=command.name,
             command=command.shown,
             status=ran.status,
             exit_code=ran.exit_code,
             seconds=ran.seconds,
+            retried=ran.retried,
         )
 
     def detail(self, kind: str, **data: Any) -> None:

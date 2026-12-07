@@ -55,6 +55,28 @@
   saved before the agent question. `contexer models` says "no key" when none is set instead of "rejected the
   key", and takes `--base-url`. An Ollama that is not running gets "Start Ollama (`ollama serve`)". `setup
   --show` names a variable in the environment only when it differs from the saved value (`DX-21`).
+- **A project command that fails once is run again before it costs a repair round.** After every check passed,
+  `npm run test` failed once under load; Contexer spent a coding turn that changed no file, replayed every check
+  on the same files and ran every command again (412 s of a 25 min run), and the second review replaced the
+  first in the report. A command that fails is now run once more: one that passes then is said as unstable, in
+  the review and the last line, and asks for nothing; one that fails twice asks for the repair as before. A
+  repair turn the review asked for that changes no file leaves the proven attempt and its review as they were,
+  with no replay and no command run again. `run.json` and the report keep both runs, and the review's line on
+  the screen names what it asks to fix (`REL-19`).
+- **An earlier check that fails on its own is replayed alone before a repair.** A check of an earlier contract
+  failed on a 500 from the dev server and went through Triage, the Diagnoser, a coding turn that changed
+  nothing and a full replay, where it passed on the same files (208 s); the summary read "Attempts 3, attempt
+  3 kept". The earlier checks that fail are now replayed once more, alone, after a restart of the dev server
+  when its log shows a server error since the checks began: one that passes is flaky and starts no repair, one
+  that fails again goes to Triage as before. A check that passes after a turn that changed no file is marked
+  flaky too, and the summary names the attempts that changed no file and whose change is kept (`REL-20`).
+- **Checks that were already failing before the change are not replayed in every attempt.** Two checks of an
+  earlier contract that failed at the baseline, for a reason the change could not touch, were replayed twice
+  each in every attempt: 178 of 290 s of check time and 16 of 41 data resets, and they could not change the
+  verdict. Such a check is now replayed at the baseline and once more, with no second try, on the attempt that
+  is kept, so the hand-over still says whether the change happened to fix it; in between, its baseline verdict
+  stands in for it and is said as not replayed. The verdict and the "already failing" line are unchanged
+  (`COST-10`).
 
 ## 0.9.2 — 2026-12-06
 

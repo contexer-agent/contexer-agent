@@ -399,3 +399,14 @@ def test_while_a_project_command_runs_the_block_names_it() -> None:
     after = Console(record=True, width=100, force_terminal=False, color_system=None)
     after.print(view.live_block(now=131.0))
     assert "Reading the change before it is handed over" in after.export_text()  # back to what the review is doing
+
+
+def test_a_command_run_twice_says_both_ends() -> None:
+    """REL-19 with DX-11: a command that failed and then passed with no change is said to be unstable, not passed."""
+    from contexer.cli.runview import _command_line
+
+    unstable = _command_line({"command": "npm run test", "status": "passed", "seconds": 38, "retried": True})
+    assert "failed, then passed with no change: unstable" in unstable
+    twice = _command_line({"command": "npm run test", "status": "failed", "exit_code": 1, "seconds": 40, "retried": True})
+    assert "failed with exit code 1 twice in a row" in twice
+    assert "unstable" not in _command_line({"command": "npm run test", "status": "passed", "seconds": 3})
