@@ -46,6 +46,7 @@ from contexer.cli.run_resources import (
     _run_budget_note,
     agent_hint,
     agent_line,
+    agent_not_installed,
     bill_line,
     choose_agent,
     coding_cost,
@@ -218,6 +219,9 @@ def run(
         if chosen_agent == "scripted":  # the agent's name was right; its file of turns was not
             refuse(str(exc), 'write the turns as a JSON list of file writes, for example [{"app.js": "..."}], and name the file with --model.')
         refuse(str(exc), "--agent takes claude-code, codex or opencode; `contexer doctor` shows which are installed.")
+    missing = agent_not_installed(agent.name, config.agent, agent_name)  # before anything is drafted or spent
+    if missing:
+        refuse(*missing)
     agent_note = model_origin(agent, config.agent, agent_name, model)
     settings = RunSettings(
         max_repair_rounds=rounds if rounds is not None else config.agent.max_repair_rounds,

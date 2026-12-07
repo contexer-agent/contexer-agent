@@ -1,6 +1,7 @@
 """Bring your own key: the provider catalogue, saved settings, discovery, and `contexer setup`."""
 
 import os
+import shutil
 import sys
 from typing import Any
 
@@ -152,6 +153,25 @@ def test_setup_saves_the_key_outside_the_project_and_the_models_it_proved(offlin
 
     shown = CliRunner().invoke(app, ["setup", "--show"])
     assert "groq · llama-x" in shown.output and "gsk_live_secret_987654" not in shown.output
+
+
+def test_setup_warns_when_the_chosen_coding_agent_is_not_installed(
+    offline_provider: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue 178: the agent is saved (it can be installed later), and that it is missing is said now, not when a run starts it."""
+    from contexer.agents import installed
+
+    monkeypatch.setattr(installed, "on_path", lambda command: shutil.which(command) is not None)  # opencode only
+    result = CliRunner().invoke(
+        app, ["setup", "--provider", "groq", "--key", "gsk_x", "--model", "llama-x", "--agent", "codex", "--yes"]
+    )
+    shown = " ".join(result.output.split())
+    assert result.exit_code == 0, result.output
+    assert load_user_settings().agent == "codex"
+    assert (
+        "codex is not installed: there is no `codex` command on the PATH, so `contexer run` will not start with it. "
+        "Install it (`npm i -g @openai/codex`), or run setup again with --agent opencode."
+    ) in shown
 
 
 def test_setup_saves_no_model_that_does_not_answer_and_keeps_the_key_the_provider_accepted(offline_provider: dict[str, Any]) -> None:

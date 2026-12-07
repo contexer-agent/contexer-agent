@@ -353,6 +353,25 @@ def _choose_model(
     return typer.prompt("Deployment for Contexer" if azure else "Model for Contexer", default=default or None).strip()
 
 
+def _say_if_not_installed(console: Console, name: str) -> None:
+    """Saved all the same, as it can be installed later; said now, not when `contexer run` cannot start it (issue 178)."""
+    from contexer.agents.installed import INSTALL, installed_agents, missing_command
+
+    command = missing_command(name)
+    if command is None:
+        return
+    others = [other for other in installed_agents() if other != name]
+    instead = (
+        "run setup again with " + " or ".join(f"--agent {other}" for other in others)
+        if others
+        else "install another and run setup again with --agent"
+    )
+    console.print(
+        f"[yellow]![/] {escape(name)} is not installed: there is no `{command}` command on the PATH, so `contexer run` "
+        f"will not start with it. Install it (`{INSTALL[name]}`), or {instead}."
+    )
+
+
 def _choose_agent(
     console: Console,
     spec: ProviderSpec,
@@ -377,6 +396,8 @@ def _choose_agent(
             name = answer.strip()
     if name and name not in AGENT_BINARIES:
         raise typer.BadParameter(f"unknown agent '{name}' (choose {', '.join(AGENT_BINARIES)})")
+    if name:
+        _say_if_not_installed(console, name)
     if spec.cli and name == spec.native_agent and not agent_model and model != spec.default_model:
         agent_model = model  # one model for both; the default is whatever the agent itself is set to
     if name == "opencode" and not agent_model:

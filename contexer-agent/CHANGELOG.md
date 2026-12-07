@@ -23,9 +23,16 @@
   it (`REL-24`).
 - **A reset that cannot work stops the run before a coding turn is paid for.** `[app] reset` is run once on
   the app as it is, as the sign-in already was: a failure ends the run with "nothing was built and nothing was
-  spent". A replay runs a failing reset once and says why once, with the first lines of its output. A `start`
+  spent". A replay runs a failing reset once and says why once, with the first and last lines of its output. A `start`
   command with no `{port}` and no `[app] port` is a `doctor` warning and a hint when the app does not answer
   (`REL-26`).
+- **`contexer demo --fix` works right after `contexer demo`.** The demo's own next step stopped with "contexer-demo
+  is not empty". A folder that holds only the demo is reused: its `app.js` goes back to the seeded bug and earlier
+  runs are kept. Any other folder that is not empty is still refused (`DX-18`).
+- **A coding agent that is not installed is said before anything is drafted or spent.** `--agent codex` on a
+  machine without `codex` asked for the drafting model, drafted and approved the checks, and failed at the first
+  turn. `run` and `issue build` now stop at once with the install command and the agents that are installed;
+  `doctor` says it, and `setup --agent` warns (`DX-19`).
 
 ## 0.9.2 — 2026-12-06
 

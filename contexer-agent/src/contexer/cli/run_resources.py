@@ -198,6 +198,43 @@ def _choice(project: AgentSettings, flag_name: str | None, flag_model: str | Non
     return name, model, named
 
 
+def agent_chosen_by(project: AgentSettings, flag_name: str | None) -> str:
+    """Who chose the coding agent :func:`choose_agent` chooses, in words ('' when nobody did: the default)."""
+    from contexer.config.user import from_user_settings
+
+    if flag_name:
+        return "chosen with --agent"
+    if "name" in project.model_fields_set:
+        return "named in contexer.toml ([agent] name)"
+    if os.environ.get("CONTEXER_AGENT"):
+        return "saved by `contexer setup`" if from_user_settings("CONTEXER_AGENT") else "named by CONTEXER_AGENT"
+    return ""
+
+
+def agent_not_installed(name: str, project: AgentSettings, flag_name: str | None) -> tuple[str, str] | None:
+    """Why and what to do when coding agent ``name`` runs a command that is not on the PATH; None when it is there.
+
+    Asked before anything is drafted or spent (issue 178): the adapter finds out only when its first turn starts.
+    """
+    from contexer.agents.installed import INSTALL, installed_agents, missing_command
+
+    command = missing_command(name)
+    if command is None:
+        return None
+    name = "claude-code" if name == "claude" else name
+    chosen_by = agent_chosen_by(project, flag_name)
+    who = chosen_by or "a run uses when none is chosen"
+    why = f"{name}, the coding agent {who}, is not installed: there is no `{command}` command on the PATH"
+    others = [other for other in installed_agents() if other != name]
+    instead = (
+        "choose one that is installed: " + " or ".join(f"--agent {other}" for other in others)
+        if others
+        else "install another and choose it with --agent"
+    )
+    saved = "; `contexer setup --agent NAME` changes the saved one" if chosen_by.startswith("saved") else ""
+    return why, f"install it (`{INSTALL[name]}`), or {instead}{saved}."
+
+
 # OpenCodeAgent.model_source, in words, for a model nobody named on the way to the adapter.
 _MODEL_SOURCES = {
     "environment": "named by OPENCODE_MODEL_PROVIDER and OPENCODE_MODEL_ID",
