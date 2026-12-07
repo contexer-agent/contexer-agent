@@ -41,6 +41,13 @@
   when its log shows a server error since the checks began: one that passes is flaky and starts no repair, one
   that fails again goes to Triage as before. A check that passes after a turn that changed no file is marked
   flaky too, and the summary names the attempts that changed no file and whose change is kept (`REL-20`).
+- **Checks that were already failing before the change are not replayed in every attempt.** Two checks of an
+  earlier contract that failed at the baseline, for a reason the change could not touch, were replayed twice
+  each in every attempt: 178 of 290 s of check time and 16 of 41 data resets, and they could not change the
+  verdict. Such a check is now replayed at the baseline and once more, with no second try, on the attempt that
+  is kept, so the hand-over still says whether the change happened to fix it; in between, its baseline verdict
+  stands in for it and is said as not replayed. The verdict and the "already failing" line are unchanged
+  (`COST-10`).
 
 ## 0.9.2 — 2026-12-06
 
