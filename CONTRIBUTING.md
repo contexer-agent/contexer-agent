@@ -46,6 +46,11 @@ request.
   before adding a module.
 - Found a bug or have an idea that is not a ticket? Open an issue with the
   matching template first.
+- Working with a coding agent? [AGENTS.md](AGENTS.md) is where it starts. Each
+  package has a short `CONTEXT.md` (its files, what it reads and gives, its
+  rules, its tests), so an agent reads the one package it changes, not the
+  whole tree. Adding or renaming a module means updating that file;
+  `tests/test_agent_context.py` fails otherwise.
 
 ## Rules for the code
 

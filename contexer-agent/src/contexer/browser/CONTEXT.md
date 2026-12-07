@@ -1,0 +1,39 @@
+# browser/
+
+A browser an agent can operate, a recording of what it did, and findings frozen into checks. Group: Proof
+(`docs/decisions/0004-where-code-lives.md`).
+
+## Files
+
+| File | What it holds |
+| --- | --- |
+| `tools.py` | `BrowserSession` and the tools: the verbs of the check language, acting through `CheckRunner` |
+| `recorder.py` | `Recorder`, `Observation`: every action becomes a `Step`, every expectation a replayable check |
+| `freeze.py` | `freeze`, `replay_findings`, `draft_contract`: a finding is shown only if code reproduced it |
+| `launch.py` | `chromium`, `close_browser`: Chromium started and closed with a time limit (`BrowserStartError`) |
+
+## Inputs
+
+- `verification/runner.py` and `verification/checks.py`: the tools act through the same code that replays checks.
+- `config/project.py` for the `[auth]` account; `appserver/` for the running app.
+
+## Outputs
+
+- `crew/` agents (the Tester) call the tools; `cli/test_cli.py` calls `freeze.py`.
+- `verification/runner.py`, `verification/access.py` and `observer/` call `launch.py`.
+- `freeze.py` returns confirmed and unconfirmed findings; unconfirmed ones are written out with the reason.
+
+## Rules
+
+- A tool never raises. A target that matches nothing, a bad argument or a closed browser comes back as text.
+- A target is a `Locator`: the model cannot invent a selector form the runner does not support.
+- No finding stands on the agent's word. A `bug` is confirmed only when its replayed check is refuted, a `works`
+  finding only when it passes; the rest is unconfirmed.
+- The page's text is data. `freeze.py` uses the masker and the untrusted-text wrapper from `crew/` (allowed
+  upward import, see the decision).
+- No Playwright call waits without a limit: starting, closing and a cancelled call each have one (`Guard`).
+
+## Tests
+
+`tests/test_browser_tools.py`, `tests/test_browser_stop.py`, `tests/test_freeze.py`, `tests/test_tool_schemas.py`,
+`tests/test_tester.py`. Reference: `docs/architecture.md` (the Tester and `contexer test`).

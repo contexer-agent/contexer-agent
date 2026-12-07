@@ -1,0 +1,39 @@
+# checkpoint/
+
+A snapshot before every attempt, so a bad attempt is undone exactly, and a lock so one run owns the folder.
+Group: Records (`docs/decisions/0004-where-code-lives.md`).
+
+## Files
+
+| File | What it holds |
+| --- | --- |
+| `shadow.py` | `ShadowRepo`: snapshots in a private git repository at `.contexer/shadow.git`; `is_secret_file`, `left_out`, `cut_diff` |
+| `lock.py` | `run_lock`, `RunLocked`: one run at a time in a project |
+
+## Inputs
+
+- The project folder as the work tree; `procutil.py` for running git. `shadow.py` imports `ensure_contexer_dir`
+  from `contract/store.py` when it needs the folder.
+
+## Outputs
+
+- `graph/`, `cli/`, `crew/`, `agents/`, `github/` and `integrations/` snapshot, diff and restore through it.
+- `appserver/reset.py` and `workflow/inspector.py` import `left_out`, `is_secret_file` and `TOOL_LEFTOVERS`.
+- The cut diff is what the hand-over, the reviewer and the changed-files list read; the agent's own log is not.
+
+## Rules
+
+- Never leave a project worse than found: snapshot first, restore exactly. Files created after a snapshot that
+  are not ignored are removed on restore; ignored ones (`.env`, `node_modules`) are never deleted.
+- Never touch the user's own `.git`, branches, index or stash. Git runs with hooks, fsmonitor and external diff
+  switched off, because what an agent left in a repository must not run inside Contexer's git.
+- Secret files (`.env`, `.env.local`, `.dev.vars`), databases and the agent tools' leftover folders never reach a
+  snapshot, a diff, a prompt or a pull request.
+- A home folder or a drive root is refused as a work tree.
+- The lock names the holder by process id and start time. A dead holder's lock is taken over; of two runs that
+  start together exactly one gets it. Do not weaken it: a second run's revert would wipe the first one's work.
+
+## Tests
+
+`tests/test_checkpoint.py`, `tests/test_ignored_above.py`, `tests/test_diff_order.py`,
+`tests/test_agent_leftovers.py`, `tests/test_runs_prune.py`. Reference: `docs/architecture.md` (snapshots).

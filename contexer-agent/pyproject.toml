@@ -79,6 +79,8 @@ contexer = "contexer.cli:app"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/contexer"]
+# The context files for coding agents working on Contexer (tests/test_agent_context.py) stay in the repository.
+exclude = ["**/CONTEXT.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
