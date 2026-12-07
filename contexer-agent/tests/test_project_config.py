@@ -179,15 +179,21 @@ def test_every_contexer_toml_in_the_repository_loads() -> None:
 
 SECTION = re.compile(r"^\[(app|auth|compiler|gate|agent|agents|limits|review)[.\]]", re.MULTILINE)
 TOML_BLOCK = re.compile(r"^[ \t]*```toml\n(.*?)^[ \t]*```", re.MULTILINE | re.DOTALL)  # also one indented under a list item
-DOCUMENTS = [PACKAGE / "README.md", *sorted((PACKAGE / "docs").glob("*.md"))]
+# The repository's front page too, when the tests run from a checkout: it shows `[app] reset` and `[app.data]` (#213).
+DOCUMENTS = [
+    path
+    for path in (PACKAGE.parent / "README.md", PACKAGE / "README.md", *sorted((PACKAGE / "docs").glob("*.md")))
+    if path.is_file()
+]
 
 
 def _documented() -> list[tuple[str, str]]:
-    """Every ```toml block of the README and docs/*.md that is a ``contexer.toml`` example: it has one of its sections."""
+    """Every ```toml block of the READMEs and docs/*.md that is a ``contexer.toml`` example: it has one of its sections."""
     examples: list[tuple[str, str]] = []
     for document in DOCUMENTS:
         blocks = [textwrap.dedent(block) for block in TOML_BLOCK.findall(document.read_text(encoding="utf-8"))]
-        examples += [(f"{document.name}#{n}", block) for n, block in enumerate(blocks, 1) if SECTION.search(block)]
+        name = document.relative_to(PACKAGE.parent).as_posix()
+        examples += [(f"{name}#{n}", block) for n, block in enumerate(blocks, 1) if SECTION.search(block)]
     return examples
 
 

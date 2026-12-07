@@ -136,6 +136,29 @@
   For a kill that cannot be caught, SIGKILL included, a
   small watcher holds a pipe from Contexer and, once it closes, sends what is still running SIGTERM and then
   SIGKILL after 5 s (`REL-25`).
+- **`no_errors` no longer fails on a 401 the page handles or on another site's failed request, and names a 5xx
+  of the app's own API.** Chromium logs every 4xx and 5xx answer, from any origin, as a console error, and each
+  one failed the check: a `/api/me` that answers 401 for a visitor, a blocked analytics script, a third-party
+  call that failed. A 500 the page swallowed was caught only through the same line. Requests are now judged
+  from the network: by default `no_errors` fails on a 5xx answer, or a request that failed outright, from the
+  app's own server (its host, on any port: an API on 8000 behind a front end on 5173 is the app's), and says it as `GET /api/boom 500`, and on the app's own script or stylesheet missing (a
+  4xx: no page can handle that); other hosts, other 4xx answers and requests the browser cancelled do not
+  count. `[checks] network_errors = "own-4xx-5xx"` in `contexer.toml` counts every 4xx of the app too, and
+  `"off"` no request. A check that failed only on such a line now passes, and an error the page's own script
+  logs still fails it (`#211`).
+- **`contexer verify` and `replay` name a flaky check, and so does the gate.** A check that failed and then
+  passed when it was replayed was shown as a plain pass in the terminal and in `report.html`, and the decision
+  gave no reason, so the job summary and the PR status were green with no word of it; only `result.json` marked
+  it, on the check. Its row now has a mark of its own and a line with its first failure; the decision stays a
+  pass with exit code 0, lists it under `flaky` in `--json`, and gives a reason naming it, which the job summary
+  and the commit status carry. A run with no flaky check prints what it printed before (`#216`).
+- **The README says how checks get their data and what happens to a flaky check.** Both were built and hard to
+  find: asked how seeded database state is handled, the answer given was that it did not exist. The repository's
+  README has a section with `[app] reset` and `[app.data]` and the replay of a failed check; `docs/usage.md` says
+  when a check is run again, where a flaky one is marked (`result.json`, the last line and `--json` of `contexer
+  run`, its pull request, the MCP server, and the terminal, `report.html` row and decision of `verify` and
+  `replay`), and that it passes the gate; `docs/try-it.md` points to both from the step for your own app. The
+  test that loads every documented `contexer.toml` example now reads the repository's README too (`#213`).
 
 ## 0.9.2 — 2026-12-06
 

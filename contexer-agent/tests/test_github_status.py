@@ -101,3 +101,55 @@ def test_step_summary_lists_each_check_with_how_it_was_decided() -> None:
     assert "| ❌ | `a` Adds to cart | proven | expected 1, got 0 |" in md
     assert "| ✅ | `b` Looks tidy | LLM-judged |" in md
     assert "Cart \\| totals" in md  # pipes escaped so the table survives
+
+
+# -- a flaky check reaches the commit status and the job summary (#216) ---------------------------------
+
+
+def _flaky_result() -> RunResult:
+    from contexer.gate import decide
+
+    contract = Contract(id="home", goal="Home", criteria=[AcceptanceCriterion(id="greets", description="d")]).approved_by("t")
+    check = CheckResult(criterion_id="greets", passed=True, flaky=True, first_failure='expected heading "Hello", got not found')
+    results = [CriterionResult(criterion_id="greets", description="Shows a greeting", passed=True, method="assertion",
+                               evidence="Executed in browser", check_result=check)]  # fmt: skip
+    outcome = ContractOutcome(contract=contract, verification=VerificationResult(passed=True, criteria_results=results))
+    return RunResult(run_id="r", project_dir="p", started_at="now", contracts=[outcome], decision=decide([outcome]))
+
+
+def test_the_commit_status_of_a_pass_with_a_flaky_check_names_it() -> None:
+    result = _flaky_result()
+    client, seen = _capture()
+    post_status(TARGET, result.decision, client=client)
+    body = json.loads(seen[0].content)
+    assert body["state"] == "success"  # still a pass
+    assert body["description"] == "All checks proven in a browser: 1 verified, 0 refuted, 0 unverified, 1 flaky (home/greets)"
+
+
+def test_the_job_summary_of_a_pass_with_a_flaky_check_says_it() -> None:
+    md = step_summary(_flaky_result())
+    assert md.startswith("## ✅ Contexer acceptance gate: PASS: 1 verified (1 flaky), 0 refuted, 0 unverified")
+    assert "**Caveats**" in md
+    assert "- [home/greets] Shows a greeting: counts as passed, but it is flaky." in md
+    assert 'First failure: expected heading "Hello", got not found' in md
+    assert "| ⚠️ | `greets` Shows a greeting | proven, flaky |" in md
+
+
+def test_on_a_fail_a_flaky_pass_is_a_caveat_not_a_reason_why() -> None:
+    result = _flaky_result()
+    result.decision = result.decision.model_copy(
+        update={"outcome": "fail", "refuted": 1, "reasons": ["[home/count] Counts: expected 2, got 3"]}
+    )
+    md = step_summary(result)
+    why, caveats = md.index("**Why**"), md.index("**Caveats**")
+    assert why < md.index("[home/count] Counts") < caveats < md.index("[home/greets] Shows a greeting: counts as passed")
+
+
+def test_the_status_and_summary_of_a_clean_pass_are_unchanged() -> None:
+    decision = GateDecision(outcome="pass", verified=2)
+    assert status_description(decision) == "All checks proven in a browser: 2 verified, 0 refuted, 0 unverified"
+    md = step_summary(RunResult(run_id="r", project_dir="p", started_at="now", decision=decision))
+    assert md == (
+        "## ✅ Contexer acceptance gate: PASS: 2 verified, 0 refuted, 0 unverified\n\n"
+        "Full evidence (screenshots, traces, expected vs actual) is in the `contexer-report` artifact.\n"
+    )

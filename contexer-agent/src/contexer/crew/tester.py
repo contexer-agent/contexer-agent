@@ -231,24 +231,25 @@ def _words(text: str) -> str:
 def _not_grounded(violates: str, intent: str, crashed: bool) -> str:
     """Why a bug is refused, or '' when it rests on the intent or on an outright error.
 
-    A bug is the app not doing what the intent states, or the app throwing. Code checks the first by
-    finding the quoted words in the intent, and the second by an uncaught exception behind a failed
-    ``no_errors``. A console line alone does not count: a server that answers 400 to invalid input is
-    validation working, and the browser logs it all the same.
+    A bug is the app not doing what the intent states, or the app breaking. Code checks the first by
+    finding the quoted words in the intent, and the second by an uncaught exception, or the app's own server
+    failing (``[checks] network_errors``), behind a failed ``no_errors``. A console line alone does not count:
+    a server that answers 400 to invalid input is validation working, and the browser logs it all the same.
     """
     quote = _words(violates)
     if not quote:
         return (
             "Error: a bug needs `violates`: the exact words of the intent it breaks, or 'error' when the app "
-            "threw an uncaught exception."
+            "threw an uncaught exception or its own server failed."
         )
     if quote == "error":
         if crashed:
             return ""
         return (
-            "Error: violates='error' is for a failed no_errors with an uncaught exception behind it. A console "
-            "line about a request the server refused (400, 404, 422) is not a crash: refusing bad input is "
-            "often the app working. If the intent says this should succeed, quote the intent; otherwise leave it out."
+            "Error: violates='error' is for a failed no_errors with an uncaught exception, or the app's own server "
+            "failing (a 5xx, a refused request), behind it. A console line about a request the server refused "
+            "(400, 404, 422) is not a crash: refusing bad input is often the app working. If the intent says this "
+            "should succeed, quote the intent; otherwise leave it out."
         )
     if len(quote) >= 6 and quote in _words(intent):
         return ""

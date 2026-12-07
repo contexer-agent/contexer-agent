@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import base64
 import logging
+import re
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from contexer.browser.launch import chromium
 from contexer.observer.models import BrowserObservation
+from contexer.observer.network import DEFAULT_NETWORK_ERRORS, NetworkErrors, watch_requests
 
 if TYPE_CHECKING:
     from playwright.async_api import ConsoleMessage, Page
@@ -19,11 +21,21 @@ logger = logging.getLogger(__name__)
 # Resources whose absence the browser reports as a console error but which say
 # nothing about whether the application works.
 _IGNORED_RESOURCE_SUFFIXES = ("/favicon.ico",)
+# What Chromium itself logs about a request: a response with a 4xx or 5xx status or a request that failed, from
+# any origin, and a response a CORS rule kept from the page (always another origin's). Requests are judged from
+# the network instead (observer/network.py, #211).
+_BROWSER_REQUEST_LINE = re.compile(r"^Failed to load resource: |has been blocked by CORS policy")
 
 
 def record_console_error(msg: ConsoleMessage, sink: list[str]) -> None:
-    """Append genuine console errors to ``sink``; warnings and favicon 404s are not failures."""
+    """Append genuine console errors to ``sink``.
+
+    Warnings and favicon 404s are not failures, and neither are the browser's own lines about requests. Those
+    have no arguments; what the page's own script logs has, so a ``console.error`` worded like one still counts.
+    """
     if msg.type != "error":
+        return
+    if not msg.args and _BROWSER_REQUEST_LINE.search(msg.text):
         return
     location_url = (msg.location or {}).get("url", "")
     if location_url.endswith(_IGNORED_RESOURCE_SUFFIXES):
@@ -98,8 +110,10 @@ async def _mask_password_values(page: Page, snapshot: str) -> str:
 class PlaywrightObserver:
     """Observes running web applications using headless Playwright."""
 
-    def __init__(self, headless: bool = True) -> None:
+    def __init__(self, headless: bool = True, network_errors: NetworkErrors = DEFAULT_NETWORK_ERRORS) -> None:
         self.headless = headless
+        # Which requests to the app count as errors: `[checks] network_errors` (observer/network.py).
+        self.network_errors: NetworkErrors = network_errors
 
     async def observe(
         self,
@@ -115,6 +129,7 @@ class PlaywrightObserver:
         console_errors: list[str] = []
         console_warnings: list[str] = []
         page_errors: list[str] = []
+        network_errors: list[str] = []
 
         try:
             async with chromium(self.headless) as browser:
@@ -136,6 +151,7 @@ class PlaywrightObserver:
                     "pageerror",
                     lambda exc: page_errors.append(str(exc)),
                 )
+                watch_requests(page, url, self.network_errors, network_errors)
 
                 response = await page.goto(
                     url,
@@ -222,6 +238,7 @@ class PlaywrightObserver:
                     console_errors=console_errors,
                     console_warnings=console_warnings,
                     page_errors=page_errors,
+                    network_errors=network_errors,
                     interactive_elements=interactive_elements,
                     ui_snapshot=ui_snapshot,
                     headings=headings,
@@ -238,6 +255,7 @@ class PlaywrightObserver:
                 error=f"Playwright navigation failed: {exc}",
                 console_errors=console_errors,
                 page_errors=page_errors,
+                network_errors=network_errors,
             )
         except Exception as exc:
             return BrowserObservation(
@@ -246,4 +264,5 @@ class PlaywrightObserver:
                 error=f"Observer error: {exc}",
                 console_errors=console_errors,
                 page_errors=page_errors,
+                network_errors=network_errors,
             )

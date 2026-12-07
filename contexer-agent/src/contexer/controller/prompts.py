@@ -203,6 +203,8 @@ def _bundle(contract_id: str, result: CriterionResult) -> str:
             lines.append(f"  actual:   {o.actual}")
     for err in check.page_errors[:3]:
         lines.append(f"  uncaught exception: {err}")
+    for err in check.network_errors[:3]:
+        lines.append(f"  request: {err}")
     for err in check.console_errors[:3]:
         lines.append(f"  console: {err}")
     lines.extend(check.dialog_lines())

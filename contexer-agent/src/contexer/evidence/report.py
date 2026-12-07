@@ -53,6 +53,7 @@ def render_report(result: RunResult) -> str:
     sections = [
         _header(result, project),
         _reasons(result),
+        _caveats(result),
         _earlier_section(result),
         _agent_run_section(result),
         *(_contract_section(o, result.run_dir, set(decision.stale)) for o in _ordered(result.contracts)),
@@ -91,6 +92,8 @@ def _header(result: RunResult, project: str) -> str:
     ]
     if d.stale:  # a pass beside these is not a clean pass, so the header says it too
         stats.append(("Already failing before", len(d.stale), "warn"))
+    if d.flaky:  # counted among the verified ones, and failed once on this code
+        stats.append(("Flaky", len(d.flaky), "warn"))
     stat_html = "".join(
         f'<div class="stat stat-{cls}"><span class="num">{n}</span><span class="lbl">{label}</span></div>'
         for label, n, cls in stats
@@ -126,6 +129,15 @@ def _reasons(result: RunResult) -> str:
     items = "".join(f"<li>{_e(r)}</li>" for r in reasons[:30])
     more = f"<li class='muted'>… and {len(reasons) - 30} more</li>" if len(reasons) > 30 else ""
     return f'<section class="card reasons"><h2>Why</h2><ul>{items}{more}</ul></section>'
+
+
+def _caveats(result: RunResult) -> str:
+    """What is true of the decision without having decided it: the checks that passed only on a second replay."""
+    caveats = result.decision.caveats
+    if not caveats:
+        return ""
+    items = "".join(f"<li>{_e(c)}</li>" for c in caveats[:30])
+    return f'<section class="card reasons"><h2>Caveats</h2><ul>{items}</ul></section>'
 
 
 def _earlier_section(result: RunResult) -> str:
@@ -229,11 +241,18 @@ def _criterion_row(
         method_cls = "judged"
     check = result.check_result
     duration = f"{check.duration_seconds:.1f}s" if check else ""
+    # Counted as passed, but it failed once on this code: its own icon and tag, and what it saw then.
+    flaky = verdict == "verified" and check is not None and check.flaky
+    icon, row_cls = (_VERDICT_ICONS[verdict], f"crit-{verdict}")
+    if flaky:
+        icon, row_cls, method, method_cls = "!", f"crit-{verdict} crit-flaky", "flaky", "flaky"
 
     details: list[str] = []
     if steps:
         details.append("<pre class='steps'>" + _e("\n".join(steps)) + "</pre>")
     if check is not None:
+        if flaky:
+            details.append(f"<p class='warn'>{_e(check.flaky_line())}</p>")
         if check.failed_step:
             details.append(f"<p class='warn'>Could not perform {_e(check.failed_step)}</p>")
         failed = [o for o in check.outcomes if not o.passed]
@@ -261,11 +280,11 @@ def _criterion_row(
     elif result.evidence:
         details.append(f"<p class='muted'>{_e(result.evidence)}</p>")
 
-    open_attr = " open" if verdict != "verified" else ""
-    return f"""<li class="crit crit-{verdict}">
+    open_attr = " open" if verdict != "verified" or flaky else ""
+    return f"""<li class="crit {row_cls}">
   <details{open_attr}>
     <summary class="crit-line">
-      <span class="icon">{_VERDICT_ICONS[verdict]}</span>
+      <span class="icon">{icon}</span>
       <span class="desc"><code>{_e(cid)}</code> {_e(description)}</span>
       <span class="tag tag-{method_cls}">{_e(method)}</span>
       <span class="dur">{duration}</span>
@@ -603,9 +622,10 @@ h2.inline { display: inline; }
 .crit-line .icon { width: 20px; flex: none; font-weight: 700; text-align: center; }
 .crit-line .desc { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .crit-verified .icon { color: var(--ok); } .crit-refuted .icon { color: var(--bad); } .crit-unverified .icon { color: var(--warn); }
+.crit-verified.crit-flaky .icon { color: var(--warn); }
 .tag { font-size: 12px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--border); white-space: nowrap; }
 .tag-proven { color: var(--ok); border-color: var(--ok); }
-.tag-judged { color: var(--warn); border-color: var(--warn); }
+.tag-judged, .tag-flaky { color: var(--warn); border-color: var(--warn); }
 .dur { color: var(--muted); font-size: 12px; width: 44px; text-align: right; flex: none; }
 .crit-body { padding: 0 2px 12px 30px; }
 .diff { border-collapse: collapse; width: 100%; margin: 8px 0; font-size: 14px; }

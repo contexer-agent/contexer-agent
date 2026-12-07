@@ -1549,6 +1549,9 @@ def _flaky_on_the_same_files(ctx: RunContext, state: LoopState, result: RunResul
     for label in flaky:
         _flaky(now[label], f"failed in attempt {base} on the same files: {failed_then[label].evidence}")
     if flaky:
+        # The same verdicts, decided again so that the attempt's decision names them as well (#216).
+        _decide_again(ctx, result, _stale(ctx, state))
+        result.decision.regressions = _regressions(state, result)
         one = len(flaky) == 1
         ctx.event(
             "strategy",

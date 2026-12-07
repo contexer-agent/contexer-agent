@@ -26,8 +26,8 @@ class Observation(BaseModel):
     login: bool | None = None
     # False when a step before it failed part-way, so the steps may not be what the page went through.
     reliable: bool = True
-    # A failed `no_errors` with an uncaught exception behind it. A console line alone (a request the
-    # server refused) is not a crash.
+    # A failed `no_errors` with an uncaught exception, or the app's own server failing, behind it. A console
+    # line alone (a request the server refused with a 400) is not a crash.
     crashed: bool = False
     # Messages the app was showing (role=alert) when the expectation failed: often the reason.
     messages: list[str] = Field(default_factory=list)

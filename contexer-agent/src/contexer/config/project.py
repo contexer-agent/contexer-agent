@@ -20,6 +20,9 @@ Everything is optional; detection fills the gaps. Example::
     [gate]
     judged = "advisory"
 
+    [checks]
+    network_errors = "own-5xx"   # which requests `no_errors` counts: own-5xx, own-4xx-5xx, off
+
     [agent]
     name = "claude-code"
     max_repair_rounds = 2
@@ -37,6 +40,7 @@ from typing import Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
+from contexer.observer.network import DEFAULT_NETWORK_ERRORS, NetworkErrors
 from contexer.verification.checks import (
     _LOCATOR_KEY_ALIASES,
     DATA_NAME_RULE,
@@ -294,6 +298,25 @@ class ReviewSettings(BaseModel):
         return value
 
 
+class ChecksSettings(BaseModel):
+    """How a check judges what the browser saw.
+
+    ```toml
+    [checks]
+    network_errors = "own-4xx-5xx"   # default "own-5xx"; "off" counts no request
+    ```
+
+    ``network_errors`` says which requests ``no_errors`` counts. ``own-5xx``: a 5xx answer, or a request that
+    failed outright, from the app's own server (its host, on any port), and a 4xx for its own script or
+    stylesheet. ``own-4xx-5xx``: every 4xx answer from it too. Another host and a request the browser cancelled
+    never count (``observer/network.py``).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    network_errors: NetworkErrors = DEFAULT_NETWORK_ERRORS
+
+
 class ProjectConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -305,6 +328,7 @@ class ProjectConfig(BaseModel):
     agents: AgentsSettings = Field(default_factory=AgentsSettings)
     limits: LimitSettings = Field(default_factory=LimitSettings)
     review: ReviewSettings = Field(default_factory=ReviewSettings)
+    checks: ChecksSettings = Field(default_factory=ChecksSettings)
 
 
 class ProjectConfigError(Exception):

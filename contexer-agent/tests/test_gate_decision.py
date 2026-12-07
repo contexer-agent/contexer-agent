@@ -114,3 +114,44 @@ def test_a_goal_nothing_tested_keeps_a_worse_outcome_and_its_reasons() -> None:
 
     assert decision.outcome == "fail" and decision.exit_code == 1
     assert decision.reasons[0] == "no model drafted checks" and len(decision.reasons) == 2
+
+
+# -- a check that failed once and passed when replayed (#216) ------------------------------------------
+
+
+def _flaky(cid: str, first_failure: str = 'expected heading "Ready", got "Loading"') -> CriterionResult:
+    found = _result(cid, True)
+    assert found.check_result is not None
+    found.check_result.flaky = True
+    found.check_result.first_failure = first_failure
+    return found
+
+
+def test_a_flaky_check_stays_a_pass_and_the_decision_names_it() -> None:
+    decision = decide([_outcome([_result("a", True), _flaky("b")])])
+
+    assert decision.outcome == "pass" and decision.exit_code == 0
+    assert decision.verified == 2  # it counts as passed
+    assert decision.flaky == ["c/b"]
+    assert decision.reasons == []  # nothing decided the outcome against it: a reason is why it is what it is
+    assert decision.caveats == [
+        "[c/b] b: counts as passed, but it is flaky. It failed once and then passed on the same code. "
+        'First failure: expected heading "Ready", got "Loading"'
+    ]
+    assert decision.headline() == "PASS: 2 verified (1 flaky), 0 refuted, 0 unverified"
+
+
+def test_a_flaky_check_is_a_caveat_never_a_reason_and_changes_no_outcome() -> None:
+    """What reads the reasons as what to fix (the MCP server, the stop hook, a repair prompt) never gets a flaky pass."""
+    decision = decide([_outcome([_flaky("a"), _result("b", False, blocked=True)])])
+
+    assert decision.outcome == "needs_action" and decision.exit_code == 2
+    assert len(decision.reasons) == 1 and decision.reasons[0].startswith("[c/b] could not be checked")
+    assert len(decision.caveats) == 1 and decision.caveats[0].startswith("[c/a] a: counts as passed, but it is flaky.")
+    assert decide([_outcome([_flaky("a"), _result("b", False)])]).outcome == "fail"
+
+
+def test_a_decision_with_no_flaky_check_is_what_it_was() -> None:
+    decision = decide([_outcome([_result("a", True), _result("b", True)])])
+    assert decision.flaky == [] and decision.reasons == [] and decision.caveats == []
+    assert decision.headline() == "PASS: 2 verified, 0 refuted, 0 unverified"

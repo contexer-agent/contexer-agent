@@ -171,19 +171,25 @@ async def test_clean_page_passes_no_errors(app_url: str, runner: CheckRunner) ->
 
 
 @pytest.mark.anyio
-async def test_missing_script_fails_no_errors(tmp_path: Path, runner: CheckRunner) -> None:
+async def test_a_missing_script_of_the_app_fails_no_errors_unless_requests_are_off(tmp_path: Path) -> None:
+    # A 4xx of a fetch is often the app working (a 401 for a visitor), so by default it does not count (#211).
+    # The app's own script or stylesheet missing is never the app working: no page can handle it.
     (tmp_path / "index.html").write_text('<html><head><script src="/app.js"></script></head><body>x</body></html>')
+    runtime = check({"expect": [{"kind": "no_errors"}]})
     with StaticAppServer(tmp_path) as server:
-        [result] = await runner.run(server.url, [("crit-runtime", check({"expect": [{"kind": "no_errors"}]}))])
-    assert not result.passed
-    assert "404" in result.outcomes[0].actual
+        [default] = await CheckRunner(expect_timeout=1.0).run(server.url, [("crit-runtime", runtime)])
+        [off] = await CheckRunner(expect_timeout=1.0, network_errors="off").run(server.url, [("crit-runtime", runtime)])
+    assert not default.passed
+    assert "GET /app.js 404" in default.outcomes[0].actual
+    assert off.passed, off.summary()
 
 
 class _FakeConsoleMessage:
-    def __init__(self, type: str, text: str, url: str = "") -> None:
+    def __init__(self, type: str, text: str, url: str = "", args: int = 1) -> None:
         self.type = type
         self.text = text
         self.location = {"url": url}
+        self.args = [object()] * args
 
 
 def test_console_filter_keeps_only_genuine_errors() -> None:
@@ -193,14 +199,16 @@ def test_console_filter_keeps_only_genuine_errors() -> None:
     record_console_error(_FakeConsoleMessage("warning", "React DevTools hint"), sink)  # type: ignore[arg-type]
     record_console_error(_FakeConsoleMessage("log", "hello"), sink)  # type: ignore[arg-type]
     record_console_error(
-        _FakeConsoleMessage("error", "Failed to load resource: 404", "http://127.0.0.1:5000/favicon.ico"),  # type: ignore[arg-type]
+        _FakeConsoleMessage("error", "Failed to load resource: 404", "http://127.0.0.1:5000/favicon.ico", args=0),  # type: ignore[arg-type]
         sink,
     )
+    # The browser's own line about a response: the request is judged from the network instead (#211).
     record_console_error(
-        _FakeConsoleMessage("error", "Failed to load resource: 404", "http://127.0.0.1:5000/app.js"),  # type: ignore[arg-type]
+        _FakeConsoleMessage("error", "Failed to load resource: 404", "http://127.0.0.1:5000/app.js", args=0),  # type: ignore[arg-type]
         sink,
     )
-    assert sink == ["[error] Failed to load resource: 404"]
+    record_console_error(_FakeConsoleMessage("error", "Cannot read properties of undefined", "http://127.0.0.1:5000/"), sink)  # type: ignore[arg-type]
+    assert sink == ["[error] Cannot read properties of undefined"]
 
 
 @pytest.mark.anyio

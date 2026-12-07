@@ -137,6 +137,7 @@ class LiveTester:
             storage_state=state,
             reset=session.reset_before_each(app),
             timeout_scale=DEV_SERVER_TIMEOUT_SCALE if app.kind == "dev" else 1.0,
+            network_errors=session.network_errors,
         )
         try:
             await browser.start()

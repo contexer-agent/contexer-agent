@@ -39,6 +39,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from contexer.browser.launch import Guard, close_browser, start_chromium
 from contexer.browser.recorder import Recorder
+from contexer.observer.network import DEFAULT_NETWORK_ERRORS, NetworkErrors, watch_requests
 from contexer.observer.playwright import capture_ui_snapshot, record_console_error
 from contexer.verification.checks import (
     MASK,
@@ -137,6 +138,7 @@ class BrowserSession:
         reset: ResetCommand | None = None,
         headless: bool = True,
         timeout_scale: float = 1.0,
+        network_errors: NetworkErrors = DEFAULT_NETWORK_ERRORS,
     ) -> None:
         self.url = url
         self._origin = _origin(url)
@@ -149,7 +151,8 @@ class BrowserSession:
         # Values typed into password fields. The caller masks them wherever text is kept.
         self.secrets: list[str] = []
         self.closed = False
-        self._runner = CheckRunner(headless=headless)
+        # The same rule for `no_errors` as the replay of what the agent records (`[checks] network_errors`).
+        self._runner = CheckRunner(headless=headless, network_errors=network_errors)
         self._runner.navigation_timeout *= timeout_scale
         self._runner.action_timeout *= timeout_scale
         self._runner.expect_timeout *= timeout_scale
@@ -160,6 +163,8 @@ class BrowserSession:
         self._page: Page | None = None
         self._page_errors: list[str] = []
         self._console_errors: list[str] = []
+        # Requests to the app that `no_errors` counts; `_failed_requests` is every failed one, for `read_errors`.
+        self._network_errors: list[str] = []
         self._failed_requests: list[str] = []
         self._screens = 0
 
@@ -210,10 +215,11 @@ class BrowserSession:
             ignore_https_errors=True,
             storage_state=cast(Any, self.storage_state) if signed_in else None,
         )
-        self._page_errors, self._console_errors, self._failed_requests = [], [], []
+        self._page_errors, self._console_errors, self._network_errors, self._failed_requests = [], [], [], []
         page = await self._context.new_page()
         page.on("pageerror", lambda exc: self._page_errors.append(str(exc)))
         page.on("console", lambda msg: record_console_error(msg, self._console_errors))
+        watch_requests(page, self.url, self._runner.network_errors, self._network_errors)
         page.on("requestfailed", lambda request: self._note_request(request.url, request.failure or "failed"))
         page.on("response", lambda response: self._note_request(response.url, response.status))
         # A pop-up is a page the agent cannot see or steer; one to another origin is somewhere it must not act.
@@ -291,7 +297,7 @@ class BrowserSession:
         except ValidationError as exc:
             return f"Error: {_problem(exc)}"
         if expectation.kind == "no_errors":
-            errors = self._page_errors + self._console_errors
+            errors = self._page_errors + self._network_errors + self._console_errors
             outcome = ExpectationOutcome(
                 description=expectation.describe(),
                 passed=not errors,
@@ -299,7 +305,8 @@ class BrowserSession:
             )
         else:
             outcome = await self._runner.evaluate(page, expectation, None)
-        crashed = expectation.kind == "no_errors" and not outcome.passed and bool(self._page_errors)
+        # The app broke: an uncaught exception, or its own server failing (a 5xx, a refused request: #211).
+        crashed = expectation.kind == "no_errors" and not outcome.passed and bool(self._page_errors or self._network_errors)
         messages = [] if outcome.passed else await self._visible_messages(page)
         observation = self.recorder.add_observation(expectation, outcome.passed, outcome.actual, crashed, messages)
         if outcome.passed:

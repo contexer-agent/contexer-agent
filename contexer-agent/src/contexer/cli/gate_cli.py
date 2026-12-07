@@ -517,11 +517,16 @@ def render_result(console: Console, result: RunResult) -> None:
         if verification is None:
             continue
         for r in verification.criteria_results:
+            check = r.check_result
+            if check is not None and r.passed and check.flaky:
+                # It counts as passed, and it failed once on this code: a mark of its own and what it saw then.
+                console.print(f"  {term.mark('warn')} {escape(r.description)} [dim]· {escape(r.criterion_id)} ·[/] [yellow]flaky[/]")
+                console.print(f"      [yellow]{escape(check.flaky_line())}[/]")
+                continue
             console.print(
                 f"  {term.mark(_VERDICT_MARK[r.verdict])} {escape(r.description)} "
                 f"[dim]· {escape(r.criterion_id)} ·[/] {_METHODS.get(r.method, r.method)}"
             )
-            check = r.check_result
             if check is not None and not r.passed:
                 for line in check.failure_report().splitlines()[1:10]:
                     style = "red" if line.strip().startswith(("actual", "uncaught", "console error")) else "dim"
@@ -539,6 +544,9 @@ def render_decision(console: Console, result: RunResult) -> None:
     term.bullets(console, [escape(reason) for reason in d.reasons[:6]])
     if len(d.reasons) > 6:
         console.print(f"  [dim]… {len(d.reasons) - 6} more in the report[/]")
+    term.bullets(console, [escape(caveat) for caveat in d.caveats[:6]])  # flaky passes: true of it, not why
+    if len(d.caveats) > 6:
+        console.print(f"  [dim]… {len(d.caveats) - 6} more in the report[/]")
     rows: list[tuple[str, str]] = []
     # Checks from fixed rules are not offered for approval as they are: the reason above says what to do first.
     drafts = [o.contract.id for o in result.contracts if o.contract.status != "approved" and o.contract.source != "rules"]
