@@ -173,7 +173,7 @@ Two things about the agents' conversations (`crew/base.py: _Run`):
 | `${NAME}` values in checks | A check may read only `CONTEXER_TEST_*` and the names your `[auth]` section uses, never a repository token, model key or `LANGFUSE_*`. The expanded values are masked in check results, so in `result.json`, the report and repair prompts | Exact-match replacement of values of 3 characters or more; a transformed copy (encoded, split) is not matched | `verification/checks.py: secret_allowed`, `redact`, `CheckResult.redacted` |
 | Password fields | The value shown for `input[type=password]` is masked in the accessibility tree | Only that input type | `observer/playwright.py: _mask_password_values` |
 | Secret scan | Before a run, warns about an env file git does not ignore and about secrets in committed files. Before a push, scans the staged change and does not push on a hit | Pattern based; it reports and, apart from the push, does not block | `riskscan.py: scan_project`, `crew/reviewer.py: secret_kind`, `github/handoff.py: hand_off` |
-| `.env` loading | Contexer reads the nearest `.env` and the project's `.env` into its own environment so it can find keys and `[auth]` credentials. It refuses names that steer git, proxies, certificates and interpreters | The values are not put in a prompt by Contexer, but its child processes inherit them (see Limits) | `config/project.py: load_env_file` |
+| `.env` loading | Contexer reads the nearest `.env` and the project's `.env`. Only the names it reads go into its own environment: provider keys and their endpoints, `CONTEXER_*` (`CONTEXER_TEST_*` too), `OPENROUTER_*`, a few model names and the GitHub token. Every other name goes to the app's own processes alone, so a `.env` that came with a checkout cannot name a program for Contexer to start (`PLAYWRIGHT_NODEJS_PATH`, `BROWSER`, `EDITOR`, `PAGER`) or move a home folder. A name `[auth]` uses is read by the sign-in from there. Names that steer git, proxies, certificates, interpreters, traces and `CONTEXER_HOME` are refused outright | The values are not put in a prompt by Contexer. The keys, `CONTEXER_TEST_*` and the GitHub token are inherited by the coding agent (minus the token) and by the app (see Limits) | `config/project.py: load_env_file`, `file_may_set` |
 
 The server log is masked the same way as each line is recorded
 (`appserver/devserver.py: DevServer._record`), so `server.log`, the tail in
@@ -194,7 +194,7 @@ text. What the masker does not recognise passes through there too.
 | Whatever the app loads | Every check and every Tester step | Chromium loads the app's own scripts, fonts, analytics and API calls. Navigation to another origin is refused; sub-requests are not filtered | `verification/runner.py`, `browser/tools.py` |
 | `registry.npmjs.org` and `pypi.org` | In the review of a passing run, when the change adds a package to `package.json`, a requirements file or `pyproject.toml`. Turn it off with `[review] dependency_lookup = false` in `contexer.toml`, or `--no-review` for one run. Not made when a registry of your own is set in the project (`.npmrc`, `pip.conf`, an index option in the requirements file, a uv or Poetry source), in `~/.npmrc`, in pip's configuration or in `npm_config_registry`, `PIP_INDEX_URL` or `PIP_EXTRA_INDEX_URL`. Not seen as a registry of your own: npm's global config, a `pip.conf` inside a virtual environment, `C:\ProgramData\pip\pip.ini`, Yarn and pnpm settings, a registry given only on a command line | One GET per added package with the package's name in the address and the headers `Accept: application/json` and `User-Agent: contexer`, and nothing else: no key, no file content. 5 seconds at most, no redirect followed, at most 20 in a review. About sixty much used names are not looked up, and a name the registry's naming rules would refuse is never sent | `crew/dependencies.py: registry_lookup`, `dependency_findings`, `config/project.py: ReviewSettings`, `dependency_lookup` |
 | An OpenTelemetry collector you name | Only if `OTEL_EXPORTER_OTLP_ENDPOINT` (or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`) is set in your environment, at the end of `contexer run`. A project's `.env` cannot set it | One POST of the run's model calls and tool calls: agent, provider and model names, token counts, times, costs, tool names and whether a call failed. No prompt, no reply, no tool argument or result, and no run event (an event can quote a page). The headers you put in `OTEL_EXPORTER_OTLP_HEADERS` are sent and never printed | `evidence/otel.py: export_trace`, `config/project.py: _ENV_NEVER_FROM_FILE` |
-| Langfuse | Only if `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` are set and the `tracing` extra is installed | Every agent's prompts and replies as the model received them, through a LangChain callback | `crew/transcript.py: tracing_callbacks` |
+| Langfuse | Only if `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` are set in your environment and the `tracing` extra is installed. A project's `.env` cannot set them | Every agent's prompts and replies as the model received them, through a LangChain callback | `crew/transcript.py: tracing_callbacks`, `config/project.py: _ENV_NEVER_FROM_FILE` |
 
 There is no telemetry, crash reporting or update check in the package.
 Checked by searching `src/contexer` for every HTTP client import and URL
@@ -266,15 +266,19 @@ do whatever that code does.
 The agent's environment is yours without the repository tokens
 (`GITHUB_TOKEN`, `GH_TOKEN`, `CONTEXER_GITHUB_TOKEN`, the Actions tokens) and
 without a hosting agent session's variables (`agents/claude_code.py: agent_env`).
-Every other variable is passed on, including every model key and the `[auth]`
-test credentials loaded from `.env`. The dependency install, the dev server
+Every other variable you exported is passed on, including every model key.
+From a `.env` it gets only the names Contexer reads: the model keys and
+`CONTEXER_TEST_*`, not the app's own settings and not another `[auth]` name
+(`config/project.py: file_may_set`). The dependency install, the dev server
 and the reset command get your environment minus repository tokens, a hosting
 agent session's variables, `LANGFUSE_*`, and the keys and choices saved by
 `contexer setup` (`procutil.py: child_env`, `config/user.py: from_user_settings`);
-a key you export or set in the project's `.env` still reaches them, and
-`[app] env` is applied last; the review's npm
+everything else the project's `.env` sets reaches them, keys and `[auth]`
+credentials included, and `[app] env` is applied last; the review's npm
 scripts get it minus any name containing key, token, secret, password,
-credential or auth (`crew/reviewer.py: command_env`).
+credential or auth (`crew/reviewer.py: command_env`). Playwright's driver
+gets your environment minus repository tokens, model keys and Contexer's own
+settings (`browser/launch.py: driver_env`).
 
 **What Contexer checks after the agent has run**
 

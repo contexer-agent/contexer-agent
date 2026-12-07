@@ -13,7 +13,6 @@ than being half-executed.
 
 from __future__ import annotations
 
-import os
 import re
 from collections.abc import Iterable
 from typing import Any, Literal
@@ -434,10 +433,13 @@ def secret_allowed(name: str) -> bool:
 def expand_secrets(value: str, env: dict[str, str] | None = None) -> str:
     """Replace ``${NAME}`` with the environment variable's value (never stored in contracts).
 
-    Against the real environment only the allowed names are read (see ``allow_secret_names``). A mapping
-    passed in is the caller's own and is used as it is.
+    Against the real environment only the allowed names are read (see ``allow_secret_names``), and a name the
+    project's .env sets is found there too (``config/project.py: with_app_values``). A mapping passed in is the
+    caller's own and is used as it is.
     """
-    source = os.environ if env is None else env
+    from contexer.config.project import with_app_values  # imports this module
+
+    source = with_app_values() if env is None else env
 
     def lookup(match: re.Match[str]) -> str:
         name = match.group(1)

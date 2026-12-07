@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import copy
 import logging
-import os
 import re
 import time
 import weakref
@@ -401,10 +400,13 @@ class CheckRunner:
                 failed_step=f"${{{refused[0]}}} may not be used in a check: only {TEST_SECRET_PREFIX}* and the names in "
                 "[auth] of contexer.toml are read from the environment",
             ), None
-        missing = [name for name in check.secrets() if name not in os.environ]
+        from contexer.config.project import with_app_values  # a name [auth] uses may be set only in the project's .env
+
+        known = with_app_values()
+        missing = [name for name in check.secrets() if name not in known]
         if missing:
             return finish(False, failed_step=f"secret(s) not set: {', '.join(missing)} (set them in the environment or .env)"), None
-        secret_values.extend(os.environ[name] for name in check.secrets())
+        secret_values.extend(known[name] for name in check.secrets())
 
         try:
             page = await context.new_page()

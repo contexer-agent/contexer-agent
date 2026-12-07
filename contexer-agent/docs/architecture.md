@@ -1538,7 +1538,9 @@ dedicated test account.
 
 **Tracing**: with `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` set and the
 `tracing` extra installed, `tracing_callbacks()` attaches Langfuse's LangChain
-handler to every model call. With them unset, `langfuse` is not imported.
+handler to every model call. With them unset, `langfuse` is not imported. They
+are exported, never read from a `.env`: a file must not choose where every
+prompt is sent.
 
 ### The Tester and `contexer test` (`browser/`, `crew/tester.py`, `cli/test_cli.py`)
 
@@ -2305,6 +2307,13 @@ provider's bare error.
 | `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | Optional tracing of the agents to Langfuse (needs the `tracing` extra; Langfuse reads its other variables itself) |
 | `${NAME}` (any) | Secrets referenced by checks and `[auth]` |
 
+A `.env` file sets in Contexer's environment only the provider keys and their endpoints, `CONTEXER_*`
+(`CONTEXER_TEST_*` too), `OPENROUTER_*`, `OPENAI_MODEL`, `ANTHROPIC_MODEL`, `CODEX_API_KEY`,
+`OPENCODE_MODEL_PROVIDER`, `OPENCODE_MODEL_ID`, `GITHUB_TOKEN` and `GH_TOKEN`
+(`config/project.py: file_may_set`). It never sets `CONTEXER_HOME`, `OPENCODE_SERVER_URL`, `LANGFUSE_*`,
+`OTEL_*` or the Actions variables: export those. Every other name in the file reaches the app's own
+processes and nothing else, and a name `[auth]` uses is read from there by the sign-in.
+
 ## 17. Security model
 
 | Risk | Protection |
@@ -2317,7 +2326,7 @@ provider's bare error.
 | Issue text steers the agent (prompt injection) | A person with write access approves the checks first; the agent gets no GitHub or Actions token in its environment; the issue workflow checks out without stored credentials; only Contexer pushes, with the token passed per command |
 | Someone forges an approval | The workflow runs only for owners, members and collaborators; Contexer checks the approver's write access through the API; only the bot's own draft comment counts |
 | Something the agent left runs inside Contexer's own git | Snapshot git passes `core.hooksPath`, `core.fsmonitor` and no external diff on the command line. `github/handoff.py` notes a digest of `.git/config` and of every hook where git looks for them (`plan_handoff`, before any agent runs): a changed config stops the hand-off, a changed hook is not run, every call but the push has no repository token in its environment, and in Actions no hook runs |
-| A `.env` file steers Contexer | `config/project.py: load_env_file` is the only loader. Names that steer git, GitHub, proxies, certificates and interpreters are refused; an endpoint is taken only with its key from the same file |
+| A `.env` file steers Contexer | `config/project.py: load_env_file` is the only loader. A file sets in Contexer's environment only the names Contexer reads (`file_may_set`: provider keys and their endpoints, `CONTEXER_*`, `OPENROUTER_*`, the model names in the table above, the GitHub token). Every other name goes to the app's own processes alone (`procutil.child_env`), so a checkout's `.env` cannot set `PLAYWRIGHT_NODEJS_PATH`, `BROWSER`, `EDITOR`, `PAGER`, `HOME` or `CODEX_HOME` for Contexer, the coding agent or Playwright. A name `[auth]` uses is read where the sign-in uses it, never put in that environment. Names that steer git, GitHub, proxies, certificates, interpreters, traces and `CONTEXER_HOME` are refused outright; an endpoint is taken only with its key from the same file. Playwright's driver gets the person's environment without Contexer's keys, tokens and settings (`browser/launch.py: driver_env`) |
 | A contract is swapped after it was approved | `finalize` runs the tamper guard once more; `RunOutcome.approved_hash` is what the run approved and `hand_off` refuses a contract that differs |
 | A secret is pushed | `hand_off` scans the whole staged change (`git diff --cached`), not the run's cut diff; a hit is committed locally and not pushed |
 | A required check passes on "neutral" | Contexer never reports neutral; undecided is `failure` |

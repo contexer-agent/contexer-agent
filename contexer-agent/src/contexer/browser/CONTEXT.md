@@ -10,7 +10,7 @@ A browser an agent can operate, a recording of what it did, and findings frozen 
 | `tools.py` | `BrowserSession` and the tools: the verbs of the check language, acting through `CheckRunner` |
 | `recorder.py` | `Recorder`, `Observation`: every action becomes a `Step`, every expectation a replayable check |
 | `freeze.py` | `freeze`, `replay_findings`, `draft_contract`: a finding is shown only if code reproduced it |
-| `launch.py` | `chromium`, `close_browser`: Chromium started and closed with a time limit (`BrowserStartError`) |
+| `launch.py` | `chromium`, `close_browser`: Chromium started and closed with a time limit (`BrowserStartError`); `driver_env`, the driver's environment without Contexer's keys and tokens |
 
 ## Inputs
 

@@ -75,14 +75,16 @@ def child_env(extra: dict[str, str] | None = None) -> dict[str, str]:
     The app runs code a coding agent just wrote (install scripts, the dev server, the reset command). It does not
     get what only Contexer was given: the keys and choices ``contexer setup`` saved, and the ``LANGFUSE_*`` tracing
     settings. A variable the person exported, or one the project's ``.env`` sets, still reaches it, model keys
-    and ``[auth]`` credentials included. ``extra`` is what the project sets on purpose (``[app] env``) and is
-    applied last.
+    and ``[auth]`` credentials included: the names Contexer does not read come from the file's values kept for
+    the app (``config/project.py: app_values``). ``extra`` is what the project sets on purpose (``[app] env``)
+    and is applied last.
     """
+    from contexer.config.project import with_app_values
     from contexer.config.user import from_user_settings
 
     env = {
         name: value
-        for name, value in without_agent_session(dict(os.environ)).items()
+        for name, value in without_agent_session(with_app_values()).items()
         if name not in REPOSITORY_TOKENS and not name.startswith(TRACING_PREFIX) and not from_user_settings(name)
     }
     env.update(extra or {})
