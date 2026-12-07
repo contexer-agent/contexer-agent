@@ -23,6 +23,7 @@ from contexer.contract.store import CONTEXER_DIR
 from contexer.controller import RunOutcome, RunSettings
 from contexer.crew.budget import DEFAULT_MAX_TOKENS, Budget
 from contexer.crew.estimate import RunEstimate, estimate_run
+from contexer.crew.reviewer import test_script_refusal
 
 
 def crew_model(project: Path, on_refused: Callable[[str], None] | None = None) -> Any:
@@ -143,8 +144,13 @@ def _estimate(
     drafts_checks: bool,
     model: Any = None,
     models: dict[str, Any] | None = None,
+    project: Path | None = None,
 ) -> RunEstimate:
-    """The ceiling for this run. Each agent's share is priced as its calls will be: on the model it runs on."""
+    """The ceiling for this run. Each agent's share is priced as its calls will be: on the model it runs on.
+
+    No Prover and no Referee are counted for a ``project`` whose test script cannot prove a note: the review
+    asks neither there (crew/reviewer.py: ``test_script_refusal``).
+    """
 
     def price(agent: str, tokens_in: int, tokens_out: int) -> float | None:
         return budget.price(tokens_in, tokens_out, (models or {}).get(agent) or model) if budget is not None else None
@@ -154,7 +160,7 @@ def _estimate(
         has_model=has_model,
         drafts_checks=drafts_checks,
         review=settings.review,
-        prove=settings.prove_notes,
+        prove=settings.prove_notes and (project is None or not test_script_refusal(project)),
         plan=settings.plan,
         planner_steps=settings.agent_steps.get("planner", 12),
         diagnoser_steps=settings.agent_steps.get("diagnoser", 15),

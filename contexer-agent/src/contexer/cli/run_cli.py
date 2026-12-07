@@ -299,7 +299,7 @@ def run(
         refuse(unobservable_parts(contract.unobservable_lines()), INSTEAD_OF_A_RUN)
     if model_for_crew is not None:
         # The estimate's count of model calls, against what is left of a free daily allowance.
-        ceiling = _estimate(settings, crew_budget, True, contract is None and not resume).model_calls
+        ceiling = _estimate(settings, crew_budget, True, contract is None and not resume, project=project).model_calls
         check_free_quota(console, None, agent, yes, crew=model_for_crew, needed=ceiling)
     if contract is not None and contract.status != "approved":
         # These checks are approved before the run's header is printed, so who builds, and on which model, is said here.
@@ -665,7 +665,7 @@ def execute_graph(
             ("Limits", _limits_line(agent, settings) + _run_budget_note(budget)),
             (
                 "Estimate",
-                escape(_estimate(settings, budget, model is not None, contract is None and not resume, model, models).describe()),
+                escape(_estimate(settings, budget, model is not None, contract is None and not resume, model, models, project).describe()),
             ),
         ],
     )
