@@ -9,8 +9,9 @@ decides in three steps, none of them a model's:
    test file inside the project; the text asserts something, and does not reach for files, the
    environment or the network.
 2. the project's own test script runs that one file (``crew/reviewer.py: run_test_file``).
-3. ``verdict``: the run failed, and it failed on an assertion. A test that could not be loaded, that
-   timed out, or that failed with no assertion to show for it proves nothing.
+3. ``verdict``: the run failed, it failed on an assertion, and the failure is seen in the file that was
+   written. A test that could not be loaded, that timed out, that failed with no assertion to show for
+   it, or a run whose failure may be another test's proves nothing.
 
 What code does not know: whether the test asserts what the sentence means. Code finds the sentence and
 sees the test fail; that the one is about the other is the model's claim, and on a real app that claim
@@ -66,6 +67,8 @@ _NOT_LOADED = re.compile(
     r"No test files? found|No tests found|SyntaxError|Cannot find module|Cannot find package|Failed to resolve import|"
     r"Failed to load|Transform failed|ERR_MODULE_NOT_FOUND|Missing script"
 )
+# A line that says something failed (vitest and jest's FAIL, TAP's not ok, the crosses of vitest and node:test).
+_FAILED_LINE = re.compile(r"\bFAIL(?:ED)?\b|\bnot ok\b|[×✖✗]")
 
 
 class Proof(BaseModel):
@@ -126,8 +129,33 @@ def refusal(proof: Proof, project_dir: Path, texts: Sequence[str], *, test_path:
     return ""
 
 
-def verdict(status: str, output: str) -> tuple[ProofStatus, str]:
-    """What a run of the test says: (``failed`` | ``passed`` | ``broken``, why it proves nothing or '')."""
+def failed_in(file: str, output: str) -> bool:
+    """True when what a run printed puts a failure in ``file``: on a line that says it failed, or as a place in a stack trace.
+
+    A runner given the file may run more than it (vitest matches it as a part of a path; mocha and
+    ``node --test`` also run what their own arguments name), and a file that passed is listed too, so its
+    name alone shows nothing. The name may be printed with a folder in front of it (an absolute path, a
+    ``file://`` URL, Windows separators) or without the folders a runner's own root leaves out.
+    """
+    name = file.rsplit("/", 1)[-1]
+    if not name:
+        return False
+    token = re.compile(rf"(?<![^\s()'\"<>])([^\s()'\"<>]*?[\\/])?{re.escape(name)}(?![\w.-])(:\d+)?")
+    for line in output.splitlines():
+        for match in token.finditer(line):
+            shown = ((match.group(1) or "").replace("\\", "/")) + name
+            same = shown == file or shown.endswith("/" + file) or file.endswith("/" + shown)
+            if same and (match.group(2) or _FAILED_LINE.search(line)):
+                return True
+    return False
+
+
+def verdict(status: str, output: str, file: str = "") -> tuple[ProofStatus, str]:
+    """What a run of the test says: (``failed`` | ``passed`` | ``broken``, why it proves nothing or '').
+
+    ``file`` is the test that was written: a failure backs its note only when it is seen in that file
+    (``failed_in``). Another test's failure, in a run that ran more than the one file, proves nothing.
+    """
     if status == "passed":
         return "passed", ""
     if status == "timed_out":
@@ -138,6 +166,8 @@ def verdict(status: str, output: str) -> tuple[ProofStatus, str]:
         return "broken", "the test could not be loaded, so it never got as far as asserting"
     if not _ASSERTION_FAILED.search(output):
         return "broken", "the test run failed, and nothing it printed shows an assertion that did not hold"
+    if file and not failed_in(file, output):
+        return "broken", f"the test run failed, and nothing it printed shows a failure in {file}: it may be another test's"
     return "failed", ""
 
 

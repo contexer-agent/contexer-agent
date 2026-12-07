@@ -79,7 +79,7 @@ class Runner:
             command=f"npm run test -- {file}",
             status=self.status,
             exit_code=self.exit_code,
-            output_tail=self.output,
+            output_tail=self.output.replace("src/total.proof.test.js", file),  # a failure is said in the file that ran
             seconds=1.0,
         )  # type: ignore[arg-type]
 

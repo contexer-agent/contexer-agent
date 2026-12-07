@@ -173,7 +173,7 @@ def found_by(note: ReviewNote) -> str:
     if proof.status == "failed":
         return "a model, and a test it wrote that a program ran and saw fail"
     if proof.status == "still_fails":
-        return "a model, and a test it wrote that still fails after the repair"
+        return "a model, and a test it wrote that did not pass after the repair"
     if proof.status == "kept":
         return "a model wrote the test; a program saw it fail before the repair and pass after it"
     if proof.status == "passed":
@@ -621,10 +621,57 @@ def _run(project_dir: Path, name: str, shown: str, argv: Sequence[str], timeout:
 _PROOF_OUTPUT = 20_000
 
 
+_FILE_RUNNERS = ("vitest", "jest", "mocha")
+_SCRIPT_PREFIXES = ("cross-env", "npx")
+_ENV_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=\S*")
+_MORE_THAN_ONE_COMMAND = re.compile(r"\|\||[;|&<>`]|\$\(")
+
+
+def runs_one_file(script: str) -> bool:
+    """True when a ``test`` script is a runner known to run only the file it is given.
+
+    ``npm run test -- <file>`` puts the file at the end of the script. vitest, jest (and react-scripts'
+    jest), mocha and ``node --test`` take it and run it; anything else (karma, a script of the project's
+    own, a runner followed by another command) runs what it always runs, and then another test's failure
+    could stand behind a note (#151). After ``&&`` the file goes to the last command, so that is the one read.
+    """
+    last = script.split("&&")[-1]
+    if _MORE_THAN_ONE_COMMAND.search(last):
+        return False
+    words = last.split()
+    while words and (words[0] in _SCRIPT_PREFIXES or _ENV_ASSIGNMENT.fullmatch(words[0])):
+        words = words[1:]
+    if not words:
+        return False
+    program = words[0].replace("\\", "/").rsplit("/", 1)[-1]
+    if program in _FILE_RUNNERS:
+        return True
+    if program in ("react-scripts", "craco"):
+        return words[1:2] == ["test"]
+    return program == "node" and "--test" in words[1:]
+
+
+def _test_script(project_dir: Path) -> str:
+    try:
+        package = json.loads((Path(project_dir) / "package.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    scripts = package.get("scripts") if isinstance(package, dict) else None
+    script = scripts.get("test") if isinstance(scripts, dict) else None
+    return script.strip() if isinstance(script, str) else ""
+
+
 def no_test_runner(project_dir: Path) -> str:
     """Why one test file cannot be run in this project, or '' when it can."""
     if not any(command.name == "test" for command in project_commands(project_dir)):
         return "the project has no test script in package.json to run it with"
+    script = _test_script(project_dir)
+    if not runs_one_file(script):
+        shown = script if len(script) <= 80 else script[:77] + "..."
+        return (
+            f"the project's test script (`{shown}`) is not one known to run only the file it is given "
+            "(vitest, jest, mocha, node --test), so a failure could be another test's"
+        )
     if shutil.which("npm") is None:
         return "npm is not installed"
     if _needs_install(Path(project_dir)):
@@ -636,8 +683,9 @@ def run_test_file(project_dir: Path, file: str, timeout: float) -> CommandRun:
     """Run one test file with the project's own ``test`` script: ``npm run test -- <file>``.
 
     ``file`` has passed ``proofs.refusal``: it is made of letters, digits and ``@+.-/`` only, so it is one
-    word to a shell. Runners that take a file as an argument (vitest, jest, mocha, ``node --test``) run
-    that file. One that does not runs what it always runs, and the result is read the same way.
+    word to a shell. It is run only when the script is a runner that takes a file as an argument (vitest,
+    jest, mocha, ``node --test``: ``no_test_runner``), and even then a failure counts only when it is seen
+    in that file (``proofs.verdict``): vitest matches the file as a part of a path, and may run more.
     """
     line = f"npm run test --silent -- {file}"
     argv = ["cmd.exe", "/d", "/s", "/c", line] if sys.platform == "win32" else ["npm", "run", "test", "--silent", "--", file]
@@ -672,7 +720,7 @@ def prove_notes(notes: Sequence[ReviewNote], project_dir: Path, texts: Sequence[
             run = run_test_file(project_dir, proof.file, timeout)
         finally:
             proofs.remove(project_dir, proof)
-        proof.status, proof.said = proofs.verdict(run.status, run.output_tail)
+        proof.status, proof.said = proofs.verdict(run.status, run.output_tail, proof.file)
         proof.seconds = run.seconds
         if proof.status == "failed":
             note.backed = True
@@ -721,7 +769,15 @@ def settle_proofs(notes: Sequence[ReviewNote], project_dir: Path, timeout: float
                 )
             )
             continue
-        why = "its test still fails after the repair" if run.status == "failed" else "its test did not finish after the repair"
+        seen, unclear = proofs.verdict(run.status, run.output_tail, proof.file)
+        if seen == "failed":
+            why = "its test still fails after the repair"
+        elif run.status == "timed_out":
+            why = "its test did not finish after the repair"
+        else:
+            # The run did not pass, and it does not show the test failing either (another test's failure, a
+            # file that would not load): what is not known is said, and the note stays open.
+            why = f"after it the run of its test did not pass, and it is not known whether the test itself passes now ({unclear})"
         said.append(
             note.model_copy(
                 update={

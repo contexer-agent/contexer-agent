@@ -78,6 +78,13 @@
   is kept, so the hand-over still says whether the change happened to fix it; in between, its baseline verdict
   stands in for it and is said as not replayed. The verdict and the "already failing" line are unchanged
   (`COST-10`).
+- **Another test's failure no longer backs a review note.** A note's test was run with `npm run test -- <file>`,
+  and a `test` script that ignores the file ran the whole suite: an assertion failing in any other test marked
+  the note as backed and could ask for a repair. Notes are now proved only when the test script is vitest,
+  jest, mocha or `node --test` (react-scripts' jest too; after `&&` the last command is read), and the review
+  says why otherwise. A failure counts only when the output puts it in the file that was written (a FAIL line
+  or a stack frame naming it); one that may be another test's proves nothing, before the repair and after it,
+  where the note stays open and says that it is not known whether its test passes now (`#151`).
 
 ## 0.9.2 — 2026-12-06
 
