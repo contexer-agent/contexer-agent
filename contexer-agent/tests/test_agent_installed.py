@@ -106,6 +106,16 @@ def test_a_run_with_an_installed_agent_goes_past_the_check(
     assert "No contract 'no-such-contract'" in out
 
 
+def test_opencode_on_a_server_of_its_own_needs_no_opencode_command_here(monkeypatch: pytest.MonkeyPatch) -> None:
+    """OPENCODE_SERVER_URL names a running server (a container, another host): nothing starts `opencode` here."""
+    machine_with(monkeypatch)
+    monkeypatch.setenv("OPENCODE_SERVER_URL", "http://opencode.internal:4096")
+    assert installed.missing_command("opencode") is None
+    assert installed.missing_command("codex") == "codex"  # only OpenCode can be reached that way
+    monkeypatch.setenv("OPENCODE_SERVER_URL", "  ")
+    assert installed.missing_command("opencode") == "opencode"
+
+
 def test_building_an_issue_with_an_agent_that_is_not_installed_says_so_on_the_issue(
     github: Any, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
