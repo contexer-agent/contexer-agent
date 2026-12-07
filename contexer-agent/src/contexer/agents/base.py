@@ -230,6 +230,10 @@ class SessionTotals:
     def __init__(self) -> None:
         self._last: dict[str, float] = {}
 
+    def so_far(self, session: str | None) -> float:
+        """What ``session`` had used by its last turn; 0 for a new session or one this adapter has not run."""
+        return self._last.get(session, 0.0) if session else 0.0
+
     def turn_cost(self, resumed: str | None, session: str | None, total: float | None) -> float | None:
         """The part of ``total`` this turn added. ``resumed``: the session the turn continued (None: a new one)."""
         if total is None:

@@ -54,6 +54,10 @@ class _FromProject:
 FROM_PROJECT = _FromProject()
 
 
+# What a check is told when the [app] reset failed before it for the reason it failed with before an earlier check.
+RESET_FAILED_EARLIER = "it failed the same way before an earlier check"
+
+
 class VerificationSession:
     """Verifies a running app against contracts and records the evidence.
 
@@ -149,6 +153,7 @@ class VerificationSession:
         """
         if not self.reset and not self.data:
             return None
+        failures: list[str] = []  # why the [app] reset failed, each time in a row
 
         async def reset(data: str | None = None) -> str | None:
             if data is None:
@@ -159,15 +164,29 @@ class VerificationSession:
                 return unknown_data(data, self.data)
             if not template:
                 return None
+            # The [app] reset failed twice in a row with the same reason: it is broken, not busy, and it is not run
+            # again for the checks after it. Its reason was said for the first check (REL-26: 21 runs, said each time).
+            broken = data is None and len(failures) >= 2 and failures[-1] == failures[-2]
+            if broken:
+                return RESET_FAILED_EARLIER
             started: list[ProcessTree] = []
             try:
-                return await asyncio.to_thread(
+                problem = await asyncio.to_thread(
                     run_reset, reset_command(template, app.url), self.project_dir, self._app_env, started=started
                 )
             except asyncio.CancelledError:
                 for tree in started:  # Ctrl+C: otherwise the worker thread, and the process, wait for the command
                     tree.kill(grace=0)
                 raise
+            if data is None:
+                if problem is None:
+                    failures.clear()
+                else:
+                    said_before = bool(failures) and failures[-1] == problem
+                    failures.append(problem)
+                    if said_before:
+                        return RESET_FAILED_EARLIER  # the same reason again: said once, for the check before
+            return problem
 
         return reset
 

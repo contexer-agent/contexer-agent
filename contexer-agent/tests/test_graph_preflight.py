@@ -71,6 +71,7 @@ async def test_a_reset_that_does_not_work_ends_the_run_before_the_coding_agent_i
     assert outcome.terminal == "needs_human", outcome.reason
     assert "[app] reset" in outcome.reason and 'Missing script: "db:reset"' in outcome.reason
     assert "nothing was" in outcome.reason.lower()
+    assert "add it back" in outcome.reason  # the way on when the agent is to build what the reset runs
     assert agent.prompts == [] and outcome.attempts == [] and outcome.cost_usd == 0.0
     assert (project / "tries.txt").read_text() == "x"
 

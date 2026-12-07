@@ -60,10 +60,6 @@ class SignInError(Exception):
     """The configured login flow did not reach a signed-in state."""
 
 
-# A check that starts from the default data after the [app] reset already failed in this replay. The reset is not
-# run again for it, and its reason, said for the first check, is not said again (REL-26: once per check, 21 times).
-RESET_FAILED_EARLIER = "the [app] reset (it failed before an earlier check; not run again)"
-
 # What puts the app's data back before a check. Called with nothing for the default (``[app] reset``) and
 # with the name for a check that says ``"data": "<name>"``; it answers why it failed, or ``None``.
 BeforeEach = Callable[..., Awaitable[str | None]]
@@ -191,14 +187,9 @@ class CheckRunner:
         try:
             async with chromium(self.headless) as browser:
                 results: list[CheckResult] = []
-                broken_reset = False  # the [app] reset failed once: said for that check, not run again
                 for cid, check in checks:
-                    if broken_reset and check.data is None:
-                        results.append(CheckResult(criterion_id=cid, passed=False, failed_step=RESET_FAILED_EARLIER))
-                        continue
                     problem = await _put_data_back(before_each, check)
                     if problem:
-                        broken_reset = broken_reset or check.data is None
                         results.append(CheckResult(criterion_id=cid, passed=False, failed_step=problem))
                         continue
                     result = await self._run_one(browser, url, cid, check, artifacts_dir, storage_state)

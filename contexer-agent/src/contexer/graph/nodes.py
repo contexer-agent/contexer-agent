@@ -1084,7 +1084,8 @@ async def _reset_problem(ctx: RunContext) -> str | None:
         return None
     return (
         f"The [app] reset in contexer.toml does not work: {problem}. Nothing was built and nothing was spent "
-        "on the coding agent. Fix the reset command (or remove it), then run again."
+        "on the coding agent. Fix the reset command and run again; if the coding agent is to build what it runs "
+        "(a script, a route), remove `reset` for this run and add it back once it exists."
     )
 
 

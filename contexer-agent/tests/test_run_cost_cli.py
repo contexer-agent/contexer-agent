@@ -218,6 +218,10 @@ def test_the_summary_says_the_coding_agents_cost_is_unknown_instead_of_nothing()
     _render(console, on_plan)
     text = " ".join(console.export_text().split())
     assert "$1.32 agent spend at list price" in text
+    named = on_plan.model_copy(update={"agent": "claude-code (opus)"})  # what describe() gives with a model
+    console = Console(record=True, width=200, force_terminal=False, color_system=None)
+    _render(console, named)
+    assert "$1.32 agent spend at list price" in " ".join(console.export_text().split())
 
 
 def test_the_summary_says_what_the_review_found_not_only_how_many() -> None:

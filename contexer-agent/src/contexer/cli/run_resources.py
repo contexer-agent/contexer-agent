@@ -121,7 +121,7 @@ def coding_spend(outcome: RunOutcome) -> str:
     """What the coding agent spent, for the summary. A turn that reported no cost is said, never shown as $0.00."""
     silent = sum(1 for a in outcome.attempts if a.agent.cost_usd is None)
     # Claude Code says what a turn would cost at list price; on a Claude plan that is not what is billed.
-    spend = "agent spend at list price" if outcome.agent == "claude-code" else "agent spend"
+    spend = "agent spend at list price" if outcome.agent.split(" ")[0] == "claude-code" else "agent spend"
     if not silent:
         return f"${outcome.cost_usd:.2f} {spend}" if outcome.cost_usd else ""
     if silent == len(outcome.attempts):

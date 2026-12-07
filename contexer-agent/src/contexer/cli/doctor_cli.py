@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -189,7 +190,7 @@ def project_findings(project: Path) -> list[Finding]:
             if plan.install_argv and not (project / "node_modules").is_dir():
                 install = f" (after `{' '.join([Path(plan.install_argv[0]).stem, *plan.install_argv[1:]])}`)"
             findings.append(Finding("App", "ok", f"{project.name}: starts with `{plan.display}`{install}"))
-            if plan.port_hint:
+            if plan.port_hint and re.search(r"(?<![\w.-])\d{4,5}(?![\w.])", settings.app.start or ""):
                 findings.append(Finding("App port", "warn", plan.port_hint[0].upper() + plan.port_hint[1:] + "."))
         except StartPlanError as exc:
             findings.append(

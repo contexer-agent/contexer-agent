@@ -152,7 +152,10 @@ class ClaudeCodeAgent(CodingAgentAdapter):
     ) -> AgentTurn:
         started = time.monotonic()
         try:
-            tree = spawn_tree(self.argv(session_id, budget_usd), workdir, agent_env(), stdin=subprocess.PIPE)
+            # Claude holds --max-budget-usd against the session's running total, so a resumed turn's cap is what
+            # the session spent so far plus what this turn may spend; otherwise it stopped early (COST-9).
+            cap = None if budget_usd is None else budget_usd + self._totals.so_far(session_id)
+            tree = spawn_tree(self.argv(session_id, cap), workdir, agent_env(), stdin=subprocess.PIPE)
         except OSError as exc:
             return AgentTurn(status="failed", session_id=session_id, error=f"could not start claude: {exc}")
 

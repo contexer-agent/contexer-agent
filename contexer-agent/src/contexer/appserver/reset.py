@@ -156,8 +156,11 @@ def run_reset(
     return None
 
 
-def _first_lines(output: str, lines: int = 4, chars: int = 400) -> str:
-    """The first lines a failed command printed: npm, a shell and most tools say why first, and then a long log."""
-    kept = [line.strip() for line in output.strip().splitlines() if line.strip()][:lines]
-    text = " | ".join(kept)
-    return text if len(text) <= chars else text[: chars - 3] + "..."
+def _first_lines(output: str, head: int = 2, tail: int = 2, chars: int = 200) -> str:
+    """The first lines a failed command printed and its last: npm says why first, a traceback last.
+
+    Only the last 300 characters were kept, and npm's "Missing script" is its first line (REL-26).
+    """
+    lines = [line.strip() for line in output.strip().splitlines() if line.strip()]
+    kept = lines if len(lines) <= head + tail else [*lines[:head], "...", *lines[-tail:]]
+    return " | ".join(line if len(line) <= chars else line[: chars - 3] + "..." for line in kept)

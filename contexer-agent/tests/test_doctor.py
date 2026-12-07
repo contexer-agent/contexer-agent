@@ -287,3 +287,7 @@ def test_doctor_warns_about_a_start_command_with_no_port(tmp_path: Path) -> None
 
     (tmp_path / "contexer.toml").write_text('[app]\nstart = "node server.js 3987"\nport = 3987\n', encoding="utf-8")
     assert "{port}" not in _flat(CliRunner().invoke(app, ["doctor", "--dir", str(tmp_path)]).output)
+
+    # `npm run dev` reads PORT, which Contexer sets: nothing to warn about.
+    (tmp_path / "contexer.toml").write_text('[app]\nstart = "npm run dev"\n', encoding="utf-8")
+    assert "{port}" not in _flat(CliRunner().invoke(app, ["doctor", "--dir", str(tmp_path)]).output)

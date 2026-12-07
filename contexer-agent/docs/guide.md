@@ -253,7 +253,9 @@ would run every check signed out.
 
 Before the first coding turn is paid for, `contexer run` signs in with
 `[auth]` and runs `[app] reset` once on the app as it is. If either does not
-work, the run stops there and says so: no coding agent can repair them. A
+work, the run stops there and says so. When the coding agent is the one to
+build what the reset runs (a script, a route), leave `reset` out for that run
+and add it back once it exists. A
 `start` command with no `{port}` needs `[app] port` set to the port the app
 listens on; `contexer doctor` warns when neither is there.
 

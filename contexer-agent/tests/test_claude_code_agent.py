@@ -22,6 +22,7 @@ FAKE = textwrap.dedent(
     prompt = sys.stdin.read()
     session = args[args.index("--resume") + 1] if "--resume" in args else "sess-new"
     def emit(obj): print(json.dumps(obj), flush=True)
+    with open("argv.json", "w") as fh: json.dump({"args": args, "prompt": prompt, "env": sorted(os.environ)}, fh)
     if mode == "total":  # `claude -p --resume` says the session's running total, not the turn's
         emit({"type": "result", "subtype": "success", "is_error": False, "result": "done", "session_id": session,
               "total_cost_usd": float(os.environ["FAKE_CLAUDE_TOTAL"])})
@@ -32,7 +33,6 @@ FAKE = textwrap.dedent(
               "total_cost_usd": 0.01})
         subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], stdout=sys.stdout, stderr=sys.stdout)
         sys.exit(0)
-    with open("argv.json", "w") as fh: json.dump({"args": args, "prompt": prompt, "env": sorted(os.environ)}, fh)
     emit({"type": "system", "subtype": "init", "session_id": session})
     if mode == "hang":
         time.sleep(60)
@@ -215,6 +215,20 @@ async def test_a_turn_costs_what_it_added_to_the_session_not_the_running_total(f
     monkeypatch.setenv("FAKE_CLAUDE_TOTAL", "0.40")  # a fresh session starts from nothing
     fresh = await agent.run_turn(workdir, "x", timeout=60)
     assert fresh.cost_usd == pytest.approx(0.40)
+
+
+async def test_a_resumed_turn_is_given_its_budget_on_top_of_what_the_session_spent(fake_claude: Path, workdir: Path, monkeypatch) -> None:
+    """Claude checks --max-budget-usd against the session's running total: $1.94 left after $1.06 is a cap of $3.00."""
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "total")
+    agent = ClaudeCodeAgent(executable=str(fake_claude))
+    monkeypatch.setenv("FAKE_CLAUDE_TOTAL", "1.06")
+    first = await agent.run_turn(workdir, "x", timeout=60, budget_usd=3.0)
+    args = json.loads((workdir / "argv.json").read_text(encoding="utf-8"))["args"]
+    assert args[args.index("--max-budget-usd") + 1] == "3.00"
+    monkeypatch.setenv("FAKE_CLAUDE_TOTAL", "1.21")
+    await agent.run_turn(workdir, "x", session_id=first.session_id, timeout=60, budget_usd=1.94)
+    args = json.loads((workdir / "argv.json").read_text(encoding="utf-8"))["args"]
+    assert args[args.index("--max-budget-usd") + 1] == "3.00"
 
 
 def test_a_total_lower_than_the_last_is_a_session_that_started_again() -> None:
