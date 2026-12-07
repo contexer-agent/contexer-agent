@@ -205,12 +205,34 @@ def test_a_file_is_the_one_thing_not_pointed_at_the_null_device(monkeypatch: pyt
 
     modes = {0: stat.S_IFCHR | 0o620, 1: stat.S_IFREG | 0o644, 2: stat.S_IFIFO | 0o600}  # a tty, a file, a pipe
     moved: list[int] = []
-    monkeypatch.setattr(procutil.os, "fstat", lambda fd: os.stat_result((modes[fd], 0, 0, 0, 0, 0, 0, 0, 0, 0)))
-    monkeypatch.setattr(procutil.os, "open", lambda *_a, **_k: 99)
-    monkeypatch.setattr(procutil.os, "dup2", lambda _null, fd: moved.append(fd))
-    monkeypatch.setattr(procutil.os, "close", lambda _fd: None)
+    null = -99  # what the fake open of the null device hands back
+    # procutil.os is the os module itself: everything but the three streams and the fake null goes to the real one,
+    # since pytest's own code calls these too while the test runs.
+    real_fstat, real_open, real_dup2, real_close = os.fstat, os.open, os.dup2, os.close
+
+    def fstat(fd: int) -> os.stat_result:
+        return os.stat_result((modes[fd], 0, 0, 0, 0, 0, 0, 0, 0, 0)) if fd in modes else real_fstat(fd)
+
+    def open_(path: Any, flags: int, *rest: Any, **kw: Any) -> int:
+        return null if path == os.devnull else real_open(path, flags, *rest, **kw)
+
+    def dup2(fd: int, to: int, *rest: Any) -> int:
+        if fd != null:
+            return real_dup2(fd, to, *rest)
+        moved.append(to)
+        return to
+
+    def close(fd: int) -> None:
+        if fd != null:
+            real_close(fd)
+
+    monkeypatch.setattr(procutil.os, "fstat", fstat)
+    monkeypatch.setattr(procutil.os, "open", open_)
+    monkeypatch.setattr(procutil.os, "dup2", dup2)
+    monkeypatch.setattr(procutil.os, "close", close)
 
     procutil.leave_the_terminal()
+    monkeypatch.undo()
 
     assert moved == [0, 2]  # the terminal and the pipe; the file stays
 
