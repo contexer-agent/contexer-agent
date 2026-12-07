@@ -584,3 +584,31 @@ async def test_the_step_caps_the_project_sets_for_intent_and_triage_reach_them(p
 
     assert outcome.terminal == "succeeded", outcome.reason
     assert caps == {"intent": 7, "triage": 2}
+
+
+async def test_the_review_says_each_project_command_with_its_seconds(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """DX-11: a review stood for 7 min with no line; 418 s of it were the project's own test, lint and type check."""
+    from contexer.crew import reviewer
+    from contexer.crew.reviewer import CommandRun, ProjectCommand
+    from contexer.graph.context import RunEvent
+
+    # The todo app has no package.json (a static app); the two commands it would have are given here.
+    commands = [ProjectCommand(name="test", argv=["npm", "run", "test"]), ProjectCommand(name="lint", argv=["npm", "run", "lint"])]
+    monkeypatch.setattr(reviewer, "project_commands", lambda project: commands)
+    monkeypatch.setattr(reviewer.shutil, "which", lambda name: "npm")
+    monkeypatch.setattr(reviewer, "_needs_install", lambda project: False)
+    monkeypatch.setattr(
+        reviewer, "_run", lambda project, name, shown, argv, timeout: CommandRun(name=name, command=shown, status="passed", exit_code=0, seconds=2.5)
+    )
+    events: list[RunEvent] = []
+    agent = RecordingAgent([{"app.js": GOOD_JS + "\n// done\n"}])
+    outcome = await _graph(project, agent, on_detail=events.append).run(contract(project))
+
+    assert outcome.terminal == "succeeded", outcome.reason
+    said = [(e.kind, e.data.get("command"), e.data.get("seconds")) for e in events if e.kind.startswith("command")]
+    assert said == [
+        ("command-start", "npm run test", None),
+        ("command", "npm run test", 2.5),
+        ("command-start", "npm run lint", None),
+        ("command", "npm run lint", 2.5),
+    ]

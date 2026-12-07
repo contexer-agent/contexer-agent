@@ -26,6 +26,13 @@
   spent". A replay runs a failing reset once and says why once, with the first lines of its output. A `start`
   command with no `{port}` and no `[app] port` is a `doctor` warning and a hint when the app does not answer
   (`REL-26`).
+- **The run's terminal says what is happening, and marks only what needs a person.** Every context read,
+  triage move, revert and review count was printed as a warning (`warning: Context read: ...` with
+  `--plain`); they now get the information mark, and a `strategy` line that says something did not finish
+  stays a warning. A review stood on "Reading the change" for 7 min with no line for the project's own
+  `npm run test`, lint and type check; each now has a line with its name, how it ended and its seconds, and
+  the block names the one running. Each replay records the seconds spent on `[app] reset` and sign-in, in
+  its result and in the verdict line of `trace.jsonl` (`DX-11`).
 
 ## 0.9.2 — 2026-12-06
 

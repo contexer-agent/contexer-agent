@@ -558,6 +558,9 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             others_failing=_others_failing(result, contract.id),
             stale=len(result.decision.stale),
             regressions=[{"check": label, "attempt": broke} for label, broke in result.decision.regressions.items()],
+            # Where the replay's time went besides the checks: putting the data back, and signing in.
+            reset_seconds=result.reset_seconds,
+            sign_in_seconds=result.sign_in_seconds,
         )
         updates: dict[str, Any] = {"elapsed": ctx.elapsed()}
 
@@ -651,6 +654,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             budget=ctx.budget,
             max_steps=_steps(ctx, "reviewer", DEFAULT_REVIEW_STEPS),
             secrets=ctx.secrets(),
+            on_command=ctx.command_event,
         )
         # A project command may write files (a formatter, a snapshot test). What passed is the snapshot.
         if ctx.shadow.changed_paths(passed, ctx.shadow.snapshot()):

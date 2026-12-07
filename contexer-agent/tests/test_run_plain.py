@@ -85,7 +85,7 @@ def test_the_run_view_on_a_plain_console_is_one_line_per_event_and_draws_no_bloc
         ],
         others_failing=0,
     )  # fmt: skip
-    send("strategy", "Triage: fresh approach. The same check failed twice.", n=1)
+    send("strategy", "Triage: fresh approach. The same check failed twice.", move="fresh_approach", source="model", n=1)
     assert view._live is None  # nothing is redrawn
     lines = [line for line in out.getvalue().splitlines() if line.strip()]
     assert lines == [
@@ -95,7 +95,7 @@ def test_the_run_view_on_a_plain_console_is_one_line_per_event_and_draws_no_bloc
         "  1 file changed, 1 tool call, 23s, $0.65",
         "  not ok: 1 of 2 checks proven, 1 failed",
         '      not ok: Completing a task lowers the remaining count: expected "0 left", got "1 left"',
-        "  warning: Triage: fresh approach. The same check failed twice.",
+        "  > Triage: fresh approach. The same check failed twice.",  # a decision is information, not a warning
     ]
 
 

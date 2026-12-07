@@ -115,6 +115,8 @@ class RunView:
         self.doing = ""
         self.activity = ""
         self.activity_since = 0.0
+        # What was happening before a project command began, to go back to when it ends.
+        self._before_command: tuple[str, float] = ("", 0.0)
         self.spent_usd = 0.0
         self._turn(None)
         self._started = time.monotonic()
@@ -181,7 +183,14 @@ class RunView:
                 self.step = "review"  # what follows a pass; a repair the review asks for begins a new attempt
             self._now("", event.at)
         elif kind in ("strategy", "revert", "review") and event.message:
-            self._line(f"  {term.mark('warn')} {escape(event.message)}")
+            self._line(f"  {term.mark('info' if _informational(event) else 'warn')} {escape(event.message)}")
+        elif kind == "command-start":
+            # A project command the review runs: a test suite can take minutes, and the block says which one.
+            self._before_command = (self.activity, self.activity_since)
+            self._now(event.message or f"Running {data.get('command')}", event.at)
+        elif kind == "command":
+            self._line(f"  {_command_line(data)}")
+            self._now(*self._before_command)
         elif kind == "approved":
             self.step = "build"
             self._line(f"{term.mark('pass')} {escape(event.message)}")
@@ -496,6 +505,32 @@ def _cut(text: str, room: int) -> str:
     if not text[room - 1].isspace() and " " in head[-20:]:
         head = head.rsplit(" ", 1)[0]  # not in the middle of a word
     return head.rstrip(" ,;:.") + "…"
+
+
+def _informational(event: RunEvent) -> bool:
+    """Whether a decision of the run is information, not something a person must look at.
+
+    A review's count of notes, a revert to a better attempt, the context that was read and the move
+    triage chose are the run working as designed. Any other ``strategy`` line says something did not
+    finish or is not known (an agent that stopped, checks that were already failing): those stay warnings.
+    """
+    if event.kind in ("review", "revert"):
+        return True
+    return "move" in event.data or "sources" in event.data
+
+
+def _command_line(data: dict[str, Any]) -> str:
+    """``› npm run test passed · 3m 12s``: a project command the review ran, how it ended and how long it took."""
+    command = escape(str(data.get("command") or data.get("name") or "a project command"))
+    status = str(data.get("status") or "")
+    took = term.duration(float(data.get("seconds") or 0.0))
+    if status == "passed":
+        return f"{term.mark('info')} {command} passed [dim]·[/] {took}"
+    if status == "failed":
+        code = data.get("exit_code")
+        failed = f"failed with exit code {code}" if code is not None else "failed"
+        return f"{term.mark('warn')} {command} {failed} [dim]·[/] {took}"
+    return f"{term.mark('warn')} {command} did not finish [dim]·[/] stopped after {took}"
 
 
 def _count(n: int) -> str:
