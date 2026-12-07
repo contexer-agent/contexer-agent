@@ -49,6 +49,12 @@
   that is not proven has its reason. `runs` never cuts the run id and shows the report from the project;
   `runs --stats` says "part of the cost of 1 run is not known" instead of "1 run with a cost that is not
   known" (`DX-12`).
+- **Setup asks again on a typo, and its messages fit what happened.** `opnai` or `99` at the provider question
+  and an unknown name at the agent question are asked again instead of ending setup; `claude` is taken for
+  `claude-code`, and `--agent` is checked before a key or a model is tried. The proved provider and model are
+  saved before the agent question. `contexer models` says "no key" when none is set instead of "rejected the
+  key", and takes `--base-url`. An Ollama that is not running gets "Start Ollama (`ollama serve`)". `setup
+  --show` names a variable in the environment only when it differs from the saved value (`DX-21`).
 
 ## 0.9.2 — 2026-12-06
 
