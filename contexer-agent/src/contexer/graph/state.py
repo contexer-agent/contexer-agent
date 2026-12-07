@@ -66,6 +66,9 @@ class LoopState(_Always, total=False):
     best: int | None
     best_score: int
     session_id: str | None
+    # What each coding-agent session had used by its last turn, in the agent's own count (USD for Claude Code,
+    # tokens for Codex): a resumed run's new adapter starts from it, so its first turn is charged what it added.
+    session_totals: dict[str, float]
     fresh: bool
     last_signatures: list[str]
     # Checks that failed in exactly the same way as in the attempt before, per attempt.

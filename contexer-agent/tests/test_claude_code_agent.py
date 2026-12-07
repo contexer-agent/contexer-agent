@@ -231,6 +231,46 @@ async def test_a_resumed_turn_is_given_its_budget_on_top_of_what_the_session_spe
     assert args[args.index("--max-budget-usd") + 1] == "3.00"
 
 
+async def test_a_resumed_run_in_a_new_adapter_charges_what_the_session_added_since_its_last_turn(
+    fake_claude: Path, workdir: Path, monkeypatch
+) -> None:
+    """Issue 209: `--resume` starts a new process, and its first turn was charged the session's whole total again."""
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "total")
+    first = ClaudeCodeAgent(executable=str(fake_claude))
+    costs = []
+    session = None
+    for total in ("1.06", "1.21"):
+        monkeypatch.setenv("FAKE_CLAUDE_TOTAL", total)
+        turn = await first.run_turn(workdir, "x", session_id=session, timeout=60)
+        session = turn.session_id
+        costs.append(turn.cost_usd)
+    kept = first.session_totals()
+    assert kept is not None and kept.saved() == {session: pytest.approx(1.21)}
+
+    resumed = ClaudeCodeAgent(executable=str(fake_claude))  # the resumed run's process
+    resumed_totals = resumed.session_totals()
+    assert resumed_totals is not None
+    resumed_totals.carry(kept.saved())
+    monkeypatch.setenv("FAKE_CLAUDE_TOTAL", "1.32")
+    third = await resumed.run_turn(workdir, "x", session_id=session, timeout=60, budget_usd=1.0)
+    costs.append(third.cost_usd)
+
+    assert costs == pytest.approx([1.06, 0.15, 0.11])
+    assert sum(c or 0 for c in costs) == pytest.approx(1.32)  # the session's last total
+    args = json.loads((workdir / "argv.json").read_text(encoding="utf-8"))["args"]
+    assert args[args.index("--max-budget-usd") + 1] == "2.21"  # its cap is on top of what the session spent
+
+
+def test_totals_carried_into_an_adapter_are_what_it_knows_of_those_sessions() -> None:
+    from contexer.agents.base import SessionTotals
+
+    totals = SessionTotals()
+    totals.carry({"s": 1.5, "t": 2.0, "": 9.0, "bad": "x"})  # a state edited by hand
+    assert totals.so_far("s") == pytest.approx(1.5) and totals.so_far("t") == pytest.approx(2.0)
+    assert totals.saved() == {"s": 1.5, "t": 2.0}
+    assert totals.turn_cost("s", "s", 1.75) == pytest.approx(0.25)
+
+
 def test_a_total_lower_than_the_last_is_a_session_that_started_again() -> None:
     from contexer.agents.claude_code import SessionTotals
 

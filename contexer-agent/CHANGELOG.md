@@ -78,6 +78,20 @@
   is kept, so the hand-over still says whether the change happened to fix it; in between, its baseline verdict
   stands in for it and is said as not replayed. The verdict and the "already failing" line are unchanged
   (`COST-10`).
+- **A scripted agent's turns file with a value that is not text is refused with a sentence.** `{"app.js":
+  {"x": 1}}` passed the check and the run ended in "Internal error (TypeError: data must be str, not dict)".
+  The run now stops before it starts and names the file, the key and the turn (`#206`).
+- **`issue build` refuses a coding agent that is not installed with exit code 2, as `run` does.** It exited 3
+  while its other refusals, escalation and budget, exit 2. The sentence posted on the issue
+  is unchanged (`#207`).
+- **`contexer bench --suite repair` checks that the coding agent is installed before the first case.** A missing
+  command failed every case at its first coding turn. It now stops at once with the install command and the
+  agents that are installed, as `run` and `issue build` do (`#208`).
+- **A run resumed in a new process charges its first Claude Code turn what it added.** Each session's last
+  total was kept only in the process, so after `contexer run --resume` the first turn was charged the session's
+  whole `total_cost_usd` again: $1.06 and a stopped turn, then $0.11 more, read $2.38 for $1.32, and `--budget`
+  could stop early. The totals are now kept in the run's checkpoint and carried into the new adapter; Codex's
+  token counts the same way (`#209`).
 
 ## 0.9.2 — 2026-12-06
 

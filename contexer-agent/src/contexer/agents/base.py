@@ -12,7 +12,7 @@ import logging
 import threading
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -159,6 +159,14 @@ class CodingAgentAdapter(ABC):
     def describe(self) -> str:
         return self.name
 
+    def session_totals(self) -> SessionTotals | None:
+        """What each session had used by its last turn, where the agent reports a session's running total.
+
+        A resumed run is a new process with a new adapter: the run keeps these in its state and carries them
+        into the adapter before a turn (issue 209). None: the agent reports each turn on its own.
+        """
+        return None
+
     def close(self) -> None:
         """Release anything the adapter started (servers, sessions)."""
         self.stop()
@@ -233,6 +241,16 @@ class SessionTotals:
     def so_far(self, session: str | None) -> float:
         """What ``session`` had used by its last turn; 0 for a new session or one this adapter has not run."""
         return self._last.get(session, 0.0) if session else 0.0
+
+    def saved(self) -> dict[str, float]:
+        """Every session's total so far, for the run's state."""
+        return dict(self._last)
+
+    def carry(self, totals: Mapping[str, object]) -> None:
+        """Take the totals a run kept from an earlier process. Anything that is not a session and a number is left out."""
+        for session, total in totals.items():
+            if session and isinstance(total, (int, float)) and not isinstance(total, bool):
+                self._last[session] = float(total)
 
     def turn_cost(self, resumed: str | None, session: str | None, total: float | None) -> float | None:
         """The part of ``total`` this turn added. ``resumed``: the session the turn continued (None: a new one)."""

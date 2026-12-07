@@ -392,6 +392,10 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         write_whole(ctx.attempt_dir(n).path / PROMPT_FILE, sent)
         # What the agent does, says and uses while it works is passed on as events, and so is its silence.
         told = TurnEvents(ctx, coder)
+        # A resumed run has a new adapter that knows nothing of the session it continues (issue 209).
+        totals = coder.session_totals()
+        if totals is not None:
+            totals.carry(state.get("session_totals") or {})
         quiet = asyncio.create_task(told.say_when_quiet())
         try:
             turn = await coder.run_turn(
@@ -406,11 +410,13 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         finally:
             quiet.cancel()
         ctx.spent(cost + (turn.cost_usd or 0.0))  # so the agents that run next see it
+        kept = {"session_totals": {**(state.get("session_totals") or {}), **totals.saved()}} if totals is not None else {}
         return {
             "n": n,
             "turn": turn.model_dump(mode="json"),
             "session_id": turn.session_id or state.get("session_id"),
             "cost_usd": cost + (turn.cost_usd or 0.0),
+            **kept,
         }
 
     # -- guard_snapshot: keep what the agent did, and check it left "done" alone -----------
