@@ -50,6 +50,7 @@ def estimate_run(
     has_model: bool,
     drafts_checks: bool,
     review: bool,
+    prove: bool = True,
     plan: bool = True,
     planner_steps: int = _PLANNER_CALLS,
     diagnoser_steps: int = _DIAGNOSER_CALLS,
@@ -60,6 +61,8 @@ def estimate_run(
 ) -> RunEstimate:
     """The ceiling for a run on the graph engine with ``rounds`` repair rounds.
 
+    ``prove`` is the project's ``[review] prove_notes``: False asks no Prover and no Referee, so their
+    calls are not in the ceiling.
     ``price(agent, tokens_in, tokens_out)`` says what an agent's share costs on the model it runs on, or
     None when that is not known; one agent without a price leaves the whole cost unknown. Without it
     the one rate pair prices everything.
@@ -78,8 +81,9 @@ def estimate_run(
     if review:
         for _ in range(2 if rounds else 1):  # the pass, and the pass after the one repair a review may ask for
             uses.append(("reviewer", reviewer_steps, _REVIEWER_TOKENS))
-            uses.append(("reviewer", _PROVER_CALLS, _PROVER_TOKENS))  # counted with the review it belongs to
-            uses.append(("reviewer", _REFEREE_CALLS, _REFEREE_TOKENS))
+            if prove:
+                uses.append(("reviewer", _PROVER_CALLS, _PROVER_TOKENS))  # counted with the review it belongs to
+                uses.append(("reviewer", _REFEREE_CALLS, _REFEREE_TOKENS))
     if price is None and (input_usd_per_mtok is not None or output_usd_per_mtok is not None):
         rate_in, rate_out = input_usd_per_mtok or 0.0, output_usd_per_mtok or 0.0
         price = lambda _agent, tokens_in, tokens_out: (tokens_in * rate_in + tokens_out * rate_out) / 1_000_000  # noqa: E731

@@ -291,6 +291,7 @@ def build(
             turn_timeout=config.agent.turn_timeout,
             silence_timeout=config.agent.silence_timeout,
             command_timeout=config.review.command_timeout,
+            prove_notes=config.review.prove_notes,
             judged_policy=config.gate.judged,
             agent_steps={name: cap for name in RUN_AGENTS if (cap := config.agents.for_agent(name).max_steps)},
         )

@@ -78,6 +78,10 @@
   is kept, so the hand-over still says whether the change happened to fix it; in between, its baseline verdict
   stands in for it and is said as not replayed. The verdict and the "already failing" line are unchanged
   (`COST-10`).
+- **The estimate before a run leaves out the Prover and the Referee when `[review] prove_notes = false`.**
+  Their 10 calls per review were counted whatever the setting, so a project that turned proving off was shown
+  20 more model calls than a run with two repair rounds can make. The run's settings now carry the setting,
+  and `run` and `issue build` read it from `contexer.toml` (`#149`).
 
 ## 0.9.2 — 2026-12-06
 

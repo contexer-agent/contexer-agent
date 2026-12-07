@@ -664,7 +664,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             # Where the work was said to be: the files named here are the ones the change was expected to touch.
             plan="\n".join([state.get("brief", ""), *(" ".join(lead.values()) for lead in state.get("leads", {}).values())]),
             dependency_lookup=dependency_lookup(ctx.project),
-            prove=prove_notes(ctx.project),
+            # The run's settings say it for the estimate; the file is read again here, as it was before.
+            prove=ctx.settings.prove_notes and prove_notes(ctx.project),
             command_timeout=ctx.settings.command_timeout,
             run_dir=ctx.run.path,
             budget=ctx.budget,
