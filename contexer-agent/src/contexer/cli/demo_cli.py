@@ -18,7 +18,7 @@ from contexer.cli.setup_cli import ensure_browser
 from contexer.cli.test_cli import is_interactive
 from contexer.contract import ContractStore
 from contexer.controller import RunSettings
-from contexer.demo import create_demo_project, fixed_app_js
+from contexer.demo import create_demo_project, fixed_app_js, holds_demo
 from contexer.graph import GraphController
 
 
@@ -29,6 +29,7 @@ def demo(
 ) -> None:
     """Create a todo app with a seeded bug, prove its contract, and (with --fix) repair it."""
     console = Console()
+    reused = holds_demo(target)
     try:
         project = create_demo_project(target)
     except FileExistsError as exc:
@@ -40,7 +41,10 @@ def demo(
         "  tasks and the remaining count. Contexer serves the app and runs every check in Chromium.\n"
         "  [dim]No API key and no model are needed.[/]"
     )
-    term.fields(console, [("Created", escape(term.path(project)))])
+    if reused:
+        term.fields(console, [("Reused", f"{escape(term.path(project))} [dim]its app.js is back to the seeded bug[/]")])
+    else:
+        term.fields(console, [("Created", escape(term.path(project)))])
     _browser_for_a_first_run(console)
     result = asyncio.run(run_verification(project, all_contracts=True, console=console))
     report = Path(result.run_dir, "report.html")
