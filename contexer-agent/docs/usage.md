@@ -175,6 +175,13 @@ refused with the command to push it). It uses `GITHUB_TOKEN` or
 your `gh` login; without either it pushes the branch and prints the link that
 opens the pull request.
 
+A push from your account starts your workflows on the branch, with the
+repository's secrets. So a change under `.github/`, or to a contract other
+than the approved one, is committed on the new branch and not pushed: read
+it, then push it yourself. Changed files your CI runs (package scripts,
+dependencies, lockfiles, build files, test configuration, local actions) are
+named at the top of the pull request and in what Contexer prints.
+
 Stopped a run with Ctrl+C? The agent is stopped at once, the project goes back
 to the best attempt (or to how it was), and the unfinished work is kept:
 `contexer restore <run> --stopped` brings it back, `--attempt N` any attempt,
@@ -367,7 +374,9 @@ The action does four things:
 1. Replays every approved contract against the PR's code.
 2. Posts a `contexer/acceptance` commit status that links to the evidence.
 3. Writes a per-check table into the job summary.
-4. Uploads `report.html` as the `contexer-report` artifact.
+4. Uploads `report.html` as the `contexer-report` artifact. Playwright
+   traces stay out of it unless you set `upload-traces: "true"`: a trace
+   holds what a check typed, the cookies and the request bodies.
 
 Make `contexer/acceptance` a required check and nothing merges until the
 behaviour is proven. This repository runs the action on its own todo fixture
@@ -397,7 +406,22 @@ token that can only read. A second job, which holds the write token and runs
 nothing from the repository, checks the change, pushes it and opens the pull
 request. This two-job workflow has not been run on GitHub yet.
 
-The workflow file explains its two settings: the model key as a repository
-secret (`OPENROUTER_API_KEY` works with free models), and allowing GitHub
-Actions to create pull requests. Locally, `contexer issue draft 42` and
-`contexer issue build 42 --by <login>` do the same steps.
+**Your CI on that pull request would run code nobody has read.** The checks
+are approved, the code is not. The publish job pushes with the job's own
+token, which starts no workflow: keep it so. A personal or app token there
+makes the push and the pull request start your `push` and `pull_request`
+workflows, and unlike a pull request from a fork they get the repository's
+secrets. They would run the agent's unreviewed change with them. Contexer
+refuses a change to `.github/` or to another contract, but a workflow runs
+more than its own file: package scripts, dependencies, lockfiles, Makefiles,
+test configuration and local actions. Those are not refused; Contexer names
+them in the pull request and on the issue. To run your CI on the pull
+request, read the change first, then close and reopen it. Keep the secrets
+that matter in an environment with required reviewers, so a job waits for a
+person before it gets them.
+
+The workflow file explains its settings: the model key as a repository
+secret (`OPENROUTER_API_KEY` works with free models), allowing GitHub Actions
+to create pull requests, and the token the publish job pushes with. Locally,
+`contexer issue draft 42` and `contexer issue build 42 --by <login>` do the
+same steps.

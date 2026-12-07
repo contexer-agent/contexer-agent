@@ -295,6 +295,31 @@ def test_the_issue_action_leaves_its_work_as_an_artifact_only_when_asked() -> No
     assert 'if [ "$CONTEXER_HAND_OVER" = "true" ]; then args+=(--hand-over "$RUNNER_TEMP/contexer-hand-over"); fi' in run["run"]
 
 
+def _flat(text: str) -> str:
+    return " ".join(text.replace("#", " ").split())
+
+
+def test_the_token_advice_says_what_a_personal_token_on_the_publish_job_starts() -> None:
+    """A personal or app token makes the push and the pull request start the repository's own workflows. They
+    have its secrets and run the agent's change before anyone has read it. The advice used to recommend one,
+    so that CI would run; it now says what one starts."""
+    usage = (REPO / "contexer-agent" / "docs" / "usage.md").read_text(encoding="utf-8")
+    texts = {
+        "issue/publish/action.yml": _action("issue", "publish")["inputs"]["github-token"]["description"],
+        "issue/action.yml": _action("issue")["inputs"]["github-token"]["description"],
+        "init_cli.ISSUES_WORKFLOW": init_cli.ISSUES_WORKFLOW,
+        "docs/usage.md": usage.split("## Hand it issues", 1)[1].split("\n## ", 1)[0],
+    }
+    for name, text in texts.items():
+        flat = _flat(text)
+        assert "personal or app token" in flat, name
+        assert "workflows" in flat and "secrets" in flat and "unreviewed" in flat, name
+        assert "pass a personal or app token for that" not in flat, name
+        assert "To have your CI and the acceptance gate run on them" not in flat, name
+    for name in ("init_cli.ISSUES_WORKFLOW", "docs/usage.md"):
+        assert "required reviewers" in _flat(texts[name]), name
+
+
 def test_init_writes_the_two_job_workflow(tmp_path: Path) -> None:
     (tmp_path / "index.html").write_text("<html></html>", encoding="utf-8")
     result = CliRunner().invoke(app, ["init", "--dir", str(tmp_path), "--repo-root", str(tmp_path), "--issues"])

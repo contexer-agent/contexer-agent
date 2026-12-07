@@ -1,9 +1,11 @@
 """A small GitHub REST client for issues, pull requests and comments.
 
-The token comes from ``CONTEXER_GITHUB_TOKEN`` (a personal or app token, so
-the pull requests Contexer opens in Actions trigger other workflows), then
-``GITHUB_TOKEN`` or ``GH_TOKEN``, else from the GitHub CLI's own login
-(``gh auth token``), so a developer who already uses ``gh`` needs nothing more.
+The token comes from ``CONTEXER_GITHUB_TOKEN``, then ``GITHUB_TOKEN`` or
+``GH_TOKEN``, else from the GitHub CLI's own login (``gh auth token``), so a
+developer who already uses ``gh`` needs nothing more. In Actions the job's own
+token is the safe one: what it pushes and opens starts no workflow. A personal
+or app token starts the repository's workflows on the agent's unreviewed
+change, with its secrets (docs/architecture.md, section 17).
 """
 
 from __future__ import annotations

@@ -17,8 +17,10 @@ inputs:
     default: contexer
   github-token:
     description: >-
-      Token that comments, pushes the branch and opens the pull request. Pull requests opened with
-      the default token do not start other workflows; pass a personal or app token for that.
+      Token that comments, pushes the branch and opens the pull request. Keep the default: it starts
+      no workflow. A personal or app token here makes the push and the pull request start this
+      repository's push and pull_request workflows, and they run the agent's unreviewed change (its
+      package scripts, dependencies and build files included) with the repository's secrets.
     default: ${{ github.token }}
   python-version:
     description: Python used to run Contexer.

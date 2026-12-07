@@ -78,3 +78,6 @@ a test environment that holds no real secret. The details are in
   prints and shows can reach the model provider.
 - Keep keys in the environment or `~/.contexer/`, not in the repository.
 - Give CI the smallest GitHub token permissions the workflow needs.
+- In the issue workflow, keep the job's own token on the publish job. A
+  personal or app token there makes the pull request's CI run the agent's
+  unreviewed change with the repository's secrets.

@@ -29,9 +29,11 @@ inputs:
     default: "false"
   github-token:
     description: >-
-      Token that comments, pushes the branch and opens the pull request. Pull requests opened with
-      the default token do not start other workflows; pass a personal or app token for that.
-      With hand-over it only reads: give the write token to the issue/publish action instead.
+      Token that comments, pushes the branch and opens the pull request. Keep the default: it starts
+      no workflow. A personal or app token here makes the push and the pull request start this
+      repository's push and pull_request workflows, and they run the agent's unreviewed change with
+      the repository's secrets. With hand-over it only reads: give the write token to the
+      issue/publish action instead.
     default: ${{ github.token }}
   python-version:
     description: Python used to run Contexer.
@@ -39,6 +41,11 @@ inputs:
   node-version:
     description: Node.js for JavaScript apps and the coding agents.
     default: "22"
+  upload-traces:
+    description: >-
+      "true" uploads the Playwright traces with the evidence. A trace holds what a check typed, the cookies
+      and the request bodies, and anyone who can read the workflow run can download the artifact.
+    default: "false"
 
 outputs:
   command:
@@ -129,10 +136,13 @@ runs:
         if-no-files-found: ignore
         overwrite: true
 
+    # Traces stay out unless asked: the second line excludes them, and is empty (so skipped) with upload-traces "true".
     - if: always() && steps.plan.outputs.command != 'ignore'
       name: Upload evidence report
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:
         name: contexer-report-issue-${{ github.event.issue.number }}-${{ github.run_attempt }}
-        path: ${{ inputs.working-directory }}/.contexer/runs/
+        path: |
+          ${{ inputs.working-directory }}/.contexer/runs/
+          ${{ inputs.upload-traces != 'true' && format('!{0}/.contexer/runs/**/*.trace.zip', inputs.working-directory) || '' }}
         if-no-files-found: ignore

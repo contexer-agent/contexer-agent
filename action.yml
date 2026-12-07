@@ -2,7 +2,7 @@ name: Contexer acceptance gate
 description: >-
   Replay a project's approved acceptance contracts in a real browser and block the
   merge when behaviour regresses. Posts a contexer/acceptance commit status and
-  uploads an evidence report (screenshots, traces, expected vs actual).
+  uploads an evidence report (screenshots, expected vs actual).
 author: murtuza777
 branding:
   icon: check-circle
@@ -24,6 +24,11 @@ inputs:
   python-version:
     description: Python used to run Contexer.
     default: "3.12"
+  upload-traces:
+    description: >-
+      "true" uploads the Playwright traces with the evidence. A trace holds what a check typed, the cookies
+      and the request bodies, and anyone who can read the workflow run can download the artifact.
+    default: "false"
 
 outputs:
   outcome:
@@ -84,10 +89,13 @@ runs:
         echo "outcome=$outcome" >> "$GITHUB_OUTPUT"
         exit $code
 
+    # Traces stay out unless asked: the second line excludes them, and is empty (so skipped) with upload-traces "true".
     - name: Upload evidence report
       if: always()
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: contexer-report
-        path: ${{ inputs.working-directory }}/.contexer/runs/
+        path: |
+          ${{ inputs.working-directory }}/.contexer/runs/
+          ${{ inputs.upload-traces != 'true' && format('!{0}/.contexer/runs/**/*.trace.zip', inputs.working-directory) || '' }}
         if-no-files-found: ignore

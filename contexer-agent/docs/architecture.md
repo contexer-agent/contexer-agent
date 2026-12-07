@@ -318,8 +318,14 @@ uncaught exceptions. This text goes to the person and to the repair prompt.
   browser (`browser/tools.py`) and the first look at the app
   (`observer/playwright.py`) use the same rule.
 - Evidence: a JPEG screenshot per check (quality 70); a trace only when
-  `trace != "off"`, and never for a signed-in check unless `trace == "on"`,
-  because a trace records the session cookie.
+  `trace != "off"`, and never for a signed-in check or a check that names a
+  `${NAME}` value unless `trace == "on"`. A trace records each action's
+  parameters (the value `fill` typed), every input's value in its DOM
+  snapshots, password fields included, and the requests with their headers
+  and bodies: the session cookie, and the password a check that signs in by
+  its own steps sends. `action.yml` and `issue/action.yml` leave
+  `*.trace.zip` out of the artifact they upload unless `upload-traces` is
+  `"true"`.
 
 ### Sign-in (`[auth]`)
 
@@ -1911,10 +1917,12 @@ the workflow run. In Actions it also writes a per-check markdown table to
 
 `GitHubClient` (httpx, API version 2022-11-28): issues, issue comments (paged,
 100 per page), comment edits, collaborator permission, and pull requests. The
-token comes from `CONTEXER_GITHUB_TOKEN` (a personal or app token, so pull
-requests Contexer opens in Actions start other workflows), `GITHUB_TOKEN`,
-`GH_TOKEN`, then `gh auth token`. The repository comes from
-`GITHUB_REPOSITORY`, else the `origin` remote URL.
+token comes from `CONTEXER_GITHUB_TOKEN`, `GITHUB_TOKEN`, `GH_TOKEN`, then
+`gh auth token`. In Actions the job's own token is the one to use: a push or
+a pull request made with it starts no workflow. A personal or app token
+makes Contexer's push and pull request start the repository's workflows,
+which run the agent's unreviewed change with its secrets (§17). The
+repository comes from `GITHUB_REPOSITORY`, else the `origin` remote URL.
 
 ### Pull-request hand-off (`github/handoff.py`)
 
@@ -1954,9 +1962,18 @@ tampered or cancelled, and only when files changed:
    identity `Contexer
    <contexer@users.noreply.github.com>` only when git has none. A failing
    pre-commit hook leaves the changes staged and says so.
-4. Push with `--set-upstream` (`GIT_TERMINAL_PROMPT=0`); in Actions the token
-   is passed as an `http.<server>/.extraheader`, so nothing is stored in
-   `.git/config`.
+4. Before the push, the staged change is read back (`git diff-index --raw`)
+   and given to `patch_problems`, the rules the issue workflow's publish job
+   applies to a patch: a path under `.github/`, a contract other than the
+   approved one, a symbolic link or a submodule is committed and not pushed,
+   and the note says why, as for a secret the scan finds. `runs_in_ci.py`
+   names the changed files CI runs (dependency manifests, lockfiles, the
+   package scripts and dependencies a `package.json` adds or changes,
+   install settings, build files, test configuration that runs as code,
+   local actions, other CI files): they are in the note and near the top of
+   the description. Then push with `--set-upstream`
+   (`GIT_TERMINAL_PROMPT=0`); in Actions the token is passed as an
+   `http.<server>/.extraheader`, so nothing is stored in `.git/config`.
 5. Open the pull request: ready for review when the run succeeded, a draft
    otherwise, and also a draft when the run succeeded but the review holds
    a high-severity note of any kind (from the scan or from the model); where drafts are not supported, a normal one titled
@@ -2068,7 +2085,10 @@ sequenceDiagram
   when the contract in it does not hold the approved checks and approval,
   when it is over 5 MB or adds a secret; then committed with `commit-tree`
   and pushed by id. No file of the change is written to that job's checkout
-  and no hook runs. What the first job says about the checks (passed or
+  and no hook runs. The changed files CI runs (`runs_in_ci.py`) are named in
+  the pull request and in the issue's comment. It pushes with the token the
+  publish action is given, by default the job's own, which starts no
+  workflow. What the first job says about the checks (passed or
   not) is shown as reported: the second job cannot replay them. There is no
   status comment while the build runs, one when it has ended.
 
@@ -2312,9 +2332,10 @@ provider's bare error.
 | The agent moves the goalposts | Contracts are hashed at approval; Claude Code and OpenCode are denied edits to `.contexer/**` (Codex has no per-path rule); the controller compares the contract files after every turn, puts them back and ends the run `tampered`; a modified contract never runs as approved |
 | The agent's claim is taken as proof | Only Contexer's own browser checks decide; changed files come from the shadow diff |
 | An attempt makes things worse | Every attempt is snapshotted; worse attempts are reverted; the run ends on the best attempt or the baseline |
-| Secrets leak into evidence or prompts | `${NAME}` values and password fields are masked in snapshots, `result.json`, `report.html` and repair prompts; the dev server's log, the task of every agent and what its tools return are masked for the `[auth]` password, the known key variables and three key shapes, and for nothing else (§ Masking: an app's own secrets under other names are not recognised); signed-in checks keep no trace unless `--trace on`; the browser session lives only in memory |
+| Secrets leak into evidence or prompts | `${NAME}` values and password fields are masked in snapshots, `result.json`, `report.html` and repair prompts; the dev server's log, the task of every agent and what its tools return are masked for the `[auth]` password, the known key variables and three key shapes, and for nothing else (§ Masking: an app's own secrets under other names are not recognised); a trace keeps typed values, every input's value, cookies and request bodies, so signed-in checks and checks that type a `${NAME}` value keep no trace unless `--trace on`, and the two Actions upload no trace unless `upload-traces` is `"true"`; the browser session lives only in memory |
 | Keys leak | Keys live in `~/.contexer/credentials.toml` (0600 on POSIX), never in a project; masked in output; discovery errors never echo the key |
-| Issue text steers the agent (prompt injection) | A person with write access approves the checks first; the agent gets no GitHub or Actions token in its environment; the issue workflow checks out without stored credentials; only Contexer pushes, with the token passed per command |
+| Issue text steers the agent (prompt injection) | A person with write access approves the checks first; the agent gets no GitHub or Actions token in its environment; the issue workflow checks out without stored credentials; only Contexer pushes, with the token passed per command. The approval covers the checks, not the code the agent writes: see the next row |
+| The pushed change runs in CI before anyone reads it | A branch Contexer pushes to the repository is not a fork's: pushed with a token that starts workflows (a person's own, a personal or app token), its `push` and `pull_request` workflows run the agent's change with the repository's secrets. The issue workflow pushes with the job's own token, which starts none, and the actions, the workflow `init` writes and `docs/usage.md` say what a personal token starts. `hand_off` and `publish_patch` refuse a change under `.github/` or to another contract (`patch_problems`). Package scripts, dependencies, lockfiles, build files, test configuration and local actions are not refused: `runs_in_ci.py` names them in the pull request and on the issue. Not covered: a workflow a person starts on the branch runs whatever it holds |
 | Someone forges an approval | The workflow runs only for owners, members and collaborators; Contexer checks the approver's write access through the API; only the bot's own draft comment counts |
 | Something the agent left runs inside Contexer's own git | Snapshot git passes `core.hooksPath`, `core.fsmonitor` and no external diff on the command line. `github/handoff.py` notes a digest of `.git/config` and of every hook where git looks for them (`plan_handoff`, before any agent runs): a changed config stops the hand-off, a changed hook is not run, every call but the push has no repository token in its environment, and in Actions no hook runs |
 | A `.env` file steers Contexer | `config/project.py: load_env_file` is the only loader. Names that steer git, GitHub, proxies, certificates and interpreters are refused; an endpoint is taken only with its key from the same file |
