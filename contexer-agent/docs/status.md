@@ -5,7 +5,8 @@ front page until 2026-11-28; the front page now carries a summary.
 
 ## What works today
 
-Version 0.9.2. What works today, with about 2,300 tests and CI:
+Version 0.9.2, and the fixes on `main` since (under "Unreleased" in the
+[changelog](../CHANGELOG.md)). What works today, with about 2,500 tests and CI:
 
 - **`contexer test`**: an agent uses the running app against what you said
   it should do; every finding is replayed by code; a fix prompt names the
@@ -15,8 +16,9 @@ Version 0.9.2. What works today, with about 2,300 tests and CI:
   failures go back with what the browser saw; an attempt that makes things
   worse is undone; the diff of a passing run is read once. It can wait for
   an answer, be stopped with Ctrl+C, and continue with `--resume`.
-- **Seven agents of Contexer's own**, on any of 16 providers with your key:
-  Intent, Planner, Tester, Challenger, Triage, Diagnoser and Reviewer. None of them decides
+- **Nine agents of Contexer's own**, on any of 16 providers with your key:
+  Intent, Planner, Tester, Challenger, Triage, Diagnoser and Reviewer, and
+  after a review that left notes the Prover and the Referee. None of them decides
   whether the work is done. With no model configured, fixed rules decide
   each next step and the run still works.
 - **Limits you set**: repair rounds, one budget in dollars for the coding
@@ -83,9 +85,9 @@ In order (the full list is in [the roadmap](production/roadmap.md) and the
 
 | Next | What it is for |
 | --- | --- |
-| The agent set-up run in Codex and OpenCode | `contexer init --agent` is built (the agent calls Contexer itself and is told what failed); it has been run in Claude Code only |
+| The agent set-up run in Codex | `contexer init --agent` is built (the agent calls Contexer itself and is told what failed); it has been run in Claude Code and in OpenCode 1.4.3 (MCP and the plugin), not in Codex |
 | A trace in the pull request | Something a reviewer can open without your machine. The screenshots are built (`--pr --screenshots`); a trace is never pushed |
-| More agents, each measured before it ships | An access prober. The regression guard, the dependency checker and the scope guard are built |
+| More agents, each measured before it ships | A check of one signed-in account reading another's data, which needs a second test account. The access prober for signed-out visitors is built (`contexer verify --all --probe`, advice only), as are the regression guard, the dependency checker and the scope guard |
 
 How 0.5.0 was built, phase by phase with tickets and results:
 [0](agentic/phase-0.md),
