@@ -151,6 +151,13 @@ def run_reset(
     except OSError as exc:
         return f"`{command}` could not start: {exc}"
     if proc.returncode != 0:
-        tail = proc.stdout.decode("utf-8", errors="replace").strip()[-300:]
-        return f"`{command}` exited with code {proc.returncode}" + (f": {tail}" if tail else "")
+        said = _first_lines(proc.stdout.decode("utf-8", errors="replace"))
+        return f"`{command}` exited with code {proc.returncode}" + (f": {said}" if said else "")
     return None
+
+
+def _first_lines(output: str, lines: int = 4, chars: int = 400) -> str:
+    """The first lines a failed command printed: npm, a shell and most tools say why first, and then a long log."""
+    kept = [line.strip() for line in output.strip().splitlines() if line.strip()][:lines]
+    text = " | ".join(kept)
+    return text if len(text) <= chars else text[: chars - 3] + "..."

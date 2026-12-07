@@ -248,7 +248,8 @@ class DevServer:
                         return moved
                 time.sleep(0.5)
         raise DevServerError(
-            f"`{self.plan.display}` did not answer on port {self.plan.port} within {self.plan.ready_timeout:.0f}s",
+            f"`{self.plan.display}` did not answer on port {self.plan.port} within {self.plan.ready_timeout:.0f}s"
+            + (f" ({self.plan.port_hint})" if self.plan.port_hint else ""),
             self.log_tail(),
         )
 

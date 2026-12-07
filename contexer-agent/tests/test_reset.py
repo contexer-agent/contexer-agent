@@ -127,3 +127,31 @@ def test_a_failing_reset_blocks_the_checks_without_refuting_them(todo_app: Path)
     assert code == 2 and result.decision.outcome == "needs_action"
     assert result.decision.refuted == 0
     assert any("[app] reset" in r and "cannot reach the database" in r for r in result.decision.reasons)
+
+
+def test_the_reason_a_reset_failed_is_the_first_lines_of_what_it_printed(tmp_path: Path) -> None:
+    """REL-26: only the last 300 characters were kept, and npm says why in its first line."""
+    (tmp_path / "bad.py").write_text(
+        "print('npm error Missing script: \"db:reset\"')\n"
+        "for n in range(40): print(f'npm error at line {n} of a long log')\n"
+        "raise SystemExit(1)\n",
+        encoding="utf-8",
+    )
+    problem = run_reset(f"{PYTHON} bad.py", tmp_path)
+    assert problem is not None and 'Missing script: "db:reset"' in problem
+    assert len(problem) < 700
+
+
+def test_a_replay_stops_at_the_first_reset_that_fails_and_says_it_once(todo_app: Path) -> None:
+    """REL-26: the same reset failure was run and printed once per check."""
+    (todo_app / "reset.py").write_text(
+        "open('tries.txt', 'a').write('x')\nprint('cannot reach the database'); raise SystemExit(1)\n", encoding="utf-8"
+    )
+    (todo_app / "contexer.toml").write_text(f"[app]\nreset = '{PYTHON} reset.py'\n", encoding="utf-8")
+    code, result = _replay(todo_app)
+
+    assert code == 2 and result.decision.refuted == 0
+    checks = sum(len(o.verification.criteria_results) for o in result.contracts if o.verification)
+    assert checks > 1
+    assert (todo_app / "tries.txt").read_text() == "x"  # run once, not once per check
+    assert sum("cannot reach the database" in r for r in result.decision.reasons) == 1

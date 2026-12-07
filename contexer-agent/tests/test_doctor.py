@@ -276,3 +276,14 @@ def test_the_whole_doctor_is_ready_with_a_warning_that_names_the_provider(tmp_pa
 
     assert result.exit_code == 0, result.output  # a warning: replaying approved checks needs no model
     assert "ollama · llama3" in out and "could not reach Ollama (local) at http://localhost:11434/v1" in out
+
+
+def test_doctor_warns_about_a_start_command_with_no_port(tmp_path: Path) -> None:
+    """REL-26: `start = "node server.js 3987"` was waited on at a free port for the whole ready_timeout, each turn."""
+    (tmp_path / "contexer.toml").write_text('[app]\nstart = "node server.js 3987"\n', encoding="utf-8")
+    result = CliRunner().invoke(app, ["doctor", "--dir", str(tmp_path)])
+    shown = _flat(result.output)
+    assert "{port}" in shown and "[app] port" in shown
+
+    (tmp_path / "contexer.toml").write_text('[app]\nstart = "node server.js 3987"\nport = 3987\n', encoding="utf-8")
+    assert "{port}" not in _flat(CliRunner().invoke(app, ["doctor", "--dir", str(tmp_path)]).output)

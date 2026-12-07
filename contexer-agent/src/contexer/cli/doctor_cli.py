@@ -189,6 +189,8 @@ def project_findings(project: Path) -> list[Finding]:
             if plan.install_argv and not (project / "node_modules").is_dir():
                 install = f" (after `{' '.join([Path(plan.install_argv[0]).stem, *plan.install_argv[1:]])}`)"
             findings.append(Finding("App", "ok", f"{project.name}: starts with `{plan.display}`{install}"))
+            if plan.port_hint:
+                findings.append(Finding("App port", "warn", plan.port_hint[0].upper() + plan.port_hint[1:] + "."))
         except StartPlanError as exc:
             findings.append(
                 Finding("App", "fail", str(exc), 'Add [app] start = "<command with {port}>" to contexer.toml')
