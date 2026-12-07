@@ -32,7 +32,8 @@ nullable, no extra properties; see ``wire_schema``). What comes back is still
 read tolerantly: a null for a field that does not take one means its default.
 
 The last step is for the answer: before the last model call an agent with
-tools is told so, and that call offers only ``submit`` (see ``_last_step``).
+tools is told so, and that call offers only ``submit`` (see ``_last_step``). An agent
+with ``hand_in_at_tokens`` gets the same last call once its calls have carried that many tokens.
 
 When the conversation nears the model's context window, the content of old
 tool results (page snapshots, mostly) is replaced by a one-line note. See
@@ -124,6 +125,10 @@ class AgentSpec:
     max_steps: int = 30
     timeout: float = 600.0
     max_output_tokens: int = 4096
+    # Once its calls have carried this many tokens (in and out), the next call is its last: told so, and
+    # offered only `submit`, as at its step cap. Each call sends the whole conversation again, so a model
+    # that reads on costs more with every step. None: the step cap alone decides.
+    hand_in_at_tokens: int | None = None
 
 
 @dataclass
@@ -156,6 +161,8 @@ class AgentResult:
     text_fallback_calls: int = 0
     # Old tool results whose content was replaced by a note because the conversation neared the model's window.
     dropped_results: int = 0
+    # Why its last call offered only `submit`: its step cap, or its token mark (``hand_in_at_tokens``); '' when neither.
+    told_to_hand_in: Literal["", "steps", "tokens"] = ""
     # agents/<name>.jsonl in the run folder; None when there is no run folder.
     transcript: Path | None = None
     messages: list[BaseMessage] = field(default_factory=list, repr=False)
@@ -307,8 +314,14 @@ class _Run:
                 result.error = f"{spec.name} stopped: {spent}"
                 return
             result.steps += 1
+            # Past its token mark the call is its last too: what it read is handed in, not read further.
+            mark = spec.hand_in_at_tokens
+            over = mark is not None and result.tokens_in + result.tokens_out >= mark
             # The last call an agent with tools is allowed is for its answer (see `_last_step`).
-            bound = self._last_step() if result.steps == spec.max_steps and self.tools else self.bound
+            last = (result.steps == spec.max_steps or over) and bool(self.tools)
+            if last:
+                result.told_to_hand_in = "steps" if result.steps == spec.max_steps else "tokens"
+            bound = self._last_step() if last else self.bound
             self._drop_old_results()
             called = time.monotonic()
             # OpenAI and Azure: this agent's own cache route. Asked at every step, because a model whose
@@ -357,6 +370,12 @@ class _Run:
             )
             self._trace_model(called, reply)
             if await self._handle(reply):
+                return
+            if over:
+                result.error = (
+                    f"{spec.name} was told to hand in after {mark:,} tokens and stopped after {result.steps} step(s) "
+                    "without handing in an answer"
+                )
                 return
         result.error = f"{spec.name} used all {spec.max_steps} steps without handing in an answer"
 

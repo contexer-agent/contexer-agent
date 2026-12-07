@@ -154,6 +154,7 @@ def _estimate(
         has_model=has_model,
         drafts_checks=drafts_checks,
         review=settings.review,
+        prove=settings.prove_notes,
         plan=settings.plan,
         planner_steps=settings.agent_steps.get("planner", 12),
         diagnoser_steps=settings.agent_steps.get("diagnoser", 15),

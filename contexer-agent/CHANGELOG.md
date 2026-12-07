@@ -92,6 +92,18 @@
   whole `total_cost_usd` again: $1.06 and a stopped turn, then $0.11 more, read $2.38 for $1.32, and `--budget`
   could stop early. The totals are now kept in the run's checkpoint and carried into the new adapter; Codex's
   token counts the same way (`#209`).
+- **The estimate before a run leaves out the Prover and the Referee when `[review] prove_notes = false`.**
+  Their 10 calls per review were counted whatever the setting, so a project that turned proving off was shown
+  20 more model calls than a run with two repair rounds can make. The run's settings now carry the setting,
+  and `run` and `issue build` read it from `contexer.toml` (`#149`).
+- **The Prover hands in before it reads its way through 65,000 tokens.** On a real app it was asked about
+  notes on a page and a database query, read files until its 8 steps ran out and handed in no test. A note on
+  a file the path alone says no unit test reaches (a page, a route, a migration, SQL, a stylesheet, a template)
+  is no longer offered; the prompt makes an empty list the first and cheapest answer; and once its calls have
+  carried 24,000 tokens the next call is its last, with only `submit` offered. A Prover that reads on in the
+  tests now stops after 4 calls and 36,400 tokens instead of 8 and 72,800. The run says what it spent, and
+  that no test was handed in so no note is proven; a test handed in at the mark is run and read again like
+  any other. Its tokens count against the run's budget as before (`#154`).
 
 ## 0.9.2 — 2026-12-06
 

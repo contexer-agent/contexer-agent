@@ -670,7 +670,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             # Where the work was said to be: the files named here are the ones the change was expected to touch.
             plan="\n".join([state.get("brief", ""), *(" ".join(lead.values()) for lead in state.get("leads", {}).values())]),
             dependency_lookup=dependency_lookup(ctx.project),
-            prove=prove_notes(ctx.project),
+            # The run's settings say it for the estimate; the file is read again here, as it was before.
+            prove=ctx.settings.prove_notes and prove_notes(ctx.project),
             command_timeout=ctx.settings.command_timeout,
             run_dir=ctx.run.path,
             budget=ctx.budget,
@@ -678,6 +679,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             secrets=ctx.secrets(),
             on_command=ctx.command_event,
         )
+        if found.prover is not None and (spent := found.prover.describe()):
+            ctx.event("strategy", spent)  # what was spent on proving the notes, and whether anything was handed in
         # A project command may write files (a formatter, a snapshot test). What passed is the snapshot.
         if ctx.shadow.changed_paths(passed, ctx.shadow.snapshot()):
             ctx.shadow.restore(passed)
