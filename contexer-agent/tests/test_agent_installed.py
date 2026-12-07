@@ -133,6 +133,42 @@ def test_building_an_issue_with_an_agent_that_is_not_installed_says_so_on_the_is
     assert fake.pulls == [] and not ContractStore(root).exists("todo-basics")  # nothing approved, nothing built
 
 
+def test_the_repair_bench_with_an_agent_that_is_not_installed_stops_before_the_first_case(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It failed case by case, each at its first coding turn."""
+    import contexer.bench.repair as repair
+
+    machine_with(monkeypatch, "claude")
+    monkeypatch.setattr(repair, "run_repair_bench", lambda *_a, **_k: pytest.fail("a case was started"))
+    monkeypatch.setattr(run_cli, "crew_model", lambda *_a, **_k: pytest.fail("a model was asked for"))
+    (tmp_path / "fixtures").mkdir()
+
+    result = CliRunner().invoke(cli, ["bench", "--suite", "repair", "--fixtures", str(tmp_path / "fixtures"), "--agent", "codex"])
+    out = _plain(result.output.replace("│", " "))  # typer's error box
+    assert result.exit_code == 2, result.output
+    assert "codex, the coding agent chosen with --agent, is not installed: there is no `codex` command on the PATH" in out
+    assert "npm i -g @openai/codex" in out and "--agent claude-code" in out
+    assert "Traceback" not in result.output
+
+
+def test_the_repair_bench_with_an_installed_agent_goes_past_the_check(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import contexer.bench.repair as repair
+
+    machine_with(monkeypatch, "codex")
+
+    def started(*_a: Any, **_k: Any) -> None:
+        raise RuntimeError("the first case started")
+
+    monkeypatch.setattr(repair, "run_repair_bench", started)
+    monkeypatch.setattr(run_cli, "crew_model", lambda *_a, **_k: None)
+    (tmp_path / "fixtures").mkdir()
+
+    result = CliRunner().invoke(cli, ["bench", "--suite", "repair", "--fixtures", str(tmp_path / "fixtures"), "--agent", "codex"])
+    assert "not installed" not in _plain(result.output)
+    assert isinstance(result.exception, RuntimeError) and "first case started" in str(result.exception)
+
+
 def _agent_finding(project: Path) -> Finding | None:
     return next((f for f in project_findings(project) if f.area == "Coding agent"), None)
 

@@ -84,6 +84,9 @@
 - **`issue build` refuses a coding agent that is not installed with exit code 2, as `run` does.** It exited 3
   while its other refusals, escalation and budget, exit 2. The sentence posted on the issue
   is unchanged (`#207`).
+- **`contexer bench --suite repair` checks that the coding agent is installed before the first case.** A missing
+  command failed every case at its first coding turn. It now stops at once with the install command and the
+  agents that are installed, as `run` and `issue build` do (`#208`).
 
 ## 0.9.2 — 2026-12-06
 
