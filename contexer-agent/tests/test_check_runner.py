@@ -171,16 +171,17 @@ async def test_clean_page_passes_no_errors(app_url: str, runner: CheckRunner) ->
 
 
 @pytest.mark.anyio
-async def test_a_missing_script_of_the_app_fails_no_errors_only_where_a_4xx_counts(tmp_path: Path) -> None:
-    # A 4xx is often the app working (a 401 for a visitor), so by default only the app's own 5xx counts (#211).
+async def test_a_missing_script_of_the_app_fails_no_errors_unless_requests_are_off(tmp_path: Path) -> None:
+    # A 4xx of a fetch is often the app working (a 401 for a visitor), so by default it does not count (#211).
+    # The app's own script or stylesheet missing is never the app working: no page can handle it.
     (tmp_path / "index.html").write_text('<html><head><script src="/app.js"></script></head><body>x</body></html>')
     runtime = check({"expect": [{"kind": "no_errors"}]})
     with StaticAppServer(tmp_path) as server:
         [default] = await CheckRunner(expect_timeout=1.0).run(server.url, [("crit-runtime", runtime)])
-        [strict] = await CheckRunner(expect_timeout=1.0, network_errors="own-4xx-5xx").run(server.url, [("crit-runtime", runtime)])
-    assert default.passed, default.summary()
-    assert not strict.passed
-    assert "GET /app.js 404" in strict.outcomes[0].actual
+        [off] = await CheckRunner(expect_timeout=1.0, network_errors="off").run(server.url, [("crit-runtime", runtime)])
+    assert not default.passed
+    assert "GET /app.js 404" in default.outcomes[0].actual
+    assert off.passed, off.summary()
 
 
 class _FakeConsoleMessage:

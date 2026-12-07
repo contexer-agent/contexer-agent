@@ -289,6 +289,23 @@ def test_which_responses_count(url: str, status: int, mode: Any, said: str | Non
 
 
 @pytest.mark.parametrize(
+    ("url", "kind", "mode", "said"),
+    [
+        ("http://127.0.0.1:5173/app.js", "script", "own-5xx", "GET /app.js 404"),  # no page can handle its own script missing
+        ("http://127.0.0.1:5173/style.css", "stylesheet", "own-5xx", "GET /style.css 404"),
+        ("http://127.0.0.1:5173/api/me", "fetch", "own-5xx", None),  # a fetch's 4xx can be the app working
+        ("http://127.0.0.1:5173/logo.png", "image", "own-5xx", None),
+        ("https://cdn.example.com/lib.js", "script", "own-5xx", None),  # another origin never counts
+        ("http://127.0.0.1:5173/app.js", "script", "off", None),
+    ],
+)
+def test_the_apps_own_script_or_stylesheet_missing_counts_by_default(url: str, kind: str, mode: Any, said: str | None) -> None:
+    from contexer.observer.network import response_error
+
+    assert response_error("GET", url, 404, APP, mode, kind) == said
+
+
+@pytest.mark.parametrize(
     ("url", "failure", "mode", "said"),
     [
         ("http://127.0.0.1:5173/api/save", "net::ERR_EMPTY_RESPONSE", "own-5xx", "POST /api/save failed (net::ERR_EMPTY_RESPONSE)"),

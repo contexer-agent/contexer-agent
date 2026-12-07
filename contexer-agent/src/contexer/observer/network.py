@@ -8,7 +8,8 @@ handles a 401 for a visitor, a blocked analytics script and a third-party reques
 ``[checks] network_errors`` in ``contexer.toml``:
 
 * ``own-5xx`` (the default): a response with a 5xx status, or a request that failed outright, to the app's own
-  origin;
+  origin, and the app's own script or stylesheet answered with a 4xx (no page can handle that: a missing
+  ``/app.js`` is the app broken, where a 401 from ``/api/me`` can be the app working);
 * ``own-4xx-5xx``: those, and a response with a 4xx status from the app's own origin;
 * ``off``: no request counts.
 
@@ -34,6 +35,8 @@ DEFAULT_NETWORK_ERRORS: NetworkErrors = "own-5xx"
 
 # Requests whose answer says nothing about whether the application works.
 IGNORED_PATH_SUFFIXES = ("/favicon.ico",)
+# What the page is built from: a 4xx for one of these from the app's own origin is never the app working.
+_OWN_ASSETS = ("script", "stylesheet")
 # How a browser says it cancelled a request itself: Chromium, Firefox, WebKit.
 _CANCELLED = ("net::ERR_ABORTED", "NS_BINDING_ABORTED", "cancelled")
 
@@ -60,9 +63,16 @@ def _request(method: str, url: str) -> str:
     return f"{method} {urlsplit(url).path or '/'}"
 
 
-def response_error(method: str, url: str, status: int, app_url: str, mode: NetworkErrors) -> str | None:
-    """``GET /api/boom 500`` when this response counts against ``no_errors`` under ``mode``, else None."""
+def response_error(
+    method: str, url: str, status: int, app_url: str, mode: NetworkErrors, resource_type: str = ""
+) -> str | None:
+    """``GET /api/boom 500`` when this response counts against ``no_errors`` under ``mode``, else None.
+
+    ``resource_type`` is the browser's name for what was asked for (``script``, ``fetch``, ``image``).
+    """
     lowest = {"own-5xx": 500, "own-4xx-5xx": 400}.get(mode)
+    if lowest is not None and resource_type in _OWN_ASSETS:
+        lowest = 400
     if lowest is None or status < lowest or not _own(url, app_url):
         return None
     return f"{_request(method, url)} {status}"
@@ -87,7 +97,12 @@ def watch_requests(page: Page, app_url: str, mode: NetworkErrors, sink: list[str
         return
     page.on(
         "response",
-        lambda response: _keep(sink, response_error(response.request.method, response.url, response.status, app_url, mode)),
+        lambda response: _keep(
+            sink,
+            response_error(
+                response.request.method, response.url, response.status, app_url, mode, response.request.resource_type
+            ),
+        ),
     )
     page.on(
         "requestfailed",
