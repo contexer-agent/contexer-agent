@@ -8,7 +8,7 @@ listed under [Not verified](#not-verified) and not claimed.
 ## Summary
 
 1. Contexer calls a model only in the commands listed below as calling one. `replay`, `verify` without a goal, `demo`, `init`, `runs`, `restore`, `mcp`, `contract list/show/approve` and the default `bench` make no model call.
-2. Model calls go to the provider you configured, with your own key. Contexer has no server of its own and contains no telemetry or update check.
+2. Model calls go to the provider you configured, with your own key. Contexer has no server of its own and contains no telemetry. Nothing checks for a newer version on its own: only `contexer update`, when you run it, asks pypi.org.
 3. A prompt can contain the goal, the checks, the page as an accessibility tree, file names, up to 8,000 characters of front-end source, diffs, the end of the dev server's log, the comments on the issue the goal came from (from people with write access), up to 6,000 characters each of `AGENTS.md`, `CLAUDE.md` and `CONTRIBUTING.md`, the stored intent, the `[app] reset` command with up to 4,000 characters of each file in the project it names, and any project file a read-only tool is allowed to open. Screenshots and the page's HTML are never sent to a model.
 4. `.env` files and the usual credential files are closed to those tools and left out of snapshots and diffs. Other masking works on known values and three key patterns, so a secret of another shape that is hard-coded in a source file or printed to the server log can reach a prompt.
 5. Contexer does not edit application code. The coding agent that `contexer run` starts does, with that agent's own permissions, network access and model provider, and Contexer does not sandbox it.
@@ -193,16 +193,18 @@ text. What the masker does not recognise passes through there too.
 | The package registry | When the app's dependencies are missing | Runs the project's package manager install before starting the dev server | `appserver/devserver.py`, `appserver/detect.py: _install_argv` |
 | Whatever the app loads | Every check and every Tester step | Chromium loads the app's own scripts, fonts, analytics and API calls. Navigation to another origin is refused; sub-requests are not filtered | `verification/runner.py`, `browser/tools.py` |
 | `registry.npmjs.org` and `pypi.org` | In the review of a passing run, when the change adds a package to `package.json`, a requirements file or `pyproject.toml`. Turn it off with `[review] dependency_lookup = false` in `contexer.toml`, or `--no-review` for one run. Not made when a registry of your own is set in the project (`.npmrc`, `pip.conf`, an index option in the requirements file, a uv or Poetry source), in `~/.npmrc`, in pip's configuration or in `npm_config_registry`, `PIP_INDEX_URL` or `PIP_EXTRA_INDEX_URL`. Not seen as a registry of your own: npm's global config, a `pip.conf` inside a virtual environment, `C:\ProgramData\pip\pip.ini`, Yarn and pnpm settings, a registry given only on a command line | One GET per added package with the package's name in the address and the headers `Accept: application/json` and `User-Agent: contexer`, and nothing else: no key, no file content. 5 seconds at most, no redirect followed, at most 20 in a review. About sixty much used names are not looked up, and a name the registry's naming rules would refuse is never sent | `crew/dependencies.py: registry_lookup`, `dependency_findings`, `config/project.py: ReviewSettings`, `dependency_lookup` |
+| `pypi.org` | Only when you run `contexer update` (or `contexer update --check`) | One GET of `https://pypi.org/pypi/contexer-agent/json` to read the newest version, with no file, key or project content. 10 seconds at most. Then, unless `--check`, the update command for how Contexer was installed: `uv tool upgrade contexer-agent`, `pipx upgrade contexer-agent` or `python -m pip install --upgrade contexer-agent`, which fetch the package from PyPI themselves | `cli/update_cli.py: newest_version`, `how_installed` |
 | An OpenTelemetry collector you name | Only if `OTEL_EXPORTER_OTLP_ENDPOINT` (or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`) is set in your environment, at the end of `contexer run`. A project's `.env` cannot set it | One POST of the run's model calls and tool calls: agent, provider and model names, token counts, times, costs, tool names and whether a call failed. No prompt, no reply, no tool argument or result, and no run event (an event can quote a page). The headers you put in `OTEL_EXPORTER_OTLP_HEADERS` are sent and never printed | `evidence/otel.py: export_trace`, `config/project.py: _ENV_NEVER_FROM_FILE` |
 | Langfuse | Only if `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` are set and the `tracing` extra is installed | Every agent's prompts and replies as the model received them, through a LangChain callback | `crew/transcript.py: tracing_callbacks` |
 
-There is no telemetry, crash reporting or update check in the package.
+There is no telemetry, crash reporting or automatic update check in the package.
 Checked by searching `src/contexer` for every HTTP client import and URL
 literal: the only modules that open a connection are `llm/`,
 `github/api.py`, `github/status.py`, `agents/opencode_agent.py` and
 `opencode/client.py` (the local OpenCode server), `appserver/devserver.py`
 (polling the app on localhost), `crew/dependencies.py` (the package
-registries, above) and `evidence/otel.py` (the collector you name, above).
+registries, above), `evidence/otel.py` (the collector you name, above) and
+`cli/update_cli.py` (pypi.org, only for `contexer update`).
 
 To decide whether you use a registry of your own, the review reads the lines
 that set a registry in `~/.npmrc` (or the file `NPM_CONFIG_USERCONFIG` names)
