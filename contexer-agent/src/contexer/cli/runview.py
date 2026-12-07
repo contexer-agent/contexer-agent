@@ -284,7 +284,12 @@ class RunView:
         failed = sum(1 for row in rows if row.get("verdict") == "refuted")
         unchecked = len(rows) - proven - failed
         passed = data.get("outcome") == "pass"
-        parts = [f"{proven} of {len(rows)} checks proven"]
+        # The count every record of the run gives (GateDecision.proven_count): the checks proven of all that were
+        # replayed, earlier ones too. An event without the totals (an older run) has this contract's checks.
+        if data.get("total") is not None:
+            parts = [f"{int(data.get('verified') or 0)} of {int(data['total'])} checks proven"]
+        else:
+            parts = [f"{proven} of {len(rows)} checks proven"]
         if failed:
             parts.append(f"{failed} failed")
         if unchecked:

@@ -561,6 +561,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             # Where the replay's time went besides the checks: putting the data back, and signing in.
             reset_seconds=result.reset_seconds,
             sign_in_seconds=result.sign_in_seconds,
+            total=result.decision.total,  # what `verified` is out of, as the report and `runs show` count it
         )
         updates: dict[str, Any] = {"elapsed": ctx.elapsed()}
 

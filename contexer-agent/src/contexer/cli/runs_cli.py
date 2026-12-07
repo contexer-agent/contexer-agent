@@ -82,20 +82,40 @@ def runs(
     if not rows:
         console.print("[dim]No runs yet. Try:[/] contexer verify --all")
         return
-    table = Table(box=None, header_style="dim", pad_edge=False)
-    for column in ("run", "kind", "outcome", "checks", "detail", "report"):
-        table.add_column(column)
-    for row in rows[:limit]:
-        style = _STYLE.get(row["outcome"], "yellow")
-        table.add_row(
-            row["run_id"],
-            row["kind"],
-            f"[{style}]{escape(row['outcome'])}[/]",
-            row["checks"],
-            escape(row["detail"]),
-            escape(row["report"]),
-        )
+    shown = rows[:limit]
+    table = _runs_table(shown, project_dir.resolve(), with_report=True)
+    if console.measure(table, options=console.options.update_width(100_000)).maximum > console.width:
+        # A path folded into a column of a few letters cannot be copied. Every report is in the same place.
+        console.print(_runs_table(shown, project_dir.resolve(), with_report=False))
+        console.print(f"[dim]Each run's report is {CONTEXER_DIR}/{RUNS_DIR}/<run>/report.html in the project.[/]")
+        return
     console.print(table)
+
+
+def _runs_table(rows: list[dict[str, Any]], project: Path, *, with_report: bool) -> Table:
+    """The list of runs. The run id is what `runs show`, `restore` and `run --resume` ask for: never shortened."""
+    table = Table(box=None, header_style="dim", pad_edge=False)
+    table.add_column("run", no_wrap=True, min_width=max(len(row["run_id"]) for row in rows))
+    for column in ("kind", "outcome", "checks"):
+        table.add_column(column, no_wrap=True)
+    table.add_column("detail", overflow="fold")  # the one column that wraps
+    if with_report:
+        table.add_column("report", no_wrap=True)
+    for row in rows:
+        style = _STYLE.get(row["outcome"], "yellow")
+        cells = [row["run_id"], row["kind"], f"[{style}]{escape(row['outcome'])}[/]", row["checks"], escape(row["detail"])]
+        table.add_row(*cells, *([escape(_from_project(row["report"], project))] if with_report else []))
+    return table
+
+
+def _from_project(path: str, project: Path) -> str:
+    """A report's path as `verify` prints it: from the project, ``.contexer/runs/<run>/report.html``."""
+    if not path:
+        return ""
+    try:
+        return Path(path).relative_to(project).as_posix()
+    except ValueError:
+        return path
 
 
 class ModelStats(BaseModel):
@@ -277,8 +297,9 @@ def _print_stats(console: Console, stats: RunStats, by_model: bool = False) -> N
         cost += f" · ${stats.cost_per_success:.2f} per proven run"
     if stats.spent_without_proof:
         cost += f" · ${stats.spent_without_proof:.2f} spent on runs that proved nothing"
-    if unknown:
-        cost += f" · {_count(unknown, 'run')} with a cost that is not known"
+    if unknown and cost != "not known":
+        # What is known is summed above; the sentence says it is not all of it, not that nothing is known.
+        cost += f" · part of the cost of {_count(unknown, 'run')} is not known"
     rows.append(("Cost", cost))
     if stats.tokens_in or stats.tokens_out:
         cached = _cached_share(stats.tokens_cached, stats.tokens_in, "read from cache")
@@ -344,7 +365,7 @@ def _summarise(run_dir: Path) -> dict[str, Any] | None:
         return None
     report = run_dir / "report.html"
     decision = (result or {}).get("decision") or {}
-    checks = f"{decision.get('verified', 0)}✓ {decision.get('refuted', 0)}✗ {decision.get('unverified', 0)}?"
+    checks = _proven_of(decision) if decision else ""
     if run is not None:
         attempts = len(run.get("attempts") or [])
         cost = run.get("cost_usd", 0)
@@ -369,6 +390,16 @@ def _summarise(run_dir: Path) -> dict[str, Any] | None:
         "detail": contracts or ((result or {}).get("error") or ""),
         "report": str(report) if report.exists() else "",
     }
+
+
+def _proven_of(decision: dict[str, Any]) -> str:
+    """``6 of 8``: the checks proven of every check replayed, as the terminal and the report count them.
+
+    The total is ``GateDecision.total``: earlier checks that were already failing before the run are in it.
+    """
+    counts = [int(decision.get(key) or 0) for key in ("verified", "refuted", "unverified", "advisory")]
+    stale = decision.get("stale") or []
+    return f"{counts[0]} of {sum(counts) + (len(stale) if isinstance(stale, list) else 0)}"
 
 
 def _load(path: Path) -> dict[str, Any] | None:
@@ -407,7 +438,8 @@ def show(
         if not attempts:
             console.print("  [dim]The run made no attempt.[/]")
             return
-        term.fields(console, [(str(row.get("n", "")), escape(_attempt_line(row))) for row in attempts])
+        folder = project / CONTEXER_DIR / RUNS_DIR / run
+        term.fields(console, [(str(row.get("n", "")), escape(_attempt_line(row, folder))) for row in attempts])
         console.print(f"[dim]`contexer runs show {run} --diff` prints the change of the run; add `--attempt N` for one attempt.[/]")
         return
     if attempt is None:
@@ -425,10 +457,20 @@ def _stop(console: Console, sentence: str) -> None:
     raise typer.Exit(code=2)
 
 
-def _attempt_line(row: dict[str, Any]) -> str:
-    """``repair · 2 of 3 checks proven · 1 file changed``, and where the files went when the attempt was undone."""
-    counts = [int(row.get(key) or 0) for key in ("verified", "refuted", "unverified")]
-    parts = [str(row.get("kind") or ""), f"{counts[0]} of {sum(counts)} checks proven", _count(len(row.get("changed_files") or []), "file") + " changed"]
+def _attempt_line(row: dict[str, Any], folder: Path | None = None) -> str:
+    """``repair · 2 of 3 checks proven · 1 file changed``, and where the files went when the attempt was undone.
+
+    The count is the one the terminal and the report give: from the attempt's own replay in ``folder`` when it
+    is there, so earlier checks that were already failing are in the total. ``run.json`` alone leaves them out.
+    """
+    replayed = _load(folder / f"attempt-{row.get('n')}" / "run-result.json") if folder is not None else None
+    decision = (replayed or {}).get("decision")
+    if isinstance(decision, dict):
+        proven = _proven_of(decision)
+    else:
+        counts = [int(row.get(key) or 0) for key in ("verified", "refuted", "unverified")]
+        proven = f"{counts[0]} of {sum(counts)}"
+    parts = [str(row.get("kind") or ""), f"{proven} checks proven", _count(len(row.get("changed_files") or []), "file") + " changed"]
     back = row.get("reverted_to")
     if back is not None:
         parts.append(f"undone, back to {'attempt ' + str(back) if back else 'the files as they were found'}")

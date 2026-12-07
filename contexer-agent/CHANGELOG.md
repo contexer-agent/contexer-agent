@@ -33,6 +33,15 @@
   `npm run test`, lint and type check; each now has a line with its name, how it ended and its seconds, and
   the block names the one running. Each replay records the seconds spent on `[app] reset` and sign-in, in
   its result and in the verdict line of `trace.jsonl` (`DX-11`).
+- **After "Succeeded" the run says what to do next, and every record gives the same count.** A run without
+  `--pr` ended with an uncommitted change and no next step; it now ends on a `Next` line: the change is in the
+  working folder and not committed, `git status` and `git diff` show it, the files under `.contexer/` to
+  commit with it, or `--pr`. One run read "1 of 1 checks proven" in the terminal, "6 of 8" in the report and
+  "6 of 6" in `runs show`; all three, `runs` and `--json` now count proven of every check replayed. The
+  report's start is the run's, a check that was failing before is no longer tagged "proven", and each check
+  that is not proven has its reason. `runs` never cuts the run id and shows the report from the project;
+  `runs --stats` says "part of the cost of 1 run is not known" instead of "1 run with a cost that is not
+  known" (`DX-12`).
 
 ## 0.9.2 — 2026-12-06
 

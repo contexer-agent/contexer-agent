@@ -19,6 +19,7 @@ from contexer.config.project import (
     ProjectConfig,
 )
 from contexer.config.settings import DEFAULT_OPENROUTER_CODING_MODEL
+from contexer.contract.store import CONTEXER_DIR
 from contexer.controller import RunOutcome, RunSettings
 from contexer.crew.budget import DEFAULT_MAX_TOKENS, Budget
 from contexer.crew.estimate import RunEstimate, estimate_run
@@ -332,3 +333,43 @@ def agent_hint(outcome: RunOutcome) -> str | None:
             f"`{free}` to run it on a free model of your OpenRouter key."
         )
     return "the agent's account cannot run it: log in to it, add credit, or choose another with --agent."
+
+
+def next_steps(outcome: RunOutcome) -> list[str]:
+    """What to do after a run that succeeded and handed nothing off: two sentences, or none.
+
+    The change is in the working folder and not committed; how to see it; what under ``.contexer/`` to commit
+    with it (the contract, the intent, the ``.gitignore`` the run wrote), as git sees it; or ``--pr``.
+    """
+    if outcome.terminal != "succeeded" or not outcome.changed_files or not outcome.run_dir:
+        return []
+    project = Path(outcome.run_dir).resolve().parents[2]  # <project>/.contexer/runs/<run>
+    # What git would add under .contexer/: its own .gitignore keeps the runs out and lets the contracts through.
+    listed = _git_lines(project, "ls-files", "--others", "--modified", "--exclude-standard", "--", CONTEXER_DIR)
+    if listed is None:  # not a git repository, or git is not installed
+        return [
+            f"The change is in the project folder: `contexer runs show {outcome.run_id} --diff` shows it.",
+            "Next time, add --pr to have Contexer commit it and open a pull request.",
+        ]
+    files = sorted(dict.fromkeys(listed))
+    shown = ", ".join(files[:4]) + (f" and {len(files) - 4} more" if len(files) > 4 else "")
+    commit = f"Commit {shown} with it" if files else "Commit it"
+    return [
+        "The change is in the working folder and not committed: `git status` and `git diff` show it.",
+        f"{commit}, or next time add --pr to have Contexer commit it and open a pull request.",
+    ]
+
+
+def _git_lines(project: Path, *args: str) -> list[str] | None:
+    """What a read-only git command prints, a line each; None when it cannot be asked."""
+    import subprocess
+
+    try:
+        done = subprocess.run(
+            ["git", *args], cwd=project, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15, check=False
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode != 0:
+        return None
+    return [line.strip() for line in done.stdout.splitlines() if line.strip()]

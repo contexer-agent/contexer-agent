@@ -73,8 +73,10 @@ def write_run_evidence(project: Path, outcome: RunOutcome, run: RunDir) -> None:
         ],
     )
     if outcome.final is not None:
+        # The run's start beside the run's duration: the final replay's own start is minutes later.
+        started = outcome.started_at or outcome.final.started_at
         report = outcome.final.model_copy(
-            update={"run_id": run.run_id, "run_dir": str(run.path), "agent_run": summary}
+            update={"run_id": run.run_id, "run_dir": str(run.path), "agent_run": summary, "started_at": started}
         )
     else:
         decision = GateDecision(outcome="error", reasons=[outcome.reason or outcome.terminal])

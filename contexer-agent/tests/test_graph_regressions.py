@@ -392,3 +392,40 @@ def test_the_view_names_a_regression_and_the_attempt_that_broke_it() -> None:
     text = console.export_text()
     assert "1 earlier check broke" in text
     assert "Regression: old/b, broken in attempt 1" in text
+
+
+# -- DX-12: every record of one run gives the same count ----------------------------------------------
+
+
+async def test_the_terminal_the_report_and_runs_show_give_one_count_and_the_report_the_runs_start(project: Path) -> None:
+    """Seen on a real run: "1 of 1" in the terminal, "6 of 8" in the report and "6 of 6" in `runs show`."""
+    import re
+
+    from typer.testing import CliRunner
+
+    from contexer.cli import app as cli
+    from contexer.cli import term
+
+    new, earlier = _split(project)
+    (project / "app.js").write_text(COUNT_BUG_JS, encoding="utf-8")  # one earlier check fails before the run
+    run = _Run(project, RecordingAgent([{"app.js": COUNT_BUG_JS + "\n// done\n"}]))
+    outcome = await run.controller.run(new, [earlier])
+    assert outcome.terminal == "succeeded", outcome.reason
+    assert outcome.final is not None and outcome.final.decision.proven_count() == "3 of 4 checks"
+
+    out = io.StringIO()
+    view = RunView(term.plain_console(out))
+    for event in run.details:
+        view.handle(event)
+    assert "3 of 4 checks proven" in out.getvalue(), out.getvalue()
+
+    report = (Path(outcome.run_dir) / "report.html").read_text(encoding="utf-8")
+    assert "3 of 4 checks proven" in report
+
+    shown = CliRunner().invoke(cli, ["runs", "show", outcome.run_id, "--dir", str(project)], env={"COLUMNS": "200"})
+    assert shown.exit_code == 0, shown.output
+    assert "3 of 4 checks proven" in re.sub(r"\x1b\[[0-9;]*m", "", shown.output)
+
+    # The report's start is the run's, beside the run's duration: not the last replay's.
+    started = _saved(outcome)["started_at"]
+    assert started and f"<dt>Started</dt><dd>{started}</dd>" in report
