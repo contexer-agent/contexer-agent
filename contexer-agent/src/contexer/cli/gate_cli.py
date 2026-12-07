@@ -82,6 +82,7 @@ def register(app: typer.Typer) -> None:
     from contexer.cli.runs_cli import restore, runs_app
     from contexer.cli.setup_cli import models, setup
     from contexer.cli.test_cli import test
+    from contexer.cli.update_cli import update
 
     # `contexer --help` lists commands by what a person is doing, in the order they meet them.
     start, build, ci, more = "Get started", "Build and prove", "CI and GitHub", "More"
@@ -101,6 +102,7 @@ def register(app: typer.Typer) -> None:
     app.add_typer(issue_app, name="issue", rich_help_panel=ci)
     app.command("models", rich_help_panel=more)(models)
     app.command("bench", rich_help_panel=more)(bench)
+    app.command("update", rich_help_panel=more)(update)
 
 
 # -- verify / replay -----------------------------------------------------------
