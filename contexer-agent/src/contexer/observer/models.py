@@ -15,6 +15,8 @@ class BrowserObservation(BaseModel):
     console_errors: list[str] = Field(default_factory=list)
     console_warnings: list[str] = Field(default_factory=list)
     page_errors: list[str] = Field(default_factory=list)
+    # Requests to the app that count as errors under `[checks] network_errors`: "GET /api/boom 500".
+    network_errors: list[str] = Field(default_factory=list)
     interactive_elements: list[str] = Field(default_factory=list)
     headings: list[str] = Field(default_factory=list)
     # ARIA tree + data-testids + placeholders; grounds locators in checks.
@@ -27,5 +29,5 @@ class BrowserObservation(BaseModel):
 
     @property
     def has_errors(self) -> bool:
-        """True if there are console errors, uncaught exceptions, or network failure."""
-        return not self.success or bool(self.console_errors) or bool(self.page_errors)
+        """True if there are console errors, uncaught exceptions, failed requests to the app, or network failure."""
+        return not self.success or bool(self.console_errors) or bool(self.page_errors) or bool(self.network_errors)

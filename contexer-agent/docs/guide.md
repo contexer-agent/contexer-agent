@@ -425,6 +425,13 @@ more). A model can write a check but cannot make it run arbitrary code.
 Targets are named the way a user sees them (role and name, label, text,
 test id), not by CSS paths that break.
 
+`no_errors` fails on an uncaught exception, on an error the page's own script
+logs, and on a 5xx answer (or a request that failed outright) from the app's
+own server, named as `GET /api/boom 500`. A 401 the page handles, another
+origin's failure and a cancelled prefetch do not count. `[checks]
+network_errors = "own-4xx-5xx"` in `contexer.toml` counts the app's 4xx
+answers too, and `"off"` counts no request.
+
 A **contract** is a goal plus its checks, stored as
 `.contexer/contracts/<id>.json`. Approving it stores a sha256 of its
 content. If anything edits the file afterwards, it is no longer approved.
@@ -505,8 +512,9 @@ before anything starts and says to run `contexer setup`.
 ### 5.5 What the repair prompt holds
 
 For each failing check: the step that failed, expected against actual, up
-to three exceptions and console errors, what the page offered when a
-control was missing, the checks already passing ("keep these passing"),
+to three exceptions, failed requests to the app and console errors, what
+the page offered when a control was missing, the checks already passing
+("keep these passing"),
 the last lines of the server log, whether an attempt was undone, and which
 failures repeat. With a model, the Diagnoser adds the likely cause and the
 files involved. Secrets typed during sign-in are masked.

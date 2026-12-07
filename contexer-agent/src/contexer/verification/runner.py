@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 from urllib.parse import urljoin, urlsplit
 
 from contexer.browser.launch import chromium, close_browser
+from contexer.observer.network import DEFAULT_NETWORK_ERRORS, NetworkErrors, watch_requests
 from contexer.observer.playwright import capture_ui_snapshot, record_console_error
 from contexer.verification.checks import (
     DIALOG_ACTIONS,
@@ -123,6 +124,9 @@ class CheckRunner:
     A check that fails is replayed once more, after the reset. One that then
     passes is marked ``flaky``: it counts as passed and is named as flaky
     wherever the result is shown. ``replay_failed=False`` turns that off.
+
+    ``network_errors`` says which requests to the app ``no_errors`` counts
+    (``[checks] network_errors``, ``observer/network.py``).
     """
 
     def __init__(
@@ -135,8 +139,10 @@ class CheckRunner:
         trace: TraceMode = "off",
         replay_failed: bool = True,
         project_root: Path | None = None,
+        network_errors: NetworkErrors = DEFAULT_NETWORK_ERRORS,
     ) -> None:
         self.replay_failed = replay_failed
+        self.network_errors: NetworkErrors = network_errors
         # The project the checks belong to: the only place an `upload` step may take a file from. A replay
         # of a project's contracts sets it (gate/session.py); without it an upload step is refused.
         self.project_root = project_root
@@ -346,6 +352,7 @@ class CheckRunner:
         acted = False  # whether a step has done something on that page since
         page_errors: list[str] = []
         console_errors: list[str] = []
+        network_errors: list[str] = []  # requests to the app that count, as "GET /api/boom 500"
         # Expanded ${NAME} values; masked in everything the result records.
         secret_values: list[str] = []
         dialogs: list[str] = []
@@ -370,6 +377,7 @@ class CheckRunner:
                 redirect_advice=moved[1],
                 page_errors=list(page_errors),
                 console_errors=list(console_errors),
+                network_errors=list(network_errors),
                 dialogs=list(dialogs),
                 uploads=list(self._uploads.get(page, [])) if page is not None else [],
                 ambiguous=list(self._ambiguous.get(page, [])) if page is not None else [],
@@ -400,6 +408,8 @@ class CheckRunner:
             page = await context.new_page()
             page.on("pageerror", lambda exc: page_errors.append(str(exc)))
             page.on("console", lambda msg: record_console_error(msg, console_errors))
+            # The app's own origin is where the check starts: the address the app is served at for this run.
+            watch_requests(page, url, self.network_errors, network_errors)
 
             async def answer(dialog: Any) -> None:
                 # A confirm, alert or prompt. A step of the check may have said how to answer the next one;
@@ -481,7 +491,7 @@ class CheckRunner:
                 await self._wait_for_quiet(page)
             for i, exp in enumerate(check.expect):
                 if exp.kind == "no_errors":
-                    errors = page_errors + console_errors
+                    errors = page_errors + network_errors + console_errors
                     outcomes[i] = ExpectationOutcome(
                         description=exp.describe(),
                         passed=not errors,

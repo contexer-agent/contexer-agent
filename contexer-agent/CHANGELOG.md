@@ -131,6 +131,15 @@
   back (a SIGHUP that `nohup` ignores stays ignored). For a kill that cannot be caught, SIGKILL included, a
   small watcher holds a pipe from Contexer and, once it closes, sends what is still running SIGTERM and then
   SIGKILL after 5 s (`REL-25`).
+- **`no_errors` no longer fails on a 401 the page handles or on another site's failed request, and names a 5xx
+  of the app's own API.** Chromium logs every 4xx and 5xx answer, from any origin, as a console error, and each
+  one failed the check: a `/api/me` that answers 401 for a visitor, a blocked analytics script, a third-party
+  call that failed. A 500 the page swallowed was caught only through the same line. Requests are now judged
+  from the network: by default `no_errors` fails on a 5xx answer, or a request that failed outright, from the
+  app's own origin, and says it as `GET /api/boom 500`; other origins, 4xx answers and requests the browser
+  cancelled do not count. `[checks] network_errors = "own-4xx-5xx"` in `contexer.toml` counts the app's 4xx too,
+  and `"off"` no request. A check that failed only on such a line now passes, a missing script of the app (404)
+  included unless 4xx is counted, and an error the page's own script logs still fails it (`#211`).
 
 ## 0.9.2 — 2026-12-06
 
