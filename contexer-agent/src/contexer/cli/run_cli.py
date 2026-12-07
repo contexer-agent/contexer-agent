@@ -18,6 +18,7 @@ import typer
 from rich.console import Console
 from rich.markup import escape
 
+from contexer import procutil
 from contexer.agents import CodingAgentAdapter, create_agent
 from contexer.agents.opencode_model import NoCodingModel
 from contexer.appserver import AppStartError, open_app
@@ -545,6 +546,10 @@ class _CtrlC:
     stop that is under way ends with the project whole and the run lock released.
 
     At a question to the person Ctrl+C leaves the question, as it does anywhere, and the run stops in order.
+
+    SIGTERM (``kill``, CI cancelling a job, a hook host at its limit) and SIGHUP (the terminal closed) stop
+    the run the same way: by default they end Contexer on the spot, and on POSIX the dev server and the
+    agent, each a session of its own, would go on running. A SIGHUP that ``nohup`` ignores stays ignored.
     """
 
     def __init__(self, console: Console, activity: Any) -> None:
@@ -554,20 +559,25 @@ class _CtrlC:
         self.stopping = False
         self._task: asyncio.Task[Any] | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
-        self._installed = False
-        self._before: Any = None
+        self._before: dict[int, Any] = {}
 
     def install(self) -> None:
         try:
-            self._before = signal.signal(signal.SIGINT, self._pressed)
-            self._installed = True
+            for sig in [int(signal.SIGINT), *procutil.termination_signals()]:
+                before = signal.getsignal(sig)
+                if sig != signal.SIGINT and before == signal.SIG_IGN:
+                    continue
+                signal.signal(sig, self._pressed)
+                self._before[sig] = before
         except ValueError:  # not the main thread: Ctrl+C does not arrive here
             pass
 
     def remove(self) -> None:
-        if self._installed:
-            signal.signal(signal.SIGINT, self._before if self._before is not None else signal.default_int_handler)
-            self._installed = False
+        for sig, before in self._before.items():
+            if before is None:
+                before = signal.default_int_handler if sig == signal.SIGINT else signal.SIG_DFL
+            signal.signal(sig, before)
+        self._before = {}
 
     async def watch(self, run: Coroutine[Any, Any, RunOutcome]) -> RunOutcome:
         """Run ``run`` as the task the first press cancels."""
@@ -584,7 +594,9 @@ class _CtrlC:
 
         return asked
 
-    def _pressed(self, _signum: int, _frame: Any) -> None:
+    def _pressed(self, signum: int, _frame: Any) -> None:
+        if signum == getattr(signal, "SIGHUP", None):
+            procutil.leave_the_terminal()  # the terminal is gone: what the stop says must not fail on it
         if self.asking:
             self.stopping = True
             raise KeyboardInterrupt
