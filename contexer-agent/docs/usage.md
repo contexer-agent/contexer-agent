@@ -12,9 +12,9 @@ different project); the command it installs is `contexer`.
 uv tool install contexer-agent   # or: pipx install contexer-agent, or: pip install contexer-agent
 contexer demo          # no key needed: a todo app with a bug, caught in about ten seconds
 contexer setup         # bring your own key, pick models (tested live)
-contexer doctor        # checks Chromium, git, Node, model keys and agents, with the fix for each
 
 cd contexer-demo
+contexer doctor        # checks Chromium, git, Node, model keys, agents and this app, with the fix for each
 contexer test "Users can add tasks and complete them, and the remaining count stays correct"
 ```
 
@@ -84,10 +84,13 @@ Each run also writes a self-contained `report.html`. It contains:
 ## Bring your own key
 
 `contexer setup` asks for a provider, your key and a model, then tests the
-model with one real request before saving anything. Supported providers:
-OpenRouter (including free models), Anthropic, OpenAI, Google Gemini, Groq,
-DeepSeek, Mistral, Together AI, xAI, Fireworks, Cerebras, NVIDIA, a local
-Ollama, or any OpenAI-compatible endpoint (`--provider custom --base-url ...`).
+model with one real request. A key the provider accepts is saved at once;
+the model and the rest are saved only once the model answers. Supported
+providers: OpenRouter (including free models), Anthropic, OpenAI, Azure AI
+Foundry, Google Gemini, Groq, DeepSeek, Mistral, Together AI, xAI,
+Fireworks, Cerebras, NVIDIA, a local Ollama, your Claude Code login with no
+key (`--provider claude-code`), or any OpenAI-compatible endpoint
+(`--provider custom --base-url ...`).
 
 ```bash
 contexer models --providers               # the providers, and which keys you already have

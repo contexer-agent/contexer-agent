@@ -117,7 +117,7 @@ A `contexer run "GOAL" --pr`, end to end:
 | `evidence/` | Run directories, `report.html`, `result.json` |
 | `github/` | Commit status and job summary, the REST client, the pull-request hand-off, the issue flow |
 | `llm/` | Provider catalog, model discovery, provider clients, structured-output parsing, chat models with tools (`chat.py`) |
-| `crew/` | Contexer's own agents: the loop (`base.py: run_agent`), transcripts, the Intent agent (`intent.py`), the Planner (`planner.py`), the Tester (`tester.py`), the Challenger (`challenger.py`), the Diagnoser (`diagnoser.py`) and Triage (`triage.py`); prompts in `prompts/` |
+| `crew/` | Contexer's own agents: the loop (`base.py: run_agent`), transcripts, the Intent agent (`intent.py`), the Planner (`planner.py`), the Tester (`tester.py`), the Challenger (`challenger.py`), the Diagnoser (`diagnoser.py`), Triage (`triage.py`), the Reviewer with the Referee (`reviewer.py`) and the Prover (`proofs.py`); prompts in `prompts/` |
 | `intent/` | The intent store: what each feature should do, in the project (`.contexer/intent/`) |
 | `skills/` | The skills store: what Contexer learned about operating the app (`.contexer/skills/`) |
 | `browser/` | A browser an agent operates: the tools (`tools.py`), the recording of what it did (`recorder.py`), and freezing findings into checks and replaying them (`freeze.py`) |
@@ -735,8 +735,8 @@ prompts; `tests/test_controller.py` pins what those produce.
   for its four (intent, tester, challenger, diagnoser); a model named on
   `contexer test --model` is for every agent of that run. A model that
   cannot be built, an unknown provider, and a provider with no model stop
-  the command before it starts. Not wired yet: the issue flow, which runs
-  every agent on the default model.
+  the command before it starts. The issue flow reads it too: `issue draft`
+  for intent, `issue build` for the five agents of `contexer run`.
 - **How hard a model thinks.** A reasoning model bills its thinking as
   output tokens. `[agents.<name>] effort` is `"low"`, `"medium"` or
   `"high"`, and `[agents] effort` is the default for every agent (the
@@ -2427,7 +2427,7 @@ drive OpenCode.
 
 ## 21. Tests
 
-About 1,650 tests (`contexer-agent/tests/`), about 35 minutes on one process
+About 2,500 tests (`contexer-agent/tests/`), about 35 minutes on one process
 and 11 on four workers (timed on 2026-11-26, when there were about 1,160), no
 network and no model. They use real Chromium against fixture apps, real Node process trees
 for the dev-server tests, real git for snapshots and hand-offs (with a local
