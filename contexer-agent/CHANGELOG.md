@@ -78,6 +78,13 @@
   is kept, so the hand-over still says whether the change happened to fix it; in between, its baseline verdict
   stands in for it and is said as not replayed. The verdict and the "already failing" line are unchanged
   (`COST-10`).
+- **Ending Contexer on macOS and Linux ends what it started.** Each dev server, coding agent and `opencode serve`
+  runs in a session of its own there, and only Ctrl+C was handled: `kill`, CI cancelling a job, a hook host at its
+  time limit or a closed terminal ended Contexer alone, and a quiet dev server kept its port for the next run.
+  SIGTERM and SIGHUP now stop every command as Ctrl+C does, and `contexer run` in order, with the project put
+  back (a SIGHUP that `nohup` ignores stays ignored). For a kill that cannot be caught, SIGKILL included, a
+  small watcher holds a pipe from Contexer and, once it closes, sends what is still running SIGTERM and then
+  SIGKILL after 5 s (`REL-25`).
 
 ## 0.9.2 — 2026-12-06
 
