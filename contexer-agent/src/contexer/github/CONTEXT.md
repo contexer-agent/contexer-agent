@@ -10,6 +10,7 @@ Group: Reporting (`docs/decisions/0004-where-code-lives.md`).
 | `api.py` | `GitHubClient`: a small REST client for issues, pull requests and comments. `github_token()` finds the token |
 | `status.py` | `post_status()` and the Actions job summary for a gate decision. "Needs action" is reported as `failure` |
 | `handoff.py` | `plan_handoff()` and `hand_off()`: a branch, one commit and a pull request whose description carries the evidence |
+| `runs_in_ci.py` | `runs_in_ci()`: the changed files CI runs (manifests, lockfiles, package scripts, build files, local actions), named in the pull request and on the issue |
 | `issues.py` | The issue flow's text: commands (`/contexer draft`, `approve`, `answer`), the discussion, the goal read from an issue |
 
 ## Inputs
@@ -32,12 +33,14 @@ Group: Reporting (`docs/decisions/0004-where-code-lives.md`).
 - A run whose checks all passed opens a ready pull request; any other with changes opens a draft. A passing run
   with a high-severity security note is a draft too.
 - The commit holds only the files the run changed and the approved contract. Screenshots are pushed only when asked.
+- A pushed branch can start the repository's CI with its secrets, unread. Both hand-offs refuse what `patch_problems`
+  refuses (`.github/`, another contract) and name the files CI runs.
 - `plan_handoff()` checks what it can before the agent starts, so a run never spends its budget first.
 - No secret in a log, a comment or a commit.
 
 ## Tests
 
-`tests/test_github_status.py`, `tests/test_handoff.py`, `tests/test_handoff_evidence.py`,
+`tests/test_github_status.py`, `tests/test_handoff.py`, `tests/test_handoff_ci.py`, `tests/test_handoff_evidence.py`,
 `tests/test_handoff_inert.py`, `tests/test_handoff_patch.py`, `tests/test_phase4_handoff.py`,
 `tests/test_issue_flow.py`, `tests/test_issue_handover.py`, `tests/test_issue_hardening.py`,
 `tests/test_issue_text.py`. Reference: `docs/architecture.md`.

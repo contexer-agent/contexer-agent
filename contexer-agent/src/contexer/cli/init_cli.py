@@ -64,16 +64,21 @@ ISSUES_WORKFLOW = """\
 #    OpenCode and free models; use ANTHROPIC_API_KEY with agent: claude-code, or OPENAI_API_KEY
 #    with agent: codex.
 #  - Settings > Actions > General: allow GitHub Actions to create pull requests.
-#  - Pull requests opened with the default token do not start other workflows. To have your CI
-#    and the acceptance gate run on them, pass a personal or app token as github-token to the
-#    publish job (never to the build job).
+#  - The publish job pushes with the job's own token, so the pull request starts no workflow.
+#    Keep it so. A personal or app token there makes the push and the pull request start your
+#    push and pull_request workflows, and they run the agent's unreviewed change with this
+#    repository's secrets: package scripts, dependencies, Makefiles and test configuration too.
+#    To run your CI on such a pull request, read the change first, then close and reopen it.
+#    Keep the secrets that matter in an environment with required reviewers, so a job waits
+#    for a person before it gets them.
 #
 # Two jobs. "build" is where the app and the coding agent run: its token can only read, so nothing
 # there can push or comment, and it holds the model key. It leaves the checks, or the change as a
 # patch, as an artifact. "publish" holds the write token and no model key, and runs nothing from
 # this repository: it reads who approved what from the issue again, refuses a change that touches
-# .github/ or a contract other than the approved one, pushes the branch and opens the pull request.
-# Contexer comments once the build has ended, not while it runs.
+# .github/ or a contract other than the approved one, names the files your CI would run (package
+# scripts, lockfiles, build files) in the pull request and on the issue, pushes the branch and
+# opens the pull request. Contexer comments once the build has ended, not while it runs.
 name: Contexer issues
 
 on:

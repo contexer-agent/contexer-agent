@@ -29,7 +29,7 @@ import os
 import re
 import subprocess
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -42,6 +42,7 @@ from contexer.crew.reviewer import found_by, holds_pull_request, prescan
 from contexer.crew.triage import MOVE_LABELS
 from contexer.evidence.screenshots import CheckScreenshot, check_screenshots
 from contexer.github.api import GitHubClient, GitHubError, github_token, repo_of
+from contexer.github.runs_in_ci import CiFile, runs_in_ci
 from contexer.procutil import REPOSITORY_TOKENS, run_to_the_end
 
 if TYPE_CHECKING:
@@ -173,6 +174,11 @@ def hand_off(
 ) -> Handoff | None:
     """Commit the run's changes to a new branch, push it and open a pull request. None if nothing changed.
 
+    A pushed branch can start the repository's workflows, with its secrets, before anyone reads it. So what
+    ``patch_problems`` refuses in a patch (a file under ``.github/``, a contract other than the approved one, a
+    link) is committed on the local branch and not pushed, as a change that adds a secret is. The files CI runs
+    (``runs_in_ci.py``) are named in the note and in the pull request.
+
     With ``screenshots``, one screenshot per check is pushed to a branch of its own and shown in the pull
     request. It is asked for, never the default: they show the app's data to whoever can read the repository.
     """
@@ -225,6 +231,11 @@ def hand_off(
         raise HandoffError(f"{exc}\n{_back_to_base(plan, branch, quiet)}") from exc
     # What is scanned is what is staged, all of it. The diff a run keeps is cut to size, and a lockfile alone can fill it.
     staged = _git(plan.root, "diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-color", "--", *paths, timeout=120)
+    # Read back from the index, path by path, as publish_patch reads a patch: the same rules for what may be pushed.
+    entries = _staged_entries(plan.root, paths)
+    refused = patch_problems([(mode, path) for mode, _blob, path in entries or []], contract_file)
+    ci_files = runs_in_ci([(path, mode == _DELETED) for mode, _blob, path in entries or []], _reader(plan.root))
+    note += _ci_note(ci_files)
     automatic = contract.approval is not None and contract.approval.by == AUTOMATIC_APPROVAL
     flaky = flaky_checks(outcome)
     held = holds_pull_request(outcome.review) or automatic or bool(flaky)
@@ -248,11 +259,20 @@ def hand_off(
     if plan.remote is None:
         return Handoff(branch, commit, False, None, False, not succeeded, note + "The repository has no remote to push to.")
     # A draft is still a push. Whatever the outcome, a change that adds a secret stays on this machine.
-    if staged is None:
+    if staged is None or entries is None:
         return Handoff(
             branch, commit, False, None, False, True,
             note + f"Not pushed: the change could not be read back to scan it for secrets. The work is committed on the local "
             f"branch {branch}; look it over and push it yourself.",
+        )  # fmt: skip
+    # So does a workflow or another contract: a pushed workflow runs with the repository's secrets, unread.
+    if refused:
+        more = f" and {len(refused) - 3} more" if len(refused) > 3 else ""
+        return Handoff(
+            branch, commit, False, None, False, True,
+            note + f"Not pushed: {'; '.join(refused[:3])}{more}. A pushed workflow runs with the repository's secrets, "
+            "and the contracts are what later pull requests are held to. The work is committed on the local branch "
+            f"{branch}; read it, then push it yourself.",
         )  # fmt: skip
     leaked = [n for n in prescan(staged) if n.category == "security" and n.severity == "high"]
     if leaked:
@@ -293,7 +313,14 @@ def hand_off(
             title=_title(outcome, contract),
             head=branch,
             base=plan.base,
-            body=pull_request_body(outcome, contract, issue=issue, intent=_intent(plan.project, outcome), screenshots=shown),
+            body=pull_request_body(
+                outcome,
+                contract,
+                issue=issue,
+                intent=_intent(plan.project, outcome),
+                screenshots=shown,
+                ci_files=ci_files,
+            ),
             draft=not succeeded,
         )
     except GitHubError as exc:
@@ -377,7 +404,8 @@ def _unchanged_or_fail(plan: HandoffPlan, outcome: RunOutcome, contract: Contrac
 MAX_PATCH_BYTES = 5_000_000
 # What a published change may hold: files, and files that can be run. A deletion has no mode. Not a
 # symbolic link (120000) and not a submodule (160000): each makes a path mean something other than its content.
-_FILE_MODES = frozenset({"100644", "100755", "000000"})
+_DELETED = "000000"
+_FILE_MODES = frozenset({"100644", "100755", _DELETED})
 # The index refuses the names Windows and macOS read as ``.git``, whatever system applies the patch.
 _STRICT_NAMES = ("-c", "core.protectNTFS=true", "-c", "core.protectHFS=true")
 
@@ -494,6 +522,8 @@ def publish_patch(
                 f"the change was not pushed: it adds what looks like a secret ({where}). Revoke it if it is real; the change is in "
                 "this workflow run's artifact for whoever takes it from here."
             )
+        ci_files = runs_in_ci([(path, mode == _DELETED) for mode, _blob, path in entries], _reader(plan.root, index))
+        ci_note = _ci_note(ci_files)  # for the issue's comment, beside the pull request
         tree = _raw_or_fail(plan.root, "write-tree", index=index).decode().strip()
 
     # Text for a commit message: the run's id is the other job's word, and a line break in it would add a trailer.
@@ -511,7 +541,8 @@ def publish_patch(
     compare = f"https://github.com/{plan.repo}/compare/{plan.base}...{branch}?expand=1"
     token = github_token()
     if token is None:
-        return Handoff(branch, commit, True, compare, False, not succeeded, "No GitHub token; open the pull request from the link.")
+        no_token = "No GitHub token; open the pull request from the link."
+        return Handoff(branch, commit, True, compare, False, not succeeded, ci_note + no_token)
     factory = client_factory or (lambda repo, tok: GitHubClient(repo, tok))
     client = factory(plan.repo, token)
     try:
@@ -519,14 +550,16 @@ def publish_patch(
             title=_title(outcome, shown),
             head=branch,
             base=plan.base,
-            body=pull_request_body(outcome, shown, issue=issue, intent=intent),
+            body=pull_request_body(outcome, shown, issue=issue, intent=intent, ci_files=ci_files),
             draft=not succeeded,
         )
     except GitHubError as exc:
-        return Handoff(branch, commit, True, compare, False, not succeeded, f"Opening the pull request failed: {exc}")
+        failed = f"Opening the pull request failed: {exc}"
+        return Handoff(branch, commit, True, compare, False, not succeeded, ci_note + failed)
     finally:
         client.close()
-    return Handoff(branch, commit, True, str(pull.get("html_url") or compare), True, bool(pull.get("draft", not succeeded)))
+    url = str(pull.get("html_url") or compare)
+    return Handoff(branch, commit, True, url, True, bool(pull.get("draft", not succeeded)), ci_note)
 
 
 def _raw_entries(raw: bytes) -> list[tuple[str, str, str]]:
@@ -538,6 +571,22 @@ def _raw_entries(raw: bytes) -> list[tuple[str, str, str]]:
         if len(parts) >= 5:
             entries.append((parts[1], parts[3], path.encode("utf-8", errors="surrogateescape").decode("utf-8", errors="replace")))
     return entries
+
+
+def _staged_entries(root: Path, paths: list[str]) -> list[tuple[str, str, str]] | None:
+    """What the checkout's index changes against HEAD in ``paths``, as ``_raw_entries``. None if git could not say."""
+    raw = _git_raw(root, "diff-index", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", "HEAD", "--", *paths)
+    return _raw_entries(raw.stdout) if raw is not None and raw.returncode == 0 else None
+
+
+def _reader(root: Path, index: Path | None = None) -> Callable[[str, bool], bytes | None]:
+    """Reads a file as HEAD has it (``after`` False) or as the index has it (True). None when it is not there."""
+
+    def read(path: str, after: bool) -> bytes | None:
+        found = _git_raw(root, "cat-file", "blob", f":0:{path}" if after else f"HEAD:{path}", index=index)
+        return found.stdout if found is not None and found.returncode == 0 else None
+
+    return read
 
 
 def _approved_contract(root: Path, blob: str) -> Contract | None:
@@ -620,6 +669,7 @@ def pull_request_body(
     issue: int | None = None,
     intent: IntentSpec | None = None,
     screenshots: Screenshots | None = None,
+    ci_files: Sequence[CiFile] = (),
 ) -> str:
     final = outcome.final
     decision = final.decision if final is not None else None
@@ -667,6 +717,7 @@ def pull_request_body(
             "⚠️ **The checks were approved automatically (`--yes`).** Nobody read them before the work was built "
             "against them. Read the definition of done below as carefully as the code: a check can pass for the wrong reason.",
         ]
+    lines += _ci_lines(ci_files)
     left_out = contract.unchecked_lines()
     if left_out:
         # Next to "all checks proven": the checks are not the whole goal.
@@ -762,6 +813,52 @@ def _earlier_lines(final: RunResult | None) -> list[str]:
         lines += [f"- ❔ {_md(described.get(label, label))} (`{_code(label)}`)" for label in final.decision.stale]
         lines.append("")
     return lines
+
+
+def _ci_lines(files: Sequence[CiFile], limit: int = 20) -> list[str]:
+    """The files of the change that CI runs (``runs_in_ci.py``), near the top of the pull request's body."""
+    if not files:
+        return []
+    lines = [
+        "",
+        "⚠️ **This change edits files that CI runs.** A workflow that installs, builds or tests this branch runs "
+        "them with the secrets it holds, so read them before such a workflow runs, and before this is merged:",
+        "",
+    ]
+    lines += [f"- {_ci_item(found)}" for found in files[:limit]]
+    return lines + ([f"- and {len(files) - limit} more"] if len(files) > limit else [])
+
+
+def _ci_note(files: Sequence[CiFile], limit: int = 8) -> str:
+    """The same, as a sentence of the hand-over's note: the issue's comment and the terminal show it."""
+    if not files:
+        return ""
+    listed = ", ".join(_ci_item(found, brief=True) for found in files[:limit])
+    more = f" and {len(files) - limit} more" if len(files) > limit else ""
+    return (
+        f"This change edits files that CI runs: {listed}{more}. A workflow that runs on this branch runs them with its "
+        "secrets; read them first. "
+    )
+
+
+def _ci_item(found: CiFile, brief: bool = False, limit: int = 10) -> str:
+    """One file: in the body ``package.json`` (dependency manifest), adds or changes: package scripts ``pretest``;
+    briefly, for the note, package.json (package scripts pretest; dependencies left-pad). Names a change wrote
+    are shown as code in the body, and plain in the note (``Handoff`` makes the note plain)."""
+    tick = "" if brief else "`"
+
+    def names(listed: tuple[str, ...]) -> str:
+        shown = ", ".join(f"{tick}{_code(name)[:100]}{tick}" for name in listed[:limit])
+        return shown + (f" and {len(listed) - limit} more" if len(listed) > limit else "")
+
+    parts = [f"package scripts {names(found.scripts)}"] if found.scripts else []
+    parts += [f"dependencies {names(found.dependencies)}"] if found.dependencies else []
+    path = f"{tick}{_code(found.path)[:200]}{tick}"
+    if brief:
+        said = "; ".join(parts) or ("deleted" if found.deleted else "")
+        return f"{path} ({said})" if said else path
+    what = f"{found.kind}, deleted" if found.deleted else found.kind
+    return f"{path} ({what})" + (f", adds or changes: {'; '.join(parts)}" if parts else "")
 
 
 def _screenshot_lines(screens: Screenshots) -> list[str]:
