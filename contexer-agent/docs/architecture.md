@@ -318,8 +318,14 @@ uncaught exceptions. This text goes to the person and to the repair prompt.
   browser (`browser/tools.py`) and the first look at the app
   (`observer/playwright.py`) use the same rule.
 - Evidence: a JPEG screenshot per check (quality 70); a trace only when
-  `trace != "off"`, and never for a signed-in check unless `trace == "on"`,
-  because a trace records the session cookie.
+  `trace != "off"`, and never for a signed-in check or a check that names a
+  `${NAME}` value unless `trace == "on"`. A trace records each action's
+  parameters (the value `fill` typed), every input's value in its DOM
+  snapshots, password fields included, and the requests with their headers
+  and bodies: the session cookie, and the password a check that signs in by
+  its own steps sends. `action.yml` and `issue/action.yml` leave
+  `*.trace.zip` out of the artifact they upload unless `upload-traces` is
+  `"true"`.
 
 ### Sign-in (`[auth]`)
 
@@ -2312,7 +2318,7 @@ provider's bare error.
 | The agent moves the goalposts | Contracts are hashed at approval; Claude Code and OpenCode are denied edits to `.contexer/**` (Codex has no per-path rule); the controller compares the contract files after every turn, puts them back and ends the run `tampered`; a modified contract never runs as approved |
 | The agent's claim is taken as proof | Only Contexer's own browser checks decide; changed files come from the shadow diff |
 | An attempt makes things worse | Every attempt is snapshotted; worse attempts are reverted; the run ends on the best attempt or the baseline |
-| Secrets leak into evidence or prompts | `${NAME}` values and password fields are masked in snapshots, `result.json`, `report.html` and repair prompts; the dev server's log, the task of every agent and what its tools return are masked for the `[auth]` password, the known key variables and three key shapes, and for nothing else (§ Masking: an app's own secrets under other names are not recognised); signed-in checks keep no trace unless `--trace on`; the browser session lives only in memory |
+| Secrets leak into evidence or prompts | `${NAME}` values and password fields are masked in snapshots, `result.json`, `report.html` and repair prompts; the dev server's log, the task of every agent and what its tools return are masked for the `[auth]` password, the known key variables and three key shapes, and for nothing else (§ Masking: an app's own secrets under other names are not recognised); a trace keeps typed values, every input's value, cookies and request bodies, so signed-in checks and checks that type a `${NAME}` value keep no trace unless `--trace on`, and the two Actions upload no trace unless `upload-traces` is `"true"`; the browser session lives only in memory |
 | Keys leak | Keys live in `~/.contexer/credentials.toml` (0600 on POSIX), never in a project; masked in output; discovery errors never echo the key |
 | Issue text steers the agent (prompt injection) | A person with write access approves the checks first; the agent gets no GitHub or Actions token in its environment; the issue workflow checks out without stored credentials; only Contexer pushes, with the token passed per command |
 | Someone forges an approval | The workflow runs only for owners, members and collaborators; Contexer checks the approver's write access through the API; only the bot's own draft comment counts |

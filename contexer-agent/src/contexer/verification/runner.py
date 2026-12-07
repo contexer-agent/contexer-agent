@@ -300,9 +300,11 @@ class CheckRunner:
             storage_state=cast(Any, storage_state) if signed_in else None,
         )
         await context.add_init_script(_PENDING_TIMERS_SCRIPT)
-        # A trace records request headers, so a signed-in check's trace holds the session
-        # cookie; CI uploads traces as artifacts. Only an explicit --trace on records them.
-        tracing = self.trace != "off" and artifacts_dir is not None and (not signed_in or self.trace == "on")
+        # A trace keeps what each step typed, every input's value in its snapshots, and the requests with their
+        # headers and bodies: a signed-in check's session cookie, and a ${NAME} value a check types to sign in
+        # by its own steps. CI uploads the run folder. Only an explicit --trace on records those checks.
+        nothing_secret = not signed_in and not check.secrets()
+        tracing = self.trace != "off" and artifacts_dir is not None and (nothing_secret or self.trace == "on")
         try:
             if tracing:
                 await context.tracing.start(screenshots=True, snapshots=True)

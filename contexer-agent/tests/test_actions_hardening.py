@@ -92,6 +92,22 @@ def test_the_action_files_still_parse_and_pass_their_inputs_as_environment() -> 
             assert name in step.get("env", {}), f"{step.get('name')}: ${name} is read and never set"
 
 
+@pytest.mark.parametrize("action", ["action.yml", "issue/action.yml"])
+def test_the_evidence_both_actions_upload_leaves_the_traces_out_unless_asked(action: str) -> None:
+    """A Playwright trace holds what a check typed, the cookies and the request bodies. The artifact is
+    there for anyone who can read the workflow run, on a public repository any signed-in GitHub user."""
+    loaded = yaml.safe_load((REPO / action).read_text(encoding="utf-8"))
+    assert loaded["inputs"]["upload-traces"]["default"] == "false"
+    upload = next(step for step in loaded["runs"]["steps"] if step.get("name") == "Upload evidence report")
+    lines = [line.strip() for line in str(upload["with"]["path"]).splitlines() if line.strip()]
+    assert lines[0] == "${{ inputs.working-directory }}/.contexer/runs/"
+    # The second line is the exclusion, and it is there unless the input says "true".
+    assert lines[1] == (
+        "${{ inputs.upload-traces != 'true' && format('!{0}/.contexer/runs/**/*.trace.zip', inputs.working-directory) || '' }}"
+    )
+    assert len(lines) == 2
+
+
 @pytest.mark.parametrize("package", ["openai", "pydantic", "python-dotenv", "httpx", "playwright", "mcp"])
 def test_a_dependency_stops_before_its_next_major_and_what_is_installed_fits(package: str) -> None:
     project = tomllib.loads((PACKAGE / "pyproject.toml").read_text(encoding="utf-8"))["project"]

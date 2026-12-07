@@ -367,7 +367,9 @@ The action does four things:
 1. Replays every approved contract against the PR's code.
 2. Posts a `contexer/acceptance` commit status that links to the evidence.
 3. Writes a per-check table into the job summary.
-4. Uploads `report.html` as the `contexer-report` artifact.
+4. Uploads `report.html` as the `contexer-report` artifact. Playwright
+   traces stay out of it unless you set `upload-traces: "true"`: a trace
+   holds what a check typed, the cookies and the request bodies.
 
 Make `contexer/acceptance` a required check and nothing merges until the
 behaviour is proven. This repository runs the action on its own todo fixture

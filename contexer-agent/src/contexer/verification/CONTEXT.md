@@ -31,6 +31,8 @@ Replays checks in a real browser and holds the check language. Group: Proof
 - A verdict comes from the running app. A step that could not run says "not found", never "broken".
 - Secrets are `${NAME}` values, expanded only when a step runs and redacted from every result. A name must be
   allowed (`allow_secret_names`) before a check may use it.
+- A trace keeps typed values, cookies and request bodies, so a signed-in check or one that types a `${NAME}`
+  value is traced only with `--trace on`.
 - An `upload` value is a path inside the project and nothing else, whoever wrote the check.
 - The access probe sends `GET` only, only to the app's own address, and keeps no answer body. It is advice and
   never changes a verdict.
