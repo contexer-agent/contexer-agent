@@ -78,6 +78,59 @@
   is kept, so the hand-over still says whether the change happened to fix it; in between, its baseline verdict
   stands in for it and is said as not replayed. The verdict and the "already failing" line are unchanged
   (`COST-10`).
+- **A scripted agent's turns file with a value that is not text is refused with a sentence.** `{"app.js":
+  {"x": 1}}` passed the check and the run ended in "Internal error (TypeError: data must be str, not dict)".
+  The run now stops before it starts and names the file, the key and the turn (`#206`).
+- **`issue build` refuses a coding agent that is not installed with exit code 2, as `run` does.** It exited 3
+  while its other refusals, escalation and budget, exit 2. The sentence posted on the issue
+  is unchanged (`#207`).
+- **`contexer bench --suite repair` checks that the coding agent is installed before the first case.** A missing
+  command failed every case at its first coding turn. It now stops at once with the install command and the
+  agents that are installed, as `run` and `issue build` do (`#208`).
+- **A run resumed in a new process charges its first Claude Code turn what it added.** Each session's last
+  total was kept only in the process, so after `contexer run --resume` the first turn was charged the session's
+  whole `total_cost_usd` again: $1.06 and a stopped turn, then $0.11 more, read $2.38 for $1.32, and `--budget`
+  could stop early. The totals are now kept in the run's checkpoint and carried into the new adapter; Codex's
+  token counts the same way (`#209`).
+- **The estimate before a run leaves out the Prover and the Referee when `[review] prove_notes = false`.**
+  Their 10 calls per review were counted whatever the setting, so a project that turned proving off was shown
+  20 more model calls than a run with two repair rounds can make. The run's settings now carry the setting,
+  and `run` and `issue build` read it from `contexer.toml` (`#149`).
+- **The Prover hands in before it reads its way through 65,000 tokens.** On a real app it was asked about
+  notes on a page and a database query, read files until its 8 steps ran out and handed in no test. A note on
+  a file the path alone says no unit test reaches (a page, a route, a migration, SQL, a stylesheet, a template)
+  is no longer offered; the prompt makes an empty list the first and cheapest answer; and once its calls have
+  carried 24,000 tokens the next call is its last, with only `submit` offered. A Prover that reads on in the
+  tests now stops after 4 calls and 36,400 tokens instead of 8 and 72,800. The run says what it spent, and
+  that no test was handed in so no note is proven; a test handed in at the mark is run and read again like
+  any other. Its tokens count against the run's budget as before (`#154`).
+- **Another test's failure no longer backs a review note.** A note's test was run with `npm run test -- <file>`,
+  and a `test` script that ignores the file ran the whole suite: an assertion failing in any other test marked
+  the note as backed and could ask for a repair. Notes are now proved only when the test script is vitest,
+  jest, mocha or `node --test` (react-scripts' jest too; after `&&` the last command is read), and the review
+  says why otherwise. A failure counts only when the output puts it in the file that was written (a FAIL line
+  or a stack frame naming it); one that may be another test's proves nothing, before the repair and after it,
+  where the note stays open and says that it is not known whether its test passes now (`#151`).
+- **A review note no longer says "the test was dropped" while the coding agent's own file is at that path.**
+  The repair prompt lets the coding agent create the note's test file to run it; when the repair did not make
+  the test pass, the project went back to the passing attempt with the agent's file in it (an empty test, say)
+  next to a note saying the test was dropped, and a reader could take that file for the proof. The file stays,
+  as part of the attempt the checks proved, and the note now says it is the coding agent's and not the test
+  that was run, or that the agent wrote the same test there and it stays in the change (`#146`).
+- **A test kept after a review repair is linted and type-checked before it is handed over.** A model's test
+  that failed before the repair and passed after it was added to the attempt after the project's `lint` and
+  `typecheck` had run, so a kept test that broke the lint rules or did not type-check went into the pull
+  request and could fail the project's CI. The commands that passed in the review are now run once more with
+  the kept test in place: when one fails the test is not kept, and its note names the command and shows what it
+  printed; one that failed without the test too, was not run or did not finish is named in the note as not
+  run on the test, and one that passed is said too (`#147`).
+- **Ending Contexer on macOS and Linux ends what it started.** Each dev server, coding agent and `opencode serve`
+  runs in a session of its own there, and only Ctrl+C was handled: `kill`, CI cancelling a job, a hook host at its
+  time limit or a closed terminal ended Contexer alone, and a quiet dev server kept its port for the next run.
+  SIGTERM and SIGHUP now stop every command as Ctrl+C does, and `contexer run` in order, with the project put
+  back (a SIGHUP that `nohup` ignores stays ignored). For a kill that cannot be caught, SIGKILL included, a
+  small watcher holds a pipe from Contexer and, once it closes, sends what is still running SIGTERM and then
+  SIGKILL after 5 s (`REL-25`).
 
 ## 0.9.2 — 2026-12-06
 

@@ -62,6 +62,7 @@ from contexer.crew.proofs import write as write_proof
 from contexer.crew.reviewer import (
     DEFAULT_REVIEW_STEPS,
     ReviewNote,
+    check_kept_tests,
     command_caveats,
     proven_notes,
     review,
@@ -392,6 +393,10 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         write_whole(ctx.attempt_dir(n).path / PROMPT_FILE, sent)
         # What the agent does, says and uses while it works is passed on as events, and so is its silence.
         told = TurnEvents(ctx, coder)
+        # A resumed run has a new adapter that knows nothing of the session it continues (issue 209).
+        totals = coder.session_totals()
+        if totals is not None:
+            totals.carry(state.get("session_totals") or {})
         quiet = asyncio.create_task(told.say_when_quiet())
         try:
             turn = await coder.run_turn(
@@ -406,11 +411,13 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         finally:
             quiet.cancel()
         ctx.spent(cost + (turn.cost_usd or 0.0))  # so the agents that run next see it
+        kept = {"session_totals": {**(state.get("session_totals") or {}), **totals.saved()}} if totals is not None else {}
         return {
             "n": n,
             "turn": turn.model_dump(mode="json"),
             "session_id": turn.session_id or state.get("session_id"),
             "cost_usd": cost + (turn.cost_usd or 0.0),
+            **kept,
         }
 
     # -- guard_snapshot: keep what the agent did, and check it left "done" alone -----------
@@ -664,7 +671,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             # Where the work was said to be: the files named here are the ones the change was expected to touch.
             plan="\n".join([state.get("brief", ""), *(" ".join(lead.values()) for lead in state.get("leads", {}).values())]),
             dependency_lookup=dependency_lookup(ctx.project),
-            prove=prove_notes(ctx.project),
+            # The run's settings say it for the estimate; the file is read again here, as it was before.
+            prove=ctx.settings.prove_notes and prove_notes(ctx.project),
             command_timeout=ctx.settings.command_timeout,
             run_dir=ctx.run.path,
             budget=ctx.budget,
@@ -672,6 +680,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             secrets=ctx.secrets(),
             on_command=ctx.command_event,
         )
+        if found.prover is not None and (spent := found.prover.describe()):
+            ctx.event("strategy", spent)  # what was spent on proving the notes, and whether anything was handed in
         # A project command may write files (a formatter, a snapshot test). What passed is the snapshot.
         if ctx.shadow.changed_paths(passed, ctx.shadow.snapshot()):
             ctx.shadow.restore(passed)
@@ -686,6 +696,18 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 if note.proof is not None and note.proof.status == "kept":
                     write_proof(ctx.project, note.proof)
             if kept:
+                # The review's lint and typecheck ran before the kept tests were there: they read them now,
+                # and a test they fail on is not handed over (crew/reviewer.py: check_kept_tests).
+                settled, _checked = check_kept_tests(settled, ctx.project, found.commands, ctx.settings.command_timeout, ctx.command_event)
+                ctx.shadow.restore(passed)  # what a command wrote (a formatter), and every test that is not kept
+                kept = [note.proof.file for note in settled if note.proof is not None and note.proof.status == "kept"]
+                for note in settled:
+                    if note.proof is not None and note.proof.status == "kept":
+                        write_proof(ctx.project, note.proof)
+                dropped = [note.proof.file for note in settled if note.proof is not None and note.proof.status == "dropped"]
+                if dropped:
+                    ctx.event("strategy", f"Dropped {len(dropped)} test(s) a model wrote for the review's notes: they pass after the repair, and the project's lint or typecheck failed with them in place ({', '.join(dropped)}).")
+            if kept:
                 # A test file is added to what passed. The checks were proven without it, and it is no part
                 # of the app; it is in the hand-over, named as a model's.
                 passed = ctx.shadow.snapshot(f"{ctx.run.run_id}/{n}", f"attempt {n}")
@@ -694,7 +716,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 attempts[-1].changed_files = sorted({*attempts[-1].changed_files, *kept})
                 updates.update(snapshots={**snapshots, str(n): passed}, current=passed, attempts=_dump(attempts))
                 ctx.event("strategy", f"Kept {len(kept)} test(s) a model wrote for the review's notes: failing before the repair, passing after it ({', '.join(kept)}).")
-            open_still = [note for note in settled if note.proof is not None and note.proof.status != "kept"]
+            open_still = [note for note in settled if note.proof is not None and note.proof.status == "still_fails"]
             if open_still:
                 ctx.event("strategy", f"{len(open_still)} test(s) a model wrote for the review's notes still fail after the repair; the note(s) stay open and the test(s) are dropped.")
             found.notes = [*found.notes, *settled]

@@ -240,3 +240,40 @@ def test_the_summary_says_what_the_review_found_not_only_how_many() -> None:
     text = console.export_text()
     assert "Review" in text and "src/Symptoms.tsx:41" in text and "no longer asks for confirmation" in text
     assert text.index("high") < text.index("low")  # the one that needs a person first
+
+
+# -- #149: a project that turned proving off is not shown the Prover's and the Referee's calls ---------
+
+
+def test_the_estimate_leaves_out_the_prover_and_the_referee_when_proving_is_off() -> None:
+    from contexer.crew.estimate import estimate_run
+
+    for rounds, reviews in ((0, 1), (2, 2)):  # the pass, and the pass after the one repair a review may ask for
+        proving = estimate_run(rounds=rounds, has_model=True, drafts_checks=False, review=True)
+        not_proving = estimate_run(rounds=rounds, has_model=True, drafts_checks=False, review=True, prove=False)
+        assert proving.model_calls - not_proving.model_calls == reviews * (8 + 2)  # the Prover's steps and the Referee's
+        assert not_proving.tokens < proving.tokens
+    unreviewed = estimate_run(rounds=0, has_model=True, drafts_checks=False, review=False, plan=False)
+    reviewed = estimate_run(rounds=0, has_model=True, drafts_checks=False, review=True, plan=False, prove=False)
+    assert reviewed.model_calls - unreviewed.model_calls == 12  # the Reviewer's steps alone
+
+
+@pytest.mark.parametrize("prove", [True, False])
+def test_the_estimate_line_follows_prove_notes_in_contexer_toml(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prove: bool) -> None:
+    from tests.fakes import AgentScript
+
+    project = copy_todo(tmp_path / "app")
+    rates = "[agents]\ninput_usd_per_mtok = 2.0\noutput_usd_per_mtok = 10.0\n"
+    (project / "contexer.toml").write_text(rates + f"\n[review]\nprove_notes = {str(prove).lower()}\n", encoding="utf-8")
+    monkeypatch.setattr("contexer.cli.run_cli.crew_model", lambda *_a, **_k: AgentScript())
+    turns = tmp_path / "turns.json"
+    turns.write_text(json.dumps([{"app.js": GOOD_JS + "// x\n"}]), encoding="utf-8")
+    result = CliRunner().invoke(
+        app, ["run", "--contract", "todo-basics", "--dir", str(project), "--agent", "scripted", "--model", str(turns), "--yes", "--no-plan"]
+    )
+    assert result.exit_code == 0, result.output
+    shown = " ".join(result.output.split())
+    # Two repair rounds: Triage and the Diagnoser twice (2 * 16), and two reviews of 12 Reviewer steps,
+    # each with the Prover's 8 and the Referee's 2 only when the project proves notes.
+    calls = 2 * (1 + 15) + 2 * (12 + (8 + 2 if prove else 0))
+    assert f"at most {calls} model call(s)" in shown

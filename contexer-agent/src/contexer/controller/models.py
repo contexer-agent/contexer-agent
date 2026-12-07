@@ -44,6 +44,8 @@ class RunSettings(BaseModel):
     plan: bool = True
     # Read the diff of a passing attempt before the run ends (crew/reviewer.py).
     review: bool = True
+    # Ask a model for a unit test for the review's notes, and run it ([review] prove_notes; crew/proofs.py).
+    prove_notes: bool = True
     # Seconds each of the project's own commands (test, lint, typecheck) may take in that review
     # ([review] command_timeout). One that takes longer is stopped and said: it proves nothing.
     command_timeout: float = DEFAULT_COMMAND_TIMEOUT

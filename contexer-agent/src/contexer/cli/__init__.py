@@ -35,13 +35,18 @@ class _Commands(TyperGroup):
     Most commands read the project's contracts (``run`` and ``test`` to replay or name the others), and a
     file that was cut off, or a ``.contexer`` that is a file, ended each of them in a traceback. Here it is
     the error's own sentence, what to do next, and exit code 3: the gate's "error", not a verdict on the app.
+
+    It is also where SIGTERM and SIGHUP start ending a command as Ctrl+C does (``procutil.ended_as_ctrl_c``),
+    so what the command started is stopped by its own clean-up and not left running behind it.
     """
 
     def invoke(self, ctx: Any) -> Any:
         from contexer.contract import ContractError
+        from contexer.procutil import ended_as_ctrl_c
 
         try:
-            return super().invoke(ctx)
+            with ended_as_ctrl_c():
+                return super().invoke(ctx)
         except ContractError as exc:
             from rich.console import Console
 

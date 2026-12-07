@@ -473,7 +473,8 @@ def _bench_repair(
     from contexer.agents import create_agent
     from contexer.bench.repair import ARMS, RepairRun, results_markdown, run_repair_bench, stack_line, switch_line
     from contexer.cli import run_cli
-    from contexer.config.project import load_project_env
+    from contexer.cli.run_resources import agent_not_installed
+    from contexer.config.project import AgentSettings, load_project_env
     from contexer.llm.chat import describe_model
 
     if agent == "stub":
@@ -492,6 +493,11 @@ def _bench_repair(
         create_agent(agent, model).close()  # refuse a name or a turns file that cannot work before anything runs
     except ValueError as exc:
         raise typer.BadParameter(str(exc), param_hint="--agent") from exc
+    # As `contexer run` asks it: a missing command otherwise fails every case at its first coding turn.
+    missing = agent_not_installed(agent, AgentSettings(), agent)
+    if missing:
+        why, remedy = missing
+        raise typer.BadParameter(f"{why}. Nothing was run: {remedy}", param_hint="--agent")
     load_project_env(Path.cwd())
     # alone and rules withhold the model of Contexer's own agents; agents and ladder cannot run without it.
     crew = None if arm.name in ("goal", "alone", "rules") else run_cli.crew_model(Path.cwd())

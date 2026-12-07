@@ -143,6 +143,8 @@ class ReviewResult(BaseModel):
     cost_usd: float | None = None
     model: str | None = None
     error: str = ""
+    # What the Prover was asked about and spent (its tokens are in the counts above too); None when nobody was.
+    prover: proofs.ProverSpend | None = None
 
     @property
     def blocking(self) -> list[ReviewNote]:
@@ -173,9 +175,14 @@ def found_by(note: ReviewNote) -> str:
     if proof.status == "failed":
         return "a model, and a test it wrote that a program ran and saw fail"
     if proof.status == "still_fails":
-        return "a model, and a test it wrote that still fails after the repair"
+        return "a model, and a test it wrote that did not pass after the repair"
     if proof.status == "kept":
         return "a model wrote the test; a program saw it fail before the repair and pass after it"
+    if proof.status == "dropped":
+        return (
+            "a model wrote the test; a program saw it fail before the repair and pass after it, "
+            "and the project's lint or typecheck fail with it, so it was not kept"
+        )
     if proof.status == "passed":
         return "a model (advice; the test it wrote passed, so nothing backs it)"
     if proof.status == "set_aside":
@@ -621,10 +628,57 @@ def _run(project_dir: Path, name: str, shown: str, argv: Sequence[str], timeout:
 _PROOF_OUTPUT = 20_000
 
 
+_FILE_RUNNERS = ("vitest", "jest", "mocha")
+_SCRIPT_PREFIXES = ("cross-env", "npx")
+_ENV_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=\S*")
+_MORE_THAN_ONE_COMMAND = re.compile(r"\|\||[;|&<>`]|\$\(")
+
+
+def runs_one_file(script: str) -> bool:
+    """True when a ``test`` script is a runner known to run only the file it is given.
+
+    ``npm run test -- <file>`` puts the file at the end of the script. vitest, jest (and react-scripts'
+    jest), mocha and ``node --test`` take it and run it; anything else (karma, a script of the project's
+    own, a runner followed by another command) runs what it always runs, and then another test's failure
+    could stand behind a note (#151). After ``&&`` the file goes to the last command, so that is the one read.
+    """
+    last = script.split("&&")[-1]
+    if _MORE_THAN_ONE_COMMAND.search(last):
+        return False
+    words = last.split()
+    while words and (words[0] in _SCRIPT_PREFIXES or _ENV_ASSIGNMENT.fullmatch(words[0])):
+        words = words[1:]
+    if not words:
+        return False
+    program = words[0].replace("\\", "/").rsplit("/", 1)[-1]
+    if program in _FILE_RUNNERS:
+        return True
+    if program in ("react-scripts", "craco"):
+        return words[1:2] == ["test"]
+    return program == "node" and "--test" in words[1:]
+
+
+def _test_script(project_dir: Path) -> str:
+    try:
+        package = json.loads((Path(project_dir) / "package.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    scripts = package.get("scripts") if isinstance(package, dict) else None
+    script = scripts.get("test") if isinstance(scripts, dict) else None
+    return script.strip() if isinstance(script, str) else ""
+
+
 def no_test_runner(project_dir: Path) -> str:
     """Why one test file cannot be run in this project, or '' when it can."""
     if not any(command.name == "test" for command in project_commands(project_dir)):
         return "the project has no test script in package.json to run it with"
+    script = _test_script(project_dir)
+    if not runs_one_file(script):
+        shown = script if len(script) <= 80 else script[:77] + "..."
+        return (
+            f"the project's test script (`{shown}`) is not one known to run only the file it is given "
+            "(vitest, jest, mocha, node --test), so a failure could be another test's"
+        )
     if shutil.which("npm") is None:
         return "npm is not installed"
     if _needs_install(Path(project_dir)):
@@ -636,8 +690,9 @@ def run_test_file(project_dir: Path, file: str, timeout: float) -> CommandRun:
     """Run one test file with the project's own ``test`` script: ``npm run test -- <file>``.
 
     ``file`` has passed ``proofs.refusal``: it is made of letters, digits and ``@+.-/`` only, so it is one
-    word to a shell. Runners that take a file as an argument (vitest, jest, mocha, ``node --test``) run
-    that file. One that does not runs what it always runs, and the result is read the same way.
+    word to a shell. It is run only when the script is a runner that takes a file as an argument (vitest,
+    jest, mocha, ``node --test``: ``no_test_runner``), and even then a failure counts only when it is seen
+    in that file (``proofs.verdict``): vitest matches the file as a part of a path, and may run more.
     """
     line = f"npm run test --silent -- {file}"
     argv = ["cmd.exe", "/d", "/s", "/c", line] if sys.platform == "win32" else ["npm", "run", "test", "--silent", "--", file]
@@ -672,7 +727,7 @@ def prove_notes(notes: Sequence[ReviewNote], project_dir: Path, texts: Sequence[
             run = run_test_file(project_dir, proof.file, timeout)
         finally:
             proofs.remove(project_dir, proof)
-        proof.status, proof.said = proofs.verdict(run.status, run.output_tail)
+        proof.status, proof.said = proofs.verdict(run.status, run.output_tail, proof.file)
         proof.seconds = run.seconds
         if proof.status == "failed":
             note.backed = True
@@ -693,7 +748,10 @@ def settle_proofs(notes: Sequence[ReviewNote], project_dir: Path, timeout: float
       before the repair, whatever the coding agent put there; the note becomes a low one that says a
       model wrote the test.
     * anything else (it still fails, it cannot be run now): the test is **dropped** and the note stays
-      open. The caller puts the project back as the passing attempt left it.
+      open. The caller puts the project back as the passing attempt left it. When the coding agent wrote
+      a file of its own at the test's path (the repair prompt lets it), that file is part of the attempt
+      the checks proved and stays; the note says it is the agent's and not the test that was run (#146),
+      since a reader would otherwise take it for the proof.
     """
     said: list[ReviewNote] = []
     kept: list[str] = []
@@ -701,6 +759,9 @@ def settle_proofs(notes: Sequence[ReviewNote], project_dir: Path, timeout: float
         proof = note.proof
         if proof is None:
             continue
+        # The test was taken out after it ran before the repair (and refused if a file was there then), so
+        # a file at its path now is one the repair turn wrote.
+        agents = _read_bytes(Path(project_dir) / proof.file)
         proofs.write(project_dir, proof)
         run = run_test_file(project_dir, proof.file, timeout)
         if run.status == "passed":
@@ -712,8 +773,7 @@ def settle_proofs(notes: Sequence[ReviewNote], project_dir: Path, timeout: float
                     category="tests",
                     explanation=(
                         f"A model (the Reviewer) wrote this test for its note on `{_where(note) or 'the change'}`: "
-                        f"{note.explanation} It failed before the repair and passes after it, so it was kept. "
-                        "A model wrote it: read it before merging."
+                        f"{note.explanation} It failed before the repair and passes after it, {_KEPT}"
                     ),
                     source="reviewer",
                     backed=True,
@@ -721,17 +781,124 @@ def settle_proofs(notes: Sequence[ReviewNote], project_dir: Path, timeout: float
                 )
             )
             continue
-        why = "its test still fails after the repair" if run.status == "failed" else "its test did not finish after the repair"
+        seen, unclear = proofs.verdict(run.status, run.output_tail, proof.file)
+        if seen == "failed":
+            why = "its test still fails after the repair"
+        elif run.status == "timed_out":
+            why = "its test did not finish after the repair"
+        else:
+            # The run did not pass, and it does not show the test failing either (another test's failure, a
+            # file that would not load): what is not known is said, and the note stays open.
+            why = f"after it the run of its test did not pass, and it is not known whether the test itself passes now ({unclear})"
+        if agents is None:
+            left = "the test was dropped."
+        elif agents.replace(b"\r\n", b"\n") == proof.code.encode("utf-8").replace(b"\r\n", b"\n"):
+            left = f"the coding agent wrote this same test at `{proof.file}` itself, and that file stays in the change."
+        else:
+            left = (
+                f"the test that was run is not kept; the file at `{proof.file}` is one the coding agent wrote, part of "
+                "the attempt the checks passed, and it is not the test that was run."
+            )
         said.append(
             note.model_copy(
                 update={
-                    "explanation": f"{note.explanation} One repair was asked for, and {why}; the test was dropped.",
+                    "explanation": f"{note.explanation} One repair was asked for, and {why}; {left}",
                     "evidence": run.output_tail[-_MAX_OUTPUT_TAIL:],
                     "proof": proof.model_copy(update={"status": "still_fails", "seconds": run.seconds}),
                 }
             )
         )
     return said, kept
+
+
+_KEPT = "so it was kept. A model wrote it: read it before merging."
+# The project's commands a kept test is read by. Its test script ran it already (settle_proofs).
+KEPT_TEST_CHECKS = ("lint", "typecheck", "type-check")
+
+
+def check_kept_tests(
+    notes: Sequence[ReviewNote],
+    project_dir: Path,
+    before: Sequence[CommandRun],
+    timeout: float = DEFAULT_COMMAND_TIMEOUT,
+    on_command: OnCommand | None = None,
+) -> tuple[list[ReviewNote], list[CommandRun]]:
+    """With the kept tests written, run the project's lint and typecheck once more. (the notes, the runs).
+
+    A kept test is added after the review's commands ran, so nothing else would read it, and one that
+    breaks the project's lint rules or does not type-check would go into the pull request (#147).
+    ``before`` is how the review's commands ended on the attempt without the test:
+
+    * one that passed then is run again with the kept tests in place. When one fails now, every kept test
+      is **dropped** (the caller puts the project back) and its note says which command and shows what it
+      printed. The repair passed the test, so the note stays low and asks for nothing.
+    * one that did not pass then is not run: a failure now would say nothing about the test. The note
+      names it as not run on the test, and so does one that did not finish with the test in place.
+    """
+    kept = [n for n in notes if n.proof is not None and n.proof.status == "kept"]
+    if not kept:
+        return list(notes), []
+    ended = {run.name: run for run in before}
+    to_run: list[ProjectCommand] = []
+    unknown: list[str] = []
+    for command in project_commands(project_dir):
+        if command.name not in KEPT_TEST_CHECKS:
+            continue
+        earlier = ended.get(command.name)
+        if earlier is not None and earlier.status == "passed":
+            to_run.append(command)
+        elif earlier is None:
+            unknown.append(f"`{command.shown}` was not run on it")
+        elif earlier.status == "failed":
+            unknown.append(f"`{command.shown}` was not run on it (it fails without the test too)")
+        elif earlier.status == "timed_out":
+            unknown.append(f"`{command.shown}` was not run on it (it did not finish without the test)")
+        else:
+            unknown.append(f"`{command.shown}` was not run on it ({earlier.output_tail.strip() or 'it could not be run'})")
+    runs = run_commands(project_dir, to_run, timeout, on_command) if to_run else []
+    failed = [run for run in runs if run.status == "failed"]
+    passed = [run for run in runs if run.status == "passed"]
+    unknown += [
+        f"`{run.command}` did not finish with it in place, so it is not known to pass"
+        if run.status == "timed_out"
+        else f"`{run.command}` could not be run with it in place, so it is not known to pass"
+        for run in runs
+        if run.status not in ("passed", "failed")
+    ]
+    said: list[ReviewNote] = []
+    for note in notes:
+        proof = note.proof
+        if proof is None or proof.status != "kept":
+            said.append(note)
+            continue
+        if failed:
+            names = " and ".join(f"`{run.command}`" for run in failed)
+            others = "s" if len(kept) > 1 else ""
+            said.append(
+                note.model_copy(
+                    update={
+                        "explanation": note.explanation.removesuffix(_KEPT)
+                        + f"but {names} failed with the kept test{others} in place, so it was not kept.",
+                        "evidence": failed[0].output_tail[-_MAX_OUTPUT_TAIL:],
+                        "proof": proof.model_copy(update={"status": "dropped"}),
+                    }
+                )
+            )
+            continue
+        more = []
+        if passed:
+            more.append(f"{' and '.join(f'`{run.command}`' for run in passed)} passed with it in place.")
+        if unknown:
+            more.append("; ".join(unknown) + ".")
+        said.append(note.model_copy(update={"explanation": " ".join([note.explanation, *more])}))
+    return said, runs
+
+
+def _read_bytes(path: Path) -> bytes | None:
+    try:
+        return path.read_bytes() if path.is_file() else None
+    except OSError:
+        return None
 
 
 def _seconds(limit: float | None) -> str:
@@ -943,9 +1110,12 @@ async def review(
         if prove and run_project_commands and not (budget is not None and budget.exhausted()):
             # A note is an opinion. A second call asks for a test for it, and code runs the test: the notes
             # whose test fails are facts now, and may cost a turn.
+            wanted, left_out = provable(opinions), unreachable(opinions)
             asked = await ask_for_tests(
                 opinions, project_dir, model, intent=intent, checks=checks, touched=touched, run_dir=run_dir, budget=budget, secrets=secrets
             )
+            if asked is not None or left_out:
+                result.prover = _prover_spend(asked, wanted, len(left_out))
             if asked is not None:
                 result.steps, result.tokens_in, result.tokens_out = result.steps + asked.steps, result.tokens_in + asked.tokens_in, result.tokens_out + asked.tokens_out
                 result.tokens_cached += asked.tokens_cached
@@ -1084,9 +1254,33 @@ def provable(notes: Sequence[ReviewNote]) -> list[ReviewNote]:
 
     More than will be run (``proofs.MAX_PROOFS``): which note a unit test can reach is the Prover's to say. On a
     real app the first three notes were about a page and a query, and the one a test could prove was the fourth.
+    A note on a file the path alone says no unit test reaches (``proofs.unit_testable``) is not offered: on that
+    app the Prover read about such notes until its steps ran out, and handed in nothing.
     """
-    wanted = [n for n in notes if n.source == "reviewer" and n.proof is None and n.severity != "low" and n.category != "convention"]
+    wanted = [n for n in _worth_a_test(notes) if proofs.unit_testable(n.file)]
     return sorted(wanted, key=lambda n: _SEVERITY_ORDER[n.severity])[: proofs.MAX_ASKED]
+
+
+def unreachable(notes: Sequence[ReviewNote]) -> list[ReviewNote]:
+    """The notes worth a test that are not offered, because no unit test reaches their file."""
+    return [n for n in _worth_a_test(notes) if not proofs.unit_testable(n.file)]
+
+
+def _worth_a_test(notes: Sequence[ReviewNote]) -> list[ReviewNote]:
+    return [n for n in notes if n.source == "reviewer" and n.proof is None and n.severity != "low" and n.category != "convention"]
+
+
+def _prover_spend(ran: AgentResult | None, wanted: Sequence[ReviewNote], left_out: int) -> proofs.ProverSpend:
+    """What the run says of the Prover: asked about ``wanted``, and what ``ran`` spent and handed in."""
+    spend = proofs.ProverSpend(left_out=left_out)
+    if ran is None:
+        return spend
+    spend.asked, spend.steps, spend.tokens = len(wanted), ran.steps, ran.tokens_in + ran.tokens_out
+    spend.tests = sum(1 for note in wanted if note.proof is not None)
+    spend.stopped = "" if ran.status == "ok" else ran.error or ran.status
+    if ran.told_to_hand_in == "tokens":
+        spend.hand_in_at = proofs.PROVER_HAND_IN_TOKENS
+    return spend
 
 
 def existing_tests(project_dir: Path, limit: int = _MAX_LISTED_TESTS) -> list[str]:
@@ -1131,7 +1325,14 @@ async def ask_for_tests(
     wanted = provable(notes)
     if not wanted or no_test_runner(project_dir):
         return None
-    spec = AgentSpec(name="prover", system_prompt=prover_prompt(), output_schema=Tests, max_steps=max_steps, timeout=_TIMEOUT)
+    spec = AgentSpec(
+        name="prover",
+        system_prompt=prover_prompt(),
+        output_schema=Tests,
+        max_steps=max_steps,
+        timeout=_TIMEOUT,
+        hand_in_at_tokens=proofs.PROVER_HAND_IN_TOKENS,
+    )
     task = _prover_task(wanted, project_dir, intent, checks, touched)
     ran = await run_agent(spec, model, project_tools(project_dir), task, run_dir=run_dir, secrets=list(secrets), budget=budget)
     if isinstance(ran.output, Tests):

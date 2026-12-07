@@ -45,16 +45,20 @@ def setup(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 class _Pressed(ScriptedAgent):
-    """Writes a half-done change, then Ctrl+C is pressed while it works; and again while Contexer stops it."""
+    """Writes a half-done change, then Ctrl+C is pressed while it works; and again while Contexer stops it.
 
-    def __init__(self, presses_while_stopping: int) -> None:
+    ``sig`` is what arrives instead of Ctrl+C: SIGTERM from a host or ``kill``, SIGHUP when the terminal closes.
+    """
+
+    def __init__(self, presses_while_stopping: int, sig: int = signal.SIGINT) -> None:
         super().__init__([])
         self.presses_while_stopping = presses_while_stopping
+        self.sig = sig
         self.stops = 0
 
     async def run_turn(self, workdir: Path, prompt: str, **kwargs: Any) -> Any:
         (Path(workdir) / "app.js").write_text(COUNT_BUG_JS, encoding="utf-8", newline="")
-        signal.raise_signal(signal.SIGINT)
+        signal.raise_signal(self.sig)
         await asyncio.sleep(3600)
 
     def stop(self) -> None:
@@ -62,7 +66,7 @@ class _Pressed(ScriptedAgent):
         self.stops += 1
         if self.stops == 1:
             for _ in range(self.presses_while_stopping):
-                signal.raise_signal(signal.SIGINT)
+                signal.raise_signal(self.sig)
         super().stop()
 
 
@@ -98,6 +102,48 @@ def test_one_ctrl_c_stops_the_agent_puts_the_project_back_and_says_how_to_resume
     assert "Stopping" in out  # said at once, before the files are back
     assert f"contexer run --resume {run['run_id']}" in out and f"contexer restore {run['run_id']} --stopped" in out
     assert not _lock_file(project).exists()
+
+
+# SIGHUP exists only on POSIX; SIGTERM is raised in-process on Windows too.
+ENDINGS = ["SIGTERM"] + (["SIGHUP"] if hasattr(signal, "SIGHUP") else [])
+
+
+@pytest.mark.parametrize("name", ENDINGS)
+@pytest.mark.parametrize("presses", [0, 2])
+def test_sigterm_or_sighup_stops_the_run_in_order_as_ctrl_c_does(
+    project: Path, monkeypatch: pytest.MonkeyPatch, name: str, presses: int
+) -> None:
+    from contexer import procutil
+
+    sig = getattr(signal, name)
+    left: list[bool] = []
+    monkeypatch.setattr(procutil, "leave_the_terminal", lambda: left.append(True), raising=False)
+    unhandled: list[int] = []
+
+    def guard(signum: int, _frame: Any) -> None:  # stands in for the default, which would end pytest
+        unhandled.append(signum)
+        raise RuntimeError(f"{name} reached no handler of Contexer's")
+
+    before = signal.signal(sig, guard)
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(run_cli, "create_agent", lambda *_a, **_k: _Pressed(presses, sig))
+            result = CliRunner().invoke(
+                cli, ["run", "--dir", str(project), "--agent", "scripted", "--contract", CONTRACT_ID]
+            )
+        assert signal.getsignal(sig) is guard  # what it was once the run is over
+    finally:
+        signal.signal(sig, before)
+    assert unhandled == [], result.output
+    out = _plain(result.output)
+    assert result.exit_code == 130, result.output
+    assert (project / "app.js").read_text(encoding="utf-8") == GOOD_JS
+    assert _run_json(project)["terminal"] == "cancelled"
+    assert "Stopping" in out
+    if presses:
+        assert "Still putting the project back" in out
+    assert not _lock_file(project).exists()
+    assert bool(left) == (name == "SIGHUP")  # a terminal that hung up is left before anything is said
 
 
 @pytest.mark.parametrize("presses", [1, 3])

@@ -21,6 +21,15 @@ FileWrites = dict[str, str | None]
 _TURNS_SHAPE = 'a JSON list of {"path": "content"} objects, one for each turn'
 
 
+def _json_kind(value: object) -> str:
+    """What a JSON value is, in JSON's words: the file was written as JSON, not Python."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return "a number"
+    return "a list" if isinstance(value, list) else "an object"
+
+
 class ScriptedAgent(CodingAgentAdapter):
     name = "scripted"
 
@@ -52,6 +61,13 @@ class ScriptedAgent(CodingAgentAdapter):
             raise ValueError(f"the scripted agent's turns file {path} is not JSON ({exc}). It must be UTF-8 JSON: {_TURNS_SHAPE}") from exc
         if not isinstance(turns, list) or not all(isinstance(t, dict) for t in turns):
             raise ValueError(f"the scripted agent's turns file {path} must be {_TURNS_SHAPE}")
+        for number, turn in enumerate(turns, start=1):
+            for key, value in turn.items():
+                if value is not None and not isinstance(value, str):
+                    raise ValueError(
+                        f"the scripted agent's turns file {path} gives {json.dumps(key)} in turn {number} "
+                        f"{_json_kind(value)}, not text or null. Each value is the file's content, or null to delete it"
+                    )
         return cls(turns)
 
     async def run_turn(
