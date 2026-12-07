@@ -1,0 +1,44 @@
+# graph/
+
+The loop of one run: intent, plan, code, prove, repair, finalize, as a LangGraph graph with a checkpoint after
+every node. Group: Runs (`docs/decisions/0004-where-code-lives.md`).
+
+## Files
+
+| File | What it holds |
+| --- | --- |
+| `engine.py` | `GraphController`: `run`, `run_goal` and `resume`; the budget, the transcripts, the stop file |
+| `build.py` | `build_graph()`: the nodes, the edges from `routing.py` and the checkpointer; `step_limit` |
+| `nodes.py` | `make_nodes()`: the nodes. Each does one thing and returns the part of the state it changed |
+| `routing.py` | Every edge, as a pure function of the state, and `settle` |
+| `facts.py` | Read-only questions about the state and results (`escalation_due`, `baseline_checks`) |
+| `endings.py` | How a run ends when it does not reach its own end: `stopped_outcome`, `crashed_outcome` |
+| `state.py` | `LoopState`: plain data, written to the checkpoint |
+| `context.py` | `RunContext`: the live objects (browser, dev server, agent, models) a checkpoint cannot hold |
+| `turn_events.py` | `TurnEvents`: a coding turn as events, and a line when the agent reports nothing |
+
+## Inputs
+
+- `controller/` for settings, prompts, scoring and the tamper guard; `crew/` for the agents and the budget.
+- `agents/` for the coding agent; `gate/`, `verification/` and `contract/` for the proof.
+
+## Outputs
+
+- `cli/` (`run`, the issue flow) and `bench/` start a run through `GraphController`. It returns a
+  `RunOutcome` and writes `run.json`, the report and the evidence.
+
+## Rules
+
+- A node says what happens next; a question about the state is a function in `facts.py`.
+- Edges are pure: no model, no file, no clock. A terminal outcome goes to `finalize` and nowhere else.
+- `finalize` is the only node that ends a run, and it re-checks `succeeded`: that comes from the gate, never
+  from a model or the coding agent.
+- A node may run again from its start after a resume: it writes to the state only by returning.
+- State is plain data. A live object goes in `RunContext`, never in the state.
+- Past about 600 lines a file is split along the seam its tests use (decision 0004, rule 3).
+
+## Tests
+
+`tests/test_graph.py`, `tests/test_graph_preflight.py`, `tests/test_graph_regressions.py`,
+`tests/test_graph_resume.py`, `tests/test_graph_review.py`, `tests/test_turn_events.py`,
+`tests/test_run_stop.py`. Reference: `docs/architecture.md` (the graph), `docs/agentic/architecture.md`.

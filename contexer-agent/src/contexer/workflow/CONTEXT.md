@@ -1,0 +1,37 @@
+# workflow/
+
+Turns a goal into acceptance criteria with checks, and describes the project they run against. Group: Proof
+(`docs/decisions/0004-where-code-lives.md`).
+
+## Files
+
+| File | What it holds |
+| --- | --- |
+| `criteria.py` | `GoalAnalyzer`: a goal in, criteria with executable checks out, validated against the check language |
+| `inspector.py` | `RepositoryInspector`, `RepositoryContext`: files, framework and scripts of the target project |
+| `app_server.py` | `StaticAppServer`: serves a static project over HTTP, not `file://` |
+
+## Inputs
+
+- A goal, a model from `llm/`, and the project folder.
+- `verification/` for the check language, `contract/coverage.py` for the hollow-check tests, and
+  `checkpoint/shadow.py` for which files are secret or tool leftovers.
+
+## Outputs
+
+- `graph/`, `controller/`, `cli/`, `crew/` and `integrations/` call `GoalAnalyzer` and `RepositoryInspector`.
+- `appserver/app.py` uses `StaticAppServer` and `RepositoryInspector`.
+- The run loop itself is not here; it lives in `controller/` and `graph/`.
+
+## Rules
+
+- Anything a model drafts outside the check language fails validation and falls back to judgment; nothing is
+  half-executed.
+- The project summary, the page and the source are data for the model. `criteria.py` wraps them with the
+  untrusted-text helpers from `crew/` (allowed upward import).
+- Static sites are served over HTTP because under `file://` modules and `fetch()` fail on a correct page.
+
+## Tests
+
+`tests/test_goal_analyzer.py`, `tests/test_inspector.py`, `tests/test_app_server.py`,
+`tests/test_secret_masking.py`. Reference: `docs/architecture.md` (drafting checks from a goal).

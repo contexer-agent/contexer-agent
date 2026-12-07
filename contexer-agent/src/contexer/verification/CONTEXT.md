@@ -1,0 +1,43 @@
+# verification/
+
+Replays checks in a real browser and holds the check language. Group: Proof
+(`docs/decisions/0004-where-code-lives.md`).
+
+## Files
+
+| File | What it holds |
+| --- | --- |
+| `checks.py` | The closed check language: `Locator`, `Step`, `Expectation`, `Check`, `CheckResult`, and `${NAME}` secret expansion and `redact` |
+| `models.py` | `AcceptanceCriterion`, `GoalAnalysis`, `CriterionResult`, `VerificationResult`, `format_contract` |
+| `runner.py` | `CheckRunner`: runs a check in a fresh Chromium context against the live app, with sign-in, dialogs and uploads |
+| `verifier.py` | `Verifier`: runs the criteria of one goal and judges the ones no check covers |
+| `access.py` | The signed-out access probe: `GET` reads the signed-in pages make, asked again with no session |
+| `uploads.py` | The file an `upload` step may set: a small file inside the project, read once |
+
+## Inputs
+
+- A `Check` or a contract, the app's address, and the `[auth]` and `[checks]` settings from `config/project.py`.
+- `browser/launch.py` starts Chromium; `observer/` records console errors and failed requests.
+
+## Outputs
+
+- `gate/`, `browser/`, `graph/`, `crew/` and `cli/` call `CheckRunner`. `contract/`, `intent/`, `skills/`,
+  `evidence/` and `config/project.py` import `checks.py` and `models.py` as shared data types (allowed upward).
+- A run gives `CheckResult` rows: what each expectation saw, a screenshot, the page text.
+
+## Rules
+
+- The vocabulary is small and closed. A step or expectation outside it fails validation; it is never half-run.
+- A verdict comes from the running app. A step that could not run says "not found", never "broken".
+- Secrets are `${NAME}` values, expanded only when a step runs and redacted from every result. A name must be
+  allowed (`allow_secret_names`) before a check may use it.
+- An `upload` value is a path inside the project and nothing else, whoever wrote the check.
+- The access probe sends `GET` only, only to the app's own address, and keeps no answer body. It is advice and
+  never changes a verdict.
+- Every browser start and close has a time limit (`browser/launch.py`): no wait without one.
+
+## Tests
+
+`tests/test_checks.py`, `tests/test_check_runner.py`, `tests/test_verifier.py`, `tests/test_access_probe.py`,
+`tests/test_auth.py`, `tests/test_dialogs.py`, `tests/test_upload_step.py`, `tests/test_runner_evidence.py`.
+Reference: `docs/architecture.md` (the check language, proving checks in a browser).

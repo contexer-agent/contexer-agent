@@ -1,0 +1,38 @@
+# gate/
+
+Turns verdicts into the outcome a merge gate acts on: `pass`, `fail`, `needs_action` or `error`. Group: Proof
+(`docs/decisions/0004-where-code-lives.md`).
+
+## Files
+
+| File | What it holds |
+| --- | --- |
+| `decision.py` | `decide()`: contract outcomes in, a `GateDecision` out. `goal_not_proven()` for a goal compiled into checks that do not test it |
+| `models.py` | The result types: `ContractOutcome`, `GateDecision` (`reasons`, `flaky`, `caveats`), `RunResult` (saved as `result.json`) and the report rows |
+| `session.py` | `VerificationSession`: observe the running app, run each contract, decide. `ResetBeforeEach` puts the data back before each check |
+
+## Inputs
+
+- `verification/` replays the checks; `browser/` and `observer/` watch the page; `config/project.py` gives the
+  `[checks]` and `[auth]` settings.
+- `contract/` gives the contracts and whether each is approved and unchanged.
+
+## Outputs
+
+- `cli/gate_cli.py` (`verify`, `replay`) prints the decision and sets the exit code; `github/status.py` posts it.
+- `graph/` decides each attempt of a run with `decide()`; `integrations/` (MCP server, stop hook) read its reasons.
+- `models.py` is a shared data type: `evidence/`, `controller/` and `github/` import it from below (allowed).
+
+## Rules
+
+- Fail-safe: only a check that ran in a browser (`proven`) passes or fails. Anything undecided is
+  `needs_action`, never a quiet pass. A draft or an edited contract is not trusted until approved.
+- `reasons` are what to fix; the MCP server, the stop hook and repair prompts read them that way. Anything that
+  does not set the outcome, such as a flaky pass, goes in `caveats`, never in `reasons`.
+- Model-judged criteria are advisory unless the policy says `block`.
+- Changing an outcome or an exit code changes every CI that runs the gate: say it in the changelog.
+
+## Tests
+
+`tests/test_gate_decision.py`, `tests/test_flaky_in_gate.py`, `tests/test_earlier_flaky.py`,
+`tests/test_github_status.py`. Reference: `docs/architecture.md` (the gate).

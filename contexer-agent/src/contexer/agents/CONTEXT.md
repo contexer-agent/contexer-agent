@@ -1,0 +1,42 @@
+# agents/
+
+Adapters that start a coding agent with a prompt and a working directory, and report what it says it did.
+Group: Agents (`docs/decisions/0004-where-code-lives.md`).
+
+## Files
+
+| File | What it holds |
+| --- | --- |
+| `base.py` | `CodingAgentAdapter`, `AgentTurn`, `Progress`, `TurnWatcher`, `SessionTotals`: the interface |
+| `claude_code.py` | `ClaudeCodeAgent`: `claude -p` with stream-json; `agent_env` |
+| `codex_agent.py` | `CodexAgent`: `codex exec --json`, resumed by thread id for a repair turn |
+| `opencode_agent.py` | `OpenCodeAgent`: OpenCode over its HTTP server, started and stopped by the adapter if none answers |
+| `opencode_model.py` | `choose_opencode_model`: which `provider/model` OpenCode builds with; `NoCodingModel` if none |
+| `installed.py` | `installed_agents`, `missing_command`: is the agent's command on this machine, asked before spending |
+| `scripted.py` | `ScriptedAgent`: queued file writes, for tests and demos without a model |
+
+## Inputs
+
+- `opencode/` (the HTTP client behind `opencode_agent.py`), `procutil.py` for process trees,
+  `checkpoint/shadow.py` for secret file names, `config/` and `llm/catalog.py` for the model choice.
+
+## Outputs
+
+- `graph/` and `controller/` drive a turn and read an `AgentTurn`; `cli/` builds the adapter by name and asks
+  `installed.py` first.
+
+## Rules
+
+- Contexer rents the coding agent: its report is recorded and never trusted as a pass. The verdict comes from
+  Contexer's checks and the diff from Contexer's snapshots.
+- Only these adapters let a model edit the user's project; Contexer's own agents (`crew/`) never do.
+- A new adapter implements `CodingAgentAdapter`; the same interface serves all of them.
+- OpenCode has no default model behind a person's choice: with none set, the adapter is not built and the
+  command says what to set.
+
+## Tests
+
+`tests/test_agent_progress.py`, `tests/test_agent_installed.py`, `tests/test_agent_last_step.py`,
+`tests/test_agent_leftovers.py`, `tests/test_agent_setup.py`, `tests/test_claude_code_agent.py`,
+`tests/test_codex_agent.py`, `tests/test_opencode_agent_progress.py`. Reference: `docs/architecture.md`
+(coding agent adapters).

@@ -1,0 +1,43 @@
+# github/
+
+Turns a finished run into something GitHub shows: a commit status, a pull request, and the issue flow's comments.
+Group: Reporting (`docs/decisions/0004-where-code-lives.md`).
+
+## Files
+
+| File | What it holds |
+| --- | --- |
+| `api.py` | `GitHubClient`: a small REST client for issues, pull requests and comments. `github_token()` finds the token |
+| `status.py` | `post_status()` and the Actions job summary for a gate decision. "Needs action" is reported as `failure` |
+| `handoff.py` | `plan_handoff()` and `hand_off()`: a branch, one commit and a pull request whose description carries the evidence |
+| `issues.py` | The issue flow's text: commands (`/contexer draft`, `approve`, `answer`), the discussion, the goal read from an issue |
+
+## Inputs
+
+- `gate/models.py` (decision and result types), `evidence/` (the run folder), `contract/`.
+- `git` for the hand-over, and a token from `CONTEXER_GITHUB_TOKEN`, `GITHUB_TOKEN`, `GH_TOKEN` or `gh auth token`.
+
+## Outputs
+
+- `cli/gate_cli.py` and `cli/issue_cli.py` call these; `cli/run_cli.py` calls `handoff.py`.
+- `crew/context_sources.py` and `graph/context.py` import the issue reader from `issues.py`: one of the upward
+  imports that ADR 0004 lists.
+- Statuses, comments, branches and pull requests on the user's repository.
+
+## Rules
+
+- Text from an issue, the app, a model or git is shown and never acted on: it goes through `_plain`, `_inert`
+  or `_code` in `handoff.py`, and an issue's text is quoted when it reaches a prompt.
+- Only `/contexer approve` from a person with write access, checked through the API, approves a contract.
+- A run whose checks all passed opens a ready pull request; any other with changes opens a draft. A passing run
+  with a high-severity security note is a draft too.
+- The commit holds only the files the run changed and the approved contract. Screenshots are pushed only when asked.
+- `plan_handoff()` checks what it can before the agent starts, so a run never spends its budget first.
+- No secret in a log, a comment or a commit.
+
+## Tests
+
+`tests/test_github_status.py`, `tests/test_handoff.py`, `tests/test_handoff_evidence.py`,
+`tests/test_handoff_inert.py`, `tests/test_handoff_patch.py`, `tests/test_phase4_handoff.py`,
+`tests/test_issue_flow.py`, `tests/test_issue_handover.py`, `tests/test_issue_hardening.py`,
+`tests/test_issue_text.py`. Reference: `docs/architecture.md`.

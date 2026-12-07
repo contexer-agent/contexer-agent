@@ -1,0 +1,43 @@
+# bench/
+
+The benchmarks behind `contexer bench`: how often the gate catches seeded bugs and how often it fails good code,
+plus the tester, repair and reviewer suites and the release gates. Group: Commands
+(`docs/decisions/0004-where-code-lives.md`).
+
+## Files
+
+| File | What it holds |
+| --- | --- |
+| `runner.py` | The gate suite: fixture apps, variants (good, bug, benign), scoring as caught, flagged or missed, invalid apps |
+| `tester.py` | The tester suite: an agent explores each app with no contract and its findings are replayed |
+| `repair.py` | The repair suite: a coding agent driven by Contexer fixes each seeded bug |
+| `reviewer.py` | The reviewer suite: planted issues in diffs and clean diffs |
+| `stack.py` | `--stack N`: several seeded bugs laid on the good app at once |
+| `sample.py` | `--sample N`: a fixed part of a suite, the same every time |
+| `stats.py` | `Rate` with intervals, `compare`, `Spend`: so a result says how sure it is |
+| `gates.py` | The release gates code can check: the gate benchmark and CI. Run as `python -m contexer.bench.gates` |
+
+## Inputs
+
+- Fixtures under `bench/fixtures/` and `bench/reviewer/` at the project root.
+- `verification/`, `gate/`, `appserver/` and `contract/` to start and replay each variant; `crew/`, `agents/`
+  and `graph/` for the model-driven suites.
+
+## Outputs
+
+- `cli/bench_cli.py` runs the suites and renders them; results are kept under `bench/` (`bench/RESULTS.md`).
+- The release workflow runs `gates.py` on the tagged commit and publishes only if it exits 0.
+
+## Rules
+
+- Measure before claiming: a number comes from a run, with its counts and interval.
+- A contract that fails on the good app is broken: the app is reported as invalid, not scored.
+- A false failure is any outcome but a pass on good or benign code. Only a refuted proven check is caught.
+- `gates.py` does not stand in for the model suites; it lists them so their absence is not read as a pass.
+- Tests need no network and no model: use the stub tester and the scripted agent.
+
+## Tests
+
+`tests/test_bench.py`, `tests/test_bench_arms.py`, `tests/test_bench_tester.py`, `tests/test_bench_repair.py`,
+`tests/test_bench_reviewer.py`, `tests/test_bench_stack.py`, `tests/test_bench_sample.py`,
+`tests/test_bench_stats.py`, `tests/test_release_gates.py`. Reference: `bench/README.md`.

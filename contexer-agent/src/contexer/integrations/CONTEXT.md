@@ -1,0 +1,43 @@
+# integrations/
+
+What a coding agent that a person already works in calls: Contexer as an MCP server and as a stop hook. Group:
+Commands (`docs/decisions/0004-where-code-lives.md`).
+
+## Files
+
+| File | What it holds |
+| --- | --- |
+| `mcp_server.py` | The MCP server over stdio: `contexer_checks`, `contexer_probe`, `contexer_verify`, `contexer_brief`, `contexer_status` |
+| `stop_hook.py` | `answer_stop()`: replay the approved checks when the agent says it is done, let it stop or keep it working. Capped, skips an unchanged tree |
+| `replay.py` | Replays approved contracts for an agent and says what the browser saw. Shared by the server and the hook |
+| `agent_setup.py` | `set_up()` for `contexer init --agent`: writes the agent's MCP entry, stop hook and instructions |
+| `opencode_plugin.js` | The OpenCode plugin `init` writes: on idle it runs `contexer hook stop --agent opencode` and sends a failure back as the next prompt |
+
+## Inputs
+
+- `contract/` (approved contracts), `verification/` and `gate/` (replay and outcome), `evidence/` (the last run),
+  `config/`.
+- Each agent's own project files (for example its settings and instructions), read and merged by `agent_setup.py`.
+
+## Outputs
+
+- `cli/mcp_cli.py` serves `mcp_server.py`; `cli/hook_cli.py` runs `stop_hook.py`; `cli/init_cli.py` calls
+  `agent_setup.py`.
+- The server answers over the protocol; the hook answers in the JSON its agent expects. Both write only under
+  `.contexer/`.
+
+## Rules
+
+- Nothing here prints. The server and the hook own stdout; text is returned.
+- The agent asks and does not decide: a check counts only when code replayed it. No tool approves, edits or
+  skips a check or changes a setting. A contract is named by its id, never by a path.
+- A failure of Contexer itself lets the stop through and says so. After the cap of blocks in a row the stop
+  goes through and the work is reported as not proven.
+- `agent_setup.py` keeps what a person already has in a file, adds each thing once and leaves an unreadable
+  file alone. `opencode_plugin.js` only carries Python's decision and is not overwritten if Contexer did not
+  write it.
+
+## Tests
+
+`tests/test_mcp_server.py`, `tests/test_stop_hook.py`, `tests/test_agent_setup.py`, `tests/test_opencode_plugin.py`.
+Reference: `docs/architecture.md`.
