@@ -37,6 +37,7 @@ from contexer.cli.run_cli import (
     EscalationRefused,
     _draft,
     _render,
+    agent_not_installed,
     check_free_quota,
     choose_agent,
     crew_models,
@@ -250,6 +251,10 @@ def build(
             chosen_agent, chosen_model = choose_agent(config.agent, agent_name, model)
             # OpenCode with no model to build with is a ValueError too: the issue is told, and nothing is built.
             agent = create_agent(chosen_agent, chosen_model, compiler=config.compiler)
+            missing = agent_not_installed(agent.name, config.agent, agent_name)  # as `contexer run` refuses it
+            if missing:
+                why, remedy = missing
+                raise IssueFlowError(f"{why[0].upper()}{why[1:]}. Nothing was built: {remedy}")
             # Before anything is spent, as `contexer run` does: [agents.<name>] names a model per agent.
             crew = run_cli.crew_model(project)
             models = crew_models(project, config, default_provider=config.compiler.provider, agents=RUN_AGENTS) if crew is not None else {}
