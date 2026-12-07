@@ -23,6 +23,7 @@ before, and a test is kept only when it failed before the repair and passes afte
 
 from __future__ import annotations
 
+import posixpath
 import re
 from collections.abc import Sequence
 from pathlib import Path
@@ -114,6 +115,8 @@ class ProverSpend(BaseModel):
     hand_in_at: int | None = None
     # Why it ended without an answer ('' when it handed one in).
     stopped: str = ""
+    # Why no note was offered a test at all, when notes were worth one (the project's test script, npm).
+    not_run: str = ""
 
     def describe(self) -> str:
         left = (
@@ -122,6 +125,8 @@ class ProverSpend(BaseModel):
             if self.left_out
             else ""
         )
+        if self.not_run:
+            return " ".join(part for part in (f"No note was offered a test: {self.not_run}.", left) if part)
         if not self.asked:
             return left
         spent = f"{self.steps} step(s), {self.tokens:,} tokens"
@@ -195,32 +200,50 @@ def refusal(proof: Proof, project_dir: Path, texts: Sequence[str], *, test_path:
     return ""
 
 
-def failed_in(file: str, output: str) -> bool:
+def failed_in(file: str, output: str, root: Path | str | None = None) -> bool:
     """True when what a run printed puts a failure in ``file``: on a line that says it failed, or as a place in a stack trace.
 
-    A runner given the file may run more than it (vitest matches it as a part of a path; mocha and
-    ``node --test`` also run what their own arguments name), and a file that passed is listed too, so its
-    name alone shows nothing. The name may be printed with a folder in front of it (an absolute path, a
-    ``file://`` URL, Windows separators) or without the folders a runner's own root leaves out.
+    A runner given the file may run more than it (vitest matches it as a part of a path, jest as a pattern;
+    mocha and ``node --test`` also run what their own arguments name), and a file that passed is listed too,
+    so its name alone shows nothing. The name may be printed without the folders a runner's own root leaves
+    out, or as an absolute path (a ``file://`` URL, Windows separators): then what is in front of ``file``
+    has to be the project's own folder (``root``), or ``src/tests/x.test.ts`` failing would back a note whose
+    test is ``tests/x.test.ts``. With no ``root`` given, any absolute path in front of it is taken.
     """
+    file = posixpath.normpath(file.strip().replace("\\", "/"))
     name = file.rsplit("/", 1)[-1]
-    if not name:
+    if not name or name == ".":
         return False
+    roots = {_folder(Path(root).absolute()), _folder(Path(root).resolve())} if root is not None else set()
     token = re.compile(rf"(?<![^\s()'\"<>])([^\s()'\"<>]*?[\\/])?{re.escape(name)}(?![\w.-])(:\d+)?")
     for line in output.splitlines():
         for match in token.finditer(line):
             shown = ((match.group(1) or "").replace("\\", "/")) + name
-            same = shown == file or shown.endswith("/" + file) or file.endswith("/" + shown)
+            if shown.startswith("file://"):
+                shown = shown[len("file://") :]
+            shown = re.sub(r"^/(?=[A-Za-z]:/)", "", shown)  # file:///C:/p/x -> C:/p/x
+            if shown.startswith("/") or re.match(r"[A-Za-z]:/", shown):
+                same = shown.endswith("/" + file) and (not roots or _folder(shown[: -len(file) - 1]) in roots)
+            else:
+                shown = posixpath.normpath(shown)
+                same = shown == file or file.endswith("/" + shown)
             if same and (match.group(2) or _FAILED_LINE.search(line)):
                 return True
     return False
 
 
-def verdict(status: str, output: str, file: str = "") -> tuple[ProofStatus, str]:
+def _folder(path: Path | str) -> str:
+    """A folder's path as a runner prints it, to compare: forward slashes, no slash at the end, any case."""
+    shown = path.as_posix() if isinstance(path, Path) else path
+    return shown.rstrip("/").lower()
+
+
+def verdict(status: str, output: str, file: str = "", root: Path | str | None = None) -> tuple[ProofStatus, str]:
     """What a run of the test says: (``failed`` | ``passed`` | ``broken``, why it proves nothing or '').
 
-    ``file`` is the test that was written: a failure backs its note only when it is seen in that file
-    (``failed_in``). Another test's failure, in a run that ran more than the one file, proves nothing.
+    ``file`` is the test that was written, inside the project at ``root``: a failure backs its note only
+    when it is seen in that file (``failed_in``). Another test's failure, in a run that ran more than the
+    one file, proves nothing.
     """
     if status == "passed":
         return "passed", ""
@@ -232,7 +255,7 @@ def verdict(status: str, output: str, file: str = "") -> tuple[ProofStatus, str]
         return "broken", "the test could not be loaded, so it never got as far as asserting"
     if not _ASSERTION_FAILED.search(output):
         return "broken", "the test run failed, and nothing it printed shows an assertion that did not hold"
-    if file and not failed_in(file, output):
+    if file and not failed_in(file, output, root):
         return "broken", f"the test run failed, and nothing it printed shows a failure in {file}: it may be another test's"
     return "failed", ""
 

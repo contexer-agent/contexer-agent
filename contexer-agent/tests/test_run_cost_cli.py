@@ -258,11 +258,23 @@ def test_the_estimate_leaves_out_the_prover_and_the_referee_when_proving_is_off(
     assert reviewed.model_calls - unreviewed.model_calls == 12  # the Reviewer's steps alone
 
 
-@pytest.mark.parametrize("prove", [True, False])
-def test_the_estimate_line_follows_prove_notes_in_contexer_toml(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prove: bool) -> None:
+@pytest.mark.parametrize(
+    ("prove", "script", "counted"),
+    [
+        (True, "vitest run", True),
+        (False, "vitest run", False),
+        (True, None, False),  # no test script: no note can be proven, so no Prover is asked
+        (True, "karma start --single-run", False),  # a runner not known to run one file proves nothing
+    ],
+)
+def test_the_estimate_line_follows_prove_notes_in_contexer_toml(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prove: bool, script: str | None, counted: bool
+) -> None:
     from tests.fakes import AgentScript
 
     project = copy_todo(tmp_path / "app")
+    # The project's `test` script, as package.json would give it (the app has none: one would be started with npm).
+    monkeypatch.setattr("contexer.crew.reviewer._test_script", lambda _project: script or "")
     rates = "[agents]\ninput_usd_per_mtok = 2.0\noutput_usd_per_mtok = 10.0\n"
     (project / "contexer.toml").write_text(rates + f"\n[review]\nprove_notes = {str(prove).lower()}\n", encoding="utf-8")
     monkeypatch.setattr("contexer.cli.run_cli.crew_model", lambda *_a, **_k: AgentScript())
@@ -275,5 +287,5 @@ def test_the_estimate_line_follows_prove_notes_in_contexer_toml(tmp_path: Path, 
     shown = " ".join(result.output.split())
     # Two repair rounds: Triage and the Diagnoser twice (2 * 16), and two reviews of 12 Reviewer steps,
     # each with the Prover's 8 and the Referee's 2 only when the project proves notes.
-    calls = 2 * (1 + 15) + 2 * (12 + (8 + 2 if prove else 0))
+    calls = 2 * (1 + 15) + 2 * (12 + (8 + 2 if counted else 0))
     assert f"at most {calls} model call(s)" in shown

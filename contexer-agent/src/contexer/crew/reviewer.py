@@ -629,7 +629,9 @@ _PROOF_OUTPUT = 20_000
 
 
 _FILE_RUNNERS = ("vitest", "jest", "mocha")
-_SCRIPT_PREFIXES = ("cross-env", "npx")
+# What starts a runner without being one: `cross-env NODE_ENV=test jest`, `npx --yes vitest`, `pnpm vitest`.
+_LAUNCHERS = ("cross-env", "npx", "pnpx", "bunx", "pnpm", "yarn", "bun")
+_LAUNCHER_WORDS = ("exec", "dlx")
 _ENV_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=\S*")
 _MORE_THAN_ONE_COMMAND = re.compile(r"\|\||[;|&<>`]|\$\(")
 
@@ -641,21 +643,37 @@ def runs_one_file(script: str) -> bool:
     jest), mocha and ``node --test`` take it and run it; anything else (karma, a script of the project's
     own, a runner followed by another command) runs what it always runs, and then another test's failure
     could stand behind a note (#151). After ``&&`` the file goes to the last command, so that is the one read.
+    A package manager in front (``pnpm vitest``, ``npx --yes jest``) is read past; one that runs another
+    script (``npm run test:unit``, ``yarn test:unit``) is not known to pass the file on to a runner.
     """
     last = script.split("&&")[-1]
     if _MORE_THAN_ONE_COMMAND.search(last):
         return False
     words = last.split()
-    while words and (words[0] in _SCRIPT_PREFIXES or _ENV_ASSIGNMENT.fullmatch(words[0])):
+    launched = False
+    while words and (
+        words[0] in _LAUNCHERS
+        or _ENV_ASSIGNMENT.fullmatch(words[0])
+        or (launched and (words[0].startswith("-") or words[0] in _LAUNCHER_WORDS))
+    ):
+        launched = launched or words[0] in _LAUNCHERS
         words = words[1:]
     if not words:
         return False
-    program = words[0].replace("\\", "/").rsplit("/", 1)[-1]
+    program = _program(words[0])
     if program in _FILE_RUNNERS:
         return True
     if program in ("react-scripts", "craco"):
         return words[1:2] == ["test"]
-    return program == "node" and "--test" in words[1:]
+    if program != "node":
+        return False
+    # `node --test`, or node starting a runner's own script: `node node_modules/jest/bin/jest.js`.
+    return "--test" in words[1:] or _program(next((w for w in words[1:] if not w.startswith("-")), "")) in _FILE_RUNNERS
+
+
+def _program(word: str) -> str:
+    """The name of what a word of a script starts: ``node_modules/.bin/mocha`` -> mocha, ``jest.js`` -> jest."""
+    return re.sub(r"\.[cm]?js$", "", word.replace("\\", "/").rsplit("/", 1)[-1])
 
 
 def _test_script(project_dir: Path) -> str:
@@ -668,17 +686,29 @@ def _test_script(project_dir: Path) -> str:
     return script.strip() if isinstance(script, str) else ""
 
 
-def no_test_runner(project_dir: Path) -> str:
-    """Why one test file cannot be run in this project, or '' when it can."""
-    if not any(command.name == "test" for command in project_commands(project_dir)):
-        return "the project has no test script in package.json to run it with"
+def test_script_refusal(project_dir: Path) -> str:
+    """Why the project's ``test`` script cannot prove a note, from package.json alone; '' when it may.
+
+    Read before a run, too: the estimate counts no Prover and no Referee for a project that says no here.
+    """
     script = _test_script(project_dir)
+    if not script:
+        return "the project has no test script in package.json to run it with"
     if not runs_one_file(script):
         shown = script if len(script) <= 80 else script[:77] + "..."
         return (
             f"the project's test script (`{shown}`) is not one known to run only the file it is given "
             "(vitest, jest, mocha, node --test), so a failure could be another test's"
         )
+    return ""
+
+
+def no_test_runner(project_dir: Path) -> str:
+    """Why one test file cannot be run in this project, or '' when it can."""
+    if not any(command.name == "test" for command in project_commands(project_dir)):
+        return "the project has no test script in package.json to run it with"
+    if why := test_script_refusal(project_dir):
+        return why
     if shutil.which("npm") is None:
         return "npm is not installed"
     if _needs_install(Path(project_dir)):
@@ -727,7 +757,7 @@ def prove_notes(notes: Sequence[ReviewNote], project_dir: Path, texts: Sequence[
             run = run_test_file(project_dir, proof.file, timeout)
         finally:
             proofs.remove(project_dir, proof)
-        proof.status, proof.said = proofs.verdict(run.status, run.output_tail, proof.file)
+        proof.status, proof.said = proofs.verdict(run.status, run.output_tail, proof.file, project_dir)
         proof.seconds = run.seconds
         if proof.status == "failed":
             note.backed = True
@@ -781,7 +811,7 @@ def settle_proofs(notes: Sequence[ReviewNote], project_dir: Path, timeout: float
                 )
             )
             continue
-        seen, unclear = proofs.verdict(run.status, run.output_tail, proof.file)
+        seen, unclear = proofs.verdict(run.status, run.output_tail, proof.file, project_dir)
         if seen == "failed":
             why = "its test still fails after the repair"
         elif run.status == "timed_out":
@@ -892,6 +922,26 @@ def check_kept_tests(
             more.append("; ".join(unknown) + ".")
         said.append(note.model_copy(update={"explanation": " ".join([note.explanation, *more])}))
     return said, runs
+
+
+def name_agents_files(notes: Sequence[ReviewNote], project_dir: Path) -> list[ReviewNote]:
+    """Say so on a dropped test's note when the file at its path is the coding agent's (#146, #147).
+
+    Called after the project is put back as the passing attempt left it: a file at a dropped test's path
+    is then one the repair turn wrote, part of what the checks proved, and a reader would take it for the test.
+    """
+    said: list[ReviewNote] = []
+    for note in notes:
+        proof = note.proof
+        if proof is not None and proof.status == "dropped" and (Path(project_dir) / proof.file).is_file():
+            note = note.model_copy(
+                update={
+                    "explanation": f"{note.explanation} The file at `{proof.file}` is one the coding agent wrote, part of "
+                    "the attempt the checks passed; it is not the test that was run."
+                }
+            )
+        said.append(note)
+    return said
 
 
 def _read_bytes(path: Path) -> bytes | None:
@@ -1116,6 +1166,9 @@ async def review(
             )
             if asked is not None or left_out:
                 result.prover = _prover_spend(asked, wanted, len(left_out))
+            if asked is None and wanted and (why := no_test_runner(project_dir)):
+                # Notes worth a test, and nothing to run one with: said, or the review would be silent about it.
+                result.prover = proofs.ProverSpend(left_out=len(left_out), not_run=why)
             if asked is not None:
                 result.steps, result.tokens_in, result.tokens_out = result.steps + asked.steps, result.tokens_in + asked.tokens_in, result.tokens_out + asked.tokens_out
                 result.tokens_cached += asked.tokens_cached

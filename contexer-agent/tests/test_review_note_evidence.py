@@ -364,3 +364,86 @@ async def test_in_a_run_a_kept_test_that_breaks_the_lint_is_not_handed_over(
     assert "tests/count.proof.test.js" not in outcome.attempts[1].changed_files
     [note] = [n for n in outcome.review if n.proof is not None]
     assert note.proof is not None and note.proof.status == "dropped" and "npm run lint" in note.explanation
+
+
+def test_a_dropped_test_whose_path_holds_the_coding_agents_file_says_so(tmp_path: Path) -> None:
+    project = _project(tmp_path)
+    dropped = _proven().model_copy(update={"proof": Proof(file=FILE, code=TEST, quote="q", status="dropped")})
+    other = _proven().model_copy(update={"proof": Proof(file="src/other.proof.test.js", code=TEST, quote="q", status="dropped")})
+    (project / FILE).write_text("test('ok', () => {});\n", encoding="utf-8")  # the attempt's own file, put back
+
+    said = reviewer_module.name_agents_files([dropped, other], project)
+
+    assert f"`{FILE}`" in said[0].explanation and "coding agent" in said[0].explanation
+    assert "not the test that was run" in said[0].explanation
+    assert said[1] == other  # nothing at its path: nothing to say
+
+
+# -- review of the batch: what the file matching and the refusal miss ---------------------------------
+
+
+def test_a_failure_in_a_file_whose_path_only_ends_like_the_one_written_backs_nothing() -> None:
+    # vitest and jest match the file given as part of a path: tests/utils.test.ts also runs src/tests/utils.test.ts.
+    output = (
+        " FAIL  src/tests/utils.test.ts > adds\nAssertionError: expected 1 to be 2\n"
+        " ❯ src/tests/utils.test.ts:5:15\n ✓ tests/utils.test.ts (1 test)\n"
+    )
+    status, why = proofs.verdict("failed", output, "tests/utils.test.ts")
+
+    assert status == "broken" and "another test" in why
+
+
+def test_an_absolute_path_counts_only_when_it_is_the_projects(tmp_path: Path) -> None:
+    root = tmp_path.resolve().as_posix()
+    mine = f"  1) sums:\n     AssertionError: expected 1 to equal 3\n      at Context.<anonymous> ({root}/tests/sum.test.js:3:20)\n"
+    other = mine.replace(f"{root}/tests/", f"{root}/vendor/tests/")
+
+    assert proofs.verdict("failed", mine, "tests/sum.test.js", root=tmp_path) == ("failed", "")
+    assert proofs.verdict("failed", other, "tests/sum.test.js", root=tmp_path)[0] == "broken"
+
+
+def test_a_test_path_written_with_a_leading_dot_is_matched_like_one_without() -> None:
+    output = "  1) sums:\n     AssertionError: expected 1 to equal 3\n      at Context.<anonymous> (/home/u/proj/tests/sum.test.js:3:20)\n"
+
+    assert proofs.verdict("failed", output, "./tests/sum.test.js") == ("failed", "")
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        "pnpm vitest",
+        "yarn jest",
+        "npx --yes vitest run",
+        "bunx vitest",
+        "node --experimental-vm-modules node_modules/jest/bin/jest.js",
+        "node node_modules/.bin/mocha",
+    ],
+)
+def test_runners_started_through_a_package_manager_or_node_may_prove_notes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, script: str
+) -> None:
+    monkeypatch.setattr("contexer.crew.reviewer.shutil.which", lambda _name: "npm")
+    assert REAL_NO_TEST_RUNNER(_with_script(tmp_path, script)) == ""
+
+
+@pytest.mark.parametrize("script", ["npm run test:unit", "yarn test:unit", "pnpm run test:all"])
+def test_a_script_that_runs_another_script_is_not_known_to_run_one_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, script: str
+) -> None:
+    monkeypatch.setattr("contexer.crew.reviewer.shutil.which", lambda _name: "npm")
+    assert "only the file" in REAL_NO_TEST_RUNNER(_with_script(tmp_path, script))
+
+
+async def test_the_review_says_why_no_note_was_offered_a_test(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from contexer.crew.reviewer import review
+    from tests.test_review_proofs import DIFF, GOAL
+
+    monkeypatch.setattr("contexer.crew.reviewer.shutil.which", lambda _name: "npm")
+    monkeypatch.setattr("contexer.crew.reviewer.run_commands", lambda *_a, **_k: [])
+    project = _with_script(tmp_path, "karma start --single-run")
+
+    found = await review(DIFF, project, _script(_note()), intent=GOAL, lookup=None)
+
+    assert found.prover is not None
+    said = found.prover.describe()
+    assert "karma start --single-run" in said and "no note" in said.lower()

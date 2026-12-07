@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 import signal
+import stat
 import subprocess
 import sys
 import threading
@@ -304,6 +305,8 @@ def leave_the_terminal() -> None:
 
     After SIGHUP every write to the old terminal fails (EIO), and a line said during the orderly stop would
     raise in the middle of it. Read from now on, stdin is at its end, so a question is left as Ctrl+C leaves it.
+    One sent to a file (``contexer run --json > out.json``) is kept: the file is still there to write to. A
+    pipe is not: what read it was most likely in the same terminal, and a write to it would fail as well.
     """
     try:
         null = os.open(os.devnull, os.O_RDWR)
@@ -311,6 +314,11 @@ def leave_the_terminal() -> None:
         return
     try:
         for fd in (0, 1, 2):
+            try:
+                if stat.S_ISREG(os.fstat(fd).st_mode):
+                    continue
+            except OSError:
+                pass  # closed already: the null device is a better place for it than nothing
             try:
                 os.dup2(null, fd)
             except OSError:

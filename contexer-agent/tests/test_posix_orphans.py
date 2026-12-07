@@ -182,19 +182,37 @@ def test_sigterm_ends_a_command_as_ctrl_c_does_and_is_put_back_after() -> None:
         signal.signal(signal.SIGTERM, before)
 
 
-def test_after_the_terminal_is_gone_what_contexer_prints_goes_nowhere_and_does_not_fail() -> None:
+def test_after_the_terminal_is_gone_what_contexer_prints_to_a_file_is_kept_and_to_a_pipe_goes_nowhere(tmp_path: Path) -> None:
+    # `contexer run --json > out.json` in an ssh session that drops: the file is still there to write to.
     code = (
         "import sys\n"
         "from contexer import procutil\n"
         "procutil.leave_the_terminal()\n"
-        "print('lost', flush=True)\n"
-        "sys.stderr.write('lost too')\n"
+        "print('kept', flush=True)\n"
+        "sys.stderr.write('lost')\n"
     )
-    done = subprocess.run(
-        [sys.executable, "-c", code], capture_output=True, env={**os.environ, "PYTHONPATH": SRC}, timeout=60
-    )
+    out = tmp_path / "out.json"
+    with out.open("wb") as file:
+        done = subprocess.run(
+            [sys.executable, "-c", code], stdout=file, stderr=subprocess.PIPE, env={**os.environ, "PYTHONPATH": SRC}, timeout=60
+        )
     assert done.returncode == 0, done.stderr
-    assert done.stdout == b"" and done.stderr == b""
+    assert out.read_bytes().strip() == b"kept" and done.stderr == b""
+
+
+def test_a_file_is_the_one_thing_not_pointed_at_the_null_device(monkeypatch: pytest.MonkeyPatch) -> None:
+    import stat
+
+    modes = {0: stat.S_IFCHR | 0o620, 1: stat.S_IFREG | 0o644, 2: stat.S_IFIFO | 0o600}  # a tty, a file, a pipe
+    moved: list[int] = []
+    monkeypatch.setattr(procutil.os, "fstat", lambda fd: os.stat_result((modes[fd], 0, 0, 0, 0, 0, 0, 0, 0, 0)))
+    monkeypatch.setattr(procutil.os, "open", lambda *_a, **_k: 99)
+    monkeypatch.setattr(procutil.os, "dup2", lambda _null, fd: moved.append(fd))
+    monkeypatch.setattr(procutil.os, "close", lambda _fd: None)
+
+    procutil.leave_the_terminal()
+
+    assert moved == [0, 2]  # the terminal and the pipe; the file stays
 
 
 @POSIX

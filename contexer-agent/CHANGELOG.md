@@ -95,7 +95,8 @@
 - **The estimate before a run leaves out the Prover and the Referee when `[review] prove_notes = false`.**
   Their 10 calls per review were counted whatever the setting, so a project that turned proving off was shown
   20 more model calls than a run with two repair rounds can make. The run's settings now carry the setting,
-  and `run` and `issue build` read it from `contexer.toml` (`#149`).
+  and `run` and `issue build` read it from `contexer.toml`. A project whose `test` script cannot prove a note
+  (none at all, or one not known to run only the file it is given) is not shown them either (`#149`).
 - **The Prover hands in before it reads its way through 65,000 tokens.** On a real app it was asked about
   notes on a page and a database query, read files until its 8 steps ran out and handed in no test. A note on
   a file the path alone says no unit test reaches (a page, a route, a migration, SQL, a stylesheet, a template)
@@ -107,10 +108,12 @@
 - **Another test's failure no longer backs a review note.** A note's test was run with `npm run test -- <file>`,
   and a `test` script that ignores the file ran the whole suite: an assertion failing in any other test marked
   the note as backed and could ask for a repair. Notes are now proved only when the test script is vitest,
-  jest, mocha or `node --test` (react-scripts' jest too; after `&&` the last command is read), and the review
-  says why otherwise. A failure counts only when the output puts it in the file that was written (a FAIL line
-  or a stack frame naming it); one that may be another test's proves nothing, before the repair and after it,
-  where the note stays open and says that it is not known whether its test passes now (`#151`).
+  jest, mocha or `node --test` (react-scripts' jest too, started through npx, pnpm, yarn or node too; after
+  `&&` the last command is read), and the run says why no note was offered a test otherwise. A failure counts
+  only when the output puts it in the file that was written (a FAIL line or a stack frame naming it, by its
+  path in the project: `src/tests/x.test.ts` failing is not `tests/x.test.ts`); one that may be another test's
+  proves nothing, before the repair and after it, where the note stays open and says that it is not known
+  whether its test passes now (`#151`).
 - **A review note no longer says "the test was dropped" while the coding agent's own file is at that path.**
   The repair prompt lets the coding agent create the note's test file to run it; when the repair did not make
   the test pass, the project went back to the passing attempt with the agent's file in it (an empty test, say)
@@ -123,12 +126,14 @@
   request and could fail the project's CI. The commands that passed in the review are now run once more with
   the kept test in place: when one fails the test is not kept, and its note names the command and shows what it
   printed; one that failed without the test too, was not run or did not finish is named in the note as not
-  run on the test, and one that passed is said too (`#147`).
+  run on the test, and one that passed is said too. When the file the project is put back with at that path
+  is the coding agent's, the note says so (`#147`).
 - **Ending Contexer on macOS and Linux ends what it started.** Each dev server, coding agent and `opencode serve`
   runs in a session of its own there, and only Ctrl+C was handled: `kill`, CI cancelling a job, a hook host at its
   time limit or a closed terminal ended Contexer alone, and a quiet dev server kept its port for the next run.
   SIGTERM and SIGHUP now stop every command as Ctrl+C does, and `contexer run` in order, with the project put
-  back (a SIGHUP that `nohup` ignores stays ignored). For a kill that cannot be caught, SIGKILL included, a
+  back (a SIGHUP that `nohup` ignores stays ignored; after one, what goes to a file is still written there).
+  For a kill that cannot be caught, SIGKILL included, a
   small watcher holds a pipe from Contexer and, once it closes, sends what is still running SIGTERM and then
   SIGKILL after 5 s (`REL-25`).
 

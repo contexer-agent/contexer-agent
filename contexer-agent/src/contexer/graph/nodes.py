@@ -64,6 +64,7 @@ from contexer.crew.reviewer import (
     ReviewNote,
     check_kept_tests,
     command_caveats,
+    name_agents_files,
     proven_notes,
     review,
     review_repair_prompt,
@@ -704,6 +705,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 for note in settled:
                     if note.proof is not None and note.proof.status == "kept":
                         write_proof(ctx.project, note.proof)
+                settled = name_agents_files(settled, ctx.project)  # a file the repair wrote where a test was dropped
                 dropped = [note.proof.file for note in settled if note.proof is not None and note.proof.status == "dropped"]
                 if dropped:
                     ctx.event("strategy", f"Dropped {len(dropped)} test(s) a model wrote for the review's notes: they pass after the repair, and the project's lint or typecheck failed with them in place ({', '.join(dropped)}).")
