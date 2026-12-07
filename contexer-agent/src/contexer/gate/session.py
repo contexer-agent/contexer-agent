@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from collections.abc import Awaitable
 from pathlib import Path
@@ -182,8 +183,10 @@ class VerificationSession:
                 if problem is None:
                     failures.clear()
                 else:
-                    said_before = bool(failures) and failures[-1] == problem
-                    failures.append(problem)
+                    # Numbers differ between two runs of one broken command: npm names a log file by the time.
+                    same = re.sub(r"\d+", "#", problem)
+                    said_before = bool(failures) and failures[-1] == same
+                    failures.append(same)
                     if said_before:
                         return RESET_FAILED_EARLIER  # the same reason again: said once, for the check before
             return problem

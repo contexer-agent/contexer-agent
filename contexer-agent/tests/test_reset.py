@@ -150,7 +150,7 @@ def test_the_reason_a_reset_failed_is_the_first_lines_of_what_it_printed(tmp_pat
 def test_a_replay_stops_at_the_first_reset_that_fails_and_says_it_once(todo_app: Path) -> None:
     """REL-26: the same reset failure was run and printed once per check."""
     (todo_app / "reset.py").write_text(
-        "open('tries.txt', 'a').write('x')\nprint('cannot reach the database'); raise SystemExit(1)\n", encoding="utf-8"
+        "open('tries.txt', 'a').write('x')\nimport time; print('cannot reach the database'); print(f'log: {time.time_ns()}.log'); raise SystemExit(1)\n", encoding="utf-8"
     )
     (todo_app / "contexer.toml").write_text(f"[app]\nreset = '{PYTHON} reset.py'\n", encoding="utf-8")
     code, result = _replay(todo_app)
