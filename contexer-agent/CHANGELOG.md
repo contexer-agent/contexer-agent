@@ -140,6 +140,12 @@
   cancelled do not count. `[checks] network_errors = "own-4xx-5xx"` in `contexer.toml` counts the app's 4xx too,
   and `"off"` no request. A check that failed only on such a line now passes, a missing script of the app (404)
   included unless 4xx is counted, and an error the page's own script logs still fails it (`#211`).
+- **`contexer verify` and `replay` name a flaky check, and so does the gate.** A check that failed and then
+  passed when it was replayed was shown as a plain pass in the terminal and in `report.html`, and the decision
+  gave no reason, so the job summary and the PR status were green with no word of it; only `result.json` marked
+  it, on the check. Its row now has a mark of its own and a line with its first failure; the decision stays a
+  pass with exit code 0, lists it under `flaky` in `--json`, and gives a reason naming it, which the job summary
+  and the commit status carry. A run with no flaky check prints what it printed before (`#216`).
 
 ## 0.9.2 — 2026-12-06
 

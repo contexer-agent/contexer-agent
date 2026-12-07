@@ -517,11 +517,16 @@ def render_result(console: Console, result: RunResult) -> None:
         if verification is None:
             continue
         for r in verification.criteria_results:
+            check = r.check_result
+            if check is not None and r.passed and check.flaky:
+                # It counts as passed, and it failed once on this code: a mark of its own and what it saw then.
+                console.print(f"  {term.mark('warn')} {escape(r.description)} [dim]· {escape(r.criterion_id)} ·[/] [yellow]flaky[/]")
+                console.print(f"      [yellow]{escape(check.flaky_line())}[/]")
+                continue
             console.print(
                 f"  {term.mark(_VERDICT_MARK[r.verdict])} {escape(r.description)} "
                 f"[dim]· {escape(r.criterion_id)} ·[/] {_METHODS.get(r.method, r.method)}"
             )
-            check = r.check_result
             if check is not None and not r.passed:
                 for line in check.failure_report().splitlines()[1:10]:
                     style = "red" if line.strip().startswith(("actual", "uncaught", "console error")) else "dim"

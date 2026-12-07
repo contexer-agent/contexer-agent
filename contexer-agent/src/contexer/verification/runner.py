@@ -122,8 +122,10 @@ class CheckRunner:
     was judged, and (per ``trace``) a Playwright trace for the trace viewer.
 
     A check that fails is replayed once more, after the reset. One that then
-    passes is marked ``flaky``: it counts as passed and is named as flaky
-    wherever the result is shown. ``replay_failed=False`` turns that off.
+    passes is marked ``flaky``: it counts as passed, and is named as flaky
+    with its first failure in its row of the terminal and of report.html and
+    in the gate's decision (``CheckResult.flaky`` says where else).
+    ``replay_failed=False`` turns that off.
 
     ``network_errors`` says which requests to the app ``no_errors`` counts
     (``[checks] network_errors``, ``observer/network.py``).

@@ -121,6 +121,7 @@ async def test_an_earlier_check_that_passes_when_replayed_alone_is_flaky_and_sta
     assert first.decision.outcome == "pass" and first.decision.regressions == {}
     held = _check(first, DELETE)
     assert held.passed and held.flaky and "HTTP 500" in held.first_failure  # marked flaky, with what it saw first
+    assert first.decision.flaky == [DELETE]  # and the attempt's decision names it (#216)
     said = [message for _kind, message in events if "replayed alone" in message]
     assert said and DELETE in said[0] and "flaky" in said[0]
 
@@ -164,8 +165,10 @@ async def test_a_check_that_passes_after_a_turn_that_changed_no_file_is_flaky_an
 
     assert outcome.terminal == "succeeded", outcome.reason
     assert [a.outcome for a in outcome.attempts] == ["fail", "pass"] and outcome.attempts[1].changed_files == []
-    held = _check(_result(outcome, 2), DELETE)
+    second = _result(outcome, 2)
+    held = _check(second, DELETE)
     assert held.passed and held.flaky and "attempt 1" in held.first_failure
+    assert second.decision.outcome == "pass" and second.decision.flaky == [DELETE]  # the decision names it (#216)
     said = [message for _kind, message in events if "changed no file" in message]
     assert said and DELETE in said[0] and "flaky" in said[0]
 

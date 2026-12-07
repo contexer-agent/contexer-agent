@@ -109,6 +109,9 @@ def status_description(decision: GateDecision) -> str:
         counts += f", {decision.advisory} advisory"
     if decision.outcome == "pass" and decision.stale:
         counts += f", {len(decision.stale)} already failing before"
+    if decision.outcome == "pass" and decision.flaky:
+        # Still a success, and the checks that failed once on this commit are named: last, as the names may be cut.
+        counts += f", {len(decision.flaky)} flaky ({', '.join(decision.flaky)})"
     text = f"{head}: {counts}"
     if decision.outcome in ("needs_action", "error") and decision.reasons:
         text = f"{head}: {decision.reasons[0]}"
@@ -120,8 +123,9 @@ def step_summary(result: RunResult) -> str:
     d = result.decision
     icon = {"pass": "✅", "fail": "❌", "needs_action": "⚠️", "error": "❌"}[d.outcome]
     lines = [f"## {icon} Contexer acceptance gate: {d.headline()}", ""]
-    if d.reasons and d.outcome != "pass":
-        lines += ["**Why**", ""] + [f"- {_md(r)}" for r in d.reasons[:15]] + [""]
+    if d.reasons:
+        # `decide` gives a pass reasons only for the checks that failed once and then passed (flaky): it stays a pass.
+        lines += ["**Why**" if d.outcome != "pass" else "**Caveats**", ""] + [f"- {_md(r)}" for r in d.reasons[:15]] + [""]
     for outcome in result.contracts:
         contract = outcome.contract
         lines += [f"### {_md(contract.goal)}", f"`{contract.id}` · {contract.status}", ""]
@@ -129,6 +133,8 @@ def step_summary(result: RunResult) -> str:
         for r in outcome.verification.criteria_results if outcome.verification else []:
             mark = {"verified": "✅", "refuted": "❌", "unverified": "❔"}[r.verdict]
             how = "proven" if r.proven else ("LLM-judged" if r.method == "judgment" else "heuristic")
+            if r.passed and r.check_result is not None and r.check_result.flaky:
+                mark, how = "⚠️", "proven, flaky"
             lines.append(f"| {mark} | `{r.criterion_id}` {_md(r.description)} | {how} | {_md(r.evidence)[:160]} |")
         lines.append("")
     lines.append("Full evidence (screenshots, traces, expected vs actual) is in the `contexer-report` artifact.")
