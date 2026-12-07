@@ -89,6 +89,28 @@ def test_there_is_one_run_loop_and_naming_it_still_works(project: Path, tmp_path
     assert "fixed rules decide" in out  # no model is configured for triage, and the run says so
 
 
+def _git(project: Path, *args: str) -> None:
+    import subprocess
+
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args], cwd=project, check=True, capture_output=True)
+
+
+def test_a_success_without_pr_ends_by_saying_what_to_do_next(project: Path, tmp_path: Path) -> None:
+    """DX-12: a run ended on "Succeeded" with an uncommitted change and new files under .contexer/, and no next step."""
+    _git(project, "init", "-q")
+    _git(project, "add", "--", "app.js", "index.html", "style.css")
+    _git(project, "commit", "-q", "-m", "the app")  # the contract under .contexer/ is not committed yet
+    result = _run(project, "--contract", CONTRACT_ID, "--model", _turns(tmp_path, {"app.js": GOOD_JS + "\n// done\n"}), "--plain")
+    assert result.exit_code == 0, result.output
+    lines = [line for line in result.output.splitlines() if line.strip()]
+    [at] = [i for i, line in enumerate(lines) if line.lstrip().startswith("Next")]
+    said = " ".join(line.strip() for line in lines[at:])
+    assert at >= len(lines) - 3, lines[-6:]  # among the last lines of the run
+    assert "not committed" in said and "git diff" in said
+    assert ".contexer/contracts/todo-basics.json" in said  # what to commit with it
+    assert "--pr" in said
+
+
 def test_the_classic_loop_is_gone_from_the_package() -> None:
     import importlib
 

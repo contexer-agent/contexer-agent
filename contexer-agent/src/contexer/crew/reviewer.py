@@ -37,7 +37,7 @@ import shutil
 import subprocess
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Literal
 
@@ -115,6 +115,10 @@ class CommandRun(BaseModel):
     seconds: float = 0.0
     # The time limit it was given, in seconds. None: it was not run, or a run.json older than this field.
     limit: float | None = None
+
+
+# Told of a project command as it starts (None) and as it ends (how it ended).
+OnCommand = Callable[[ProjectCommand, CommandRun | None], None]
 
 
 class ReviewResult(BaseModel):
@@ -531,8 +535,17 @@ def command_env() -> dict[str, str]:
     return env
 
 
-def run_commands(project_dir: Path, commands: Sequence[ProjectCommand], timeout: float = DEFAULT_COMMAND_TIMEOUT) -> list[CommandRun]:
-    """Run each command once. A command that cannot run, or does not finish, proves nothing and says so."""
+def run_commands(
+    project_dir: Path,
+    commands: Sequence[ProjectCommand],
+    timeout: float = DEFAULT_COMMAND_TIMEOUT,
+    on_command: OnCommand | None = None,
+) -> list[CommandRun]:
+    """Run each command once. A command that cannot run, or does not finish, proves nothing and says so.
+
+    ``on_command`` is told of each command as it starts (with None) and as it ends (with how it ended):
+    a test suite can take minutes, and the run says which one it is waiting on.
+    """
     runs: list[CommandRun] = []
     if not commands:
         return runs
@@ -540,7 +553,12 @@ def run_commands(project_dir: Path, commands: Sequence[ProjectCommand], timeout:
         why = "npm is not installed" if shutil.which("npm") is None else "the project's dependencies are not installed"
         return [CommandRun(name=c.name, command=c.shown, status="not_run", output_tail=why) for c in commands]
     for command in commands:
-        runs.append(_run(project_dir, command.name, command.shown, command.argv, timeout))
+        if on_command is not None:
+            on_command(command, None)
+        ran = _run(project_dir, command.name, command.shown, command.argv, timeout)
+        if on_command is not None:
+            on_command(command, ran)
+        runs.append(ran)
     return runs
 
 
@@ -819,6 +837,7 @@ async def review(
     budget: Budget | None = None,
     secrets: Sequence[str] = (),
     max_steps: int = DEFAULT_REVIEW_STEPS,
+    on_command: OnCommand | None = None,
 ) -> ReviewResult:
     """Review ``diff`` (the change from the baseline to the project as it is now in ``project_dir``).
 
@@ -829,6 +848,7 @@ async def review(
     ``lookup`` asks a package registry about a name (``crew/dependencies.py``); None looks nothing up.
     ``dependency_lookup`` is the project's ``[review] dependency_lookup``: False makes no request and no note.
     ``prove`` is the project's ``[review] prove_notes``: False asks no model for a test and runs none.
+    ``on_command`` is told of each project command as it starts and ends (``run_commands``).
     """
     result = ReviewResult()
     if not diff.strip():
@@ -837,7 +857,7 @@ async def review(
     if lookup is not None and dependency_lookup:
         result.notes += dependency_notes(diff, project_dir, lookup)
     if run_project_commands:
-        result.commands = run_commands(project_dir, project_commands(project_dir), command_timeout)
+        result.commands = run_commands(project_dir, project_commands(project_dir), command_timeout, on_command)
         result.notes += _command_notes(result.commands)
     if model is None or (budget is not None and budget.exhausted()):
         result.notes = _ordered(result.notes)

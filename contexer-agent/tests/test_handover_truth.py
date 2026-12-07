@@ -336,3 +336,41 @@ def test_a_check_that_passed_or_was_only_judged_is_not_among_them() -> None:
     assert facts.baseline_checks(result) == (["old/loads"], ["old/total"])
     assert facts.already_failing_line(result).startswith("1 earlier check was already failing before this change: old/total. It is not counted")
     assert facts.already_failing_line(_baseline({"old": [held]})) == ""
+
+
+# -- DX-12: the report says why a check is not proven, and never tags it proven ------------------------
+
+
+def _report_with_a_check_failing_before() -> str:
+    from contexer.verification.models import AcceptanceCriterion
+
+    old = Contract(
+        id="signin",
+        goal="Signing in",
+        criteria=[AcceptanceCriterion(id="form-shows", description="The sign-in form shows"), AcceptanceCriterion(id="loads", description="The page loads")],
+    )
+    results = [
+        _failed("form-shows", redirect="from /login to /app", advice=SIGNED_IN),
+        CriterionResult(criterion_id="loads", description="The page loads", passed=True, method="assertion"),
+    ]
+    decision = GateDecision(outcome="pass", verified=1, stale=["signin/form-shows"])
+    held = ContractOutcome(contract=old, verification=VerificationResult(passed=False, criteria_results=results))
+    return render_report(RunResult(run_id="r1", project_dir="app", started_at="", decision=decision, contracts=[held]))
+
+
+def test_a_check_that_was_failing_before_the_change_is_not_tagged_proven() -> None:
+    html = _report_with_a_check_failing_before()
+    [row] = re.findall(r'<li class="crit crit-refuted">.*?</li>', html, re.DOTALL)
+    assert "form-shows" in row
+    assert "tag-proven" not in row and ">proven<" not in row
+    assert "failing before this change" in row
+    [held] = re.findall(r'<li class="crit crit-verified">.*?</li>', html, re.DOTALL)
+    assert ">proven<" in held  # a check that passed by an assertion is still tagged proven
+
+
+def test_the_report_gives_the_reason_for_each_check_that_is_not_proven() -> None:
+    html = _report_with_a_check_failing_before()
+    earlier = html.split("<h2>Earlier behaviours</h2>", 1)[1].split("</section>", 1)[0]
+    assert "signin/form-shows" in earlier
+    assert "app sent the browser from /login to /app" in earlier  # why, as the terminal said it
+    assert "login&quot;: false" in earlier  # and what to do about it

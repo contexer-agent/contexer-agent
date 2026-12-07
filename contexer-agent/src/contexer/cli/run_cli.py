@@ -56,6 +56,7 @@ from contexer.cli.run_resources import (
     escalate_after_for,
     escalation_agent,
     model_origin,
+    next_steps,
     run_budget,
 )
 from contexer.cli.runview import RunView
@@ -351,7 +352,7 @@ def _finish(
                 handoff = hand_off(handoff_plan, outcome, contract, issue=issue, screenshots=screenshots)
             except HandoffError as exc:
                 handoff_error = str(exc)
-    _render(console, outcome, handoff, handoff_error, pr)
+    _render(console, outcome, handoff, handoff_error, pr, next_step=issue is None)
     # Only when OTEL_EXPORTER_OTLP_ENDPOINT is set in the environment; a failure is a sentence, never an exit code.
     sent = export_trace(Path(outcome.run_dir, TRACE_FILE), run_id=outcome.run_id, terminal=outcome.terminal) if outcome.run_dir else ""
     if sent:
@@ -367,6 +368,9 @@ def _finish(
                 "exit_code": outcome.exit_code,
                 "attempts": len(outcome.attempts),
                 "best_attempt": outcome.best_attempt,
+                # The count the terminal, the report and `runs show` give: proven of every check replayed.
+                "checks_proven": outcome.final.decision.verified if outcome.final is not None else None,
+                "checks": outcome.final.decision.total if outcome.final is not None else None,
                 "cost_usd": coding_cost(outcome),
                 "crew_cost_usd": outcome.crew_cost_usd,
                 "review_notes": len(outcome.review),
@@ -918,7 +922,9 @@ def _render(
     handoff: Handoff | None = None,
     handoff_error: str | None = None,
     pr: bool = False,
+    next_step: bool = False,
 ) -> None:
+    """The end of a run. ``next_step``: a success that was not handed off says what to do with the change."""
     style = term.TERMINAL_STYLE.get(outcome.terminal, "yellow")
     mark = "pass" if outcome.terminal == "succeeded" else "fail" if style == "red" else "warn"
     if outcome.terminal == "succeeded" and outcome.caveats:
@@ -980,4 +986,8 @@ def _render(
     hint = agent_hint(outcome)
     if hint:
         rows.append(("Next", f"[yellow]{escape(hint)}[/]"))
+    elif next_step and handoff is None and not handoff_error and not pr:
+        # A success that was not handed off: where the change is, how to see it, what to commit with it.
+        for index, step in enumerate(next_steps(outcome)):
+            rows.append(("Next" if index == 0 else " ", escape(step)))
     term.fields(console, rows)
