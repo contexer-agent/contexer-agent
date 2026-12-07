@@ -100,7 +100,10 @@ def bill_line(outcome: RunOutcome) -> str:
     parts = [f"{a.agent} {a.tokens_in + a.tokens_out:,} tokens" for a in outcome.agents]
     # An agent that used tokens and has no cost: its model has no known price. It is named, never counted as 0.
     unpriced = [a.agent for a in outcome.agents if a.cost_usd is None and a.tokens_in + a.tokens_out > 0]
-    if outcome.crew_cost_usd is None:
+    if outcome.crew_cost_usd is None and outcome.crew_on_plan:
+        # A Claude Code login is billed by its plan, not per call: rates per token would be advice it cannot act on.
+        cost = "cost not reported (a Claude Code login is billed by its plan, not per call)"
+    elif outcome.crew_cost_usd is None:
         cost = "cost unknown (no price is known for the model; set input_usd_per_mtok and output_usd_per_mtok under [agents] to see it)"
     else:
         cost = f"${outcome.crew_cost_usd:.2f}" + (" estimated from token counts and prices per token" if outcome.crew_cost_estimated else "")
@@ -117,11 +120,13 @@ def coding_cost(outcome: RunOutcome) -> float | None:
 def coding_spend(outcome: RunOutcome) -> str:
     """What the coding agent spent, for the summary. A turn that reported no cost is said, never shown as $0.00."""
     silent = sum(1 for a in outcome.attempts if a.agent.cost_usd is None)
+    # Claude Code says what a turn would cost at list price; on a Claude plan that is not what is billed.
+    spend = "agent spend at list price" if outcome.agent == "claude-code" else "agent spend"
     if not silent:
-        return f"${outcome.cost_usd:.2f} agent spend" if outcome.cost_usd else ""
+        return f"${outcome.cost_usd:.2f} {spend}" if outcome.cost_usd else ""
     if silent == len(outcome.attempts):
         return "coding agent cost unknown (no turn reported one)"
-    return f"${outcome.cost_usd:.2f} agent spend · {silent} turn{'s' if silent != 1 else ''} with no cost reported"
+    return f"${outcome.cost_usd:.2f} {spend} · {silent} turn{'s' if silent != 1 else ''} with no cost reported"
 
 
 def _run_budget_note(budget: Budget | None) -> str:
