@@ -124,9 +124,12 @@ def test_building_an_issue_with_an_agent_that_is_not_installed_says_so_on_the_is
     machine_with(monkeypatch, "claude")
     monkeypatch.setattr(issue_cli.run_cli, "crew_model", lambda *_a, **_k: pytest.fail("a model was asked for"))
     result = CliRunner().invoke(cli, ["issue", "build", "7", "--by", "alice", "--dir", str(root), "--agent", "codex"])
-    assert result.exit_code == 3, result.output
-    said = fake.comments[-1]["body"]
-    assert "Codex, the coding agent chosen with --agent, is not installed" in said and "npm i -g @openai/codex" in said
+    assert result.exit_code == 2, result.output  # as `contexer run` refuses it, and as build's other refusals do
+    said = _plain(fake.comments[-1]["body"])
+    assert (
+        "Codex, the coding agent chosen with --agent, is not installed: there is no `codex` command on the PATH. "
+        "Nothing was built: install it (`npm i -g @openai/codex`), or choose one that is installed: --agent claude-code."
+    ) in said
     assert fake.pulls == [] and not ContractStore(root).exists("todo-basics")  # nothing approved, nothing built
 
 

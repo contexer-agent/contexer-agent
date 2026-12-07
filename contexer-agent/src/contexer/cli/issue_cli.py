@@ -251,10 +251,10 @@ def build(
             chosen_agent, chosen_model = choose_agent(config.agent, agent_name, model)
             # OpenCode with no model to build with is a ValueError too: the issue is told, and nothing is built.
             agent = create_agent(chosen_agent, chosen_model, compiler=config.compiler)
-            missing = agent_not_installed(agent.name, config.agent, agent_name)  # as `contexer run` refuses it
-            if missing:
+            missing = agent_not_installed(agent.name, config.agent, agent_name)
+            if missing:  # as `contexer run` refuses it: exit code 2, like the refusals below
                 why, remedy = missing
-                raise IssueFlowError(f"{why[0].upper()}{why[1:]}. Nothing was built: {remedy}")
+                _stop(console, client, number, f"{why[0].upper()}{why[1:]}. Nothing was built: {remedy}", 2, hand_over)
             # Before anything is spent, as `contexer run` does: [agents.<name>] names a model per agent.
             crew = run_cli.crew_model(project)
             models = crew_models(project, config, default_provider=config.compiler.provider, agents=RUN_AGENTS) if crew is not None else {}

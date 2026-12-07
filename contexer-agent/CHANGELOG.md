@@ -81,6 +81,9 @@
 - **A scripted agent's turns file with a value that is not text is refused with a sentence.** `{"app.js":
   {"x": 1}}` passed the check and the run ended in "Internal error (TypeError: data must be str, not dict)".
   The run now stops before it starts and names the file, the key and the turn (`#206`).
+- **`issue build` refuses a coding agent that is not installed with exit code 2, as `run` does.** It exited 3
+  while its other refusals, escalation and budget, exit 2. The sentence posted on the issue
+  is unchanged (`#207`).
 
 ## 0.9.2 — 2026-12-06
 
