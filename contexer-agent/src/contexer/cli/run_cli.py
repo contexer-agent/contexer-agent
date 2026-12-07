@@ -908,6 +908,36 @@ def check_free_quota(
 
 
 
+def _listed(numbers: list[int]) -> str:
+    """``2``, ``2 and 3``, ``2, 3 and 4``."""
+    shown = [str(n) for n in numbers]
+    return shown[0] if len(shown) == 1 else f"{', '.join(shown[:-1])} and {shown[-1]}"
+
+
+def attempts_line(outcome: RunOutcome) -> str:
+    """How many attempts, which one is kept, and which repairs changed no file: ``3 · attempt 3 kept · attempts 2 and 3 changed no file, so the change is attempt 1's``.
+
+    Seen on a real app (REL-20): "Attempts 3, attempt 3 kept", where attempts 2 and 3 changed nothing and an
+    earlier check had gone away by itself. The attempt whose files are kept is the one that made them.
+    """
+    line = str(len(outcome.attempts))
+    best = outcome.best_attempt
+    if best:
+        line += f" · attempt {best} kept"
+    unchanged = [a.n for a in outcome.attempts if a.n > 1 and not a.changed_files]
+    if not unchanged:
+        return line
+    line += f" · attempt{'s' if len(unchanged) > 1 else ''} {_listed(unchanged)} changed no file"
+    by_n = {a.n: a for a in outcome.attempts}
+    made = by_n.get(best) if best else None
+    while made is not None and made.n > 1 and not made.changed_files:
+        before = by_n.get(made.n - 1)  # the turn began from its files, or from those they were put back to
+        made = by_n.get(before.reverted_to) if before is not None and before.reverted_to is not None else before
+    if made is not None and made.n != best and made.changed_files:
+        line += f", so the change is attempt {made.n}'s"
+    return line
+
+
 def _render(
     console: Console,
     outcome: RunOutcome,
@@ -929,8 +959,7 @@ def _render(
     # A graph run has already shown each attempt as it happened; the summary does not say it twice.
     listed = [] if outcome.engine == "graph" else outcome.attempts
     if outcome.engine == "graph" and len(outcome.attempts) > 1:
-        kept = f" · attempt {outcome.best_attempt} kept" if outcome.best_attempt else ""
-        rows.append(("Attempts", f"{len(outcome.attempts)}{kept}"))
+        rows.append(("Attempts", attempts_line(outcome)))
     if outcome.escalated_at is not None:
         first = escape(outcome.agent_model or "the agent's default model")
         rows.append(("Coding model", f"{first}, then {escape(outcome.escalate_model or '')} from attempt {outcome.escalated_at}"))

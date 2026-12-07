@@ -34,6 +34,13 @@
   repair turn the review asked for that changes no file leaves the proven attempt and its review as they were,
   with no replay and no command run again. `run.json` and the report keep both runs, and the review's line on
   the screen names what it asks to fix (`REL-19`).
+- **An earlier check that fails on its own is replayed alone before a repair.** A check of an earlier contract
+  failed on a 500 from the dev server and went through Triage, the Diagnoser, a coding turn that changed
+  nothing and a full replay, where it passed on the same files (208 s); the summary read "Attempts 3, attempt
+  3 kept". The earlier checks that fail are now replayed once more, alone, after a restart of the dev server
+  when its log shows a server error since the checks began: one that passes is flaky and starts no repair, one
+  that fails again goes to Triage as before. A check that passes after a turn that changed no file is marked
+  flaky too, and the summary names the attempts that changed no file and whose change is kept (`REL-20`).
 
 ## 0.9.2 — 2026-12-06
 
