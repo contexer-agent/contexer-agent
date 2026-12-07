@@ -673,6 +673,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             secrets=ctx.secrets(),
             on_command=ctx.command_event,
         )
+        if found.prover is not None and (spent := found.prover.describe()):
+            ctx.event("strategy", spent)  # what was spent on proving the notes, and whether anything was handed in
         # A project command may write files (a formatter, a snapshot test). What passed is the snapshot.
         if ctx.shadow.changed_paths(passed, ctx.shadow.snapshot()):
             ctx.shadow.restore(passed)

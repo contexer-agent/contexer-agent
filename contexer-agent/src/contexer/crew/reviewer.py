@@ -143,6 +143,8 @@ class ReviewResult(BaseModel):
     cost_usd: float | None = None
     model: str | None = None
     error: str = ""
+    # What the Prover was asked about and spent (its tokens are in the counts above too); None when nobody was.
+    prover: proofs.ProverSpend | None = None
 
     @property
     def blocking(self) -> list[ReviewNote]:
@@ -943,9 +945,12 @@ async def review(
         if prove and run_project_commands and not (budget is not None and budget.exhausted()):
             # A note is an opinion. A second call asks for a test for it, and code runs the test: the notes
             # whose test fails are facts now, and may cost a turn.
+            wanted, left_out = provable(opinions), unreachable(opinions)
             asked = await ask_for_tests(
                 opinions, project_dir, model, intent=intent, checks=checks, touched=touched, run_dir=run_dir, budget=budget, secrets=secrets
             )
+            if asked is not None or left_out:
+                result.prover = _prover_spend(asked, wanted, len(left_out))
             if asked is not None:
                 result.steps, result.tokens_in, result.tokens_out = result.steps + asked.steps, result.tokens_in + asked.tokens_in, result.tokens_out + asked.tokens_out
                 result.tokens_cached += asked.tokens_cached
@@ -1084,9 +1089,33 @@ def provable(notes: Sequence[ReviewNote]) -> list[ReviewNote]:
 
     More than will be run (``proofs.MAX_PROOFS``): which note a unit test can reach is the Prover's to say. On a
     real app the first three notes were about a page and a query, and the one a test could prove was the fourth.
+    A note on a file the path alone says no unit test reaches (``proofs.unit_testable``) is not offered: on that
+    app the Prover read about such notes until its steps ran out, and handed in nothing.
     """
-    wanted = [n for n in notes if n.source == "reviewer" and n.proof is None and n.severity != "low" and n.category != "convention"]
+    wanted = [n for n in _worth_a_test(notes) if proofs.unit_testable(n.file)]
     return sorted(wanted, key=lambda n: _SEVERITY_ORDER[n.severity])[: proofs.MAX_ASKED]
+
+
+def unreachable(notes: Sequence[ReviewNote]) -> list[ReviewNote]:
+    """The notes worth a test that are not offered, because no unit test reaches their file."""
+    return [n for n in _worth_a_test(notes) if not proofs.unit_testable(n.file)]
+
+
+def _worth_a_test(notes: Sequence[ReviewNote]) -> list[ReviewNote]:
+    return [n for n in notes if n.source == "reviewer" and n.proof is None and n.severity != "low" and n.category != "convention"]
+
+
+def _prover_spend(ran: AgentResult | None, wanted: Sequence[ReviewNote], left_out: int) -> proofs.ProverSpend:
+    """What the run says of the Prover: asked about ``wanted``, and what ``ran`` spent and handed in."""
+    spend = proofs.ProverSpend(left_out=left_out)
+    if ran is None:
+        return spend
+    spend.asked, spend.steps, spend.tokens = len(wanted), ran.steps, ran.tokens_in + ran.tokens_out
+    spend.tests = sum(1 for note in wanted if note.proof is not None)
+    spend.stopped = "" if ran.status == "ok" else ran.error or ran.status
+    if ran.told_to_hand_in == "tokens":
+        spend.hand_in_at = proofs.PROVER_HAND_IN_TOKENS
+    return spend
 
 
 def existing_tests(project_dir: Path, limit: int = _MAX_LISTED_TESTS) -> list[str]:
@@ -1131,7 +1160,14 @@ async def ask_for_tests(
     wanted = provable(notes)
     if not wanted or no_test_runner(project_dir):
         return None
-    spec = AgentSpec(name="prover", system_prompt=prover_prompt(), output_schema=Tests, max_steps=max_steps, timeout=_TIMEOUT)
+    spec = AgentSpec(
+        name="prover",
+        system_prompt=prover_prompt(),
+        output_schema=Tests,
+        max_steps=max_steps,
+        timeout=_TIMEOUT,
+        hand_in_at_tokens=proofs.PROVER_HAND_IN_TOKENS,
+    )
     task = _prover_task(wanted, project_dir, intent, checks, touched)
     ran = await run_agent(spec, model, project_tools(project_dir), task, run_dir=run_dir, secrets=list(secrets), budget=budget)
     if isinstance(ran.output, Tests):

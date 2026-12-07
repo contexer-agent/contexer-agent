@@ -45,6 +45,22 @@ MAX_QUOTE_SHOWN = 300
 # real app: a test file that takes 15 s there when the laptop is idle took 45 s during the run, and the next
 # one was stopped at 120 s with the dev server, a browser and 0.5 GB of free memory beside it.
 PROOF_TIMEOUT = 300.0
+# Once the Prover's calls have carried this many tokens, its next call is its last: it hands in what it has.
+# On a real app (2026-12-03) it handed in two tests after 3 calls and 17,256 tokens, and no test after
+# 8 calls and 65,135 tokens, reading about a page and a query no unit test reaches. Each call sends the
+# whole conversation again, so the reading it does past this mark is the dearest and the least useful.
+PROVER_HAND_IN_TOKENS = 24_000
+
+# Files no unit test of a plain function reaches, where the path alone says so: a page, a route, a
+# migration, a query in SQL, a stylesheet, markup or a template. A note on one is not offered to the Prover.
+# What the path does not settle (a module that holds a query, a component) is the Prover's to decide.
+_NOT_UNIT_TESTED_FOLDERS = frozenset({"pages", "routes", "migrations", "views", "templates"})
+_NOT_UNIT_TESTED_SUFFIXES = (
+    ".sql", ".css", ".scss", ".sass", ".less", ".html", ".htm", ".ejs", ".hbs", ".njk", ".jinja", ".jinja2", ".j2",
+    ".liquid", ".astro", ".prisma",
+)  # fmt: skip
+# A page or a route by its name: Next's app folder (page.tsx, route.ts) and SvelteKit's +page.svelte.
+_ROUTE_FILE = re.compile(r"\+?(?:page|layout|route|server|loading|error|template|not-found)\.(?:[cm]?[jt]sx?|svelte)")
 
 _SAFE_PATH = re.compile(r"[\w@+.-]+(?:/[\w@+.-]+)*")
 _ASSERTS = re.compile(r"\bexpect\s*\(|\bassert\b|\bassert[A-Z]\w*\s*\(|\.should\b")
@@ -78,6 +94,55 @@ class Proof(BaseModel):
     # Why it was refused or proved nothing, in one sentence. '' otherwise.
     said: str = ""
     seconds: float = 0.0
+
+
+class ProverSpend(BaseModel):
+    """What the Prover was asked about, what it spent and what it handed in, for the run to say."""
+
+    asked: int = 0
+    # Notes worth a test that were not offered: their file is one no unit test reaches (``unit_testable``).
+    left_out: int = 0
+    steps: int = 0
+    tokens: int = 0
+    # Tests handed in, before code has run any of them.
+    tests: int = 0
+    # The token mark it was told to hand in at, when it got there (``PROVER_HAND_IN_TOKENS``); None otherwise.
+    hand_in_at: int | None = None
+    # Why it ended without an answer ('' when it handed one in).
+    stopped: str = ""
+
+    def describe(self) -> str:
+        left = (
+            f"{self.left_out} note(s) on a page, a route, a migration or a stylesheet were not offered to the Prover: "
+            "a unit test cannot reach them."
+            if self.left_out
+            else ""
+        )
+        if not self.asked:
+            return left
+        spent = f"{self.steps} step(s), {self.tokens:,} tokens"
+        if self.hand_in_at is not None:
+            spent += f", told to hand in after {self.hand_in_at:,}"
+        if self.tests:
+            head = (
+                f"The Prover handed in {self.tests} test(s) for {self.asked} note(s) ({spent}); a program runs each, "
+                "and a second reading checks it, before it may back a note."
+            )
+        else:
+            stopped = f"; it stopped: {self.stopped}" if self.stopped else ""
+            head = f"The Prover handed in no test for {self.asked} note(s) ({spent}{stopped}), so no note is proven by a test."
+        return " ".join(part for part in (head, left) if part)
+
+
+def unit_testable(path: str) -> bool:
+    """False when the path alone says no unit test of a plain function reaches the file; True when it may."""
+    parts = path.strip().replace("\\", "/").lower().split("/")
+    name, folders = parts[-1], parts[:-1]
+    if not name:
+        return True
+    if _NOT_UNIT_TESTED_FOLDERS.intersection(folders) or name.endswith(_NOT_UNIT_TESTED_SUFFIXES):
+        return False
+    return not (_ROUTE_FILE.fullmatch(name) and (name.startswith("+") or "app" in folders))
 
 
 def _flat(text: str) -> str:

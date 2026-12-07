@@ -19,7 +19,8 @@ _PLANNER_CALLS, _PLANNER_TOKENS = 12, (6_000, 300)  # once, before the first cod
 _DIAGNOSER_CALLS, _DIAGNOSER_TOKENS = 15, (6_000, 250)
 _REVIEWER_CALLS, _REVIEWER_TOKENS = 12, (5_000, 200)
 # The Prover, asked for tests after a review that left notes above low. Measured on a real app with
-# DeepSeek V4.1 Flash (2026-12-03): 3 calls and 17,256 tokens once, 8 calls and 65,135 once.
+# DeepSeek V4.1 Flash (2026-12-03): 3 calls and 17,256 tokens once, 8 calls and 65,135 once. It is now told
+# to hand in once its calls pass proofs.PROVER_HAND_IN_TOKENS, so this stays a ceiling it seldom nears.
 _PROVER_CALLS, _PROVER_TOKENS = 8, (8_000, 400)
 # The Referee reads the tests that failed: one call with no tools, 2,562 tokens in when it was measured.
 _REFEREE_CALLS, _REFEREE_TOKENS = 2, (3_000, 500)
