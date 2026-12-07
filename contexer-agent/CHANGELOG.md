@@ -67,8 +67,9 @@
   failed on a 500 from the dev server and went through Triage, the Diagnoser, a coding turn that changed
   nothing and a full replay, where it passed on the same files (208 s); the summary read "Attempts 3, attempt
   3 kept". The earlier checks that fail are now replayed once more, alone, after a restart of the dev server
-  when its log shows a server error since the checks began: one that passes is flaky and starts no repair, one
-  that fails again goes to Triage as before. A check that passes after a turn that changed no file is marked
+  when its log shows a server error since the checks began. A pass alone proves nothing by itself, so every
+  check is then replayed once more in order: one that passes there too is flaky, starts no repair and is named
+  in the run's caveats; one that fails alone, or again with the others, goes to Triage as before. A check that passes after a turn that changed no file is marked
   flaky too, and the summary names the attempts that changed no file and whose change is kept (`REL-20`).
 - **Checks that were already failing before the change are not replayed in every attempt.** Two checks of an
   earlier contract that failed at the baseline, for a reason the change could not touch, were replayed twice

@@ -107,12 +107,15 @@ def _check(result: RunResult, label: str) -> CheckResult:
 async def test_an_earlier_check_that_passes_when_replayed_alone_is_flaky_and_starts_no_repair(project: Path) -> None:
     new, earlier = _split(project)
     agent = RecordingAgent([{"app.js": GOOD_JS + "\n// built\n"}])
-    # Replay 1 is the baseline (passes); 2 and 3 are attempt 1 and its second try (fail); 4 is the replay alone.
+    # Replay 1 is the baseline (passes); 2 and 3 are attempt 1 and its second try (fail); 4 is the replay alone;
+    # 5 is every check again, in order, which is what proves it.
     controller, runner, events = _run(project, agent, failing={2, 3})
     outcome = await controller.run(new, [earlier])
 
-    assert runner.calls == 4
+    assert runner.calls == 5
     assert outcome.terminal == "succeeded", outcome.reason
+    # The success is not a clean one: the check that failed once is named where the run ends.
+    assert any(DELETE in caveat and "flaky" in caveat for caveat in outcome.caveats), outcome.caveats
     assert len(agent.prompts) == 1 and len(outcome.attempts) == 1  # no Triage, no Diagnoser, no repair turn
     first = _result(outcome, 1)
     assert first.decision.outcome == "pass" and first.decision.regressions == {}
@@ -120,6 +123,21 @@ async def test_an_earlier_check_that_passes_when_replayed_alone_is_flaky_and_sta
     assert held.passed and held.flaky and "HTTP 500" in held.first_failure  # marked flaky, with what it saw first
     said = [message for _kind, message in events if "replayed alone" in message]
     assert said and DELETE in said[0] and "flaky" in said[0]
+
+
+async def test_an_earlier_check_that_passes_alone_but_fails_with_the_others_is_not_flaky(project: Path) -> None:
+    """A lone replay leaves out what this change may break it with (the new checks' data, the server's state): it
+    proves nothing by itself. A check that passes alone and fails again when every check runs goes to a repair."""
+    new, earlier = _split(project)
+    agent = RecordingAgent([{"app.js": GOOD_JS + "\n// built\n"}, {"app.js": GOOD_JS + "\n// repaired\n"}])
+    controller, runner, events = _run(project, agent, failing={2, 3, 5})
+    outcome = await controller.run(new, [earlier])
+
+    first = _result(outcome, 1)
+    assert first.decision.outcome == "fail" and first.decision.regressions == {DELETE: 1}
+    assert not _check(first, DELETE).flaky
+    assert len(agent.prompts) == 2 and DELETE in agent.prompts[1]  # the repair is asked for
+    assert not [message for _kind, message in events if "flaky" in message]
 
 
 async def test_an_earlier_check_that_fails_again_alone_goes_to_triage_as_before(project: Path) -> None:

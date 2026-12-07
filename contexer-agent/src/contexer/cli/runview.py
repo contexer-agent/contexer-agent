@@ -519,8 +519,10 @@ def _informational(event: RunEvent) -> bool:
     triage chose are the run working as designed. Any other ``strategy`` line says something did not
     finish or is not known (an agent that stopped, checks that were already failing): those stay warnings.
     """
-    if event.kind in ("review", "revert"):
-        return True
+    if event.kind == "review":  # a repair it asks for is the run working; a high-severity note is for a person
+        return not event.data.get("high")
+    if event.kind == "revert":  # back to a better attempt is the run working; back to nothing is not
+        return not event.message.startswith("No attempt")
     return "move" in event.data or "sources" in event.data
 
 

@@ -410,3 +410,12 @@ def test_a_command_run_twice_says_both_ends() -> None:
     twice = _command_line({"command": "npm run test", "status": "failed", "exit_code": 1, "seconds": 40, "retried": True})
     assert "failed with exit code 1 twice in a row" in twice
     assert "unstable" not in _command_line({"command": "npm run test", "status": "passed", "seconds": 3})
+
+
+def test_a_review_with_a_high_note_and_a_revert_to_nothing_are_warnings() -> None:
+    from contexer.cli.runview import _informational
+
+    assert _informational(RunEvent("review", "Review: 2 note(s), 0 to fix", {"notes": 2, "to_fix": 0, "high": 0}, 1.0))
+    assert not _informational(RunEvent("review", "Review: 2 note(s), 1 to fix: x", {"notes": 2, "to_fix": 1, "high": 1}, 1.0))
+    assert _informational(RunEvent("revert", "Restored attempt 1, the best one reached.", {}, 1.0))
+    assert not _informational(RunEvent("revert", "No attempt produced a working app; restored the project as it was.", {}, 1.0))

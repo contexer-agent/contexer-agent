@@ -900,6 +900,9 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         terminal, reason = settle(state.get("terminal") or "", state.get("reason") or "", _gate(ctx, proven, _stale(ctx, state)))
 
         # Leave the project in the best state that was reached, and never worse than it was found.
+        put_back = terminal != "tampered" and terminal != "succeeded" and best is not None and (
+            best != final_n or state.get("current") != snapshots[str(best)]
+        )
         if terminal == "tampered":
             ctx.shadow.restore(snapshots[str(best if best is not None else 0)])
         elif terminal != "succeeded" and best is not None and (best != final_n or state.get("current") != snapshots[str(best)]):
@@ -912,7 +915,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             ctx.event("revert", "No attempt produced a working app; restored the project as it was.")
         if terminal != "tampered" and best is not None:
             # On the files that are handed over: did the change happen to fix what was failing before it (COST-10)?
-            await _replay_stale_once(ctx, state, best)
+            await _replay_stale_once(ctx, state, best, files_put_back=put_back)
 
         # A run with an earlier check that was failing before it never reads as fully clean, whatever it ends as.
         left = ctx.result(best) if best is not None else ctx.result(final_n)
@@ -1427,8 +1430,12 @@ async def _replay_earlier_alone(ctx: RunContext, state: LoopState, folder: RunDi
     through Triage, the Diagnoser and a coding turn that changed nothing, and passed on the same files (208 s).
     Before that is paid for, the dev server is restarted when its log shows a server error since the checks
     began, and each such check is replayed once, with no second try (the runner gave it one already). One that
-    passes counts as passed and is named flaky wherever it is shown; one that fails again goes to Triage as
-    before. The checks of the contract being built are not replayed: a repair is for them.
+    fails again goes to Triage as before. The checks of the contract being built are not replayed: a repair is for them.
+
+    A pass alone proves nothing by itself: it leaves out what this change may break the check with (the data
+    the new checks make, the state a restart wiped). So every check is then replayed once more, in order, as
+    the attempt ran them; only a check that passes there too counts as passed, and it is named flaky wherever
+    it is shown and in the run's caveats. One that passed alone and fails with the others goes to Triage.
     """
     own = f"{ctx.contract.id}/" if ctx.contract is not None else ""
     stale = _stale(ctx, state)
@@ -1441,8 +1448,19 @@ async def _replay_earlier_alone(ctx: RunContext, state: LoopState, folder: RunDi
         return
     restarted = _restart_after_server_error(ctx.app, ctx.run.server_log, log_from, lambda message: ctx.event("app", message))
     again = await _replay_only(ctx, folder, set(failed), second_try=False)
-    passed = {label: r for label, r in again.items() if label in failed and r.verdict == "verified"}
+    alone = {label for label, r in again.items() if label in failed and r.verdict == "verified"}
+    if not alone:
+        return
+    # Every check, in order, as the attempt ran them (the ones carried from the baseline left out): what proves it.
+    every = {f"{c.id}/{k.id}" for c in _contracts(ctx) for k in c.criteria} - stale
+    together = await _replay_only(ctx, folder, every, second_try=False)
+    passed = {label: together[label] for label in alone if label in together and together[label].verdict == "verified"}
     if not passed:
+        ctx.event(
+            "strategy",
+            f"{', '.join(sorted(alone))} passed when replayed alone and failed again with the other checks, so "
+            "this change may be why: it goes to a repair.",
+        )
         return
     for outcome in result.contracts:
         rows = outcome.verification.criteria_results if outcome.verification else []
@@ -1450,7 +1468,7 @@ async def _replay_earlier_alone(ctx: RunContext, state: LoopState, folder: RunDi
             label = f"{outcome.contract.id}/{r.criterion_id}"
             if label in passed:
                 now = passed[label]
-                _flaky(now, f"failed when all the checks ran, passed when replayed alone. First: {r.evidence}")
+                _flaky(now, f"failed when all the checks ran, then passed alone and with them again: {r.evidence}")
                 rows[i] = now
     _decide_again(ctx, result, stale)
     result.decision.regressions = _regressions(state, result)
@@ -1458,7 +1476,8 @@ async def _replay_earlier_alone(ctx: RunContext, state: LoopState, folder: RunDi
     one = len(passed) == 1
     ctx.event(
         "strategy",
-        f"{len(passed)} earlier check{'' if one else 's'} failed in attempt {state['n']} and passed when replayed alone{after}: "
+        f"{len(passed)} earlier check{'' if one else 's'} failed in attempt {state['n']} and passed when replayed alone{after} "
+        f"and with every check again: "
         f"{', '.join(sorted(passed))}. {'It is' if one else 'They are'} flaky, and no repair is asked for {'it' if one else 'them'}.",
     )
 
@@ -1580,7 +1599,7 @@ def _put_back(result: RunResult, contracts: list[Contract], carried: dict[str, C
     result.contracts = outcomes
 
 
-async def _replay_stale_once(ctx: RunContext, state: LoopState, n: int) -> None:
+async def _replay_stale_once(ctx: RunContext, state: LoopState, n: int, *, files_put_back: bool = False) -> None:
     """Replay the checks attempt ``n`` did not replay because they failed before the first turn: once, with no second try.
 
     On the files that are handed over, so the hand-over can say whether the change happened to fix them. A
@@ -1594,6 +1613,14 @@ async def _replay_stale_once(ctx: RunContext, state: LoopState, n: int) -> None:
     carried = sorted(label for label, r in _verdicts(result).items() if label in stale and r.evidence.startswith(_NOT_REPLAYED))
     if not carried or _start_app(ctx, []) is not None:
         return
+    if files_put_back and ctx.app is not None and ctx.app.server is not None:
+        # The files were just put back to attempt n's: a dev server that has not reloaded them yet would be
+        # replayed on the last attempt's code, and a pass there would be said of files that do not have it.
+        try:
+            ctx.app.url = ctx.app.server.restart()
+        except Exception as exc:  # nothing is said to be fixed on an app that may not run these files
+            ctx.event("app", f"The dev server did not restart on the restored files ({exc}); the earlier failing checks are not replayed again.")
+            return
     again = await _replay_only(ctx, ctx.attempt_dir(n), set(carried), second_try=False)
     if not again:
         return
