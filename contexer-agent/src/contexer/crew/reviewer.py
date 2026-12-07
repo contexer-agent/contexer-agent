@@ -37,7 +37,7 @@ import shutil
 import subprocess
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Literal
 
@@ -115,6 +115,20 @@ class CommandRun(BaseModel):
     seconds: float = 0.0
     # The time limit it was given, in seconds. None: it was not run, or a run.json older than this field.
     limit: float | None = None
+    # It failed, and was run once more with nothing changed (``run_commands``). Everything above is about that
+    # second run; how the first one ended is kept here, so both are in run.json and the report.
+    retried: bool = False
+    first_exit_code: int | None = None
+    first_seconds: float = 0.0
+
+    @property
+    def unstable(self) -> bool:
+        """It failed once and passed when it was run again on the same files."""
+        return self.retried and self.status == "passed"
+
+
+# Told of a project command as it starts (None) and as it ends (how it ended).
+OnCommand = Callable[[ProjectCommand, CommandRun | None], None]
 
 
 class ReviewResult(BaseModel):
@@ -531,8 +545,22 @@ def command_env() -> dict[str, str]:
     return env
 
 
-def run_commands(project_dir: Path, commands: Sequence[ProjectCommand], timeout: float = DEFAULT_COMMAND_TIMEOUT) -> list[CommandRun]:
-    """Run each command once. A command that cannot run, or does not finish, proves nothing and says so."""
+def run_commands(
+    project_dir: Path,
+    commands: Sequence[ProjectCommand],
+    timeout: float = DEFAULT_COMMAND_TIMEOUT,
+    on_command: OnCommand | None = None,
+) -> list[CommandRun]:
+    """Run each command once, and one that fails once more. A command that cannot run, or does not finish, proves nothing and says so.
+
+    A failure is run again before it may cost a repair round (REL-19): on a real app `npm run test` failed
+    once with two 20 s timeouts under load, and a coding turn, a replay of every check and every command
+    again were spent on it (412 s). One that passes the second time is ``unstable``, and says so. One that
+    did not finish is not run again: ten more minutes would say nothing new.
+
+    ``on_command`` is told of each command as it starts (with None) and as it ends (with how it ended, after
+    the second run when there was one): a test suite can take minutes, and the run says which one it waits on.
+    """
     runs: list[CommandRun] = []
     if not commands:
         return runs
@@ -540,7 +568,23 @@ def run_commands(project_dir: Path, commands: Sequence[ProjectCommand], timeout:
         why = "npm is not installed" if shutil.which("npm") is None else "the project's dependencies are not installed"
         return [CommandRun(name=c.name, command=c.shown, status="not_run", output_tail=why) for c in commands]
     for command in commands:
-        runs.append(_run(project_dir, command.name, command.shown, command.argv, timeout))
+        if on_command is not None:
+            on_command(command, None)
+        ran = _run(project_dir, command.name, command.shown, command.argv, timeout)
+        if ran.status == "failed":
+            again = _run(project_dir, command.name, command.shown, command.argv, timeout)
+            ran = again.model_copy(
+                update={
+                    "retried": True,
+                    "first_exit_code": ran.exit_code,
+                    "first_seconds": ran.seconds,
+                    # What failed is the evidence; a second run that passed printed nothing to quote.
+                    "output_tail": ran.output_tail if again.status == "passed" else again.output_tail,
+                }
+            )
+        if on_command is not None:
+            on_command(command, ran)
+        runs.append(ran)
     return runs
 
 
@@ -706,12 +750,17 @@ def _not_run(runs: Sequence[CommandRun]) -> str:
 def command_caveats(runs: Sequence[CommandRun]) -> list[str]:
     """What the project's own commands leave unknown, one plain sentence each. Empty when each passed or failed.
 
-    A command that was stopped at its time limit, or never started, says nothing about the change. A run
+    A command that was stopped at its time limit, or never started, says nothing about the change; one that
+    failed once and passed when it was run again (``unstable``) says the project's tests are not reliable. A run
     that passed its checks says these sentences beside "every check proven", so that nobody reads a pass
     in the browser as "the project's tests pass".
     """
     said: list[str] = []
     for run in runs:
+        if run.unstable:
+            what = "the project's tests are" if run.name == "test" else "it is"
+            said.append(f"`{run.command}` failed once and passed when it was run again with no change, so {what} unstable.")
+            continue
         if run.status != "timed_out":
             continue
         if run.name == "test":
@@ -727,7 +776,9 @@ def command_caveats(runs: Sequence[CommandRun]) -> list[str]:
 def _command_notes(runs: Sequence[CommandRun]) -> list[ReviewNote]:
     """What each command's ending is as a note. Code ran them, so every note is ``backed``.
 
-    * failed: medium, and a repair is asked for.
+    * failed (twice: ``run_commands`` runs a failure again): medium, and a repair is asked for.
+    * failed once and passed when it was run again: low, ``unstable``. It is said, and costs no turn: nothing
+      in the change is known to have caused it.
     * did not finish: high, so a pull request stays a draft until a person has run it, and ``unfinished``,
       so no repair turn is spent on it: the coding agent cannot make a slow suite fast.
     * could not be run (npm missing, dependencies not installed): one low note for all of them. It holds
@@ -736,12 +787,30 @@ def _command_notes(runs: Sequence[CommandRun]) -> list[ReviewNote]:
     notes: list[ReviewNote] = []
     for run in runs:
         category: Category = "tests" if run.name == "test" else "other"
-        if run.status == "failed":
+        if run.unstable:
+            notes.append(
+                ReviewNote(
+                    severity="low",
+                    category=category,
+                    explanation=(
+                        f"`{run.command}` failed once (exit {run.first_exit_code}) and passed when it was run again with no "
+                        "change: unstable. Nothing was repaired for it; the evidence is what the run that failed printed."
+                    ),
+                    source="command",
+                    backed=True,
+                    evidence=run.output_tail,
+                )
+            )
+        elif run.status == "failed":
+            twice = ", twice in a row" if run.retried else ""
             notes.append(
                 ReviewNote(
                     severity="medium",
                     category=category,
-                    explanation=f"`{run.command}` fails (exit {run.exit_code}). It was not run before the change, so it may have failed then too.",
+                    explanation=(
+                        f"`{run.command}` fails (exit {run.exit_code}){twice}. It was not run before the change, so it may "
+                        "have failed then too."
+                    ),
                     source="command",
                     backed=True,
                     evidence=run.output_tail,
@@ -819,6 +888,7 @@ async def review(
     budget: Budget | None = None,
     secrets: Sequence[str] = (),
     max_steps: int = DEFAULT_REVIEW_STEPS,
+    on_command: OnCommand | None = None,
 ) -> ReviewResult:
     """Review ``diff`` (the change from the baseline to the project as it is now in ``project_dir``).
 
@@ -829,6 +899,7 @@ async def review(
     ``lookup`` asks a package registry about a name (``crew/dependencies.py``); None looks nothing up.
     ``dependency_lookup`` is the project's ``[review] dependency_lookup``: False makes no request and no note.
     ``prove`` is the project's ``[review] prove_notes``: False asks no model for a test and runs none.
+    ``on_command`` is told of each project command as it starts and ends (``run_commands``).
     """
     result = ReviewResult()
     if not diff.strip():
@@ -837,7 +908,7 @@ async def review(
     if lookup is not None and dependency_lookup:
         result.notes += dependency_notes(diff, project_dir, lookup)
     if run_project_commands:
-        result.commands = run_commands(project_dir, project_commands(project_dir), command_timeout)
+        result.commands = run_commands(project_dir, project_commands(project_dir), command_timeout, on_command)
         result.notes += _command_notes(result.commands)
     if model is None or (budget is not None and budget.exhausted()):
         result.notes = _ordered(result.notes)

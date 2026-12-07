@@ -6,7 +6,8 @@ tested, and where it is weak. Read parts 1 to 4 to use it. Read parts 5 to 9
 to understand or change it. Part 10 is a checklist for a friend who is
 trying it for you.
 
-Written for version 0.9.2 (2026-12-06). Every
+Written for version 0.9.2 (2026-12-06) and the fixes on `main` since, listed
+under "Unreleased" in the [changelog](../CHANGELOG.md). Every
 claim about what was measured links to where the number comes from. Where
 something has not been tried, it says so.
 
@@ -116,8 +117,11 @@ No model was used. The first run offers to download Chromium (about 150 MB).
 
 ```bash
 contexer setup     # choose a provider, paste your key, pick a model; it is tested live
-contexer doctor    # everything Contexer needs, with the fix for anything missing
 ```
+
+`contexer doctor` then checks everything Contexer needs, with the fix for
+anything missing. Run it inside a project (`contexer-demo`, in 3.4): in a
+folder with no app it reports that as a problem.
 
 Sixteen providers are supported (`contexer models --providers`), among them
 Anthropic, OpenAI, Azure and OpenRouter (which has free models). Keys can
@@ -153,6 +157,7 @@ for drafting, because Claude Code does not offer that part of MCP
 
 ```bash
 cd contexer-demo
+contexer doctor
 contexer test "Users can add tasks and complete them, and the remaining count stays correct"
 ```
 
@@ -476,7 +481,7 @@ What makes this more than "run tests in a loop":
 
 ### 5.4 Contexer's own agents
 
-Seven small agents, each with one job, tools limited to that job, and a
+Nine small agents, each with one job, tools limited to that job, and a
 step cap. They run on the model you chose.
 
 | Agent | Job | Can it decide pass or fail? |
@@ -551,7 +556,7 @@ The full records are in [docs/decisions](decisions/README.md).
 
 ### 6.3 The packages
 
-Python 3.11+, about 60 modules, grouped by job:
+Python 3.11+, about 120 modules, grouped by job (the main packages):
 
 | Package | Job |
 | --- | --- |
@@ -646,7 +651,7 @@ Two different things use a model:
 
 | | What | Chosen with |
 | --- | --- | --- |
-| Contexer's agents | Intent, Planner, Tester, Challenger, Triage, Diagnoser, Reviewer | `contexer setup`, or `[compiler]` and `[agents]` in `contexer.toml` |
+| Contexer's agents | Intent, Planner, Tester, Challenger, Triage, Diagnoser, Reviewer, Prover, Referee | `contexer setup`, or `[compiler]` and `[agents]` in `contexer.toml` |
 | The coding agent | Claude Code, Codex or OpenCode, with its own model | `--agent`, `--model`, or `[agent]` |
 
 The coding agent can have a second, stronger model that is used only for
@@ -812,7 +817,7 @@ python -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\a
 pip install -e ".[dev]"
 contexer setup --browser
 
-python -m pytest -q -n auto      # about 1,690 tests; real Chromium, Node and git; no network, no model
+python -m pytest -q -n auto      # about 2,500 tests; real Chromium, Node and git; no network, no model
 ruff check src tests
 pyright src
 contexer bench --repeats 2       # the seeded-bug benchmark
@@ -825,7 +830,7 @@ How work is done here:
 - **Real things in tests**: a real browser against fixture apps, real
   process trees, real git. Models are scripted (`tests/fakes.py`), so the
   suite needs no key.
-- **Conventional commits**, small pull requests, nine CI checks (tests on
+- **Conventional commits**, small pull requests, eight CI checks (tests on
   Linux, Windows and macOS, a clean install on each, the benchmark, the
   acceptance gate run on Contexer's own fixture).
 - **A release** is a version bump and a tag; a workflow publishes to PyPI
@@ -855,8 +860,9 @@ A path for a friend, about 30 minutes:
 
 1. `uv tool install contexer-agent`, then `contexer demo`. Did it install?
    Did the demo fail with "1 left" against "2 left"?
-2. `contexer setup`, `contexer doctor`. Was anything unclear or red?
-3. In `contexer-demo`: `contexer test "Users can add tasks and complete
+2. `contexer setup`, then `cd contexer-demo` and `contexer doctor`. Was
+   anything unclear or red?
+3. Still in `contexer-demo`: `contexer test "Users can add tasks and complete
    them, and the remaining count stays correct"`. Did it find the bug? Was
    the fix prompt something you could act on?
 4. Paste the fix prompt into your coding agent, then
@@ -893,15 +899,16 @@ Said plainly, so nobody finds them the hard way:
 - **Small models are not measured.**
 - **Codex has not been run against a real account**; it is tested against
   its real protocol with a stand-in program. `contexer init --agent` has
-  been run for real only in Claude Code.
+  been run for real in Claude Code and in OpenCode (1.4.3), not in Codex.
 - **The issue workflow in two jobs has not run on GitHub itself.**
 - **The budget cannot stop a coding agent in the middle of a turn**, so one
   turn can overshoot it.
 - **The access prober covers signed-out access only**, and its findings are
   not in `contexer run` or the HTML report yet.
 - **Sign-in kept only in `sessionStorage` is not carried into checks.**
-- **OpenCode cannot be stopped by a hook**; there it relies on the agent
-  calling `contexer_verify`.
+- **OpenCode has no hook that can refuse a stop.** Contexer's plugin replays
+  the checks once the session is idle and sends a failure back as the next
+  prompt (section 4); the agent has already said "done" by then.
 - **Checks share server data** unless you give an `[app] reset`.
 
 ---

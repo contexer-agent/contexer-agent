@@ -61,7 +61,7 @@ def _scripted_commands(monkeypatch: pytest.MonkeyPatch, runs: list[CommandRun]) 
     """The project has these commands and they ended like this. Returns the time limits the review gave them."""
     limits: list[float] = []
 
-    def ran(_project: Path, _commands: Any, timeout: float = DEFAULT_COMMAND_TIMEOUT) -> list[CommandRun]:
+    def ran(_project: Path, _commands: Any, timeout: float = DEFAULT_COMMAND_TIMEOUT, _on_command: Any = None) -> list[CommandRun]:
         limits.append(timeout)
         return [run.model_copy(update={"limit": timeout if run.status != "not_run" else None}) for run in runs]
 

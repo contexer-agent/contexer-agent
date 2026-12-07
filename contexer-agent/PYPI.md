@@ -35,9 +35,10 @@ contexer run "Users can export their data as CSV" --pr    # in your app's folder
 A new install has no browser yet: the demo offers to download Chromium, and
 `contexer setup --browser` does it on its own. With an OpenRouter key,
 drafting and building run on free models. `contexer
-setup` also supports Anthropic, OpenAI, Gemini, Groq, DeepSeek, Mistral,
-Together AI, xAI, Fireworks, Cerebras, NVIDIA, a local Ollama and any
-OpenAI-compatible endpoint.
+setup` also supports Anthropic, OpenAI, Azure AI Foundry, Gemini, Groq,
+DeepSeek, Mistral, Together AI, xAI, Fireworks, Cerebras, NVIDIA, a local
+Ollama, your Claude Code login with no key, and any OpenAI-compatible
+endpoint.
 
 ## What a run does
 

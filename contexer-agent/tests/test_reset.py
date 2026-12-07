@@ -1,6 +1,7 @@
 """`[app] reset` runs before every check, so checks don't see each other's server-side data."""
 
 import asyncio
+import json
 import shutil
 import sys
 import time
@@ -117,6 +118,29 @@ def test_reset_runs_before_every_check(todo_app: Path) -> None:
     assert code == 0, result.decision.reasons
     checks = sum(len(o.verification.criteria_results) for o in result.contracts if o.verification)
     assert (todo_app / "resets.txt").read_text() == "x" * checks
+    assert result.reset_seconds > 0  # DX-11: where a replay's time went, kept with it
+
+
+@pytest.mark.anyio
+async def test_the_trace_of_a_replay_holds_its_reset_time(todo_app: Path) -> None:
+    """DX-11: a run's replays spent their time on `[app] reset` and sign-in, and nothing recorded how much."""
+    from contexer.agents import ScriptedAgent
+    from contexer.contract import ContractStore
+    from contexer.controller import RunSettings
+    from contexer.graph import GraphController
+    from tests.loop_helpers import CONTRACT_ID, GOOD_JS, fast_runner
+
+    (todo_app / "reset.py").write_text("import time\ntime.sleep(0.05)\n", encoding="utf-8")
+    (todo_app / "contexer.toml").write_text(f"[app]\nreset = '{PYTHON} reset.py'\n", encoding="utf-8")
+    agent = ScriptedAgent([{"app.js": GOOD_JS + "\n// done\n"}])
+    settings = RunSettings(max_repair_rounds=1, review=False)
+    outcome = await GraphController(todo_app, agent, settings, runner=fast_runner()).run(ContractStore(todo_app).load(CONTRACT_ID))
+
+    assert outcome.terminal == "succeeded", outcome.reason
+    trace = [json.loads(line) for line in (Path(outcome.run_dir) / "trace.jsonl").read_text(encoding="utf-8").splitlines()]
+    [verdict] = [line for line in trace if line.get("event") == "verdict"]
+    assert verdict["reset_seconds"] >= 0.05
+    assert verdict["sign_in_seconds"] == 0  # the project has no [auth]
 
 
 def test_a_failing_reset_blocks_the_checks_without_refuting_them(todo_app: Path) -> None:

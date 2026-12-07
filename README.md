@@ -169,12 +169,13 @@ Method, intervals and per-run tables are in
 
 ## Status
 
-Version 0.9.2, with about 2,300 tests and CI on Linux, macOS and Windows.
+Version 0.9.2, with about 2,500 tests and CI on Linux, macOS and Windows.
 
 - **Coding agents:** Claude Code, Codex and OpenCode, started by Contexer or
   calling it through MCP.
 - **Contexer's own agents:** Intent, Planner, Tester, Challenger, Triage,
-  Diagnoser and Reviewer, on any of 16 model providers with your key. All
+  Diagnoser and Reviewer, and after a review that left notes the Prover and
+  the Referee, on any of 16 model providers with your key. All
   are read-only, and none decides whether the work is done. With no model
   configured, fixed rules decide each next step and a run still works.
 - **Your app:** static files, Vite, Next.js, or a start command in

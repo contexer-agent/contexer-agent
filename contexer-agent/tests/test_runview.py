@@ -345,3 +345,77 @@ def test_the_view_at_a_width_reads_as_its_snapshot(width: int, colour: bool, mon
         file.write_text(shown, encoding="utf-8", newline="\n")
     assert shown.splitlines() == file.read_text(encoding="utf-8").splitlines()
     assert all(len(line) <= width for line in (console.export_text() + block.export_text() + quiet.export_text()).splitlines())
+
+
+# -- DX-11: information is not a warning, and each project command is a line -----------------------------
+
+
+def _plain_view(monkeypatch: pytest.MonkeyPatch) -> tuple[RunView, io.StringIO]:
+    monkeypatch.setattr(term, "_encodable", lambda char: True)
+    out = io.StringIO()
+    return RunView(term.plain_console(out)), out
+
+
+def test_a_context_read_a_triage_decision_a_revert_and_a_review_are_information_not_warnings(monkeypatch: pytest.MonkeyPatch) -> None:
+    view, out = _plain_view(monkeypatch)
+    _send(view, "strategy", "Context read: CONTRIBUTING.md", sources=["CONTRIBUTING.md"])
+    _send(view, "strategy", "Triage: repair in the same session. One check failed.", move="repair_same_session", source="model", n=1)
+    _send(view, "revert", "Scored lower than attempt 1; reverted to it.")
+    _send(view, "review", "Review: 2 note(s), 1 to fix", notes=2, to_fix=1, high=0)
+    _send(view, "strategy", "The Reviewer did not finish (timeout); the notes are what a program found.")
+    lines = [line for line in out.getvalue().splitlines() if line.strip()]
+    assert lines == [
+        "  > Context read: CONTRIBUTING.md",
+        "  > Triage: repair in the same session. One check failed.",
+        "  > Scored lower than attempt 1; reverted to it.",
+        "  > Review: 2 note(s), 1 to fix",
+        "  warning: The Reviewer did not finish (timeout); the notes are what a program found.",  # this one needs a person
+    ]
+
+
+def test_a_review_that_runs_two_commands_prints_two_lines_with_their_names_and_seconds(monkeypatch: pytest.MonkeyPatch) -> None:
+    view, out = _plain_view(monkeypatch)
+    _send(view, "phase-quiet", "Reading the change before it is handed over", at=100)
+    _send(view, "command-start", "Running npm run test", at=100, name="test", command="npm run test")
+    _send(view, "command", "npm run test passed in 3m 12s", at=292, name="test", command="npm run test", status="passed", exit_code=0, seconds=191.6)
+    _send(view, "command-start", "Running npm run lint", at=292, name="lint", command="npm run lint")
+    _send(view, "command", "npm run lint failed in 12s", at=304, name="lint", command="npm run lint", status="failed", exit_code=1, seconds=12.4)
+    lines = [line for line in out.getvalue().splitlines() if line.strip()]
+    assert lines == [
+        "  Reading the change before it is handed over",
+        "  > npm run test passed, 3m 12s",
+        "  warning: npm run lint failed with exit code 1, 12s",
+    ]
+
+
+def test_while_a_project_command_runs_the_block_names_it() -> None:
+    view, _ = _view()
+    _send(view, "phase-quiet", "Reading the change before it is handed over", at=100)
+    _send(view, "command-start", "Running npm run test", at=100, name="test", command="npm run test")
+    block = Console(record=True, width=100, force_terminal=False, color_system=None)
+    block.print(view.live_block(now=130.0))
+    assert "Running npm run test · 0:30" in block.export_text()
+    _send(view, "command", "npm run test passed in 30s", at=130, name="test", command="npm run test", status="passed", exit_code=0, seconds=30.0)
+    after = Console(record=True, width=100, force_terminal=False, color_system=None)
+    after.print(view.live_block(now=131.0))
+    assert "Reading the change before it is handed over" in after.export_text()  # back to what the review is doing
+
+
+def test_a_command_run_twice_says_both_ends() -> None:
+    """REL-19 with DX-11: a command that failed and then passed with no change is said to be unstable, not passed."""
+    from contexer.cli.runview import _command_line
+
+    unstable = _command_line({"command": "npm run test", "status": "passed", "seconds": 38, "retried": True})
+    assert "failed, then passed with no change: unstable" in unstable
+    twice = _command_line({"command": "npm run test", "status": "failed", "exit_code": 1, "seconds": 40, "retried": True})
+    assert "failed with exit code 1 twice in a row" in twice
+    assert "unstable" not in _command_line({"command": "npm run test", "status": "passed", "seconds": 3})
+
+
+def test_a_review_with_a_high_note_and_a_revert_to_nothing_are_warnings() -> None:
+    from contexer.cli.runview import _informational
+
+    assert _informational(RunEvent("review", "Review: 2 note(s), 0 to fix", {"notes": 2, "to_fix": 0, "high": 0}, 1.0))
+    assert not _informational(RunEvent("review", "Review: 2 note(s), 1 to fix: x", {"notes": 2, "to_fix": 1, "high": 1}, 1.0))
+    assert _informational(RunEvent("revert", "Restored attempt 1, the best one reached.", {}, 1.0))
+    assert not _informational(RunEvent("revert", "No attempt produced a working app; restored the project as it was.", {}, 1.0))

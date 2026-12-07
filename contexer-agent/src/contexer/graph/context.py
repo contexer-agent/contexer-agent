@@ -28,6 +28,7 @@ from contexer.controller.models import RunOutcome, RunSettings
 from contexer.controller.shared import ContractGuard
 from contexer.crew.budget import Budget
 from contexer.crew.context_sources import ContextSource, instruction_sources, intent_source, issue_source, sources_read
+from contexer.crew.reviewer import CommandRun, ProjectCommand
 from contexer.crew.transcript import environment_secrets
 from contexer.evidence.rundir import RunDir, write_whole
 from contexer.gate.models import RunResult
@@ -195,6 +196,26 @@ class RunContext:
         self.on_event(kind, message)
         if self.on_detail is not None:
             self.on_detail(RunEvent(kind, message, data, self.elapsed()))
+
+    def command_event(self, command: ProjectCommand, ran: CommandRun | None) -> None:
+        """A project command the review runs: ``command-start`` as it starts, ``command`` with its seconds as it ends."""
+        if ran is None:
+            self.event("command-start", f"Running {command.shown}", name=command.name, command=command.shown)
+            return
+        said = f"{command.shown} {ran.status.replace('_', ' ')} in {ran.seconds:g}s"
+        if ran.retried:  # run twice on the same files (REL-19): both ends are said
+            said = f"{command.shown} failed in {ran.first_seconds:g}s, then {ran.status.replace('_', ' ')} in {ran.seconds:g}s"
+            said += " with no change: unstable" if ran.unstable else ""
+        self.event(
+            "command",
+            said,
+            name=command.name,
+            command=command.shown,
+            status=ran.status,
+            exit_code=ran.exit_code,
+            seconds=ran.seconds,
+            retried=ran.retried,
+        )
 
     def detail(self, kind: str, **data: Any) -> None:
         """Something a view needs and a log does not: the list of checks, the start of an attempt, the end."""

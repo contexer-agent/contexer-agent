@@ -33,6 +33,51 @@
   machine without `codex` asked for the drafting model, drafted and approved the checks, and failed at the first
   turn. `run` and `issue build` now stop at once with the install command and the agents that are installed;
   `doctor` says it, and `setup --agent` warns (`DX-19`).
+- **The run's terminal says what is happening, and marks only what needs a person.** Every context read,
+  triage move, revert and review count was printed as a warning (`warning: Context read: ...` with
+  `--plain`); they now get the information mark, and a `strategy` line that says something did not finish
+  stays a warning. A review stood on "Reading the change" for 7 min with no line for the project's own
+  `npm run test`, lint and type check; each now has a line with its name, how it ended and its seconds, and
+  the block names the one running. Each replay records the seconds spent on `[app] reset` and sign-in, in
+  its result and in the verdict line of `trace.jsonl` (`DX-11`).
+- **After "Succeeded" the run says what to do next, and every record gives the same count.** A run without
+  `--pr` ended with an uncommitted change and no next step; it now ends on a `Next` line: the change is in the
+  working folder and not committed, `git status` and `git diff` show it, the files under `.contexer/` to
+  commit with it, or `--pr`. One run read "1 of 1 checks proven" in the terminal, "6 of 8" in the report and
+  "6 of 6" in `runs show`; all three, `runs` and `--json` now count proven of every check replayed. The
+  report's start is the run's, a check that was failing before is no longer tagged "proven", and each check
+  that is not proven has its reason. `runs` never cuts the run id and shows the report from the project;
+  `runs --stats` says "part of the cost of 1 run is not known" instead of "1 run with a cost that is not
+  known" (`DX-12`).
+- **Setup asks again on a typo, and its messages fit what happened.** `opnai` or `99` at the provider question
+  and an unknown name at the agent question are asked again instead of ending setup; `claude` is taken for
+  `claude-code`, and `--agent` is checked before a key or a model is tried. The proved provider and model are
+  saved before the agent question. `contexer models` says "no key" when none is set instead of "rejected the
+  key", and takes `--base-url`. An Ollama that is not running gets "Start Ollama (`ollama serve`)". `setup
+  --show` names a variable in the environment only when it differs from the saved value (`DX-21`).
+- **A project command that fails once is run again before it costs a repair round.** After every check passed,
+  `npm run test` failed once under load; Contexer spent a coding turn that changed no file, replayed every check
+  on the same files and ran every command again (412 s of a 25 min run), and the second review replaced the
+  first in the report. A command that fails is now run once more: one that passes then is said as unstable, in
+  the review and the last line, and asks for nothing; one that fails twice asks for the repair as before. A
+  repair turn the review asked for that changes no file leaves the proven attempt and its review as they were,
+  with no replay and no command run again. `run.json` and the report keep both runs, and the review's line on
+  the screen names what it asks to fix (`REL-19`).
+- **An earlier check that fails on its own is replayed alone before a repair.** A check of an earlier contract
+  failed on a 500 from the dev server and went through Triage, the Diagnoser, a coding turn that changed
+  nothing and a full replay, where it passed on the same files (208 s); the summary read "Attempts 3, attempt
+  3 kept". The earlier checks that fail are now replayed once more, alone, after a restart of the dev server
+  when its log shows a server error since the checks began. A pass alone proves nothing by itself, so every
+  check is then replayed once more in order: one that passes there too is flaky, starts no repair and is named
+  in the run's caveats; one that fails alone, or again with the others, goes to Triage as before. A check that passes after a turn that changed no file is marked
+  flaky too, and the summary names the attempts that changed no file and whose change is kept (`REL-20`).
+- **Checks that were already failing before the change are not replayed in every attempt.** Two checks of an
+  earlier contract that failed at the baseline, for a reason the change could not touch, were replayed twice
+  each in every attempt: 178 of 290 s of check time and 16 of 41 data resets, and they could not change the
+  verdict. Such a check is now replayed at the baseline and once more, with no second try, on the attempt that
+  is kept, so the hand-over still says whether the change happened to fix it; in between, its baseline verdict
+  stands in for it and is said as not replayed. The verdict and the "already failing" line are unchanged
+  (`COST-10`).
 
 ## 0.9.2 — 2026-12-06
 

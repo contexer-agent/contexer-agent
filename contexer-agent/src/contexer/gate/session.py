@@ -97,12 +97,16 @@ class VerificationSession:
         self.load: BrowserObservation | None = None
         self.sign_in_error: str | None = None
         self._signed_in_state: dict[str, Any] | None = None
+        # Where the replay's time went besides the checks, kept with its result (DX-11).
+        self.reset_seconds = 0.0
+        self.sign_in_seconds = 0.0
 
     async def signed_in_state(self, app: RunningApp) -> dict[str, Any] | None:
         """Sign in once per session; None when there is no [auth] or it failed."""
         if self.auth is None or self.sign_in_error is not None:
             return None
         if self._signed_in_state is None:
+            started = time.monotonic()
             try:
                 self._signed_in_state = await self.verifier.runner.sign_in(
                     app.url, self.auth.url, self.auth.as_check(), screenshot=self.run.path / "sign-in.jpg"
@@ -115,6 +119,8 @@ class VerificationSession:
                 # are all "could not sign in", and it goes on to say so instead of ending in a traceback.
                 self.sign_in_error = f"{type(exc).__name__}: {clean_error(exc)}"
                 return None
+            finally:
+                self.sign_in_seconds += time.monotonic() - started
         return self._signed_in_state
 
     async def observe(self, app: RunningApp) -> BrowserObservation:
@@ -171,6 +177,7 @@ class VerificationSession:
             if broken:
                 return RESET_FAILED_EARLIER
             started: list[ProcessTree] = []
+            began = time.monotonic()
             try:
                 problem = await asyncio.to_thread(
                     run_reset, reset_command(template, app.url), self.project_dir, self._app_env, started=started
@@ -179,6 +186,8 @@ class VerificationSession:
                 for tree in started:  # Ctrl+C: otherwise the worker thread, and the process, wait for the command
                     tree.kill(grace=0)
                 raise
+            finally:
+                self.reset_seconds += time.monotonic() - began
             if data is None:
                 if problem is None:
                     failures.clear()
@@ -310,6 +319,8 @@ class VerificationSession:
             contexer_version=__version__,
             run_dir=str(self.run.path),
             error=error,
+            reset_seconds=round(self.reset_seconds, 2),
+            sign_in_seconds=round(self.sign_in_seconds, 2),
         )
 
 

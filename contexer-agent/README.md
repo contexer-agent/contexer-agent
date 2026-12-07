@@ -25,8 +25,8 @@ Exported variables, a project's `.env` and its `contexer.toml` take precedence.
 Without setup, set one of `ANTHROPIC_API_KEY`,
 `OPENAI_API_KEY` or `OPENROUTER_API_KEY` in the environment or `.env` (see
 `.env.example`). With several keys set, the first in that order is used;
-`CONTEXER_LLM_PROVIDER` or `[compiler]` in `contexer.toml` picks one
-explicitly. Draft quality depends on the model, so prefer a strong one (the
+`CONTEXER_LLM_PROVIDER` (with `CONTEXER_LLM_MODEL` for its model) or
+`[compiler]` in `contexer.toml` picks one explicitly. Draft quality depends on the model, so prefer a strong one (the
 Anthropic default is `claude-opus-5-5`). With only an OpenRouter key, drafts
 come from the free `nvidia/nemotron-3-ultra-550b-a55b:free` (33/40 seeded bugs
 caught in `bench --live`), falling back to `openrouter/free` when it is
@@ -43,9 +43,12 @@ never calls a model.
 
 ## Commands
 
-Every command takes `--dir PATH` (default: the current directory) and
-`--url URL`. Use `--url` when you already run the app; otherwise Contexer
-serves static sites itself and starts the project's dev server.
+Every command that works on a project takes `--dir PATH` (default: the
+current directory); `setup`, `models` and `bench` do not. The commands that
+start the app (`test`, `run`, `verify`, `replay`, `contract draft` and
+`issue draft`) also take `--url URL`. Use `--url` when you already run the
+app; otherwise Contexer serves static sites itself and starts the project's
+dev server.
 
 The same groups as `contexer --help`:
 
@@ -227,7 +230,16 @@ judged = "advisory"                      # or "block": a criterion with no check
 name = "claude-code"                     # or "codex", "opencode"
 max_repair_rounds = 2
 budget_usd = 3.0
+
+[review]                                 # what the review of a passing run may do; both are on by default
+dependency_lookup = true                 # ask npm or PyPI about each package the change adds (only its name is sent)
+prove_notes = true                       # a model writes a unit test for a review note, run with the project's
+                                         # test script; only a test that fails lets the note ask for a repair
 ```
+
+Set either to `false` to turn it off: with `dependency_lookup = false` no
+registry is asked, and with `prove_notes = false` the review's notes are
+advice only and no test a model wrote is run in the project.
 
 ### Apps behind a login
 
@@ -312,7 +324,7 @@ no-reports = "npx wrangler d1 execute DB --local --file tests/contexer/empty.sql
 | `checkpoint/` | Shadow-git snapshots and exact restores |
 | `graph/` | The run loop: implement → prove → repair → review, as a graph that can wait for a person, stop and resume |
 | `controller/` | What the loop is made of: scoring and keep-best, repeated-failure detection, the tamper guard, the prompts for the coding agent |
-| `crew/` | Contexer's own agents (Intent, Tester, Challenger, Diagnoser, Triage, Reviewer), their budget, and the marker that quotes untrusted text |
+| `crew/` | Contexer's own agents (Intent, Planner, Tester, Challenger, Triage, Diagnoser, Reviewer, Prover, Referee), their budget, and the marker that quotes untrusted text |
 | `browser/` | The browser the Tester uses, and the replay of what it found |
 | `intent/`, `skills/` | What was understood about a feature, and advice saved about operating the app: files in `.contexer/` |
 | `evidence/` | Run directories and the self-contained HTML report |
@@ -342,7 +354,7 @@ python -m pytest -q -p no:cacheprovider --deselect tests/test_opencode_integrati
 contexer bench --repeats 2
 ```
 
-The suite (about 1,650 tests, about half an hour on a laptop) runs real Chromium against fixture apps, real Node process trees
+The suite (about 2,500 tests, about half an hour on a laptop) runs real Chromium against fixture apps, real Node process trees
 for the dev-server tests, and real git for snapshots. It needs no network and
 no model. The benchmark's React + Vite fixture runs `npm ci` once, so the
 benchmark needs network the first time. Live-service tests skip themselves when their prerequisites are

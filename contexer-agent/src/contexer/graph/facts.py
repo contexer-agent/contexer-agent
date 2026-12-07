@@ -6,6 +6,7 @@ result) and answers from it, so the nodes stay about what happens next and these
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from contexer.contract import Contract
@@ -50,7 +51,8 @@ def _caveats(state: LoopState, attempts: list[Attempt], best: int | None, turn_t
       repair was asked on, because that repair was told to fix one thing and not to finish the work. A
       stopped turn whose checks failed, and that a later repair turn completed, is not held against the
       run: the agent ended a turn on that work by its own account;
-    * a project command the review could not finish, or could not run (``crew/reviewer.py: command_caveats``).
+    * a project command the review could not finish, or could not run (``crew/reviewer.py: command_caveats``);
+    * a check that counts as passed in the attempt that stands but failed once on the same files (flaky, REL-20).
     """
     handed = {best, state.get("review_passed")}
     said = [
@@ -60,7 +62,28 @@ def _caveats(state: LoopState, attempts: list[Attempt], best: int | None, turn_t
         for a in attempts
         if a.n in handed and (a.agent.status == "timeout" or a.agent.stopped_early)
     ]
-    return said + command_caveats([CommandRun.model_validate(ran) for ran in state.get("review_commands", [])])
+    return said + command_caveats([CommandRun.model_validate(ran) for ran in state.get("review_commands", [])]) + _flaky_caveats(attempts, best)
+
+
+def _flaky_caveats(attempts: list[Attempt], best: int | None) -> list[str]:
+    """A sentence naming the checks that passed in the attempt that stands only after failing once on the same files."""
+    kept = next((a for a in attempts if a.n == best), None)
+    if kept is None or not kept.result_dir:
+        return []
+    try:
+        result = RunResult.model_validate_json((Path(kept.result_dir) / "run-result.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    flaky = sorted(
+        f"{outcome.contract.id}/{r.criterion_id}"
+        for outcome in result.contracts
+        for r in (outcome.verification.criteria_results if outcome.verification else [])
+        if r.passed and r.check_result is not None and r.check_result.flaky
+    )
+    if not flaky:
+        return []
+    named = ", ".join(flaky)
+    return [f"{named} failed once and then passed on the same files (flaky), so {'it is' if len(flaky) == 1 else 'they are'} proven less firmly than the rest."]
 
 
 def _check_rows(result: RunResult, contract_id: str) -> list[dict[str, Any]]:

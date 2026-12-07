@@ -19,6 +19,8 @@ from contexer.gate.models import AgentRunSummary, CommandRow, ContractOutcome, R
 from contexer.verification.models import CriterionResult
 
 _METHOD_LABELS = {"assertion": "proven", "judgment": "LLM-judged", "heuristic": "heuristic"}
+# The tag of a check replayed by code that did not pass, by its verdict.
+_NOT_PROVEN_TAGS = {"refuted": "seen to fail", "unverified": "not decided"}
 _VERDICT_ICONS = {"verified": "✓", "refuted": "✗", "unverified": "?"}
 _OUTCOME_LABELS = {"pass": "Pass", "fail": "Fail", "needs_action": "Needs action", "error": "Error"}
 _LOG_TAIL_LINES = 80
@@ -53,7 +55,7 @@ def render_report(result: RunResult) -> str:
         _reasons(result),
         _earlier_section(result),
         _agent_run_section(result),
-        *(_contract_section(o, result.run_dir) for o in _ordered(result.contracts)),
+        *(_contract_section(o, result.run_dir, set(decision.stale)) for o in _ordered(result.contracts)),
         _load_section(result),
         _log_section(result),
         _footer(result),
@@ -130,9 +132,14 @@ def _earlier_section(result: RunResult) -> str:
     """Earlier approved checks that fail in this state: the ones the run broke, and the ones that failed before it."""
     d = result.decision
     described = {f"{o.contract.id}/{c.id}": c.description for o in result.contracts for c in o.contract.criteria}
+    replayed = {
+        f"{o.contract.id}/{r.criterion_id}": r for o in result.contracts for r in (o.verification.criteria_results if o.verification else [])
+    }
 
     def item(label: str, tail: str = "") -> str:
-        return f"<li>{_e(described.get(label, label))} <code>{_e(label)}</code>{_e(tail)}</li>"
+        why = _why_not_proven(replayed[label]) if label in replayed else ""
+        reason = f"<div class='muted'>{_e(why)}</div>" if why else ""
+        return f"<li>{_e(described.get(label, label))} <code>{_e(label)}</code>{_e(tail)}{reason}</li>"
 
     parts: list[str] = []
     if d.regressions:
@@ -154,7 +161,16 @@ def _earlier_section(result: RunResult) -> str:
     return f'<section class="card reasons"><h2>Earlier behaviours</h2>{"".join(parts)}</section>'
 
 
-def _contract_section(outcome: ContractOutcome, run_dir: str = "") -> str:
+def _why_not_proven(result: CriterionResult) -> str:
+    """Why a check did not pass, as its replay recorded it, with the advice the terminal gave (graph/facts.py)."""
+    held = result.check_result
+    if held is not None and held.redirect:
+        moved = f"The app sent the browser {held.redirect} before the check did anything there"
+        return moved + (f"; {held.redirect_advice}" if held.redirect_advice else "") + "."
+    return " ".join((result.evidence or (held.summary() if held is not None else "")).split())
+
+
+def _contract_section(outcome: ContractOutcome, run_dir: str = "", stale: set[str] | None = None) -> str:
     contract = outcome.contract
     status = outcome.status
     if status == "approved" and contract.approval:
@@ -176,7 +192,8 @@ def _contract_section(outcome: ContractOutcome, run_dir: str = "") -> str:
     for criterion in contract.criteria:
         result = results.get(criterion.id)
         steps = criterion.check.describe_lines() if criterion.check else []
-        rows.append(_criterion_row(criterion.id, criterion.description, steps, result, run_dir))
+        before = f"{contract.id}/{criterion.id}" in (stale or set())
+        rows.append(_criterion_row(criterion.id, criterion.description, steps, result, run_dir, failing_before=before))
     if verification and not verification.criteria_results and verification.reason:
         rows.append(f'<p class="bad">{_e(verification.reason)}</p>')
 
@@ -189,7 +206,15 @@ def _contract_section(outcome: ContractOutcome, run_dir: str = "") -> str:
 </section>"""
 
 
-def _criterion_row(cid: str, description: str, steps: list[str], result: CriterionResult | None, run_dir: str = "") -> str:
+def _criterion_row(
+    cid: str,
+    description: str,
+    steps: list[str],
+    result: CriterionResult | None,
+    run_dir: str = "",
+    *,
+    failing_before: bool = False,
+) -> str:
     if result is None:
         return (
             f'<li class="crit crit-unverified"><div class="crit-line"><span class="icon">?</span>'
@@ -198,6 +223,10 @@ def _criterion_row(cid: str, description: str, steps: list[str], result: Criteri
     verdict = result.verdict
     method = _METHOD_LABELS.get(result.method, result.method)
     method_cls = "proven" if result.proven else "judged"
+    if result.proven and verdict != "verified":
+        # A check replayed by code that did not pass is not "proven": the tag says what happened to it.
+        method = "failing before this change" if failing_before else _NOT_PROVEN_TAGS.get(verdict, "not proven")
+        method_cls = "judged"
     check = result.check_result
     duration = f"{check.duration_seconds:.1f}s" if check else ""
 
@@ -357,7 +386,15 @@ _MOVE_LABELS = {
 
 
 def _command_ending(command: CommandRow) -> str:
-    """``passed in 12 s``, ``failed (exit 1) in 40 s``, ``timed out after 600 s``, ``not run: npm is not installed``."""
+    """``passed in 12 s``, ``failed (exit 1) in 40 s``, ``timed out after 600 s``, ``not run: npm is not installed``.
+
+    A command that failed and was run once more shows both runs: ``failed (exit 1) in 41 s, then passed in 38 s
+    with no change: unstable``.
+    """
+    if command.retried:
+        first = f"<span class='bad'>failed</span> (exit {_e(str(command.first_exit_code))}) in {command.first_seconds:.0f} s"
+        then = _command_ending(command.model_copy(update={"retried": False}))
+        return f"{first}, then {then} with no change: unstable" if command.status == "passed" else f"{first}, then {then}"
     if command.status == "timed_out":
         limit = f"{command.limit:g} s" if command.limit is not None else f"{command.seconds:.0f} s"
         return f"<span class='warn'>timed out after {_e(limit)}</span>: not known to pass"
@@ -407,8 +444,9 @@ def _loop_details(run: AgentRunSummary) -> str:
     if run.commands:
         rows = "".join(f"<tr><td><code>{_e(c.command)}</code></td><td>{_command_ending(c)}</td></tr>" for c in run.commands)
         parts.append(
-            "<h3>The project's own commands</h3><p class='muted'>Run once after every check passed, each with a time "
-            "limit. A command that did not finish, or was not run, says nothing about the change.</p>"
+            "<h3>The project's own commands</h3><p class='muted'>Run after every check passed, each with a time "
+            "limit; one that failed was run once more before a repair was asked for. A command that did not finish, "
+            "or was not run, says nothing about the change.</p>"
             f"<table class='diff attempts'><tr><th>Command</th><th>How it ended</th></tr>{rows}</table>"
         )
     if run.agents:

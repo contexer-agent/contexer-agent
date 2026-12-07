@@ -166,6 +166,10 @@ class CommandRow(BaseModel):
     limit: float | None = None
     # For a command that was not run: why.
     output_tail: str = ""
+    # It failed and was run once more with no change: how that first run ended. The fields above are the second run.
+    retried: bool = False
+    first_exit_code: int | None = None
+    first_seconds: float = 0.0
 
 
 class AgentRow(BaseModel):
@@ -219,3 +223,6 @@ class RunResult(BaseModel):
     run_dir: str = ""
     error: str | None = None
     agent_run: AgentRunSummary | None = None
+    # Seconds of the replay spent putting the app's data back ([app] reset and [app.data]) and signing in.
+    reset_seconds: float = 0.0
+    sign_in_seconds: float = 0.0
