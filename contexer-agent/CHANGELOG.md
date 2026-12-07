@@ -136,10 +136,11 @@
   one failed the check: a `/api/me` that answers 401 for a visitor, a blocked analytics script, a third-party
   call that failed. A 500 the page swallowed was caught only through the same line. Requests are now judged
   from the network: by default `no_errors` fails on a 5xx answer, or a request that failed outright, from the
-  app's own origin, and says it as `GET /api/boom 500`; other origins, 4xx answers and requests the browser
-  cancelled do not count. `[checks] network_errors = "own-4xx-5xx"` in `contexer.toml` counts the app's 4xx too,
-  and `"off"` no request. A check that failed only on such a line now passes, a missing script of the app (404)
-  included unless 4xx is counted, and an error the page's own script logs still fails it (`#211`).
+  app's own origin, and says it as `GET /api/boom 500`, and on the app's own script or stylesheet missing (a
+  4xx: no page can handle that); other origins, other 4xx answers and requests the browser cancelled do not
+  count. `[checks] network_errors = "own-4xx-5xx"` in `contexer.toml` counts every 4xx of the app too, and
+  `"off"` no request. A check that failed only on such a line now passes, and an error the page's own script
+  logs still fails it (`#211`).
 - **`contexer verify` and `replay` name a flaky check, and so does the gate.** A check that failed and then
   passed when it was replayed was shown as a plain pass in the terminal and in `report.html`, and the decision
   gave no reason, so the job summary and the PR status were green with no word of it; only `result.json` marked

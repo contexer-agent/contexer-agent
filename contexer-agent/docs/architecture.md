@@ -308,7 +308,8 @@ uncaught exceptions. This text goes to the person and to the repair prompt.
   Under `[checks] network_errors = "own-5xx"` (the default) `no_errors` counts
   a 5xx answer, or a request that failed outright, from the app's own origin
   (the address the check starts at; `localhost` and `127.0.0.1` are one
-  machine). `own-4xx-5xx` adds 4xx answers from it, and `off` counts no
+  machine), and a 4xx for the app's own script or stylesheet, which no page
+  can handle. `own-4xx-5xx` adds every 4xx answer from it, and `off` counts no
   request. Another origin and a request the browser cancelled
   (`net::ERR_ABORTED`: an aborted fetch or prefetch, a navigation replaced by
   another) never count. The failure names the request without its query:
@@ -2264,7 +2265,7 @@ provider's bare error.
 | `[auth] steps`, `expect` | — | Sign-in steps and proof, in the check language |
 | `[compiler] provider`, `model` | from setup / keys | Drafting model; any catalog id |
 | `[gate] judged` | `advisory` | `block`: a criterion with no check stops the gate (needs action) instead of being advice; read by `run`, `verify` and `replay` |
-| `[checks] network_errors` | `own-5xx` | Which requests `no_errors` counts. `own-5xx`: a 5xx answer, or a request that failed outright, from the app's own origin. `own-4xx-5xx`: a 4xx answer from it too, for an app that never answers 4xx on purpose. `off`: no request. Another origin, and a request the browser cancelled, never count. Read by every replay and by the agents of `contexer test` ([proving checks](#6-proving-checks-in-a-browser)) |
+| `[checks] network_errors` | `own-5xx` | Which requests `no_errors` counts. `own-5xx`: a 5xx answer, or a request that failed outright, from the app's own origin, and a 4xx for its own script or stylesheet. `own-4xx-5xx`: every 4xx answer from it too, for an app that never answers 4xx on purpose. `off`: no request. Another origin, and a request the browser cancelled, never count. Read by every replay and by the agents of `contexer test` ([proving checks](#6-proving-checks-in-a-browser)) |
 | `[agent] name` | `claude-code` | `claude-code`, `codex`, `opencode`, `scripted` |
 | `[agent] model` | agent default | Agent model (`provider/model` for OpenCode) |
 | `[agent] max_repair_rounds` | 2 | Repair rounds after the first attempt |

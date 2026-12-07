@@ -135,8 +135,10 @@ refuted. `contexer run` tries the reset once before the coding agent starts,
 and stops there if it fails.
 
 A check that fails is run once more after the reset; if it then passes, it
-counts as passed and is marked flaky, a `contexer run` that succeeds names it
-in its last line, and a pull request from that run is opened as a draft.
+counts as passed and is marked flaky: `verify`, `replay` and the CI gate
+show it with its first failure and name it in the decision, a `contexer run`
+that succeeds names it in its last line, and a pull request from that run is
+opened as a draft.
 [Using Contexer](contexer-agent/docs/usage.md#flaky-checks) says where else
 a flaky check shows.
 
