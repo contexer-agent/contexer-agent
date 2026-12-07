@@ -26,6 +26,12 @@
   spent". A replay runs a failing reset once and says why once, with the first lines of its output. A `start`
   command with no `{port}` and no `[app] port` is a `doctor` warning and a hint when the app does not answer
   (`REL-26`).
+- **Setup asks again on a typo, and its messages fit what happened.** `opnai` or `99` at the provider question
+  and an unknown name at the agent question are asked again instead of ending setup; `claude` is taken for
+  `claude-code`, and `--agent` is checked before a key or a model is tried. The proved provider and model are
+  saved before the agent question. `contexer models` says "no key" when none is set instead of "rejected the
+  key", and takes `--base-url`. An Ollama that is not running gets "Start Ollama (`ollama serve`)". `setup
+  --show` names a variable in the environment only when it differs from the saved value (`DX-21`).
 
 ## 0.9.2 — 2026-12-06
 

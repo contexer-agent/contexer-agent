@@ -549,3 +549,134 @@ def test_a_project_env_beats_saved_settings_but_not_exported_variables(tmp_path,
     assert os.environ["OPENROUTER_API_KEY"] == "sk-project"  # the project's own key wins over the saved one
     assert os.environ["CONTEXER_LLM_MODEL"] == "exported-model"  # an exported variable still wins
     assert os.environ["CONTEXER_AGENT"] == "opencode"  # untouched where the project says nothing
+
+
+# -- DX-21: a typo is asked again, and every message fits what happened ----------------------------------
+
+
+def test_a_provider_typo_is_asked_again(offline_provider: dict[str, Any]) -> None:
+    # a misspelt id, a number past the list, then groq; key (hidden), model (suggested), agent
+    result = CliRunner().invoke(app, ["setup"], input="opnai\n99\ngroq\ngsk_typed_key_000111\n\nopencode\n")
+    shown = " ".join(result.output.split())
+    assert result.exit_code == 0, result.output
+    assert "Unknown provider 'opnai'" in shown and "no provider 99" in shown
+    assert result.output.count("Provider (number or id)") == 3
+    assert load_user_settings().provider == "groq"
+
+
+def test_claude_is_taken_for_claude_code_and_an_agent_typo_is_asked_again(
+    offline_provider: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from contexer.cli import setup_cli
+
+    monkeypatch.setattr(setup_cli.shutil, "which", lambda name: f"/bin/{name}" if name in ("claude", "opencode") else None)
+    # provider, key (hidden), model (suggested), a misspelt agent, then the name `doctor` lists
+    result = CliRunner().invoke(app, ["setup"], input="groq\ngsk_typed_key_000111\n\nopencod\nclaude\n")
+    shown = " ".join(result.output.split())
+    assert result.exit_code == 0, result.output
+    assert "unknown agent 'opencod'" in shown
+    assert load_user_settings().agent == "claude-code"
+
+    flag = CliRunner().invoke(app, ["setup", "--provider", "groq", "--key", "gsk_x", "--model", "llama-x", "--agent", "claude", "--yes"])
+    assert flag.exit_code == 0, flag.output
+    assert load_user_settings().agent == "claude-code"
+
+
+def test_an_unknown_agent_flag_stops_setup_before_anything_is_tried(offline_provider: dict[str, Any]) -> None:
+    result = CliRunner().invoke(app, ["setup", "--provider", "groq", "--key", "gsk_x", "--model", "llama-x", "--agent", "cursor", "--yes"])
+    assert result.exit_code == 2 and "unknown agent 'cursor'" in " ".join(result.output.split())
+    assert offline_provider["tried"] == [] and load_credentials() == {}
+
+
+def test_the_proved_provider_and_model_are_saved_before_the_agent_question(offline_provider: dict[str, Any]) -> None:
+    # provider, key (hidden), model (suggested), then the input ends at the agent question (as Ctrl+C would)
+    result = CliRunner().invoke(app, ["setup"], input="groq\ngsk_typed_key_000111\n\n")
+    assert result.exit_code != 0
+    assert "Coding agent for `contexer run`" in result.output
+    settings = load_user_settings()
+    assert (settings.provider, settings.model) == ("groq", "llama-x")
+
+
+def test_models_says_no_key_when_none_is_set_and_sends_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    from contexer.cli import setup_cli
+
+    asked: list[str] = []
+    monkeypatch.setattr(setup_cli, "list_models", lambda spec, key, url: asked.append(url) or [])
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("CONTEXER_LLM_PROVIDER", raising=False)
+    result = CliRunner().invoke(app, ["models", "--provider", "openai"])
+    shown = " ".join(result.output.split())
+    assert result.exit_code == 1
+    assert "no key" in shown.lower() and "OPENAI_API_KEY" in shown and "rejected" not in shown
+    assert asked == []
+
+
+def test_a_provider_that_refuses_a_request_with_no_key_is_not_said_to_reject_a_key() -> None:
+    refuses = httpx.MockTransport(lambda request: httpx.Response(401))
+    with pytest.raises(DiscoveryError) as info:
+        list_models(provider_spec("groq"), None, transport=refuses)
+    assert "no key" in str(info.value).lower() and "rejected" not in str(info.value)
+
+
+def test_models_takes_a_base_url_and_asks_for_one_when_there_is_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    from contexer.cli import setup_cli
+
+    asked: list[str] = []
+    monkeypatch.setattr(setup_cli, "list_models", lambda spec, key, url: asked.append(url) or [ModelInfo(id="gw-model")])
+    monkeypatch.delenv("CONTEXER_LLM_PROVIDER", raising=False)
+    monkeypatch.delenv("AZURE_OPENAI_ENDPOINT", raising=False)
+    result = CliRunner().invoke(app, ["models", "--provider", "custom", "--base-url", "https://gateway.example.com/v1/"])
+    assert result.exit_code == 0, result.output
+    assert asked == ["https://gateway.example.com/v1"] and "gw-model" in result.output
+
+    for provider in ("custom", "azure"):
+        missing = CliRunner().invoke(app, ["models", "--provider", provider])
+        assert missing.exit_code == 1 and "--base-url" in " ".join(missing.output.split())
+    assert len(asked) == 1
+
+
+def _ollama_down(monkeypatch: pytest.MonkeyPatch) -> None:
+    from contexer.cli import setup_cli
+    from contexer.llm.discovery import ProviderUnreachable
+
+    def down(spec: Any, key: Any, url: Any) -> None:
+        raise ProviderUnreachable("could not reach Ollama (local) at http://localhost:11434/v1/models: Connection refused")
+
+    monkeypatch.setattr(setup_cli, "check_key", down)
+    monkeypatch.setattr(setup_cli, "list_models", lambda spec, key, url: down(spec, key, url))
+    monkeypatch.setattr(setup_cli, "RETRY_PAUSE_SECONDS", 0.0)
+    monkeypatch.delenv("OLLAMA_API_KEY", raising=False)
+
+
+def test_setup_says_to_start_a_local_server_it_cannot_reach(offline_provider: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    _ollama_down(monkeypatch)
+    result = CliRunner().invoke(app, ["setup", "--provider", "ollama", "--yes"])
+    shown = " ".join(result.output.split())
+    assert result.exit_code == 1
+    assert "Start Ollama" in shown and "ollama serve" in shown
+    assert "contexer models" not in shown and "key" not in shown.lower()  # no command that fails the same way
+    assert offline_provider["tried"] == [] and load_user_settings().provider is None
+
+    asked = CliRunner().invoke(app, ["setup", "--provider", "ollama"], input="n\n")
+    assert asked.exit_code == 1 and "Start Ollama" in " ".join(asked.output.split()) and "Try again" in asked.output
+
+
+def _show_with(monkeypatch: pytest.MonkeyPatch, tmp_path: Any, **exported: str) -> str:
+    for name in ("CONTEXER_LLM_PROVIDER", "CONTEXER_LLM_MODEL", "CONTEXER_LLM_BASE_URL", "CONTEXER_AGENT", "CONTEXER_AGENT_MODEL"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in exported.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.chdir(tmp_path)  # no developer's .env above the working folder
+    result = CliRunner().invoke(app, ["setup", "--show"])
+    assert result.exit_code == 0, result.output
+    return " ".join(result.output.split())
+
+
+def test_show_names_an_exported_variable_only_when_it_differs_from_the_saved_value(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    save_user_settings(UserSettings(provider="groq", model="llama-x", agent="opencode"))
+    assert "precedence" not in _show_with(monkeypatch, tmp_path)  # startup copied the saved values in itself
+    assert "precedence" not in _show_with(monkeypatch, tmp_path, CONTEXER_LLM_MODEL="llama-x")  # same value
+    differs = _show_with(monkeypatch, tmp_path, CONTEXER_LLM_MODEL="other-model")
+    assert "precedence" in differs and "CONTEXER_LLM_MODEL" in differs and "CONTEXER_AGENT" not in differs
