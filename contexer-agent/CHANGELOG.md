@@ -78,6 +78,9 @@
   is kept, so the hand-over still says whether the change happened to fix it; in between, its baseline verdict
   stands in for it and is said as not replayed. The verdict and the "already failing" line are unchanged
   (`COST-10`).
+- **A scripted agent's turns file with a value that is not text is refused with a sentence.** `{"app.js":
+  {"x": 1}}` passed the check and the run ended in "Internal error (TypeError: data must be str, not dict)".
+  The run now stops before it starts and names the file, the key and the turn (`#206`).
 
 ## 0.9.2 — 2026-12-06
 
