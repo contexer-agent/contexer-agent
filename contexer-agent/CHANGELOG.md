@@ -146,6 +146,13 @@
   it, on the check. Its row now has a mark of its own and a line with its first failure; the decision stays a
   pass with exit code 0, lists it under `flaky` in `--json`, and gives a reason naming it, which the job summary
   and the commit status carry. A run with no flaky check prints what it printed before (`#216`).
+- **The README says how checks get their data and what happens to a flaky check.** Both were built and hard to
+  find: asked how seeded database state is handled, the answer given was that it did not exist. The repository's
+  README has a section with `[app] reset` and `[app.data]` and the replay of a failed check; `docs/usage.md` says
+  when a check is run again, where a flaky one is marked (`result.json`, the last line and `--json` of `contexer
+  run`, its pull request, the MCP server) and where it is not (the terminal of `verify` and `replay`, its row in
+  `report.html`), and that it passes the gate; `docs/try-it.md` points to both from the step for your own app. The
+  test that loads every documented `contexer.toml` example now reads the repository's README too (`#213`).
 
 ## 0.9.2 — 2026-12-06
 
