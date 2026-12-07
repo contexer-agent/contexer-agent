@@ -268,6 +268,56 @@ state. A name the file does not define stops the replay with an error that
 lists the names it does define. `{url}` and `{port}` are filled in, as for
 `reset`.
 
+If a reset or a data command fails, its check is not run: it is unverified
+(exit code 2), never refuted, and the result says why. `contexer run` runs
+`[app] reset` once on the app as it is before the coding agent starts, and a
+reset that fails ends the run there, with nothing spent on the coding agent.
+The [developer guide](../README.md#apps-that-save-data-on-a-server) has more
+on writing a reset.
+
+## Flaky checks
+
+A check that fails is run once more, in a fresh browser, after `[app] reset`
+(or the check's `[app.data]` command) has put the data back. If it passes
+the second time it is flaky: it counts as passed, so it does not stop the
+gate, and what the first run saw is kept with it. Every replay of approved
+checks does this: `verify`, `replay` and the CI gate, each attempt of
+`contexer run`, the MCP server and the stop hook. A check is not run again
+when its data could not be put back, or when it needs a sign-in and
+`contexer.toml` has no `[auth]`.
+
+Where a flaky check is marked:
+
+- **`result.json`, which `verify --json` and `replay --json` print:** the
+  check's `check_result` has `"flaky": true` and `first_failure`, and its
+  `evidence` ends with
+  `(flaky: the first replay failed, the second passed. First: ...)`.
+- **`contexer run`:** a run whose checks all pass, one of them flaky, still
+  ends Succeeded with exit code 0, but its last line has a warning mark and
+  ends with "... failed once and then passed on the same files (flaky), so it
+  is proven less firmly than the rest". The same sentence is in `caveats` of
+  the `--json` end event and under "Agent run" in `report.html`. A pull
+  request from the run (`--pr`, or the issue workflow) is opened as a draft
+  that names the check.
+- **The MCP server:** `contexer_verify` adds `(flaky: ...)` to the check's
+  line.
+- **`contexer verify` and `contexer replay`** (which the CI gate runs) show
+  a flaky check as a plain pass in the terminal and in its row of
+  `report.html`; `result.json` is where it is marked.
+
+`contexer run` finds two more kinds. The checks of earlier contracts that
+fail in an attempt (not those that were already failing before the run) are
+replayed once more by themselves, after a restart of the dev server when its
+log shows a server error since the checks began. If one passes, every check
+is replayed once more in order: one that passes there too is flaky and asks
+for no repair, and one that fails by itself, or again with the others, is a
+failure as before. And a check that failed in one attempt and passes in the
+next, after a coding turn that changed no file, is flaky, not fixed.
+
+The review treats the project's own commands the same way: a command such as
+`npm run test` that fails once and passes when it is run again is called
+unstable, in the review and in the last line, and asks for no repair.
+
 ## Ask the API as a visitor
 
 ```bash

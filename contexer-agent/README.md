@@ -274,6 +274,9 @@ correct app fails "shows 2 entries" because an earlier check added one.
   `[auth]` test account.
 - If it fails, its check is blocked as unverified, with the command's output.
   It is never counted as refuted.
+- A check that fails is run once more after the reset. One that passes then
+  counts as passed and is marked flaky; [Flaky checks](docs/usage.md#flaky-checks)
+  says where that shows.
 - The drafting model is told to give the items a check creates unique names
   and to assert on those names, so drafted checks tolerate leftover data. A
   reset is still the reliable fix.

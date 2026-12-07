@@ -163,7 +163,12 @@ Contexer starts the app itself (static files, Vite, Next.js, or `[app]
 start` in `contexer.toml`), or uses one you already run with `--url`. For an
 app behind a login, add `[auth]` to `contexer.toml` and keep the credentials
 in environment variables named `CONTEXER_TEST_...`
-([how](../README.md#apps-behind-a-login)).
+([how](../README.md#apps-behind-a-login)). For an app that keeps its data in
+a database, add `[app] reset` with the command that seeds it, so that every
+check starts from the same data, and `[app.data]` for other starting data a
+check can name ([how](usage.md#checks-that-start-from-different-data)). A
+check that fails and then passes when it is run again is marked flaky
+([what that means](usage.md#flaky-checks)).
 
 To have a coding agent build something and have Contexer prove it, you need
 one of Claude Code, Codex or OpenCode installed, and a git repository:

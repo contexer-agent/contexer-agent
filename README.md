@@ -114,6 +114,32 @@ screenshot each check was judged on, and for `contexer run` every attempt
 and the final diff. [Using Contexer](contexer-agent/docs/usage.md) shows the
 live view of a run.
 
+## Data and flaky checks
+
+Every check starts in a fresh browser, but all checks share the app's
+server, so what one check saves is still there for the next. `[app] reset`
+in `contexer.toml` runs a command, such as your seed script, before every
+check to put the data back. `[app.data]` names other starting data, and a
+check picks one with `"data": "<name>"`:
+
+```toml
+[app]
+reset = "npm run db:reset"        # before every check; {url} and {port} are filled in
+
+[app.data]
+no-reports = "npm run db:empty"   # instead of reset, before a check that says "data": "no-reports"
+```
+
+A check whose reset fails is not run and counts as unverified, never as
+refuted. `contexer run` tries the reset once before the coding agent starts,
+and stops there if it fails.
+
+A check that fails is run once more after the reset; if it then passes, it
+counts as passed and is marked flaky, a `contexer run` that succeeds names it
+in its last line, and a pull request from that run is opened as a draft.
+[Using Contexer](contexer-agent/docs/usage.md#flaky-checks) says where else
+a flaky check shows.
+
 ## Why
 
 Coding agents write code faster than anyone can check it.

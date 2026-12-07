@@ -131,6 +131,13 @@
   back (a SIGHUP that `nohup` ignores stays ignored). For a kill that cannot be caught, SIGKILL included, a
   small watcher holds a pipe from Contexer and, once it closes, sends what is still running SIGTERM and then
   SIGKILL after 5 s (`REL-25`).
+- **The README says how checks get their data and what happens to a flaky check.** Both were built and hard to
+  find: asked how seeded database state is handled, the answer given was that it did not exist. The repository's
+  README has a section with `[app] reset` and `[app.data]` and the replay of a failed check; `docs/usage.md` says
+  when a check is run again, where a flaky one is marked (`result.json`, the last line and `--json` of `contexer
+  run`, its pull request, the MCP server) and where it is not (the terminal of `verify` and `replay`, its row in
+  `report.html`), and that it passes the gate; `docs/try-it.md` points to both from the step for your own app. The
+  test that loads every documented `contexer.toml` example now reads the repository's README too (`#213`).
 
 ## 0.9.2 — 2026-12-06
 
