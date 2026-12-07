@@ -467,10 +467,17 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         if tampered:
             attempt.note = f"Agent modified what defines done (contracts, intent or contexer.toml): {', '.join(tampered)} (restored)."
             updates.update(terminal="tampered", reason=attempt.note)
-        elif not turn.ok and not changed and state.get("review_passed") is not None:
-            # The turn a review asked for did not happen. The work it was asked on had passed, and still stands.
+        elif not changed and state.get("review_passed") is not None:
+            # The turn a review asked for did not happen, or changed nothing. The work it was asked on had passed and
+            # still stands, proven as it was: the same files are not replayed and the commands are not run again
+            # (REL-19: 412 s were spent on that once), and the first review's notes stay what the run reports.
             accepted = state.get("review_passed")
-            attempt.note = f"The repair the review asked for did not complete ({turn.error or turn.status}); attempt {accepted} stands."
+            attempt.note = (
+                f"The repair the review asked for changed no file; attempt {accepted} stands as it was proven, and its "
+                "review's notes stay open."
+                if turn.ok
+                else f"The repair the review asked for did not complete ({turn.error or turn.status}); attempt {accepted} stands."
+            )
             ctx.event("strategy", attempt.note)
             updates.update(
                 accepted=accepted,
@@ -692,9 +699,11 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             ctx.event("strategy", unknown)  # said when it happens; the last line of the run says it again
         to_fix = found.blocking
         if found.notes:
+            # What a repair would be asked to fix is named, not only counted: a person reads why a turn is spent.
+            named = f": {_first_sentence(to_fix[0].explanation)}" if to_fix else ""
             ctx.event(
                 "review",
-                f"Review: {len(found.notes)} note(s), {len(to_fix)} to fix",
+                f"Review: {len(found.notes)} note(s), {len(to_fix)} to fix{named}",
                 notes=len(found.notes),
                 to_fix=len(to_fix),
                 high=sum(1 for note in found.notes if note.severity == "high"),
@@ -1202,6 +1211,16 @@ def _announce_checks(ctx: RunContext) -> None:
         earlier_checks=check_count(ctx.others),
     )
 
+
+
+_SHOWN_NOTE_CHARS = 160
+
+
+def _first_sentence(text: str) -> str:
+    """The first sentence of a note, on one line and at most ``_SHOWN_NOTE_CHARS`` long, for a line on the screen."""
+    flat = " ".join(text.split())
+    first = flat.split(". ", 1)[0].rstrip(".")
+    return first if len(first) <= _SHOWN_NOTE_CHARS else f"{first[: _SHOWN_NOTE_CHARS - 1]}…"
 
 
 def _cost(ctx: RunContext, used: Any) -> float | None:

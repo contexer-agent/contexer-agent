@@ -26,6 +26,14 @@
   spent". A replay runs a failing reset once and says why once, with the first lines of its output. A `start`
   command with no `{port}` and no `[app] port` is a `doctor` warning and a hint when the app does not answer
   (`REL-26`).
+- **A project command that fails once is run again before it costs a repair round.** After every check passed,
+  `npm run test` failed once under load; Contexer spent a coding turn that changed no file, replayed every check
+  on the same files and ran every command again (412 s of a 25 min run), and the second review replaced the
+  first in the report. A command that fails is now run once more: one that passes then is said as unstable, in
+  the review and the last line, and asks for nothing; one that fails twice asks for the repair as before. A
+  repair turn the review asked for that changes no file leaves the proven attempt and its review as they were,
+  with no replay and no command run again. `run.json` and the report keep both runs, and the review's line on
+  the screen names what it asks to fix (`REL-19`).
 
 ## 0.9.2 — 2026-12-06
 

@@ -357,7 +357,15 @@ _MOVE_LABELS = {
 
 
 def _command_ending(command: CommandRow) -> str:
-    """``passed in 12 s``, ``failed (exit 1) in 40 s``, ``timed out after 600 s``, ``not run: npm is not installed``."""
+    """``passed in 12 s``, ``failed (exit 1) in 40 s``, ``timed out after 600 s``, ``not run: npm is not installed``.
+
+    A command that failed and was run once more shows both runs: ``failed (exit 1) in 41 s, then passed in 38 s
+    with no change: unstable``.
+    """
+    if command.retried:
+        first = f"<span class='bad'>failed</span> (exit {_e(str(command.first_exit_code))}) in {command.first_seconds:.0f} s"
+        then = _command_ending(command.model_copy(update={"retried": False}))
+        return f"{first}, then {then} with no change: unstable" if command.status == "passed" else f"{first}, then {then}"
     if command.status == "timed_out":
         limit = f"{command.limit:g} s" if command.limit is not None else f"{command.seconds:.0f} s"
         return f"<span class='warn'>timed out after {_e(limit)}</span>: not known to pass"
@@ -407,8 +415,9 @@ def _loop_details(run: AgentRunSummary) -> str:
     if run.commands:
         rows = "".join(f"<tr><td><code>{_e(c.command)}</code></td><td>{_command_ending(c)}</td></tr>" for c in run.commands)
         parts.append(
-            "<h3>The project's own commands</h3><p class='muted'>Run once after every check passed, each with a time "
-            "limit. A command that did not finish, or was not run, says nothing about the change.</p>"
+            "<h3>The project's own commands</h3><p class='muted'>Run after every check passed, each with a time "
+            "limit; one that failed was run once more before a repair was asked for. A command that did not finish, "
+            "or was not run, says nothing about the change.</p>"
             f"<table class='diff attempts'><tr><th>Command</th><th>How it ended</th></tr>{rows}</table>"
         )
     if run.agents:
