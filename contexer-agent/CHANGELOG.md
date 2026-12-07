@@ -91,6 +91,13 @@
   next to a note saying the test was dropped, and a reader could take that file for the proof. The file stays,
   as part of the attempt the checks proved, and the note now says it is the coding agent's and not the test
   that was run, or that the agent wrote the same test there and it stays in the change (`#146`).
+- **A test kept after a review repair is linted and type-checked before it is handed over.** A model's test
+  that failed before the repair and passed after it was added to the attempt after the project's `lint` and
+  `typecheck` had run, so a kept test that broke the lint rules or did not type-check went into the pull
+  request and could fail the project's CI. The commands that passed in the review are now run once more with
+  the kept test in place: when one fails the test is not kept, and its note names the command and shows what it
+  printed; one that failed without the test too, was not run or did not finish is named in the note as not
+  run on the test, and one that passed is said too (`#147`).
 
 ## 0.9.2 — 2026-12-06
 

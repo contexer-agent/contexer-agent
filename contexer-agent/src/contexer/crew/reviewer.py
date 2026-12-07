@@ -176,6 +176,11 @@ def found_by(note: ReviewNote) -> str:
         return "a model, and a test it wrote that did not pass after the repair"
     if proof.status == "kept":
         return "a model wrote the test; a program saw it fail before the repair and pass after it"
+    if proof.status == "dropped":
+        return (
+            "a model wrote the test; a program saw it fail before the repair and pass after it, "
+            "and the project's lint or typecheck fail with it, so it was not kept"
+        )
     if proof.status == "passed":
         return "a model (advice; the test it wrote passed, so nothing backs it)"
     if proof.status == "set_aside":
@@ -766,8 +771,7 @@ def settle_proofs(notes: Sequence[ReviewNote], project_dir: Path, timeout: float
                     category="tests",
                     explanation=(
                         f"A model (the Reviewer) wrote this test for its note on `{_where(note) or 'the change'}`: "
-                        f"{note.explanation} It failed before the repair and passes after it, so it was kept. "
-                        "A model wrote it: read it before merging."
+                        f"{note.explanation} It failed before the repair and passes after it, {_KEPT}"
                     ),
                     source="reviewer",
                     backed=True,
@@ -803,6 +807,89 @@ def settle_proofs(notes: Sequence[ReviewNote], project_dir: Path, timeout: float
             )
         )
     return said, kept
+
+
+_KEPT = "so it was kept. A model wrote it: read it before merging."
+# The project's commands a kept test is read by. Its test script ran it already (settle_proofs).
+KEPT_TEST_CHECKS = ("lint", "typecheck", "type-check")
+
+
+def check_kept_tests(
+    notes: Sequence[ReviewNote],
+    project_dir: Path,
+    before: Sequence[CommandRun],
+    timeout: float = DEFAULT_COMMAND_TIMEOUT,
+    on_command: OnCommand | None = None,
+) -> tuple[list[ReviewNote], list[CommandRun]]:
+    """With the kept tests written, run the project's lint and typecheck once more. (the notes, the runs).
+
+    A kept test is added after the review's commands ran, so nothing else would read it, and one that
+    breaks the project's lint rules or does not type-check would go into the pull request (#147).
+    ``before`` is how the review's commands ended on the attempt without the test:
+
+    * one that passed then is run again with the kept tests in place. When one fails now, every kept test
+      is **dropped** (the caller puts the project back) and its note says which command and shows what it
+      printed. The repair passed the test, so the note stays low and asks for nothing.
+    * one that did not pass then is not run: a failure now would say nothing about the test. The note
+      names it as not run on the test, and so does one that did not finish with the test in place.
+    """
+    kept = [n for n in notes if n.proof is not None and n.proof.status == "kept"]
+    if not kept:
+        return list(notes), []
+    ended = {run.name: run for run in before}
+    to_run: list[ProjectCommand] = []
+    unknown: list[str] = []
+    for command in project_commands(project_dir):
+        if command.name not in KEPT_TEST_CHECKS:
+            continue
+        earlier = ended.get(command.name)
+        if earlier is not None and earlier.status == "passed":
+            to_run.append(command)
+        elif earlier is None:
+            unknown.append(f"`{command.shown}` was not run on it")
+        elif earlier.status == "failed":
+            unknown.append(f"`{command.shown}` was not run on it (it fails without the test too)")
+        elif earlier.status == "timed_out":
+            unknown.append(f"`{command.shown}` was not run on it (it did not finish without the test)")
+        else:
+            unknown.append(f"`{command.shown}` was not run on it ({earlier.output_tail.strip() or 'it could not be run'})")
+    runs = run_commands(project_dir, to_run, timeout, on_command) if to_run else []
+    failed = [run for run in runs if run.status == "failed"]
+    passed = [run for run in runs if run.status == "passed"]
+    unknown += [
+        f"`{run.command}` did not finish with it in place, so it is not known to pass"
+        if run.status == "timed_out"
+        else f"`{run.command}` could not be run with it in place, so it is not known to pass"
+        for run in runs
+        if run.status not in ("passed", "failed")
+    ]
+    said: list[ReviewNote] = []
+    for note in notes:
+        proof = note.proof
+        if proof is None or proof.status != "kept":
+            said.append(note)
+            continue
+        if failed:
+            names = " and ".join(f"`{run.command}`" for run in failed)
+            others = "s" if len(kept) > 1 else ""
+            said.append(
+                note.model_copy(
+                    update={
+                        "explanation": note.explanation.removesuffix(_KEPT)
+                        + f"but {names} failed with the kept test{others} in place, so it was not kept.",
+                        "evidence": failed[0].output_tail[-_MAX_OUTPUT_TAIL:],
+                        "proof": proof.model_copy(update={"status": "dropped"}),
+                    }
+                )
+            )
+            continue
+        more = []
+        if passed:
+            more.append(f"{' and '.join(f'`{run.command}`' for run in passed)} passed with it in place.")
+        if unknown:
+            more.append("; ".join(unknown) + ".")
+        said.append(note.model_copy(update={"explanation": " ".join([note.explanation, *more])}))
+    return said, runs
 
 
 def _read_bytes(path: Path) -> bytes | None:

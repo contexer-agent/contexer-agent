@@ -32,8 +32,9 @@ from pydantic import BaseModel
 
 # refused: code would not run it. broken: it ran and proved nothing. failed: it backs the note.
 # passed: it ran and found nothing wrong. set_aside: it failed, and a second reading found that the goal
-# does not require what it asserts. After the repair: kept (it passes now) or still_fails.
-ProofStatus = Literal["unrun", "refused", "broken", "failed", "passed", "set_aside", "kept", "still_fails"]
+# does not require what it asserts. After the repair: kept (it passes now), still_fails, or dropped (it passes
+# now, and the project's lint or typecheck failed with it in place: crew/reviewer.py: check_kept_tests).
+ProofStatus = Literal["unrun", "refused", "broken", "failed", "passed", "set_aside", "kept", "still_fails", "dropped"]
 
 MAX_PROOFS = 3
 # How many notes the Prover is asked about: it says which of them a unit test can reach.

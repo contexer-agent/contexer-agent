@@ -6,20 +6,44 @@
 * #146: when the repair does not make the test pass, the coding agent's own file at the test's path stays
   in the change (it is part of the attempt the checks proved). The note says so, and never that the test
   was dropped while a file is there that a reader can take for it.
+* #147: a test kept after the repair is added after the project's lint and typecheck ran. They are run
+  again with it in place: one that fails drops it, with a note; one that cannot say is named in the note.
 """
 
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from contexer.crew import proofs
 from contexer.crew import reviewer as reviewer_module
 from contexer.crew.proofs import Proof
-from contexer.crew.reviewer import ReviewNote, settle_proofs
-from tests.test_review_proofs import REAL_NO_TEST_RUNNER, TEST, Runner, _note, _project, _review
+from contexer.crew.reviewer import (
+    CommandRun,
+    ProjectCommand,
+    ReviewNote,
+    blocking_notes,
+    check_kept_tests,
+    settle_proofs,
+)
+from tests.loop_helpers import GOOD_JS, RecordingAgent, contract
+from tests.test_review_proofs import (
+    FIXED_JS,
+    REAL_NO_TEST_RUNNER,
+    TEST,
+    AppRunner,
+    Runner,
+    _graph,
+    _note,
+    _opinion,
+    _project,
+    _review,
+    _script,
+)
 
 pytestmark = pytest.mark.anyio
 
@@ -198,3 +222,145 @@ def test_with_no_file_of_the_coding_agents_the_test_is_said_to_be_dropped(tmp_pa
     [said], _kept = settle_proofs([_proven()], _project(tmp_path))
 
     assert "the test was dropped" in said.explanation and "coding agent" not in said.explanation
+
+
+# -- #147: a kept test and the project's lint and typecheck ----------------------------------------------
+
+LINT_FAILS = f"{FILE}\n  1:1  error  'test' is not defined  no-undef\n\n1 problem (1 error)\n"
+
+
+def _ran(name: str, status: str, output: str = "") -> CommandRun:
+    return CommandRun(name=name, command=f"npm run {name}", status=status, output_tail=output, seconds=1.0)  # type: ignore[arg-type]
+
+
+class Commands:
+    """Stands in for the project's lint and typecheck: says what was run, and whether the kept test was there."""
+
+    def __init__(self, project: Path, **ends: str) -> None:
+        self.project, self.ends = project, ends
+        self.ran: list[tuple[str, bool]] = []
+
+    def __call__(self, project_dir: Path, commands: Sequence[ProjectCommand], timeout: float = 0, on_command: Any = None) -> list[CommandRun]:
+        runs = []
+        for command in commands:
+            self.ran.append((command.name, (Path(project_dir) / FILE).exists()))
+            status = self.ends.get(command.name, "passed")
+            runs.append(_ran(command.name, status, LINT_FAILS if status == "failed" else ""))
+        return runs
+
+
+def _kept(project: Path) -> ReviewNote:
+    """What settle_proofs hands back for a test that passes after the repair, with the test written."""
+    proof = Proof(file=FILE, code=TEST, quote="q", status="kept")
+    proofs.write(project, proof)
+    return ReviewNote(
+        file=FILE, severity="low", category="tests", explanation="A model wrote this test. It was kept.",
+        source="reviewer", backed=True, proof=proof,
+    )  # fmt: skip
+
+
+@pytest.fixture
+def commands(monkeypatch: pytest.MonkeyPatch) -> None:
+    lint = ProjectCommand(name="lint", argv=["npm", "run", "lint"])
+    typecheck = ProjectCommand(name="typecheck", argv=["npm", "run", "typecheck"])
+    test = ProjectCommand(name="test", argv=["npm", "run", "test"])
+    monkeypatch.setattr("contexer.crew.reviewer.project_commands", lambda _project: [test, lint, typecheck])
+
+
+BEFORE = [_ran("test", "passed"), _ran("lint", "passed"), _ran("typecheck", "passed")]
+
+
+def test_a_kept_test_that_breaks_the_projects_lint_is_dropped_with_a_note(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, commands: None
+) -> None:
+    project = _project(tmp_path)
+    fake = Commands(project, lint="failed")
+    monkeypatch.setattr("contexer.crew.reviewer.run_commands", fake)
+
+    [note], runs = check_kept_tests([_kept(project)], project, BEFORE, 60.0)
+
+    assert fake.ran == [("lint", True), ("typecheck", True)]  # with the test in place; the test script is not run again
+    assert note.proof is not None and note.proof.status == "dropped"
+    assert "npm run lint" in note.explanation and "not kept" in note.explanation
+    assert "no-undef" in note.evidence
+    assert note.severity == "low" and not blocking_notes([note])  # the repair worked: nothing to fix
+    assert [r.name for r in runs] == ["lint", "typecheck"]
+    assert "lint" in reviewer_module.found_by(note)
+
+
+def test_a_kept_test_the_projects_lint_and_typecheck_pass_with_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, commands: None
+) -> None:
+    project = _project(tmp_path)
+    monkeypatch.setattr("contexer.crew.reviewer.run_commands", Commands(project))
+
+    [note], _runs = check_kept_tests([_kept(project)], project, BEFORE, 60.0)
+
+    assert note.proof is not None and note.proof.status == "kept"
+    assert "npm run lint" in note.explanation and "npm run typecheck" in note.explanation and "passed" in note.explanation
+
+
+def test_a_command_that_did_not_pass_without_the_test_is_not_run_and_the_note_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, commands: None
+) -> None:
+    project = _project(tmp_path)
+    fake = Commands(project)
+    monkeypatch.setattr("contexer.crew.reviewer.run_commands", fake)
+    before = [_ran("test", "passed"), _ran("lint", "failed", "3 problems"), _ran("typecheck", "not_run", "npm is not installed")]
+
+    [note], _runs = check_kept_tests([_kept(project)], project, before, 60.0)
+
+    assert fake.ran == []  # a failure with the test in place would say nothing about the test
+    assert note.proof is not None and note.proof.status == "kept"
+    assert "npm run lint" in note.explanation and "npm run typecheck" in note.explanation
+    assert "not run on it" in note.explanation
+
+
+def test_a_command_that_does_not_finish_with_the_test_in_place_is_said(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, commands: None
+) -> None:
+    project = _project(tmp_path)
+    monkeypatch.setattr("contexer.crew.reviewer.run_commands", Commands(project, typecheck="timed_out"))
+
+    [note], _runs = check_kept_tests([_kept(project)], project, BEFORE, 60.0)
+
+    assert note.proof is not None and note.proof.status == "kept"
+    assert "npm run typecheck" in note.explanation and "not known" in note.explanation
+
+
+def test_nothing_is_run_when_no_test_is_kept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, commands: None) -> None:
+    project = _project(tmp_path)
+    fake = Commands(project)
+    monkeypatch.setattr("contexer.crew.reviewer.run_commands", fake)
+    still = _proven().model_copy(update={"proof": Proof(file=FILE, code=TEST, quote="q", status="still_fails")})
+
+    notes, runs = check_kept_tests([still], project, BEFORE, 60.0)
+
+    assert fake.ran == [] and runs == [] and notes == [still]
+
+
+async def test_in_a_run_a_kept_test_that_breaks_the_lint_is_not_handed_over(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.loop_helpers import copy_todo
+
+    project = copy_todo(tmp_path)
+    monkeypatch.setattr("contexer.crew.reviewer.run_test_file", AppRunner())
+    monkeypatch.setattr("contexer.crew.reviewer.no_test_runner", lambda _project: "")
+    lint = ProjectCommand(name="lint", argv=["npm", "run", "lint"])
+    monkeypatch.setattr("contexer.crew.reviewer.project_commands", lambda _project: [lint])
+    proof_at = project / "tests" / "count.proof.test.js"
+
+    def run_commands(project_dir: Path, commands: Sequence[ProjectCommand], timeout: float = 0, on_command: Any = None) -> list[CommandRun]:
+        # The lint passes on the app, and fails on the test a model wrote.
+        return [_ran(c.name, "failed" if proof_at.exists() else "passed", LINT_FAILS) for c in commands]
+
+    monkeypatch.setattr("contexer.crew.reviewer.run_commands", run_commands)
+    agent = RecordingAgent([{"app.js": GOOD_JS + "// tidied\n"}, {"app.js": FIXED_JS}])
+    outcome = await _graph(project, agent, _script(_opinion(project), more_reviews=1)).run(contract(project))
+
+    assert outcome.terminal == "succeeded" and len(agent.prompts) == 2
+    assert not proof_at.exists()
+    assert "tests/count.proof.test.js" not in outcome.attempts[1].changed_files
+    [note] = [n for n in outcome.review if n.proof is not None]
+    assert note.proof is not None and note.proof.status == "dropped" and "npm run lint" in note.explanation
