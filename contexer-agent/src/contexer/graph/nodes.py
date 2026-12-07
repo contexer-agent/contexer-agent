@@ -62,6 +62,7 @@ from contexer.crew.proofs import write as write_proof
 from contexer.crew.reviewer import (
     DEFAULT_REVIEW_STEPS,
     ReviewNote,
+    check_kept_tests,
     command_caveats,
     proven_notes,
     review,
@@ -695,6 +696,18 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 if note.proof is not None and note.proof.status == "kept":
                     write_proof(ctx.project, note.proof)
             if kept:
+                # The review's lint and typecheck ran before the kept tests were there: they read them now,
+                # and a test they fail on is not handed over (crew/reviewer.py: check_kept_tests).
+                settled, _checked = check_kept_tests(settled, ctx.project, found.commands, ctx.settings.command_timeout, ctx.command_event)
+                ctx.shadow.restore(passed)  # what a command wrote (a formatter), and every test that is not kept
+                kept = [note.proof.file for note in settled if note.proof is not None and note.proof.status == "kept"]
+                for note in settled:
+                    if note.proof is not None and note.proof.status == "kept":
+                        write_proof(ctx.project, note.proof)
+                dropped = [note.proof.file for note in settled if note.proof is not None and note.proof.status == "dropped"]
+                if dropped:
+                    ctx.event("strategy", f"Dropped {len(dropped)} test(s) a model wrote for the review's notes: they pass after the repair, and the project's lint or typecheck failed with them in place ({', '.join(dropped)}).")
+            if kept:
                 # A test file is added to what passed. The checks were proven without it, and it is no part
                 # of the app; it is in the hand-over, named as a model's.
                 passed = ctx.shadow.snapshot(f"{ctx.run.run_id}/{n}", f"attempt {n}")
@@ -703,7 +716,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 attempts[-1].changed_files = sorted({*attempts[-1].changed_files, *kept})
                 updates.update(snapshots={**snapshots, str(n): passed}, current=passed, attempts=_dump(attempts))
                 ctx.event("strategy", f"Kept {len(kept)} test(s) a model wrote for the review's notes: failing before the repair, passing after it ({', '.join(kept)}).")
-            open_still = [note for note in settled if note.proof is not None and note.proof.status != "kept"]
+            open_still = [note for note in settled if note.proof is not None and note.proof.status == "still_fails"]
             if open_still:
                 ctx.event("strategy", f"{len(open_still)} test(s) a model wrote for the review's notes still fail after the repair; the note(s) stay open and the test(s) are dropped.")
             found.notes = [*found.notes, *settled]

@@ -79,7 +79,7 @@ class Runner:
             command=f"npm run test -- {file}",
             status=self.status,
             exit_code=self.exit_code,
-            output_tail=self.output,
+            output_tail=self.output.replace("src/total.proof.test.js", file),  # a failure is said in the file that ran
             seconds=1.0,
         )  # type: ignore[arg-type]
 
@@ -510,6 +510,7 @@ async def test_a_repair_that_does_not_make_the_test_pass_leaves_the_note_open_an
     [note] = outcome.review
     assert note.backed and note.proof is not None and note.proof.status == "still_fails"
     assert "still fails" in note.explanation
+    assert "coding agent" in note.explanation and "dropped" not in note.explanation  # #146: its file is there
     # Dropped: what the project holds at that path is what the agent's passing attempt held, not the proof.
     assert (project / "tests" / "count.proof.test.js").read_text(encoding="utf-8") == "test('ok', () => {});\n"
 

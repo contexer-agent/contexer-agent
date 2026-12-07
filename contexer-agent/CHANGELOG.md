@@ -104,6 +104,26 @@
   tests now stops after 4 calls and 36,400 tokens instead of 8 and 72,800. The run says what it spent, and
   that no test was handed in so no note is proven; a test handed in at the mark is run and read again like
   any other. Its tokens count against the run's budget as before (`#154`).
+- **Another test's failure no longer backs a review note.** A note's test was run with `npm run test -- <file>`,
+  and a `test` script that ignores the file ran the whole suite: an assertion failing in any other test marked
+  the note as backed and could ask for a repair. Notes are now proved only when the test script is vitest,
+  jest, mocha or `node --test` (react-scripts' jest too; after `&&` the last command is read), and the review
+  says why otherwise. A failure counts only when the output puts it in the file that was written (a FAIL line
+  or a stack frame naming it); one that may be another test's proves nothing, before the repair and after it,
+  where the note stays open and says that it is not known whether its test passes now (`#151`).
+- **A review note no longer says "the test was dropped" while the coding agent's own file is at that path.**
+  The repair prompt lets the coding agent create the note's test file to run it; when the repair did not make
+  the test pass, the project went back to the passing attempt with the agent's file in it (an empty test, say)
+  next to a note saying the test was dropped, and a reader could take that file for the proof. The file stays,
+  as part of the attempt the checks proved, and the note now says it is the coding agent's and not the test
+  that was run, or that the agent wrote the same test there and it stays in the change (`#146`).
+- **A test kept after a review repair is linted and type-checked before it is handed over.** A model's test
+  that failed before the repair and passed after it was added to the attempt after the project's `lint` and
+  `typecheck` had run, so a kept test that broke the lint rules or did not type-check went into the pull
+  request and could fail the project's CI. The commands that passed in the review are now run once more with
+  the kept test in place: when one fails the test is not kept, and its note names the command and shows what it
+  printed; one that failed without the test too, was not run or did not finish is named in the note as not
+  run on the test, and one that passed is said too (`#147`).
 
 ## 0.9.2 — 2026-12-06
 
