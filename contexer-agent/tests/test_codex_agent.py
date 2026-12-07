@@ -204,6 +204,25 @@ async def test_a_resumed_thread_counts_the_tokens_the_turn_added(
     assert tokens == [1000, 500, 100]
 
 
+async def test_a_resumed_run_in_a_new_adapter_counts_the_tokens_its_first_turn_added(
+    fake_codex: Path, workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue 209: a resumed run is a new process, and its first turn was given the thread's whole count."""
+    monkeypatch.setenv("FAKE_CODEX_MODE", "total")
+    first = CodexAgent(executable=str(fake_codex))
+    monkeypatch.setenv("FAKE_CODEX_TOTAL", "1000")
+    session = (await first.run_turn(workdir, "Fix it")).session_id
+    kept = first.session_totals()
+    assert kept is not None
+
+    resumed = CodexAgent(executable=str(fake_codex))
+    resumed_totals = resumed.session_totals()
+    assert resumed_totals is not None
+    resumed_totals.carry(kept.saved())
+    monkeypatch.setenv("FAKE_CODEX_TOTAL", "1500")
+    assert (await resumed.run_turn(workdir, "Fix it", session_id=session)).tokens == 500
+
+
 async def test_a_missing_binary_is_a_failed_turn(workdir: Path) -> None:
     turn = await CodexAgent(executable=str(workdir / "no-such-codex")).run_turn(workdir, "Fix it")
     assert turn.status == "failed" and "could not start codex" in (turn.error or "")

@@ -87,6 +87,11 @@
 - **`contexer bench --suite repair` checks that the coding agent is installed before the first case.** A missing
   command failed every case at its first coding turn. It now stops at once with the install command and the
   agents that are installed, as `run` and `issue build` do (`#208`).
+- **A run resumed in a new process charges its first Claude Code turn what it added.** Each session's last
+  total was kept only in the process, so after `contexer run --resume` the first turn was charged the session's
+  whole `total_cost_usd` again: $1.06 and a stopped turn, then $0.11 more, read $2.38 for $1.32, and `--budget`
+  could stop early. The totals are now kept in the run's checkpoint and carried into the new adapter; Codex's
+  token counts the same way (`#209`).
 
 ## 0.9.2 — 2026-12-06
 

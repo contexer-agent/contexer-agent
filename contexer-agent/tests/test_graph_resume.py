@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 from contexer.agents import ScriptedAgent
-from contexer.agents.base import AgentTurn
+from contexer.agents.base import AgentTurn, SessionTotals
 from contexer.contract import ContractStore
 from contexer.controller import RunOutcome, RunSettings
 from contexer.graph import GraphController, ResumeError
@@ -534,6 +534,56 @@ async def test_what_the_agents_spent_before_the_stop_still_counts_after_a_resume
     assert controller.last_outcome is not None
     await _graph(project, RecordingAgent([{"app.js": GOOD_JS}]), model=AgentScript(), budget=second).resume(controller.last_outcome.run_id)
     assert second.tokens >= first.tokens  # it starts from what was already spent, not from zero
+
+
+class _RunningTotal(ScriptedAgent):
+    """Says each session's running total as its cost, as `claude -p --resume` does; the total lives with the
+    provider (``spent``), not in the adapter, so a new adapter in a new process finds it where it was."""
+
+    def __init__(self, turns: list[dict[str, str | None]], spent: dict[str, float], adds: list[float], stuck: int = 0) -> None:
+        super().__init__(turns)
+        self._spent, self._adds, self._stuck = spent, adds, stuck
+        self._totals = SessionTotals()
+        self.started = asyncio.Event()
+
+    def session_totals(self) -> SessionTotals:
+        return self._totals
+
+    async def run_turn(self, workdir: Path, prompt: str, **kwargs: Any) -> AgentTurn:
+        session = kwargs.get("session_id")
+        if len(self.prompts) + 1 == self._stuck:
+            assert session is not None
+            self._spent[session] += self._adds.pop(0)  # what the turn spent before it was stopped
+            self.started.set()
+            await asyncio.sleep(3600)
+        turn = await super().run_turn(workdir, prompt, **kwargs)
+        assert turn.session_id is not None
+        self._spent[turn.session_id] = self._spent.get(turn.session_id, 0.0) + self._adds.pop(0)
+        cost = self._totals.turn_cost(session, turn.session_id, self._spent[turn.session_id])
+        return turn.model_copy(update={"cost_usd": cost})
+
+
+async def test_a_resumed_run_is_charged_the_sessions_last_total_not_that_total_again(tmp_path: Path) -> None:
+    """Issue 209: turn 1 ($1.06) and a turn stopped by Ctrl+C ($0.15) before `--resume`, whose new process had
+    nothing kept: its turn ($0.11 more) was charged the session's whole $1.32, a run of $2.38, and --budget
+    stopped early."""
+    project = copy_todo(tmp_path)
+    spent: dict[str, float] = {}
+    agent = _RunningTotal([{"app.js": COUNT_BUG_JS}], spent, [1.06, 0.15], stuck=2)
+    controller = _graph(project, agent)
+    task = asyncio.create_task(controller.run(contract(project)))
+    await asyncio.wait_for(agent.started.wait(), 60)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert controller.last_outcome is not None
+
+    resumed = await _graph(project, _RunningTotal([{"app.js": GOOD_JS}], spent, [0.11])).resume(controller.last_outcome.run_id)
+
+    assert resumed.terminal == "succeeded"
+    assert list(spent) == ["scripted-1"] and spent["scripted-1"] == pytest.approx(1.32)
+    assert resumed.cost_usd == pytest.approx(1.32)  # the session's last total
+    assert [a.agent.cost_usd for a in resumed.attempts] == pytest.approx([1.06, 0.26])
 
 
 async def test_a_pass_under_the_old_checks_does_not_end_a_run_whose_checks_were_corrected(project: Path) -> None:

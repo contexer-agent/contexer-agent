@@ -96,6 +96,9 @@ class ClaudeCodeAgent(CodingAgentAdapter):
     def describe(self) -> str:
         return f"claude-code{f' ({self.model})' if self.model else ''}"
 
+    def session_totals(self) -> SessionTotals:
+        return self._totals
+
     def argv(self, session_id: str | None, budget_usd: float | None) -> list[str]:
         args = [
             self.executable,

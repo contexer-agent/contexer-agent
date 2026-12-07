@@ -63,6 +63,9 @@ class CodexAgent(CodingAgentAdapter):
     def describe(self) -> str:
         return f"codex{f' ({self.model})' if self.model else ''}"
 
+    def session_totals(self) -> SessionTotals:
+        return self._totals
+
     def argv(self, workdir: Path, session_id: str | None) -> list[str]:
         args = [
             self.executable,
