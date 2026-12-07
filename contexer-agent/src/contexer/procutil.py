@@ -149,6 +149,11 @@ class ProcessTree:
             else:
                 # A shell or npm ends at the first signal; what it started may handle that signal and go on.
                 _end_group(proc.pid, over)
+        elif sys.platform != "win32":
+            # The top process ended on its own; what it started may still run in its group (a coding agent's
+            # leftover server holding its output open). The group outlives its leader, and its id is not reused.
+            _signal_group(proc.pid, signal.SIGTERM)
+            _end_group(proc.pid, time.monotonic() + grace)
         if self._job is not None:
             self._job.close()
             self._job = None

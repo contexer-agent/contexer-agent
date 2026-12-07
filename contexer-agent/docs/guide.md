@@ -245,6 +245,24 @@ steps = [
 expect = [{ kind = "url", contains = "/dashboard" }]
 ```
 
+A section or a key Contexer does not know is an error, not a line that is
+passed over: `contexer doctor` and every command that reads the file name it
+and the nearest name there is (`[app] rest is not a setting; did you mean
+reset?`). A misspelt `reset` would otherwise never run, and a misspelt `[auth]`
+would run every check signed out.
+
+Before the first coding turn is paid for, `contexer run` signs in with
+`[auth]` and runs `[app] reset` once on the app as it is. If either does not
+work, the run stops there and says so. When the coding agent is the one to
+build what the reset runs (a script, a route), leave `reset` out for that run
+and add it back once it exists. A
+`start` command with no `{port}` needs `[app] port` set to the port the app
+listens on; `contexer doctor` warns when neither is there.
+
+Save the file as UTF-8; a byte-order mark at its start is fine. Windows
+PowerShell 5.1's `>` writes UTF-16, which is refused with a sentence that says
+so: write the file from an editor, or with `Set-Content -Encoding utf8`.
+
 Five things real projects ran into (all found by running Contexer on a real
 app, [HealthCare.Ai](https://github.com/murtuza777/HealthCare.Ai)):
 

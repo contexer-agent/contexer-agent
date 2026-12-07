@@ -32,7 +32,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from contexer.agents.base import AgentTurn, CodingAgentAdapter, Progress, ProgressFn, tell
+from contexer.agents.base import AgentTurn, CodingAgentAdapter, Progress, ProgressFn, SessionTotals, tell
 from contexer.agents.claude_code import agent_env
 from contexer.procutil import ProcessTree, spawn_tree
 
@@ -58,6 +58,7 @@ class CodexAgent(CodingAgentAdapter):
         self.model = model
         self.network = network
         self.extra_args = extra_args or []
+        self._totals = SessionTotals()
 
     def describe(self) -> str:
         return f"codex{f' ({self.model})' if self.model else ''}"
@@ -121,26 +122,12 @@ class CodexAgent(CodingAgentAdapter):
 
         state = _CodexStream(workdir, session_id)
         reader = threading.Thread(target=_consume, args=(tree, state, on_progress), daemon=True)
-        reader.start()
-        try:
-            assert tree.proc.stdin is not None
-            tree.proc.stdin.write(prompt.encode("utf-8"))
-            tree.proc.stdin.close()
-        except OSError:
-            pass
-
-        self._track(tree)
-        try:
-            reader.join(timeout)
-            timed_out = reader.is_alive()
-            if timed_out:
-                tree.kill()
-                reader.join(5)
-            else:
-                tree.kill(grace=5)  # reap anything the agent left running
-        finally:
-            self._untrack(tree)
-        return state.to_turn(timed_out=timed_out, duration=time.monotonic() - started, returncode=tree.poll())
+        finished = lambda: state.completed or state.failure is not None  # noqa: E731
+        timed_out = self._drive(tree, prompt, reader, timeout, finished=finished)
+        turn = state.to_turn(timed_out=timed_out, duration=time.monotonic() - started, returncode=tree.poll())
+        # `turn.completed` carries the thread's tokens so far: a resumed turn is the difference (COST-9).
+        used = self._totals.turn_cost(session_id, turn.session_id, turn.tokens)
+        return turn.model_copy(update={"tokens": None if used is None else int(used)})
 
 
 class _CodexStream:

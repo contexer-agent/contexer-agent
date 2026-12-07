@@ -9,6 +9,8 @@ checks against the running app, and the diff from Contexer's own snapshots.
 from __future__ import annotations
 
 import logging
+import threading
+import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -174,3 +176,85 @@ class CodingAgentAdapter(ABC):
     def _untrack(self, tree: ProcessTree) -> None:
         if self._in_flight is not None:
             self._in_flight.discard(tree)
+
+    def _drive(
+        self,
+        tree: ProcessTree,
+        prompt: str,
+        reader: threading.Thread,
+        timeout: float,
+        finished: Callable[[], bool],
+    ) -> bool:
+        """Send ``prompt`` to a CLI turn and wait for it within ``timeout``; whether the turn timed out.
+
+        The turn is over when the CLI exits or ``finished()`` says its result arrived, not when its output
+        pipe closes: a process the CLI started could hold the pipe for the whole limit, and the turn was
+        reported a timeout although its result was in. The tree is tracked before the prompt is written,
+        and the prompt is written from a thread of its own: a CLI that does not read its input blocked
+        that write with no limit, out of reach of ``stop()``. A result that arrived wins over the limit.
+        """
+        self._track(tree)
+        writer = threading.Thread(target=_write_prompt, args=(tree, prompt.encode("utf-8")), daemon=True)
+        try:
+            writer.start()
+            reader.start()
+            deadline = time.monotonic() + timeout
+            while tree.poll() is None and not finished() and time.monotonic() < deadline:
+                time.sleep(0.1)
+            hit_limit = tree.poll() is None and not finished()
+            if hit_limit:
+                tree.kill()
+            else:
+                # The result is in: the CLI may still be saving its session (a repair resumes it), so it is
+                # given a moment to end on its own before whatever it left running is ended.
+                ends = time.monotonic() + _EXIT_GRACE
+                while tree.poll() is None and time.monotonic() < ends:
+                    time.sleep(0.1)
+                tree.kill(grace=5)
+            reader.join(5)
+            writer.join(2)
+        finally:
+            self._untrack(tree)
+        return hit_limit and not finished()
+
+
+class SessionTotals:
+    """What each session had used by its last turn, so a turn is charged what it added.
+
+    ``claude -p --resume`` reports the session's running total in ``total_cost_usd``, and ``codex exec
+    resume`` the thread's tokens so far: taken as the turn's, three turns of $1.06, $1.21 and $1.32 were
+    a run of $3.59 that cost $1.32, and a budget ran out early. A total lower than the last one is a
+    session that started counting again, and is taken whole: a turn never costs less than nothing.
+    """
+
+    def __init__(self) -> None:
+        self._last: dict[str, float] = {}
+
+    def so_far(self, session: str | None) -> float:
+        """What ``session`` had used by its last turn; 0 for a new session or one this adapter has not run."""
+        return self._last.get(session, 0.0) if session else 0.0
+
+    def turn_cost(self, resumed: str | None, session: str | None, total: float | None) -> float | None:
+        """The part of ``total`` this turn added. ``resumed``: the session the turn continued (None: a new one)."""
+        if total is None:
+            return None
+        before = self._last.get(resumed, 0.0) if resumed else 0.0
+        if session:
+            self._last[session] = total
+        return round(total - before, 6) if total >= before else total
+
+
+# Seconds a CLI whose result arrived has to exit on its own before its tree is ended.
+_EXIT_GRACE = 10.0
+
+
+def _write_prompt(tree: ProcessTree, data: bytes) -> None:
+    """Write the prompt to the CLI's input and close it. A CLI that is ended first breaks the pipe: that is fine."""
+    stdin = tree.proc.stdin
+    if stdin is None:
+        return
+    try:
+        stdin.write(data)
+        stdin.close()
+    except (OSError, ValueError):
+        pass

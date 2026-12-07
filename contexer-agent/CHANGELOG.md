@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+### Fixed
+
+- **A misspelt section or key in `contexer.toml` is an error that names the nearest one.** `[apps]`, `rest =`
+  for `reset`, `[login]` for `[auth]` and `[agent] budget` were passed over: `doctor` said Ready, the reset never
+  ran and every check ran signed out. `doctor`, `run`, `test`, `replay` and `verify` now stop before the app
+  starts and say, for example, "[app] rest is not a setting; did you mean reset?". What a model drafts for a
+  check is read as before (`DX-14`).
+- **A `contexer.toml` saved by Windows tools is read, or refused with a sentence.** A byte-order mark is read
+  past; UTF-16 (Windows PowerShell 5.1's `>`) says to save the file as UTF-8 instead of ending in a traceback
+  (`DX-15`).
+- **A Claude Code turn costs what it added, not the session's running total.** `claude -p --resume` reports
+  the session's total, and each turn was charged it again: three turns of $1.06, $1.21 and $1.32 showed
+  $3.59 for a run that cost $1.32, and `--budget` stopped early. Each turn is now the difference; Codex's
+  token counts are read the same way. The spend of `claude-code` is said to be a list price, and Contexer's
+  own agents on a Claude Code login are no longer told to set per-token rates (`COST-9`).
+- **A coding turn ends when the agent's CLI ends.** A process the CLI started could hold its output open and
+  turn a finished turn into a 900 s timeout; and a CLI that never read its prompt blocked with no limit. The
+  turn now ends at the CLI's exit or its result, and the prompt is written where the limit and Ctrl+C reach
+  it (`REL-24`).
+- **A reset that cannot work stops the run before a coding turn is paid for.** `[app] reset` is run once on
+  the app as it is, as the sign-in already was: a failure ends the run with "nothing was built and nothing was
+  spent". A replay runs a failing reset once and says why once, with the first lines of its output. A `start`
+  command with no `{port}` and no `[app] port` is a `doctor` warning and a hint when the app does not answer
+  (`REL-26`).
+
 ## 0.9.2 — 2026-12-06
 
 From two audits of 2026-12-04: a newcomer's first hour, and mistakes in a project's own files.

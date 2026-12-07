@@ -21,8 +21,10 @@ FAKE = textwrap.dedent(
     r'''
     import json, os, sys, time
     args = sys.argv[1:]
-    prompt = sys.stdin.read()
     mode = os.environ.get("FAKE_CODEX_MODE", "ok")
+    if mode == "deaf":  # never reads what it is sent
+        time.sleep(60)
+    prompt = sys.stdin.read()
     thread = args[args.index("resume") + 1] if "resume" in args else "0199a213-81c0-7800-8aa1-bbab2a035a53"
     cwd = args[args.index("--cd") + 1]
     def emit(obj): print(json.dumps(obj), flush=True)
@@ -32,6 +34,14 @@ FAKE = textwrap.dedent(
     emit({"type": "turn.started"})
     if mode == "hang":
         time.sleep(60)
+    if mode == "linger":  # the turn is over, then a process it started keeps the output pipe open
+        import subprocess
+        emit({"type": "turn.completed", "usage": {"input_tokens": 10, "output_tokens": 1}})
+        subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], stdout=sys.stdout, stderr=sys.stdout)
+        sys.exit(0)
+    if mode == "total":  # `codex exec resume` says the thread's tokens so far, not the turn's
+        emit({"type": "turn.completed", "usage": {"input_tokens": int(os.environ["FAKE_CODEX_TOTAL"]), "output_tokens": 0}})
+        sys.exit(0)
     if mode == "auth":
         for n in (2, 3):
             emit({"type": "error", "message": f"Reconnecting... {n}/5 (unexpected status 401 Unauthorized)"})
@@ -149,6 +159,49 @@ async def test_a_hung_turn_times_out_and_is_killed(
     monkeypatch.setenv("FAKE_CODEX_MODE", "hang")
     turn = await CodexAgent(executable=str(fake_codex)).run_turn(workdir, "Fix it", timeout=3)
     assert turn.status == "timeout"
+
+
+async def test_a_turn_ends_when_codex_ends_though_a_process_it_started_holds_the_pipe(
+    fake_codex: Path, workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """REL-24: the turn was over and the CLI had exited; a leftover child must not make it a timeout."""
+    import time
+
+    monkeypatch.setenv("FAKE_CODEX_MODE", "linger")
+    started = time.monotonic()
+    turn = await CodexAgent(executable=str(fake_codex)).run_turn(workdir, "Fix it", timeout=30)
+    assert turn.status == "completed"
+    assert time.monotonic() - started < 20
+
+
+async def test_codex_that_never_reads_its_prompt_is_ended_at_the_limit(
+    fake_codex: Path, workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    monkeypatch.setenv("FAKE_CODEX_MODE", "deaf")
+    agent = CodexAgent(executable=str(fake_codex))
+    started = time.monotonic()
+    turn = await agent.run_turn(workdir, "x" * 4_000_000, timeout=4)
+    assert turn.status == "timeout"
+    assert time.monotonic() - started < 25
+    assert not agent._in_flight
+
+
+async def test_a_resumed_thread_counts_the_tokens_the_turn_added(
+    fake_codex: Path, workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """COST-9's shape in Codex: `turn.completed` carries the thread's total, so each turn is the difference."""
+    monkeypatch.setenv("FAKE_CODEX_MODE", "total")
+    agent = CodexAgent(executable=str(fake_codex))
+    tokens = []
+    session = None
+    for total in ("1000", "1500", "1600"):
+        monkeypatch.setenv("FAKE_CODEX_TOTAL", total)
+        turn = await agent.run_turn(workdir, "Fix it", session_id=session)
+        session = turn.session_id
+        tokens.append(turn.tokens)
+    assert tokens == [1000, 500, 100]
 
 
 async def test_a_missing_binary_is_a_failed_turn(workdir: Path) -> None:

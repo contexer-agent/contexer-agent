@@ -28,7 +28,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from contexer.agents.base import AgentTurn, CodingAgentAdapter, Progress, ProgressFn, tell
+from contexer.agents.base import AgentTurn, CodingAgentAdapter, Progress, ProgressFn, SessionTotals, tell
 from contexer.procutil import AGENT_SESSION_PREFIXES, AGENT_SESSION_VARS, REPOSITORY_TOKENS, ProcessTree, spawn_tree
 
 DEFAULT_ALLOWED_TOOLS = (
@@ -91,6 +91,7 @@ class ClaudeCodeAgent(CodingAgentAdapter):
         self.allowed_tools = allowed_tools
         self.denied_tools = denied_tools
         self.extra_args = extra_args or []
+        self._totals = SessionTotals()
 
     def describe(self) -> str:
         return f"claude-code{f' ({self.model})' if self.model else ''}"
@@ -151,32 +152,20 @@ class ClaudeCodeAgent(CodingAgentAdapter):
     ) -> AgentTurn:
         started = time.monotonic()
         try:
-            tree = spawn_tree(self.argv(session_id, budget_usd), workdir, agent_env(), stdin=subprocess.PIPE)
+            # Claude holds --max-budget-usd against the session's running total, so a resumed turn's cap is what
+            # the session spent so far plus what this turn may spend; otherwise it stopped early (COST-9).
+            cap = None if budget_usd is None else budget_usd + self._totals.so_far(session_id)
+            tree = spawn_tree(self.argv(session_id, cap), workdir, agent_env(), stdin=subprocess.PIPE)
         except OSError as exc:
             return AgentTurn(status="failed", session_id=session_id, error=f"could not start claude: {exc}")
 
         state = _StreamState(session_id=session_id)
         reader = threading.Thread(target=_consume, args=(tree, state, on_progress), daemon=True)
-        reader.start()
-        try:
-            assert tree.proc.stdin is not None
-            tree.proc.stdin.write(prompt.encode("utf-8"))
-            tree.proc.stdin.close()
-        except OSError:
-            pass
-
-        self._track(tree)
-        try:
-            reader.join(timeout)
-            timed_out = reader.is_alive()
-            if timed_out:
-                tree.kill()
-                reader.join(5)
-            else:
-                tree.kill(grace=5)  # reap anything the agent left running
-        finally:
-            self._untrack(tree)
-        return state.to_turn(timed_out=timed_out, duration=time.monotonic() - started, returncode=tree.poll())
+        timed_out = self._drive(tree, prompt, reader, timeout, finished=lambda: state.result is not None)
+        turn = state.to_turn(timed_out=timed_out, duration=time.monotonic() - started, returncode=tree.poll())
+        # The result's total_cost_usd is the session's so far: the turn is charged what it added (COST-9).
+        cost = self._totals.turn_cost(session_id, turn.session_id, turn.cost_usd)
+        return turn.model_copy(update={"cost_usd": cost})
 
 
 class _StreamState:
