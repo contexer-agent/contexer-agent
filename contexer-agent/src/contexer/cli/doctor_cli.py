@@ -197,6 +197,9 @@ def project_findings(project: Path) -> list[Finding]:
         findings.append(_sign_in_finding(project, settings.auth))
     findings += _agent_findings(project, settings)
     load_project_env(project)  # a model key kept in the project's .env, as a run reads it
+    chosen_agent = _chosen_agent_finding(settings)
+    if chosen_agent is not None:
+        findings.append(chosen_agent)
     opencode = _opencode_finding(settings)
     if opencode is not None:
         findings.append(opencode)
@@ -254,6 +257,22 @@ def _settings_finding() -> Finding:
     if saved.agent:
         building = f" · coding agent {saved.agent}" + (f" on {saved.agent_model}" if saved.agent_model else "")
     return Finding("Settings", "ok", f"{saved.provider} · {saved.model or 'default model'}{building} (saved in {contexer_home()})")
+
+
+def _chosen_agent_finding(settings: ProjectConfig) -> Finding | None:
+    """The coding agent a run here would use when its command is not on the PATH; None when it is there.
+
+    A failure when someone chose it (`contexer setup`, contexer.toml, CONTEXER_AGENT): `contexer run` refuses
+    to start with it. A warning when it is only the default, which --agent can replace.
+    """
+    from contexer.cli.run_resources import agent_chosen_by, agent_not_installed, choose_agent
+
+    missing = agent_not_installed(choose_agent(settings.agent, None, None)[0], settings.agent, None)
+    if missing is None:
+        return None
+    why, remedy = missing
+    status: Status = "fail" if agent_chosen_by(settings.agent, None) else "warn"
+    return Finding("Coding agent", status, why, remedy[0].upper() + remedy[1:].rstrip("."))
 
 
 def _opencode_finding(settings: ProjectConfig) -> Finding | None:

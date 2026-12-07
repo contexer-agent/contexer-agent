@@ -129,6 +129,18 @@ def _isolated_user_settings(tmp_path_factory: pytest.TempPathFactory, monkeypatc
 
 
 @pytest.fixture(autouse=True)
+def _coding_agents_installed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every coding agent counts as installed, so no test depends on what this machine has on its PATH.
+
+    The adapters are faked where a test starts them; whether a run starts at all with a missing agent is
+    tests/test_agent_installed.py, which asks the PATH again.
+    """
+    from contexer.agents import installed
+
+    monkeypatch.setattr(installed, "on_path", lambda _command: True)
+
+
+@pytest.fixture(autouse=True)
 def _forget_allowed_secret_names():
     """What one test let checks read from the environment must not carry over to the next."""
     from contexer.verification import checks
