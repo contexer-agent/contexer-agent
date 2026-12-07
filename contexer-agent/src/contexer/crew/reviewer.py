@@ -741,7 +741,10 @@ def settle_proofs(notes: Sequence[ReviewNote], project_dir: Path, timeout: float
       before the repair, whatever the coding agent put there; the note becomes a low one that says a
       model wrote the test.
     * anything else (it still fails, it cannot be run now): the test is **dropped** and the note stays
-      open. The caller puts the project back as the passing attempt left it.
+      open. The caller puts the project back as the passing attempt left it. When the coding agent wrote
+      a file of its own at the test's path (the repair prompt lets it), that file is part of the attempt
+      the checks proved and stays; the note says it is the agent's and not the test that was run (#146),
+      since a reader would otherwise take it for the proof.
     """
     said: list[ReviewNote] = []
     kept: list[str] = []
@@ -749,6 +752,9 @@ def settle_proofs(notes: Sequence[ReviewNote], project_dir: Path, timeout: float
         proof = note.proof
         if proof is None:
             continue
+        # The test was taken out after it ran before the repair (and refused if a file was there then), so
+        # a file at its path now is one the repair turn wrote.
+        agents = _read_bytes(Path(project_dir) / proof.file)
         proofs.write(project_dir, proof)
         run = run_test_file(project_dir, proof.file, timeout)
         if run.status == "passed":
@@ -778,16 +784,32 @@ def settle_proofs(notes: Sequence[ReviewNote], project_dir: Path, timeout: float
             # The run did not pass, and it does not show the test failing either (another test's failure, a
             # file that would not load): what is not known is said, and the note stays open.
             why = f"after it the run of its test did not pass, and it is not known whether the test itself passes now ({unclear})"
+        if agents is None:
+            left = "the test was dropped."
+        elif agents.replace(b"\r\n", b"\n") == proof.code.encode("utf-8").replace(b"\r\n", b"\n"):
+            left = f"the coding agent wrote this same test at `{proof.file}` itself, and that file stays in the change."
+        else:
+            left = (
+                f"the test that was run is not kept; the file at `{proof.file}` is one the coding agent wrote, part of "
+                "the attempt the checks passed, and it is not the test that was run."
+            )
         said.append(
             note.model_copy(
                 update={
-                    "explanation": f"{note.explanation} One repair was asked for, and {why}; the test was dropped.",
+                    "explanation": f"{note.explanation} One repair was asked for, and {why}; {left}",
                     "evidence": run.output_tail[-_MAX_OUTPUT_TAIL:],
                     "proof": proof.model_copy(update={"status": "still_fails", "seconds": run.seconds}),
                 }
             )
         )
     return said, kept
+
+
+def _read_bytes(path: Path) -> bytes | None:
+    try:
+        return path.read_bytes() if path.is_file() else None
+    except OSError:
+        return None
 
 
 def _seconds(limit: float | None) -> str:

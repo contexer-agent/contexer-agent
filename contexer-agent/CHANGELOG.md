@@ -85,6 +85,12 @@
   says why otherwise. A failure counts only when the output puts it in the file that was written (a FAIL line
   or a stack frame naming it); one that may be another test's proves nothing, before the repair and after it,
   where the note stays open and says that it is not known whether its test passes now (`#151`).
+- **A review note no longer says "the test was dropped" while the coding agent's own file is at that path.**
+  The repair prompt lets the coding agent create the note's test file to run it; when the repair did not make
+  the test pass, the project went back to the passing attempt with the agent's file in it (an empty test, say)
+  next to a note saying the test was dropped, and a reader could take that file for the proof. The file stays,
+  as part of the attempt the checks proved, and the note now says it is the coding agent's and not the test
+  that was run, or that the agent wrote the same test there and it stays in the change (`#146`).
 
 ## 0.9.2 — 2026-12-06
 

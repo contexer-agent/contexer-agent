@@ -3,6 +3,9 @@
 * #151: a test runner that takes no file argument runs the whole suite. Another test's failure must never
   back a note: only a project whose test script is known to run the one file it is given proves notes,
   and the failure has to be seen in that file.
+* #146: when the repair does not make the test pass, the coding agent's own file at the test's path stays
+  in the change (it is part of the attempt the checks proved). The note says so, and never that the test
+  was dropped while a file is there that a reader can take for it.
 """
 
 from __future__ import annotations
@@ -146,3 +149,52 @@ def test_after_the_repair_another_tests_failure_is_not_said_to_be_the_test_still
     assert "still fails" not in said.explanation
     assert "another test" in said.explanation  # what is not known is said, not dropped
     assert "still fails" not in reviewer_module.found_by(said)
+
+
+# -- #146: the coding agent's own file at the test's path ------------------------------------------------
+
+
+def _proven() -> ReviewNote:
+    return ReviewNote(
+        file="src/total.js", severity="medium", category="logic", explanation="total returns the first line.",
+        source="reviewer", backed=True, proof=Proof(file=FILE, code=TEST, quote="q", status="failed"),
+    )  # fmt: skip
+
+
+def test_a_note_whose_test_still_fails_says_the_coding_agents_own_file_is_at_that_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = _project(tmp_path)
+    (project / FILE).write_text("test('ok', () => {});\n", encoding="utf-8")  # what the repair turn wrote there
+    fake = Runner()
+    monkeypatch.setattr("contexer.crew.reviewer.run_test_file", fake)
+
+    [said], kept = settle_proofs([_proven()], project)
+
+    assert kept == [] and fake.ran == [(FILE, TEST)]  # the text Contexer wrote is what ran, not the agent's
+    assert said.backed and said.proof is not None and said.proof.status == "still_fails"
+    assert "still fails" in said.explanation
+    assert "dropped" not in said.explanation  # a file is there: a reader would take it for the proof
+    assert "coding agent" in said.explanation and f"`{FILE}`" in said.explanation
+    assert "not the test" in said.explanation
+
+
+def test_the_same_text_written_by_the_coding_agent_is_said_to_stay_in_the_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = _project(tmp_path)
+    (project / FILE).write_text(TEST, encoding="utf-8")
+    monkeypatch.setattr("contexer.crew.reviewer.run_test_file", Runner())
+
+    [said], _kept = settle_proofs([_proven()], project)
+
+    assert "dropped" not in said.explanation
+    assert "coding agent" in said.explanation and "stays in the change" in said.explanation
+
+
+def test_with_no_file_of_the_coding_agents_the_test_is_said_to_be_dropped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("contexer.crew.reviewer.run_test_file", Runner())
+
+    [said], _kept = settle_proofs([_proven()], _project(tmp_path))
+
+    assert "the test was dropped" in said.explanation and "coding agent" not in said.explanation

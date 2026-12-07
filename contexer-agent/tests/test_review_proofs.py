@@ -510,6 +510,7 @@ async def test_a_repair_that_does_not_make_the_test_pass_leaves_the_note_open_an
     [note] = outcome.review
     assert note.backed and note.proof is not None and note.proof.status == "still_fails"
     assert "still fails" in note.explanation
+    assert "coding agent" in note.explanation and "dropped" not in note.explanation  # #146: its file is there
     # Dropped: what the project holds at that path is what the agent's passing attempt held, not the proof.
     assert (project / "tests" / "count.proof.test.js").read_text(encoding="utf-8") == "test('ok', () => {});\n"
 
