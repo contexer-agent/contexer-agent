@@ -67,7 +67,7 @@ Expectations (all must hold):
   {"kind": "attribute", "target": L, "attribute": "aria-pressed", "equals": "true"}
   {"kind": "css", "target": {"css": "body"}, "property": "background-color", "changed": true}
   {"kind": "url", "contains": "/checkout"}    {"kind": "title", "contains": "Shop"}
-  {"kind": "no_errors"}                       no uncaught exceptions or console errors
+  {"kind": "no_errors"}                       no uncaught exceptions, console errors or failed requests to the app
 Comparators: "equals", "contains" (case-insensitive), "matches" (regex), "changed" (vs. before the steps ran).
 
 Rules:
@@ -93,7 +93,7 @@ Rules:
     filters, tabs and toggles: switch to a state and back again, and expect the original state to return;
     removing or editing one of several items: expect the others to stay and any counts or totals to update;
     forms: one check per rule with a value that breaks it, the valid path, and the error clearing after a fix;
-    every interaction check also expects no uncaught exceptions or console errors ({"kind": "no_errors"}).
+    every interaction check also expects no uncaught exceptions, console errors or failed requests to the app ({"kind": "no_errors"}).
 - Omit "check" only when a criterion cannot be checked mechanically (e.g. "looks modern").
 
 Illustrative criterion (its names are made up; take real names from the current UI or the goal):

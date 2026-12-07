@@ -304,7 +304,7 @@ class Expectation(BaseModel):
         if self.kind == "unchecked":
             return f"{target} is not checked"
         if self.kind == "no_errors":
-            return "no uncaught exceptions or console errors"
+            return "no uncaught exceptions, console errors or failed requests to the app"
         if self.kind == "count":
             if self.min is not None and self.max is not None:
                 bound = f"between {self.min} and {self.max}" if self.min != self.max else f"exactly {self.min}"
@@ -487,6 +487,8 @@ class CheckResult(BaseModel):
     ui_at_failure: str = ""
     page_errors: list[str] = Field(default_factory=list)
     console_errors: list[str] = Field(default_factory=list)
+    # Requests to the app that count as errors under `[checks] network_errors`: "GET /api/boom 500" (#211).
+    network_errors: list[str] = Field(default_factory=list)
     # Every browser dialog the page opened during the check, with how it was answered.
     dialogs: list[str] = Field(default_factory=list)
     # Every file an `upload` step set: its path in the project and its size, never its content.
@@ -538,6 +540,7 @@ class CheckResult(BaseModel):
                 "first_failure": redact(self.first_failure, values),
                 "page_errors": [redact(e, values) for e in self.page_errors],
                 "console_errors": [redact(e, values) for e in self.console_errors],
+                "network_errors": [redact(e, values) for e in self.network_errors],
                 "dialogs": [redact(d, values) for d in self.dialogs],
                 "outcomes": [
                     o.model_copy(update={"actual": redact(o.actual, values), "description": redact(o.description, values)})

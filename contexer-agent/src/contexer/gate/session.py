@@ -28,6 +28,7 @@ from contexer.gate.models import ContractOutcome, GateDecision, JudgedPolicy, Ru
 from contexer.llm.chat import clean_error
 from contexer.observer.browser import browser_problem
 from contexer.observer.models import BrowserObservation
+from contexer.observer.network import DEFAULT_NETWORK_ERRORS, NetworkErrors
 from contexer.observer.playwright import PlaywrightObserver
 from contexer.procutil import ProcessTree
 from contexer.verification.checks import allow_secret_names
@@ -83,6 +84,10 @@ class VerificationSession:
         self.verifier.runner.project_root = self.project_dir  # where an `upload` step may take a file from
         self.observer = observer or PlaywrightObserver()
         config = _project_config(self.project_dir)
+        # [checks] network_errors: which requests to the app `no_errors` counts, in every replay and on load.
+        self.network_errors: NetworkErrors = config.checks.network_errors if config else DEFAULT_NETWORK_ERRORS
+        self.verifier.runner.network_errors = self.network_errors
+        self.observer.network_errors = self.network_errors
         self.auth: AuthSettings | None = (config.auth if config else None) if isinstance(auth, _FromProject) else auth
         # [app] reset: run before every check so checks don't see each other's server-side data.
         self.reset: str | None = config.app.reset if config else None

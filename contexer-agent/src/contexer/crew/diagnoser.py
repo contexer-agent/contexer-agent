@@ -353,6 +353,8 @@ def fix_prompt(
                 seen += [f"- Expected: {outcome.description}", f"- Actual: {outcome.actual}"]
         for error in result.page_errors[:3]:
             seen += [f"- Uncaught exception: {error}"]
+        for error in result.network_errors[:3]:
+            seen += [f"- Request: {error}"]
         for error in result.console_errors[:3]:
             seen += [f"- Console: {error}"]
         # What the page showed is the app's own text: quoted, so it cannot pass for part of this request.

@@ -456,6 +456,10 @@ class _Job:
         """The step cap the project set for an agent, or the agent's own."""
         return self.agent_steps.get(agent) or _OWN_STEPS[agent]
 
+    def _runner(self) -> CheckRunner:
+        """A runner for a replay of this project: its files to upload, its `[checks] network_errors`."""
+        return CheckRunner(project_root=self.project, network_errors=self.session.network_errors)
+
     async def run(
         self,
         goal: str,
@@ -496,7 +500,12 @@ class _Job:
         term.fields(self.console, [("Model", escape(result.model) + (f" [dim]· {escape(', '.join(own))}[/]" if own else ""))])
 
         browser = BrowserSession(
-            self.app.url, run_dir=self.run_dir.path, storage_state=self.state, reset=self.reset, timeout_scale=self.scale
+            self.app.url,
+            run_dir=self.run_dir.path,
+            storage_state=self.state,
+            reset=self.reset,
+            timeout_scale=self.scale,
+            network_errors=self.session.network_errors,
         )
         try:
             await browser.start()
@@ -549,7 +558,7 @@ class _Job:
             report = await replay_findings(
                 tested.findings,
                 self.app.url,
-                runner=CheckRunner(project_root=self.project),
+                runner=self._runner(),
                 storage_state=self.state,
                 before_each=self.reset,
                 artifacts_dir=self.run_dir.path / "replay",
@@ -639,7 +648,7 @@ class _Job:
         """Replay the confirmed checks of the last run. No model is involved."""
         saved = [c for c in checks if c.source == "confirmed"]
         with self.console.status(f"[dim]Replaying {len(saved)} saved check(s) in a fresh browser...[/dim]"):
-            results = await CheckRunner(project_root=self.project).run(
+            results = await self._runner().run(
                 self.app.url,
                 [(c.id, c.check) for c in saved],
                 artifacts_dir=self.run_dir.path / "replay",

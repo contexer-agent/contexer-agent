@@ -301,6 +301,20 @@ uncaught exceptions. This text goes to the person and to the repair prompt.
 - Page errors (`pageerror`) and console errors (`console` of type `error`,
   ignoring `/favicon.ico`) are collected; `no_errors` is evaluated last so
   late asynchronous exceptions count.
+- Requests are judged from the network (`response`, `requestfailed`;
+  `observer/network.py`), not from the console: Chromium's own lines about
+  requests ("Failed to load resource: ... 401", a CORS refusal) are not
+  console errors, while a `console.error` the page's script writes still is.
+  Under `[checks] network_errors = "own-5xx"` (the default) `no_errors` counts
+  a 5xx answer, or a request that failed outright, from the app's own origin
+  (the address the check starts at; `localhost` and `127.0.0.1` are one
+  machine). `own-4xx-5xx` adds 4xx answers from it, and `off` counts no
+  request. Another origin and a request the browser cancelled
+  (`net::ERR_ABORTED`: an aborted fetch or prefetch, a navigation replaced by
+  another) never count. The failure names the request without its query:
+  `GET /api/boom 500`, kept in `CheckResult.network_errors`. The agents'
+  browser (`browser/tools.py`) and the first look at the app
+  (`observer/playwright.py`) use the same rule.
 - Evidence: a JPEG screenshot per check (quality 70); a trace only when
   `trace != "off"`, and never for a signed-in check unless `trace == "on"`,
   because a trace records the session cookie.
@@ -587,7 +601,8 @@ Per attempt *n*:
    fresh agent session focused on that failure.
 9. **Repair prompt** (`controller/prompts.py: repair_prompt`): the app-start
    error or reasons, a failure bundle per failing proven check (failed step,
-   expected vs actual, up to 3 exceptions and 3 console errors, and when
+   expected vs actual, up to 3 exceptions, 3 counted requests (`GET
+   /api/boom 500`) and 3 console errors, and when
    blocked up to 25 lines of what the page offered), the checks already
    passing (keep them passing), the last 25 server-log lines, a revert notice,
    and the repeated failures.
@@ -2249,6 +2264,7 @@ provider's bare error.
 | `[auth] steps`, `expect` | — | Sign-in steps and proof, in the check language |
 | `[compiler] provider`, `model` | from setup / keys | Drafting model; any catalog id |
 | `[gate] judged` | `advisory` | `block`: a criterion with no check stops the gate (needs action) instead of being advice; read by `run`, `verify` and `replay` |
+| `[checks] network_errors` | `own-5xx` | Which requests `no_errors` counts. `own-5xx`: a 5xx answer, or a request that failed outright, from the app's own origin. `own-4xx-5xx`: a 4xx answer from it too, for an app that never answers 4xx on purpose. `off`: no request. Another origin, and a request the browser cancelled, never count. Read by every replay and by the agents of `contexer test` ([proving checks](#6-proving-checks-in-a-browser)) |
 | `[agent] name` | `claude-code` | `claude-code`, `codex`, `opencode`, `scripted` |
 | `[agent] model` | agent default | Agent model (`provider/model` for OpenCode) |
 | `[agent] max_repair_rounds` | 2 | Repair rounds after the first attempt |

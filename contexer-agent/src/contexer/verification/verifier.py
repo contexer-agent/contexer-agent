@@ -210,11 +210,8 @@ class Verifier:
             if observation.headings
             else "  None detected"
         )
-        console_str = (
-            "\n".join(f"  • {err}" for err in observation.console_errors)
-            if observation.console_errors
-            else "  None"
-        )
+        logged = observation.console_errors + [f"request {err}" for err in observation.network_errors]
+        console_str = "\n".join(f"  • {err}" for err in logged) if logged else "  None"
 
         prompt = (
             "You are a rigorous, zero-tolerance automated software QA Verifier evaluating a running web application.\n"
@@ -372,7 +369,7 @@ class Verifier:
             method_lower = c.verification_method.lower()
 
             if "console" in method_lower or "console" in desc_lower or "exception" in desc_lower:
-                errors = observation.console_errors + observation.page_errors
+                errors = observation.console_errors + observation.page_errors + observation.network_errors
                 if not errors:
                     criteria_results.append(
                         CriterionResult(
