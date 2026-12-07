@@ -116,6 +116,8 @@ class RunOutcome(BaseModel):
     crew_cost_usd: float | None = None
     # True when any of it was worked out from tokens and the configured rates.
     crew_cost_estimated: bool = False
+    # True when Contexer's own agents ran on a Claude Code login, which is billed by its plan and not per call.
+    crew_on_plan: bool = False
     # The hash of the checks as they were last approved in this run. The hand-off commits no contract that differs.
     approved_hash: str = ""
     # Sentences the goal states in quotes that no approved check expects (contract/coverage.py). A run that

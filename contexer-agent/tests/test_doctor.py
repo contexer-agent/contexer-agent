@@ -81,6 +81,24 @@ def test_doctor_names_missing_sign_in_secrets_and_reads_the_env_file(tmp_path: P
     assert "signs in at /login with DOCTOR_EMAIL, DOCTOR_PASSWORD" in _flat(ready.output)
 
 
+@pytest.mark.parametrize(
+    ("text", "named"),
+    [
+        ('[app]\nprot = 5173\nrest = "exit 1"\n', "[app] rest is not a setting; did you mean reset?"),
+        ('[apps]\nreset = "exit 1"\n', "[apps] is not a section; did you mean [app]?"),
+        (SIGN_IN.replace("[auth]", "[login]"), "[login] is not a section; did you mean [auth]?"),
+        ("[limits]\nmax_usd = 2\n", "[limits] max_usd is not a setting; did you mean [agents] max_usd?"),
+    ],
+)
+def test_doctor_fails_on_a_misspelt_name_in_contexer_toml_and_names_it(tmp_path: Path, text: str, named: str) -> None:
+    """It said "Ready" with exit 0, and the reset never ran, the checks ran signed out and no limit applied."""
+    (tmp_path / "index.html").write_text("<h1>hi</h1>", encoding="utf-8")
+    (tmp_path / "contexer.toml").write_text(text, encoding="utf-8")
+    result = CliRunner().invoke(app, ["doctor", "--dir", str(tmp_path)])
+    assert result.exit_code == 1, result.output
+    assert named in _flat(result.output) and "Ready" not in result.output
+
+
 def test_doctor_says_which_model_opencode_would_build_with_and_where_it_came_from(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -258,3 +276,18 @@ def test_the_whole_doctor_is_ready_with_a_warning_that_names_the_provider(tmp_pa
 
     assert result.exit_code == 0, result.output  # a warning: replaying approved checks needs no model
     assert "ollama · llama3" in out and "could not reach Ollama (local) at http://localhost:11434/v1" in out
+
+
+def test_doctor_warns_about_a_start_command_with_no_port(tmp_path: Path) -> None:
+    """REL-26: `start = "node server.js 3987"` was waited on at a free port for the whole ready_timeout, each turn."""
+    (tmp_path / "contexer.toml").write_text('[app]\nstart = "node server.js 3987"\n', encoding="utf-8")
+    result = CliRunner().invoke(app, ["doctor", "--dir", str(tmp_path)])
+    shown = _flat(result.output)
+    assert "{port}" in shown and "[app] port" in shown
+
+    (tmp_path / "contexer.toml").write_text('[app]\nstart = "node server.js 3987"\nport = 3987\n', encoding="utf-8")
+    assert "{port}" not in _flat(CliRunner().invoke(app, ["doctor", "--dir", str(tmp_path)]).output)
+
+    # `npm run dev` reads PORT, which Contexer sets: nothing to warn about.
+    (tmp_path / "contexer.toml").write_text('[app]\nstart = "npm run dev"\n', encoding="utf-8")
+    assert "{port}" not in _flat(CliRunner().invoke(app, ["doctor", "--dir", str(tmp_path)]).output)

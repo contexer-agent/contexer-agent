@@ -127,3 +127,50 @@ def test_a_failing_reset_blocks_the_checks_without_refuting_them(todo_app: Path)
     assert code == 2 and result.decision.outcome == "needs_action"
     assert result.decision.refuted == 0
     assert any("[app] reset" in r and "cannot reach the database" in r for r in result.decision.reasons)
+
+
+def test_the_reason_a_reset_failed_is_the_first_lines_of_what_it_printed(tmp_path: Path) -> None:
+    """REL-26: only the last 300 characters were kept, and npm says why in its first line."""
+    (tmp_path / "bad.py").write_text(
+        "print('npm error Missing script: \"db:reset\"')\n"
+        "for n in range(40): print(f'npm error at line {n} of a long log')\n"
+        "raise SystemExit(1)\n",
+        encoding="utf-8",
+    )
+    problem = run_reset(f"{PYTHON} bad.py", tmp_path)
+    assert problem is not None and 'Missing script: "db:reset"' in problem
+    assert len(problem) < 700
+
+    # A traceback says why on its last line.
+    (tmp_path / "trace.py").write_text("def f():\n    raise ValueError('the seed file is missing')\nf()\n", encoding="utf-8")
+    problem = run_reset(f"{PYTHON} trace.py", tmp_path)
+    assert problem is not None and "Traceback" in problem and "the seed file is missing" in problem
+
+
+def test_a_replay_stops_at_the_first_reset_that_fails_and_says_it_once(todo_app: Path) -> None:
+    """REL-26: the same reset failure was run and printed once per check."""
+    (todo_app / "reset.py").write_text(
+        "open('tries.txt', 'a').write('x')\nimport time; print('cannot reach the database'); print(f'log: {time.time_ns()}.log'); raise SystemExit(1)\n", encoding="utf-8"
+    )
+    (todo_app / "contexer.toml").write_text(f"[app]\nreset = '{PYTHON} reset.py'\n", encoding="utf-8")
+    code, result = _replay(todo_app)
+
+    assert code == 2 and result.decision.refuted == 0
+    checks = sum(len(o.verification.criteria_results) for o in result.contracts if o.verification)
+    assert checks > 1
+    assert (todo_app / "tries.txt").read_text() == "xx"  # once more after the first failure, then not again
+    assert sum("cannot reach the database" in r for r in result.decision.reasons) == 1
+
+
+def test_a_reset_that_fails_once_and_then_works_costs_that_one_check(todo_app: Path) -> None:
+    """A dev server still compiling can fail one reset: the checks after it still run."""
+    (todo_app / "reset.py").write_text(
+        "import os\n"
+        "if not os.path.exists('failed-once.txt'):\n"
+        "    open('failed-once.txt', 'w').write('1'); print('busy'); raise SystemExit(1)\n",
+        encoding="utf-8",
+    )
+    (todo_app / "contexer.toml").write_text(f"[app]\nreset = '{PYTHON} reset.py'\n", encoding="utf-8")
+    _code, result = _replay(todo_app)
+    results = [r for o in result.contracts if o.verification for r in o.verification.criteria_results]
+    assert sum(not r.passed for r in results) == 1, [r.criterion_id for r in results]

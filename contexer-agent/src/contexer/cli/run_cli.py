@@ -324,6 +324,9 @@ def run(
         escalation=stronger,
         agent_note=agent_note,
     )
+    from contexer.llm.agent_cli import ClaudeCodeChatModel
+
+    outcome.crew_on_plan = any(isinstance(m, ClaudeCodeChatModel) for m in called)
     final = store.load(outcome.contract_id) if outcome.contract_id and store.exists(outcome.contract_id) else None
     _finish(console, outcome, final, handoff_plan, pr, issue, open_report, json_output, screenshots=screenshots)
 

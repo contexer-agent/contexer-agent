@@ -151,6 +151,16 @@ def run_reset(
     except OSError as exc:
         return f"`{command}` could not start: {exc}"
     if proc.returncode != 0:
-        tail = proc.stdout.decode("utf-8", errors="replace").strip()[-300:]
-        return f"`{command}` exited with code {proc.returncode}" + (f": {tail}" if tail else "")
+        said = _first_lines(proc.stdout.decode("utf-8", errors="replace"))
+        return f"`{command}` exited with code {proc.returncode}" + (f": {said}" if said else "")
     return None
+
+
+def _first_lines(output: str, head: int = 2, tail: int = 2, chars: int = 200) -> str:
+    """The first lines a failed command printed and its last: npm says why first, a traceback last.
+
+    Only the last 300 characters were kept, and npm's "Missing script" is its first line (REL-26).
+    """
+    lines = [line.strip() for line in output.strip().splitlines() if line.strip()]
+    kept = lines if len(lines) <= head + tail else [*lines[:head], "...", *lines[-tail:]]
+    return " | ".join(line if len(line) <= chars else line[: chars - 3] + "..." for line in kept)

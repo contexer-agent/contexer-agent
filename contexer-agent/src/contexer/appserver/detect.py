@@ -41,10 +41,27 @@ class StartPlan:
     ready_timeout: float = 120.0
     # The name the browser uses for the app ([app] host). The app still listens on HOST.
     host: str = HOST
+    # Said when the app does not answer: [app] start names no port and none is set (start_port_hint).
+    port_hint: str = ""
 
     @property
     def url(self) -> str:
         return f"http://{self.host}:{self.port}/"
+
+
+def start_port_hint(settings: AppSettings) -> str:
+    """What to say about ``[app] start`` when it names no port: '' when it has ``{port}`` or ``[app] port`` is set.
+
+    Contexer then picks a free port, passes it as ``PORT`` and waits for the app there. A command that
+    listens on a port of its own (``node server.js 3987``) is never found: each turn waited the whole
+    ``ready_timeout`` while the server's log said "listening" (REL-26).
+    """
+    if not settings.start or "{port}" in settings.start or settings.port is not None:
+        return ""
+    return (
+        "[app] start has no {port} and there is no [app] port, so Contexer waits on a free port it passes as PORT; "
+        "put {port} in the command, or set [app] port to the port the app listens on"
+    )
 
 
 def plan_start(project_dir: str | Path, settings: AppSettings | None = None) -> StartPlan:
@@ -69,6 +86,7 @@ def plan_start(project_dir: str | Path, settings: AppSettings | None = None) -> 
             ready_path=settings.ready_path,
             ready_timeout=settings.ready_timeout,
             host=settings.host,
+            port_hint=start_port_hint(settings),
         )
 
     if pkg is None:

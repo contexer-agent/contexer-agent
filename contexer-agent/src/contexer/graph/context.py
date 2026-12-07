@@ -96,6 +96,8 @@ class RunContext:
     pending_correction: str | None = None
     # Whether this process has already asked if the [auth] sign-in works (it is asked once, before spending).
     signed_in_checked: bool = False
+    # Whether this process has already run the [app] reset once to see that it works (before spending, REL-26).
+    reset_checked: bool = False
     # The content hash of the contract whose checks were last announced to a view.
     announced: str = ""
     guard: ContractGuard | None = None

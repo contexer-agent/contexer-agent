@@ -106,6 +106,17 @@ def test_the_bill_names_each_agent_and_says_when_it_is_an_estimate() -> None:
     assert bill_line(outcome.model_copy(update={"agents": []})) == ""
 
 
+def test_a_claude_code_login_is_not_told_to_set_rates_it_cannot_act_on() -> None:
+    """COST-9: on a Claude Code login nothing is billed per call, so advice about per-token rates is wrong."""
+    outcome = RunOutcome(
+        run_id="r", contract_id="c", agent="claude-code", terminal="succeeded",
+        agents=[AgentUsage(agent="intent", steps=1, tokens_in=3346, tokens_out=523)], crew_cost_usd=None, crew_on_plan=True,
+    )  # fmt: skip
+    line = bill_line(outcome)
+    assert "input_usd_per_mtok" not in line
+    assert "plan" in line
+
+
 def test_a_run_says_what_it_can_use_at_most_before_it_starts(project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("contexer.cli.run_cli.crew_model", lambda *_a, **_k: None)
     turns = tmp_path / "turns.json"
@@ -200,6 +211,17 @@ def test_the_summary_says_the_coding_agents_cost_is_unknown_instead_of_nothing()
     assert "$0.40 agent spend" in shown([attempt(1, 0.4)], 0.4)
     mixed = shown([attempt(1, 0.4), attempt(2, None)], 0.4)
     assert "$0.40 agent spend" in mixed and "1 turn with no cost reported" in mixed
+
+    # Claude Code reports a list price; on a Claude plan that is not what is billed (COST-9).
+    on_plan = RunOutcome(run_id="r", contract_id="c", agent="claude-code", terminal="succeeded", engine="graph", attempts=[attempt(1, 1.32)], cost_usd=1.32, run_dir=".")
+    console = Console(record=True, width=200, force_terminal=False, color_system=None)
+    _render(console, on_plan)
+    text = " ".join(console.export_text().split())
+    assert "$1.32 agent spend at list price" in text
+    named = on_plan.model_copy(update={"agent": "claude-code (opus)"})  # what describe() gives with a model
+    console = Console(record=True, width=200, force_terminal=False, color_system=None)
+    _render(console, named)
+    assert "$1.32 agent spend at list price" in " ".join(console.export_text().split())
 
 
 def test_the_summary_says_what_the_review_found_not_only_how_many() -> None:

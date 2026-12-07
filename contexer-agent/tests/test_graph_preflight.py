@@ -55,6 +55,27 @@ async def test_a_sign_in_that_does_not_work_ends_the_run_before_the_coding_agent
     assert (Path(outcome.run_dir) / "sign-in.jpg").is_file()  # what the browser showed, for the person to look at
 
 
+async def test_a_reset_that_does_not_work_ends_the_run_before_the_coding_agent_is_paid(project: Path) -> None:
+    """REL-26: a reset with no such script cost three coding turns and 21 runs of the reset."""
+    import sys
+
+    (project / "reset.py").write_text(
+        "open('tries.txt', 'a').write('x')\nprint('npm error Missing script: \"db:reset\"'); raise SystemExit(1)\n",
+        encoding="utf-8",
+    )
+    toml = project / "contexer.toml"
+    toml.write_text(toml.read_text(encoding="utf-8") + f"\n[app]\nreset = '\"{sys.executable}\" reset.py'\n", encoding="utf-8")
+    agent = RecordingAgent([{"app.js": (project / "app.js").read_text(encoding="utf-8") + "// x\n"}])
+    outcome = await _graph(project, agent).run(ContractStore(project).load("members-basics"))
+
+    assert outcome.terminal == "needs_human", outcome.reason
+    assert "[app] reset" in outcome.reason and 'Missing script: "db:reset"' in outcome.reason
+    assert "nothing was" in outcome.reason.lower()
+    assert "add it back" in outcome.reason  # the way on when the agent is to build what the reset runs
+    assert agent.prompts == [] and outcome.attempts == [] and outcome.cost_usd == 0.0
+    assert (project / "tries.txt").read_text() == "x"
+
+
 async def test_a_sign_in_that_works_lets_the_run_go_on(project: Path) -> None:
     agent = RecordingAgent([{"app.js": (project / "app.js").read_text(encoding="utf-8") + "// x\n"}])
     outcome = await _graph(project, agent).run(ContractStore(project).load("members-basics"))

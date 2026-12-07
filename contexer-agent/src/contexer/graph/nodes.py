@@ -123,7 +123,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         if intent_model is None:
             return {"terminal": "needs_human", "reason": "No model is configured to draft checks from the goal."}
 
-        cannot_sign_in = await _sign_in_problem(ctx)
+        cannot_sign_in = await _before_spending_problem(ctx)
         if cannot_sign_in:
             return {"terminal": "needs_human", "reason": cannot_sign_in}
         goal = state.get("goal") or (existing.goal if existing else "")
@@ -285,7 +285,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             # A correction that changed no check came back here: the brief for these checks is already paid for.
             brief = state.get("brief", "")
         else:
-            cannot_sign_in = await _sign_in_problem(ctx)  # before a model is paid for a run that cannot check anything
+            cannot_sign_in = await _before_spending_problem(ctx)  # before a model is paid for a run that cannot check anything
             if cannot_sign_in:
                 return {"terminal": "needs_human", "reason": cannot_sign_in}
             ctx.event("phase-quiet", "Reading the project to plan the work")
@@ -318,9 +318,9 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
     async def baseline(state: LoopState) -> dict[str, Any]:
         if state.get("baseline") is not None or not ctx.others:
             return {}  # taken once in a run; with no earlier contract there is nothing to replay
-        cannot_sign_in = await _sign_in_problem(ctx)
-        if cannot_sign_in:
-            return {"terminal": "needs_human", "reason": cannot_sign_in}
+        cannot_start = await _before_spending_problem(ctx)
+        if cannot_start:
+            return {"terminal": "needs_human", "reason": cannot_start}
         count = check_count(ctx.others)
         ctx.event(
             "phase-quiet",
@@ -359,9 +359,9 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         if ctx.elapsed() > ctx.settings.wall_clock:
             return {"terminal": "timed_out", "reason": "Wall-clock budget used up."}
         if state.get("n", 0) == 0:  # before the first turn is paid for
-            cannot_sign_in = await _sign_in_problem(ctx)
-            if cannot_sign_in:
-                return {"terminal": "needs_human", "reason": cannot_sign_in}
+            cannot_start = await _before_spending_problem(ctx)
+            if cannot_start:
+                return {"terminal": "needs_human", "reason": cannot_start}
         cost = state.get("cost_usd", 0.0)
         remaining = None
         if ctx.settings.budget_usd is not None:
@@ -1058,6 +1058,35 @@ def pages_in_goal(goal: str) -> list[str]:
         if path not in found:
             found.append(path)
     return found[:MAX_GOAL_PAGES]
+
+
+async def _before_spending_problem(ctx: RunContext) -> str | None:
+    """Why the run cannot check anything whatever the coding agent does, or None: the sign-in, then the reset."""
+    return await _sign_in_problem(ctx) or await _reset_problem(ctx)
+
+
+async def _reset_problem(ctx: RunContext) -> str | None:
+    """Why ``[app] reset`` does not work on the app as it is now, or None. Run once, before anything is spent.
+
+    A reset that cannot work fails before every check whatever the coding agent changes: seen with a
+    script that did not exist, three paid turns, the reset run 21 times and the run ending "Needs human"
+    (REL-26). Without a reset, or when nothing runs yet, there is nothing to run.
+    """
+    if ctx.reset_checked:
+        return None
+    ctx.reset_checked = True
+    session = VerificationSession(ctx.project, ctx.run)
+    if not session.reset or _start_app(ctx, []) is not None or ctx.app is None:
+        return None
+    reset = session.reset_before_each(ctx.app)
+    problem = await reset() if reset is not None else None
+    if problem is None:
+        return None
+    return (
+        f"The [app] reset in contexer.toml does not work: {problem}. Nothing was built and nothing was spent "
+        "on the coding agent. Fix the reset command and run again; if the coding agent is to build what it runs "
+        "(a script, a route), remove `reset` for this run and add it back once it exists."
+    )
 
 
 async def _sign_in_problem(ctx: RunContext) -> str | None:

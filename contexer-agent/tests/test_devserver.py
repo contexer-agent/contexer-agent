@@ -415,3 +415,12 @@ def test_an_address_that_is_not_this_machine_is_refused(tmp_path: Path) -> None:
 
     with pytest.raises(ValidationError):
         AppSettings(host="example.com")
+
+
+def test_a_start_command_with_no_port_is_told_so_when_it_does_not_answer(tmp_path: Path) -> None:
+    """REL-26: the server's log said "listening" on its own port while Contexer waited at another one."""
+    start = f'"{sys.executable}" -c "import time; print(\'listening on 3987\', flush=True); time.sleep(30)"'
+    plan = plan_start(tmp_path, AppSettings(start=start, ready_timeout=3))
+    with pytest.raises(DevServerError) as info:
+        DevServer(plan).start()
+    assert "{port}" in str(info.value) and "[app] port" in str(info.value)
