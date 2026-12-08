@@ -33,6 +33,12 @@ You should see `contexer v0.9.2` or newer.
 - For the newest code before a release, install from GitHub:
   `uv tool install "git+https://github.com/contexer-agent/contexer-agent.git#subdirectory=contexer-agent"`.
 
+To move to a newer release later, run `contexer update`. It works out whether
+Contexer came from `uv tool`, `pipx` or `pip` and runs the matching update;
+`contexer update --check` only says whether one is out. On Windows the update
+finishes a moment after the command ends, because the `contexer.exe` that is
+running cannot be replaced.
+
 #### If the install fails on Windows
 
 - **`Fatal error in launcher: Unable to create process using "...\Python312\python.exe" ...pip.exe`**:

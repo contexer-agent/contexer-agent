@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Added
+
+- **`contexer update` updates Contexer to the newest release.** It asks pypi.org for the newest
+  `contexer-agent` (only when it is run), works out whether this copy came from `uv tool`, `pipx` or `pip`, and
+  runs `uv tool upgrade`, `pipx upgrade` or `python -m pip install --upgrade` with the Python Contexer runs on,
+  never a `pip.exe` launcher. `--check` only says whether a newer release is out. A copy from a checkout, a git
+  URL or a file is left alone with how to update it. On Windows the running `contexer.exe` cannot be replaced, so
+  the update finishes in the same window once the command has ended; run in place, uv failed to copy the new
+  launcher and pip left the old copy unable to start (#218).
+
 ### Fixed
 
 - **A misspelt section or key in `contexer.toml` is an error that names the nearest one.** `[apps]`, `rest =`
