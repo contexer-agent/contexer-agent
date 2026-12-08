@@ -146,7 +146,10 @@ async def start_chromium(manager: Any, headless: bool = True) -> tuple[Any, Any]
             "the machine may be short of memory, or `contexer setup --browser` may be needed"
         )
     try:
-        return started["playwright"], starting.result()
+        # The result first: when the driver itself did not start there is no ``started["playwright"]``, and
+        # looking that up first raised a KeyError in place of what Playwright said.
+        browser = starting.result()
+        return started["playwright"], browser
     except BaseException:
         # Playwright started and Chromium did not (not installed, say): the driver is not left running.
         if "playwright" in started:
