@@ -364,7 +364,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-node@v7.0.0        # if your app needs Node
         with: { node-version: "22" }
-      - uses: contexer-agent/contexer-agent@main
+      - uses: contexer-agent/contexer-agent@v0.9.2
         with:
           working-directory: .
 ```

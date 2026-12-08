@@ -6,6 +6,7 @@ from pathlib import Path
 import yaml
 from typer.testing import CliRunner
 
+from contexer import __version__
 from contexer.cli import app
 
 
@@ -20,7 +21,7 @@ def test_init_node_project_with_ci_writes_a_valid_workflow(tmp_path: Path) -> No
 
     workflow = yaml.safe_load((tmp_path / ".github" / "workflows" / "contexer.yml").read_text(encoding="utf-8"))
     steps = workflow["jobs"]["gate"]["steps"]
-    assert steps[-1]["uses"] == "contexer-agent/contexer-agent@main"
+    assert steps[-1]["uses"] == f"contexer-agent/contexer-agent@v{__version__}"  # the release this Contexer is, never a branch
     assert steps[-1]["with"]["working-directory"] == "apps/web"
     assert any(s.get("run") == "npm ci" for s in steps)
     assert workflow["permissions"]["statuses"] == "write"
@@ -56,3 +57,8 @@ def test_init_writes_the_issue_workflow(tmp_path: Path) -> None:
     assert job["steps"][1]["with"]["working-directory"] == "apps/web"
     assert workflow["concurrency"]["group"] == "contexer-issue-${{ github.event.issue.number }}"
     assert not (tmp_path / ".github" / "workflows" / "contexer.yml").exists()
+
+
+def test_the_usage_guide_names_the_same_release_as_init() -> None:
+    usage = (Path(__file__).parent.parent / "docs" / "usage.md").read_text(encoding="utf-8")
+    assert f"uses: contexer-agent/contexer-agent@v{__version__}" in usage and "@main" not in usage

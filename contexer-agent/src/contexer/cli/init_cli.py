@@ -8,6 +8,7 @@ import typer
 from rich.console import Console
 from rich.markup import escape
 
+from contexer import __version__
 from contexer.appserver.detect import StartPlanError, plan_start
 from contexer.cli import term
 from contexer.config.project import CONFIG_FILE, AppSettings
@@ -16,6 +17,9 @@ from contexer.workflow.inspector import RepositoryInspector
 
 WORKFLOW_PATH = Path(".github") / "workflows" / "contexer.yml"
 ISSUES_WORKFLOW_PATH = Path(".github") / "workflows" / "contexer-issues.yml"
+# The workflows name the release this Contexer is, never a branch: a repository gets a change to the
+# actions when it moves to a new release, not on every merge to main.
+ACTION_REF = f"v{__version__}"
 
 WORKFLOW = """\
 # Contexer acceptance gate: replays every approved contract in .contexer/contracts
@@ -38,10 +42,10 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-{node_setup}      - uses: contexer-agent/contexer-agent@main
+{node_setup}      - uses: contexer-agent/contexer-agent@__REF__
         with:
           working-directory: {working_directory}
-"""
+""".replace("__REF__", ACTION_REF)
 
 NODE_SETUP = """\
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
@@ -113,7 +117,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: contexer-agent/contexer-agent/issue@main
+      - uses: contexer-agent/contexer-agent/issue@__REF__
         id: contexer
         with:
           agent: opencode
@@ -135,10 +139,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: contexer-agent/contexer-agent/issue/publish@main
+      - uses: contexer-agent/contexer-agent/issue/publish@__REF__
         with:
           working-directory: {working_directory}
-"""
+""".replace("__REF__", ACTION_REF)
 
 
 def init(

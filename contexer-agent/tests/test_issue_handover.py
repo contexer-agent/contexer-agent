@@ -20,6 +20,7 @@ import pytest
 import yaml
 from typer.testing import CliRunner
 
+from contexer import __version__
 from contexer.cli import app, init_cli
 from contexer.cli.issue_cli import HANDOVER_FILE, PATCH_FILE, Handover
 from contexer.github.issues import find_draft
@@ -246,7 +247,7 @@ def test_the_job_that_builds_has_no_permission_that_writes() -> None:
     assert build["permissions"]["contents"] == "read"
     checkout, contexer = build["steps"]
     assert checkout["uses"].startswith("actions/checkout@") and checkout["with"]["persist-credentials"] is False
-    assert contexer["uses"] == "contexer-agent/contexer-agent/issue@main" and contexer["with"]["hand-over"] is True
+    assert contexer["uses"] == f"contexer-agent/contexer-agent/issue@v{__version__}" and contexer["with"]["hand-over"] is True
     assert "github-token" not in contexer["with"]  # the job's own token, which can only read
     assert "secrets.GITHUB_TOKEN" not in json.dumps(build) and "github.token" not in json.dumps(build)
 

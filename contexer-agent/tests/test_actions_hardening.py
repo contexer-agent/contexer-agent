@@ -31,8 +31,8 @@ GATE = REPO / ".github" / "workflows" / "acceptance-gate.yml"
 _USES = re.compile(r"^\s*(?:-\s+)?uses:\s*(?P<what>\S+)(?P<rest>.*)$", re.MULTILINE)
 _PINNED = re.compile(r"^[\w.-]+/[\w./-]+@[0-9a-f]{40}$")
 _VERSION_COMMENT = re.compile(r"^\s+# v\d+\.\d+\.\d+$")
-# This repository's own action: the templates name it by branch for now (see the pull request).
-_OWN = re.compile(r"^contexer-agent/contexer-agent(/[\w/-]+)?@main$")
+# This repository's own action: the templates name the release tag of the Contexer that wrote them.
+_OWN = re.compile(r"^contexer-agent/contexer-agent(/[\w/-]+)?@v\d+\.\d+\.\d+$")
 
 
 def _templates() -> dict[str, str]:
