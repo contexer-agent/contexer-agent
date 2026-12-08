@@ -27,6 +27,8 @@ Group: Records (`docs/decisions/0004-where-code-lives.md`).
   are not ignored are removed on restore; ignored ones (`.env`, `node_modules`) are never deleted.
 - Never touch the user's own `.git`, branches, index or stash. Git runs with hooks, fsmonitor and external diff
   switched off, because what an agent left in a repository must not run inside Contexer's git.
+- The agent can write to `shadow.git`, so before each call its config is written again and `info/attributes`
+  removed. No filter driver runs, whatever an attributes file says, and git gets no repository token.
 - Secret files (`.env`, `.env.local`, `.dev.vars`), databases and the agent tools' leftover folders never reach a
   snapshot, a diff, a prompt or a pull request.
 - A home folder or a drive root is refused as a work tree.

@@ -26,6 +26,13 @@ inputs:
       "true" in a job whose token cannot write: nothing is posted or pushed. What would have been is
       uploaded as the artifact contexer-hand-over-<issue>, and a second job with the write token
       publishes it with the issue/publish action. The workflow `contexer init --issues` writes does this.
+      Without it, a build stops when the token can push, unless allow-write-token is "true".
+    default: "false"
+  allow-write-token:
+    description: >-
+      "true" keeps one job on purpose. Without hand-over, the coding agent then runs in the job whose
+      token can push, and code it writes can read that token: it can push, comment and edit issues and
+      pull requests with it. Left "false", such a build stops and says how to split the job.
     default: "false"
   github-token:
     description: >-
@@ -120,10 +127,12 @@ runs:
         CONTEXER_AGENT: ${{ inputs.agent }}
         CONTEXER_MODEL: ${{ inputs.model }}
         CONTEXER_HAND_OVER: ${{ inputs.hand-over }}
+        CONTEXER_ALLOW_WRITE_TOKEN: ${{ inputs.allow-write-token }}
       run: |
         args=(issue event --label "$CONTEXER_LABEL" --agent "$CONTEXER_AGENT")
         if [ -n "$CONTEXER_MODEL" ]; then args+=(--model "$CONTEXER_MODEL"); fi
         if [ "$CONTEXER_HAND_OVER" = "true" ]; then args+=(--hand-over "$RUNNER_TEMP/contexer-hand-over"); fi
+        if [ "$CONTEXER_ALLOW_WRITE_TOKEN" = "true" ]; then args+=(--allow-write-token); fi
         contexer "${args[@]}"
 
     # One per issue, replaced when the run is started again: the publishing job of this run reads it by this name.

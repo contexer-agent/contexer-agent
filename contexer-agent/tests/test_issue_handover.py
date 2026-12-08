@@ -286,7 +286,9 @@ def test_the_publish_action_installs_contexer_and_runs_only_it() -> None:
 
 def test_the_issue_action_leaves_its_work_as_an_artifact_only_when_asked() -> None:
     action = _action("issue")
-    assert action["inputs"]["hand-over"]["default"] == "false"  # a workflow written before the split works as it did
+    # Not flipped: a workflow written before the split still drafts, and its build stops and says how to split
+    # (tests/test_write_token.py).
+    assert action["inputs"]["hand-over"]["default"] == "false"
     steps = action["runs"]["steps"]
     upload = next(step for step in steps if step.get("name") == "Upload what the publishing job needs")
     assert "inputs.hand-over == 'true'" in upload["if"] and "always()" in upload["if"]

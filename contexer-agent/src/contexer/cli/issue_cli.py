@@ -69,6 +69,7 @@ from contexer.github.handoff import (
     make_patch,
     plan_handoff,
     publish_patch,
+    write_token_exposed,
 )
 from contexer.github.issues import (
     DEFAULT_LABEL,
@@ -84,6 +85,7 @@ from contexer.github.issues import (
     issue_goal,
     status_comment,
 )
+from contexer.github.status import summarize_stop
 from contexer.intent.store import IntentSpec, IntentStore, SavedCheck
 from contexer.verification.models import AcceptanceCriterion
 
@@ -103,6 +105,17 @@ HandOverOption = typer.Option(
     "--hand-over",
     help="Post and push nothing: leave it in this folder for `contexer issue publish`, which a job with the write token runs.",
     file_okay=False,
+)
+AllowWriteTokenOption = typer.Option(
+    False,
+    "--allow-write-token",
+    help="In GitHub Actions, build without --hand-over in a job whose token can push. The coding agent, and code "
+    "it writes, can then read that token.",
+)
+# How to build with no token in reach, said when a build is refused for one (GHSA-xxrm-f8cp-6hrj).
+_ONE_JOB_REFUSED = (
+    "Nothing was built. Run `contexer init --issues` again for the two-job workflow, or set `hand-over: \"true\"` "
+    "and add a job that runs the issue/publish action. To keep one job on purpose, set `allow-write-token: \"true\"`."
 )
 
 HANDOVER_FILE = "handover.json"
@@ -212,6 +225,7 @@ def build(
         None, "--approved-at", help="When the approval was given (ISO time). Checks that changed after it are not built."
     ),
     hand_over: Path | None = HandOverOption,
+    allow_write_token: bool = AllowWriteTokenOption,
 ) -> None:
     """Approve the checks drafted on an issue in BY's name, build them, and open a pull request that closes it."""
     console = Console()
@@ -238,6 +252,13 @@ def build(
                 "`permissions: contents: read` and leave the write permissions to the job that publishes.",
                 3, hand_over,
             )  # fmt: skip
+        exposed = write_token_exposed(client, allowed=allow_write_token) if hand_over is None else None
+        if exposed:
+            # In one job the agent would run beside the token that pushes and publishes. Refused before anything
+            # is approved or spent, and said where a person looks: the terminal, the job summary and the issue.
+            refused = f"{exposed} {_ONE_JOB_REFUSED}"
+            summarize_stop(refused)
+            _stop(console, client, number, refused, 3)
         try:
             draft_at, contract, edited = find_draft(client.comments(number), own=client.identity())
             if changed_after(draft_at, approved_at):
@@ -345,6 +366,7 @@ def event(
     agent_name: str | None = typer.Option(None, "--agent", help="Coding agent for builds."),
     model: str | None = typer.Option(None, "--model", help="Model for the coding agent."),
     hand_over: Path | None = HandOverOption,
+    allow_write_token: bool = AllowWriteTokenOption,
 ) -> None:
     """In GitHub Actions: draft or build for the issue or comment that triggered the workflow."""
     name, payload = _event()
@@ -364,7 +386,7 @@ def event(
             _writers_only(project_dir.resolve(), number, who, hand_over)
         draft(number, project_dir, None, hand_over)
     else:
-        build(number, who, project_dir, agent_name, model, None, None, None, _said_at(payload), hand_over)
+        build(number, who, project_dir, agent_name, model, None, None, None, _said_at(payload), hand_over, allow_write_token)
 
 
 @issue_app.command("publish")

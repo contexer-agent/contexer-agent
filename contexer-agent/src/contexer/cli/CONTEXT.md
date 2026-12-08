@@ -46,5 +46,6 @@ The `contexer` command: parses arguments, calls the packages below, prints, sets
 ## Tests
 
 `tests/test_cli.py`, `tests/test_run_cli.py`, `tests/test_run_approval.py`, `tests/test_run_cost_cli.py`,
-`tests/test_test_cli.py`, `tests/test_issue_flow.py`, `tests/test_runview.py`, `tests/test_runs_cli.py`,
-`tests/test_init_cli.py`, `tests/test_doctor.py`, `tests/test_verify_cli.py`. Reference: `docs/usage.md`.
+`tests/test_test_cli.py`, `tests/test_issue_flow.py`, `tests/test_write_token.py`, `tests/test_runview.py`,
+`tests/test_runs_cli.py`, `tests/test_init_cli.py`, `tests/test_doctor.py`, `tests/test_verify_cli.py`.
+Reference: `docs/usage.md`.

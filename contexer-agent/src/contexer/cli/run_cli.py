@@ -79,9 +79,10 @@ from contexer.evidence.rundir import TRACE_FILE
 from contexer.gate import RunResult
 from contexer.gate.session import VerificationSession
 from contexer.github.api import GitHubClient, GitHubError, github_token
-from contexer.github.handoff import Handoff, HandoffError, HandoffPlan, hand_off, plan_handoff
+from contexer.github.handoff import Handoff, HandoffError, HandoffPlan, hand_off, plan_handoff, write_token_exposed
 from contexer.github.issues import ISSUE_ORIGIN, visible_text
 from contexer.github.issues import issue_goal as shown_issue_goal
+from contexer.github.status import summarize_stop
 from contexer.graph import GraphController, ResumeError
 from contexer.graph.context import RunEvent
 from contexer.llm import discovery
@@ -140,6 +141,12 @@ def run(
         False,
         "--plain",
         help="No colour, nothing redrawn, marks as words (ok:, not ok:): one line per event, for a CI log, a pipe or a screen reader.",
+    ),
+    allow_write_token: bool = typer.Option(
+        False,
+        "--allow-write-token",
+        help="In GitHub Actions, with --pr or --issue: run the coding agent in a job whose token can push. The agent, "
+        "and code it writes, can then read that token.",
     ),
 ) -> None:
     """Turn a goal into approved checks, have a coding agent build it, prove it, and repair until it passes."""
@@ -206,6 +213,14 @@ def run(
             )
         for warning in handoff_plan.warnings:  # said now: the pull request is opened many minutes from here
             term.note(console, "warn", escape(warning))
+        exposed = _write_token_exposed(handoff_plan, allow_write_token)
+        if exposed:
+            remedy = (
+                "build in a job whose token cannot push (`contexer init --issues` writes such a workflow for issues), "
+                "or pass --allow-write-token to run the agent beside this token on purpose."
+            )
+            summarize_stop(f"{exposed} Nothing was started. To go on, {remedy}")
+            refuse(f"{exposed[0].lower()}{exposed[1:].rstrip('.')}", remedy)
     load_project_env(project)  # model keys for the drafting model and the coding agent
     try:
         config = load_project_config(project)
@@ -762,6 +777,17 @@ def _then_model(escalation: CodingAgentAdapter | None, settings: RunSettings) ->
 
 # How a run ended when nothing is committed or pushed: the files were put back, not finished.
 _NO_HANDOFF = ("tampered", "cancelled", "internal_error")
+
+
+def _write_token_exposed(plan: HandoffPlan, allowed: bool) -> str | None:
+    """As `contexer issue build` asks it, before anything is spent (GHSA-xxrm-f8cp-6hrj). Only in GitHub Actions."""
+    if allowed or os.environ.get("GITHUB_ACTIONS") != "true":
+        return None
+    token = github_token()
+    if plan.repo is None or token is None:
+        return None
+    with GitHubClient(plan.repo, token) as client:
+        return write_token_exposed(client, allowed=False)
 
 
 def issue_goal(console: Console, plan: HandoffPlan | None, number: int, store: ContractStore) -> tuple[str, str]:

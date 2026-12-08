@@ -143,12 +143,25 @@ def step_summary(result: RunResult) -> str:
 
 
 def write_step_summary(result: RunResult) -> Path | None:
+    return append_step_summary(step_summary(result))
+
+
+def append_step_summary(markdown: str) -> Path | None:
+    """Add MARKDOWN to the job summary of this GitHub Actions step. None outside Actions."""
     path = os.environ.get("GITHUB_STEP_SUMMARY")
     if not path:
         return None
     with open(path, "a", encoding="utf-8") as fh:
-        fh.write(step_summary(result))
+        fh.write(markdown)
     return Path(path)
+
+
+def summarize_stop(message: str) -> None:
+    """Say in the job summary why Contexer stopped: the first thing a person opens in a failed workflow run."""
+    try:
+        append_step_summary(f"### Contexer stopped\n\n{message}\n")
+    except OSError:
+        pass  # the terminal and the issue still say it
 
 
 def _md(text: str) -> str:

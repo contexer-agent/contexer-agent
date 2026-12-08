@@ -402,9 +402,16 @@ the API. A draft comment written by a person, rather than by the workflow, is
 never treated as the checklist. The coding agent gets the model key and
 nothing else: no GitHub token in its environment or in `.git/config`, since
 the issue's text reaches its prompt. The job in which the agent runs has a
-token that can only read. A second job, which holds the write token and runs
-nothing from the repository, checks the change, pushes it and opens the pull
-request. This two-job workflow has not been run on GitHub yet.
+token that can only read: code the agent writes could still read a token
+from Contexer's own environment. A second job, which holds the write token
+and runs nothing from the repository, checks the change, pushes it and opens
+the pull request. This two-job workflow has not been run on GitHub yet.
+
+An older workflow with one job still drafts. Its builds stop
+and say why: run `contexer init --issues` again for the two-job workflow, or
+set `hand-over: "true"` and add a job with the `issue/publish` action. To keep
+one job on purpose, set `allow-write-token: "true"`; the agent then runs
+beside a token that can push.
 
 **Your CI on that pull request would run code nobody has read.** The checks
 are approved, the code is not. The publish job pushes with the job's own

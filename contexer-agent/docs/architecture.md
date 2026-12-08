@@ -1048,6 +1048,19 @@ when there are other approved contracts and no baseline yet, `plan` leads to
   `commit.gpgSign=false`, and diffs use `--no-ext-diff --no-textconv`: the folder is
   inside the project, so the coding agent can write to it, and nothing planted there
   (a hook, a setting that names a program) is started.
+- No filter driver runs (GHSA-xxrm-f8cp-6hrj). A clean or smudge filter is a
+  program, and an attributes file chooses it: the project's `.gitattributes`,
+  `info/attributes`, `core.attributesFile` or the system file. Each call passes
+  `core.attributesFile=<null device>` and `GIT_ATTR_NOSYSTEM=1`, and reads the
+  project's attributes from the empty tree (`--attr-source`, git 2.41). An
+  older git gets every `filter.<name>` it can see turned off by name. So a
+  snapshot holds the bytes on disk, whatever `.gitattributes` says.
+- Before each call, `shadow.git/config` is written again from what `git init`
+  found (file modes, symlinks, case) and the settings above, and
+  `info/attributes`, `commondir` and `config.worktree` are removed: what an
+  agent wrote there is never read. The call gets no repository token
+  (`procutil.REPOSITORY_TOKENS`) and `GIT_NO_REPLACE_OBJECTS=1`, so a planted
+  replacement ref does not change what a restore writes back.
 
 Refs per run: `<run>/0` (baseline), `<run>/<n>` (attempts), `<run>/stopped`,
 `<run>/undo` (before a `contexer restore`), `<run>/before-resume`.
@@ -1984,6 +1997,17 @@ tampered or cancelled, and only when files changed:
    the description. Then push with `--set-upstream`
    (`GIT_TERMINAL_PROMPT=0`); in Actions the token is passed as an
    `http.<server>/.extraheader`, so nothing is stored in `.git/config`.
+   That push, and every `ls-remote` that carries the token (`_to_remote`),
+   reads no git settings but the repository's: no `~/.gitconfig`, no system
+   file, a fresh empty `HOME`, no credential helper, https only
+   (`protocol.allow=never`), the proxy of the environment and none a setting
+   names, and certificates checked (GHSA-xxrm-f8cp-6hrj); the checkout is
+   named as `safe.directory` on the command line, since the global settings
+   where `actions/checkout` marks it safe are not read. The header is added
+   only when the remote is on `GITHUB_SERVER_URL`. In Actions, a remote
+   elsewhere (ssh with a deploy key, a folder) is reached with the settings
+   and credentials of the job, and that call has no repository token in its
+   environment or on its command line.
 5. Open the pull request: ready for review when the run succeeded, a draft
    otherwise, and also a draft when the run succeeded but the review holds
    a high-severity note of any kind (from the scan or from the model); where drafts are not supported, a normal one titled
@@ -2101,6 +2125,18 @@ sequenceDiagram
   workflow. What the first job says about the checks (passed or
   not) is shown as reported: the second job cannot replay them. There is no
   status comment while the build runs, one when it has ended.
+- **One job** (a workflow written before the split, `hand-over` unset).
+  Drafting runs no coding agent and works as before. A build in Actions
+  first asks the API whether the job's token can push
+  (`handoff.write_token_exposed`); when it can, or the answer does not say,
+  nothing is approved or built (exit code 3). A process the agent starts runs
+  as the same user as Contexer and can read the token from Contexer's
+  environment (`/proc/<pid>/environ`), so keeping it out of the agent's own
+  environment is not enough (GHSA-xxrm-f8cp-6hrj). The terminal, the job
+  summary and the issue say what is exposed and how to split the job; the
+  input `allow-write-token: "true"` (`--allow-write-token`) keeps one job on
+  purpose. `contexer run --pr` and `--issue` in Actions refuse the same way
+  before anything is spent (exit code 2).
 
 ## 15. The command line
 
@@ -2351,10 +2387,10 @@ processes and nothing else, and a name `[auth]` uses is read from there by the s
 | An attempt makes things worse | Every attempt is snapshotted; worse attempts are reverted; the run ends on the best attempt or the baseline |
 | Secrets leak into evidence or prompts | `${NAME}` values and password fields are masked in snapshots, `result.json`, `report.html` and repair prompts; the dev server's log, the task of every agent and what its tools return are masked for the `[auth]` password, the known key variables and three key shapes, and for nothing else (§ Masking: an app's own secrets under other names are not recognised); a trace keeps typed values, every input's value, cookies and request bodies, so signed-in checks and checks that type a `${NAME}` value keep no trace unless `--trace on`, and the two Actions upload no trace unless `upload-traces` is `"true"`; the browser session lives only in memory |
 | Keys leak | Keys live in `~/.contexer/credentials.toml` (0600 on POSIX), never in a project; masked in output; discovery errors never echo the key |
-| Issue text steers the agent (prompt injection) | A person with write access approves the checks first; the agent gets no GitHub or Actions token in its environment; the issue workflow checks out without stored credentials; only Contexer pushes, with the token passed per command. The approval covers the checks, not the code the agent writes: see the next row |
+| Issue text steers the agent (prompt injection) | A person with write access approves the checks first; the agent gets no GitHub or Actions token in its environment; the issue workflow checks out without stored credentials; only Contexer pushes, with the token passed per command. That does not keep the token from code the agent writes: it runs as the same user and can read Contexer's environment. So the workflow `contexer init --issues` writes builds in a job whose token cannot write, and in Actions a build without `hand-over` refuses a token that can push unless `allow-write-token` is "true" (GHSA-xxrm-f8cp-6hrj). The approval covers the checks, not the code the agent writes: see the next row |
 | The pushed change runs in CI before anyone reads it | A branch Contexer pushes to the repository is not a fork's: pushed with a token that starts workflows (a person's own, a personal or app token), its `push` and `pull_request` workflows run the agent's change with the repository's secrets. The issue workflow pushes with the job's own token, which starts none, and the actions, the workflow `init` writes and `docs/usage.md` say what a personal token starts. `hand_off` and `publish_patch` refuse a change under `.github/` or to another contract (`patch_problems`). Package scripts, dependencies, lockfiles, build files, test configuration and local actions are not refused: `runs_in_ci.py` names them in the pull request and on the issue. Not covered: a workflow a person starts on the branch runs whatever it holds |
 | Someone forges an approval | The workflow runs only for owners, members and collaborators; Contexer checks the approver's write access through the API; only the bot's own draft comment counts |
-| Something the agent left runs inside Contexer's own git | Snapshot git passes `core.hooksPath`, `core.fsmonitor` and no external diff on the command line. `github/handoff.py` notes a digest of `.git/config` and of every hook where git looks for them (`plan_handoff`, before any agent runs): a changed config stops the hand-off, a changed hook is not run, every call but the push has no repository token in its environment, and in Actions no hook runs |
+| Something the agent left runs inside Contexer's own git | Snapshot git passes `core.hooksPath`, `core.fsmonitor` and no external diff on the command line, reads no attributes file the agent can write and runs no filter driver, writes `shadow.git/config` again before each call and has no repository token in its environment (§10). `github/handoff.py` notes a digest of `.git/config` and of every hook where git looks for them (`plan_handoff`, before any agent runs): a changed config stops the hand-off, a changed hook is not run, no call has a repository token in its environment but, on a person's machine, the ones to the remote (a credential helper may read it), and in Actions no hook runs. In Actions the token is on the command line of the calls to the repository alone, and those read no global or system git settings and use https only (§14) |
 | A `.env` file steers Contexer | `config/project.py: load_env_file` is the only loader. A file sets in Contexer's environment only the names Contexer reads (`file_may_set`: provider keys and their endpoints, `CONTEXER_*`, `OPENROUTER_*`, the model names in the table above, the GitHub token). Every other name goes to the app's own processes alone (`procutil.child_env`), so a checkout's `.env` cannot set `PLAYWRIGHT_NODEJS_PATH`, `BROWSER`, `EDITOR`, `PAGER`, `HOME` or `CODEX_HOME` for Contexer, the coding agent or Playwright. A name `[auth]` uses is read where the sign-in uses it, never put in that environment. Names that steer git, GitHub, proxies, certificates, interpreters, traces and `CONTEXER_HOME` are refused outright; an endpoint is taken only with its key from the same file. Playwright's driver gets the person's environment without Contexer's keys, tokens and settings (`browser/launch.py: driver_env`) |
 | A contract is swapped after it was approved | `finalize` runs the tamper guard once more; `RunOutcome.approved_hash` is what the run approved and `hand_off` refuses a contract that differs |
 | A secret is pushed | `hand_off` scans the whole staged change (`git diff --cached`), not the run's cut diff; a hit is committed locally and not pushed |
@@ -2453,10 +2489,12 @@ replay --dir . --json [--url] [--github]`, exposes `outcome`, uploads
 
 **Issue action** (`issue/action.yml`): inputs `agent`, `model`,
 `working-directory`, `label`, `github-token`, `python-version`,
-`node-version`, `hand-over`; reads the event (`contexer issue event
---plan`), installs Node, Chromium and (for builds) the coding agent, runs
-`contexer issue event`, uploads the evidence. With `hand-over: true` it
-posts and pushes nothing and uploads `contexer-hand-over-<issue>`.
+`node-version`, `hand-over`, `allow-write-token`; reads the event
+(`contexer issue event --plan`), installs Node, Chromium and (for builds)
+the coding agent, runs `contexer issue event`, uploads the evidence. With
+`hand-over: true` it posts and pushes nothing and uploads
+`contexer-hand-over-<issue>`. Without it, a build refuses a token that can
+push unless `allow-write-token` is "true" (§14).
 
 **Issue publish action** (`issue/publish/action.yml`): inputs
 `working-directory`, `label`, `github-token`, `python-version`; installs
@@ -2464,7 +2502,8 @@ Contexer from the action's own checkout, downloads
 `contexer-hand-over-<issue>` outside the checkout and runs `contexer issue
 publish`. No Node, no browser, no command of the project. `contexer init
 --issues` writes a workflow with one job for each action. A workflow
-written before the split (one job, `hand-over` unset) works as it did.
+written before the split (one job, `hand-over` unset) still drafts; its
+builds stop and say how to split the job, or how to keep one job on purpose.
 
 Third-party actions are named by commit with the version in a comment, and
 no input or event value is written into a script: each goes through `env`.

@@ -37,10 +37,13 @@ Group: Reporting (`docs/decisions/0004-where-code-lives.md`).
   refuses (`.github/`, another contract) and name the files CI runs.
 - `plan_handoff()` checks what it can before the agent starts, so a run never spends its budget first.
 - No secret in a log, a comment or a commit.
+- In Actions no coding agent runs beside a token that can push (`write_token_exposed`), unless the workflow asks:
+  code it writes could read the token from Contexer's environment. A git call that carries the token goes through
+  `_to_remote`: no global or system settings, https only. In Actions no git call has a token in its environment.
 
 ## Tests
 
 `tests/test_github_status.py`, `tests/test_handoff.py`, `tests/test_handoff_ci.py`, `tests/test_handoff_evidence.py`,
 `tests/test_handoff_inert.py`, `tests/test_handoff_patch.py`, `tests/test_phase4_handoff.py`,
 `tests/test_issue_flow.py`, `tests/test_issue_handover.py`, `tests/test_issue_hardening.py`,
-`tests/test_issue_text.py`. Reference: `docs/architecture.md`.
+`tests/test_issue_text.py`, `tests/test_write_token.py`. Reference: `docs/architecture.md`.

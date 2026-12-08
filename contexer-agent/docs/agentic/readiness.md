@@ -63,9 +63,12 @@ Still open:
 2. **Blocking calls on the event loop** (dependency install, the review's
    commands, git) delay Ctrl+C by minutes. On Windows a timed-out install
    leaves `node` running.
-3. **In Actions on Linux** a process the agent starts can probably read the
-   token from its parent's environment (`/proc`). Not confirmed. The real
-   fix is to build in a job with no write token and push from a second job.
+3. **In Actions on Linux** a process the agent starts can read the token
+   from Contexer's environment (`/proc/<pid>/environ`): it runs as the same
+   user (GHSA-xxrm-f8cp-6hrj). The workflow `contexer init --issues` writes
+   builds in a job whose token cannot write and pushes from a second job.
+   A one-job build is refused when its token can push, unless the workflow
+   sets `allow-write-token: "true"`; that choice still exposes the token.
 4. **Codex has no rule against editing `.contexer/`**; the tamper guard is
    its only layer.
 5. **The gate's warning about a changed contract is advice.** Nothing stops

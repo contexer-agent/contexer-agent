@@ -123,6 +123,27 @@ def plan_handoff(project: str | Path) -> HandoffPlan:
     return plan
 
 
+def write_token_exposed(client: GitHubClient | None, *, allowed: bool) -> str | None:
+    """What a coding agent would reach in this job, or None when it reaches no token that can push.
+
+    GHSA-xxrm-f8cp-6hrj. The agent's processes run as the same user as Contexer, so they can read Contexer's
+    environment and the token in it (``/proc/<pid>/environ`` on Linux): taking the token out of the agent's own
+    environment is not enough. So the agent does not run in a job whose token can push, unless the workflow says
+    it wants that (``allowed``). Only GitHub Actions is asked. When GitHub does not say whether the token can push,
+    it counts as able to: a job that builds and publishes pushes with that very token.
+    """
+    if allowed or client is None or os.environ.get("GITHUB_ACTIONS") != "true":
+        return None
+    push = client.can_push()
+    if push is False:
+        return None
+    can = "can push to the repository" if push else "may be able to push to the repository (GitHub did not say it cannot)"
+    return (
+        f"This job's token {can}, and the coding agent would run in this job. Code it writes can read that token, "
+        "then push, comment and edit issues and pull requests with it."
+    )
+
+
 def _base_on_remote(plan: HandoffPlan, remote: str) -> list[str]:
     """Stop when the remote answers and does not have the base branch. Otherwise what the person should know.
 
@@ -136,7 +157,7 @@ def _base_on_remote(plan: HandoffPlan, remote: str) -> list[str]:
     """
     base, ref = plan.base, f"refs/heads/{plan.base}"
     push = f"`git push -u {remote} {base}`"
-    listed = _git(plan.root, *_NO_HOOKS, *_push_auth(plan), "ls-remote", "--heads", remote, ref, tokens=True)
+    listed = _to_remote(plan, *_NO_HOOKS, "ls-remote", "--heads", remote, ref, timeout=30)
     if listed is None:
         return [
             f"Could not ask {remote} whether it has the branch {base} (no network, or no access to it), so that was not "
@@ -282,7 +303,7 @@ def hand_off(
             note + f"Not pushed: the change adds what looks like a secret ({where}). The work is committed on the local "
             f"branch {branch}. Remove the secret (and revoke it if it is real), amend the commit, then push it yourself.",
         )  # fmt: skip
-    pushed = _git(plan.root, *quiet, *_push_auth(plan), "push", "--quiet", "--set-upstream", plan.remote, branch, timeout=180, tokens=True)
+    pushed = _to_remote(plan, *quiet, "push", "--quiet", "--set-upstream", plan.remote, branch, timeout=180)
     if pushed is None:
         return Handoff(
             branch, commit, False, None, False, not succeeded,
@@ -536,7 +557,7 @@ def publish_patch(
     branch = _free_branch(plan, f"contexer/{contract.id}")
     # Pushed by its id: no local branch, no checkout, and no hook of the repository.
     ref = f"{commit}:refs/heads/{branch}"
-    if _git(plan.root, *_NO_HOOKS, *_push_auth(plan), "push", "--quiet", plan.remote, ref, timeout=180, tokens=True) is None:
+    if _to_remote(plan, *_NO_HOOKS, "push", "--quiet", plan.remote, ref, timeout=180) is None:
         raise HandoffError(f"`git push {plan.remote} {branch}` failed, so there is no pull request")
     compare = f"https://github.com/{plan.repo}/compare/{plan.base}...{branch}?expand=1"
     token = github_token()
@@ -632,7 +653,7 @@ def _push_screenshots(plan: HandoffPlan, shots: list[CheckScreenshot], branch: s
     if not made:
         return False
     ref = f"{made}:refs/heads/{branch}"
-    return _git(plan.root, *_NO_HOOKS, *_push_auth(plan), "push", "--quiet", plan.remote or "", ref, timeout=180, tokens=True) is not None
+    return _to_remote(plan, *_NO_HOOKS, "push", "--quiet", plan.remote or "", ref, timeout=180) is not None
 
 
 def flaky_checks(outcome: RunOutcome) -> list[str]:
@@ -1041,21 +1062,92 @@ def _branch_taken(plan: HandoffPlan, branch: str) -> bool:
         return True
     if plan.remote is None:
         return False
-    return bool(_git(plan.root, *_NO_HOOKS, *_push_auth(plan), "ls-remote", "--heads", plan.remote, branch, timeout=60, tokens=True))
+    return bool(_to_remote(plan, *_NO_HOOKS, "ls-remote", "--heads", plan.remote, branch, timeout=60))
 
 
 def _push_auth(plan: HandoffPlan) -> list[str]:
-    """In Actions, push with the token directly.
+    """In Actions, push with the token directly, when the remote is the repository on the Actions server.
 
     The issue workflow checks out without persisted credentials, so the coding agent finds no token in
-    .git/config; only this push uses one.
+    .git/config; only this push uses one. A remote elsewhere (ssh with a deploy key, a folder) is
+    reached with its own credentials, and the token is not given to it.
     """
-    token = github_token() if os.environ.get("GITHUB_ACTIONS") == "true" and plan.repo else None
+    token = github_token() if os.environ.get("GITHUB_ACTIONS") == "true" and plan.repo and plan.remote else None
     if token is None:
         return []
+    server = _server()
+    remote = f"remote.{plan.remote}"
+    url = _git(plan.root, "config", "--local", "--get", f"{remote}.pushurl") or _git(plan.root, "config", "--local", "--get", f"{remote}.url") or ""
+    if not url.lower().startswith(server.lower() + "/"):
+        return []
     basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
-    server = os.environ.get("GITHUB_SERVER_URL", "https://github.com").rstrip("/")
     return ["-c", f"http.{server}/.extraheader=AUTHORIZATION: basic {basic}"]
+
+
+def _server() -> str:
+    return os.environ.get("GITHUB_SERVER_URL", "https://github.com").rstrip("/")
+
+
+def _to_remote(plan: HandoffPlan, *args: str, timeout: float = 60) -> str | None:
+    """Git that talks to the remote (``ls-remote``, ``push``). What it printed, or None if it failed.
+
+    When Contexer gives the token itself (``_push_auth``), git reads no settings but the repository's own,
+    and those are checked before the hand-off (``_unchanged_or_fail``). The coding agent could write the
+    user's ``~/.gitconfig`` (in Actions, the runner's): a proxy there, or a rewrite of the server's address
+    to a transport that runs a program, would have taken the token. So: no global or system settings, a
+    home folder of its own, https alone, no credential helper, no proxy but the one Contexer was started
+    with, and no repository token in the environment: the token is on this one command line only.
+
+    Otherwise git runs with the settings and credentials of whoever started Contexer. In Actions that is a
+    remote elsewhere (ssh with a deploy key, a folder): its global settings are still read, because that is
+    where a deploy key's ``core.sshCommand`` and address rewrites are set, and the call gets no repository
+    token at all (``_git_env``), so a program a planted setting names finds nothing it could not already read.
+    """
+    auth = _push_auth(plan)
+    if not auth:
+        return _git(plan.root, *args, timeout=timeout, tokens=True)
+    scheme = "http" if _server().lower().startswith("http://") else "https"  # GitHub Enterprise Server may serve plain http
+    allowed = [f"protocol.{name}.allow={'always' if name == scheme else 'never'}" for name in _TRANSPORTS]
+    # The global settings, where actions/checkout marks the workspace safe (in a container another user owns it),
+    # are not read: the repository Contexer already works in is named here instead.
+    settings = (*_SEALED_PUSH, *allowed, f"http.proxy={_proxy_of_the_environment(scheme)}", f"safe.directory={plan.root.as_posix()}")
+    sealed = [arg for setting in settings for arg in ("-c", setting)]
+    with tempfile.TemporaryDirectory(prefix="contexer-git-home-") as home:
+        env = {k: v for k, v in os.environ.items() if k not in REPOSITORY_TOKENS}
+        env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", HOME=home, XDG_CONFIG_HOME=home, GIT_TERMINAL_PROMPT="0")
+        try:
+            out = subprocess.run(
+                ["git", *sealed, *auth, *args],
+                cwd=str(plan.root), env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
+            )  # fmt: skip
+        except (OSError, subprocess.SubprocessError):
+            return None
+    return out.stdout.strip() if out.returncode == 0 else None
+
+
+# Given on the command line, so they win over the repository's own settings too. `protocol.allow` alone would
+# lose to a `protocol.<name>.allow` written anywhere, so each transport is named (`_to_remote`).
+_SEALED_PUSH = (
+    f"core.hooksPath={os.devnull}",
+    "core.fsmonitor=false",
+    "credential.helper=",
+    "http.sslVerify=true",
+    "protocol.allow=never",
+)
+_TRANSPORTS = ("https", "http", "ext", "fd", "file", "ssh", "git")
+
+
+def _proxy_of_the_environment(scheme: str) -> str:
+    """The proxy git would take from Contexer's own environment for ``scheme``, or '' for none.
+
+    Given as ``http.proxy`` it wins over a proxy in any settings file, and an empty one turns proxies off.
+    The environment is the job's: what the agent's code runs cannot change it.
+    """
+    names = ("https_proxy", "HTTPS_PROXY") if scheme == "https" else ("http_proxy",)
+    for name in (*names, "all_proxy", "ALL_PROXY"):
+        if os.environ.get(name):
+            return os.environ[name]
+    return ""
 
 
 def _identity(root: Path) -> list[str]:
@@ -1177,6 +1269,14 @@ def _run_git(cwd: Path, args: tuple[str, ...], timeout: float, *, tokens: bool =
 
 
 def _git_env(tokens: bool) -> dict[str, str]:
-    env = {k: v for k, v in os.environ.items() if tokens or k not in REPOSITORY_TOKENS}
+    """The environment for git. The repository tokens stay only for a call to the remote on a person's machine.
+
+    There a credential helper may read one (``gh auth setup-git`` reads ``GH_TOKEN``). In Actions the token is
+    given on the command line when the remote is the repository (``_to_remote``); a remote elsewhere (ssh with a
+    deploy key, a folder) has no use for it, and that call reads the job's global git settings, which the coding
+    agent could have written: a program named there would have found the token in its environment.
+    """
+    keep = tokens and os.environ.get("GITHUB_ACTIONS") != "true"
+    env = {k: v for k, v in os.environ.items() if keep or k not in REPOSITORY_TOKENS}
     env["GIT_TERMINAL_PROMPT"] = "0"  # never wait on a password prompt nobody sees
     return env
