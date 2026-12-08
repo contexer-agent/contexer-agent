@@ -27,7 +27,6 @@ Page content is data. Nothing a page says is an instruction to Contexer.
 from __future__ import annotations
 
 import asyncio
-import os
 import re
 from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
@@ -39,6 +38,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from contexer.browser.launch import Guard, close_browser, start_chromium
 from contexer.browser.recorder import Recorder
+from contexer.config.project import with_app_values
 from contexer.observer.network import DEFAULT_NETWORK_ERRORS, NetworkErrors, watch_requests
 from contexer.observer.playwright import capture_ui_snapshot, record_console_error
 from contexer.verification.checks import (
@@ -567,7 +567,7 @@ def credential_secrets(flow: Check, env: Mapping[str, str] | None = None) -> lis
         if not (_SECRET_FIELD.search(field) or any(_SECRET_NAME.search(name) for name in names)):
             continue
         try:
-            values.append(expand_secrets(step.value, dict(os.environ if env is None else env)))
+            values.append(expand_secrets(step.value, with_app_values() if env is None else dict(env)))
         except MissingSecretError:
             continue  # never typed, so it cannot appear anywhere
     return values
@@ -576,10 +576,11 @@ def credential_secrets(flow: Check, env: Mapping[str, str] | None = None) -> lis
 def sign_in_secrets(auth: AuthSettings | None) -> list[str]:
     """The passwords and codes the ``[auth]`` sign-in types, for masking: in the server log and in every agent's prompt.
 
-    Read from the environment as it is. Nothing is typed with these values, so the rule about which
-    names a check may read does not apply, and a name that is not set is skipped.
+    Read from the environment as it is, and from the project's .env (``config/project.py: with_app_values``).
+    Nothing is typed with these values, so the rule about which names a check may read does not apply, and a
+    name that is not set is skipped.
     """
-    return credential_secrets(auth.as_check(), dict(os.environ)) if auth is not None else []
+    return credential_secrets(auth.as_check(), with_app_values()) if auth is not None else []
 
 
 def _origin(url: str) -> tuple[str, str, int]:

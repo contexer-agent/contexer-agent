@@ -12,15 +12,20 @@ Here the start and the close are bounded, a :class:`Guard` wakes the calls that 
 cancelled at once, and the driver's process tree is ended when a limit passes, so no browser is left behind.
 Playwright's connection is reached through private names (``_connection``, ``cleanup``, ``_transport``); if a
 later Playwright moves them, the guard does nothing and `tests/test_browser_stop.py` fails with a real browser.
+
+The driver is started with :func:`driver_env`, not with all of Contexer's environment. Playwright reads that
+through a private name too (``_transport.get_driver_env``); if it moves, `tests/test_env_hygiene.py` fails.
 """
 
 from __future__ import annotations
 
 import asyncio
+import importlib
 import logging
+import os
 import subprocess
 import sys
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any
 
@@ -38,6 +43,53 @@ INTERRUPTED_CLOSE_TIMEOUT_SECONDS = 1.0
 
 class BrowserStartError(RuntimeError):
     """The browser did not start within :data:`START_TIMEOUT_SECONDS`."""
+
+
+def driver_env(env: Mapping[str, str] | None = None) -> dict[str, str]:
+    """The environment for Playwright's driver and the Chromium it starts: ``env`` (``os.environ``) without Contexer's own.
+
+    The driver is a program Contexer starts for itself, in every command that opens a browser, `contexer doctor`
+    and `replay --url` among them. It needs nothing Contexer was given: no repository token, no model key, no
+    other name a .env may set for Contexer (``config/project.py: file_may_set``), nothing `contexer setup`
+    saved, no ``LANGFUSE_*``, and no marker of a hosting agent session. The rest of the person's environment
+    (``PATH``, a proxy, ``DISPLAY``, an exported ``PLAYWRIGHT_BROWSERS_PATH``) is passed on.
+    """
+    from contexer.config.project import file_may_set
+    from contexer.config.user import from_user_settings
+    from contexer.procutil import REPOSITORY_TOKENS, TRACING_PREFIX, without_agent_session
+
+    source = dict(os.environ if env is None else env)
+    return {
+        name: value
+        for name, value in without_agent_session(source).items()
+        if name not in REPOSITORY_TOKENS
+        and not name.startswith(TRACING_PREFIX)
+        and not file_may_set(name)
+        and not from_user_settings(name)
+    }
+
+
+# Playwright's own ``get_driver_env``, kept while :func:`_reduced_driver_env` stands in for it.
+_playwright_driver_env: Callable[[], dict[str, str]] | None = None
+
+
+def _reduced_driver_env() -> dict[str, str]:
+    given = _playwright_driver_env
+    return driver_env(given() if given is not None else None)  # Playwright's own adds names of its own (PW_LANG_NAME)
+
+
+def _reduce_driver_env() -> None:
+    """Have Playwright start its driver with :func:`driver_env`. Left as it is, it copies ``os.environ`` whole."""
+    global _playwright_driver_env
+    try:
+        transport: Any = importlib.import_module("playwright._impl._transport")
+    except ImportError:
+        return
+    current = getattr(transport, "get_driver_env", None)
+    if current is None or current is _reduced_driver_env:
+        return
+    _playwright_driver_env = current
+    transport.get_driver_env = _reduced_driver_env
 
 
 class Guard:
@@ -74,6 +126,7 @@ async def start_chromium(manager: Any, headless: bool = True) -> tuple[Any, Any]
     beside the wait for it, because cancelling a Playwright call makes it wait for the driver once more.
     """
     started: dict[str, Any] = {}
+    _reduce_driver_env()
 
     async def start() -> Any:
         started["playwright"] = await manager.start()

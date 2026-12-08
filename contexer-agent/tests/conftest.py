@@ -122,10 +122,16 @@ def _isolated_user_settings(tmp_path_factory: pytest.TempPathFactory, monkeypatc
 
     ask = doctor_cli.ask_provider
     monkeypatch.setattr(doctor_cli, "ask_provider", lambda choice, transport=None: ask(choice, transport) if transport else None)
+    # What a project's .env kept for the app goes with the environment it was read beside.
+    from contexer.config import project
+
     saved = dict(os.environ)
+    saved_for_the_app = dict(project._APP_VALUES)
     yield
     os.environ.clear()
     os.environ.update(saved)
+    project._APP_VALUES.clear()
+    project._APP_VALUES.update(saved_for_the_app)
 
 
 @pytest.fixture(autouse=True)

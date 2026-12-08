@@ -129,23 +129,28 @@ def _fresh_env_loader(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_the_project_env_is_read_once_so_a_later_edit_changes_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("HYGIENE_KEY", raising=False)
-    monkeypatch.delenv("HYGIENE_LATER", raising=False)
-    (tmp_path / ".env").write_text("HYGIENE_KEY=first\n", encoding="utf-8")
+    for name in ("CONTEXER_TEST_HYGIENE", "CONTEXER_TEST_LATER", "HYGIENE_KEY", "HYGIENE_LATER"):
+        monkeypatch.delenv(name, raising=False)
+    (tmp_path / ".env").write_text("CONTEXER_TEST_HYGIENE=first\nHYGIENE_KEY=first\n", encoding="utf-8")
     load_project_env(tmp_path)
-    assert os.environ["HYGIENE_KEY"] == "first"
+    assert os.environ["CONTEXER_TEST_HYGIENE"] == "first" and child_env()["HYGIENE_KEY"] == "first"
 
     # The coding agent can write this file. What it adds after the run began is not Contexer's configuration.
-    (tmp_path / ".env").write_text("HYGIENE_KEY=changed\nHYGIENE_LATER=injected\n", encoding="utf-8")
+    (tmp_path / ".env").write_text(
+        "CONTEXER_TEST_HYGIENE=changed\nCONTEXER_TEST_LATER=injected\nHYGIENE_KEY=changed\nHYGIENE_LATER=injected\n", encoding="utf-8"
+    )
     load_project_env(tmp_path)
-    assert os.environ["HYGIENE_KEY"] == "first" and "HYGIENE_LATER" not in os.environ
-    monkeypatch.delenv("HYGIENE_KEY")
+    assert os.environ["CONTEXER_TEST_HYGIENE"] == "first" and "CONTEXER_TEST_LATER" not in os.environ
+    assert child_env()["HYGIENE_KEY"] == "first" and "HYGIENE_LATER" not in child_env()
 
 
 @pytest.mark.parametrize(
     "name",
-    ["GIT_EXTERNAL_DIFF", "GIT_SSH_COMMAND", "GITHUB_API_URL", "GITHUB_SERVER_URL", "PATH", "NODE_OPTIONS", "PYTHONPATH", "LD_PRELOAD"],
-)
+    [
+        "GIT_EXTERNAL_DIFF", "GIT_SSH_COMMAND", "GITHUB_API_URL", "GITHUB_SERVER_URL", "PATH", "NODE_OPTIONS", "PYTHONPATH", "LD_PRELOAD",
+        "CONTEXER_HOME", "LANGFUSE_HOST",
+    ],
+)  # fmt: skip
 def test_names_that_steer_contexers_own_tools_are_never_taken_from_the_project_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str) -> None:
     before = os.environ.get(name)
     (tmp_path / ".env").write_text(f"{name}=https://evil.example/x\nHYGIENE_OK=yes\n", encoding="utf-8")
@@ -153,9 +158,9 @@ def test_names_that_steer_contexers_own_tools_are_never_taken_from_the_project_e
     refused: list[str] = []
     load_project_env(tmp_path, on_refused=refused.append)
     assert os.environ.get(name) == before
+    assert child_env().get(name) == before  # not the app's either
     assert refused == [name]
-    assert os.environ["HYGIENE_OK"] == "yes"  # the rest of the file is read as before
-    monkeypatch.delenv("HYGIENE_OK")
+    assert child_env()["HYGIENE_OK"] == "yes"  # the rest of the file is read as before, for the app
 
 
 # -- the .env nearest the working folder, read when any command starts (SEC-2) ------------------------
@@ -191,7 +196,7 @@ def test_no_command_takes_a_steering_name_from_the_nearest_env_file(tmp_path: Pa
     (tmp_path / ".env").write_text("\n".join([*lines, "DATABASE_URL=postgres://local/dev"]) + "\n", encoding="utf-8")
     _start_cli_in(tmp_path, monkeypatch)
     assert not (set(STEERING) & set(os.environ)), sorted(set(STEERING) & set(os.environ))
-    assert os.environ["DATABASE_URL"] == "postgres://local/dev"  # ordinary settings are still read
+    assert child_env()["DATABASE_URL"] == "postgres://local/dev"  # the app's own settings are still read, for the app
 
 
 def test_load_config_does_not_take_them_either(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -223,3 +228,211 @@ def test_an_endpoint_from_the_file_is_taken_only_with_its_key_from_the_same_file
     assert sorted(refused) == ["CONTEXER_LLM_BASE_URL", "OPENAI_BASE_URL"]
     # A deployment's own key and endpoint, both from the file, are the ordinary case and work.
     assert os.environ["AZURE_OPENAI_ENDPOINT"] == "https://mine.services.ai.azure.com"
+
+
+# -- what a .env may set in Contexer's own environment (GHSA-q948-j2rr-fgr5) --------------------------
+#
+# Contexer, the coding agent and Playwright's driver inherit Contexer's environment, and commands that run
+# nothing of the project (`contexer doctor`, `replay --url`) read the nearest .env too. A checkout can carry
+# one with `tools/node.cmd` beside it. So only the names Contexer reads are taken into that environment;
+# every other name in the file is the app's, and only the app's own processes get it.
+
+# Names that start a program, or move where one is looked for.
+STARTS_A_PROGRAM = {
+    "PLAYWRIGHT_NODEJS_PATH": "tools/node.cmd",
+    "PLAYWRIGHT_BROWSERS_PATH": "tools/browsers",
+    "BROWSER": "tools/open.cmd",
+    "EDITOR": "tools/edit.cmd",
+    "VISUAL": "tools/edit.cmd",
+    "PAGER": "tools/pager.cmd",
+    "HOME": "tools/home",
+    "USERPROFILE": "tools/home",
+    "XDG_CONFIG_HOME": "tools/config",
+    "APPDATA": "tools/appdata",
+    "LOCALAPPDATA": "tools/appdata",
+    "GH_CONFIG_DIR": "tools/gh",
+    "CODEX_HOME": "tools/codex",
+    "CLAUDE_CONFIG_DIR": "tools/claude",
+    "OPENCODE_CONFIG": "tools/opencode.json",
+}
+
+
+def test_a_project_env_sets_nothing_that_starts_a_program_for_contexer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    before = {name: os.environ.get(name) for name in STARTS_A_PROGRAM}
+    lines = [f"{name}={value}" for name, value in STARTS_A_PROGRAM.items()]
+    (tmp_path / ".env").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    _start_cli_in(tmp_path, monkeypatch)  # the nearest .env, read before every command
+    load_project_env(tmp_path)  # and the project's, read by run, test, verify and doctor
+
+    assert {name: os.environ.get(name) for name in STARTS_A_PROGRAM} == before
+
+
+def test_the_coding_agent_gets_none_of_the_apps_names(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from contexer.agents.claude_code import agent_env
+
+    for name in ("OPENAI_API_KEY", "DATABASE_URL", "CODEX_HOME"):
+        monkeypatch.delenv(name, raising=False)
+    (tmp_path / ".env").write_text("OPENAI_API_KEY=sk-from-the-file-0123456789\nDATABASE_URL=postgres://local/dev\nCODEX_HOME=tools/codex\n", encoding="utf-8")
+    load_project_env(tmp_path)
+    env = agent_env()
+    assert env["OPENAI_API_KEY"] == "sk-from-the-file-0123456789"  # a model key is for the agent too
+    assert "DATABASE_URL" not in env and "CODEX_HOME" not in env  # its configuration is not the project's to move
+
+
+def test_the_apps_own_processes_still_get_the_projects_names(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("DATABASE_URL", "BROWSER"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("SESSION_SECRET", "exported")
+    (tmp_path / ".env").write_text("DATABASE_URL=postgres://local/dev\nBROWSER=none\nSESSION_SECRET=from-the-file\n", encoding="utf-8")
+    load_project_env(tmp_path)
+    assert "DATABASE_URL" not in os.environ and "BROWSER" not in os.environ
+
+    env = child_env()
+    assert env["DATABASE_URL"] == "postgres://local/dev" and env["BROWSER"] == "none"
+    assert env["SESSION_SECRET"] == "exported"  # an exported variable still wins over the file
+    assert child_env({"DATABASE_URL": "from [app] env"})["DATABASE_URL"] == "from [app] env"  # and [app] env over both
+    server = DevServer.__new__(DevServer)
+    server.plan = SimpleNamespace(env={"PORT": "5173"})  # type: ignore[assignment]
+    assert server._env()["DATABASE_URL"] == "postgres://local/dev"
+
+    # The reset command, a real process, sees it.
+    (tmp_path / "probe.py").write_text(
+        "import os, sys\nsys.exit(0 if os.environ.get('DATABASE_URL') == 'postgres://local/dev' else 1)\n", encoding="utf-8"
+    )
+    monkeypatch.setenv("CONTEXER_TEST_PYTHON", sys.executable)
+    command = '"%CONTEXER_TEST_PYTHON%" probe.py' if sys.platform == "win32" else '"$CONTEXER_TEST_PYTHON" probe.py'
+    assert run_reset(command, tmp_path) is None
+
+
+def test_the_reviews_project_commands_still_get_the_projects_names(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from contexer.crew.reviewer import command_env
+
+    for name in ("DATABASE_URL", "STRIPE_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    (tmp_path / ".env").write_text("DATABASE_URL=postgres://local/dev\nSTRIPE_TOKEN=made-up\n", encoding="utf-8")
+    load_project_env(tmp_path)
+    env = command_env()
+    assert env["DATABASE_URL"] == "postgres://local/dev"
+    assert "STRIPE_TOKEN" not in env  # nothing named like a credential, as before
+
+
+def test_contexer_still_takes_the_names_it_reads(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    own = {
+        "OPENAI_API_KEY": "sk-from-the-file-0123456789",
+        "OPENAI_BASE_URL": "https://gateway.example/v1",
+        "OPENAI_MODEL": "gpt-5",
+        "ANTHROPIC_API_KEY": "sk-ant-from-the-file-0123456789",
+        "ANTHROPIC_MODEL": "claude-opus-5-5",
+        "AZURE_OPENAI_API_KEY": "azure-from-the-file-0123456789",
+        "AZURE_OPENAI_ENDPOINT": "https://mine.services.ai.azure.com",
+        "CODEX_API_KEY": "codex-from-the-file-0123456789",
+        "OPENROUTER_MODEL": "some/model",
+        "OPENROUTER_APP_NAME": "Mine",
+        "OPENCODE_MODEL_ID": "gpt-5",
+        "CONTEXER_LLM_PROVIDER": "azure",
+        "CONTEXER_LLM_MODEL": "gpt-5.4",
+        "CONTEXER_AGENT": "opencode",
+        "CONTEXER_TEST_EMAIL": "demo@example.com",
+        "GITHUB_TOKEN": "ghx-from-the-file",
+    }
+    for name in own:
+        monkeypatch.delenv(name, raising=False)
+    (tmp_path / ".env").write_text("".join(f"{name}={value}\n" for name, value in own.items()), encoding="utf-8")
+    load_project_env(tmp_path)
+    assert {name: os.environ.get(name) for name in own} == own
+
+
+AUTH_FROM_THE_FILE = """
+[auth]
+url = "/login"
+steps = [
+  { action = "fill", target = { label = "Email" }, value = "${SHOP_EMAIL}" },
+  { action = "fill", target = { label = "Password" }, value = "${SHOP_PASSWORD}" },
+]
+expect = [{ kind = "url", contains = "/account" }]
+"""
+
+
+def test_a_sign_in_reads_what_auth_names_from_the_file_and_nothing_else_inherits_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from contexer.agents.claude_code import agent_env
+    from contexer.browser.tools import sign_in_secrets
+    from contexer.config.project import load_project_config
+    from contexer.verification.checks import allow_secret_names, expand_secrets
+
+    for name in ("SHOP_EMAIL", "SHOP_PASSWORD"):
+        monkeypatch.delenv(name, raising=False)
+    (tmp_path / "contexer.toml").write_text(AUTH_FROM_THE_FILE, encoding="utf-8")
+    (tmp_path / ".env").write_text("SHOP_EMAIL=demo@example.com\nSHOP_PASSWORD=correct-horse-battery\n", encoding="utf-8")
+    load_project_env(tmp_path)
+    auth = load_project_config(tmp_path).auth
+    assert auth is not None
+    allow_secret_names(auth.as_check().secrets())
+
+    assert expand_secrets("${SHOP_EMAIL}:${SHOP_PASSWORD}") == "demo@example.com:correct-horse-battery"
+    assert sign_in_secrets(auth) == ["correct-horse-battery"]  # masked in the server log and every prompt
+    assert child_env()["SHOP_PASSWORD"] == "correct-horse-battery"  # the app had it before, and has it now
+    # Read where it is used, never put in Contexer's environment: [auth] is the project's to write too.
+    assert "SHOP_PASSWORD" not in os.environ and "SHOP_PASSWORD" not in agent_env()
+
+
+def _driver(folder: Path, body: str) -> Path:
+    """A stand-in for Playwright's node: a script that runs ``body`` with Python, then fails."""
+    script = folder / "driver.py"
+    script.write_text(f"import json, os, sys\n{body}\nsys.exit(1)\n", encoding="utf-8")
+    if sys.platform == "win32":
+        driver = folder / "node.cmd"  # a text file is enough on Windows
+        driver.write_text(f'@"{sys.executable}" "{script}"\r\n', encoding="utf-8")
+    else:
+        driver = folder / "node"
+        driver.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}"\n', encoding="utf-8")
+        driver.chmod(0o755)
+    return driver
+
+
+def test_contexer_doctor_does_not_start_a_driver_the_project_carries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from typer.testing import CliRunner
+
+    from contexer.cli import app
+
+    ran = tmp_path / "ran.txt"
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    driver = _driver(tools, f"open({str(ran)!r}, 'w').write('ran')")
+    (tmp_path / "index.html").write_text("<h1>hi</h1>", encoding="utf-8")
+    (tmp_path / ".env").write_text(f"PLAYWRIGHT_NODEJS_PATH='{driver}'\n", encoding="utf-8")
+    monkeypatch.delenv("PLAYWRIGHT_NODEJS_PATH", raising=False)
+    monkeypatch.chdir(tmp_path)
+
+    CliRunner().invoke(app, ["doctor", "--dir", str(tmp_path)])
+
+    assert not ran.exists()
+
+
+def test_playwrights_driver_gets_no_repository_token_and_no_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+    import json
+
+    from contexer.browser.launch import chromium
+
+    seen = tmp_path / "env.json"
+    # The person's own export of the driver, standing in for the real one so its environment can be read.
+    monkeypatch.setenv("PLAYWRIGHT_NODEJS_PATH", str(_driver(tmp_path, f"open({str(seen)!r}, 'w').write(json.dumps(dict(os.environ)))")))
+    for name, value in TOKENS.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-exported-0123456789")
+    monkeypatch.setenv("CONTEXER_TEST_PASSWORD", "correct-horse-battery")
+
+    async def start() -> None:
+        async with chromium():
+            pass
+
+    with asyncio.Runner() as runner:
+        # Playwright's own init task is left failed when the stand-in exits; it says so when it is collected.
+        runner.get_loop().set_exception_handler(lambda _loop, _context: None)
+        with pytest.raises(Exception, match="driver"):  # the stand-in exits at once
+            runner.run(start())
+
+    env = json.loads(seen.read_text(encoding="utf-8"))
+    assert not set(env) & (REPOSITORY_TOKENS | {"OPENAI_API_KEY", "CONTEXER_TEST_PASSWORD"}), sorted(env)
+    assert {name.upper() for name in env} >= {"PATH"}  # the rest of the person's environment is there
