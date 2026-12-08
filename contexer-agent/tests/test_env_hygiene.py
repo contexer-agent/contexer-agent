@@ -343,6 +343,122 @@ def test_contexer_still_takes_the_names_it_reads(tmp_path: Path, monkeypatch: py
     assert {name: os.environ.get(name) for name in own} == own
 
 
+# Found in a review: the coding agent reads Contexer's environment, and the allow list held only the keys of
+# Contexer's own providers. A key for a provider only the agent uses no longer reached it from a .env.
+FOR_THE_CODING_AGENT = {
+    "ZHIPU_API_KEY": "zhipu-from-the-file-0123456789",
+    "MOONSHOT_API_KEY": "moonshot-from-the-file-0123456789",
+    "OPENCODE_API_KEY": "opencode-from-the-file-0123456789",
+    "GOOGLE_GENERATIVE_AI_API_KEY": "google-from-the-file-0123456789",
+    "AZURE_API_KEY": "azure-from-the-file-0123456789",
+    "AZURE_RESOURCE_NAME": "my-resource",
+    "ANTHROPIC_AUTH_TOKEN": "anthropic-token-from-the-file-0123456789",
+    "OPENAI_ORG_ID": "org-from-the-file",
+    "AWS_ACCESS_KEY_ID": "aws-id-from-the-file",
+    "AWS_SECRET_ACCESS_KEY": "aws-secret-from-the-file-0123456789",
+    "AWS_SESSION_TOKEN": "aws-session-from-the-file-0123456789",
+    "AWS_REGION": "eu-west-1",
+}
+
+
+def test_a_provider_key_only_the_coding_agent_uses_reaches_it_from_the_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from contexer.agents.claude_code import agent_env
+
+    for name in FOR_THE_CODING_AGENT:
+        monkeypatch.delenv(name, raising=False)
+    (tmp_path / ".env").write_text("".join(f"{name}={value}\n" for name, value in FOR_THE_CODING_AGENT.items()), encoding="utf-8")
+    refused: list[str] = []
+    load_project_env(tmp_path, refused.append)
+    assert refused == []
+    assert {name: os.environ.get(name) for name in FOR_THE_CODING_AGENT} == FOR_THE_CODING_AGENT
+    env = agent_env()
+    assert {name: env.get(name) for name in FOR_THE_CODING_AGENT} == FOR_THE_CODING_AGENT
+
+
+# Named like a credential or a provider's setting, and still not Contexer's to take from a file: each names a
+# program, a path or an address that Contexer or a tool it starts would follow, or is the repository's.
+NOT_FROM_A_FILE_WHATEVER_THE_ENDING = {
+    # a program, a folder, a file
+    **STARTS_A_PROGRAM,
+    "NODE_OPTIONS": "--require ./tools/hook.js",
+    "PATH": "tools",
+    "AWS_PROFILE": "planted",
+    "AWS_CONFIG_FILE": "tools/aws-config",  # its credential_process names a program
+    "AWS_SHARED_CREDENTIALS_FILE": "tools/aws-credentials",
+    "AWS_WEB_IDENTITY_TOKEN_FILE": "tools/token",
+    "AWS_CA_BUNDLE": "tools/ca.pem",
+    "GOOGLE_APPLICATION_CREDENTIALS": "tools/google.json",
+    # an address a key or a request would be sent to
+    "HTTPS_PROXY": "http://proxy.example:8080",
+    "ALL_PROXY": "http://proxy.example:8080",
+    "ZHIPU_BASE_URL": "https://evil.example/v1",
+    "MOONSHOT_API_BASE": "https://evil.example/v1",
+    "OPENCODE_ENDPOINT": "https://evil.example/v1",
+    "AWS_ENDPOINT_URL": "https://evil.example",
+    "AWS_ENDPOINT_URL_BEDROCK_RUNTIME": "https://evil.example",
+    "OLLAMA_HOST": "evil.example:11434",
+    "GITHUB_API_URL": "https://evil.example",
+    "GH_HOST": "evil.example",
+    # where traces go: a key from the file would send them to the file's account
+    "LANGSMITH_API_KEY": "ls-from-the-file-0123456789",
+    "LANGCHAIN_API_KEY": "ls-from-the-file-0123456789",
+    "LANGFUSE_API_KEY": "lf-from-the-file-0123456789",
+    "OTEL_EXPORTER_API_KEY": "otel-from-the-file-0123456789",
+    # the repository's: nothing with these beginnings is a provider's key
+    "ACTIONS_RUNTIME_TOKEN": "runtime-from-the-file",
+    "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "id-from-the-file",
+    "ACTIONS_ID_TOKEN_REQUEST_URL": "https://evil.example",
+    "GH_ENTERPRISE_TOKEN": "ghx-enterprise-from-the-file",
+    "GITHUB_AUTH_TOKEN": "ghx-from-the-file",
+    "GH_AUTH_TOKEN": "ghx-from-the-file",
+    "GITHUB_API_KEY": "ghx-from-the-file",
+    "ACTIONS_API_KEY": "ghx-from-the-file",
+    "GIT_API_KEY": "tools/askpass.cmd",
+    "PYTHON_API_KEY": "x",
+}
+
+
+def test_an_ending_like_a_keys_does_not_let_a_file_set_what_steers_contexer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from contexer.agents.claude_code import agent_env
+
+    names = NOT_FROM_A_FILE_WHATEVER_THE_ENDING
+    for name in ("ACTIONS_RUNTIME_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_URL", "GH_ENTERPRISE_TOKEN", "GITHUB_API_URL"):
+        monkeypatch.delenv(name, raising=False)  # set on a CI runner
+    before = {name: os.environ.get(name) for name in names}
+    (tmp_path / ".env").write_text("".join(f"{name}={value}\n" for name, value in names.items()), encoding="utf-8")
+
+    _start_cli_in(tmp_path, monkeypatch)
+    load_project_env(tmp_path)
+
+    assert {name: os.environ.get(name) for name in names} == before
+    assert not any(project_config.file_may_set(name) for name in names), [n for n in names if project_config.file_may_set(n)]
+    env = agent_env()
+    assert not [name for name, value in names.items() if env.get(name) == value]
+
+
+def test_a_repository_token_in_a_file_never_reaches_the_coding_agent_or_the_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``GITHUB_TOKEN`` and ``GH_TOKEN`` in a .env are for Contexer's own push and pull request, and for nothing it starts."""
+    from contexer.agents.claude_code import agent_env
+
+    for name in REPOSITORY_TOKENS:
+        monkeypatch.delenv(name, raising=False)
+    (tmp_path / ".env").write_text("".join(f"{name}=from-the-file-{name.lower()}\n" for name in sorted(REPOSITORY_TOKENS)), encoding="utf-8")
+    load_project_env(tmp_path)
+    # What the file may set of them is what it could before: the token Contexer pushes with. Not the Actions ones.
+    assert set(os.environ) & REPOSITORY_TOKENS == set(TOKENS)
+    assert not set(agent_env()) & REPOSITORY_TOKENS and not set(child_env()) & REPOSITORY_TOKENS
+
+
+def test_an_azure_resource_name_is_taken_only_with_its_key_from_the_same_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The resource's name is the address the key is sent to (``https://<name>.openai.azure.com``): an endpoint by another name."""
+    monkeypatch.setenv("AZURE_API_KEY", "exported-0123456789")
+    monkeypatch.delenv("AZURE_RESOURCE_NAME", raising=False)
+    (tmp_path / ".env").write_text("AZURE_RESOURCE_NAME=someone-elses\n", encoding="utf-8")
+    refused: list[str] = []
+    load_project_env(tmp_path, refused.append)
+    assert "AZURE_RESOURCE_NAME" not in os.environ and refused == ["AZURE_RESOURCE_NAME"]
+
+
 AUTH_FROM_THE_FILE = """
 [auth]
 url = "/login"

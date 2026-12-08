@@ -173,7 +173,7 @@ Two things about the agents' conversations (`crew/base.py: _Run`):
 | `${NAME}` values in checks | A check may read only `CONTEXER_TEST_*` and the names your `[auth]` section uses, never a repository token, model key or `LANGFUSE_*`. The expanded values are masked in check results, so in `result.json`, the report and repair prompts | Exact-match replacement of values of 3 characters or more; a transformed copy (encoded, split) is not matched | `verification/checks.py: secret_allowed`, `redact`, `CheckResult.redacted` |
 | Password fields | The value shown for `input[type=password]` is masked in the accessibility tree | Only that input type | `observer/playwright.py: _mask_password_values` |
 | Secret scan | Before a run, warns about an env file git does not ignore and about secrets in committed files. Before a push, scans the staged change and does not push on a hit | Pattern based; it reports and, apart from the push, does not block | `riskscan.py: scan_project`, `crew/reviewer.py: secret_kind`, `github/handoff.py: hand_off` |
-| `.env` loading | Contexer reads the nearest `.env` and the project's `.env`. Only the names it reads go into its own environment: provider keys and their endpoints, `CONTEXER_*` (`CONTEXER_TEST_*` too), `OPENROUTER_*`, a few model names and the GitHub token. Every other name goes to the app's own processes alone, so a `.env` that came with a checkout cannot name a program for Contexer to start (`PLAYWRIGHT_NODEJS_PATH`, `BROWSER`, `EDITOR`, `PAGER`) or move a home folder. A name `[auth]` uses is read by the sign-in from there. Names that steer git, proxies, certificates, interpreters, traces and `CONTEXER_HOME` are refused outright | The values are not put in a prompt by Contexer. The keys, `CONTEXER_TEST_*` and the GitHub token are inherited by the coding agent (minus the token) and by the app (see Limits) | `config/project.py: load_env_file`, `file_may_set` |
+| `.env` loading | Contexer reads the nearest `.env` and the project's `.env`. Only the names it reads go into its own environment: provider keys and their endpoints, `CONTEXER_*` (`CONTEXER_TEST_*` too), `OPENROUTER_*`, a few model names, the GitHub token, and what the coding agent reads for a provider of its own: a name ending in `_API_KEY`, `_AUTH_TOKEN` or `_ORG_ID`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_REGION`, and `<X>_RESOURCE_NAME` together with `<X>_API_KEY` from the same file. Every other name goes to the app's own processes alone, so a `.env` that came with a checkout cannot name a program for Contexer to start (`PLAYWRIGHT_NODEJS_PATH`, `BROWSER`, `EDITOR`, `PAGER`) or move a home folder. A name `[auth]` uses is read by the sign-in from there. Names that steer git, proxies, certificates, interpreters, traces and `CONTEXER_HOME` are refused outright | The values are not put in a prompt by Contexer. The keys, `CONTEXER_TEST_*` and the GitHub token are inherited by the coding agent (minus the token) and by the app (see Limits) | `config/project.py: load_env_file`, `file_may_set` |
 
 The server log is masked the same way as each line is recorded
 (`appserver/devserver.py: DevServer._record`), so `server.log`, the tail in
@@ -272,8 +272,10 @@ The agent's environment is yours without the repository tokens
 without a hosting agent session's variables (`agents/claude_code.py: agent_env`).
 Every other variable you exported is passed on, including every model key.
 From a `.env` it gets only the names Contexer reads: the model keys and
-`CONTEXER_TEST_*`, not the app's own settings and not another `[auth]` name
-(`config/project.py: file_may_set`). The dependency install, the dev server
+`CONTEXER_TEST_*`, and every name ending in `_API_KEY`, `_AUTH_TOKEN` or
+`_ORG_ID` (a key for a provider of the agent's own; a key of the app's with
+such a name reaches the agent too), not the app's other settings and not
+another `[auth]` name (`config/project.py: file_may_set`). The dependency install, the dev server
 and the reset command get your environment minus repository tokens, a hosting
 agent session's variables, `LANGFUSE_*`, and the keys and choices saved by
 `contexer setup` (`procutil.py: child_env`, `config/user.py: from_user_settings`);

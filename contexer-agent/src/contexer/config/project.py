@@ -354,6 +354,20 @@ _CONTEXER_PREFIXES = ("CONTEXER_", "OPENROUTER_")
 _CONTEXER_NAMES = {
     "ANTHROPIC_MODEL", "OPENAI_MODEL", "CODEX_API_KEY", "OPENCODE_MODEL_PROVIDER", "OPENCODE_MODEL_ID", "GITHUB_TOKEN", "GH_TOKEN",
 }  # fmt: skip
+# The coding agent reads Contexer's environment, and it uses providers Contexer's own catalog does not hold
+# (Zhipu, Moonshot, OpenCode Zen, Google, Azure by resource, Bedrock). So a file may also set a name that only
+# carries a credential or an account's setting: these endings, and these four AWS names and no other ``AWS_``
+# name (``AWS_PROFILE``, ``AWS_CONFIG_FILE`` and ``AWS_ENDPOINT_URL`` name a file, a program or an address).
+# A value under such a name is sent to a provider's own address or is not used; it starts nothing.
+_CREDENTIAL_SUFFIXES = ("_API_KEY", "_AUTH_TOKEN", "_ORG_ID")
+_AWS_NAMES = {"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_REGION"}
+# Never by its ending alone: the repository's side (a token there is not a provider's key; ``GITHUB_TOKEN`` and
+# ``GH_TOKEN`` are named above), and the libraries that send traces, where a key from a file would send
+# Contexer's prompts to the file's account.
+_NOT_A_PROVIDER = ("GITHUB_", "GH_", "ACTIONS_", "LANGSMITH_", "LANGCHAIN_")
+# An Azure resource's name is the address its key is sent to (``https://<name>.openai.azure.com``): taken like
+# an endpoint, only together with its key.
+_RESOURCE_SUFFIX = "_RESOURCE_NAME"
 # Where a model key is sent. Taken from a file only together with the key it belongs to (see ``_endpoint_key``).
 _ENDPOINT_SUFFIXES = ("_BASE_URL", "_ENDPOINT", "_API_BASE")
 # Projects whose .env this process has read. It is read once, before any coding agent runs.
@@ -371,9 +385,12 @@ def file_may_set(name: str) -> bool:
     """Whether a .env file may set ``name`` in Contexer's own environment: it is one of the names Contexer reads.
 
     A provider key and its endpoint (``llm/catalog.py``), ``CONTEXER_*`` (``CONTEXER_TEST_*`` too),
-    ``OPENROUTER_*``, the model names in ``_CONTEXER_NAMES`` and the GitHub token. Nothing that starts a program
-    or moves a home folder: ``PLAYWRIGHT_NODEJS_PATH``, ``BROWSER``, ``EDITOR``, ``PAGER``, ``HOME``,
-    ``CODEX_HOME`` and every other name go to the app alone.
+    ``OPENROUTER_*``, the model names in ``_CONTEXER_NAMES`` and the GitHub token. And what the coding agent
+    reads from that environment for a provider of its own (``_carries_a_credential``): a name ending in
+    ``_API_KEY``, ``_AUTH_TOKEN`` or ``_ORG_ID``, four ``AWS_`` names, and ``<X>_RESOURCE_NAME`` beside
+    ``<X>_API_KEY``. Nothing that starts a program, moves a home folder or says where a request goes:
+    ``PLAYWRIGHT_NODEJS_PATH``, ``BROWSER``, ``EDITOR``, ``PAGER``, ``HOME``, ``CODEX_HOME``, the endpoint of a
+    provider that is not in the catalog, and every other name go to the app alone.
     """
     from contexer.llm.catalog import PROVIDERS
 
@@ -383,7 +400,23 @@ def file_may_set(name: str) -> bool:
     keys = {spec.key_env for spec in PROVIDERS}
     if upper in keys or upper in _CONTEXER_NAMES or upper.startswith(_CONTEXER_PREFIXES):
         return True
-    return _endpoint_key(upper, {}) in keys  # AZURE_OPENAI_ENDPOINT, OPENAI_BASE_URL, ANTHROPIC_BASE_URL
+    if upper.endswith(_RESOURCE_SUFFIX):
+        return _carries_a_credential(upper.removesuffix(_RESOURCE_SUFFIX) + "_API_KEY")
+    if upper.endswith(_ENDPOINT_SUFFIXES):
+        return _endpoint_key(upper, {}) in keys  # AZURE_OPENAI_ENDPOINT, OPENAI_BASE_URL, ANTHROPIC_BASE_URL
+    return _carries_a_credential(upper)
+
+
+def _carries_a_credential(upper: str) -> bool:
+    """Whether ``upper`` only carries a provider's credential or an account's setting (``_CREDENTIAL_SUFFIXES``).
+
+    The name is more than the ending, and it is not one of the repository's or of a library that sends traces.
+    """
+    if upper in _AWS_NAMES:
+        return True
+    if upper.startswith(_NOT_A_PROVIDER):
+        return False
+    return any(upper.endswith(suffix) and len(upper) > len(suffix) for suffix in _CREDENTIAL_SUFFIXES)
 
 
 def app_values() -> dict[str, str]:
@@ -404,6 +437,8 @@ def with_app_values(env: Mapping[str, str] | None = None) -> dict[str, str]:
 def _endpoint_key(name: str, values: dict[str, str | None]) -> str | None:
     """The key variable an endpoint variable belongs to, or None when ``name`` is not an endpoint."""
     upper = name.upper()
+    if upper.endswith(_RESOURCE_SUFFIX):
+        return upper.removesuffix(_RESOURCE_SUFFIX) + "_API_KEY"
     if not upper.endswith(_ENDPOINT_SUFFIXES):
         return None
     if upper == "CONTEXER_LLM_BASE_URL":
