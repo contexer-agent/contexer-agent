@@ -2,6 +2,67 @@
 
 ## Unreleased
 
+## 0.10.0 — 2026-12-08
+
+This release fixes five security problems found by an audit of 0.9.2. If you run the issue workflow, read the
+first entry: a workflow with one job may stop until you change it. Workflows written by an earlier
+`contexer init` name the actions at `@main`; change that line to `@v0.10.0` to move with releases.
+
+### Security
+
+- **In GitHub Actions, a build no longer runs the coding agent beside a token that can push
+  (GHSA-xxrm-f8cp-6hrj).** Code the agent writes runs as the same user as Contexer and can read the job's token
+  from Contexer's environment. `contexer issue build` without `--hand-over`, and `contexer run --pr` /
+  `--issue`, now stop before anything is approved or spent when any token of the job can push, or when GitHub
+  does not say. The terminal, the job summary and the issue say how to go on: run `contexer init --issues`
+  again for the two-job workflow, or set `hand-over: "true"` and add a job with the `issue/publish` action. To
+  keep one job on purpose, set `allow-write-token: "true"` (`--allow-write-token`). Drafting is not affected,
+  and the workflow `contexer init --issues` has written since 0.7.0 already has two jobs.
+- **The snapshot git runs no filter driver and gets no repository token.** The agent can write to
+  `.contexer/shadow.git`, so its config is written again before each call and no attributes file is read: a
+  snapshot and a restore hold the bytes on disk whatever `.gitattributes` says.
+- **The push reads no git settings but the repository's own.** In Actions the calls that carry the token ignore
+  `~/.gitconfig` and the system file, use a fresh `HOME`, https only, no credential helper and no proxy a
+  setting names, and the token is sent only to a remote on `GITHUB_SERVER_URL`. No git call has a token in its
+  environment there.
+- **The issue jobs keep their own Chromium cache.** It is saved right after the install, under its own key and
+  under `$RUNNER_TEMP`, so a browser replaced during a build is not the one a gate run restores.
+- **A Playwright trace no longer keeps a password a check typed, and the Actions no longer upload traces
+  (GHSA-v826-2gcr-24cm).** A trace keeps what each step typed, every input's value and the requests with their
+  bodies and cookies. A check that signs in by its own steps, or a `"login": false` check of the sign-in form,
+  was traced when it failed, and both Actions uploaded the trace for anyone who can read the workflow run.
+  Such a check is now traced only with `--trace on`, and `action.yml` and `issue/action.yml` leave
+  `*.trace.zip` out of the evidence unless `upload-traces: "true"`.
+- **A change Contexer pushes no longer carries a workflow, and the files CI runs are named before anyone merges
+  (GHSA-vc64-v24f-q88x).** `contexer run --pr` and the one-job issue mode pushed whatever the agent changed.
+  They now refuse what the issue workflow's publish job refuses: a change under `.github/`, another contract, a
+  link or a submodule is committed locally and not pushed, and the note says why. The rules and the secret scan
+  read everything that would be pushed, commits the agent made itself and files it staged included. Both
+  hand-offs name the changed files CI runs (package scripts, dependencies, lockfiles, build files, test
+  configuration, local actions) at the top of the pull request and on the issue.
+- **The issue workflow no longer recommends a personal token.** With one on the publish job, the push and the
+  pull request start the repository's own workflows, which run the agent's unreviewed change with its secrets.
+  Keep the job's own token; to run CI on such a pull request, read the change, then close and reopen it, and
+  keep the secrets that matter behind an environment with required reviewers.
+- **A project's `.env` sets only the names Contexer reads (GHSA-q948-j2rr-fgr5).** A `.env` in a checkout could
+  set `PLAYWRIGHT_NODEJS_PATH`, `BROWSER`, `EDITOR` or `HOME` and so start a program in commands that run no
+  project code, such as `contexer doctor`. Contexer's own environment now takes from the file only provider
+  keys and their endpoints (names ending in `_API_KEY`, `_AUTH_TOKEN`, `_ORG_ID`, the four AWS credential
+  names, the catalogue's endpoints), `CONTEXER_*` and `OPENROUTER_*`. Every other value still reaches your app,
+  and no longer reaches Contexer, the coding agent's shell or Playwright's driver.
+- **Control characters in text from outside are shown, never sent to the terminal (GHSA-6qmp-qj4f-95j2).** An
+  issue, a page, the coding agent or a log could carry `ESC` sequences that redrew the screen the checks are
+  approved from. Issue text now loses its control characters except newline and tab, and whatever a command
+  prints shows them as stand-ins (`␛`, `\x9b`). `contexer runs show --diff` does the same in a terminal; into a
+  pipe or a file the diff is unchanged.
+
+### Changed
+
+- **`contexer init` writes the workflows with the actions at the release tag, not `@main`.** A workflow at
+  `@main` ran every merge to Contexer's main branch in your CI on its next run. New workflows name the tag of
+  the Contexer that wrote them (`@v0.10.0`); move to a later release by changing that line.
+- **A browser driver that cannot start says what Playwright said**, not `KeyError: 'playwright'`.
+
 ### Added
 
 - **`contexer update` updates Contexer to the newest release.** It asks pypi.org for the newest
