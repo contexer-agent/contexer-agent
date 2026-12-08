@@ -103,7 +103,7 @@ A `contexer run "GOAL" --pr`, end to end:
 
 | Package | Responsibility |
 | --- | --- |
-| `cli/` | The commands. `term.py` is the shared terminal design; `run_cli`, `gate_cli` (verify, replay, contract), `issue_cli`, `setup_cli` (setup, models), `doctor_cli`, `demo_cli`, `init_cli`, `runs_cli` (runs, runs prune, restore), `bench_cli` |
+| `cli/` | The commands. `term.py` is the shared terminal design; `run_cli`, `gate_cli` (verify, replay, contract), `issue_cli`, `setup_cli` (setup, models), `doctor_cli`, `demo_cli`, `init_cli`, `runs_cli` (runs, runs prune, restore), `bench_cli`, `update_cli` |
 | `contract/` | `Contract` model, canonical hash, approval, file store |
 | `verification/` | The check language (`checks.py`), the Playwright runner (`runner.py`), the verifier (`verifier.py`), result models |
 | `observer/` | Page observation: ARIA snapshot, password masking, Chromium status |
@@ -2084,7 +2084,7 @@ the help.
 | Get started | `setup`, `demo`, `doctor`, `init` |
 | Build and prove | `test`, `run`, `verify`, `contract` (`draft`, `list`, `show`, `approve`), `runs` (`prune`), `restore`, `mcp` |
 | CI and GitHub | `replay`, `issue` (`draft`, `build`, `event`) |
-| More | `models`, `bench` |
+| More | `models`, `bench`, `update` |
 
 ### Terminal design (`cli/term.py`)
 
