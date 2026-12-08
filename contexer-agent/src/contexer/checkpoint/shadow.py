@@ -11,15 +11,24 @@ its work tree, so it:
 Restoring never deletes ignored files (``.env``, ``node_modules``): they are
 never part of a snapshot. Files created after the snapshot that are *not*
 ignored are removed, which is what makes a revert a real revert.
+
+The repository is a folder in the project, so the coding agent can write to it.
+Before each git call its settings are put back to Contexer's own, and no
+attributes file is read: a filter driver an attribute names is a program git
+would run on every file, and its output would be what the snapshot holds.
 """
 
 from __future__ import annotations
 
 import contextlib
 import fnmatch
+import functools
 import os
 import re
+import shutil
 import subprocess
+import tempfile
+import time
 from pathlib import Path
 
 from contexer.procutil import REPOSITORY_TOKENS, run_to_the_end
@@ -125,6 +134,7 @@ class ShadowRepo:
     def __init__(self, project_dir: str | Path) -> None:
         self.work_tree = Path(project_dir).resolve()
         self.git_dir = self.work_tree / SHADOW_DIR
+        self._format = "sha1"  # the object format, as `git init` chose it (`_seal`)
 
     # -- public API ---------------------------------------------------------------
 
@@ -232,11 +242,7 @@ class ShadowRepo:
 
         ensure_contexer_dir(self.work_tree)  # keeps shadow.git out of the user's repo
         self._git("init", "--quiet")
-        # Byte-exact snapshots: no line-ending conversion on restore.
-        self._git("config", "core.autocrlf", "false")
-        self._git("config", "core.safecrlf", "false")
-        self._git("config", "core.longpaths", "true")
-        self._git("config", "gc.auto", "0")
+        self._seal()  # Contexer's own settings (`_SETTINGS`): byte-exact snapshots, no automatic gc
         exclude = self.git_dir / "info" / "exclude"
         exclude.parent.mkdir(parents=True, exist_ok=True)
         exclude.write_text("\n".join(DEFAULT_EXCLUDES) + "\n", encoding="utf-8")
@@ -342,16 +348,69 @@ class ShadowRepo:
         inside = [f":(glob)**/{folder}/**" for folder in TOOL_LEFTOVERS]
         self._git("rm", "--cached", "-r", "--force", "--quiet", "--ignore-unmatch", "--", *inside)
 
-    def _git(self, *args: str) -> str:
-        env = dict(os.environ)
+    def _seal(self) -> None:
+        """Put the snapshot repository's settings back to Contexer's own, before git reads them.
+
+        A setting written there can name a program (a filter driver), include another file, hide a file
+        from every later snapshot, or keep a restore from writing files back. What `git init` found out
+        about the file system and the formats it chose are kept, as checked values (``_found_by_init``);
+        nothing else is. ``info/attributes`` would assign a filter, and ``commondir`` would send git to
+        another repository's settings: both are removed. Seen in GHSA-xxrm-f8cp-6hrj.
+        """
+        settings = self.git_dir / "config"
+        try:
+            current = settings.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            current = ""
+        found = _found_by_init(current)
+        self._format = found.get("objectformat", "sha1")
+        wanted = _settings_text(found)
+        if current != wanted or settings.is_symlink():
+            _replace(settings, wanted)
+        for planted in ("info/attributes", "commondir", "config.worktree"):
+            _remove(self.git_dir / planted)
+
+    def _env(self) -> dict[str, str]:
+        """The environment of the snapshot git: the person's, without the repository's tokens."""
+        env = {name: value for name, value in os.environ.items() if name not in REPOSITORY_TOKENS}
         env.update(_IDENTITY)
         env["GIT_DIR"] = str(self.git_dir)
         env["GIT_WORK_TREE"] = str(self.work_tree)
         env.pop("GIT_INDEX_FILE", None)
+        env.pop("GIT_ATTR_SOURCE", None)  # where attributes come from is given on the command line (`_no_filters`)
+        env["GIT_ATTR_NOSYSTEM"] = "1"  # the system's attributes file: hosted runners give the agent sudo
+        env["GIT_NO_REPLACE_OBJECTS"] = "1"  # a ref under refs/replace/ would make git read other objects than a snapshot's
+        return env
+
+    def _no_filters(self, env: dict[str, str]) -> list[str]:
+        """What keeps git from running a filter driver: no attribute, from any file, names one.
+
+        Git 2.41 and later read the project's `.gitattributes` from a tree that is named, here the empty one.
+        An older git reads them from the files, so each filter any setting defines is given no program.
+        """
+        if _attributes_from_a_tree():
+            return [f"--attr-source={_EMPTY_TREE.get(self._format, _EMPTY_TREE['sha1'])}"]
+        try:
+            proc = run_to_the_end(
+                ["git", *_NO_PROGRAMS, "config", "-z", "--name-only", "--get-regexp", r"^filter\."],
+                cwd=self.work_tree, env=env, capture_output=True, timeout=60,
+            )  # fmt: skip
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise SnapshotError(f"git config failed: {exc}") from exc
+        names = {key[len("filter.") : key.rindex(".")] for key in proc.stdout.decode("utf-8", errors="replace").split("\0") if key.count(".") >= 2}
+        return [arg for name in sorted(names) for key in ("clean=", "smudge=", "process=", "required=false") for arg in ("-c", f"filter.{name}.{key}")]
+
+    def _git(self, *args: str) -> str:
+        made = (self.git_dir / "HEAD").is_file()
+        if made:
+            self._seal()
+        env = self._env()
+        # The person's own attributes file (`~/.config/git/attributes` when none is set) is not read either.
+        sealed = ["-c", f"core.attributesFile={os.devnull}", *(self._no_filters(env) if made else ())]
         try:
             # Ctrl+C in the terminal must not end a git that is putting files back (procutil.run_to_the_end).
             proc = run_to_the_end(
-                ["git", *_NO_PROGRAMS, *args],
+                ["git", *_NO_PROGRAMS, *sealed, *args],
                 cwd=self.work_tree,
                 env=env,
                 capture_output=True,
@@ -438,13 +497,95 @@ def _named(paths: list[str]) -> str:
 
 # The snapshot repository is a folder in the project, so the coding agent can write to it. These settings, given
 # on the command line, win over anything written into its config: no hook, no file-system monitor and
-# no signing program is ever started by a snapshot, a diff or a restore.
+# no signing program is ever started by a snapshot, a diff or a restore. Filter drivers: `ShadowRepo._no_filters`.
 _NO_PROGRAMS = (
     "-c", f"core.hooksPath={os.devnull}",
     "-c", "core.fsmonitor=false",
     "-c", "commit.gpgSign=false",
     "-c", "core.pager=cat",
 )  # fmt: skip
+
+# The empty tree, by object format. Read as the source of attributes, it assigns none.
+_EMPTY_TREE = {
+    "sha1": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+    "sha256": "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321",
+}
+_TRUE = frozenset({"true", "yes", "on", "1"})
+_FALSE = frozenset({"false", "no", "off", "0"})
+# What `git init` finds out about the file system and writes into the settings. A value an agent changes can
+# only be wrong, never name a program, so each is kept as true or false.
+_FOUND_BY_INIT = ("filemode", "symlinks", "ignorecase", "precomposeunicode")
+_FORMATS = {"objectformat": ("sha1", "sha256"), "refstorage": ("files", "reftable")}
+# Contexer's own: byte-exact snapshots (no line-ending conversion), long paths on Windows, no automatic gc.
+_SETTINGS = (("bare", "false"), ("logallrefupdates", "true"), ("autocrlf", "false"), ("safecrlf", "false"), ("longpaths", "true"))
+
+
+def _found_by_init(text: str) -> dict[str, str]:
+    """From a settings file: the values `git init` chose (``_FOUND_BY_INIT``, ``_FORMATS``), each checked."""
+    found: dict[str, str] = {}
+    section = ""
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line.startswith("["):
+            section = line.split("]", 1)[0].strip("[ \t").lower()  # `[filter "x"]` is a section of another name
+            continue
+        if "=" not in line or line.startswith(("#", ";")):
+            continue
+        key, value = (part.strip().strip('"').lower() for part in line.split("=", 1))
+        if section == "core" and key in _FOUND_BY_INIT and value in _TRUE | _FALSE:
+            found[key] = "true" if value in _TRUE else "false"
+        elif section == "extensions" and value in _FORMATS.get(key, ()):
+            found[key] = value
+    return found
+
+
+def _settings_text(found: dict[str, str]) -> str:
+    """The snapshot repository's whole settings file: Contexer's own, with what ``_found_by_init`` kept."""
+    formats = [(key, found[key]) for key in _FORMATS if key in found]
+    core = [("repositoryformatversion", "1" if formats else "0"), *((k, found[k]) for k in _FOUND_BY_INIT if k in found), *_SETTINGS]
+    lines = ["[core]", *(f"\t{k} = {v}" for k, v in core), "[gc]", "\tauto = 0"]
+    if formats:
+        lines += ["[extensions]", *(f"\t{k} = {v}" for k, v in formats)]
+    return "\n".join(lines) + "\n"
+
+
+def _replace(path: Path, text: str) -> None:
+    """Make ``path`` a file that holds ``text``, without following a link an agent left there."""
+    handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=".contexer-")
+    with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as file:
+        file.write(text)
+    for attempt in range(5):
+        try:
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path)
+            os.replace(temporary, path)
+            return
+        except OSError as exc:  # on Windows a git that reads the file at that moment holds it open
+            if attempt == 4:
+                Path(temporary).unlink(missing_ok=True)
+                raise SnapshotError(f"{path} could not be written: {exc}") from exc
+            time.sleep(0.05)
+
+
+def _remove(path: Path) -> None:
+    try:
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+        else:
+            path.unlink(missing_ok=True)
+    except OSError as exc:
+        raise SnapshotError(f"{path} could not be removed: {exc}") from exc
+
+
+@functools.cache
+def _attributes_from_a_tree() -> bool:
+    """Whether this git can read attributes from a named tree (``--attr-source``, git 2.41 and later)."""
+    try:
+        out = subprocess.run(["git", "--version"], capture_output=True, text=True, timeout=30).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    found = re.search(r"(\d+)\.(\d+)", out)
+    return found is not None and (int(found[1]), int(found[2])) >= (2, 41)
 
 
 def _as_pattern(path: str) -> str:

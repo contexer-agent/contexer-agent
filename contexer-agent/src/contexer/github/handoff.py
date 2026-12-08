@@ -29,7 +29,7 @@ import os
 import re
 import subprocess
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -41,7 +41,8 @@ from contexer.contract.store import AUTOMATIC_APPROVAL, CONTEXER_DIR, CONTRACTS_
 from contexer.crew.reviewer import found_by, holds_pull_request, prescan
 from contexer.crew.triage import MOVE_LABELS
 from contexer.evidence.screenshots import CheckScreenshot, check_screenshots
-from contexer.github.api import GitHubClient, GitHubError, github_token, repo_of
+from contexer.github.api import GitHubClient, GitHubError, github_token, repo_of, repository_tokens
+from contexer.github.runs_in_ci import CiFile, runs_in_ci
 from contexer.procutil import REPOSITORY_TOKENS, run_to_the_end
 
 if TYPE_CHECKING:
@@ -71,6 +72,9 @@ class HandoffPlan:
     base: str  # the branch the work starts from
     remote: str | None
     repo: str | None  # owner/name on GitHub
+    # The commit the checkout was on before any agent ran. The agent has a shell and can commit: what is
+    # handed over is read against this commit, never against wherever HEAD is by then.
+    start: str
     # The repository's settings and hooks as they were before any agent ran (see ``_git_state``).
     git_state: dict[str, str] = field(default_factory=dict)
     # What was seen while planning that does not stop the run and that the person should read before it starts.
@@ -101,7 +105,8 @@ def plan_handoff(project: str | Path) -> HandoffPlan:
     if top is None:
         raise HandoffError(f"{project} is not in a git repository; `git init` and commit it, or run without --pr")
     root = Path(top).resolve()
-    if _git(root, "rev-parse", "--verify", "--quiet", "HEAD") is None:
+    start = _git(root, "rev-parse", "--verify", "--quiet", "HEAD")
+    if not start:
         raise HandoffError("the repository has no commits yet; commit the project first, so the pull request has a base")
     base = _git(root, "symbolic-ref", "--quiet", "--short", "HEAD")
     if base is None:
@@ -116,10 +121,42 @@ def plan_handoff(project: str | Path) -> HandoffPlan:
     remotes = (_git(root, "remote") or "").split()
     remote = "origin" if "origin" in remotes else (remotes[0] if remotes else None)
     repo = repo_of(root, remote) if remote else None
-    plan = HandoffPlan(project=project, root=root, base=base, remote=remote, repo=repo, git_state=_git_state(root))
+    plan = HandoffPlan(project=project, root=root, base=base, remote=remote, repo=repo, start=start, git_state=_git_state(root))
     if remote is not None:
         plan.warnings += _base_on_remote(plan, remote)
     return plan
+
+
+def write_token_exposed(client: GitHubClient | None, *, allowed: bool) -> str | None:
+    """What a coding agent would reach in this job, or None when it reaches no token that can push.
+
+    GHSA-xxrm-f8cp-6hrj. The agent's processes run as the same user as Contexer, so they can read Contexer's
+    environment and the token in it (``/proc/<pid>/environ`` on Linux): taking the token out of the agent's own
+    environment is not enough. So the agent does not run in a job whose token can push, unless the workflow says
+    it wants that (``allowed``). Only GitHub Actions is asked. When GitHub does not say whether the token can push,
+    it counts as able to: a job that builds and publishes pushes with that very token.
+
+    Every token in the environment is asked (``CONTEXER_GITHUB_TOKEN``, ``GITHUB_TOKEN``, ``GH_TOKEN``), not only
+    the one Contexer would use, which ``client`` holds: the agent's code reads them all, so a read-only token
+    under the first name does not make a write token under another one safe.
+    """
+    if allowed or client is None or os.environ.get("GITHUB_ACTIONS") != "true":
+        return None
+    answers = [client.can_push()]
+    others = repository_tokens()[1:]  # the first is the one ``client`` was made with (``github_token``)
+    for token in others:
+        if True in answers:
+            break
+        with GitHubClient(client.repo, token, api_url=client.api_url) as other:
+            answers.append(other.can_push())
+    if all(answer is False for answer in answers):
+        return None
+    can = "can push to the repository" if True in answers else "may be able to push to the repository (GitHub did not say it cannot)"
+    which = "A token in this job's environment" if others else "This job's token"
+    return (
+        f"{which} {can}, and the coding agent would run in this job. Code it writes can read that token, "
+        "then push, comment and edit issues and pull requests with it."
+    )
 
 
 def _base_on_remote(plan: HandoffPlan, remote: str) -> list[str]:
@@ -135,7 +172,7 @@ def _base_on_remote(plan: HandoffPlan, remote: str) -> list[str]:
     """
     base, ref = plan.base, f"refs/heads/{plan.base}"
     push = f"`git push -u {remote} {base}`"
-    listed = _git(plan.root, *_NO_HOOKS, *_push_auth(plan), "ls-remote", "--heads", remote, ref, tokens=True)
+    listed = _to_remote(plan, *_NO_HOOKS, "ls-remote", "--heads", remote, ref, timeout=30)
     if listed is None:
         return [
             f"Could not ask {remote} whether it has the branch {base} (no network, or no access to it), so that was not "
@@ -172,6 +209,15 @@ def hand_off(
     screenshots: bool = False,
 ) -> Handoff | None:
     """Commit the run's changes to a new branch, push it and open a pull request. None if nothing changed.
+
+    A pushed branch can start the repository's workflows, with its secrets, before anyone reads it. So what
+    ``patch_problems`` refuses in a patch (a file under ``.github/``, a contract other than the approved one, a
+    link) is committed on the local branch and not pushed, as a change that adds a secret is. The files CI runs
+    (``runs_in_ci.py``) are named in the note and in the pull request.
+
+    What is read is everything the push would add to the commit the run started from (``plan.start``): the
+    commits the agent made itself, each one, and the whole index, not only the files the run recorded. The
+    agent has a shell: it can `git commit` a workflow, or `git add -f` a file the run never watched.
 
     With ``screenshots``, one screenshot per check is pushed to a branch of its own and shown in the pull
     request. It is asked for, never the default: they show the app's data to whoever can read the repository.
@@ -223,8 +269,26 @@ def hand_off(
         _git_or_fail(plan.root, *quiet, "add", "--all", "--", *paths)
     except HandoffError as exc:
         raise HandoffError(f"{exc}\n{_back_to_base(plan, branch, quiet)}") from exc
-    # What is scanned is what is staged, all of it. The diff a run keeps is cut to size, and a lockfile alone can fill it.
-    staged = _git(plan.root, "diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-color", "--", *paths, timeout=120)
+    # What is scanned is the whole index against the commit the run started from, all of it: the commit below takes
+    # the whole index. The diff a run keeps is cut to size, and a lockfile alone can fill it.
+    staged = _git(plan.root, "diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-color", plan.start, "--", timeout=120)
+    # Read back from the index, path by path, as publish_patch reads a patch: the same rules for what may be pushed.
+    entries = _staged_entries(plan.root, plan.start)
+    # The commits the agent made are pushed with the branch, so each is read too: one can add what a later one removes.
+    own = _own_commits(plan.root, plan.start)
+    if own is not None and own.count:
+        one = own.count == 1
+        note += (
+            f"The agent made {own.count} commit{'' if one else 's'} of its own during the run; {'it is' if one else 'they are'} "
+            f"on the branch, and what was read before the push includes {'it' if one else 'them'}. "
+        )
+        if staged is not None:
+            staged = f"{staged}\n{own.diff}"
+    in_history = [(mode, path) for mode, _blob, path in own.entries] if own is not None else []
+    now_staged = [(mode, path) for mode, _blob, path in entries or []]
+    refused = list(dict.fromkeys(patch_problems(now_staged + in_history, contract_file)))
+    ci_files = runs_in_ci([(path, mode == _DELETED) for mode, path in now_staged], _reader(plan.root, base=plan.start))
+    note += _ci_note(ci_files)
     automatic = contract.approval is not None and contract.approval.by == AUTOMATIC_APPROVAL
     flaky = flaky_checks(outcome)
     held = holds_pull_request(outcome.review) or automatic or bool(flaky)
@@ -248,21 +312,32 @@ def hand_off(
     if plan.remote is None:
         return Handoff(branch, commit, False, None, False, not succeeded, note + "The repository has no remote to push to.")
     # A draft is still a push. Whatever the outcome, a change that adds a secret stays on this machine.
-    if staged is None:
+    if staged is None or entries is None or own is None:
         return Handoff(
             branch, commit, False, None, False, True,
             note + f"Not pushed: the change could not be read back to scan it for secrets. The work is committed on the local "
             f"branch {branch}; look it over and push it yourself.",
         )  # fmt: skip
+    # So does a workflow or another contract: a pushed workflow runs with the repository's secrets, unread.
+    if refused:
+        more = f" and {len(refused) - 3} more" if len(refused) > 3 else ""
+        return Handoff(
+            branch, commit, False, None, False, True,
+            note + f"Not pushed: {'; '.join(refused[:3])}{more}. A pushed workflow runs with the repository's secrets, "
+            "and the contracts are what later pull requests are held to. The work is committed on the local branch "
+            f"{branch}; read it, then push it yourself.",
+        )  # fmt: skip
     leaked = [n for n in prescan(staged) if n.category == "security" and n.severity == "high"]
     if leaked:
-        where = ", ".join(f"{_in_project(n.file, prefix)}:{n.line}" if n.line else _in_project(n.file, prefix) for n in leaked[:3])
+        # Once each: a line that a commit of the agent's added and that is still there is found in both readings.
+        places = dict.fromkeys(f"{_in_project(n.file, prefix)}:{n.line}" if n.line else _in_project(n.file, prefix) for n in leaked)
+        where = ", ".join(list(places)[:3])
         return Handoff(
             branch, commit, False, None, False, True,
             note + f"Not pushed: the change adds what looks like a secret ({where}). The work is committed on the local "
             f"branch {branch}. Remove the secret (and revoke it if it is real), amend the commit, then push it yourself.",
         )  # fmt: skip
-    pushed = _git(plan.root, *quiet, *_push_auth(plan), "push", "--quiet", "--set-upstream", plan.remote, branch, timeout=180, tokens=True)
+    pushed = _to_remote(plan, *quiet, "push", "--quiet", "--set-upstream", plan.remote, branch, timeout=180)
     if pushed is None:
         return Handoff(
             branch, commit, False, None, False, not succeeded,
@@ -293,7 +368,14 @@ def hand_off(
             title=_title(outcome, contract),
             head=branch,
             base=plan.base,
-            body=pull_request_body(outcome, contract, issue=issue, intent=_intent(plan.project, outcome), screenshots=shown),
+            body=pull_request_body(
+                outcome,
+                contract,
+                issue=issue,
+                intent=_intent(plan.project, outcome),
+                screenshots=shown,
+                ci_files=ci_files,
+            ),
             draft=not succeeded,
         )
     except GitHubError as exc:
@@ -377,7 +459,8 @@ def _unchanged_or_fail(plan: HandoffPlan, outcome: RunOutcome, contract: Contrac
 MAX_PATCH_BYTES = 5_000_000
 # What a published change may hold: files, and files that can be run. A deletion has no mode. Not a
 # symbolic link (120000) and not a submodule (160000): each makes a path mean something other than its content.
-_FILE_MODES = frozenset({"100644", "100755", "000000"})
+_DELETED = "000000"
+_FILE_MODES = frozenset({"100644", "100755", _DELETED})
 # The index refuses the names Windows and macOS read as ``.git``, whatever system applies the patch.
 _STRICT_NAMES = ("-c", "core.protectNTFS=true", "-c", "core.protectHFS=true")
 
@@ -404,9 +487,11 @@ def make_patch(plan: HandoffPlan, outcome: RunOutcome, contract: Contract) -> by
         index = Path(scratch) / "index"
         _raw_or_fail(plan.root, "read-tree", "HEAD", index=index)
         _raw_or_fail(plan.root, "add", "--all", "--", *paths, index=index)
+        # Against the commit the run started from, which is what the other job checks out: a patch against HEAD
+        # would not apply there once the agent has committed something itself. That job reads all of it.
         patch = _raw_or_fail(
             plan.root, "diff", "--cached", "--binary", "--full-index", "--no-renames", "--no-ext-diff", "--no-textconv",
-            "--no-color", "HEAD", "--", *paths, index=index,
+            "--no-color", plan.start, "--", index=index,
         )  # fmt: skip
     return patch or None
 
@@ -494,6 +579,8 @@ def publish_patch(
                 f"the change was not pushed: it adds what looks like a secret ({where}). Revoke it if it is real; the change is in "
                 "this workflow run's artifact for whoever takes it from here."
             )
+        ci_files = runs_in_ci([(path, mode == _DELETED) for mode, _blob, path in entries], _reader(plan.root, index))
+        ci_note = _ci_note(ci_files)  # for the issue's comment, beside the pull request
         tree = _raw_or_fail(plan.root, "write-tree", index=index).decode().strip()
 
     # Text for a commit message: the run's id is the other job's word, and a line break in it would add a trailer.
@@ -506,12 +593,13 @@ def publish_patch(
     branch = _free_branch(plan, f"contexer/{contract.id}")
     # Pushed by its id: no local branch, no checkout, and no hook of the repository.
     ref = f"{commit}:refs/heads/{branch}"
-    if _git(plan.root, *_NO_HOOKS, *_push_auth(plan), "push", "--quiet", plan.remote, ref, timeout=180, tokens=True) is None:
+    if _to_remote(plan, *_NO_HOOKS, "push", "--quiet", plan.remote, ref, timeout=180) is None:
         raise HandoffError(f"`git push {plan.remote} {branch}` failed, so there is no pull request")
     compare = f"https://github.com/{plan.repo}/compare/{plan.base}...{branch}?expand=1"
     token = github_token()
     if token is None:
-        return Handoff(branch, commit, True, compare, False, not succeeded, "No GitHub token; open the pull request from the link.")
+        no_token = "No GitHub token; open the pull request from the link."
+        return Handoff(branch, commit, True, compare, False, not succeeded, ci_note + no_token)
     factory = client_factory or (lambda repo, tok: GitHubClient(repo, tok))
     client = factory(plan.repo, token)
     try:
@@ -519,14 +607,16 @@ def publish_patch(
             title=_title(outcome, shown),
             head=branch,
             base=plan.base,
-            body=pull_request_body(outcome, shown, issue=issue, intent=intent),
+            body=pull_request_body(outcome, shown, issue=issue, intent=intent, ci_files=ci_files),
             draft=not succeeded,
         )
     except GitHubError as exc:
-        return Handoff(branch, commit, True, compare, False, not succeeded, f"Opening the pull request failed: {exc}")
+        failed = f"Opening the pull request failed: {exc}"
+        return Handoff(branch, commit, True, compare, False, not succeeded, ci_note + failed)
     finally:
         client.close()
-    return Handoff(branch, commit, True, str(pull.get("html_url") or compare), True, bool(pull.get("draft", not succeeded)))
+    url = str(pull.get("html_url") or compare)
+    return Handoff(branch, commit, True, url, True, bool(pull.get("draft", not succeeded)), ci_note)
 
 
 def _raw_entries(raw: bytes) -> list[tuple[str, str, str]]:
@@ -538,6 +628,57 @@ def _raw_entries(raw: bytes) -> list[tuple[str, str, str]]:
         if len(parts) >= 5:
             entries.append((parts[1], parts[3], path.encode("utf-8", errors="surrogateescape").decode("utf-8", errors="replace")))
     return entries
+
+
+def _staged_entries(root: Path, start: str) -> list[tuple[str, str, str]] | None:
+    """What the checkout's whole index changes against the commit ``start``, as ``_raw_entries``. None if git could not say."""
+    raw = _git_raw(root, "diff-index", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", start, "--")
+    return _raw_entries(raw.stdout) if raw is not None and raw.returncode == 0 else None
+
+
+@dataclass
+class _OwnCommits:
+    """The commits on the checkout that the run did not start from: a coding agent made them with its shell."""
+
+    count: int = 0
+    entries: list[tuple[str, str, str]] = field(default_factory=list)  # every path any of them changes, as ``_raw_entries``
+    diff: str = ""  # what each of them changes, for the secret scan
+
+
+def _own_commits(root: Path, start: str) -> _OwnCommits | None:
+    """What the commits made since ``start`` change, each against its parents. None if git could not say.
+
+    The difference between ``start`` and the index does not show a file that one commit adds and a later one
+    removes, and the push sends both commits. A merge is read against each of its parents.
+    """
+    listed = _git(root, "rev-list", f"{start}..HEAD", "--", timeout=60)
+    if listed is None:
+        return None
+    found = _OwnCommits(count=len(listed.split()))
+    for commit in listed.split():
+        raw = _git_raw(
+            root, "diff-tree", "-r", "-m", "--root", "--no-commit-id", "--raw", "-z", "--no-renames", "--no-abbrev", commit, "--"
+        )
+        if raw is None or raw.returncode != 0:
+            return None
+        found.entries += _raw_entries(raw.stdout)
+    if found.count:
+        log = ("log", "-p", "-m", "--format=", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color")
+        diff = _git(root, *log, f"{start}..HEAD", "--", timeout=120)
+        if diff is None:
+            return None
+        found.diff = diff
+    return found
+
+
+def _reader(root: Path, index: Path | None = None, base: str = "HEAD") -> Callable[[str, bool], bytes | None]:
+    """Reads a file as ``base`` has it (``after`` False) or as the index has it (True). None when it is not there."""
+
+    def read(path: str, after: bool) -> bytes | None:
+        found = _git_raw(root, "cat-file", "blob", f":0:{path}" if after else f"{base}:{path}", index=index)
+        return found.stdout if found is not None and found.returncode == 0 else None
+
+    return read
 
 
 def _approved_contract(root: Path, blob: str) -> Contract | None:
@@ -583,7 +724,7 @@ def _push_screenshots(plan: HandoffPlan, shots: list[CheckScreenshot], branch: s
     if not made:
         return False
     ref = f"{made}:refs/heads/{branch}"
-    return _git(plan.root, *_NO_HOOKS, *_push_auth(plan), "push", "--quiet", plan.remote or "", ref, timeout=180, tokens=True) is not None
+    return _to_remote(plan, *_NO_HOOKS, "push", "--quiet", plan.remote or "", ref, timeout=180) is not None
 
 
 def flaky_checks(outcome: RunOutcome) -> list[str]:
@@ -620,6 +761,7 @@ def pull_request_body(
     issue: int | None = None,
     intent: IntentSpec | None = None,
     screenshots: Screenshots | None = None,
+    ci_files: Sequence[CiFile] = (),
 ) -> str:
     final = outcome.final
     decision = final.decision if final is not None else None
@@ -667,6 +809,7 @@ def pull_request_body(
             "⚠️ **The checks were approved automatically (`--yes`).** Nobody read them before the work was built "
             "against them. Read the definition of done below as carefully as the code: a check can pass for the wrong reason.",
         ]
+    lines += _ci_lines(ci_files)
     left_out = contract.unchecked_lines()
     if left_out:
         # Next to "all checks proven": the checks are not the whole goal.
@@ -762,6 +905,52 @@ def _earlier_lines(final: RunResult | None) -> list[str]:
         lines += [f"- ❔ {_md(described.get(label, label))} (`{_code(label)}`)" for label in final.decision.stale]
         lines.append("")
     return lines
+
+
+def _ci_lines(files: Sequence[CiFile], limit: int = 20) -> list[str]:
+    """The files of the change that CI runs (``runs_in_ci.py``), near the top of the pull request's body."""
+    if not files:
+        return []
+    lines = [
+        "",
+        "⚠️ **This change edits files that CI runs.** A workflow that installs, builds or tests this branch runs "
+        "them with the secrets it holds, so read them before such a workflow runs, and before this is merged:",
+        "",
+    ]
+    lines += [f"- {_ci_item(found)}" for found in files[:limit]]
+    return lines + ([f"- and {len(files) - limit} more"] if len(files) > limit else [])
+
+
+def _ci_note(files: Sequence[CiFile], limit: int = 8) -> str:
+    """The same, as a sentence of the hand-over's note: the issue's comment and the terminal show it."""
+    if not files:
+        return ""
+    listed = ", ".join(_ci_item(found, brief=True) for found in files[:limit])
+    more = f" and {len(files) - limit} more" if len(files) > limit else ""
+    return (
+        f"This change edits files that CI runs: {listed}{more}. A workflow that runs on this branch runs them with its "
+        "secrets; read them first. "
+    )
+
+
+def _ci_item(found: CiFile, brief: bool = False, limit: int = 10) -> str:
+    """One file: in the body ``package.json`` (dependency manifest), adds or changes: package scripts ``pretest``;
+    briefly, for the note, package.json (package scripts pretest; dependencies left-pad). Names a change wrote
+    are shown as code in the body, and plain in the note (``Handoff`` makes the note plain)."""
+    tick = "" if brief else "`"
+
+    def names(listed: tuple[str, ...]) -> str:
+        shown = ", ".join(f"{tick}{_code(name)[:100]}{tick}" for name in listed[:limit])
+        return shown + (f" and {len(listed) - limit} more" if len(listed) > limit else "")
+
+    parts = [f"package scripts {names(found.scripts)}"] if found.scripts else []
+    parts += [f"dependencies {names(found.dependencies)}"] if found.dependencies else []
+    path = f"{tick}{_code(found.path)[:200]}{tick}"
+    if brief:
+        said = "; ".join(parts) or ("deleted" if found.deleted else "")
+        return f"{path} ({said})" if said else path
+    what = f"{found.kind}, deleted" if found.deleted else found.kind
+    return f"{path} ({what})" + (f", adds or changes: {'; '.join(parts)}" if parts else "")
 
 
 def _screenshot_lines(screens: Screenshots) -> list[str]:
@@ -944,21 +1133,92 @@ def _branch_taken(plan: HandoffPlan, branch: str) -> bool:
         return True
     if plan.remote is None:
         return False
-    return bool(_git(plan.root, *_NO_HOOKS, *_push_auth(plan), "ls-remote", "--heads", plan.remote, branch, timeout=60, tokens=True))
+    return bool(_to_remote(plan, *_NO_HOOKS, "ls-remote", "--heads", plan.remote, branch, timeout=60))
 
 
 def _push_auth(plan: HandoffPlan) -> list[str]:
-    """In Actions, push with the token directly.
+    """In Actions, push with the token directly, when the remote is the repository on the Actions server.
 
     The issue workflow checks out without persisted credentials, so the coding agent finds no token in
-    .git/config; only this push uses one.
+    .git/config; only this push uses one. A remote elsewhere (ssh with a deploy key, a folder) is
+    reached with its own credentials, and the token is not given to it.
     """
-    token = github_token() if os.environ.get("GITHUB_ACTIONS") == "true" and plan.repo else None
+    token = github_token() if os.environ.get("GITHUB_ACTIONS") == "true" and plan.repo and plan.remote else None
     if token is None:
         return []
+    server = _server()
+    remote = f"remote.{plan.remote}"
+    url = _git(plan.root, "config", "--local", "--get", f"{remote}.pushurl") or _git(plan.root, "config", "--local", "--get", f"{remote}.url") or ""
+    if not url.lower().startswith(server.lower() + "/"):
+        return []
     basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
-    server = os.environ.get("GITHUB_SERVER_URL", "https://github.com").rstrip("/")
     return ["-c", f"http.{server}/.extraheader=AUTHORIZATION: basic {basic}"]
+
+
+def _server() -> str:
+    return os.environ.get("GITHUB_SERVER_URL", "https://github.com").rstrip("/")
+
+
+def _to_remote(plan: HandoffPlan, *args: str, timeout: float = 60) -> str | None:
+    """Git that talks to the remote (``ls-remote``, ``push``). What it printed, or None if it failed.
+
+    When Contexer gives the token itself (``_push_auth``), git reads no settings but the repository's own,
+    and those are checked before the hand-off (``_unchanged_or_fail``). The coding agent could write the
+    user's ``~/.gitconfig`` (in Actions, the runner's): a proxy there, or a rewrite of the server's address
+    to a transport that runs a program, would have taken the token. So: no global or system settings, a
+    home folder of its own, https alone, no credential helper, no proxy but the one Contexer was started
+    with, and no repository token in the environment: the token is on this one command line only.
+
+    Otherwise git runs with the settings and credentials of whoever started Contexer. In Actions that is a
+    remote elsewhere (ssh with a deploy key, a folder): its global settings are still read, because that is
+    where a deploy key's ``core.sshCommand`` and address rewrites are set, and the call gets no repository
+    token at all (``_git_env``), so a program a planted setting names finds nothing it could not already read.
+    """
+    auth = _push_auth(plan)
+    if not auth:
+        return _git(plan.root, *args, timeout=timeout, tokens=True)
+    scheme = "http" if _server().lower().startswith("http://") else "https"  # GitHub Enterprise Server may serve plain http
+    allowed = [f"protocol.{name}.allow={'always' if name == scheme else 'never'}" for name in _TRANSPORTS]
+    # The global settings, where actions/checkout marks the workspace safe (in a container another user owns it),
+    # are not read: the repository Contexer already works in is named here instead.
+    settings = (*_SEALED_PUSH, *allowed, f"http.proxy={_proxy_of_the_environment(scheme)}", f"safe.directory={plan.root.as_posix()}")
+    sealed = [arg for setting in settings for arg in ("-c", setting)]
+    with tempfile.TemporaryDirectory(prefix="contexer-git-home-") as home:
+        env = {k: v for k, v in os.environ.items() if k not in REPOSITORY_TOKENS}
+        env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", HOME=home, XDG_CONFIG_HOME=home, GIT_TERMINAL_PROMPT="0")
+        try:
+            out = subprocess.run(
+                ["git", *sealed, *auth, *args],
+                cwd=str(plan.root), env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
+            )  # fmt: skip
+        except (OSError, subprocess.SubprocessError):
+            return None
+    return out.stdout.strip() if out.returncode == 0 else None
+
+
+# Given on the command line, so they win over the repository's own settings too. `protocol.allow` alone would
+# lose to a `protocol.<name>.allow` written anywhere, so each transport is named (`_to_remote`).
+_SEALED_PUSH = (
+    f"core.hooksPath={os.devnull}",
+    "core.fsmonitor=false",
+    "credential.helper=",
+    "http.sslVerify=true",
+    "protocol.allow=never",
+)
+_TRANSPORTS = ("https", "http", "ext", "fd", "file", "ssh", "git")
+
+
+def _proxy_of_the_environment(scheme: str) -> str:
+    """The proxy git would take from Contexer's own environment for ``scheme``, or '' for none.
+
+    Given as ``http.proxy`` it wins over a proxy in any settings file, and an empty one turns proxies off.
+    The environment is the job's: what the agent's code runs cannot change it.
+    """
+    names = ("https_proxy", "HTTPS_PROXY") if scheme == "https" else ("http_proxy",)
+    for name in (*names, "all_proxy", "ALL_PROXY"):
+        if os.environ.get(name):
+            return os.environ[name]
+    return ""
 
 
 def _identity(root: Path) -> list[str]:
@@ -1080,6 +1340,14 @@ def _run_git(cwd: Path, args: tuple[str, ...], timeout: float, *, tokens: bool =
 
 
 def _git_env(tokens: bool) -> dict[str, str]:
-    env = {k: v for k, v in os.environ.items() if tokens or k not in REPOSITORY_TOKENS}
+    """The environment for git. The repository tokens stay only for a call to the remote on a person's machine.
+
+    There a credential helper may read one (``gh auth setup-git`` reads ``GH_TOKEN``). In Actions the token is
+    given on the command line when the remote is the repository (``_to_remote``); a remote elsewhere (ssh with a
+    deploy key, a folder) has no use for it, and that call reads the job's global git settings, which the coding
+    agent could have written: a program named there would have found the token in its environment.
+    """
+    keep = tokens and os.environ.get("GITHUB_ACTIONS") != "true"
+    env = {k: v for k, v in os.environ.items() if keep or k not in REPOSITORY_TOKENS}
     env["GIT_TERMINAL_PROMPT"] = "0"  # never wait on a password prompt nobody sees
     return env

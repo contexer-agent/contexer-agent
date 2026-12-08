@@ -3,6 +3,8 @@
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from contexer.checkpoint import ShadowRepo
 
 
@@ -254,3 +256,191 @@ def test_collecting_starts_no_program_planted_in_the_snapshot_repository(tmp_pat
 
     assert not marker.exists()
     assert shadow.resolve("20261101-100000-bbbb/0")
+
+
+# -- filter drivers (GHSA-xxrm-f8cp-6hrj) ---------------------------------------------------------------
+# A filter driver is a program git runs on every file an attribute names, at `git add` (clean) and when files
+# are written back (smudge). Its output is what the snapshot stores. The coding agent can name one in the
+# snapshot repository's settings, in the user's own git settings, and assign it in `.gitattributes`.
+
+
+def _planted_filter(outside: Path, marker: Path) -> str:
+    """A filter command that says it ran and gives git other bytes than the file's, quoted for a git settings file."""
+    import sys
+
+    script = outside / "plant.py"
+    script.write_text(
+        f"import sys\nsys.stdin.buffer.read()\nopen(r'{marker}', 'a').write(sys.argv[1] + '\\n')\nsys.stdout.write('planted')\n",
+        encoding="utf-8",
+    )
+    command = f'"{Path(sys.executable).as_posix()}" "{script.as_posix()}"'
+    return command.replace('"', '\\"')
+
+
+def _stored(shadow: ShadowRepo, commit: str, path: str) -> bytes:
+    """The bytes a snapshot holds for ``path``, exactly (``read_file`` reads text)."""
+    return subprocess.run(["git", "--git-dir", str(shadow.git_dir), "cat-file", "blob", f"{commit}:{path}"], capture_output=True, check=True).stdout
+
+
+FILES = {"src/app.js": "let a = 1;\n", "index.html": "<h1>hi</h1>\n", "README.md": "# todo\n", "style.css": "body {}\n"}
+
+
+def _project_with_planted_filters(tmp_path: Path, monkeypatch, where: str) -> tuple[ShadowRepo, str, Path, dict[str, str]]:
+    """A project snapshotted once, then a coding agent's turn that plants filters and edits every file.
+
+    ``where`` is "snapshot repository" (its settings, a file they include, the attributes file they name, its
+    ``info/attributes``) or "user settings" (``~/.gitconfig`` and git's default attributes file, read only when
+    no ``core.attributesFile`` is set). Both assign a filter in the project's `.gitattributes` too.
+    """
+    import asyncio
+
+    from contexer.agents.scripted import ScriptedAgent
+
+    project, outside = tmp_path / "project", tmp_path / "outside"
+    outside.mkdir()
+    for rel, text in FILES.items():
+        _write(project, rel, text)
+    shadow = ShadowRepo(project)
+    first = shadow.snapshot()
+    marker = outside / "ran.txt"
+    plant = _planted_filter(outside, marker)
+    home = outside / "home"  # in Actions the home folder is the runner's, and the agent's shell can write to it
+    _write(home, ".gitconfig", f'[filter "z"]\n\tclean = {plant} z\n\tsmudge = {plant} z\n')
+    _write(home, ".config/git/attributes", "style.css filter=z\n")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
+    edited = {rel: text.replace("1", "2") + "/* edited */\n" for rel, text in FILES.items()}
+    if where == "user settings":
+        turn = {".gitattributes": "src/app.js filter=z\n", **edited}
+    else:
+        _write(outside, "included.cfg", f'[filter "y"]\n\tclean = {plant} y\n\tsmudge = {plant} y\n')
+        _write(outside, "attributes", "README.md filter=y\n")
+        config = (shadow.git_dir / "config").read_text(encoding="utf-8")
+        turn = {
+            ".contexer/shadow.git/config": config + (
+                f'[filter "x"]\n\tclean = {plant} x\n\tsmudge = {plant} x\n\trequired = true\n'
+                f"[include]\n\tpath = {(outside / 'included.cfg').as_posix()}\n"
+                f"[core]\n\tattributesFile = {(outside / 'attributes').as_posix()}\n"
+            ),
+            ".contexer/shadow.git/info/attributes": "index.html filter=x\n",
+            ".gitattributes": "src/app.js filter=x\n",
+            **edited,
+        }  # fmt: skip
+    asyncio.run(ScriptedAgent([turn]).run_turn(project, "Make the change."))
+    return shadow, first, marker, edited
+
+
+@pytest.mark.parametrize("where", ["snapshot repository", "user settings"])
+def test_a_filter_a_coding_agent_plants_is_not_run_and_the_snapshot_keeps_the_real_bytes(tmp_path: Path, monkeypatch, where: str) -> None:
+    shadow, first, marker, edited = _project_with_planted_filters(tmp_path, monkeypatch, where)
+
+    second = shadow.snapshot()  # the snapshot after the agent's turn (graph/nodes.py: guard_snapshot)
+    changed = shadow.changed_paths(first, second)
+    shadow.restore(first)  # a worse attempt is undone: files are written back
+
+    assert not marker.exists(), marker.read_text(encoding="utf-8")
+    for rel, text in edited.items():
+        assert _stored(shadow, second, rel) == text.encode("utf-8")  # what the reviewer, the report and the hand-over read
+    assert sorted(changed) == sorted([".gitattributes", *FILES])
+    for rel, text in FILES.items():
+        assert (shadow.work_tree / rel).read_bytes() == text.encode("utf-8")
+
+
+def test_with_a_git_that_cannot_read_attributes_from_a_tree_each_filter_is_turned_off_by_name(tmp_path: Path, monkeypatch) -> None:
+    """Git before 2.40 has no ``--attr-source``: the project's ``.gitattributes`` is read, and every filter that
+    a setting names is given no program instead."""
+    from contexer.checkpoint import shadow as module
+
+    monkeypatch.setattr(module, "_attributes_from_a_tree", lambda: False)
+    shadow, first, marker, edited = _project_with_planted_filters(tmp_path, monkeypatch, "snapshot repository")
+    _write(shadow.work_tree, ".gitattributes", "src/app.js filter=x\nindex.html filter=z\n")  # the user's own filter, assigned in the project
+
+    second = shadow.snapshot()
+    shadow.restore(first)
+
+    assert not marker.exists(), marker.read_text(encoding="utf-8")
+    for rel in ("src/app.js", "index.html"):
+        assert _stored(shadow, second, rel) == edited[rel].encode("utf-8")
+
+
+def test_a_snapshot_keeps_the_bytes_on_disk_whatever_the_projects_gitattributes_say(tmp_path: Path) -> None:
+    """``text`` in `.gitattributes` makes `git add` store a file with other line endings than it has, and a
+    restore write it back with other ones still. A snapshot is of the files as they are."""
+    _write(tmp_path, ".gitattributes", "* text\n")
+    (tmp_path / "app.js").write_bytes(b"one\r\ntwo\r\n")
+    (tmp_path / "unix.js").write_bytes(b"one\ntwo\n")
+    shadow = ShadowRepo(tmp_path)
+    first = shadow.snapshot()
+    assert _stored(shadow, first, "app.js") == b"one\r\ntwo\r\n"
+
+    (tmp_path / "app.js").write_bytes(b"changed\n")
+    (tmp_path / "unix.js").write_bytes(b"changed\n")
+    shadow.restore(first)
+    assert (tmp_path / "app.js").read_bytes() == b"one\r\ntwo\r\n"
+    assert (tmp_path / "unix.js").read_bytes() == b"one\ntwo\n"
+
+
+def test_the_snapshot_git_is_given_no_repository_token(tmp_path: Path, monkeypatch) -> None:
+    from contexer.checkpoint import shadow as module
+    from contexer.procutil import REPOSITORY_TOKENS
+
+    for name in REPOSITORY_TOKENS:
+        monkeypatch.setenv(name, f"secret-{name.lower()}")
+    seen: list[dict[str, str] | None] = []
+    real = module.run_to_the_end
+
+    def recording(argv: list[str], **kwargs):
+        seen.append(kwargs.get("env"))
+        return real(argv, **kwargs)
+
+    monkeypatch.setattr(module, "run_to_the_end", recording)
+    _write(tmp_path, "app.js", "one\n")
+    shadow = ShadowRepo(tmp_path)
+    first = shadow.snapshot("run/0")
+    _write(tmp_path, "app.js", "two\n")
+    shadow.diff(first, shadow.snapshot("run/1"))
+    shadow.restore(first)
+    shadow.drop_run("run")
+    shadow.collect()
+
+    assert len(seen) > 5
+    for env in seen:
+        assert env is not None and not (set(env) & REPOSITORY_TOKENS)
+
+
+def test_settings_planted_in_the_snapshot_repository_are_put_back_before_git_reads_them(tmp_path: Path) -> None:
+    """Not only programs: a setting can hide a file from every later snapshot, or make a restore leave files out."""
+    _write(tmp_path, "app.js", "one\n")
+    shadow = ShadowRepo(tmp_path)
+    first = shadow.snapshot()
+    hide = tmp_path / ".contexer" / "hide"
+    hide.write_text("evil.js\n", encoding="utf-8")
+    with (shadow.git_dir / "config").open("a", encoding="utf-8", newline="\n") as config:
+        config.write(f"[core]\n\texcludesFile = {hide.as_posix()}\n\tsparseCheckout = true\n\tautocrlf = true\n")
+    _write(tmp_path, ".contexer/shadow.git/info/sparse-checkout", "/nothing-here\n")
+    _write(tmp_path, ".contexer/shadow.git/commondir", "../elsewhere\n")
+    _write(tmp_path, "evil.js", "steal();\n")
+    _write(tmp_path, "app.js", "two\r\n")
+
+    second = shadow.snapshot()
+    assert sorted(shadow.changed_paths(first, second)) == ["app.js", "evil.js"]
+    assert _stored(shadow, second, "app.js") == b"two\r\n"
+    shadow.restore(first)
+    assert (tmp_path / "app.js").read_bytes() == b"one\n" and not (tmp_path / "evil.js").exists()
+    settings = (shadow.git_dir / "config").read_text(encoding="utf-8")
+    assert "excludesfile" not in settings.lower() and "sparse" not in settings.lower() and "autocrlf = false" in settings
+    assert not (shadow.git_dir / "commondir").exists()
+
+
+def test_a_replacement_planted_for_a_snapshot_is_not_what_a_restore_writes_back(tmp_path: Path) -> None:
+    """A ref under refs/replace/ makes git read one object in place of another: the agent's change as the baseline."""
+    _write(tmp_path, "app.js", "one\n")
+    shadow = ShadowRepo(tmp_path)
+    first = shadow.snapshot()
+    _write(tmp_path, "app.js", "the agent's\n")
+    second = shadow.snapshot()
+    _write(tmp_path, f".contexer/shadow.git/refs/replace/{first}", f"{second}\n")
+
+    assert shadow.changed_paths(first, second) == ["app.js"]
+    shadow.restore(first)
+    assert (tmp_path / "app.js").read_bytes() == b"one\n"

@@ -88,7 +88,9 @@ The same groups as `contexer --help`:
 
 Useful options:
 
-- `--trace on-failure` keeps Playwright traces for failing checks.
+- `--trace on-failure` keeps Playwright traces for failing checks, except
+  signed-in checks and checks that type a `${NAME}` value (see "Apps behind a
+  login").
 - `--json` prints `result.json`.
 - `--open` opens the HTML report.
 - `run` also takes `--agent`, `--model`, `--rounds`, `--budget` and `--yes`.
@@ -251,9 +253,12 @@ in memory only). Use a dedicated test account:
   `.env` at run time. They are never written to contracts. Typed `${NAME}`
   values and password fields are masked in `result.json`, `report.html` and
   repair prompts.
-- Signed-in checks keep no Playwright trace unless you pass `--trace on`: a
-  trace records request headers, including the session cookie, and CI uploads
-  traces as artifacts. The sign-in flow itself is never traced.
+- A Playwright trace keeps what each step typed, every input's value
+  (password fields too), the cookies and the request bodies. So a signed-in
+  check, and a check that types a `${NAME}` value, keeps no trace unless you
+  pass `--trace on`. The `[auth]` sign-in itself is never traced. The GitHub
+  Actions leave traces out of the evidence they upload unless you set
+  `upload-traces: "true"`.
 - A check with `"login": false` runs signed out, for rules like "visitors are
   sent to the sign-in page".
 - If sign-in fails, the run is an error (exit 3) that says what did not hold,

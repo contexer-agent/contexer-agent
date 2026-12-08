@@ -544,8 +544,10 @@ def _needs_install(project_dir: Path) -> bool:
 
 
 def command_env() -> dict[str, str]:
-    """The environment a project command gets: the person's own, without anything named like a credential."""
-    env = {name: value for name, value in without_agent_session(dict(os.environ)).items() if not _SECRET_NAME.search(name)}
+    """The environment a project command gets: the person's own and the project's .env, without anything named like a credential."""
+    from contexer.config.project import with_app_values
+
+    env = {name: value for name, value in without_agent_session(with_app_values()).items() if not _SECRET_NAME.search(name)}
     env["CI"] = "1"  # test runners that watch for changes by default run once instead
     env["NO_COLOR"] = "1"  # what a command prints is quoted in a note and in a prompt: text, not colour codes
     env.pop("FORCE_COLOR", None)

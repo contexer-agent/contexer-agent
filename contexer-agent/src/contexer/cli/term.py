@@ -8,6 +8,8 @@
   encode them.
 - Summaries are aligned key–value blocks.
 - Long waits show a live line with the elapsed time, so a run never looks stuck.
+- Text from outside (an issue, a page, an agent, a log) is shown, never obeyed: its control characters
+  print as visible stand-ins (``inert``), and its markup prints as text (``escape``).
 """
 
 from __future__ import annotations
@@ -21,7 +23,7 @@ from typing import Any
 
 from rich.console import Console, RenderableType
 from rich.live import Live
-from rich.markup import escape
+from rich.markup import escape as _escape_markup
 from rich.padding import Padding
 from rich.spinner import Spinner
 from rich.table import Table
@@ -47,6 +49,41 @@ def _encodable(char: str) -> bool:
         return True
     except (UnicodeEncodeError, LookupError):
         return False
+
+
+# Every control character but tab and newline: C0, DEL and C1. A terminal obeys them: ESC sequences move
+# the cursor, erase lines and, where OSC 52 is allowed, write the clipboard. Rich passes ESC and C1 through.
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def inert(text: str) -> str:
+    """``text`` with its control characters shown, not obeyed (GHSA-6qmp-qj4f-95j2).
+
+    A C0 control is shown as its Unicode control picture (``␛`` for ESC) and DEL as ``␡``. A C1 control has
+    no picture, so it is shown as its code (``\\x9b``), and so is every control where the terminal cannot
+    encode the pictures. Newline and tab stay, and a Windows line end is a newline.
+    """
+    if not _CONTROL.search(text):
+        return text
+    pictures = _encodable("␛")
+
+    def shown(found: re.Match[str]) -> str:
+        code = ord(found[0])
+        if pictures and code < 0x20:
+            return chr(0x2400 + code)
+        if pictures and code == 0x7F:
+            return "␡"
+        return f"\\x{code:02x}"
+
+    return _CONTROL.sub(shown, text.replace("\r\n", "\n"))
+
+
+def escape(text: str) -> str:
+    """``text`` for Rich markup: its control characters shown (``inert``) and its own markup shown as text.
+
+    Every value a command puts into markup goes through here, not through ``rich.markup.escape`` alone.
+    """
+    return _escape_markup(inert(text))
 
 
 def mark(kind: str) -> str:
@@ -219,9 +256,9 @@ class Activity:
     def __rich__(self) -> RenderableType:
         elapsed = int(time.monotonic() - self.started)
         text = Text.assemble(
-            (self.label, ""),
+            (inert(self.label), ""),
             (f" · {elapsed // 60}:{elapsed % 60:02d}", "dim"),
-            (f" · {self.detail}" if self.detail else "", "dim"),
+            (f" · {inert(self.detail)}" if self.detail else "", "dim"),
         )
         return Spinner("dots", text=text, style="dim")
 

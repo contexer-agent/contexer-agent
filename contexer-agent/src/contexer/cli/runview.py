@@ -38,13 +38,13 @@ from typing import Any
 
 from rich.console import Console, Group, RenderableType
 from rich.live import Live
-from rich.markup import escape
 from rich.padding import Padding
 from rich.spinner import Spinner
 from rich.table import Table
 from rich.text import Text
 
 from contexer.cli import term
+from contexer.cli.term import escape
 from contexer.graph.context import RunEvent
 
 # Checks shown one per line before the rest are counted; the ones that failed always come first.
@@ -129,6 +129,9 @@ class RunView:
     # -- events ---------------------------------------------------------------------------------
 
     def handle(self, event: RunEvent) -> None:
+        # Page text, the agent's words and the app's log are in events: their control characters are shown,
+        # never sent to the terminal. The block is made of Text, which does not go through ``escape``.
+        event = RunEvent(event.kind, term.inert(event.message), _inert(event.data), event.at)
         self._ahead = max(self._ahead, event.at - (time.monotonic() - self._started))
         data = event.data
         kind = event.kind
@@ -500,6 +503,19 @@ class _Block:
 
     def __rich__(self) -> RenderableType:
         return self.view.live_block()
+
+
+def _inert(value: Any) -> Any:
+    """``value`` with every string in it inert (``term.inert``), however deep: an event's data is plain values."""
+    if isinstance(value, str):
+        return term.inert(value)
+    if isinstance(value, dict):
+        return {key: _inert(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_inert(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_inert(item) for item in value)
+    return value
 
 
 def _cut(text: str, room: int) -> str:

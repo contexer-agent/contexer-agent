@@ -1,9 +1,11 @@
 """A small GitHub REST client for issues, pull requests and comments.
 
-The token comes from ``CONTEXER_GITHUB_TOKEN`` (a personal or app token, so
-the pull requests Contexer opens in Actions trigger other workflows), then
-``GITHUB_TOKEN`` or ``GH_TOKEN``, else from the GitHub CLI's own login
-(``gh auth token``), so a developer who already uses ``gh`` needs nothing more.
+The token comes from ``CONTEXER_GITHUB_TOKEN``, then ``GITHUB_TOKEN`` or
+``GH_TOKEN``, else from the GitHub CLI's own login (``gh auth token``), so a
+developer who already uses ``gh`` needs nothing more. In Actions the job's own
+token is the safe one: what it pushes and opens starts no workflow. A personal
+or app token starts the repository's workflows on the agent's unreviewed
+change, with its secrets (docs/architecture.md, section 17).
 """
 
 from __future__ import annotations
@@ -24,8 +26,19 @@ class GitHubError(Exception):
     """GitHub could not be reached, or refused the request."""
 
 
+_TOKEN_NAMES = ("CONTEXER_GITHUB_TOKEN", "GITHUB_TOKEN", "GH_TOKEN")
+
+
+def repository_tokens() -> list[str]:
+    """Every distinct GitHub token in the environment, the one :func:`github_token` returns first.
+
+    Contexer uses the first. A process started beside Contexer can read all of them.
+    """
+    return list(dict.fromkeys(value for name in _TOKEN_NAMES if (value := os.environ.get(name))))
+
+
 def github_token() -> str | None:
-    token = os.environ.get("CONTEXER_GITHUB_TOKEN") or os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+    token = next(iter(repository_tokens()), None)
     if token:
         return token
     gh = shutil.which("gh")

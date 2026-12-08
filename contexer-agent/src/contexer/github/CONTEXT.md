@@ -10,6 +10,7 @@ Group: Reporting (`docs/decisions/0004-where-code-lives.md`).
 | `api.py` | `GitHubClient`: a small REST client for issues, pull requests and comments. `github_token()` finds the token |
 | `status.py` | `post_status()` and the Actions job summary for a gate decision. "Needs action" is reported as `failure` |
 | `handoff.py` | `plan_handoff()` and `hand_off()`: a branch, one commit and a pull request whose description carries the evidence |
+| `runs_in_ci.py` | `runs_in_ci()`: the changed files CI runs (manifests, lockfiles, package scripts, build files, local actions), named in the pull request and on the issue |
 | `issues.py` | The issue flow's text: commands (`/contexer draft`, `approve`, `answer`), the discussion, the goal read from an issue |
 
 ## Inputs
@@ -31,13 +32,20 @@ Group: Reporting (`docs/decisions/0004-where-code-lives.md`).
 - Only `/contexer approve` from a person with write access, checked through the API, approves a contract.
 - A run whose checks all passed opens a ready pull request; any other with changes opens a draft. A passing run
   with a high-severity security note is a draft too.
-- The commit holds only the files the run changed and the approved contract. Screenshots are pushed only when asked.
+- The commit stages only the files the run changed and the approved contract. Screenshots are pushed only when asked.
+- A pushed branch can start the repository's CI with its secrets, unread. Both hand-offs refuse what `patch_problems`
+  refuses (`.github/`, another contract) and name the files CI runs. `hand_off` reads all the push adds to
+  `HandoffPlan.start` (the commit before any agent ran): the whole index and each commit the agent made itself.
 - `plan_handoff()` checks what it can before the agent starts, so a run never spends its budget first.
 - No secret in a log, a comment or a commit.
+- In Actions no coding agent runs beside a token that can push (`write_token_exposed` asks every token in the
+  environment, `api.repository_tokens`), unless the workflow asks:
+  code it writes could read the token from Contexer's environment. A git call that carries the token goes through
+  `_to_remote`: no global or system settings, https only. In Actions no git call has a token in its environment.
 
 ## Tests
 
-`tests/test_github_status.py`, `tests/test_handoff.py`, `tests/test_handoff_evidence.py`,
+`tests/test_github_status.py`, `tests/test_handoff.py`, `tests/test_handoff_ci.py`, `tests/test_handoff_evidence.py`,
 `tests/test_handoff_inert.py`, `tests/test_handoff_patch.py`, `tests/test_phase4_handoff.py`,
 `tests/test_issue_flow.py`, `tests/test_issue_handover.py`, `tests/test_issue_hardening.py`,
-`tests/test_issue_text.py`. Reference: `docs/architecture.md`.
+`tests/test_issue_text.py`, `tests/test_write_token.py`. Reference: `docs/architecture.md`.

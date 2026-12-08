@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import copy
 import logging
-import os
 import re
 import time
 import weakref
@@ -300,9 +299,11 @@ class CheckRunner:
             storage_state=cast(Any, storage_state) if signed_in else None,
         )
         await context.add_init_script(_PENDING_TIMERS_SCRIPT)
-        # A trace records request headers, so a signed-in check's trace holds the session
-        # cookie; CI uploads traces as artifacts. Only an explicit --trace on records them.
-        tracing = self.trace != "off" and artifacts_dir is not None and (not signed_in or self.trace == "on")
+        # A trace keeps what each step typed, every input's value in its snapshots, and the requests with their
+        # headers and bodies: a signed-in check's session cookie, and a ${NAME} value a check types to sign in
+        # by its own steps. CI uploads the run folder. Only an explicit --trace on records those checks.
+        nothing_secret = not signed_in and not check.secrets()
+        tracing = self.trace != "off" and artifacts_dir is not None and (nothing_secret or self.trace == "on")
         try:
             if tracing:
                 await context.tracing.start(screenshots=True, snapshots=True)
@@ -401,10 +402,13 @@ class CheckRunner:
                 failed_step=f"${{{refused[0]}}} may not be used in a check: only {TEST_SECRET_PREFIX}* and the names in "
                 "[auth] of contexer.toml are read from the environment",
             ), None
-        missing = [name for name in check.secrets() if name not in os.environ]
+        from contexer.config.project import with_app_values  # a name [auth] uses may be set only in the project's .env
+
+        known = with_app_values()
+        missing = [name for name in check.secrets() if name not in known]
         if missing:
             return finish(False, failed_step=f"secret(s) not set: {', '.join(missing)} (set them in the environment or .env)"), None
-        secret_values.extend(os.environ[name] for name in check.secrets())
+        secret_values.extend(known[name] for name in check.secrets())
 
         try:
             page = await context.new_page()

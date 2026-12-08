@@ -13,9 +13,9 @@ import subprocess
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 
 from contexer.cli import term
+from contexer.cli.term import escape
 from contexer.contract import Contract, ContractError, ContractStore
 
 APPROVE_QUESTION = "Approve these checks as the definition of done?"
@@ -86,8 +86,9 @@ def _editor_argv(command: str) -> list[str]:
 def _edit_contract(console: Console, store: ContractStore, contract_id: str) -> Contract | None:
     """Open the contract's file in the person's editor. The edited contract, or None when there is none to show.
 
-    The editor is started as a program with the file as its last argument; nothing from the project is part
-    of the command. What comes back is read like any contract file, and one that is not this contract, or has
+    The editor is started as a program with the file as its last argument, and no shell reads the command. It
+    is the person's own ``VISUAL`` or ``EDITOR``: a project's .env cannot set either (``config/project.py:
+    file_may_set``). What comes back is read like any contract file, and one that is not this contract, or has
     no check that can be run, is put back as it was. An edit never approves: the question is asked again.
     """
     path = store.path_for(contract_id)

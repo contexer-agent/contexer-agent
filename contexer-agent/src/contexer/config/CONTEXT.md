@@ -29,9 +29,11 @@ Settings: the project's `contexer.toml`, the person's saved choices and the envi
 - Everything in `contexer.toml` is optional; detection fills the gaps.
 - Keys live in `~/.contexer/credentials.toml`, never in a project. The file is created owner-only on POSIX.
   A key is masked in output and never echoed.
-- `load_env_file` is the only `.env` loader. Names that steer git, proxies, certificates, interpreters or
-  `OTEL_` are refused from a file. An endpoint is taken only with its key from the same source, so a file cannot
-  send a saved key to another address.
+- `load_env_file` is the only `.env` loader. A file sets in Contexer's environment only the names Contexer
+  reads (`file_may_set`), and names that only carry a credential for the coding agent's provider (`_API_KEY`,
+  `_AUTH_TOKEN`, `_ORG_ID`, four `AWS_` names); every other name is kept for the app's own processes (`app_values`). Names that steer
+  git, proxies, certificates, interpreters, `OTEL_`, `LANGFUSE_` and `CONTEXER_HOME` are refused outright. An
+  endpoint is taken only with its key from the same source, so a file cannot send a saved key to another address.
 - A `.env` is read once, before any coding agent runs.
 - No secret in a prompt, log, transcript or commit (`CONTRIBUTING.md`, "Rules for the code").
 

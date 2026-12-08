@@ -21,7 +21,6 @@ from typing import Any
 import typer
 from pydantic import BaseModel, Field
 from rich.console import Console
-from rich.markup import escape
 from rich.padding import Padding
 from rich.pager import Pager, SystemPager
 from rich.table import Table
@@ -30,6 +29,7 @@ from rich.text import Text
 from contexer.checkpoint import ShadowRepo, SnapshotError
 from contexer.checkpoint.lock import RunLocked, run_lock
 from contexer.cli import term
+from contexer.cli.term import escape
 from contexer.cli.test_cli import is_interactive
 from contexer.contract.store import CONTEXER_DIR
 from contexer.crew.transcript import read_transcript
@@ -103,7 +103,7 @@ def _runs_table(rows: list[dict[str, Any]], project: Path, *, with_report: bool)
         table.add_column("report", no_wrap=True)
     for row in rows:
         style = _STYLE.get(row["outcome"], "yellow")
-        cells = [row["run_id"], row["kind"], f"[{style}]{escape(row['outcome'])}[/]", row["checks"], escape(row["detail"])]
+        cells = [escape(row["run_id"]), escape(row["kind"]), f"[{style}]{escape(row['outcome'])}[/]", escape(row["checks"]), escape(row["detail"])]
         table.add_row(*cells, *([escape(_from_project(row["report"], project))] if with_report else []))
     return table
 
@@ -503,7 +503,8 @@ def _attempt_diff(console: Console, project: Path, run: str, attempts: list[dict
 def _print_diff(console: Console, text: str, pager: Pager | None = None, colour: bool | None = None) -> None:
     """A diff: as it is into a pipe or a file, coloured and through the system pager in a terminal.
 
-    Lines are never wrapped or cut, so what is printed can be applied as a patch.
+    Lines are never wrapped or cut, so what is printed can be applied as a patch. In a terminal the agent's
+    control characters are shown, not obeyed (``term.inert``): `less -R` would pass them on.
     """
     if not console.is_terminal:
         console.out(text.rstrip("\n"), highlight=False)
@@ -514,11 +515,11 @@ def _print_diff(console: Console, text: str, pager: Pager | None = None, colour:
         # Without a PAGER, Windows pages with `more`, which prints colour codes as text.
         colour = os.name != "nt" or bool(os.environ.get("PAGER"))
     if not colour:
-        (pager or SystemPager()).show(text)
+        (pager or SystemPager()).show(term.inert(text))
         return
     shown = Text(no_wrap=True)
     for line in text.splitlines():
-        shown.append(line + "\n", style=_diff_style(line))
+        shown.append(term.inert(line) + "\n", style=_diff_style(line))
     with console.pager(pager, styles=True):
         console.print(shown, soft_wrap=True, highlight=False, end="")
 

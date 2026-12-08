@@ -14,12 +14,12 @@ from typing import TYPE_CHECKING, Literal
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 from rich.padding import Padding
 from rich.table import Table
 
 from contexer import __version__
 from contexer.cli import term
+from contexer.cli.term import escape
 from contexer.github.api import github_token
 from contexer.llm import discovery
 from contexer.llm.capabilities import ModelCapabilities, model_capabilities

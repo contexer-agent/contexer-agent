@@ -47,6 +47,26 @@ def test_characters_that_do_not_render_are_removed(hidden: str) -> None:
     assert visible_text(f"count{hidden} open{hidden} tasks") == "count open tasks"
 
 
+# Every C0 control but newline and tab, DEL, and every C1 control (GHSA-6qmp-qj4f-95j2).
+CONTROLS = [chr(n) for n in [*range(0x20), 0x7F, *range(0x80, 0xA0)] if chr(n) not in "\n\t"]
+
+
+def test_control_characters_are_removed_and_newlines_and_tabs_stay() -> None:
+    import unicodedata
+
+    shown = visible_text("Export" + "".join(CONTROLS) + "works\tnow\nsecond line")
+    assert not [ch for ch in shown if unicodedata.category(ch) == "Cc" and ch not in "\n\t"], repr(shown)
+    assert shown.startswith("Export") and "works\tnow" in shown and shown.endswith("second line")
+    # ESC would rewrite the screen the checks are approved from; what is left is the text GitHub shows.
+    assert visible_text('"Export works now\x1b[12A\x1b[J  1  fake"') == '"Export works now[12A[J  1  fake"'
+    assert visible_text("Line one\r\nLine two") == "Line one\nLine two"  # a Windows line end is still a line end
+
+
+def test_an_issue_goal_has_no_control_characters() -> None:
+    goal = issue_goal({"title": "Export\x1b]52;c;aGVsbG8=\x07 works", "body": 'Say "it all works now\x1b[2J\x9b1A" please'})
+    assert goal == 'Export]52;c;aGVsbG8= works\n\nSay "it all works now[2J1A" please'
+
+
 def test_emoji_and_text_in_other_scripts_stay_readable() -> None:
     text = "Zähler: 完了したタスクを数えない \U0001f600 ✅ مهمة مفتوحة, задачи\n\tsecond line"
     assert visible_text(text) == text

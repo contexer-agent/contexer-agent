@@ -16,10 +16,10 @@ from pathlib import Path
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 
 from contexer.appserver import AppStartError, RunningApp, open_app
 from contexer.cli import term
+from contexer.cli.term import escape
 from contexer.contract import Contract, ContractError, ContractStore
 from contexer.contract.models import (
     INSTEAD_OF_A_RUN,

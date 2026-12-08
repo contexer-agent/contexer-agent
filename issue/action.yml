@@ -26,12 +26,21 @@ inputs:
       "true" in a job whose token cannot write: nothing is posted or pushed. What would have been is
       uploaded as the artifact contexer-hand-over-<issue>, and a second job with the write token
       publishes it with the issue/publish action. The workflow `contexer init --issues` writes does this.
+      Without it, a build stops when the token can push, unless allow-write-token is "true".
+    default: "false"
+  allow-write-token:
+    description: >-
+      "true" keeps one job on purpose. Without hand-over, the coding agent then runs in the job whose
+      token can push, and code it writes can read that token: it can push, comment and edit issues and
+      pull requests with it. Left "false", such a build stops and says how to split the job.
     default: "false"
   github-token:
     description: >-
-      Token that comments, pushes the branch and opens the pull request. Pull requests opened with
-      the default token do not start other workflows; pass a personal or app token for that.
-      With hand-over it only reads: give the write token to the issue/publish action instead.
+      Token that comments, pushes the branch and opens the pull request. Keep the default: it starts
+      no workflow. A personal or app token here makes the push and the pull request start this
+      repository's push and pull_request workflows, and they run the agent's unreviewed change with
+      the repository's secrets. With hand-over it only reads: give the write token to the
+      issue/publish action instead.
     default: ${{ github.token }}
   python-version:
     description: Python used to run Contexer.
@@ -39,6 +48,11 @@ inputs:
   node-version:
     description: Node.js for JavaScript apps and the coding agents.
     default: "22"
+  upload-traces:
+    description: >-
+      "true" uploads the Playwright traces with the evidence. A trace holds what a check typed, the cookies
+      and the request bodies, and anyone who can read the workflow run can download the artifact.
+    default: "false"
 
 outputs:
   command:
@@ -72,22 +86,35 @@ runs:
       with:
         node-version: ${{ inputs.node-version }}
 
+    # A browser of its own, never the gate's: this job runs a coding agent, which could replace the browser
+    # before a cache saved at the end of the job. So the cache is saved right after the install, before the
+    # agent is installed, and under a key and a folder the gate does not read.
     - if: steps.plan.outputs.command != 'ignore'
-      name: Cache Chromium
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      name: Restore Chromium
+      id: chromium
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: ~/.cache/ms-playwright
-        key: contexer-chromium-${{ runner.os }}-${{ env.PLAYWRIGHT_VERSION }}
+        path: ${{ runner.temp }}/contexer-browsers
+        key: contexer-issue-chromium-${{ runner.os }}-${{ env.PLAYWRIGHT_VERSION }}
 
     - if: steps.plan.outputs.command != 'ignore'
       name: Install Chromium
       shell: bash
+      env:
+        PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/contexer-browsers
       run: |
         python -m playwright install chromium
         # The slow apt step runs only when the browser cannot start (GitHub's Ubuntu images ship its libraries).
         if ! python -c "from playwright.sync_api import sync_playwright as s; p = s().start(); p.chromium.launch().close(); p.stop()"; then
           python -m playwright install-deps chromium
         fi
+
+    - if: steps.plan.outputs.command != 'ignore' && steps.chromium.outputs.cache-hit != 'true'
+      name: Save Chromium
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/contexer-browsers
+        key: contexer-issue-chromium-${{ runner.os }}-${{ env.PLAYWRIGHT_VERSION }}
 
     - if: steps.plan.outputs.command == 'build'
       name: Install the coding agent
@@ -113,10 +140,13 @@ runs:
         CONTEXER_AGENT: ${{ inputs.agent }}
         CONTEXER_MODEL: ${{ inputs.model }}
         CONTEXER_HAND_OVER: ${{ inputs.hand-over }}
+        CONTEXER_ALLOW_WRITE_TOKEN: ${{ inputs.allow-write-token }}
+        PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/contexer-browsers
       run: |
         args=(issue event --label "$CONTEXER_LABEL" --agent "$CONTEXER_AGENT")
         if [ -n "$CONTEXER_MODEL" ]; then args+=(--model "$CONTEXER_MODEL"); fi
         if [ "$CONTEXER_HAND_OVER" = "true" ]; then args+=(--hand-over "$RUNNER_TEMP/contexer-hand-over"); fi
+        if [ "$CONTEXER_ALLOW_WRITE_TOKEN" = "true" ]; then args+=(--allow-write-token); fi
         contexer "${args[@]}"
 
     # One per issue, replaced when the run is started again: the publishing job of this run reads it by this name.
@@ -129,10 +159,13 @@ runs:
         if-no-files-found: ignore
         overwrite: true
 
+    # Traces stay out unless asked: the second line excludes them, and is empty (so skipped) with upload-traces "true".
     - if: always() && steps.plan.outputs.command != 'ignore'
       name: Upload evidence report
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:
         name: contexer-report-issue-${{ github.event.issue.number }}-${{ github.run_attempt }}
-        path: ${{ inputs.working-directory }}/.contexer/runs/
+        path: |
+          ${{ inputs.working-directory }}/.contexer/runs/
+          ${{ inputs.upload-traces != 'true' && format('!{0}/.contexer/runs/**/*.trace.zip', inputs.working-directory) || '' }}
         if-no-files-found: ignore

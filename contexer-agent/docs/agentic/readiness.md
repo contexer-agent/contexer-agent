@@ -22,7 +22,7 @@ Each has tests that fail without the fix.
 | --- | --- | --- | --- |
 | A check step expanded `${NAME}` for any environment variable, and a replayed `goto` could open any address | A check written by a steered model (from an issue, or by the Tester reading a page) types a model key into the page or sends a token to another site | Only `CONTEXER_TEST_*` and the names in `[auth]` are expanded; a `goto` to another site is refused; a draft from an issue is not run before it is approved | `test_secret_scope.py` |
 | The dev server, the dependency install and `[app] reset` inherited the repository tokens the coding agent is denied | Code the agent just wrote (a `postinstall`, the `dev` script) reads `GITHUB_TOKEN` in Actions | One `child_env()` without those tokens for all three | `test_env_hygiene.py` |
-| The project `.env` was read again on every attempt | The agent writes `GITHUB_API_URL=...` or `GIT_EXTERNAL_DIFF=...` into `.env` and Contexer's own git and GitHub calls follow it | Read once per process, before any agent runs; names that steer git, GitHub or the interpreters are never taken from it | `test_env_hygiene.py` |
+| The project `.env` was read again on every attempt | The agent writes `GITHUB_API_URL=...` or `GIT_EXTERNAL_DIFF=...` into `.env` and Contexer's own git and GitHub calls follow it | Read once per process, before any agent runs; names that steer git, GitHub or the interpreters are never taken from it. That list missed `PLAYWRIGHT_NODEJS_PATH`, `BROWSER`, `EDITOR`, `HOME` and others (GHSA-q948-j2rr-fgr5): a file now sets in Contexer's environment only the names Contexer reads, and the rest goes to the app alone | `test_env_hygiene.py` |
 | The snapshot repository followed the project's `.gitignore` as it was at each snapshot | The agent edits `.gitignore`; `.env` enters the diff, the prompts and the pull request, and a revert deletes it from disk | Whatever git ignores at a snapshot is frozen out of every later one; env files and local databases are excluded by default | `test_checkpoint.py` |
 | The secret scan ran only on runs that passed, and only made the pull request a draft | A failed run with a pasted key is pushed as a draft | `hand_off` scans every outcome; a change that adds a secret is committed locally and not pushed | `test_phase4_handoff.py` |
 | Nothing stopped two runs in one project | One run's revert wipes the other agent's work | A lock file with the holder's process id; a dead holder's lock is taken over | `test_run_safety.py` |
@@ -49,7 +49,7 @@ Seven of the eleven items first listed here were fixed on 2026-11-20:
 | The draft was only found when a Bot posted it | The draft is the comment Contexer's own token posted (`GitHubClient.identity`), so a personal token works and another bot's comment is not a draft |
 | The CI gate trusted the contract in the pull request | The gate names every contract the pull request changed against the base branch. It warns; it does not fail, because a contract can be changed on purpose |
 | `--resume` reverted hand edits without a word | It lists the files it put back, and `contexer restore RUN --before-resume` brings them back |
-| Hidden issue text reached the agents | HTML comments and invisible characters are removed, and the draft comment shows the goal exactly as the agents read it |
+| Hidden issue text reached the agents | HTML comments and invisible characters are removed, and the draft comment shows the goal exactly as the agents read it. Control characters were missed (GHSA-6qmp-qj4f-95j2): ESC in an issue could redraw the approval screen. They are removed from issue text now. Text from a page, an agent or a log prints them as stand-ins (`␛`, `cli/term.py: inert`) |
 | Pull request bodies carried live Markdown from the app and from models | Mentions, issue references, links and images in that text are made inert |
 | The token budget restarted on `--resume` | It starts from what the run had already spent |
 | The model's `grep` took any pattern and walked `node_modules` | Closed folders are never entered; the search is for literal text unless the model asks for a regular expression, which runs in a separate process; a search stops after two seconds; an over-long pattern is refused, and so is a regular expression with a nested quantifier |
@@ -63,9 +63,12 @@ Still open:
 2. **Blocking calls on the event loop** (dependency install, the review's
    commands, git) delay Ctrl+C by minutes. On Windows a timed-out install
    leaves `node` running.
-3. **In Actions on Linux** a process the agent starts can probably read the
-   token from its parent's environment (`/proc`). Not confirmed. The real
-   fix is to build in a job with no write token and push from a second job.
+3. **In Actions on Linux** a process the agent starts can read the token
+   from Contexer's environment (`/proc/<pid>/environ`): it runs as the same
+   user (GHSA-xxrm-f8cp-6hrj). The workflow `contexer init --issues` writes
+   builds in a job whose token cannot write and pushes from a second job.
+   A one-job build is refused when its token can push, unless the workflow
+   sets `allow-write-token: "true"`; that choice still exposes the token.
 4. **Codex has no rule against editing `.contexer/`**; the tamper guard is
    its only layer.
 5. **The gate's warning about a changed contract is advice.** Nothing stops

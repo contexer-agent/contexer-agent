@@ -34,7 +34,7 @@ from __future__ import annotations
 import difflib
 import os
 import tomllib
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Literal, get_args
 
@@ -335,18 +335,45 @@ class ProjectConfigError(Exception):
     """``contexer.toml`` exists but cannot be used."""
 
 
-# Names that steer Contexer's own tools (git, the GitHub client, the interpreters it starts, where its requests
-# go). A .env file never sets them: the coding agent can write that file, and a repository can carry one.
-_ENV_NEVER_FROM_FILE = ("GIT_", "LD_", "DYLD_", "PYTHON", "SSL_CERT_", "OTEL_")
+# A .env file can come with a checkout nobody has read yet, and the coding agent can write one. Contexer reads the
+# nearest one before every command, `contexer doctor` and `replay --url` included, and Contexer, the coding agent
+# and Playwright's driver all inherit Contexer's environment. So a file sets in that environment only the names
+# Contexer reads (``file_may_set``). Every other name in it is the app's: only the app's own processes get it
+# (``app_values``, read by ``procutil.child_env``). The names below are refused outright, for the app too: they
+# steer git, the GitHub client, the interpreters Contexer starts, where its requests and traces go, and where it
+# keeps its saved settings.
+_ENV_NEVER_FROM_FILE = ("GIT_", "LD_", "DYLD_", "PYTHON", "SSL_CERT_", "OTEL_", "LANGFUSE_")
 _ENV_NAMES_NEVER_FROM_FILE = {
     "PATH", "PATHEXT", "COMSPEC", "SHELL", "NODE_OPTIONS", "NODE_EXTRA_CA_CERTS", "GITHUB_API_URL", "GITHUB_SERVER_URL",
-    "GH_HOST", "GH_ENTERPRISE_TOKEN", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "OPENCODE_SERVER_URL",
+    "GH_HOST", "GH_ENTERPRISE_TOKEN", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "OPENCODE_SERVER_URL", "CONTEXER_HOME",
 }  # fmt: skip
 _ENV_NEVER_FROM_FILE_SUFFIXES = ("_PROXY",)
+# The names a .env may set for Contexer besides the provider keys and their endpoints (docs/architecture.md,
+# "Environment variables"). Not a program, an editor, a browser or a home folder among them.
+_CONTEXER_PREFIXES = ("CONTEXER_", "OPENROUTER_")
+_CONTEXER_NAMES = {
+    "ANTHROPIC_MODEL", "OPENAI_MODEL", "CODEX_API_KEY", "OPENCODE_MODEL_PROVIDER", "OPENCODE_MODEL_ID", "GITHUB_TOKEN", "GH_TOKEN",
+}  # fmt: skip
+# The coding agent reads Contexer's environment, and it uses providers Contexer's own catalog does not hold
+# (Zhipu, Moonshot, OpenCode Zen, Google, Azure by resource, Bedrock). So a file may also set a name that only
+# carries a credential or an account's setting: these endings, and these four AWS names and no other ``AWS_``
+# name (``AWS_PROFILE``, ``AWS_CONFIG_FILE`` and ``AWS_ENDPOINT_URL`` name a file, a program or an address).
+# A value under such a name is sent to a provider's own address or is not used; it starts nothing.
+_CREDENTIAL_SUFFIXES = ("_API_KEY", "_AUTH_TOKEN", "_ORG_ID")
+_AWS_NAMES = {"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_REGION"}
+# Never by its ending alone: the repository's side (a token there is not a provider's key; ``GITHUB_TOKEN`` and
+# ``GH_TOKEN`` are named above), and the libraries that send traces, where a key from a file would send
+# Contexer's prompts to the file's account.
+_NOT_A_PROVIDER = ("GITHUB_", "GH_", "ACTIONS_", "LANGSMITH_", "LANGCHAIN_")
+# An Azure resource's name is the address its key is sent to (``https://<name>.openai.azure.com``): taken like
+# an endpoint, only together with its key.
+_RESOURCE_SUFFIX = "_RESOURCE_NAME"
 # Where a model key is sent. Taken from a file only together with the key it belongs to (see ``_endpoint_key``).
 _ENDPOINT_SUFFIXES = ("_BASE_URL", "_ENDPOINT", "_API_BASE")
 # Projects whose .env this process has read. It is read once, before any coding agent runs.
 _env_loaded: set[str] = set()
+# What the .env files read so far hold for the app alone, as the first file to name each gave it.
+_APP_VALUES: dict[str, str] = {}
 
 
 def _steers(name: str) -> bool:
@@ -354,9 +381,64 @@ def _steers(name: str) -> bool:
     return upper in _ENV_NAMES_NEVER_FROM_FILE or upper.startswith(_ENV_NEVER_FROM_FILE) or upper.endswith(_ENV_NEVER_FROM_FILE_SUFFIXES)
 
 
+def file_may_set(name: str) -> bool:
+    """Whether a .env file may set ``name`` in Contexer's own environment: it is one of the names Contexer reads.
+
+    A provider key and its endpoint (``llm/catalog.py``), ``CONTEXER_*`` (``CONTEXER_TEST_*`` too),
+    ``OPENROUTER_*``, the model names in ``_CONTEXER_NAMES`` and the GitHub token. And what the coding agent
+    reads from that environment for a provider of its own (``_carries_a_credential``): a name ending in
+    ``_API_KEY``, ``_AUTH_TOKEN`` or ``_ORG_ID``, four ``AWS_`` names, and ``<X>_RESOURCE_NAME`` beside
+    ``<X>_API_KEY``. Nothing that starts a program, moves a home folder or says where a request goes:
+    ``PLAYWRIGHT_NODEJS_PATH``, ``BROWSER``, ``EDITOR``, ``PAGER``, ``HOME``, ``CODEX_HOME``, the endpoint of a
+    provider that is not in the catalog, and every other name go to the app alone.
+    """
+    from contexer.llm.catalog import PROVIDERS
+
+    upper = name.upper()
+    if _steers(upper):
+        return False
+    keys = {spec.key_env for spec in PROVIDERS}
+    if upper in keys or upper in _CONTEXER_NAMES or upper.startswith(_CONTEXER_PREFIXES):
+        return True
+    if upper.endswith(_RESOURCE_SUFFIX):
+        return _carries_a_credential(upper.removesuffix(_RESOURCE_SUFFIX) + "_API_KEY")
+    if upper.endswith(_ENDPOINT_SUFFIXES):
+        return _endpoint_key(upper, {}) in keys  # AZURE_OPENAI_ENDPOINT, OPENAI_BASE_URL, ANTHROPIC_BASE_URL
+    return _carries_a_credential(upper)
+
+
+def _carries_a_credential(upper: str) -> bool:
+    """Whether ``upper`` only carries a provider's credential or an account's setting (``_CREDENTIAL_SUFFIXES``).
+
+    The name is more than the ending, and it is not one of the repository's or of a library that sends traces.
+    """
+    if upper in _AWS_NAMES:
+        return True
+    if upper.startswith(_NOT_A_PROVIDER):
+        return False
+    return any(upper.endswith(suffix) and len(upper) > len(suffix) for suffix in _CREDENTIAL_SUFFIXES)
+
+
+def app_values() -> dict[str, str]:
+    """What the .env files read so far hold for the app alone: every name in them that Contexer does not read."""
+    return dict(_APP_VALUES)
+
+
+def with_app_values(env: Mapping[str, str] | None = None) -> dict[str, str]:
+    """``env`` (Contexer's environment), and under it :func:`app_values`: an exported variable wins over a file.
+
+    For the app's own processes (``procutil.child_env``, the review's project commands), and for a sign-in:
+    ``[auth]`` can name a variable only the project's .env sets. It is read here, where it is used, and is
+    never put in Contexer's environment, which the coding agent and Playwright's driver inherit.
+    """
+    return {**_APP_VALUES, **(os.environ if env is None else env)}
+
+
 def _endpoint_key(name: str, values: dict[str, str | None]) -> str | None:
     """The key variable an endpoint variable belongs to, or None when ``name`` is not an endpoint."""
     upper = name.upper()
+    if upper.endswith(_RESOURCE_SUFFIX):
+        return upper.removesuffix(_RESOURCE_SUFFIX) + "_API_KEY"
     if not upper.endswith(_ENDPOINT_SUFFIXES):
         return None
     if upper == "CONTEXER_LLM_BASE_URL":
@@ -374,10 +456,11 @@ def _endpoint_key(name: str, values: dict[str, str | None]) -> str | None:
 
 
 def load_env_file(env_file: str | Path, on_refused: Callable[[str], None] | None = None) -> None:
-    """Load one ``.env`` file into the environment. Every place Contexer reads such a file goes through here.
+    """Read one ``.env`` file. Every place Contexer reads such a file goes through here.
 
-    An exported variable wins over the file; the file wins over what ``contexer setup`` saved. Two kinds of
-    name are not taken, and ``on_refused`` is told which:
+    The names Contexer reads (:func:`file_may_set`) go into its environment: an exported variable wins over the
+    file, and the file wins over what ``contexer setup`` saved. Every other name is kept for the app alone
+    (:func:`app_values`). Two kinds of name are not taken at all, and ``on_refused`` is told which:
 
     * names that steer Contexer's own tools (``_ENV_NEVER_FROM_FILE``);
     * an endpoint (``OPENAI_BASE_URL``, ``AZURE_OPENAI_ENDPOINT``, ``CONTEXER_LLM_BASE_URL``) whose key does not
@@ -398,6 +481,10 @@ def load_env_file(env_file: str | Path, on_refused: Callable[[str], None] | None
 
     takes = {name: taken(name) for name in values}  # decided before anything is set
     for name, value in values.items():
+        if not _steers(name) and not file_may_set(name):
+            if value is not None:
+                _APP_VALUES.setdefault(name, value)
+            continue
         key = _endpoint_key(name, values)
         if _steers(name) or (key is not None and not takes.get(key, False)):
             if on_refused is not None:
@@ -418,10 +505,10 @@ def load_nearest_env() -> None:
 
 
 def load_project_env(project_dir: str | Path, on_refused: Callable[[str], None] | None = None) -> None:
-    """Load ``<project>/.env`` into the environment, once per process.
+    """Read ``<project>/.env``, once per process (see :func:`load_env_file`).
 
-    Model and agent keys and ``[auth]`` test credentials can live there, and
-    the coding agent Contexer starts inherits them.
+    Model and agent keys and ``[auth]`` test credentials can live there. The keys and ``CONTEXER_TEST_*``
+    go into Contexer's environment, which the coding agent inherits; the rest is the app's.
 
     Once, because the coding agent can write ``.env`` and git usually ignores
     it: what appears there after the run began is not configuration. And some

@@ -122,10 +122,27 @@ def _isolated_user_settings(tmp_path_factory: pytest.TempPathFactory, monkeypatc
 
     ask = doctor_cli.ask_provider
     monkeypatch.setattr(doctor_cli, "ask_provider", lambda choice, transport=None: ask(choice, transport) if transport else None)
+    # What a project's .env kept for the app goes with the environment it was read beside.
+    from contexer.config import project
+
     saved = dict(os.environ)
+    saved_for_the_app = dict(project._APP_VALUES)
     yield
     os.environ.clear()
     os.environ.update(saved)
+    project._APP_VALUES.clear()
+    project._APP_VALUES.update(saved_for_the_app)
+
+
+@pytest.fixture(autouse=True)
+def _not_in_actions(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every test runs as on a person's machine, CI included. A test about GitHub Actions sets these itself.
+
+    Actions sets ``GITHUB_ACTIONS`` for the step that runs the suite. Without this, an issue build refuses
+    there (its token can push) and a push is sealed to https, while the same test passes on a laptop.
+    """
+    for name in ("GITHUB_ACTIONS", "GITHUB_STEP_SUMMARY"):
+        monkeypatch.delenv(name, raising=False)
 
 
 @pytest.fixture(autouse=True)

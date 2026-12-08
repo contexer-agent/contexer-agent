@@ -4,6 +4,7 @@ import io
 import json
 from pathlib import Path
 
+import pytest
 from rich.console import Console
 from rich.pager import Pager
 from typer.testing import CliRunner
@@ -136,3 +137,20 @@ def test_a_pager_that_cannot_show_colour_gets_plain_text() -> None:
     pager = _Kept()
     _print_diff(console, DIFF, pager=pager, colour=False)
     assert pager.shown == DIFF
+
+
+def test_in_a_terminal_control_characters_in_the_diff_are_shown_not_obeyed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """GHSA-6qmp-qj4f-95j2: the agent writes the diff, and `less -R` passes ESC on to the terminal."""
+    from contexer.cli import term
+
+    monkeypatch.setattr(term, "_encodable", lambda char: True)
+    hostile = DIFF + "+\x1b]52;c;aGVsbG8=\x07\x1b[2J\r\n"
+    for colour in (True, False):
+        console = Console(file=io.StringIO(), width=60, force_terminal=True, color_system="standard", legacy_windows=False)
+        pager = _Kept()
+        _print_diff(console, hostile, pager=pager, colour=colour)
+        assert "+␛]52;c;aGVsbG8=␇␛[2J" in pager.shown, repr(pager.shown)
+        assert not any(code in pager.shown for code in ("\x1b]", "\x1b[2J", "\x07", "\r")), repr(pager.shown)
+    out = io.StringIO()
+    _print_diff(Console(file=out, width=60, force_terminal=False), hostile)
+    assert "\x1b]52;c;aGVsbG8=" in out.getvalue()  # into a pipe or a file the diff is left as it is

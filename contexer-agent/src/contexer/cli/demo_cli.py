@@ -8,13 +8,13 @@ from pathlib import Path
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 
 from contexer.agents import ScriptedAgent
 from contexer.cli import term
 from contexer.cli.gate_cli import run_verification
 from contexer.cli.run_cli import _render
 from contexer.cli.setup_cli import ensure_browser
+from contexer.cli.term import escape
 from contexer.cli.test_cli import is_interactive
 from contexer.contract import ContractStore
 from contexer.controller import RunSettings

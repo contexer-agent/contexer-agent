@@ -33,7 +33,6 @@ from urllib.parse import urlparse
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 
 from contexer import __version__
 from contexer.appserver import AppStartError, RunningApp, open_app
@@ -43,6 +42,7 @@ from contexer.browser.tools import BrowserSession, credential_secrets
 from contexer.checkpoint.lock import RunLocked, run_lock
 from contexer.cli import term
 from contexer.cli.gate_cli import DirOption, UrlOption
+from contexer.cli.term import escape
 from contexer.contract import ContractStore
 from contexer.contract.coverage import observes_nothing
 from contexer.contract.models import UNCHECKED_HEADING, UNOBSERVABLE_HEADING, cannot_observe, utc_now
@@ -152,8 +152,12 @@ def is_interactive() -> bool:
 
 
 def ask_user(question: str) -> str:
-    """Ask one question on the terminal; an empty answer means "you decide"."""
-    return str(typer.prompt(question, default="", show_default=False)).strip()
+    """Ask one question on the terminal; an empty answer means "you decide".
+
+    The question can be a model's words, and the prompt is not printed through Rich: its control characters
+    are shown here (``term.inert``).
+    """
+    return str(typer.prompt(term.inert(question), default="", show_default=False)).strip()
 
 
 _LOCAL_SUFFIXES = (".localhost", ".test", ".local", ".internal")

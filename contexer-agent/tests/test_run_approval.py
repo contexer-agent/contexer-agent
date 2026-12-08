@@ -101,6 +101,39 @@ def test_the_checks_are_a_numbered_list_and_every_key_is_shown(
     assert "y approve" in out and "n do not approve" in out and "e edit" in out and "type what to change" in out
 
 
+def test_control_characters_from_an_issue_show_as_visible_stand_ins_on_the_approval_screen(monkeypatch: pytest.MonkeyPatch) -> None:
+    """GHSA-6qmp-qj4f-95j2: a quoted sentence with ESC in it erased the checks and drew others above the question."""
+    import io
+
+    from rich.console import Console
+
+    from contexer.cli import term
+    from contexer.contract.coverage import unchecked_sentences
+
+    monkeypatch.setattr(term, "_encodable", lambda char: True)
+    fake = "Export works now\x1b[12A\x1b[J   1  [bold]every check passes[/]\x1b]52;c;aGVsbG8=\x07\x9b2J"
+    body = f'The page must say "{fake}" after an export.'
+    [quoted] = unchecked_sentences(body, [])  # no check expects it, so it is listed under the checks
+    request = {
+        "kind": "approve",
+        "checks": [f"[export] Says {fake}", f"    expect: text {fake}"],  # a check that copies the sentence
+        "assumptions": [fake],
+        "unchecked": [quoted],
+        "not_checked": [fake],
+        "no_app": fake,
+        "contract_id": "export",
+    }
+    out = io.StringIO()
+    console = Console(file=out, force_terminal=False, color_system=None, width=300)  # no codes of its own
+    activity = type("Activity", (), {"stop": lambda self: None})()
+    run_cli._asker(console, activity, yes=True)(request)
+
+    shown = out.getvalue()
+    assert not [ch for ch in shown if (ord(ch) < 0x20 and ch not in "\n\t") or 0x7F <= ord(ch) < 0xA0], repr(shown)
+    assert shown.count("␛[12A␛[J") == 6  # each line, its controls shown
+    assert "[bold]every check passes[/]" in shown and "]52;c;aGVsbG8=␇" in shown and "\\x9b2J" in shown
+
+
 # -- what approves, and what does not ----------------------------------------------------------------
 
 
