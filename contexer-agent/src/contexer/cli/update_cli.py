@@ -27,10 +27,10 @@ from pathlib import Path
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 
 from contexer import __version__
 from contexer.cli import term
+from contexer.cli.term import escape
 
 PACKAGE = "contexer-agent"
 PYPI_URL = f"https://pypi.org/pypi/{PACKAGE}/json"

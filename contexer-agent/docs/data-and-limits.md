@@ -144,8 +144,8 @@ RunContext.sources`, `crew/context_sources.py`):
   what the masker recognises.
 - The stored intent, when it holds more than the goal, 4,000 characters.
 
-HTML comments and invisible characters are removed from each
-(`github/issues.py: visible_text`). The Planner and the Reviewer get all
+HTML comments, invisible characters and control characters (but newline and
+tab) are removed from each (`github/issues.py: visible_text`). The Planner and the Reviewer get all
 three; the Intent agent gets the issue's comments; the Diagnoser, the Tester
 and Triage get none.
 

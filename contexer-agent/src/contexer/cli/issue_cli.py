@@ -24,7 +24,6 @@ from typing import Any, Literal, NoReturn
 import typer
 from pydantic import BaseModel, Field
 from rich.console import Console
-from rich.markup import escape
 
 from contexer.agents import create_agent
 from contexer.appserver import AppStartError, open_app
@@ -48,6 +47,7 @@ from contexer.cli.run_cli import (
     one_engine,
     run_budget,
 )
+from contexer.cli.term import escape
 from contexer.config.project import ProjectConfigError, load_project_config, load_project_env
 from contexer.contract import Contract, ContractStore
 from contexer.contract.models import INSTEAD_OF_A_RUN, unchecked_line, unobservable_line

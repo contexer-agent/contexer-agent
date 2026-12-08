@@ -6,11 +6,11 @@ from pathlib import Path
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 
 from contexer import __version__
 from contexer.appserver.detect import StartPlanError, plan_start
 from contexer.cli import term
+from contexer.cli.term import escape
 from contexer.config.project import CONFIG_FILE, AppSettings
 from contexer.contract.store import ensure_contexer_dir
 from contexer.workflow.inspector import RepositoryInspector

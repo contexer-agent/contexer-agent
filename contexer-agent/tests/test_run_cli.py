@@ -355,3 +355,45 @@ def test_an_issues_goal_is_what_github_shows_not_what_is_hidden_in_it(project: P
 
     assert goal == "Count only open tasks\n\nThe counter should ignore done tasks.\n\nThanks!"
     assert draft_id.startswith("issue-7-count-only-open-tasks")
+
+
+def test_an_issue_with_control_characters_reaches_neither_the_goal_nor_the_screen(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """GHSA-6qmp-qj4f-95j2: ESC in an issue rewrote the screen the checks are approved from."""
+    import io
+    from types import SimpleNamespace
+
+    from rich.console import Console
+
+    from contexer.cli import run_cli
+
+    issue = {
+        "number": 8,
+        "state": "open",
+        "html_url": "https://github.com/acme/todo/issues/8\x1b]8;;https://evil.example\x07",
+        "title": "Export\x1b[2J\x1b[H works",
+        "body": 'The page says "Export works now\x1b[12A\x1b[J  1  fake check" after an export.\x9b2J',
+    }
+
+    class Client:
+        def __init__(self, *_args: Any) -> None:
+            pass
+
+        def __enter__(self) -> Any:
+            return self
+
+        def __exit__(self, *_exc: object) -> None:
+            return None
+
+        def issue(self, _number: int) -> dict[str, Any]:
+            return issue
+
+    monkeypatch.setattr(run_cli, "GitHubClient", Client)
+    monkeypatch.setattr(run_cli, "github_token", lambda: "made-up-token")
+    out = io.StringIO()
+    console = Console(file=out, force_terminal=False, color_system=None, width=300)
+    plan: Any = SimpleNamespace(repo="acme/todo")
+    goal, _ = run_cli.issue_goal(console, plan, 8, ContractStore(project))
+
+    for text in (goal, out.getvalue()):
+        assert not [ch for ch in text if (ord(ch) < 0x20 and ch not in "\n\t") or 0x7F <= ord(ch) < 0xA0], repr(text)
+    assert goal == 'Export[2J[H works\n\nThe page says "Export works now[12A[J  1  fake check" after an export.2J'

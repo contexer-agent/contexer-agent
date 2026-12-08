@@ -1791,9 +1791,17 @@ Actions path (`contexer issue`) and by `contexer run --issue N` alike. It
 removes what GitHub does not show before the text becomes a goal: HTML
 comments, every character of Unicode category Cf, Co and Cn (zero-width and
 direction characters, bidi isolates, the soft hyphen, tag characters,
-private use, unassigned) and the variation selectors. The category of a
+private use, unassigned), the variation selectors, and every control
+character (category Cc: C0, DEL, C1) but newline and tab. The control
+characters were once kept, so an issue could carry `ESC` sequences that
+rewrite the terminal (GHSA-6qmp-qj4f-95j2). The category of a
 character comes from Python's `unicodedata`, so a character newer than the
 Unicode version of the Python in use counts as unassigned and is removed.
+Text from anywhere else (a page, an agent, a log, a contract file) is not
+cleaned where it is read. Whatever a command prints passes through
+`cli/term.py: inert`, which shows a control character as a stand-in
+(`␛` for `ESC`, `\x9b` for a C1 control) instead of sending it to the
+terminal.
 The drafting prompt used when no tool-calling model is configured
 (`workflow/criteria.py`) quotes a goal from an issue as data, like the
 agents' prompts. A draft asked for in a comment (`/contexer draft`,

@@ -104,11 +104,21 @@ _UNSEEN_CATEGORIES = frozenset({"Cf", "Co", "Cn"})
 _VARIATION_SELECTORS = re.compile("[\ufe00-\ufe0f\U000e0100-\U000e01ef]")
 
 
+def _drawn(char: str) -> bool:
+    """Whether a character of a line draws something: not invisible, and not a control character but tab."""
+    category = unicodedata.category(char)
+    return category not in _UNSEEN_CATEGORIES and (category != "Cc" or char == "\t")
+
+
 def visible_text(text: str) -> str:
-    """``text`` without what GitHub does not show: HTML comments and invisible characters."""
+    """``text`` without what GitHub does not show: HTML comments, invisible characters and control characters.
+
+    A control character (ESC, BEL, a C1 control) draws nothing on the page, and in a terminal it moves the
+    cursor or erases lines: the approval screen prints this text (GHSA-6qmp-qj4f-95j2). Lines are split
+    first, so a carriage return still ends a line.
+    """
     shown = _VARIATION_SELECTORS.sub("", _HTML_COMMENT.sub("", text))
-    cleaned = "".join(ch for ch in shown if unicodedata.category(ch) not in _UNSEEN_CATEGORIES)
-    lines = [line.rstrip() for line in cleaned.splitlines()]
+    lines = ["".join(ch for ch in line if _drawn(ch)).rstrip() for line in shown.splitlines()]
     return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
 
 

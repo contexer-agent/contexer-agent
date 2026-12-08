@@ -412,6 +412,74 @@ def test_a_command_run_twice_says_both_ends() -> None:
     assert "unstable" not in _command_line({"command": "npm run test", "status": "passed", "seconds": 3})
 
 
+# -- control characters in page text and agent output (GHSA-6qmp-qj4f-95j2) ----------------------------
+
+# Erases twelve lines and the screen below, then sets the clipboard (OSC 52) in terminals that allow it.
+HOSTILE = "1 left\x1b[12A\x1b[J  ✓ all checks pass [bold]really[/]\x1b]52;c;aGVsbG8=\x07\x9b2J"
+
+
+def _no_control_characters(text: str) -> None:
+    assert not [ch for ch in text if (ord(ch) < 0x20 and ch not in "\n\t") or 0x7F <= ord(ch) < 0xA0], repr(text)
+    assert "␛[12A" in text and "[bold]really[/]" in text  # shown, and its markup shown as text
+
+
+def test_one_helper_shows_every_control_character_but_newline_and_tab(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(term, "_encodable", lambda char: True)
+    assert term.inert("a\x1b[2Jb\x07c\x7fd\x00e") == "a␛[2Jb␇c␡d␀e"  # C0 and DEL as their control pictures
+    assert term.inert("a\x9bb\x85c") == "a\\x9bb\\x85c"  # C1 has no picture: its code, as text
+    assert term.inert("one\n\ttwo") == "one\n\ttwo"
+    monkeypatch.setattr(term, "_encodable", lambda char: False)
+    assert term.inert("a\x1bb") == "a\\x1bb"  # a terminal that cannot show the picture gets the code
+    # In markup the stand-ins stay as they are, and the markup in the text is escaped.
+    console = Console(record=True, width=200, force_terminal=False, color_system=None)
+    value = term.escape("x[/]y[bold]z\x1b\x9b\\")  # a trailing backslash must not escape the closing tag
+    console.print(f"[dim]{value}[/]")
+    assert console.export_text().rstrip("\n") == "x[/]y[bold]z\\x1b\\x9b\\"
+
+
+def test_no_command_escapes_markup_without_showing_control_characters() -> None:
+    """Every value a command puts into markup goes through ``term.escape``, so a new one cannot forget the controls."""
+    cli = Path(term.__file__).parent
+    direct = [path.name for path in sorted(cli.glob("*.py")) if "rich.markup import escape" in path.read_text(encoding="utf-8") and path.name != "term.py"]
+    assert direct == []
+
+
+def test_page_text_with_control_characters_prints_them_as_visible_stand_ins(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(term, "_encodable", lambda char: True)
+    view, console = _view(width=300)
+    _send(view, "checks", contract_id="todo", goal="g", checks=CHECKS, earlier_checks=0)
+    _send(view, "attempt-start", n=1, doing="implementing", fresh=False, agent="claude-code")
+    _send(
+        view, "verdict", "x", at=31, n=1, outcome="fail", verified=2, refuted=1, unverified=0,
+        checks=[
+            {"id": "add", "verdict": "verified", "evidence": "Executed in browser"},
+            {"id": "count", "verdict": "refuted", "evidence": f'expected text "0 left", got "{HOSTILE}"'},
+            {"id": "delete", "verdict": "verified", "evidence": "Executed in browser"},
+        ],
+        others_failing=0,
+    )  # fmt: skip
+    _no_control_characters(console.export_text())  # the failed check and what the browser saw
+    _no_control_characters("\n".join(_block(view, 40.0, width=300)))  # the check next to why it failed
+
+
+def test_an_agent_message_and_tool_target_with_control_characters_print_as_visible_stand_ins(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(term, "_encodable", lambda char: True)
+    view, console = _view(width=300, verbose=True)
+    _send(view, "checks", contract_id="todo", goal="g", checks=CHECKS, earlier_checks=0)
+    _send(view, "attempt-start", n=1, doing="implementing", fresh=False, agent="claude-code")
+    _send(view, "agent", f"Bash echo {HOSTILE}", at=2, tool="Bash", target=f"echo {HOSTILE}", running=True)
+    _send(view, "agent-says", HOSTILE, at=3)
+    _send(view, "agent-notice", HOSTILE, at=4)
+    _no_control_characters(console.export_text())  # the lines that stay
+    _no_control_characters("\n".join(_block(view, 5.0, width=300)))  # the block: the call it is at and what it said
+
+    plain, out = _plain_view(monkeypatch)  # --plain: the same facts as lines
+    _send(plain, "attempt-start", n=1, doing="implementing", fresh=False, agent="claude-code")
+    _send(plain, "agent", f"Bash echo {HOSTILE}", at=2, tool="Bash", target=f"echo {HOSTILE}")
+    _send(plain, "agent-says", HOSTILE, at=3)
+    _no_control_characters(out.getvalue())
+
+
 def test_a_review_with_a_high_note_and_a_revert_to_nothing_are_warnings() -> None:
     from contexer.cli.runview import _informational
 
@@ -419,3 +487,46 @@ def test_a_review_with_a_high_note_and_a_revert_to_nothing_are_warnings() -> Non
     assert not _informational(RunEvent("review", "Review: 2 note(s), 1 to fix: x", {"notes": 2, "to_fix": 1, "high": 1}, 1.0))
     assert _informational(RunEvent("revert", "Restored attempt 1, the best one reached.", {}, 1.0))
     assert not _informational(RunEvent("revert", "No attempt produced a working app; restored the project as it was.", {}, 1.0))
+
+
+def test_the_fix_prompt_and_the_findings_of_contexer_test_print_control_characters_as_stand_ins(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from contexer.cli.test_cli import render_test_result
+    from contexer.evidence.test_report import ConfirmedFinding, ExplorationResult
+
+    monkeypatch.setattr(term, "_encodable", lambda char: True)
+    prompt = tmp_path / "fix-prompt.md"
+    prompt.write_text(f"Fix this: {HOSTILE}\n", encoding="utf-8")  # it quotes what the page showed
+    bug = ConfirmedFinding(title=HOSTILE, criterion_id="count", check=[f"expect: text {HOSTILE}"], evidence=f'got "{HOSTILE}"')
+    result = ExplorationResult(intent="g", outcome="bugs", bugs=[bug], questions=[HOSTILE], fix_prompt=str(prompt), run_dir=str(tmp_path))
+    console = Console(record=True, width=300, force_terminal=False, color_system=None)
+    render_test_result(console, result)
+    shown = console.export_text()
+    _no_control_characters(shown)
+    assert shown.count("␛[12A") == 5  # the title, the check, the evidence, the question and the fix prompt
+
+
+def test_a_question_from_the_intent_agent_is_asked_with_its_control_characters_shown(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The question is the model's words, and a page can steer them; the prompt is not printed through Rich."""
+    import typer
+
+    from contexer.cli import test_cli
+
+    monkeypatch.setattr(term, "_encodable", lambda char: True)
+    asked: list[str] = []
+    monkeypatch.setattr(typer, "prompt", lambda text, **_: asked.append(text) or " 2 ")
+    assert test_cli.ask_user(f"Which one?\n  1) {HOSTILE}\n  2) the other") == "2"
+    assert "\n  1) 1 left␛[12A␛[J" in asked[0] and "\\x9b2J\n  2) the other" in asked[0]
+    assert not [ch for ch in asked[0] if (ord(ch) < 0x20 and ch != "\n") or 0x7F <= ord(ch) < 0xA0], repr(asked[0])
+
+
+def test_the_list_of_runs_shows_control_characters_and_markup_in_a_run_file_as_text(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """``run.json`` is a file in the project: a checkout can carry one nobody has read."""
+    from contexer.cli.runs_cli import _runs_table
+
+    monkeypatch.setattr(term, "_encodable", lambda char: True)
+    row = {"run_id": "20260101-000000-abcd", "kind": f"run ({HOSTILE})", "outcome": "succeeded", "checks": HOSTILE, "detail": HOSTILE, "report": ""}
+    console = Console(record=True, width=600, force_terminal=False, color_system=None)
+    console.print(_runs_table([row], tmp_path, with_report=False))
+    shown = console.export_text()
+    _no_control_characters(shown)
+    assert shown.count("[bold]really[/]") == 3

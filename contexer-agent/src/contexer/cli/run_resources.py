@@ -265,7 +265,7 @@ def model_origin(agent: CodingAgentAdapter, project: AgentSettings, flag_name: s
 
 def agent_line(agent: CodingAgentAdapter, origin: str) -> str:
     """The coding agent with its model and where that came from, as Rich markup for a header's ``Agent`` row."""
-    from rich.markup import escape
+    from contexer.cli.term import escape
 
     return escape(agent.describe()) + (f" [dim]· {escape(origin)}[/]" if origin else "")
 

@@ -13,9 +13,9 @@ import subprocess
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 
 from contexer.cli import term
+from contexer.cli.term import escape
 from contexer.contract import Contract, ContractError, ContractStore
 
 APPROVE_QUESTION = "Approve these checks as the definition of done?"

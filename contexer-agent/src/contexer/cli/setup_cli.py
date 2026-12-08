@@ -11,10 +11,10 @@ import time
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 from rich.table import Table
 
 from contexer.cli import term
+from contexer.cli.term import escape
 from contexer.config.user import (
     UserConfigError,
     UserSettings,

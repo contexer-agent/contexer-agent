@@ -49,7 +49,7 @@ Seven of the eleven items first listed here were fixed on 2026-11-20:
 | The draft was only found when a Bot posted it | The draft is the comment Contexer's own token posted (`GitHubClient.identity`), so a personal token works and another bot's comment is not a draft |
 | The CI gate trusted the contract in the pull request | The gate names every contract the pull request changed against the base branch. It warns; it does not fail, because a contract can be changed on purpose |
 | `--resume` reverted hand edits without a word | It lists the files it put back, and `contexer restore RUN --before-resume` brings them back |
-| Hidden issue text reached the agents | HTML comments and invisible characters are removed, and the draft comment shows the goal exactly as the agents read it |
+| Hidden issue text reached the agents | HTML comments and invisible characters are removed, and the draft comment shows the goal exactly as the agents read it. Control characters were missed (GHSA-6qmp-qj4f-95j2): ESC in an issue could redraw the approval screen. They are removed from issue text now. Text from a page, an agent or a log prints them as stand-ins (`␛`, `cli/term.py: inert`) |
 | Pull request bodies carried live Markdown from the app and from models | Mentions, issue references, links and images in that text are made inert |
 | The token budget restarted on `--resume` | It starts from what the run had already spent |
 | The model's `grep` took any pattern and walked `node_modules` | Closed folders are never entered; the search is for literal text unless the model asks for a regular expression, which runs in a separate process; a search stops after two seconds; an over-long pattern is refused, and so is a regular expression with a nested quantifier |

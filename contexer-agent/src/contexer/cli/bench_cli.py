@@ -20,7 +20,6 @@ from typing import Any, NamedTuple
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 from rich.table import Table
 
 from contexer.bench import AppScore, BenchReport, VariantRun, run_bench
@@ -29,6 +28,7 @@ from contexer.bench.sample import unlike
 from contexer.bench.stats import Rate
 from contexer.bench.stats import compare as compare_rates
 from contexer.cli import term
+from contexer.cli.term import escape
 
 
 def bench(

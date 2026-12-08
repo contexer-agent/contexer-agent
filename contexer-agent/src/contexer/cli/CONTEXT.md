@@ -14,6 +14,7 @@ The `contexer` command: parses arguments, calls the packages below, prints, sets
 | `runview.py`, `term.py` | The live view of a run; the one terminal style (no boxes, colour only means something) |
 | `runs_cli.py` | `contexer runs`, `show`, `prune`, `restore` |
 | `init_cli.py`, `setup_cli.py`, `doctor_cli.py` | `init`; `setup` and `models` (keys, models); `doctor` (what is missing and the fix) |
+| `update_cli.py` | `contexer update`: update this copy to the newest release on PyPI, by the way it was installed |
 | `mcp_cli.py`, `hook_cli.py` | `contexer mcp` and `contexer hook stop`, thin entries to `integrations/` |
 | `bench_cli.py`, `demo_cli.py` | `contexer bench` over `bench/`; `contexer demo` over `demo/` |
 
@@ -33,6 +34,9 @@ The `contexer` command: parses arguments, calls the packages below, prints, sets
 - A command holds no rule. What `run`, `test` and the issue flow must agree on lives below them in one place
   (`run_resources.py` holds what a run works with).
 - Nothing but a command prints. The MCP server and the stop hook own stdout, so `integrations/` returns text.
+- Text from outside (an issue, a page, an agent, a log) is shown, never obeyed. It goes into markup through
+  `term.escape`, never `rich.markup.escape` alone, and into a `Text` through `term.inert`: both show control
+  characters as stand-ins (`␛`). The run view makes every event inert before it draws it.
 - Exit codes are part of the interface: changing one is a changelog entry.
 - Only a person approves checks: at the `run` prompt (`run_approval.py`), with `contexer contract approve`, or
   with `/contexer approve` from someone with write access in the issue flow.

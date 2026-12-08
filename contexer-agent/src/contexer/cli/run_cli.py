@@ -16,7 +16,6 @@ from typing import Any, NoReturn
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 
 from contexer import procutil
 from contexer.agents import CodingAgentAdapter, create_agent
@@ -61,6 +60,7 @@ from contexer.cli.run_resources import (
     run_budget,
 )
 from contexer.cli.runview import RunView
+from contexer.cli.term import escape
 from contexer.cli.test_cli import GET_A_MODEL, is_interactive
 from contexer.config.project import (
     CREW_AGENTS,
