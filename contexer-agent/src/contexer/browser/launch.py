@@ -81,15 +81,30 @@ def _reduced_driver_env() -> dict[str, str]:
 def _reduce_driver_env() -> None:
     """Have Playwright start its driver with :func:`driver_env`. Left as it is, it copies ``os.environ`` whole."""
     global _playwright_driver_env
-    try:
-        transport: Any = importlib.import_module("playwright._impl._transport")
-    except ImportError:
-        return
-    current = getattr(transport, "get_driver_env", None)
-    if current is None or current is _reduced_driver_env:
-        return
-    _playwright_driver_env = current
-    transport.get_driver_env = _reduced_driver_env
+    # The module that starts the driver was renamed (``_transport`` up to 1.62, ``transport`` after), and it
+    # holds its own name for the function, so each module that has one is given the reduced one. A name that
+    # is found nowhere raises: starting the driver with everything Contexer holds is not a fallback.
+    replaced = False
+    for name in ("_driver", "_transport", "transport"):
+        try:
+            module: Any = importlib.import_module(f"playwright._impl.{name}")
+        except ImportError:
+            continue
+        current = getattr(module, "get_driver_env", None)
+        if current is None:
+            continue
+        replaced = True
+        if current is _reduced_driver_env:
+            continue
+        if _playwright_driver_env is None:
+            _playwright_driver_env = current
+        module.get_driver_env = _reduced_driver_env
+    if not replaced:
+        raise BrowserStartError(
+            "this version of Playwright starts its driver in a way Contexer does not know, so the browser was "
+            "not started with Contexer's keys in its environment; install a Playwright that Contexer supports "
+            "(`pip install -U contexer-agent`)"
+        )
 
 
 class Guard:

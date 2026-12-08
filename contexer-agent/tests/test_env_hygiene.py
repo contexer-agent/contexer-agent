@@ -552,3 +552,43 @@ def test_playwrights_driver_gets_no_repository_token_and_no_key(tmp_path: Path, 
     env = json.loads(seen.read_text(encoding="utf-8"))
     assert not set(env) & (REPOSITORY_TOKENS | {"OPENAI_API_KEY", "CONTEXER_TEST_PASSWORD"}), sorted(env)
     assert {name.upper() for name in env} >= {"PATH"}  # the rest of the person's environment is there
+
+
+@pytest.mark.parametrize("module_name", ["_transport", "transport"])
+def test_the_driver_gets_the_reduced_environment_whatever_playwright_calls_its_module(
+    module_name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Playwright renamed the module that starts its driver after 1.62; the reduced environment went unused there."""
+    import sys
+    import types
+
+    from contexer.browser import launch
+
+    def whole() -> dict[str, str]:
+        return {**os.environ, "PW_LANG_NAME": "python"}
+
+    fake = types.ModuleType(f"playwright._impl.{module_name}")
+    fake.get_driver_env = whole  # type: ignore[attr-defined]
+    for name in ("_driver", "_transport", "transport"):
+        monkeypatch.setitem(sys.modules, f"playwright._impl.{name}", fake if name == module_name else None)
+    monkeypatch.setattr(launch, "_playwright_driver_env", None)
+    monkeypatch.setenv("GITHUB_TOKEN", "ghx-repo-token")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-exported-0123456789")
+
+    launch._reduce_driver_env()
+    env = fake.get_driver_env()  # type: ignore[attr-defined]
+    assert "GITHUB_TOKEN" not in env and "OPENAI_API_KEY" not in env
+    assert env["PW_LANG_NAME"] == "python" and "PATH" in {name.upper() for name in env}
+    launch._reduce_driver_env()  # a second browser in the same process changes nothing
+    assert "GITHUB_TOKEN" not in fake.get_driver_env()  # type: ignore[attr-defined]
+
+
+def test_a_playwright_whose_driver_start_is_not_known_starts_no_browser(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+
+    from contexer.browser import launch
+
+    for name in ("_driver", "_transport", "transport"):
+        monkeypatch.setitem(sys.modules, f"playwright._impl.{name}", None)  # importing it raises ImportError
+    with pytest.raises(launch.BrowserStartError, match="Playwright"):
+        launch._reduce_driver_env()
