@@ -526,6 +526,8 @@ def render_result(console: Console, result: RunResult) -> None:
                 for line in check.failure_report().splitlines()[1:10]:
                     style = "red" if line.strip().startswith(("actual", "uncaught", "console error")) else "dim"
                     console.print(f"      [{style}]{escape(line.strip())}[/]")
+            elif check is not None and check.flaky:
+                console.print(f"      [yellow]{escape(check.summary())}[/]")
             elif check is None and not r.passed and r.evidence:
                 console.print(f"      [dim]{escape(r.evidence)}[/]")
     render_decision(console, result)

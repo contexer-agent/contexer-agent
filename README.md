@@ -77,6 +77,25 @@ by code confirms, and writes the fix prompt to paste into any coding tool.
 [Using Contexer](contexer-agent/docs/usage.md) covers your own key, pull
 requests, apps behind a login, the merge gate in CI and the issue workflow.
 
+## Data and flaky checks
+
+`[app] reset` seeds the same starting data before each check. Use `[app.data]`
+for another named starting state:
+
+```toml
+[app]
+reset = "npm run db:reset"
+[app.data]
+empty = "npm run db:empty"
+```
+
+If a check fails, Contexer resets the app and replays it once. A replay that
+passes is marked **flaky** and counts as verified for the gate; one that fails
+again refutes the check. The terminal and `report.html` show the first failure
+and the passing replay. With `--json`, the same check result includes `flaky`
+and `first_failure` fields. See [Using Contexer](contexer-agent/docs/usage.md#checks-that-start-from-different-data)
+for the full behavior.
+
 ## What it looks like
 
 A todo app whose "complete" handler throws (the output of `contexer demo`):

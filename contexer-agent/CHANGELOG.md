@@ -4,6 +4,10 @@
 
 ### Fixed
 
+- **Flaky checks are visible in terminal and HTML evidence.** When a check failed once and passed after a reset,
+  the terminal and `report.html` showed it only as proven. They now show the first failure and passing replay;
+  `--json` already includes the same details. It still counts as verified for the gate.
+
 - **A misspelt section or key in `contexer.toml` is an error that names the nearest one.** `[apps]`, `rest =`
   for `reset`, `[login]` for `[auth]` and `[agent] budget` were passed over: `doctor` said Ready, the reset never
   ran and every check ran signed out. `doctor`, `run`, `test`, `replay` and `verify` now stop before the app

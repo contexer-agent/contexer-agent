@@ -8,9 +8,12 @@ import pytest
 from typer.testing import CliRunner
 
 from contexer.cli import app
+from contexer.cli.gate_cli import render_result
 from contexer.contract import ContractStore
 from contexer.evidence.report import render_report
-from contexer.gate.models import RunResult
+from contexer.gate.models import ContractOutcome, GateDecision, RunResult
+from contexer.verification.checks import CheckResult
+from contexer.verification.models import CriterionResult, VerificationResult
 
 FIXTURE = Path(__file__).resolve().parents[1] / "bench" / "fixtures" / "todo"
 
@@ -61,6 +64,54 @@ def test_verify_exits_1_and_reports_expected_vs_actual_on_a_real_bug(todo_app: P
     assert refuted == ["complete-decrements"]
     report = render_report(loaded)
     assert "Expected" in report and "2 left" in report
+
+
+def test_flaky_check_is_visible_in_terminal_and_html_report() -> None:
+    import io
+
+    from rich.console import Console
+
+    from contexer.contract import Contract
+    from contexer.verification.models import AcceptanceCriterion
+
+    held = CheckResult(
+        criterion_id="loads",
+        passed=True,
+        flaky=True,
+        first_failure='expected "Ready", got "Loading"',
+    )
+    criterion = CriterionResult(
+        criterion_id="loads",
+        description="The page loads",
+        passed=True,
+        method="assertion",
+        evidence=held.summary(),
+        check_result=held,
+    )
+    outcome = ContractOutcome(
+        contract=Contract(
+            id="todo",
+            goal="The page loads",
+            criteria=[AcceptanceCriterion(id="loads", description="The page loads")],
+        ),
+        verification=VerificationResult(passed=True, criteria_results=[criterion]),
+    )
+    result = RunResult(
+        run_id="r1",
+        project_dir="app",
+        started_at="",
+        decision=GateDecision(outcome="pass", verified=1),
+        contracts=[outcome],
+    )
+
+    terminal = io.StringIO()
+    render_result(Console(file=terminal, width=120), result)
+
+    assert "flaky" in terminal.getvalue()
+    assert "first replay failed" in terminal.getvalue()
+    report = render_report(result)
+    assert "flaky" in report
+    assert "expected &quot;Ready&quot;, got &quot;Loading&quot;" in report
 
 
 def test_modified_contract_needs_action(todo_app: Path) -> None:

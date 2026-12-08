@@ -234,6 +234,8 @@ def _criterion_row(
     if steps:
         details.append("<pre class='steps'>" + _e("\n".join(steps)) + "</pre>")
     if check is not None:
+        if check.flaky:
+            details.append(f"<p class='warn'>{_e(check.summary())}</p>")
         if check.failed_step:
             details.append(f"<p class='warn'>Could not perform {_e(check.failed_step)}</p>")
         failed = [o for o in check.outcomes if not o.passed]

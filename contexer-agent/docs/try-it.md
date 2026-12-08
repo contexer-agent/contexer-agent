@@ -165,6 +165,11 @@ app behind a login, add `[auth]` to `contexer.toml` and keep the credentials
 in environment variables named `CONTEXER_TEST_...`
 ([how](../README.md#apps-behind-a-login)).
 
+For apps with a database or other seeded state, see [starting checks from
+different data](usage.md#checks-that-start-from-different-data). That guide
+also explains how Contexer marks a flaky check when it passes on the replay
+after a reset.
+
 To have a coding agent build something and have Contexer prove it, you need
 one of Claude Code, Codex or OpenCode installed, and a git repository:
 

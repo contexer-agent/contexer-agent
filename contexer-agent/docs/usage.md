@@ -268,6 +268,18 @@ state. A name the file does not define stops the replay with an error that
 lists the names it does define. `{url}` and `{port}` are filled in, as for
 `reset`.
 
+## Flaky checks
+
+When a check fails, Contexer resets the app and replays it once (unless replay
+is disabled internally for a case that cannot be reset). If the second replay
+passes, the check is marked **flaky**: the terminal and `report.html` show that
+the first replay failed and the replay after reset passed. With `--json`,
+inspect `check_result.flaky` and `check_result.first_failure` in the result.
+A flaky check counts as verified and passes the gate; if the second replay
+also fails, it is refuted and fails the gate. This behavior helps surface an
+intermittent result, but a passing replay does not prove the app is free of
+that intermittent fault.
+
 ## Ask the API as a visitor
 
 ```bash
