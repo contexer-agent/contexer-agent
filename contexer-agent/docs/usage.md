@@ -178,7 +178,9 @@ opens the pull request.
 A push from your account starts your workflows on the branch, with the
 repository's secrets. So a change under `.github/`, or to a contract other
 than the approved one, is committed on the new branch and not pushed: read
-it, then push it yourself. Changed files your CI runs (package scripts,
+it, then push it yourself. That holds for a commit the coding agent made
+itself during the run too: Contexer reads everything the branch adds to the
+commit you started from, and says when the agent committed. Changed files your CI runs (package scripts,
 dependencies, lockfiles, build files, test configuration, local actions) are
 named at the top of the pull request and in what Contexer prints.
 

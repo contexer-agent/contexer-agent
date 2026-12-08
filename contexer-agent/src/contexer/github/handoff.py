@@ -72,6 +72,9 @@ class HandoffPlan:
     base: str  # the branch the work starts from
     remote: str | None
     repo: str | None  # owner/name on GitHub
+    # The commit the checkout was on before any agent ran. The agent has a shell and can commit: what is
+    # handed over is read against this commit, never against wherever HEAD is by then.
+    start: str
     # The repository's settings and hooks as they were before any agent ran (see ``_git_state``).
     git_state: dict[str, str] = field(default_factory=dict)
     # What was seen while planning that does not stop the run and that the person should read before it starts.
@@ -102,7 +105,8 @@ def plan_handoff(project: str | Path) -> HandoffPlan:
     if top is None:
         raise HandoffError(f"{project} is not in a git repository; `git init` and commit it, or run without --pr")
     root = Path(top).resolve()
-    if _git(root, "rev-parse", "--verify", "--quiet", "HEAD") is None:
+    start = _git(root, "rev-parse", "--verify", "--quiet", "HEAD")
+    if not start:
         raise HandoffError("the repository has no commits yet; commit the project first, so the pull request has a base")
     base = _git(root, "symbolic-ref", "--quiet", "--short", "HEAD")
     if base is None:
@@ -117,7 +121,7 @@ def plan_handoff(project: str | Path) -> HandoffPlan:
     remotes = (_git(root, "remote") or "").split()
     remote = "origin" if "origin" in remotes else (remotes[0] if remotes else None)
     repo = repo_of(root, remote) if remote else None
-    plan = HandoffPlan(project=project, root=root, base=base, remote=remote, repo=repo, git_state=_git_state(root))
+    plan = HandoffPlan(project=project, root=root, base=base, remote=remote, repo=repo, start=start, git_state=_git_state(root))
     if remote is not None:
         plan.warnings += _base_on_remote(plan, remote)
     return plan
@@ -200,6 +204,10 @@ def hand_off(
     link) is committed on the local branch and not pushed, as a change that adds a secret is. The files CI runs
     (``runs_in_ci.py``) are named in the note and in the pull request.
 
+    What is read is everything the push would add to the commit the run started from (``plan.start``): the
+    commits the agent made itself, each one, and the whole index, not only the files the run recorded. The
+    agent has a shell: it can `git commit` a workflow, or `git add -f` a file the run never watched.
+
     With ``screenshots``, one screenshot per check is pushed to a branch of its own and shown in the pull
     request. It is asked for, never the default: they show the app's data to whoever can read the repository.
     """
@@ -250,12 +258,25 @@ def hand_off(
         _git_or_fail(plan.root, *quiet, "add", "--all", "--", *paths)
     except HandoffError as exc:
         raise HandoffError(f"{exc}\n{_back_to_base(plan, branch, quiet)}") from exc
-    # What is scanned is what is staged, all of it. The diff a run keeps is cut to size, and a lockfile alone can fill it.
-    staged = _git(plan.root, "diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-color", "--", *paths, timeout=120)
+    # What is scanned is the whole index against the commit the run started from, all of it: the commit below takes
+    # the whole index. The diff a run keeps is cut to size, and a lockfile alone can fill it.
+    staged = _git(plan.root, "diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-color", plan.start, "--", timeout=120)
     # Read back from the index, path by path, as publish_patch reads a patch: the same rules for what may be pushed.
-    entries = _staged_entries(plan.root, paths)
-    refused = patch_problems([(mode, path) for mode, _blob, path in entries or []], contract_file)
-    ci_files = runs_in_ci([(path, mode == _DELETED) for mode, _blob, path in entries or []], _reader(plan.root))
+    entries = _staged_entries(plan.root, plan.start)
+    # The commits the agent made are pushed with the branch, so each is read too: one can add what a later one removes.
+    own = _own_commits(plan.root, plan.start)
+    if own is not None and own.count:
+        one = own.count == 1
+        note += (
+            f"The agent made {own.count} commit{'' if one else 's'} of its own during the run; {'it is' if one else 'they are'} "
+            f"on the branch, and what was read before the push includes {'it' if one else 'them'}. "
+        )
+        if staged is not None:
+            staged = f"{staged}\n{own.diff}"
+    in_history = [(mode, path) for mode, _blob, path in own.entries] if own is not None else []
+    now_staged = [(mode, path) for mode, _blob, path in entries or []]
+    refused = list(dict.fromkeys(patch_problems(now_staged + in_history, contract_file)))
+    ci_files = runs_in_ci([(path, mode == _DELETED) for mode, path in now_staged], _reader(plan.root, base=plan.start))
     note += _ci_note(ci_files)
     automatic = contract.approval is not None and contract.approval.by == AUTOMATIC_APPROVAL
     flaky = flaky_checks(outcome)
@@ -280,7 +301,7 @@ def hand_off(
     if plan.remote is None:
         return Handoff(branch, commit, False, None, False, not succeeded, note + "The repository has no remote to push to.")
     # A draft is still a push. Whatever the outcome, a change that adds a secret stays on this machine.
-    if staged is None or entries is None:
+    if staged is None or entries is None or own is None:
         return Handoff(
             branch, commit, False, None, False, True,
             note + f"Not pushed: the change could not be read back to scan it for secrets. The work is committed on the local "
@@ -297,7 +318,9 @@ def hand_off(
         )  # fmt: skip
     leaked = [n for n in prescan(staged) if n.category == "security" and n.severity == "high"]
     if leaked:
-        where = ", ".join(f"{_in_project(n.file, prefix)}:{n.line}" if n.line else _in_project(n.file, prefix) for n in leaked[:3])
+        # Once each: a line that a commit of the agent's added and that is still there is found in both readings.
+        places = dict.fromkeys(f"{_in_project(n.file, prefix)}:{n.line}" if n.line else _in_project(n.file, prefix) for n in leaked)
+        where = ", ".join(list(places)[:3])
         return Handoff(
             branch, commit, False, None, False, True,
             note + f"Not pushed: the change adds what looks like a secret ({where}). The work is committed on the local "
@@ -453,9 +476,11 @@ def make_patch(plan: HandoffPlan, outcome: RunOutcome, contract: Contract) -> by
         index = Path(scratch) / "index"
         _raw_or_fail(plan.root, "read-tree", "HEAD", index=index)
         _raw_or_fail(plan.root, "add", "--all", "--", *paths, index=index)
+        # Against the commit the run started from, which is what the other job checks out: a patch against HEAD
+        # would not apply there once the agent has committed something itself. That job reads all of it.
         patch = _raw_or_fail(
             plan.root, "diff", "--cached", "--binary", "--full-index", "--no-renames", "--no-ext-diff", "--no-textconv",
-            "--no-color", "HEAD", "--", *paths, index=index,
+            "--no-color", plan.start, "--", index=index,
         )  # fmt: skip
     return patch or None
 
@@ -594,17 +619,52 @@ def _raw_entries(raw: bytes) -> list[tuple[str, str, str]]:
     return entries
 
 
-def _staged_entries(root: Path, paths: list[str]) -> list[tuple[str, str, str]] | None:
-    """What the checkout's index changes against HEAD in ``paths``, as ``_raw_entries``. None if git could not say."""
-    raw = _git_raw(root, "diff-index", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", "HEAD", "--", *paths)
+def _staged_entries(root: Path, start: str) -> list[tuple[str, str, str]] | None:
+    """What the checkout's whole index changes against the commit ``start``, as ``_raw_entries``. None if git could not say."""
+    raw = _git_raw(root, "diff-index", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", start, "--")
     return _raw_entries(raw.stdout) if raw is not None and raw.returncode == 0 else None
 
 
-def _reader(root: Path, index: Path | None = None) -> Callable[[str, bool], bytes | None]:
-    """Reads a file as HEAD has it (``after`` False) or as the index has it (True). None when it is not there."""
+@dataclass
+class _OwnCommits:
+    """The commits on the checkout that the run did not start from: a coding agent made them with its shell."""
+
+    count: int = 0
+    entries: list[tuple[str, str, str]] = field(default_factory=list)  # every path any of them changes, as ``_raw_entries``
+    diff: str = ""  # what each of them changes, for the secret scan
+
+
+def _own_commits(root: Path, start: str) -> _OwnCommits | None:
+    """What the commits made since ``start`` change, each against its parents. None if git could not say.
+
+    The difference between ``start`` and the index does not show a file that one commit adds and a later one
+    removes, and the push sends both commits. A merge is read against each of its parents.
+    """
+    listed = _git(root, "rev-list", f"{start}..HEAD", "--", timeout=60)
+    if listed is None:
+        return None
+    found = _OwnCommits(count=len(listed.split()))
+    for commit in listed.split():
+        raw = _git_raw(
+            root, "diff-tree", "-r", "-m", "--root", "--no-commit-id", "--raw", "-z", "--no-renames", "--no-abbrev", commit, "--"
+        )
+        if raw is None or raw.returncode != 0:
+            return None
+        found.entries += _raw_entries(raw.stdout)
+    if found.count:
+        log = ("log", "-p", "-m", "--format=", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color")
+        diff = _git(root, *log, f"{start}..HEAD", "--", timeout=120)
+        if diff is None:
+            return None
+        found.diff = diff
+    return found
+
+
+def _reader(root: Path, index: Path | None = None, base: str = "HEAD") -> Callable[[str, bool], bytes | None]:
+    """Reads a file as ``base`` has it (``after`` False) or as the index has it (True). None when it is not there."""
 
     def read(path: str, after: bool) -> bytes | None:
-        found = _git_raw(root, "cat-file", "blob", f":0:{path}" if after else f"HEAD:{path}", index=index)
+        found = _git_raw(root, "cat-file", "blob", f":0:{path}" if after else f"{base}:{path}", index=index)
         return found.stdout if found is not None and found.returncode == 0 else None
 
     return read

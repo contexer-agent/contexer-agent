@@ -32,9 +32,10 @@ Group: Reporting (`docs/decisions/0004-where-code-lives.md`).
 - Only `/contexer approve` from a person with write access, checked through the API, approves a contract.
 - A run whose checks all passed opens a ready pull request; any other with changes opens a draft. A passing run
   with a high-severity security note is a draft too.
-- The commit holds only the files the run changed and the approved contract. Screenshots are pushed only when asked.
+- The commit stages only the files the run changed and the approved contract. Screenshots are pushed only when asked.
 - A pushed branch can start the repository's CI with its secrets, unread. Both hand-offs refuse what `patch_problems`
-  refuses (`.github/`, another contract) and name the files CI runs.
+  refuses (`.github/`, another contract) and name the files CI runs. `hand_off` reads all the push adds to
+  `HandoffPlan.start` (the commit before any agent ran): the whole index and each commit the agent made itself.
 - `plan_handoff()` checks what it can before the agent starts, so a run never spends its budget first.
 - No secret in a log, a comment or a commit.
 - In Actions no coding agent runs beside a token that can push (`write_token_exposed`), unless the workflow asks:

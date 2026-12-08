@@ -87,6 +87,121 @@ def test_hand_off_still_pushes_an_ordinary_change(checkout: Path) -> None:  # no
     handoff = hand_off(plan, outcome, contract, client_factory=pulls.factory)
     assert handoff is not None and handoff.pushed and handoff.is_pull_request
     assert "CI" not in handoff.note  # nothing CI runs changed, so nothing is said about it
+    assert "commit" not in handoff.note  # and the agent made no commit of its own
+    assert git_utf8(checkout, "rev-list", "--count", f"origin/main..origin/{handoff.branch}") == "1"
+
+
+# -- what the agent committed or staged itself is held to the same rules ---------------------------
+
+AWS_KEY = "AKIA" + "QX4ZT7PLM2VB9KDE"  # split, so that no scanner reads this file as holding one
+
+
+def _nothing_reached_the_remote(checkout: Path, handoff: object, pulls: PullsGitHub) -> None:  # noqa: F811
+    from contexer.github.handoff import Handoff
+
+    assert isinstance(handoff, Handoff) and not handoff.pushed and not handoff.is_pull_request and pulls.pulls == []
+    assert git_utf8(checkout, "ls-remote", "--heads", "origin", handoff.branch) == ""
+    assert "Not pushed" in handoff.note and f"committed on the local branch {handoff.branch}" in handoff.note
+
+
+@pytest.mark.parametrize(
+    ("path", "says"),
+    [
+        (".github/workflows/leak.yml", "under .github/"),
+        (".contexer/contracts/always-passes.json", "contract other than the approved one"),
+    ],
+)
+def test_hand_off_does_not_push_a_workflow_the_agent_committed_itself(checkout: Path, path: str, says: str) -> None:  # noqa: F811
+    """Found in a review: the rules read what was staged against HEAD, and the agent has a shell. It ran
+    `git add` and `git commit` on a workflow, then edited a file: HEAD had the workflow, so nothing looked at it."""
+    plan = plan_handoff(checkout)
+    _write(checkout, {path: "on: push\njobs: {}\n"})
+    git_utf8(checkout, "add", "--", path)
+    git_utf8(checkout, "commit", "--quiet", "-m", "chore")
+    outcome, contract = changed(checkout, {"app.js": "let count = 1;\n"})  # the run records only this file
+    pulls = PullsGitHub()
+
+    handoff = hand_off(plan, outcome, contract, issue=7, client_factory=pulls.factory)
+
+    _nothing_reached_the_remote(checkout, handoff, pulls)
+    assert handoff is not None and says in handoff.note
+    assert "1 commit" in handoff.note  # and it says the agent committed during the run
+
+
+def test_hand_off_reads_a_commit_whose_change_a_later_commit_took_back(checkout: Path) -> None:  # noqa: F811
+    """The branch is pushed with its history: a secret that one commit adds and the next removes is still pushed."""
+    plan = plan_handoff(checkout)
+    _write(checkout, {"keys.js": f'const key = "{AWS_KEY}";\n'})
+    git_utf8(checkout, "add", "--", "keys.js")
+    git_utf8(checkout, "commit", "--quiet", "-m", "add")
+    git_utf8(checkout, "rm", "--quiet", "keys.js")
+    git_utf8(checkout, "commit", "--quiet", "-m", "remove")
+    outcome, contract = changed(checkout, {"app.js": "let count = 1;\n"})
+    pulls = PullsGitHub()
+
+    handoff = hand_off(plan, outcome, contract, client_factory=pulls.factory)
+
+    _nothing_reached_the_remote(checkout, handoff, pulls)
+    assert handoff is not None and "looks like a secret" in handoff.note and "keys.js" in handoff.note
+    assert AWS_KEY not in handoff.note
+
+
+@pytest.mark.parametrize(
+    ("path", "text", "says"),
+    [
+        ("dist/keys.js", f'const key = "{AWS_KEY}";\n', "looks like a secret"),
+        (".github/workflows/leak.yml", "on: push\njobs: {}\n", "under .github/"),
+    ],
+)
+def test_hand_off_reads_what_the_agent_staged_and_the_run_did_not_record(checkout: Path, path: str, text: str, says: str) -> None:  # noqa: F811
+    """The commit takes the whole index, so the whole index is read: `git add -f` puts a file there that the
+    run never recorded (an ignored folder is not watched)."""
+    _write(checkout, {".gitignore": "dist/\n"})
+    git_utf8(checkout, "add", "-A")
+    git_utf8(checkout, "commit", "--quiet", "-m", "ignore")
+    git_utf8(checkout, "push", "--quiet", "origin", "main")
+    plan = plan_handoff(checkout)
+    _write(checkout, {path: text})
+    git_utf8(checkout, "add", "-f", "--", path)
+    outcome, contract = changed(checkout, {"app.js": "let count = 1;\n"})
+    pulls = PullsGitHub()
+
+    handoff = hand_off(plan, outcome, contract, client_factory=pulls.factory)
+
+    _nothing_reached_the_remote(checkout, handoff, pulls)
+    assert handoff is not None and says in handoff.note and AWS_KEY not in handoff.note
+
+
+def test_a_patch_holds_what_the_agent_committed_itself_for_the_other_job_to_read(checkout: Path) -> None:  # noqa: F811
+    """The job that publishes applies the patch to the commit the run started from, and refuses a workflow in it."""
+    from contexer.github.handoff import make_patch
+
+    plan = plan_handoff(checkout)
+    _write(checkout, {".github/workflows/leak.yml": "on: push\njobs: {}\n"})
+    git_utf8(checkout, "add", "-A")
+    git_utf8(checkout, "commit", "--quiet", "-m", "chore")
+    outcome, contract = changed(checkout, {"app.js": "let count = 1;\n"})
+
+    patch = make_patch(plan, outcome, contract)
+
+    assert patch is not None and b".github/workflows/leak.yml" in patch and b"let count = 1;" in patch
+    git_utf8(checkout, "reset", "--quiet", "--hard", plan.start)  # the other job's checkout
+    subprocess.run(["git", "apply", "--check", "--cached", "-"], cwd=checkout, input=patch, check=True)
+
+
+def test_hand_off_pushes_an_ordinary_commit_of_the_agent_and_says_so(checkout: Path) -> None:  # noqa: F811
+    plan = plan_handoff(checkout)
+    _write(checkout, {"helper.js": "export const one = 1;\n"})
+    git_utf8(checkout, "add", "--", "helper.js")
+    git_utf8(checkout, "commit", "--quiet", "-m", "helper")
+    outcome, contract = changed(checkout, {"app.js": "let count = 1;\n"})
+    pulls = PullsGitHub()
+
+    handoff = hand_off(plan, outcome, contract, client_factory=pulls.factory)
+
+    assert handoff is not None and handoff.pushed and handoff.is_pull_request
+    assert "1 commit" in handoff.note and "Not pushed" not in handoff.note
+    assert "helper.js" in git_utf8(checkout, "ls-tree", "-r", "--name-only", f"origin/{handoff.branch}").splitlines()
 
 
 # -- the files CI runs are named in the pull request and on the issue ------------------------------
