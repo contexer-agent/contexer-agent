@@ -415,3 +415,21 @@ def test_the_issue_action_keeps_one_job_only_when_asked_and_says_what_that_expos
     assert 'if [ "$CONTEXER_ALLOW_WRITE_TOKEN" = "true" ]; then args+=(--allow-write-token); fi' in contexer["run"]
     hand_over = " ".join(action["inputs"]["hand-over"]["description"].split())
     assert "allow-write-token" in hand_over  # what happens without it is said where it is set
+
+
+def test_the_issue_jobs_keep_a_browser_of_their_own_saved_before_anything_of_the_project_runs() -> None:
+    """A build job that saved under the gate's key could hand every later gate run a browser the agent replaced."""
+    gate, issue = _action(), _action("issue")
+    gate_cache = next(step for step in gate["runs"]["steps"] if str(step.get("uses", "")).startswith("actions/cache@"))
+    assert "restore-keys" not in gate_cache["with"]  # the gate restores its own key and no other
+    steps = issue["runs"]["steps"]
+    uses = [str(step.get("uses", "")).split("@")[0] for step in steps]
+    assert "actions/cache" not in uses  # its post step saves whatever the job left behind
+    restore = next(step for step in steps if str(step.get("uses", "")).startswith("actions/cache/restore@"))
+    save = next(step for step in steps if str(step.get("uses", "")).startswith("actions/cache/save@"))
+    assert restore["with"]["key"] == save["with"]["key"] != gate_cache["with"]["key"]
+    browsers = restore["with"]["path"]
+    assert browsers == save["with"]["path"] != gate_cache["with"]["path"] and browsers.startswith("${{ runner.temp }}/")
+    assert steps.index(save) < steps.index(_step(issue, "Install the coding agent")) < steps.index(_step(issue, "Contexer"))
+    for name in ("Install Chromium", "Contexer"):
+        assert _step(issue, name)["env"]["PLAYWRIGHT_BROWSERS_PATH"] == browsers

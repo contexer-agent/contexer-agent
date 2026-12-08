@@ -86,22 +86,35 @@ runs:
       with:
         node-version: ${{ inputs.node-version }}
 
+    # A browser of its own, never the gate's: this job runs a coding agent, which could replace the browser
+    # before a cache saved at the end of the job. So the cache is saved right after the install, before the
+    # agent is installed, and under a key and a folder the gate does not read.
     - if: steps.plan.outputs.command != 'ignore'
-      name: Cache Chromium
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      name: Restore Chromium
+      id: chromium
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: ~/.cache/ms-playwright
-        key: contexer-chromium-${{ runner.os }}-${{ env.PLAYWRIGHT_VERSION }}
+        path: ${{ runner.temp }}/contexer-browsers
+        key: contexer-issue-chromium-${{ runner.os }}-${{ env.PLAYWRIGHT_VERSION }}
 
     - if: steps.plan.outputs.command != 'ignore'
       name: Install Chromium
       shell: bash
+      env:
+        PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/contexer-browsers
       run: |
         python -m playwright install chromium
         # The slow apt step runs only when the browser cannot start (GitHub's Ubuntu images ship its libraries).
         if ! python -c "from playwright.sync_api import sync_playwright as s; p = s().start(); p.chromium.launch().close(); p.stop()"; then
           python -m playwright install-deps chromium
         fi
+
+    - if: steps.plan.outputs.command != 'ignore' && steps.chromium.outputs.cache-hit != 'true'
+      name: Save Chromium
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/contexer-browsers
+        key: contexer-issue-chromium-${{ runner.os }}-${{ env.PLAYWRIGHT_VERSION }}
 
     - if: steps.plan.outputs.command == 'build'
       name: Install the coding agent
@@ -128,6 +141,7 @@ runs:
         CONTEXER_MODEL: ${{ inputs.model }}
         CONTEXER_HAND_OVER: ${{ inputs.hand-over }}
         CONTEXER_ALLOW_WRITE_TOKEN: ${{ inputs.allow-write-token }}
+        PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/contexer-browsers
       run: |
         args=(issue event --label "$CONTEXER_LABEL" --agent "$CONTEXER_AGENT")
         if [ -n "$CONTEXER_MODEL" ]; then args+=(--model "$CONTEXER_MODEL"); fi

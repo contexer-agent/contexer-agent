@@ -2494,7 +2494,12 @@ replay --dir . --json [--url] [--github]`, exposes `outcome`, uploads
 the coding agent, runs `contexer issue event`, uploads the evidence. With
 `hand-over: true` it posts and pushes nothing and uploads
 `contexer-hand-over-<issue>`. Without it, a build refuses a token that can
-push unless `allow-write-token` is "true" (§14).
+push unless `allow-write-token` is "true" (§14). Its Chromium is cached
+apart from the gate's (`contexer-issue-chromium-…`, under
+`$RUNNER_TEMP/contexer-browsers` through `PLAYWRIGHT_BROWSERS_PATH`), restored
+with `actions/cache/restore` and saved right after the install, before the
+coding agent is installed: a browser the agent replaced is never saved, and
+never reaches a gate run.
 
 **Issue publish action** (`issue/publish/action.yml`): inputs
 `working-directory`, `label`, `github-token`, `python-version`; installs
