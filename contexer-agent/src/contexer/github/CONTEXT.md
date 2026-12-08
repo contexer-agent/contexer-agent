@@ -38,7 +38,8 @@ Group: Reporting (`docs/decisions/0004-where-code-lives.md`).
   `HandoffPlan.start` (the commit before any agent ran): the whole index and each commit the agent made itself.
 - `plan_handoff()` checks what it can before the agent starts, so a run never spends its budget first.
 - No secret in a log, a comment or a commit.
-- In Actions no coding agent runs beside a token that can push (`write_token_exposed`), unless the workflow asks:
+- In Actions no coding agent runs beside a token that can push (`write_token_exposed` asks every token in the
+  environment, `api.repository_tokens`), unless the workflow asks:
   code it writes could read the token from Contexer's environment. A git call that carries the token goes through
   `_to_remote`: no global or system settings, https only. In Actions no git call has a token in its environment.
 

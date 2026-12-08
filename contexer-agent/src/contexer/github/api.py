@@ -26,8 +26,19 @@ class GitHubError(Exception):
     """GitHub could not be reached, or refused the request."""
 
 
+_TOKEN_NAMES = ("CONTEXER_GITHUB_TOKEN", "GITHUB_TOKEN", "GH_TOKEN")
+
+
+def repository_tokens() -> list[str]:
+    """Every distinct GitHub token in the environment, the one :func:`github_token` returns first.
+
+    Contexer uses the first. A process started beside Contexer can read all of them.
+    """
+    return list(dict.fromkeys(value for name in _TOKEN_NAMES if (value := os.environ.get(name))))
+
+
 def github_token() -> str | None:
-    token = os.environ.get("CONTEXER_GITHUB_TOKEN") or os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+    token = next(iter(repository_tokens()), None)
     if token:
         return token
     gh = shutil.which("gh")

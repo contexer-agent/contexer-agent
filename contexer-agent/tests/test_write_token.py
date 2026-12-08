@@ -175,6 +175,80 @@ def test_outside_actions_nothing_is_asked_and_nothing_is_refused(actions: Action
     assert actions.fake.asked == 0
 
 
+# -- every repository token of the job is asked, not only the one Contexer would use ------------------
+
+
+class TokensGitHub(TokenGitHub):
+    """GitHub that answers for each token by itself: ``can`` maps a token to True, False, or None for no answer."""
+
+    def __init__(self, can: dict[str, bool | None]) -> None:
+        super().__init__(push=None)
+        self.can = can
+        self.asked_with: list[str] = []
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/repos/acme/todo" and request.method == "GET":
+            token = request.headers["Authorization"].removeprefix("Bearer ")
+            self.asked_with.append(token)
+            self.push = self.can.get(token)
+        return super().handler(request)
+
+
+def _job_with(actions: Actions, can: dict[str, bool | None], **tokens: str) -> TokensGitHub:
+    fake = TokensGitHub(can)
+    actions.fake = fake
+    for where in ("contexer.cli.issue_cli.GitHubClient", "contexer.github.handoff.GitHubClient", "contexer.cli.run_cli.GitHubClient"):
+        actions.monkeypatch.setattr(where, fake.client)
+    for name in ("CONTEXER_GITHUB_TOKEN", "GITHUB_TOKEN", "GH_TOKEN"):
+        actions.monkeypatch.delenv(name, raising=False)
+    for name, value in tokens.items():
+        actions.monkeypatch.setenv(name, value)
+    return fake
+
+
+@pytest.mark.parametrize("second", [True, None], ids=["the-second-can-push", "github-does-not-say-for-the-second"])
+@pytest.mark.parametrize("name", ["GITHUB_TOKEN", "GH_TOKEN"])
+def test_an_issue_build_refuses_when_a_token_other_than_the_first_can_push(actions: Actions, name: str, second: bool | None) -> None:
+    """Found in a review: only the token Contexer would use was asked. A job with a read-only
+    ``CONTEXER_GITHUB_TOKEN`` and the job's own write token beside it passed, and the agent reads both."""
+    fake = _job_with(actions, {"read-only": False, "writes": second}, CONTEXER_GITHUB_TOKEN="read-only", **{name: "writes"})
+    _post_draft(fake)
+    actions.stop_at_the_run()
+
+    result = actions.build()
+
+    assert result.exit_code == 3, result.output
+    assert actions.started == [] and fake.asked_with == ["read-only", "writes"]
+    assert "can read that token" in _plain(fake.comments[-1]["body"])
+
+
+def test_an_issue_build_goes_on_when_no_token_of_the_job_can_push_and_asks_each_once(actions: Actions) -> None:
+    fake = _job_with(
+        actions, {"read-only": False, "also-read-only": False},
+        CONTEXER_GITHUB_TOKEN="read-only", GITHUB_TOKEN="also-read-only", GH_TOKEN="read-only",
+    )  # fmt: skip
+    _post_draft(fake)
+    actions.stop_at_the_run()
+
+    result = actions.build()
+
+    assert isinstance(result.exception, Started), result.output
+    assert fake.asked_with == ["read-only", "also-read-only"]  # the same token under two names is asked once
+
+
+def test_run_with_a_pull_request_refuses_when_a_token_other_than_the_first_can_push(actions: Actions) -> None:
+    fake = _job_with(actions, {"read-only": False, "writes": True}, GITHUB_TOKEN="read-only", GH_TOKEN="writes")
+    created: list[str] = []
+    actions.monkeypatch.setattr("contexer.cli.run_cli.create_agent", lambda *_a, **_k: created.append("agent"))
+    args = ["run", "The counter counts only open tasks", "--dir", str(actions.root), "--agent", "scripted", "--model", str(actions.turns), "--yes", "--pr"]
+
+    refused = CliRunner().invoke(app, args)
+
+    assert refused.exit_code == 2, refused.output
+    assert created == [] and fake.asked_with == ["read-only", "writes"]
+    assert "can read that token" in _plain(refused.output)
+
+
 # -- contexer run --pr and --issue ------------------------------------------------------------------
 
 

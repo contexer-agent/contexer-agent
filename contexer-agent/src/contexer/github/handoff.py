@@ -41,7 +41,7 @@ from contexer.contract.store import AUTOMATIC_APPROVAL, CONTEXER_DIR, CONTRACTS_
 from contexer.crew.reviewer import found_by, holds_pull_request, prescan
 from contexer.crew.triage import MOVE_LABELS
 from contexer.evidence.screenshots import CheckScreenshot, check_screenshots
-from contexer.github.api import GitHubClient, GitHubError, github_token, repo_of
+from contexer.github.api import GitHubClient, GitHubError, github_token, repo_of, repository_tokens
 from contexer.github.runs_in_ci import CiFile, runs_in_ci
 from contexer.procutil import REPOSITORY_TOKENS, run_to_the_end
 
@@ -135,15 +135,26 @@ def write_token_exposed(client: GitHubClient | None, *, allowed: bool) -> str | 
     environment is not enough. So the agent does not run in a job whose token can push, unless the workflow says
     it wants that (``allowed``). Only GitHub Actions is asked. When GitHub does not say whether the token can push,
     it counts as able to: a job that builds and publishes pushes with that very token.
+
+    Every token in the environment is asked (``CONTEXER_GITHUB_TOKEN``, ``GITHUB_TOKEN``, ``GH_TOKEN``), not only
+    the one Contexer would use, which ``client`` holds: the agent's code reads them all, so a read-only token
+    under the first name does not make a write token under another one safe.
     """
     if allowed or client is None or os.environ.get("GITHUB_ACTIONS") != "true":
         return None
-    push = client.can_push()
-    if push is False:
+    answers = [client.can_push()]
+    others = repository_tokens()[1:]  # the first is the one ``client`` was made with (``github_token``)
+    for token in others:
+        if True in answers:
+            break
+        with GitHubClient(client.repo, token, api_url=client.api_url) as other:
+            answers.append(other.can_push())
+    if all(answer is False for answer in answers):
         return None
-    can = "can push to the repository" if push else "may be able to push to the repository (GitHub did not say it cannot)"
+    can = "can push to the repository" if True in answers else "may be able to push to the repository (GitHub did not say it cannot)"
+    which = "A token in this job's environment" if others else "This job's token"
     return (
-        f"This job's token {can}, and the coding agent would run in this job. Code it writes can read that token, "
+        f"{which} {can}, and the coding agent would run in this job. Code it writes can read that token, "
         "then push, comment and edit issues and pull requests with it."
     )
 

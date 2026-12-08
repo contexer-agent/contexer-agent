@@ -2136,7 +2136,9 @@ sequenceDiagram
 - **One job** (a workflow written before the split, `hand-over` unset).
   Drafting runs no coding agent and works as before. A build in Actions
   first asks the API whether the job's token can push
-  (`handoff.write_token_exposed`); when it can, or the answer does not say,
+  (`handoff.write_token_exposed`), once for each distinct token in
+  `CONTEXER_GITHUB_TOKEN`, `GITHUB_TOKEN` and `GH_TOKEN`, not only the one
+  Contexer would use; when any can, or an answer does not say,
   nothing is approved or built (exit code 3). A process the agent starts runs
   as the same user as Contexer and can read the token from Contexer's
   environment (`/proc/<pid>/environ`), so keeping it out of the agent's own
