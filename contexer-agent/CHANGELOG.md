@@ -38,9 +38,37 @@
   session, in one sentence, that it was interrupted and should finish. The turn starts again from the last
   finished step, and a line says why, when the session is gone or the agent opens another one, when files were
   changed after the stop, when another `--agent` is used, or when the unfinished work had changed what defines
-  done. `contexer runs show RUN` says where a stopped run would continue from. Not yet tried with a live agent.
+  done. `contexer runs show RUN` says where a stopped run would continue from. Tried live with OpenCode after
+  Ctrl+C; not yet after a killed process, nor with Claude Code or Codex.
+- **A coding turn's tokens are said by what they are paid as (#241).** Not one figure but `56.5k tokens in,
+  108.0k more from cache, 1.0k out, 6 model calls`: a turn that read `165.6k tokens` was 56.5k sent fresh, 108k
+  read from the cache and 1k written. The line is under the coding agent's counts in the run view and under
+  the turn's line that stays; the summary has it for all coding turns (`Coding agent`), `contexer runs show`
+  for each attempt, and `contexer runs --stats` added up. `run.json` has `attempts[].agent.usage` with `input`,
+  `cache_read`, `cache_write`, `output` and `calls`, and the agent events carry the same. A part an agent does
+  not report is left out: Codex does not say its model calls.
+- **A lean coding turn, on request (#241).** `contexer run --lean` (also `issue build`), or `[agent] lean =
+  true`, starts the coding agent for that run without what its turn cannot use: MCP servers, and its tools for
+  skills, to-do lists, sub-agents and web fetching, whose descriptions are otherwise sent with every model
+  call. Measured with OpenCode 1.4.3 on one small task: 137.9k tokens without it, 34.9k with it, the same 7
+  checks proven. OpenCode: through the configuration Contexer starts its server with; `[agent] keep_mcp =
+  ["name"]` keeps servers. Claude Code: `--strict-mcp-config`, `--disable-slash-commands` and more
+  `--disallowedTools`; it keeps every server when `keep_mcp` is set. Codex: nothing yet. The header has a
+  `Lean` row and the `run-start` event a `lean` field. The set is decided once and a resumed run keeps it; the
+  rules that protect `.contexer/` and secret files are unchanged. Off by default until it is measured on more
+  than one task.
 
 ### Changed
+
+- Contexer's own readers use less context on a real repository (#241). The Planner's first message holds a
+  map of the repository, ranked by code for the goal and the checks, in about 1,000 tokens. `read_file`
+  returns a window of 100 lines by default (was 200) and says how to ask for the next; `grep` returns 20
+  matches by default (was up to 60), each cut to 160 characters, takes `limit`, and says how many more there
+  are. The Diagnoser, the Planner, the Reviewer and the Prover share these tools. The Planner hands in once
+  its calls have carried 50,000 tokens and the Reviewer at 60,000. The saving is not measured live yet.
+- `tokens` in `run.json` and in the events means what it did, every token of the turn; what was paid for is
+  in `usage` beside it, which is null in a `run.json` written before this release. The run view's count line
+  no longer has `· N tokens` when the agent reports the parts; they are on the line below.
 
 - `contexer hook stop --agent opencode` prints one line `{"note": ...}` before its answer when it replays. The
   answer is still the last line; a script that read the whole output as one object must read the last line.
