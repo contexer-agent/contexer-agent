@@ -980,7 +980,13 @@ when there are other approved contracts and no baseline yet, `plan` leads to
   Limits: a failing command is not run on the baseline, so the note says
   it may have failed before the change; only npm scripts are known.
 - **Triage** (`crew/triage.py`). `legal_moves()` is code: no repair when no
-  round or budget is left; no same-session repair after a revert; a
+  round or budget is left; no same-session repair after a revert, or once
+  the session costs more to continue than a fresh one to start
+  (`crew/session_cost.py: session_choice`, from the first and last model
+  call of the session's turns and the time since the last one; the choice
+  is a `strategy` event with `session`, `fixed`, `history`, `idle_seconds`
+  and `cached`; with an agent that does not say its calls apart nothing is
+  decided on cost); a
   rollback only when an earlier attempt is still the best; a question only
   when a person is at the terminal and has not been asked yet in this run.
   The model sees only the legal moves and answers with one and a one-line
@@ -1651,6 +1657,16 @@ row for people (`Coding agent  113,062 tokens in, 216,032 more from cache,
 2,008 out, 12 model calls`), which says the tokens of turns that were not
 told apart beside the rest. The model calls are summed only when every one
 of those turns said them.
+
+Each attempt also keeps the turn's first model call and its last, each on
+its own: `attempts[].agent.first_call` and `attempts[].agent.last_call`,
+in the shape of `usage` with `calls` 1 (`agents/base.py: CallWatch`; null
+for Codex, which does not count its calls, and when several calls were
+reported together). `attempts[].idle_seconds` is how long the session had
+waited when a turn continued it (null for a turn that started one). The
+first call's `cache_read` beside `idle_seconds` says what the provider's
+cache still held; the `agent-done` event carries both. The rule that reads
+them is in `docs/production/cost.md` §7.
 
 **Masking** (`crew/transcript.py: Masker`): one masker is used in five
 places.
@@ -2439,7 +2455,9 @@ then every 30 s while it lasts, for a log that has no clock. `files`,
 with `tokens` its parts in `usage` (`input`, `cache_read`, `cache_write`,
 `output`, `calls`) when the agent says them apart;
 `attempt-start` has the `model`, and `agent-done` has `tool_calls`,
-`tokens` and `usage` (null when the agent did not say).
+`tokens` and `usage` (null when the agent did not say), and `first_call`
+with `idle_seconds` (the turn's first model call, and how long its session
+had waited; null where not known).
 
 **Who acts** (issue 233). An event that begins a piece of work says whose
 it is in `actor`: `contexer` on `phase-quiet` (with `agent`, the one of
