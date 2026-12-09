@@ -34,6 +34,9 @@ QUIET_WARN_AFTER = 180.0
 _STEP_DOING = {"prove": "proving", "review": "reviewing"}
 # Under this width the block has no mascot: the plan of the run needs the room.
 MASCOT_MIN_WIDTH = 60
+# The lines at the top of the block (the mascot stands beside them), and the lanes: one for each actor.
+HEAD_LINES = 3
+LANES = 3
 # What each lane says when it is not the one that works: what its actor is for.
 CONTEXER_ROLE = "guides and checks, never edits your code"
 CODER_ROLE = "writes the code"
@@ -43,22 +46,33 @@ CREW_NAMES = {"intent": "Intent agent", "planner": "Planner", "triage": "Triage"
 
 
 def draw(view: RunView, now: float) -> RenderableType:
-    """The block of ``view`` as it is drawn ``now`` seconds into the run."""
+    """The block of ``view`` as it is drawn ``now`` seconds into the run: at any height, one row shorter than the terminal.
+
+    A terminal cannot go up into its scrollback. The block is erased from the row under it, so a block as tall
+    as the screen has scrolled its top row away by then, and that row stays above the lines that stay (issue
+    239). Where there is no room the checks go first, then the older lines under the lane that works, then
+    the mascot and the lines beside it; the three lanes go last.
+    """
     width = max(30, view.console.width)
-    lines: list[RenderableType] = list(_head(view, now, width))
-    lines.extend(_lanes(view, now, width))
-    # What is left of the screen is for the checks: a block taller than the terminal cannot be redrawn in place.
-    room = view.console.size.height - 1 - len(lines)
-    shown, hidden = _ordered_checks(view, max(1, min(MAX_CHECK_LINES, room - 1)))
-    for check in shown:
-        lines.append(_check_line(view, check, width))
-    if hidden:
-        lines.append(Text(f"  … and {hidden} more", style="dim", no_wrap=True, overflow="ellipsis"))
+    rows = max(1, view.console.size.height - 1)
+    lines: list[RenderableType] = list(_head(view, now, width, rows - LANES))
+    lines.extend(_lanes(view, now, width, rows - len(lines)))
+    room = rows - len(lines)  # what is left of the screen is for the checks
+    if room >= 2 or len(view.checks) <= room:
+        shown, hidden = _ordered_checks(view, max(1, min(MAX_CHECK_LINES, room - 1)))
+        for check in shown:
+            lines.append(_check_line(view, check, width))
+        if hidden:
+            lines.append(Text(f"  … and {hidden} more", style="dim", no_wrap=True, overflow="ellipsis"))
+    elif room == 1:
+        lines.append(Text(f"  … {len(view.checks)} checks", style="dim", no_wrap=True, overflow="ellipsis"))
     return Group(*lines)
 
 
-def _head(view: RunView, now: float, width: int) -> list[Text]:
-    """The mascot beside three lines: the plan of the run, the attempt, and the run's clock and money."""
+def _head(view: RunView, now: float, width: int, room: int = HEAD_LINES) -> list[Text]:
+    """The mascot beside three lines: the plan of the run, the attempt, and the run's clock and money.
+
+    With ``room`` for fewer than three lines there is no mascot (half of one is not drawn) and the first lines only."""
     attempt = Text(no_wrap=True, overflow="ellipsis")
     if view.attempt:
         attempt.append(f"Attempt {view.attempt}", style="bold")
@@ -75,9 +89,10 @@ def _head(view: RunView, now: float, width: int) -> list[Text]:
         if view.budget_usd:
             foot.append(f" of ${view.budget_usd:.2f}")
     lines = [_plan_line(view, width), attempt, foot]
-    if width >= MASCOT_MIN_WIDTH:
+    if width >= MASCOT_MIN_WIDTH and room >= HEAD_LINES:
         beside = mascot.rows(_mood(view, now), now)
         lines = [Text.assemble(" ", figure, "  ", line) for figure, line in zip(beside, lines)]
+    del lines[max(0, room) :]
     for line in lines:
         line.no_wrap, line.overflow = True, "ellipsis"
         line.truncate(width, overflow="ellipsis")
@@ -96,7 +111,7 @@ def _mood(view: RunView, now: float) -> str:
     return "pass" if view.outcome == "pass" else "fail" if view.outcome else "idle"
 
 
-def _lanes(view: RunView, now: float, width: int) -> list[RenderableType]:
+def _lanes(view: RunView, now: float, width: int, room: int) -> list[RenderableType]:
     """One lane for each actor, always in this order; under the one that works, what it is at.
 
     ``  contexer  guides and checks, never edits your code · waiting for opencode``
@@ -106,11 +121,20 @@ def _lanes(view: RunView, now: float, width: int) -> list[RenderableType]:
     ``      7 tool calls · 2 files changed``
     ``      Read src/app.js``
     ``  chromium  replays the checks in a real browser · idle``
+
+    ``room``: the rows there are. The lines under a lane are the ones that fit beside the three lanes, and
+    a terminal with fewer rows than lanes has the lane that works.
     """
     coder = view.coder_name()
     pad = max(len("contexer"), len(coder), len("chromium")) + 2
+    under = room - LANES
+    if under < 0:
+        names = {"contexer": "contexer", "coder": coder, "chromium": "chromium"}
+        says = {"contexer": _contexer_says(view, now, coder), "coder": _coder_says(view, now), "chromium": _chromium_says(view)}
+        first = sorted(names, key=lambda actor: actor != view.actor)  # the one that works, then the others in their order
+        return [_lane(view, names[actor], pad, says[actor], actor == view.actor, width) for actor in first[: max(1, room)]]
     lines: list[RenderableType] = [_lane(view, "contexer", pad, _contexer_says(view, now, coder), view.actor == "contexer", width)]
-    if view.actor == "contexer" and view.crew.get("agent"):
+    if view.actor == "contexer" and view.crew.get("agent") and under:
         # Which of Contexer's own agents, on which model, and that it cannot write a file. On a line of its own:
         # beside a sentence such as "Reading the change before it is handed over" a lane of 80 columns has no room.
         name = CREW_NAMES.get(str(view.crew["agent"]), str(view.crew["agent"]))
@@ -120,10 +144,10 @@ def _lanes(view: RunView, now: float, width: int) -> list[RenderableType]:
         lines.append(crew)
     lines.append(_lane(view, coder, pad, _coder_says(view, now), view.actor == "coder", width))
     if view.actor == "coder":
-        lines.extend(_turn_lines(view, now, width))
+        lines.extend(_turn_lines(view, now, width, under))
     lines.append(_lane(view, "chromium", pad, _chromium_says(view), view.actor == "chromium", width))
     replay = view.replay
-    if view.actor == "chromium" and replay is not None and replay["total"]:
+    if view.actor == "chromium" and replay is not None and replay["total"] and under:
         done, total, failed = int(replay["done"]), int(replay["total"]), int(replay["failed"])
         progress = Text("      ").append_text(mascot.bar(done, total)).append(f"  {done} of {total} replayed", style="dim")
         if failed:
@@ -208,7 +232,7 @@ def _counts(view: RunView) -> list[str]:
     return counts
 
 
-def _turn_lines(view: RunView, now: float, width: int) -> list[Text]:
+def _turn_lines(view: RunView, now: float, width: int, most: int = 2 * MAX_CALL_LINES) -> list[Text]:
     """Under the coding agent's lane: its counts, its last calls, the one it is at, what it said, and its silence.
 
     ``      7 tool calls · 2 files changed · 12.4k tokens``
@@ -218,14 +242,20 @@ def _turn_lines(view: RunView, now: float, width: int) -> list[Text]:
 
     And when nothing is running and nothing has arrived for a while, as the last line:
     ``      no answer from azure/gpt-5.4 for 2m 10s``, with the mark of a warning after three minutes.
+
+    With room for ``most`` lines only, the ones that go first are the oldest calls, then what it said, then
+    its counts: what it is at now, and that its model is silent, are the last to go.
     """
-    lines: list[Text] = []
+    # Each line with how soon it goes when there is no room (the highest first).
+    ranked: list[tuple[int, Text]] = []
     counts = _counts(view)
     if counts:
-        lines.append(Text("      " + " · ".join(counts), style="dim"))
+        ranked.append((2, Text("      " + " · ".join(counts), style="dim")))
     # The call it is inside is the marked line; a thought takes the place of the oldest call.
     before = view.calls[:-1] if view.in_call else view.calls[-(MAX_CALL_LINES - 1) :] if view.busy else view.calls
-    lines.extend(Text(f"      {call}", style="dim") for call in before)
+    for age, call in zip(range(len(before), 0, -1), before):
+        last = age == 1 and not view.busy  # nothing runs: the call that ended last is what the agent is at
+        ranked.append((0 if last else 3 + age, Text(f"      {call}", style="dim")))
     if view.busy:
         char, style = term.plain_mark("info")
         line = Text()  # no style of its own: what the agent is at is the one line here that is not dim
@@ -234,17 +264,20 @@ def _turn_lines(view: RunView, now: float, width: int) -> list[Text]:
         age = now - view.busy_since
         if age >= QUIET_AFTER:  # under that every call would carry a clock
             line.append(f" · this call {term.duration(age)}", style="dim")
-        lines.append(line)
+        ranked.append((0, line))
     if view.said:
-        lines.append(Text(f'      "{_cut(view.said, max(10, width - 8))}"', style="dim"))  # the indent and the two marks
+        ranked.append((3, Text(f'      "{_cut(view.said, max(10, width - 8))}"', style="dim")))  # the indent and the two marks
     quiet = now - view.heard_at
     if not view.busy and quiet >= QUIET_AFTER:
         text = f"no answer from {view.waited_on} for {term.duration(quiet)}"
         if quiet >= QUIET_WARN_AFTER:
             char, style = term.plain_mark("warn")
-            lines.append(Text(f"    {char} {text}", style=style))
+            ranked.append((1, Text(f"    {char} {text}", style=style)))
         else:
-            lines.append(Text(f"      {text}", style="dim"))
+            ranked.append((1, Text(f"      {text}", style="dim")))
+    while len(ranked) > max(0, most):
+        del ranked[max(range(len(ranked)), key=lambda index: ranked[index][0])]
+    lines = [line for _, line in ranked]
     for line in lines:
         line.no_wrap, line.overflow = True, "ellipsis"
         line.truncate(width, overflow="ellipsis")

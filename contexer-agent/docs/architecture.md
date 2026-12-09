@@ -2236,6 +2236,18 @@ the values a view needs). Two things come from the same events:
   still shows `build`. Nothing says how full a model's context is, so the
   block does not either.
 
+  The block is always at least one row shorter than the terminal
+  (`runblock.draw`). It is erased from the row under it, and a terminal
+  cannot go up into its scrollback: a block as tall as the screen has
+  scrolled its top row away by then, and that row would stay above the
+  lines that stay. Where there is no room the checks go first (one line,
+  `… 7 checks`, then none), then the lines under the lane that works (the
+  oldest calls, what the agent said, its counts; the call it is at and a
+  silent model last), then the mascot and the lines beside it. The three
+  lanes go last, and a terminal with fewer rows than lanes has the lane
+  that works. `tests/test_runview_frames.py` replays what the view writes
+  into a small model of a terminal and reads what is left.
+
 **While the coding agent works** (`graph/turn_events.py`,
 `RunView._turn_lines`). A timer reads the same for a turn that goes well
 and for a model that never answers, so the block shows the agent's own
