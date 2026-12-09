@@ -1120,10 +1120,28 @@ server on stdio, built on the official `mcp` SDK. Its tools are
 each taking at most one optional string (`contract`, an id matched against
 the project's contracts and never opened as a path). `contexer_verify` takes
 the run lock, replays in a worker thread so the server keeps answering, and
-returns the same expected-and-actual report a repair prompt carries. Nothing
-in the module prints, because stdout carries the protocol. No tool writes
-what defines done; `tests/test_mcp_server.py` drives the server with a real
-client and holds that.
+returns the same expected-and-actual report a repair prompt carries, with
+the browser that replayed the checks on its second line (`Replayed in a real
+browser: Chromium 131.0.6778.33 (headless).`; absent when no check was
+replayed). Nothing in the module prints, because stdout carries the
+protocol. No tool writes what defines done; `tests/test_mcp_server.py`
+drives the server with a real client and holds that.
+
+**While a replay runs** (issue 237). `integrations/replay.py: replay` takes
+`on_note` and tells it what the replay does as it does it (`ReplayNote`):
+`start` before the app is started (how many checks), `app` when it answers
+(its address), `browser` once (name, version, headless or not, from the
+runner's `ReplayProgress`), and `check` as each check ends (which one, passed
+or failed, the seconds). A note has a `step` of `steps`, the checks plus
+two, counted over every contract. `contexer_verify` sends each as an MCP
+`notifications/progress` (`progress`, `total`, `message`). The replay runs
+on an event loop of its own in the worker thread, so a note crosses to the
+server's loop through a queue and the replay does not wait for the client to
+read; every note is sent before the result. The SDK sends a notification
+only when the call carried a progress token, so a client that asked for
+none gets none, and a notification that cannot be sent is dropped. A
+listener that raises is ignored: the verdict is the result's, with a
+listener or without.
 
 The server is something the agent may call. The stop hook is something it
 cannot skip. `contexer init --agent claude-code|codex`
@@ -1134,10 +1152,14 @@ run lock, replays the approved contracts with `integrations/replay.py` (the
 code `contexer_verify` uses) and prints `{"decision": "block", "reason":
 ...}` while one fails. Its state is `.contexer/hook-state.json`: the
 session, the blocks in a row (the stop goes through after `--max-blocks`,
-three by default, with a message to the person), and a fingerprint of the
+else `[hook] max_blocks` in `contexer.toml`, else three, with a message to
+the person; a `contexer.toml` that cannot be used leaves three, and the
+replay says what is wrong with the file), and a fingerprint of the
 project's files (the snapshot repository's tree id) and approved contracts,
 so nothing is replayed when nothing changed since a pass. It always exits
-0, and an exception inside Contexer lets the stop through.
+0, and an exception inside Contexer lets the stop through. Claude Code and
+Codex parse the hook's whole output as one object when it ends, so the hook
+prints nothing before its decision for them.
 
 OpenCode has no hook that can refuse a stop, so `init --agent opencode`
 copies a plugin into `.opencode/plugins/contexer.js` (OpenCode 1.4 loads
@@ -1148,13 +1170,20 @@ line marks it as Contexer's: a file there without that line is never
 overwritten, and an older one of Contexer's is brought up to date. On
 `session.idle` for a session with no `parentID` (a sub-agent's session has
 one), it runs `contexer hook stop --agent opencode --dir <project>` with
-`{"session_id", "cwd"}` on stdin. With `--agent opencode` the command prints
-one object, always: `{"refuse": bool, "message": str, "gave_up": bool}`.
-The decision is `answer_stop`'s, so the cap, the "nothing changed" skip and
-a remembered `contexer_verify` pass hold unchanged. On `refuse` the plugin
-sends `message` into the same session with `client.session.promptAsync`;
-any other non-empty message (giving up, or Contexer failing) goes with
-`noReply: true`, shown without a model turn. One check runs per session at
+`{"session_id", "cwd"}` on stdin. With `--agent opencode` the command's last
+line is one object, always: `{"refuse": bool, "message": str, "gave_up":
+bool}`. When it replays, it first prints and flushes one line `{"note":
+str}` (`stop_hook.opencode_note`), before the app is started: "Contexer is
+replaying 7 approved checks in Chromium", and what follows. The plugin reads
+the command's output line by line and sends the first note of a check run
+into the session with `noReply: true`, so the wait has a name; a stop that
+replays nothing prints no note. A plugin from before 0.11 reads only the
+last line, and this plugin needs no note, so either side can be the older
+one. The decision is `answer_stop`'s, so the cap, the "nothing changed" skip
+and a remembered `contexer_verify` pass hold unchanged. On `refuse` the
+plugin sends `message` into the same session with
+`client.session.promptAsync`; any other non-empty message (giving up, or
+Contexer failing) goes with `noReply: true`, shown without a model turn. One check runs per session at
 a time, the child is killed with its tree after 11 minutes, and nothing
 thrown inside the plugin reaches OpenCode. `tests/js/opencode_plugin.test.mjs`
 drives it with a fake client, run from `tests/test_opencode_plugin.py`
@@ -2386,6 +2415,7 @@ provider's bare error.
 | `[review] command_timeout` | 600 | Seconds each of the project's own commands (`npm run test`, `lint`, `typecheck`) may take in the review, not all of them together. A command that takes longer is stopped: the run says the project's tests are not known to pass and a pull request stays a draft. Must be above 0 |
 | `[limits] tokens` | 1,500,000 | Tokens (in and out) Contexer's own agents may use in one run |
 | `[limits] cost_usd` | none | Cost limit for the same. Refused at the start when a model that will be called has no known price |
+| `[hook] max_blocks` | 3 | Times in a row the stop hook (`contexer hook stop`) keeps a coding agent working while an approved check fails, before the stop goes through and the person is told the work is not proven. A whole number, 0 or more; 0 never keeps the agent working. `--max-blocks` wins ([adapters](#11-coding-agent-adapters)) |
 
 ### Environment variables
 
