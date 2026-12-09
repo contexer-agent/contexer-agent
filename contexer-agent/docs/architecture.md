@@ -928,7 +928,10 @@ when there are other approved contracts and no baseline yet, `plan` leads to
   - the Reviewer agent, when a model is configured: `read_file`, `grep`
     and `list_changed_files`, all read-only. Its notes must name a file
     the diff touches, are capped at 500 characters and 20 notes, and
-    repeat nothing the scan found.
+    repeat nothing the scan found. Once its calls have carried
+    `REVIEWER_HAND_IN_TOKENS` (60,000) its next call offers only
+    `submit`, as at its step cap; its prompt, like the Planner's, says
+    to ask for the reads it already knows it needs in one reply.
   - the Prover (`ask_for_tests`), when the Reviewer left notes above
     low and the project has a `test` script: a second call that is
     given the notes (at most 8), the goal, the checks and the start of
@@ -1738,7 +1741,16 @@ flowchart LR
   `grep` resolves every file first, so a link or a junction cannot lead out of the project
   or into a closed folder. It searches for the literal text; a regular expression,
   when the model asks for one, runs in a separate process. One search has two seconds
-  for the walk and the matching, then is stopped and says so. Its
+  for the walk and the matching, then is stopped and says so. What the two return is
+  sized for a conversation that is sent again at every step (#241): `read_file` gives a
+  window of 100 lines from `start` (more when `lines` asks, 400 at most; up to 20 lines
+  past a default window come with it) and ends with one line that says which lines these
+  are of how many and the call for the next window; `grep` gives 20 matches (more when
+  `limit` asks, 60 at most), each cut to 160 characters around the match, and when it
+  cut says how many more there are (counted up to 1,000) and to narrow the pattern. The
+  window is not under 100 lines: SWE-agent measured a 100-line viewer above whole files
+  and a 30-line one below. The Planner, the Reviewer and the Prover use the same two
+  tools, so this holds for all four. Its
   `RepairBrief` adds the likely cause (labelled a hypothesis), the files,
   the instruction and what must keep working. With no brief the prompt is
   still complete. In a run, each lead is kept in the state (`leads`), and the next
@@ -1749,8 +1761,22 @@ flowchart LR
 - **Planner** (`crew/planner.py`). Runs once before the first coding turn,
   in the `plan` node, with the Diagnoser's two tools and nothing else. It
   is given the goal, the approved checks as `format_contract` prints them,
-  the goals of earlier contracts and the project summary (marked
-  untrusted), and returns a `TaskBrief`: files to change, files to read
+  the goals of earlier contracts, and the project summary with a map of
+  the repository after it (both marked untrusted). The map
+  (`workflow/repomap.py: repository_map`) is built by code, with no model:
+  the files git tracks or would add (the folder itself when it is no
+  repository), without lock files, build output, binaries, files that
+  hold secrets and `.contexer/`; ranked by the words of the goal and the
+  checks that a path or a file's text holds (a word half of the opened
+  files hold counts for nothing), by being an entry point, by a commit
+  among the last ten, and a little by size; the first twelve with their
+  length and top-level names, then paths, then the folders of what did
+  not fit, in 4,000 characters at most (about 1,000 tokens). At most 300
+  files are opened, for two seconds. A path is cut to one line, so a file
+  named like an instruction stays a line of data inside the block. Once
+  its calls have carried `PLANNER_HAND_IN_TOKENS` (50,000) its next call
+  offers only `submit`, as at its step cap (`AgentSpec.hand_in_at_tokens`,
+  the Prover's mark). It returns a `TaskBrief`: files to change, files to read
   first, what is already there to reuse, the order of work, the edge cases
   the checks imply, and what must not change. `validated_task_brief`
   passes both file lists through `readtools.py: existing_files`, the same
@@ -1911,8 +1937,8 @@ and is not checked again.
 | Tester | `snapshot`, `click`, `fill`, `press`, `select`, `check`, `uncheck`, `hover`, `goto`, `read_errors`, `screenshot`, `expect`, `reset`, `record_finding` | Only the app under test, through its own UI, on its own origin. `screenshot` writes a JPEG into the run folder |
 | Challenger | none (only `submit`) | No. It can only set a confirmed bug aside, with a reason |
 | Triage | none (only `submit`) | No. It chooses one of the moves code lists as legal; no move ends a run as succeeded |
-| Diagnoser | `read_file`, `grep` | No. Both are read-only and confined |
-| Planner | `read_file`, `grep` | No. The Diagnoser's two tools. Code adds its brief after the first instruction |
+| Diagnoser | `read_file`, `grep` (`crew/readtools.py`) | No. Both are read-only and confined. A read is a window of 100 lines (400 at most), a search 20 matches (60 at most); each says how to get more |
+| Planner | `read_file`, `grep` | No. The Diagnoser's two tools. Code adds its brief after the first instruction. The repository map in its task is built by code before it starts and is no tool |
 | Reviewer | `read_file`, `grep`, `list_changed_files` | No. All three are read-only and confined. The project's `test`, `lint` and `typecheck` scripts are run by code before the agent starts, not by the agent; files they write are put back |
 | Prover | `read_file`, `grep` | No. It hands in the text of a test; code writes it to a new test file, runs it with the project's `test` script and removes it. The file stays only when it failed before a repair and passes after it |
 | Referee | none (only `submit`) | No. It can only set aside a test that failed; with no answer from it, every test is set aside |
