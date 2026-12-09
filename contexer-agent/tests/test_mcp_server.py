@@ -205,6 +205,27 @@ async def test_a_client_that_asks_for_progress_hears_of_each_check_before_the_re
     assert {total for _, total, _ in before_the_result} == {steps[-1]}
 
 
+async def test_progress_counts_the_checks_of_every_contract_and_names_the_browser_once(project: Path) -> None:
+    store = ContractStore(project)
+    store.save(store.load(CONTRACT_ID).model_copy(update={"id": "second"}).approved_by("tester"))
+    heard: list[tuple[float, float | None, str]] = []
+
+    async def progress(progress: float, total: float | None, message: str | None) -> None:
+        heard.append((progress, total, message or ""))
+
+    async with Client(build_server(project, runner=fast_runner())) as client:
+        result = await client.call_tool("contexer_verify", {}, progress_callback=progress)
+
+    assert not result.is_error and "PASS" in _text(result)
+    checks = 2 * len(_checks_of(project))  # each contract is replayed in a browser of its own
+    messages = [message for _, _, message in heard]
+    assert [m.split(" passed")[0] for m in messages if m.startswith("Check ")] == [f"Check {n} of {checks}" for n in range(1, checks + 1)]
+    assert len([m for m in messages if m.startswith("Launched ")]) == 1
+    assert f"{checks} approved checks" in messages[0]
+    steps = [step for step, _, _ in heard]
+    assert steps == sorted(set(steps)) and {total for _, total, _ in heard} == {steps[-1]}
+
+
 async def test_progress_says_which_check_failed_and_the_verdict_stays_the_results(project: Path) -> None:
     (project / "app.js").write_text(COUNT_BUG_JS, encoding="utf-8")
     heard: list[str] = []
