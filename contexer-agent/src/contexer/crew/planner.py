@@ -34,6 +34,12 @@ from contexer.workflow.repomap import repository_map
 DEFAULT_MAX_STEPS = 12
 _TIMEOUT = 300.0
 _PROMPT = Path(__file__).resolve().parent / "prompts" / "planner.md"
+# Once the Planner's calls have carried this many tokens, its next call is its last: it hands in the brief
+# it can write (#241). Each call sends the whole conversation again, and on a real repository (four runs,
+# 2026-12-02 and -03) it read until its 12th step in three of them: 140k to 214k input tokens a run, the
+# largest call 29k. With calls that grow to that size it passes this mark after six to eight of them and
+# hands in at 70k to 85k, about half. On a small app it needs 3 calls and 8k: a sixth of the mark.
+PLANNER_HAND_IN_TOKENS = 50_000
 
 # What a brief may carry into the first instruction. It is written by a model that read the project's
 # files, and it is read by a coding agent: every list is short and every item is one capped line.
@@ -97,6 +103,7 @@ async def plan_task(
         output_schema=TaskBrief,
         max_steps=max_steps,
         timeout=_TIMEOUT,
+        hand_in_at_tokens=PLANNER_HAND_IN_TOKENS,
     )
     parts = [
         "## The goal",

@@ -73,6 +73,12 @@ COMMAND_SCRIPTS = ("test", "lint", "typecheck", "type-check")
 DEFAULT_REVIEW_STEPS = 12
 _TIMEOUT = 300.0
 _MAX_DIFF_CHARS = 30_000
+# Once the Reviewer's calls have carried this many tokens, its next call is its last: it hands in the notes
+# it has (#241). On a real repository (four runs, 2026-12-02 and -03) it made 6 to 12 calls and used 88k to
+# 196k input tokens a run. Its first message holds the diff, so each of its calls starts larger than the
+# Planner's and the mark is higher: a run of 12 calls ends near 85k, under half, and the run of 6 calls is
+# cut by one call at most. A review of a small change (a few calls of a few thousand tokens) never meets it.
+REVIEWER_HAND_IN_TOKENS = 60_000
 _MAX_OUTPUT_TAIL = 1_500
 _PROMPT = Path(__file__).resolve().parent / "prompts" / "reviewer.md"
 _SEVERITY_ORDER = {"high": 0, "medium": 1, "low": 2}
@@ -1149,7 +1155,14 @@ async def review(
             args_schema=_NoArgs,
         ),
     ]
-    spec = AgentSpec(name="reviewer", system_prompt=reviewer_prompt(), output_schema=Review, max_steps=max_steps, timeout=_TIMEOUT)
+    spec = AgentSpec(
+        name="reviewer",
+        system_prompt=reviewer_prompt(),
+        output_schema=Review,
+        max_steps=max_steps,
+        timeout=_TIMEOUT,
+        hand_in_at_tokens=REVIEWER_HAND_IN_TOKENS,
+    )
     ran = await run_agent(
         spec, model, tools, _task(diff, intent, checks, result, sources), run_dir=run_dir, secrets=list(secrets), budget=budget
     )
