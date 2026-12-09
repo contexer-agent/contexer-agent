@@ -169,8 +169,38 @@ def _estimate(
     )
 
 
+class AttemptsRefused(ValueError):
+    """The limit of a run was given twice: why that cannot be followed, and what to pass instead."""
+
+    def __init__(self, why: str, remedy: str) -> None:
+        super().__init__(f"{why}. {remedy}")
+        self.why, self.remedy = why, remedy
+
+
+def repair_rounds(project: AgentSettings, *, rounds: int | None, attempts: int | None) -> int:
+    """How many repair rounds a run may take: ``--attempts`` or ``--rounds``, then ``[agent]``, then 2.
+
+    An attempt is one turn of the coding agent followed by a replay of the checks. The first builds and each
+    later one repairs what the replay found, so N attempts are N - 1 repair rounds and the default of 3
+    attempts is the 2 rounds it always was. The run itself counts rounds (``RunSettings.max_repair_rounds``).
+    """
+    if rounds is not None and attempts is not None:
+        raise AttemptsRefused(
+            "--attempts and --rounds set the same limit",
+            "pass one of them: --attempts counts the first build too, so --attempts 3 is --rounds 2.",
+        )
+    if attempts is not None:
+        return attempts - 1
+    return rounds if rounds is not None else project.repair_rounds
+
+
 def _limits_line(agent: CodingAgentAdapter, settings: RunSettings) -> str:
-    limits = f"up to {settings.max_repair_rounds} repair round(s)"
+    repairs = settings.max_repair_rounds
+    limits = (
+        f"up to {repairs + 1} attempts (1 build, then up to {repairs} repair{'' if repairs == 1 else 's'})"
+        if repairs
+        else "1 attempt (the build, no repair)"
+    )
     if settings.budget_usd:
         # Codex and OpenCode report no cost: the round and time limits bound their runs instead.
         limits += (

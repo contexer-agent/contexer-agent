@@ -40,6 +40,7 @@ from contexer.cli.run_approval import (
 )
 from contexer.cli.run_resources import (
     AgentSettingError,
+    AttemptsRefused,
     EscalationRefused,
     _estimate,
     _limits_line,
@@ -57,6 +58,7 @@ from contexer.cli.run_resources import (
     escalation_agent,
     model_origin,
     next_steps,
+    repair_rounds,
     run_budget,
 )
 from contexer.cli.runview import RunView
@@ -97,7 +99,12 @@ def run(
     url: str | None = typer.Option(None, "--url", "-u", help="Use an app you already run."),
     agent_name: str | None = typer.Option(None, "--agent", help="claude-code (default), codex or opencode."),
     model: str | None = typer.Option(None, "--model", help="Model for the coding agent."),
-    rounds: int | None = typer.Option(None, "--rounds", min=0, help="Maximum repair rounds (default 2)."),
+    attempts: int | None = typer.Option(
+        None, "--attempts", min=1, help="Attempts the coding agent gets: the first build and each repair after it (default 3)."
+    ),
+    rounds: int | None = typer.Option(
+        None, "--rounds", min=0, help="The same limit as repair rounds after the first build: --rounds 2 is --attempts 3."
+    ),
     budget: float | None = typer.Option(None, "--budget", help="Stop when the agent has spent this many USD."),
     yes: bool = typer.Option(False, "--yes", "-y", help="Approve the checklist without asking; the approval is recorded as not reviewed by a person."),
     no_replay: bool = typer.Option(False, "--no-replay", help="Skip re-checking other approved contracts."),
@@ -240,8 +247,12 @@ def run(
     if missing:
         refuse(*missing)
     agent_note = model_origin(agent, config.agent, agent_name, model)
+    try:
+        limit = repair_rounds(config.agent, rounds=rounds, attempts=attempts)
+    except AttemptsRefused as exc:
+        refuse(exc.why, exc.remedy)
     settings = RunSettings(
-        max_repair_rounds=rounds if rounds is not None else config.agent.max_repair_rounds,
+        max_repair_rounds=limit,
         budget_usd=budget if budget is not None else config.agent.budget_usd,
         turn_timeout=config.agent.turn_timeout,
         silence_timeout=config.agent.silence_timeout,
@@ -711,6 +722,7 @@ def execute_graph(
                 "engine": "graph",
                 "goal": subject,
                 "resume": resume,
+                "attempts": settings.max_repair_rounds + 1,
                 "repair_rounds": settings.max_repair_rounds,
                 "model": describe_model(model) if model is not None else None,
             }

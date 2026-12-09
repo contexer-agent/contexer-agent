@@ -25,7 +25,7 @@ Everything is optional; detection fills the gaps. Example::
 
     [agent]
     name = "claude-code"
-    max_repair_rounds = 2
+    max_attempts = 3             # the first build and up to 2 repairs (or max_repair_rounds = 2: the same limit)
     budget_usd = 3.0
 """
 
@@ -202,6 +202,9 @@ class AgentSettings(BaseModel):
     name: str = "claude-code"
     model: str | None = None
     max_repair_rounds: int = 2
+    # The same limit said as attempts: the first build and every repair after it, so 3 is 2 repair rounds.
+    # One of the two is written, never both (`repair_rounds` below is the one the run reads).
+    max_attempts: int | None = Field(default=None, ge=1)
     budget_usd: float | None = None
     turn_timeout: float = 900.0
     # Seconds a turn may go with nothing at all from the agent before it is ended early, with the model and
@@ -221,6 +224,20 @@ class AgentSettings(BaseModel):
         if value is not None and not value.strip():
             raise ValueError("names no model: give the stronger model's name, or remove the line")
         return value.strip() if value is not None else None
+
+    @model_validator(mode="after")
+    def _one_limit(self) -> AgentSettings:
+        if self.max_attempts is not None and "max_repair_rounds" in self.model_fields_set:
+            raise ValueError(
+                "max_attempts and max_repair_rounds are the same limit said two ways "
+                "(attempts are the first build and the repair rounds after it): keep one"
+            )
+        return self
+
+    @property
+    def repair_rounds(self) -> int:
+        """Repair rounds after the first build, whichever of the two keys was written (2 when neither was)."""
+        return self.max_attempts - 1 if self.max_attempts is not None else self.max_repair_rounds
 
 
 class AuthSettings(BaseModel):
