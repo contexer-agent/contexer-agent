@@ -14,6 +14,7 @@ brief the instruction is sent as it is.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,6 +29,7 @@ from contexer.crew.context_sources import ContextSource, context_section, stated
 from contexer.crew.readtools import existing_files, project_tools
 from contexer.crew.untrusted import quoted_goal, untrusted
 from contexer.verification.models import format_contract
+from contexer.workflow.repomap import repository_map
 
 DEFAULT_MAX_STEPS = 12
 _TIMEOUT = 300.0
@@ -106,8 +108,13 @@ async def plan_task(
     ]
     if others:
         parts += ["## Behaviour approved earlier that must keep working", *[f"- {other.goal}" for other in others], ""]
-    if repo_summary.strip():
-        parts += ["## The project", untrusted("project", repo_summary), ""]
+    # The summary, then where things are: a ranked map of the files, so no step is spent on finding the layout.
+    # Both are text from the repository, a file's name included, and go in as data.
+    about = "\n".join([contract.goal, format_contract(contract.criteria)])
+    layout = await asyncio.to_thread(repository_map, project_dir, about)
+    project = "\n\n".join(part for part in (repo_summary.strip(), layout) if part)
+    if project:
+        parts += ["## The project", untrusted("project", project), ""]
     if sources:
         parts += [context_section(sources), ""]
     parts.append("Read what you need and hand in the brief.")
