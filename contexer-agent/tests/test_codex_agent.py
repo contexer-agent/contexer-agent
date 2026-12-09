@@ -118,6 +118,7 @@ async def test_a_watcher_is_told_the_commands_the_edits_what_was_said_and_the_to
     turn = await CodexAgent(executable=str(fake_codex)).run_turn(workdir, "Make the counter work", on_progress=TurnWatcher(seen.append))
     assert turn.status == "completed", turn.error
     assert seen == [
+        Progress("session", session_id="0199a213-81c0-7800-8aa1-bbab2a035a53"),  # at `thread.started` (issue 238)
         Progress("tool", "$ npm test", tool="shell", target="npm test", running=True),
         Progress("idle"),  # the command ended: the next thing is the model's to send
         Progress("tool", "Edited app.js", tool="edit", target="app.js", files=1),
@@ -157,8 +158,11 @@ async def test_a_hung_turn_times_out_and_is_killed(
     fake_codex: Path, workdir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("FAKE_CODEX_MODE", "hang")
-    turn = await CodexAgent(executable=str(fake_codex)).run_turn(workdir, "Fix it", timeout=3)
+    seen: list[Progress] = []
+    turn = await CodexAgent(executable=str(fake_codex)).run_turn(workdir, "Fix it", timeout=3, on_progress=TurnWatcher(seen.append))
     assert turn.status == "timeout"
+    # The thread was said while the turn ran: a turn that is cut off never completes to say it (issue 238).
+    assert seen == [Progress("session", session_id="0199a213-81c0-7800-8aa1-bbab2a035a53")]
 
 
 async def test_a_turn_ends_when_codex_ends_though_a_process_it_started_holds_the_pipe(

@@ -15,12 +15,16 @@ events, so the view, ``--json`` and ``trace.jsonl`` hold the same facts:
 * ``agent-quiet``: the agent has sent nothing for a while, with ``model`` and ``seconds``.
 
 ``files``, ``tokens`` and ``cost_usd`` ride on any of the first five when the agent's stream has them.
+
+The session a turn runs in (a ``session`` progress) is no event. It goes to ``on_session``, which the run uses
+to write it beside the checkpoint while the turn is under way (``cut_off.py``).
 """
 
 from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Callable
 from typing import Any
 
 from contexer.agents.base import CodingAgentAdapter, Progress, TurnWatcher, span
@@ -45,8 +49,10 @@ class TurnEvents:
     long command is not a silent model.
     """
 
-    def __init__(self, ctx: RunContext, coder: CodingAgentAdapter) -> None:
+    def __init__(self, ctx: RunContext, coder: CodingAgentAdapter, on_session: Callable[[str], None] | None = None) -> None:
         self.ctx = ctx
+        # Told the session the turn runs in, as soon as the agent has one (a ``session`` progress).
+        self._on_session = on_session
         # Who is waited on: the model when Contexer chose one, else the agent by its name.
         self.model = coder.model or coder.name
         self.watcher = TurnWatcher(self.tell)
@@ -58,6 +64,11 @@ class TurnEvents:
     def tell(self, progress: Progress) -> None:
         """One thing the agent reported. Called from the adapter, for Claude Code and Codex on its reader thread."""
         self._heard = time.monotonic()
+        if progress.kind == "session":
+            # Not an event: it is for the run, which keeps it in case the turn is cut off (graph/cut_off.py).
+            if self._on_session is not None and progress.session_id:
+                self._on_session(progress.session_id)
+            return
         counts: dict[str, Any] = {
             name: value
             for name, value in (("files", progress.files), ("tokens", progress.tokens), ("cost_usd", progress.cost_usd))

@@ -108,6 +108,7 @@ async def test_a_watcher_is_told_what_the_agent_said_its_calls_and_its_tokens(fa
     turn = await ClaudeCodeAgent(executable=str(fake_claude)).run_turn(workdir, "Make the counter work", timeout=60, on_progress=TurnWatcher(seen.append))
     assert turn.status == "completed", turn.error
     assert seen == [
+        Progress("session", session_id="sess-new"),  # from the stream's first line, not from its result (issue 238)
         Progress("message", "Fixing the counter"),
         Progress("tool", "Edit app.js", tool="Edit", target="app.js", running=True, files=1),
         Progress("usage", tokens=1540),  # as the stream has it so far: in, read from the cache, out
@@ -167,9 +168,12 @@ async def test_api_errors_and_budget_are_reported_not_hidden(fake_claude: Path, 
 
 async def test_a_hung_agent_times_out_and_is_killed(fake_claude: Path, workdir: Path, monkeypatch) -> None:
     monkeypatch.setenv("FAKE_CLAUDE_MODE", "hang")
-    turn = await ClaudeCodeAgent(executable=str(fake_claude)).run_turn(workdir, "x", timeout=3)
+    seen: list[Progress] = []
+    turn = await ClaudeCodeAgent(executable=str(fake_claude)).run_turn(workdir, "x", timeout=3, on_progress=TurnWatcher(seen.append))
     assert turn.status == "timeout"
     assert turn.session_id == "sess-new"  # known from the init line, so a repair can resume it
+    # And said while the turn ran: a turn that is cut off has no result to say it in (issue 238).
+    assert seen == [Progress("session", session_id="sess-new")]
     assert turn.duration_seconds < 20
 
 

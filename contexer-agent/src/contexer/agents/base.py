@@ -29,7 +29,7 @@ TurnStatus =Literal["completed", "failed", "timeout", "budget_exceeded", "cancel
 # Progress callback: short human-readable lines ("Editing src/App.tsx"), one per tool call.
 ProgressFn = Callable[[str], None]
 
-ProgressKind = Literal["tool", "busy", "idle", "message", "usage", "note", "notice"]
+ProgressKind = Literal["tool", "busy", "idle", "message", "usage", "note", "notice", "session"]
 
 
 @dataclass(frozen=True)
@@ -46,6 +46,9 @@ class Progress:
     * ``note``: a line for a log that is none of these (the session's id).
     * ``notice``: something the adapter did to the turn that a person should see (a permission the agent
       asked for and was refused).
+    * ``session``: the session this turn runs in, in ``session_id``. An adapter says it as soon as its agent
+      has one, not when the turn ends: a turn that is cut off (Ctrl+C, a killed process) returns nothing, and
+      the run can continue it only in a session it was told of (issue 238).
 
     The counts are for the turn so far and ride on any kind. None means the agent's stream has not said:
     never zero. ``files`` are the files its edit tools touched, ``tokens`` every token of its model calls,
@@ -60,6 +63,7 @@ class Progress:
     files: int | None = None
     tokens: int | None = None
     cost_usd: float | None = None
+    session_id: str = ""
 
 
 class TurnWatcher:

@@ -153,6 +153,9 @@ class _CodexStream:
         kind = event.get("type")
         if kind == "thread.started":
             self.session_id = event.get("thread_id") or self.session_id
+            if self.session_id:
+                # Said now: a turn that is cut off never reaches `turn.completed` (issue 238).
+                tell(on_progress, Progress("session", session_id=str(self.session_id)))
         elif kind in ("item.started", "item.completed"):
             self._item(kind, event.get("item") or {}, on_progress)
         elif kind == "turn.completed":
