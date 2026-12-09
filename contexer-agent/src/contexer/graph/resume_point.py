@@ -64,6 +64,24 @@ def resume_point(project: Path, run_id: str) -> str:
     return f"{command} {_coding_turn(project, path, run_id, values, n + 1)}"
 
 
+def started_lean(project: Path, run_id: str) -> dict[str, Any] | None:
+    """What run ``run_id`` turned off in its coding agent when it started (``LoopState.lean``); None when it
+    was not lean, or cannot be read. `contexer run --resume` asks before it builds the agent: a resumed run
+    keeps the set it was started with."""
+    checkpoint = project / CONTEXER_DIR / RUNS_DIR / run_id / CHECKPOINT_FILE
+    if not run_id.strip() or not checkpoint.is_file():
+        return None
+    from langgraph.checkpoint.sqlite import SqliteSaver
+
+    try:
+        with SqliteSaver.from_conn_string(str(checkpoint)) as saver:
+            values = shape_only(saver).get_state({"configurable": {"thread_id": run_id}}).values or {}
+    except Exception:  # `run --resume` says what is wrong with the checkpoint when it reads it
+        return None
+    lean = values.get("lean")
+    return dict(lean) if isinstance(lean, dict) else None
+
+
 def _coding_turn(project: Path, path: Path, run_id: str, values: Mapping[str, Any], n: int) -> str:
     """The run was stopped inside attempt ``n``'s coding turn: is that turn continued, or started again?"""
     record = read_turn(path)

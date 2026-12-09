@@ -149,6 +149,65 @@ Each run also writes a self-contained `report.html`. It contains:
 - Playwright traces for failures;
 - for `contexer run`, every attempt the agent made and the final diff.
 
+## A lean coding turn
+
+A coding agent sends the descriptions of all its tools with every model
+call of a turn. Measured on OpenCode 1.4.3, one request before any work was
+25,002 input tokens; about 18,500 of them described a list of installed
+skills, a browser MCP server from the person's own configuration, a to-do
+list, sub-agents and web fetching. A turn Contexer drives uses none of
+these: Contexer writes the prompt, proves the result in its own browser and
+decides the repairs. With those off, the same request was about 6,500.
+
+```bash
+contexer run "..." --lean        # this run
+```
+
+```toml
+[agent]
+lean = true            # every run of this project; --no-lean turns it off for one
+keep_mcp = ["docs"]    # MCP servers a lean turn keeps, by name
+```
+
+**It is off unless you ask for it.** It becomes the default only once a
+measurement on a fixed sample shows the same checks proven with it.
+
+For the run only, and without changing any file of yours:
+
+| Agent | What a lean run turns off | How |
+| --- | --- | --- |
+| OpenCode | Every MCP server that is on, except those in `keep_mcp`; the tools `skill`, `task`, `todowrite`, `webfetch` | `mcp.<name>.enabled = false` and `tools.<name> = false` in the configuration Contexer starts its server with. The servers' names are read from `opencode debug config`, which calls no model (a few seconds, once, before the run starts) |
+| Claude Code | Every MCP server; skills and slash commands; the tools `Skill`, `Agent`, `TodoWrite`, `TaskCreate`, `TaskGet`, `TaskList`, `TaskUpdate`, `WebFetch` | `--strict-mcp-config`, `--disable-slash-commands`, and the tools added to `--disallowedTools` |
+| Codex | Nothing | Not built yet: the run says so, and runs as before |
+
+The header of the run has a `Lean` row with what was turned off, by name
+(`off for this run: MCP server playwright · tools skill, task, todowrite,
+webfetch`), and the `run-start` event of `--json` carries the same as
+`lean` (`null` when the run is not lean). Only names are read and shown:
+no value of your configuration is printed, logged or kept.
+
+What to know:
+
+- The set is decided once, before the first turn, and stays the same until
+  the run ends. A set that changed inside a session would change the start
+  of every later request, and the provider's cache would be lost. A resumed
+  run (`--resume`) keeps what it was started with: `--lean` and `--no-lean`
+  are not applied to it, and a line says so.
+- The rules that protect `.contexer/` and your secret files are the same
+  with it and without.
+- If the model asks for a tool that was turned off, the agent tells it the
+  tool is not there and the turn goes on. With OpenCode the run notes it
+  (`OpenCode's model asked for skill, which this lean run turned off`).
+- Claude Code turns MCP servers off all at once or not at all. With
+  `keep_mcp` set, a lean Claude Code turn keeps every server and the header
+  says so.
+- An OpenCode server you started yourself (`OPENCODE_SERVER_URL`) read its
+  configuration when it started: nothing is turned off there, and the
+  header says so. The same when `opencode debug config` does not answer:
+  the tools are turned off, the servers stay on.
+- A rule of your own in OpenCode's `permission` for one of the four tools
+  (or for `*`) can win over `tools.<name> = false`.
+
 ## Bring your own key
 
 `contexer setup` asks for a provider, your key and a model, then tests the

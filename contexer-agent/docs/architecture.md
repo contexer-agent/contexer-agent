@@ -1341,6 +1341,27 @@ denied in the configuration.
 | OpenCode (`opencode_agent.py`) | Talks to `opencode serve` over HTTP (its own server on a free port for each run; `OPENCODE_SERVER_URL` names one to use instead), starting it if `/global/health` does not answer (60 s). A session per run; tool calls are polled every 2 s for progress. The server is started with `OPENCODE_CONFIG_CONTENT` carrying `permission.edit` rules that deny `.contexer/**` and rules that refuse whatever OpenCode would ask a person (above), added to any config the user passes (checked live on OpenCode 1.4.3; a shell command can still write there, which the tamper guard catches). On a timeout, a silence longer than `silence_timeout` or Ctrl+C the session is aborted. The model is chosen in `opencode_model.py`: the one that was named (`--model`, `[agent] model`, what setup saved, `OPENCODE_MODEL_ID` with `OPENCODE_MODEL_PROVIDER`), else Contexer's own provider and model when OpenCode knows the provider, else `openrouter/nvidia/nemotron-3-ultra-550b-a55b:free` with an `OPENROUTER_API_KEY`. With none of these the adapter is not built (`NoCodingModel`) and `contexer run` is refused before anything is drafted: OpenCode's own free models answer nothing to a program, so there is no default behind them |
 | Scripted (`scripted.py`) | Applies queued file writes per turn (`None` deletes). `--agent scripted --model turns.json` reads them from a JSON list; used by tests and to try a setup without a model |
 
+**A lean coding turn** (`agents/lean.py`; `[agent] lean`, `--lean`; off
+unless asked for). An agent sends its tools' descriptions with every model
+call, and a turn Contexer drives has no use for MCP servers, skills, a to-do
+list, sub-agents or web fetching (issue 241: 25,002 input tokens for one
+request before any work on OpenCode 1.4.3, about 6,500 without them).
+`run_resources.lean_turn` asks the adapter once, before the first turn
+(`CodingAgentAdapter.go_lean`), and the adapter keeps the set for every turn
+of the run, a server it starts again included: tools that changed inside a
+session would change the start of the next request and lose the provider's
+cache. The record (`Lean`: names of tools and servers, never a value) is the
+`Lean` row of the header, `lean` in the `run-start` event, and `lean` in the
+run's state, from where a resume gives the agent the same set
+(`graph/resume_point.py: started_lean`); the second coding model gets the
+first one's.
+
+| Adapter | What `go_lean` does |
+| --- | --- |
+| OpenCode | `opencode_lean.py`. `tools.{skill,task,todowrite,webfetch} = false` and `mcp.<name>.enabled = false` for every server that is on and not in `[agent] keep_mcp`, written into `OPENCODE_CONFIG_CONTENT` beside the `permission` block, which is the same with it and without (both shapes checked on 1.4.3). The names come from `opencode debug config`, OpenCode's own resolved configuration, run once in the project with no model call; only the keys of its `mcp` table are read. If it does not answer, the tools are turned off and the servers stay on. A server Contexer did not start is left as it is. A call of the model to a tool that was turned off (the tool itself, or OpenCode's `invalid` tool naming it) is passed on as a notice; the turn is not touched |
+| Claude Code | `--disallowedTools` gains `Skill`, `Agent`, `TodoWrite`, `TaskCreate`, `TaskGet`, `TaskList`, `TaskUpdate`, `WebFetch` after Contexer's own denials (a bare name removes the tool from the model's context), `TodoWrite` leaves `--allowedTools`, and `--disable-slash-commands` and `--strict-mcp-config` are added (the three flags are in `claude --help` of 2.1.325; the tool names are from the tools reference). `--strict-mcp-config` is one switch for all servers, so with `keep_mcp` set it is left out and every server stays |
+| Codex, Scripted | Nothing is turned off and the record says so. Codex was not installed where this was written, so no flag of its could be checked |
+
 When each adapter says the session a turn runs in (`Progress("session")`),
 which is what a resume into a cut-off turn continues (§9, Resuming):
 
@@ -2379,7 +2400,9 @@ other events of a turn (above), `agent-done`, `phase`, `browser`, `check-start`,
 `strategy`, `review`, `revert`, `app`, and a last `end` with `terminal`, `reason`, `exit_code`, `attempts`,
 `cost_usd`, `caveats` (what a pass does not know; empty for a clean run),
 `report`, `pull_request` and `draft`. It needs `--yes`, since
-it cannot stop to ask.
+it cannot stop to ask. `run-start` has `lean`: what a lean run turned off in
+the coding agent (`tools`, `mcp_servers`, `every_mcp_server`,
+`kept_mcp_servers`, `note`), or `null` when the run is not lean.
 
 `contexer run --plain` (`term.plain_console`) prints the lines that stay
 for a CI log, a pipe or a screen reader: no colour, nothing redrawn, a
@@ -2472,6 +2495,8 @@ provider's bare error.
 | `[agent] budget_usd` | none | Stop when the agent has spent this much |
 | `[agent] turn_timeout` | 900 | Seconds per agent turn |
 | `[agent] silence_timeout` | 240 | Seconds a turn may go with nothing at all from the agent before it is ended early, with the model and the time in the reason. 0 turns it off. Acted on by OpenCode; Claude Code and Codex are left to `turn_timeout` ([adapters](#11-coding-agent-adapters)) |
+| `[agent] lean` | `false` | A lean coding turn: for the run, the coding agent goes without MCP servers and its tools for skills, to-do lists, sub-agents and web fetching. `--lean` and `--no-lean` win; a resumed run keeps what it was started with. Read by `run` and `issue build` ([adapters](#11-coding-agent-adapters)) |
+| `[agent] keep_mcp` | `[]` | MCP servers a lean turn keeps, by the names the coding agent's configuration gives them |
 | `[agent] escalate_model` | none | A stronger model for what `model` could not fix ([the run loop](#9-the-run-loop)) |
 | `[agent] escalate_after` | unset: 2, or rounds − 1 when that is less | Repair rounds in a row that did not help before the switch (at least 1, below the rounds) |
 | `[agents] max_usd` | none | One budget in USD for the coding agent and Contexer's agents together; `--max-usd` wins. Read by `run`, `test` and `issue build`. Refused at the start when part of the spend cannot be known |

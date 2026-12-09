@@ -12,12 +12,14 @@ import logging
 import threading
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, Field
+
+from contexer.agents.lean import Lean, nothing_off
 
 if TYPE_CHECKING:
     from contexer.procutil import ProcessTree
@@ -170,6 +172,20 @@ class CodingAgentAdapter(ABC):
         into the adapter before a turn (issue 209). None: the agent reports each turn on its own.
         """
         return None
+
+    # What a lean run turned off in this agent (agents/lean.py). None: the run is not lean.
+    lean: Lean | None = None
+
+    def go_lean(self, workdir: Path, keep_mcp: Sequence[str] = (), *, same_as: Lean | None = None) -> Lean:
+        """Turn off, for every turn of this adapter, what a turn Contexer drives cannot use, and say what that was.
+
+        Called once, before the run's first turn, and never during one: the set stays as it is for the whole
+        run. ``keep_mcp`` are the MCP servers to leave on. ``same_as`` is a set that was decided already (the
+        run's first coding model, or the run this one resumes): the adapter takes its names and looks nothing
+        up. An adapter with no switch Contexer has checked turns nothing off and says so; that is this one.
+        """
+        self.lean = nothing_off(self.name, tuple(keep_mcp), f"Contexer has no checked way to do it for the {self.name} agent")
+        return self.lean
 
     def close(self) -> None:
         """Release anything the adapter started (servers, sessions)."""
