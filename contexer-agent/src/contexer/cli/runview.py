@@ -240,6 +240,9 @@ class RunView:
             self._line(f"  [dim]{escape(event.message)}[/]")
         elif kind == "end":
             self.step = "hand off"
+            # Nothing is happening from here on, so the block does not come back: with the last step still
+            # named, the line below started it again, and it stood there until the command stopped it once more.
+            self._now("", event.at)
             self.stop()
         self._refresh()
 

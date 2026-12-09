@@ -189,3 +189,19 @@ def test_a_terminal_with_room_shows_what_it_showed() -> None:
         assert any("no answer from azure/DeepSeek-V4.1 for 3m 25s" in line for line in lines)
     finally:
         view.stop()
+
+
+def test_the_end_of_a_run_takes_the_block_away_for_good() -> None:
+    """The last event stopped the block and then started it again, as an event after a question does: the block
+    stood there until the command stopped it once more, and a caller that did not was left with it under its summary."""
+    view, written = _view(24)
+    _send(view, "checks", contract_id="todo", goal="A todo list", checks=CHECKS, earlier_checks=0)
+    _send(view, "phase-quiet", "Reading the change before it is handed over", at=40, actor="contexer", agent="reviewer", model="gpt-5.4")
+    assert view._live is not None
+    _send(view, "end", at=45)
+    assert view._live is None
+    view.console.print("the summary")
+
+    terminal = Terminal(80, 24)
+    terminal.feed(written.getvalue())
+    assert terminal.held() == ["the summary"]
