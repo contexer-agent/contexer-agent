@@ -33,7 +33,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 from urllib.parse import urljoin, urlparse
 
-from langchain_core.tools import BaseTool, StructuredTool
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from contexer.browser.launch import Guard, close_browser, start_chromium
@@ -56,6 +55,7 @@ from contexer.verification.checks import (
 from contexer.verification.runner import CheckRunner, any_visible, describe_failed_action, locate, short_error
 
 if TYPE_CHECKING:
+    from langchain_core.tools import BaseTool
     from playwright.async_api import Browser, BrowserContext, Page, Playwright
 
     from contexer.config.project import AuthSettings
@@ -362,6 +362,9 @@ class BrowserSession:
 
     def tools(self) -> list[BaseTool]:
         """The tools, in the order a model is shown them."""
+        # Here and not at the top: `appserver/` imports this module for `sign_in_secrets`, and LangChain takes
+        # seconds to load. The MCP server and the stop hook start the app and never call a model.
+        from langchain_core.tools import StructuredTool
 
         def on_target(action: StepAction, does: str) -> BaseTool:
             async def run(target: Target) -> str:

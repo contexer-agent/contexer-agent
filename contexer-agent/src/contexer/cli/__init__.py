@@ -105,10 +105,17 @@ def main(
     apply_user_settings()
 
 
+# The two commands a coding agent starts by itself: `mcp` once a session, `hook` at every stop. Neither calls
+# a model. Named first on the command line, each is registered alone, so the process does not import every
+# other command, and LangChain and LangGraph with them, before it can answer (issue 236).
+_STARTED_BY_AN_AGENT = ("mcp", "hook")
+
+
 def _register_commands() -> None:
     from contexer.cli.gate_cli import register
 
-    register(app)
+    named = sys.argv[1] if len(sys.argv) > 1 else ""
+    register(app, only=named if named in _STARTED_BY_AN_AGENT else None)
 
 
 _register_commands()

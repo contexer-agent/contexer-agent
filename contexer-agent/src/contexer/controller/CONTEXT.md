@@ -30,6 +30,8 @@ Group: Runs (`docs/decisions/0004-where-code-lives.md`). The loop itself is in `
   byte for byte and puts them back if they differ (`docs/decisions/0003-what-defines-done-is-out-of-the-agents-reach.md`).
 - A score is what checks that ran in a browser showed. A model's opinion does not enter it.
 - Whatever the prompts say, nothing depends on the agent obeying them: the verdict is the gate's.
+- `__init__.py` loads its names when first asked for: `models.py` brings LangChain, and `prompts.py`, which the
+  MCP server imports, must not (`tests/test_import_weight.py`).
 
 ## Tests
 

@@ -70,7 +70,22 @@ def judged_policy(project_dir: Path, flag: str | None) -> str:
         return "advisory"
 
 
-def register(app: typer.Typer) -> None:
+def register(app: typer.Typer, only: str | None = None) -> None:
+    """Every command of ``contexer``; or ``only`` the one a coding agent started (``mcp``, ``hook``), alone.
+
+    Importing a command imports what it needs, and ``run``, ``test`` and ``issue`` need LangChain and LangGraph.
+    A process that will serve the checks or answer a stop never calls a model and is not made to load them.
+    """
+    if only == "hook":
+        from contexer.cli.hook_cli import hook_app
+
+        app.add_typer(hook_app, name="hook", hidden=True)
+        return
+    if only == "mcp":
+        from contexer.cli.mcp_cli import mcp
+
+        app.command("mcp")(mcp)
+        return
     from contexer.cli.bench_cli import bench
     from contexer.cli.demo_cli import demo
     from contexer.cli.doctor_cli import doctor
