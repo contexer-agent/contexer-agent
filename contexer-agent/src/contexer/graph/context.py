@@ -70,6 +70,23 @@ _RESULT_FILE = "run-result.json"
 # Written when a run is stopped in order: the snapshot of the work that was unfinished at that moment.
 # A resume reads it once and removes it, so a later hard kill is never mistaken for an orderly stop.
 STOPPED_FILE = "stopped.ref"
+# Written while a coding turn is under way, as soon as the agent has a session: the attempt, the agent and
+# the session's id. The checkpoint holds none of it until the turn returns (graph/cut_off.py).
+TURN_FILE = "turn.json"
+
+
+@dataclass
+class CutOffTurn:
+    """A coding turn the run was stopped in, which this resume can continue (``graph/cut_off.py``)."""
+
+    n: int
+    session_id: str
+    # The snapshot of the files as the turn left them.
+    work: str
+    # How a person gets those files back: the flag of `contexer restore RUN`.
+    kept: str
+    # What the resume would have said about the files it put back, held until it is known whether they return.
+    put_back: str = ""
 
 
 @dataclass
@@ -95,6 +112,8 @@ class RunContext:
     can_ask: bool = False
     corrections: Callable[[], str | None] | None = None
     pending_correction: str | None = None
+    # Set by a resume into a coding turn that was cut off; the next visit of `coder_turn` takes it.
+    cut_off: CutOffTurn | None = None
     # Whether this process has already asked if the [auth] sign-in works (it is asked once, before spending).
     signed_in_checked: bool = False
     # Whether this process has already run the [app] reset once to see that it works (before spending, REL-26).
