@@ -44,5 +44,6 @@ Prompts are in `prompts/`, one file per agent.
 ## Tests
 
 `tests/test_crew_base.py`, `tests/test_budget.py`, `tests/test_tester.py`, `tests/test_challenger.py`,
-`tests/test_reviewer.py`, `tests/test_review_proofs.py`, `tests/test_diagnoser.py`, `tests/test_planner.py`,`tests/test_triage.py`, `tests/test_intent.py`, `tests/test_context_sources.py`, `tests/test_dependencies.py`,
+`tests/test_reviewer.py`, `tests/test_review_proofs.py`, `tests/test_diagnoser.py`, `tests/test_planner.py`,
+`tests/test_read_tools.py`, `tests/test_reader_marks.py`, `tests/test_reader_prompts.py`,`tests/test_triage.py`, `tests/test_intent.py`, `tests/test_context_sources.py`, `tests/test_dependencies.py`,
 `tests/test_transcripts.py`, `tests/test_guardrails.py`. Reference: `docs/agentic/architecture.md`.
