@@ -537,7 +537,7 @@ model adds, and waiting, stopping and resuming, follow under
 
 | Setting (`RunSettings`) | Default | Source |
 | --- | --- | --- |
-| `max_repair_rounds` | 2 | `--rounds`, `[agent] max_repair_rounds` |
+| `max_repair_rounds` | 2 | `--attempts` or `[agent] max_attempts` (the first build counted too, so one more: default 3), or `--rounds` or `[agent] max_repair_rounds`. One form at a time: both flags, or both keys, are refused before anything starts (`run_resources.repair_rounds`) |
 | `budget_usd` | none | `--budget`, `[agent] budget_usd` |
 | `turn_timeout` | 900 s | `[agent] turn_timeout` |
 | `silence_timeout` | 240 s | `[agent] silence_timeout` (0 turns it off; acted on by OpenCode only) |
@@ -2190,15 +2190,19 @@ the values a view needs). Two things come from the same events:
   review are one line each. They are printed once, so a terminal, a CI
   log and a pasted issue show the same thing. The coding agent's tool
   calls are not printed unless `--verbose`.
-- *A block redrawn in place*, in a terminal only: the plan of the run
-  (`✓ draft  ✓ approve  › build  · prove  · review  · hand off`, the step
-  it is at marked), the attempt and the most attempts the run may make,
-  every check with its state (the ones that failed first, with the short
-  reason, at most 12 lines), a status line (`Agent working · 0:41 · 2 tool
-  calls · 1 file changed · 12.4k tokens`), and a footer with the time and
-  what the coding agent has spent, next to its budget when one is set. It
-  is drawn from the first drafting or planning step, and taken away for a
-  question to the person and at the end. The step is worked out from the
+- *A block redrawn in place*, in a terminal only (`cli/runblock.py`): the
+  mascot (`cli/mascot.py`) beside the plan of the run (`✓ draft  ✓ approve
+  › build  · prove  · review  · hand off`, the step it is at marked), the
+  attempt and the most attempts the run may make, and the run's clock with
+  what the coding agent has spent, next to its budget when one is set; then
+  one lane for each actor, always in the same order (`contexer`, the coding
+  agent by its own name, `chromium`), the one that works lit and the others
+  saying what they are for; then every check with its state (the ones that
+  failed first, with the short reason, as many as the screen has room for,
+  at most 12). A lane that has no room for all it would say drops a whole
+  part, never half a word. Every clock is named: `this step`, `this turn`,
+  `this call`, `this replay`, `run`. It is drawn from the first drafting or
+  planning step, and taken away for a question to the person and at the end. The step is worked out from the
   kinds of events, so a redraft after a correction in the middle of a run
   still shows `build`. Nothing says how full a model's context is, so the
   block does not either.
@@ -2206,14 +2210,15 @@ the values a view needs). Two things come from the same events:
 **While the coding agent works** (`graph/turn_events.py`,
 `RunView._turn_lines`). A timer reads the same for a turn that goes well
 and for a model that never answers, so the block shows the agent's own
-events under the status line:
+events under the coding agent's lane:
 
 ```
-⠋ Agent working · 1:16 · 7 tool calls · 2 files changed · 21.9k tokens
-    Read src/app.js
-    Edit src/app.js
-  › Run npm test · 45s
-    "The count is read before the task is marked done, so it is one…"
+⠋ opencode  azure/gpt-5.4 · writing the code · this turn 1:16
+      7 tool calls · 2 files changed · 21.9k tokens
+      Read src/app.js
+      Edit src/app.js
+    › Run npm test · this call 45s
+      "The count is read before the task is marked done, so it is one…"
 ```
 
 The last three tool calls, worded from the tool and its target
@@ -2242,6 +2247,25 @@ then every 30 s while it lasts, for a log that has no clock. `files`,
 `attempt-start` has the `model`, and `agent-done` has `tool_calls` and
 `tokens`.
 
+**Who acts** (issue 233). An event that begins a piece of work says whose
+it is in `actor`: `contexer` on `phase-quiet` (with `agent`, the one of
+Contexer's own agents that works, and its `model`) and on `command-start`
+and `command`; `coder` on `attempt-start`; `chromium` on the `phase` that
+begins a replay and on the events below. The view draws each under its own
+lane, so a tool call is never read as Contexer editing the project.
+
+**While the checks are replayed** (issue 234). `CheckRunner.run` takes
+`on_progress` and reports as it works (`verification/runner.py:
+ReplayProgress`); the graph sends each report as an event: `browser` once
+the browser is launched (`browser`, `version` and `headless` as the browser
+itself reported them, `url`, `checks`), then `check-start` and `check-done`
+(`id`, `index`, `of`, and on the second `passed`, `seconds`, `flaky`) for
+every check, before the verdict. A watcher that raises does not fail the
+replay. `result.json` records the browser (`browser: {name, version,
+headless}`), and the report and `contexer verify` name it. `--headed`
+(`run`, `verify`, `replay`) launches it with a window; on Linux with no
+display it is refused before anything starts.
+
 `contexer runs show RUN` lists the attempts of a run. With `--diff` it
 prints the change of the whole run (kept in `run.json`), or with
 `--attempt N` the change of one attempt, from the snapshot of the files
@@ -2253,7 +2277,7 @@ The summary at the end of a graph run does not repeat the attempts.
 
 `contexer run --json` prints the events instead, one JSON object per line
 and nothing else: `run-start`, `checks`, `attempt-start`, `agent` and the
-other events of a turn (above), `agent-done`, `phase`, `verdict`,
+other events of a turn (above), `agent-done`, `phase`, `browser`, `check-start`, `check-done`, `verdict`,
 `strategy`, `review`, `revert`, `app`, and a last `end` with `terminal`, `reason`, `exit_code`, `attempts`,
 `cost_usd`, `caveats` (what a pass does not know; empty for a clean run),
 `report`, `pull_request` and `draft`. It needs `--yes`, since
@@ -2345,7 +2369,8 @@ provider's bare error.
 | `[checks] network_errors` | `own-5xx` | Which requests `no_errors` counts. `own-5xx`: a 5xx answer, or a request that failed outright, from the app's own server (its host, on any port), and a 4xx for its own script or stylesheet. `own-4xx-5xx`: every 4xx answer from it too, for an app that never answers 4xx on purpose. `off`: no request. Another origin, and a request the browser cancelled, never count. Read by every replay and by the agents of `contexer test` ([proving checks](#6-proving-checks-in-a-browser)) |
 | `[agent] name` | `claude-code` | `claude-code`, `codex`, `opencode`, `scripted` |
 | `[agent] model` | agent default | Agent model (`provider/model` for OpenCode) |
-| `[agent] max_repair_rounds` | 2 | Repair rounds after the first attempt |
+| `[agent] max_attempts` | 3 | Attempts the coding agent gets: the first build and each repair after it |
+| `[agent] max_repair_rounds` | 2 | The same limit without the first build; write one of the two, not both |
 | `[agent] budget_usd` | none | Stop when the agent has spent this much |
 | `[agent] turn_timeout` | 900 | Seconds per agent turn |
 | `[agent] silence_timeout` | 240 | Seconds a turn may go with nothing at all from the agent before it is ended early, with the model and the time in the reason. 0 turns it off. Acted on by OpenCode; Claude Code and Codex are left to `turn_timeout` ([adapters](#11-coding-agent-adapters)) |

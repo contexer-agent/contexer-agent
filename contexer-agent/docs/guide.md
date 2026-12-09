@@ -210,7 +210,7 @@ contexer run "Deleting a task asks for confirmation first" --pr
 4. Contexer starts the app and proves every check, plus the checks of
    every contract approved before (so old features are guarded).
 5. If something fails, the agent gets the repair prompt and tries again
-   (2 repair rounds by default). An attempt that scores worse than an
+   (3 attempts by default: the first build and up to 2 repairs). An attempt that scores worse than an
    earlier one is undone.
 6. When all pass, the diff is reviewed once (advice, shown to you).
 7. With `--pr`: a branch, a commit and a pull request with the evidence.
@@ -218,7 +218,8 @@ contexer run "Deleting a task asks for confirmation first" --pr
 You can stop it with Ctrl+C (your files are put back) and continue with
 `contexer run --resume RUN`. `contexer restore` puts back any snapshot.
 
-Limits you set: `--rounds`, `--max-usd` (one budget for everything),
+Limits you set: `--attempts` (or `--rounds`, which counts only the repairs),
+`--max-usd` (one budget for everything),
 `--budget` (the coding agent), and per-agent models and step caps in
 `contexer.toml`.
 
