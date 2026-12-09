@@ -9,6 +9,7 @@ import re
 import time
 import weakref
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 from urllib.parse import urljoin, urlsplit
@@ -54,6 +55,44 @@ _VISIBILITY_SCAN_LIMIT = 20
 SIGN_IN_EXPECT_SECONDS = 20.0
 
 TraceMode = Literal["off", "on", "on-failure"]
+
+
+@dataclass(frozen=True)
+class ReplayProgress:
+    """One thing a replay reports while it runs, for whoever watches it (issue 234).
+
+    ``browser``: the browser was launched; ``browser`` and ``version`` are what it says about itself, and
+    ``total`` is how many checks it is about to replay at ``url``. ``check-start`` and ``check-done``: one
+    check, the ``index``-th of ``total``; a finished one says whether it ``passed``, how long it took and
+    whether it only passed on its second replay (``flaky``).
+
+    It reports and decides nothing: the verdict is the list ``CheckRunner.run`` returns.
+    """
+
+    kind: Literal["browser", "check-start", "check-done"]
+    criterion_id: str = ""
+    index: int = 0
+    total: int = 0
+    passed: bool | None = None
+    seconds: float = 0.0
+    flaky: bool = False
+    browser: str = ""
+    version: str = ""
+    headless: bool = True
+    url: str = ""
+
+
+ReplayWatcher = Callable[[ReplayProgress], None]
+
+
+def _tell(watcher: ReplayWatcher | None, progress: ReplayProgress) -> None:
+    """Pass ``progress`` on. A watcher that fails is a view that broke: the replay goes on without it."""
+    if watcher is None:
+        return
+    try:
+        watcher(progress)
+    except Exception as exc:  # noqa: BLE001 - what watches a replay must never change its result
+        logger.debug("A replay watcher failed: %s", exc)
 
 
 class SignInError(Exception):
@@ -169,6 +208,7 @@ class CheckRunner:
         storage_state: dict[str, Any] | None = None,
         before_each: BeforeEach | None = None,
         timeout_scale: float = 1.0,
+        on_progress: ReplayWatcher | None = None,
     ) -> list[CheckResult]:
         """Execute ``(criterion_id, check)`` pairs in order and return one result each.
 
@@ -179,6 +219,8 @@ class CheckRunner:
         and returns why it failed, or ``None``; a check whose reset failed cannot run.
         ``timeout_scale`` stretches every wait for this run (a dev server
         compiles each page and API route the first time it is hit).
+        ``on_progress`` is told the browser that was launched and each check as it
+        starts and ends (:class:`ReplayProgress`); it watches, and changes nothing.
         """
         if not checks:
             return []
@@ -187,23 +229,30 @@ class CheckRunner:
             scaled.navigation_timeout *= timeout_scale
             scaled.action_timeout *= timeout_scale
             scaled.expect_timeout *= timeout_scale
-            return await scaled.run(url, checks, artifacts_dir, storage_state, before_each)
+            return await scaled.run(url, checks, artifacts_dir, storage_state, before_each, on_progress=on_progress)
 
         if artifacts_dir is not None:
             artifacts_dir.mkdir(parents=True, exist_ok=True)
+        total = len(checks)
         try:
             async with chromium(self.headless) as browser:
+                name, version = _identity(browser)
+                _tell(on_progress, ReplayProgress("browser", total=total, url=url, headless=self.headless, browser=name, version=version))
                 results: list[CheckResult] = []
-                for cid, check in checks:
+                for index, (cid, check) in enumerate(checks, start=1):
+                    _tell(on_progress, ReplayProgress("check-start", cid, index, total))
+                    began = time.monotonic()
                     problem = await _put_data_back(before_each, check)
                     if problem:
-                        results.append(CheckResult(criterion_id=cid, passed=False, failed_step=problem))
-                        continue
-                    result = await self._run_one(browser, url, cid, check, artifacts_dir, storage_state)
-                    # A check that could not start for want of a sign-in fails the same way every time.
-                    if not result.passed and self.replay_failed and not (check.login is True and storage_state is None):
-                        result = await self._replay(browser, url, cid, check, artifacts_dir, storage_state, before_each, result)
+                        result = CheckResult(criterion_id=cid, passed=False, failed_step=problem)
+                    else:
+                        result = await self._run_one(browser, url, cid, check, artifacts_dir, storage_state)
+                        # A check that could not start for want of a sign-in fails the same way every time.
+                        if not result.passed and self.replay_failed and not (check.login is True and storage_state is None):
+                            result = await self._replay(browser, url, cid, check, artifacts_dir, storage_state, before_each, result)
                     results.append(result)
+                    took = time.monotonic() - began  # the reset and a second replay included: what a person waited
+                    _tell(on_progress, ReplayProgress("check-done", cid, index, total, passed=result.passed, seconds=took, flaky=result.flaky))
                 return results
         except Exception as exc:
             logger.warning("Browser unavailable for check execution: %s", exc)
@@ -849,6 +898,15 @@ def _quote(value: str | None) -> str:
         return "<absent>"
     flat = " ".join(value.split())
     return f'"{flat[:117]}..."' if len(flat) > 120 else f'"{flat}"'
+
+
+def _identity(browser: Any) -> tuple[str, str]:
+    """What a launched browser says it is: its engine's name and its version, "" where it cannot be asked."""
+    try:
+        return str(browser.browser_type.name), str(browser.version)
+    except Exception as exc:  # noqa: BLE001 - a browser that will not say its version still replays the checks
+        logger.debug("The browser did not say what it is: %s", exc)
+        return "chromium", ""
 
 
 def _file_stem(criterion_id: str) -> str:

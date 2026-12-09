@@ -521,3 +521,44 @@ def test_a_request_names_a_method_and_a_path_of_the_app_and_nothing_else() -> No
         check({"steps": [{"action": "request", "value": "GET /"}], "expect": [{"kind": "status", "changed": True}]})
     with pytest.raises(ValidationError):
         check({"steps": [{"action": "request", "value": "GET /"}], "expect": [{"kind": "body"}]})
+
+
+# -- #234: the runner says which browser it launched and each check as it starts and ends --------------
+
+
+@pytest.mark.anyio
+async def test_a_replay_says_the_browser_it_launched_then_each_check_as_it_starts_and_ends(app_url: str, runner: CheckRunner) -> None:
+    from contexer.verification.runner import ReplayProgress
+
+    told: list[ReplayProgress] = []
+    passes = check({"steps": [ADD_TO_CART], "expect": [{"kind": "text", "target": CART_COUNT, "equals": "1"}]})
+    fails = check({"steps": [ADD_TO_CART], "expect": [{"kind": "text", "target": CART_COUNT, "equals": "7"}]})
+
+    results = await runner.run(app_url, [("adds", passes), ("wrong", fails), ("again", passes)], on_progress=told.append)
+
+    assert [r.passed for r in results] == [True, False, True]
+    first = told[0]
+    assert first.kind == "browser" and first.browser == "chromium" and first.headless is True
+    assert first.version and first.version[0].isdigit()  # the version the browser itself reports, not a fixed word
+    assert first.url == app_url and first.total == 3
+    assert [(p.kind, p.criterion_id, p.index) for p in told[1:]] == [
+        ("check-start", "adds", 1),
+        ("check-done", "adds", 1),
+        ("check-start", "wrong", 2),
+        ("check-done", "wrong", 2),
+        ("check-start", "again", 3),
+        ("check-done", "again", 3),
+    ]
+    done = [p for p in told if p.kind == "check-done"]
+    assert [p.passed for p in done] == [True, False, True]
+    assert all(p.total == 3 and p.seconds > 0 for p in done)
+
+
+@pytest.mark.anyio
+async def test_a_watcher_that_fails_does_not_fail_the_replay(app_url: str, runner: CheckRunner) -> None:
+    def broken(_progress: object) -> None:
+        raise RuntimeError("the view crashed")
+
+    passes = check({"steps": [ADD_TO_CART], "expect": [{"kind": "text", "target": CART_COUNT, "equals": "1"}]})
+    results = await runner.run(app_url, [("adds", passes)], on_progress=broken)
+    assert [r.passed for r in results] == [True]
