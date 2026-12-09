@@ -325,8 +325,8 @@ def test_a_search_returns_a_bounded_answer_from_a_huge_file_and_a_long_line(tmp_
     grep = _grep(tmp_path)
 
     for asked in ({"pattern": "needle"}, {"pattern": "needl.", "regex": True}):
-        answer = grep.invoke({**asked, "path": "many.txt"})
-        assert len(answer.splitlines()) == 61 and "stopped at 60 matches" in answer.splitlines()[-1], asked
+        answer = grep.invoke({**asked, "path": "many.txt", "limit": 500})  # the cap holds whatever is asked for
+        assert len(answer.splitlines()) == 61 and "440 more match(es) not shown" in answer.splitlines()[-1], asked
         wide = grep.invoke({**asked, "path": "wide.txt"})
         assert wide.startswith("wide.txt:1: needle ") and len(wide) < 400, asked
         assert grep.invoke({**asked, "path": "huge.txt"}).startswith("No match"), asked  # over the size a tool opens

@@ -31,9 +31,22 @@ _SECRET_NAMES = {".envrc", ".npmrc", ".netrc", ".pypirc", ".git-credentials", ".
 _SECRET_SUFFIXES = (".env", ".pem", ".key", ".p12", ".pfx")
 _SECRET_PREFIXES = (".env.", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519")
 _MAX_FILE_BYTES = 400_000
+# The most one call may return, whatever it asks for: lines of a file, matches of a search, characters of a line.
 _MAX_READ_LINES = 400
 _MAX_MATCHES = 60
 _MAX_LINE_CHARS = 300
+# What a call gets when it does not say (#241). A result stays in the conversation and is sent again at
+# every later step, so the default is what a reader needs most of the time and the answer says how to
+# get the rest. The window is 100 lines and not less: SWE-agent (arXiv 2405.15793) measured a 100-line
+# file viewer above whole files and a 30-line one below both.
+DEFAULT_READ_LINES = 100
+# Lines past a default window that come with it: a second call for so few would send the first window again.
+_READ_SLACK = 20
+DEFAULT_MATCHES = 20
+# A matching line as a search shows it: this much of it, around the match. `read_file` shows the whole line.
+GREP_LINE_CHARS = 160
+# Matches past the ones shown that are still counted, so the answer can say how many were left out.
+_MAX_COUNTED = 1_000
 _MAX_PATTERN_CHARS = 300
 _MAX_SEARCHED_LINE = 2_000
 _MAX_WALKED_FILES = 20_000
@@ -46,6 +59,8 @@ _SEARCH_SECONDS = 2.0
 _LISTING_SECONDS = 1.0
 _STOP_MARGIN = 0.5
 # The search process: standard library only, so it starts fast and needs nothing of Contexer's on its path.
+# A match is a line [name, number, text, where the match starts, its length, whether the line is longer
+# than what was searched]; the last line is {"more": matches past the ones shown}.
 _REGEX_CHILD = """
 import json, re, sys
 job = json.loads(sys.stdin.buffer.read())
@@ -55,6 +70,7 @@ except Exception as exc:
     print(json.dumps({"error": str(exc)}))
     sys.exit(0)
 found = 0
+more = 0
 for path, name in job["files"]:
     try:
         with open(path, encoding="utf-8") as handle:
@@ -62,11 +78,19 @@ for path, name in job["files"]:
     except (OSError, UnicodeDecodeError):
         continue
     for number, line in enumerate(lines, 1):
-        if regex.search(line[: job["searched"]]):
-            print(json.dumps([name, number, line.strip()[: job["shown"]]]), flush=True)
+        searched = line[: job["searched"]]
+        match = regex.search(searched)
+        if not match:
+            continue
+        if found < job["most"]:
+            print(json.dumps([name, number, searched, match.start(), match.end() - match.start(), len(line) > len(searched)]), flush=True)
             found += 1
-            if found >= job["most"]:
-                sys.exit(0)
+            continue
+        more += 1
+        if more >= job["counted"]:
+            print(json.dumps({"more": more}))
+            sys.exit(0)
+print(json.dumps({"more": more}))
 """
 
 
@@ -98,13 +122,16 @@ def existing_files(names: Sequence[str], project_dir: Path) -> list[str]:
 class _ReadFile(BaseModel):
     path: str = Field(description="A file path inside the project, e.g. 'src/app.js'.")
     start: int = Field(1, description="The first line to read (1 is the top).")
-    lines: int = Field(200, description="How many lines to read.")
+    lines: int = Field(
+        DEFAULT_READ_LINES, description=f"How many lines to read: {DEFAULT_READ_LINES} unless you need more, at most {_MAX_READ_LINES}."
+    )
 
 
 class _Grep(BaseModel):
     pattern: str = Field(description="The text to look for, exactly as it is written in the file.")
     path: str = Field(".", description="A file or folder inside the project to search; the whole project by default.")
     regex: bool = Field(False, description="True when the pattern is a regular expression and not literal text.")
+    limit: int = Field(DEFAULT_MATCHES, description=f"How many matches to return: {DEFAULT_MATCHES} unless you need more, at most {_MAX_MATCHES}.")
 
 
 def project_tools(project_dir: Path) -> list[BaseTool]:
@@ -124,7 +151,7 @@ def project_tools(project_dir: Path) -> list[BaseTool]:
             return f"Error: '{path}' is not available: {closed}"
         return target
 
-    def read_file(path: str, start: int = 1, lines: int = 200) -> str:
+    def read_file(path: str, start: int = 1, lines: int = DEFAULT_READ_LINES) -> str:
         target = resolve(path)
         if isinstance(target, str):
             return target
@@ -136,13 +163,24 @@ def project_tools(project_dir: Path) -> list[BaseTool]:
             content = target.read_text(encoding="utf-8").splitlines()
         except (OSError, UnicodeDecodeError):
             return f"Error: '{path}' is not a text file."
+        total = len(content)
         first = max(1, start)
-        last = min(len(content), first + max(1, min(lines, _MAX_READ_LINES)) - 1)
-        if first > len(content):
-            return f"Error: '{path}' has {len(content)} lines."
+        if first > total:
+            return f"Error: '{path}' has {total} lines."
+        last = min(total, first + max(1, min(lines, _MAX_READ_LINES)) - 1)
+        if lines >= DEFAULT_READ_LINES and total - last <= _READ_SLACK and total - first < _MAX_READ_LINES:
+            last = total
         body = [f"{n}: {content[n - 1][:_MAX_LINE_CHARS]}" for n in range(first, last + 1)]
-        more = f"\n... {len(content) - last} more line(s)" if last < len(content) else ""
-        return "\n".join(body) + more
+        # One closing line, always: which lines these are of how many, and the call that gives the next ones.
+        if last < total:
+            asked = " ".join(path.split())[:_MAX_LINE_CHARS]
+            closing = (
+                f'[lines {first}-{last} of {total}. Next window: read_file(path="{asked}", start={last + 1}); '
+                f"lines may be up to {_MAX_READ_LINES}.]"
+            )
+        else:
+            closing = f"[lines {first}-{last} of {total}: the end of the file.]"
+        return "\n".join([*body, closing])
 
     def searchable(file: Path) -> str:
         """The file's path from the project's root when a search may open it, else ''."""
@@ -156,7 +194,7 @@ def project_tools(project_dir: Path) -> list[BaseTool]:
             return ""
         return relative.as_posix()
 
-    def grep(pattern: str, path: str = ".", regex: bool = False) -> str:
+    def grep(pattern: str, path: str = ".", regex: bool = False, limit: int = DEFAULT_MATCHES) -> str:
         target = resolve(path)
         if isinstance(target, str):
             return target
@@ -165,11 +203,13 @@ def project_tools(project_dir: Path) -> list[BaseTool]:
         if regex and _NESTED_QUANTIFIER.search(pattern):
             # Refused at once: the time limit below would stop it too, two seconds later.
             return "Error: the pattern repeats a group that already repeats (a nested quantifier such as (a+)+). Write it without the nesting."
+        most = max(1, min(limit, _MAX_MATCHES))
         started = monotonic()
         deadline = started + _SEARCH_SECONDS
         files = [target] if target.is_file() else _open_files(target, deadline)
         out_of_time = f"Stopped at the limit of {_SEARCH_SECONDS:g} seconds before every file was searched. Narrow the path."
         matches: list[str] = []
+        more: int | None = 0  # matches past the ones shown; None when the search was stopped before it could count
         stopped = ""  # why the search ended before its last file
         if regex:
             listed: list[tuple[str, str]] = []
@@ -180,9 +220,10 @@ def project_tools(project_dir: Path) -> list[BaseTool]:
                 name = searchable(file)
                 if name:
                     listed.append((str(file), name))
-            matches, problem = _regex_matches(pattern, listed, deadline - monotonic() - _STOP_MARGIN)
+            matches, more, problem = _regex_matches(pattern, listed, most, deadline - monotonic() - _STOP_MARGIN)
             stopped = problem or stopped
         else:
+            counted = 0
             for file in files:
                 if monotonic() > deadline:
                     stopped = out_of_time
@@ -192,15 +233,26 @@ def project_tools(project_dir: Path) -> list[BaseTool]:
                     lines = file.read_text(encoding="utf-8").splitlines() if name else []
                 except (OSError, UnicodeDecodeError):
                     continue
-                matches += [
-                    f"{name}:{number}: {line.strip()[:_MAX_LINE_CHARS]}"
-                    for number, line in enumerate(lines, 1)
-                    if pattern in line[:_MAX_SEARCHED_LINE]
-                ][: _MAX_MATCHES - len(matches)]
-                if len(matches) >= _MAX_MATCHES:
+                for number, line in enumerate(lines, 1):
+                    at = line[:_MAX_SEARCHED_LINE].find(pattern)
+                    if at < 0:
+                        continue
+                    if len(matches) < most:
+                        matches.append(f"{name}:{number}: {_match_line(line, at, len(pattern))}")
+                    else:
+                        counted += 1
+                if counted >= _MAX_COUNTED:
                     break
-        if len(matches) >= _MAX_MATCHES:
-            return "\n".join(matches[:_MAX_MATCHES]) + f"\n... stopped at {_MAX_MATCHES} matches; narrow the pattern or the path"
+            more = counted
+        if len(matches) >= most and (more or stopped):
+            # The search was cut. One closing line says by how much, and what to do about it.
+            if not more:  # stopped before anything past these was counted
+                left = f"... more matches may exist: the search was stopped at its limit of {_SEARCH_SECONDS:g} seconds."
+            else:
+                at_least = "at least " if more >= _MAX_COUNTED or stopped else ""
+                left = f"... {at_least}{min(more, _MAX_COUNTED):,} more match(es) not shown."
+            wider = f", or ask for up to {_MAX_MATCHES} with limit" if most < _MAX_MATCHES else ""
+            return "\n".join([*matches, f"{left} Narrow the pattern or the path{wider}."])
         if stopped:
             return "\n".join([*matches, stopped])
         return "\n".join(matches) if matches else f"No match for '{pattern}'."
@@ -209,17 +261,36 @@ def project_tools(project_dir: Path) -> list[BaseTool]:
         StructuredTool.from_function(
             read_file,
             name="read_file",
-            description="Read part of a file in the project, with line numbers.",
+            description=f"Read a window of a file in the project, with line numbers: {DEFAULT_READ_LINES} lines from `start` "
+            f"unless `lines` asks for more (at most {_MAX_READ_LINES}). The last line of the answer says which lines "
+            "these are of how many, and where the next window starts.",
             args_schema=_ReadFile,
         ),
         StructuredTool.from_function(
             grep,
             name="grep",
-            description="Search the project's files for a text, exactly as written. Returns file:line: text. "
+            description="Search the project's files for a text, exactly as written. Returns file:line: text, "
+            f"{DEFAULT_MATCHES} matches unless `limit` asks for more (at most {_MAX_MATCHES}), a long line cut around the match. "
+            "When there are more matches the last line says how many: narrow the pattern or the path. "
             "With regex true the pattern is a regular expression. A search stops after two seconds.",
             args_schema=_Grep,
         ),
     ]
+
+
+def _match_line(line: str, at: int, length: int, longer: bool = False) -> str:
+    """A matching line as a search shows it: whole when it is short, else ``GREP_LINE_CHARS`` of it around the match.
+
+    ``at`` and ``length`` say where the match is in ``line``; ``longer`` that the line goes on past what was given.
+    """
+    text = line.strip()
+    if len(text) <= GREP_LINE_CHARS and not longer:
+        return text
+    at = max(0, at - (len(line) - len(line.lstrip())))
+    # From the start of the line when the match begins in view; else with a quarter of the room before it.
+    start = 0 if at + min(length, GREP_LINE_CHARS // 2) <= GREP_LINE_CHARS else at - GREP_LINE_CHARS // 4
+    piece = text[start : start + GREP_LINE_CHARS]
+    return ("..." if start else "") + piece + ("..." if longer or start + GREP_LINE_CHARS < len(text) else "")
 
 
 def _open_files(folder: Path, deadline: float) -> list[Path]:
@@ -236,12 +307,13 @@ def _open_files(folder: Path, deadline: float) -> list[Path]:
     return found
 
 
-def _regex_matches(pattern: str, files: list[tuple[str, str]], seconds: float) -> tuple[list[str], str]:
+def _regex_matches(pattern: str, files: list[tuple[str, str]], most: int, seconds: float) -> tuple[list[str], int | None, str]:
     """Search ``files`` (path, name to show) with a regular expression, in a process that is killed after ``seconds``.
 
-    Returns the matches found and, when the search did not finish, an error the model can read.
+    Returns at most ``most`` matches, how many more there were (None when the search was stopped before
+    it had counted them) and, when the search did not finish, an error the model can read.
     """
-    job = {"pattern": pattern, "files": files, "searched": _MAX_SEARCHED_LINE, "shown": _MAX_LINE_CHARS, "most": _MAX_MATCHES}
+    job = {"pattern": pattern, "files": files, "searched": _MAX_SEARCHED_LINE, "most": most, "counted": _MAX_COUNTED}
     problem = ""
     try:
         ran = subprocess.run(
@@ -261,18 +333,22 @@ def _regex_matches(pattern: str, files: list[tuple[str, str]], seconds: float) -
             "Write a simpler one, search a narrower path, or search for the literal text."
         )
     except OSError as exc:
-        return [], f"Error: the regular expression search could not start ({exc}). Search for the literal text instead."
+        return [], 0, f"Error: the regular expression search could not start ({exc}). Search for the literal text instead."
     matches: list[str] = []
+    more: int | None = None
     for raw in output.split(b"\n")[:-1]:  # a line cut off by the stop has no newline, and is dropped
         try:
             item = json.loads(raw)
         except ValueError:
             continue
         if isinstance(item, dict):
-            return [], f"Error: '{pattern}' is not a valid regular expression: {item.get('error', '')}"
-        name, number, line = item
-        matches.append(f"{name}:{number}: {line}")
-    return matches, problem
+            if "error" in item:
+                return [], 0, f"Error: '{pattern}' is not a valid regular expression: {item.get('error', '')}"
+            more = int(item.get("more", 0))
+            continue
+        name, number, line, at, length, longer = item
+        matches.append(f"{name}:{number}: {_match_line(line, at, length, longer)}")
+    return matches, more, problem
 
 
 def _closed(relative: Path) -> str:
