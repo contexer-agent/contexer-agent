@@ -484,6 +484,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             spent_usd=state.get("cost_usd", 0.0),
             tool_calls=turn.tool_calls,
             tokens=turn.tokens,
+            # The same tokens by what they are paid as, where the agent says the parts (issue 241).
+            usage=turn.usage.model_dump() if turn.usage is not None else None,
         )
         if (turn.status == "timeout" or turn.stopped_early) and changed:
             # The adapter says so (AgentTurn.status, or stopped_early for a turn ended for another reason). The

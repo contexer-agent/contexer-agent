@@ -1,6 +1,7 @@
 
 › Attempt 1 · implementing with claude-code
   1 file changed · 1 tool call · 23s · $0.65
+  17.3k tokens in, 1.1k out, 2 model calls
   ✗ 1 of 3 checks proven · 1 failed · 1 could not be checked · 4 earlier checks
 still pass
       ✗ Completing a task lowers the remaining count shown under the list, and
@@ -18,7 +19,8 @@ still pass
  ╰─┬─╯  run 1m 05s · $0.65 of $5.00
   contexer     guides and checks, never edits your code
 › claude-code  sonnet · writing the code · this turn 0:25
-      3 tool calls · 1 file changed · 21.9k tokens
+      3 tool calls · 1 file changed
+      13.4k tokens in, 7.6k more from cache, 890 out, 3 model calls
       Read src/components/remaining-count.js
       Edit src/components/remaining-count.js
     › Run npm run build
@@ -33,7 +35,8 @@ still pass
  ╰─┬─╯  run 4m 25s · $0.65 of $5.00
   contexer     guides and checks, never edits your code
 › claude-code  sonnet · writing the code · this turn 3:45
-      3 tool calls · 1 file changed · 21.9k tokens
+      3 tool calls · 1 file changed
+      13.4k tokens in, 7.6k more from cache, 890 out, 3 model calls
       Read src/components/remaining-count.js
       Edit src/components/remaining-count.js
       Run npm run build
