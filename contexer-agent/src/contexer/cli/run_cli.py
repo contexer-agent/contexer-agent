@@ -26,6 +26,7 @@ from contexer.checkpoint.shadow import SnapshotError, unsafe_work_tree
 from contexer.cli import term
 from contexer.cli.gate_cli import (
     compiler_llm,
+    headed_refusal,
     preview_draft,
     print_checklist,
     print_draft_preview,
@@ -89,6 +90,7 @@ from contexer.graph import GraphController, ResumeError
 from contexer.graph.context import RunEvent
 from contexer.llm import discovery
 from contexer.riskscan import scan_project
+from contexer.verification.runner import CheckRunner
 from contexer.workflow.criteria import GoalAnalyzer
 
 
@@ -113,6 +115,7 @@ def run(
         False, "--json", help="Print the run as one JSON event per line and nothing else (needs --yes). For CI and other tools."
     ),
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Keep every tool call of the coding agent in the output."),
+    headed: bool = typer.Option(False, "--headed", help="Open the browser's window, to watch the checks being replayed."),
     pr: bool = typer.Option(
         False, "--pr", help="Commit the result to a new branch and open a pull request with the evidence."
     ),
@@ -174,6 +177,9 @@ def run(
         one_engine(engine)
     except typer.BadParameter as exc:
         refuse(exc.message, "drop --engine, or unset CONTEXER_ENGINE, and run again.")
+    no_window = headed_refusal(headed)
+    if no_window:
+        refuse(*no_window)
     if correct and not resume:
         refuse(
             "--correct goes with --resume RUN: it corrects a run that was stopped",
@@ -352,6 +358,7 @@ def run(
         verbose=verbose,
         escalation=stronger,
         agent_note=agent_note,
+        headed=headed,
     )
     from contexer.llm.agent_cli import ClaudeCodeChatModel
 
@@ -666,8 +673,11 @@ def execute_graph(
     verbose: bool = False,
     escalation: CodingAgentAdapter | None = None,
     agent_note: str = "",
+    headed: bool = False,
 ) -> RunOutcome:
     """One run: it can wait for an approval or an answer, be stopped, and be resumed.
+
+    ``headed``: the browser that replays the checks has a window, for a person who wants to watch it.
 
     ``escalation`` is the same coding agent on ``[agent] escalate_model`` (``run_resources.escalation_agent``).
     ``agent_note`` is where the coding agent's model came from (``run_resources.model_origin``): the header
@@ -688,6 +698,12 @@ def execute_graph(
         [
             ("Agent", agent_line(agent, agent_note) + _then_model(escalation, settings)),
             ("Model", decides),
+            # Who does what, before anything starts (issue 233): the tool calls that follow are the coding agent's.
+            (
+                "Roles",
+                f"{escape(agent.name)} writes the code [dim]·[/] Contexer guides it and checks the result, and never edits "
+                "your code [dim]·[/] Chromium replays the checks",
+            ),
             ("Limits", _limits_line(agent, settings) + _run_budget_note(budget)),
             (
                 "Estimate",
@@ -704,6 +720,7 @@ def execute_graph(
         drafts=contract is None and not resume,
         max_attempts=settings.max_repair_rounds + 1,
         budget_usd=settings.budget_usd,
+        agent=agent.describe(),
     )
 
     def on_detail(event: RunEvent) -> None:
@@ -741,6 +758,7 @@ def execute_graph(
         budget=budget,
         models=models,
         escalation=escalation,
+        runner=CheckRunner(trace="on-failure", headless=not headed),
     )
     held = _take_lock(console, activity, agent, project, resume or "")
     stop.install()

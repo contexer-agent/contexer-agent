@@ -12,6 +12,7 @@ import os
 import subprocess
 import sys
 import webbrowser
+from collections.abc import Mapping
 from pathlib import Path
 
 import typer
@@ -131,6 +132,7 @@ def verify(
     url: str | None = UrlOption,
     judged: str | None = JudgedOption,
     trace: str = typer.Option("off", "--trace", help="Playwright traces: off, on-failure or on."),
+    headed: bool = typer.Option(False, "--headed", help="Open the browser's window, to watch the checks being replayed."),
     json_output: bool = typer.Option(False, "--json", help="Print result.json to stdout."),
     open_report: bool = typer.Option(False, "--open", help="Open the HTML report when done."),
     github: bool = typer.Option(False, "--github", help="Post a contexer/acceptance commit status (needs GITHUB_TOKEN)."),
@@ -145,6 +147,10 @@ def verify(
         raise typer.BadParameter("--judged must be 'advisory' or 'block'")
     if trace not in ("off", "on", "on-failure"):
         raise typer.BadParameter("--trace must be 'off', 'on' or 'on-failure'")
+    no_window = headed_refusal(headed)
+    if no_window:
+        why, remedy = no_window
+        raise typer.BadParameter(f"{why}. {remedy[0].upper()}{remedy[1:]}")
     judged = judged_policy(project_dir, judged)
     console = Console(stderr=json_output)
     result = asyncio.run(
@@ -158,6 +164,7 @@ def verify(
             trace=trace,  # type: ignore[arg-type]
             console=console,
             probe=probe,
+            headed=headed,
         )
     )
     _report_to_github(result, console, project_dir, post=github)
@@ -169,6 +176,7 @@ def replay(
     url: str | None = UrlOption,
     judged: str | None = JudgedOption,
     trace: str = typer.Option("on-failure", "--trace", help="Playwright traces: off, on-failure or on."),
+    headed: bool = typer.Option(False, "--headed", help="Open the browser's window, to watch the checks being replayed."),
     json_output: bool = typer.Option(False, "--json", help="Print result.json to stdout."),
     open_report: bool = typer.Option(False, "--open", help="Open the HTML report when done."),
     github: bool = typer.Option(False, "--github", help="Post a contexer/acceptance commit status (needs GITHUB_TOKEN)."),
@@ -182,6 +190,7 @@ def replay(
         url=url,
         judged=judged,
         trace=trace,
+        headed=headed,
         json_output=json_output,
         open_report=open_report,
         github=github,
@@ -250,6 +259,22 @@ def _report_to_github(result: RunResult, console: Console, project_dir: Path, *,
         term.note(console, "warn", f"GitHub status not posted: {escape(str(exc))}")
 
 
+def headed_refusal(headed: bool, *, platform: str = sys.platform, env: Mapping[str, str] | None = None) -> tuple[str, str] | None:
+    """Why ``--headed`` cannot be followed here and what to do, or None when it can (or was not asked for).
+
+    A browser with a window needs a desktop. Windows and macOS have one; Linux has one when a display is
+    named, which a CI runner or an SSH session has not. Said before anything starts: the browser would
+    otherwise fail to launch after the coding agent's first turn was paid for.
+    """
+    env = os.environ if env is None else env
+    if not headed or not platform.startswith("linux") or env.get("DISPLAY") or env.get("WAYLAND_DISPLAY"):
+        return None
+    return (
+        "--headed opens a browser window, and this machine has no display (DISPLAY is not set)",
+        "run without --headed: the checks replay the same way, and the report has a screenshot of each one.",
+    )
+
+
 async def run_verification(
     project_dir: Path,
     *,
@@ -262,8 +287,9 @@ async def run_verification(
     console: Console | None = None,
     llm: LLMProvider | None = None,
     probe: bool = False,
+    headed: bool = False,
 ) -> RunResult:
-    """Resolve contracts, start the app, verify, and write the evidence."""
+    """Resolve contracts, start the app, verify, and write the evidence. ``headed``: the browser has a window."""
     access: AccessReport | None = None
     console = console or Console()
     project = project_dir.resolve()
@@ -271,7 +297,7 @@ async def run_verification(
     contracts = _resolve_contracts(store, contract_refs or [], all_contracts)
 
     run = RunDir.create(project)
-    runner = CheckRunner(trace=trace)  # type: ignore[arg-type]
+    runner = CheckRunner(trace=trace, headless=not headed)  # type: ignore[arg-type]
     session = VerificationSession(project, run, verifier=Verifier(llm_provider=None, runner=runner))
     _print_start(console, project, goal, contracts)
 
@@ -569,6 +595,8 @@ def render_decision(console: Console, result: RunResult) -> None:
     drafts = [o.contract.id for o in result.contracts if o.contract.status != "approved" and o.contract.source != "rules"]
     if drafts and not result.require_approval:
         rows.append(("Approve", f"contexer contract approve {escape(drafts[0])}"))
+    if result.browser is not None:  # what replayed the checks, as it said of itself: not a fixed word
+        rows.append(("Browser", escape(result.browser.describe())))
     if result.run_dir:
         rows.append(("Report", escape(term.path(Path(result.run_dir, "report.html")))))
     rows.append(("Took", term.duration(result.duration_seconds)))
