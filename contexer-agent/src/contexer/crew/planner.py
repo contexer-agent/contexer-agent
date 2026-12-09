@@ -25,7 +25,7 @@ from contexer.contract import Contract
 from contexer.crew.base import AgentSpec, AgentStatus, run_agent
 from contexer.crew.budget import Budget
 from contexer.crew.context_sources import ContextSource, context_section, stated_line
-from contexer.crew.diagnoser import existing_files, project_tools
+from contexer.crew.readtools import existing_files, project_tools
 from contexer.crew.untrusted import quoted_goal, untrusted
 from contexer.verification.models import format_contract
 

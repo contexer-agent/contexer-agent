@@ -51,8 +51,8 @@ from contexer.crew.base import AgentResult, AgentSpec, run_agent
 from contexer.crew.budget import Budget
 from contexer.crew.context_sources import ContextSource, context_section, stated_line
 from contexer.crew.dependencies import Lookup, dependency_findings, registry_lookup
-from contexer.crew.diagnoser import project_tools
 from contexer.crew.proofs import Proof
+from contexer.crew.readtools import project_tools
 from contexer.crew.untrusted import untrusted
 from contexer.procutil import spawn_tree, without_agent_session
 

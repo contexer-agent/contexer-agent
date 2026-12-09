@@ -336,13 +336,13 @@ def test_a_search_returns_a_bounded_answer_from_a_huge_file_and_a_long_line(tmp_
 
 
 def test_a_search_of_a_huge_tree_stops_at_its_time_limit_and_says_so(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from contexer.crew import diagnoser
+    from contexer.crew import readtools
 
     for n in range(300):
         (tmp_path / f"f{n:03}.js").write_text("const needle = 1;\n" if n == 299 else "const other = 1;\n", encoding="utf-8")
     # A clock that moves a twentieth of a second each time it is read: a slow disk, without the wait.
     ticks = iter(range(10**6))
-    monkeypatch.setattr(diagnoser, "monotonic", lambda: next(ticks) * 0.05)
+    monkeypatch.setattr(readtools, "monotonic", lambda: next(ticks) * 0.05)
 
     answer = _grep(tmp_path).invoke({"pattern": "needle"})
 

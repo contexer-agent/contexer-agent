@@ -1732,7 +1732,7 @@ flowchart LR
   wrong" (the steps, each failed expectation with what the browser saw, the
   uncaught exceptions) is inserted by code from the `CheckResult`, word for
   word, and is the same text with or without a brief. `diagnose` runs the
-  agent with `read_file` and `grep`, both read-only, confined to the project
+  agent with `read_file` and `grep` (`crew/readtools.py`), both read-only, confined to the project
   and closed to `.contexer/`, `.git/`, dependencies, `.aws/`, `.ssh/` and files that hold
   credentials by name (`.env`, `*.env`, `.npmrc`, `.netrc`, `*.pem`, `*.key`, `id_rsa`...).
   `grep` resolves every file first, so a link or a junction cannot lead out of the project
@@ -1753,7 +1753,7 @@ flowchart LR
   untrusted), and returns a `TaskBrief`: files to change, files to read
   first, what is already there to reuse, the order of work, the edge cases
   the checks imply, and what must not change. `validated_task_brief`
-  passes both file lists through `diagnoser.py: existing_files`, the same
+  passes both file lists through `readtools.py: existing_files`, the same
   check the `RepairBrief` gets: a path that is absolute, leaves the
   project, is not a file that exists, is under `.contexer/` or another
   closed folder, or holds credentials by name is dropped. Every other item
