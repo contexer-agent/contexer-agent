@@ -7,7 +7,7 @@ Group: Agents (`docs/decisions/0004-where-code-lives.md`).
 
 | File | What it holds |
 | --- | --- |
-| `base.py` | `CodingAgentAdapter`, `AgentTurn`, `Progress`, `TurnWatcher`, `SessionTotals`: the interface |
+| `base.py` | `CodingAgentAdapter`, `AgentTurn`, `Progress`, `TurnWatcher`, `SessionTotals`, `TokenCounts`: the interface |
 | `claude_code.py` | `ClaudeCodeAgent`: `claude -p` with stream-json; `agent_env` |
 | `codex_agent.py` | `CodexAgent`: `codex exec --json`, resumed by thread id for a repair turn |
 | `opencode_agent.py` | `OpenCodeAgent`: OpenCode over its HTTP server, started and stopped by the adapter if none answers |
@@ -39,6 +39,9 @@ Group: Agents (`docs/decisions/0004-where-code-lives.md`).
   servers leave an agent's configuration; a value can be a key.
 - OpenCode has no default model behind a person's choice: with none set, the adapter is not built and the
   command says what to set.
+- An adapter says a turn's tokens by what they are paid as (`TokenCounts`: fresh input, cache read, cache
+  write, output, model calls), with no part inside another whatever the agent's own count does, and only
+  what the turn added to a resumed session. `tokens` is their sum.
 
 ## Tests
 

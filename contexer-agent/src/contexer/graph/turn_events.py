@@ -14,7 +14,9 @@ events, so the view, ``--json`` and ``trace.jsonl`` hold the same facts:
 * ``agent-notice``: something done to the turn that a person should see (a permission that was refused).
 * ``agent-quiet``: the agent has sent nothing for a while, with ``model`` and ``seconds``.
 
-``files``, ``tokens`` and ``cost_usd`` ride on any of the first five when the agent's stream has them.
+``files``, ``tokens`` and ``cost_usd`` ride on any of the first five when the agent's stream has them, and
+with ``tokens`` its parts in ``usage`` (``input``, ``cache_read``, ``cache_write``, ``output``, ``calls``:
+``agents/base.py: TokenCounts``) when the agent says them apart.
 
 The session a turn runs in (a ``session`` progress) is no event. It goes to ``on_session``, which the run uses
 to write it beside the checkpoint while the turn is under way (``cut_off.py``).
@@ -74,6 +76,8 @@ class TurnEvents:
             for name, value in (("files", progress.files), ("tokens", progress.tokens), ("cost_usd", progress.cost_usd))
             if value is not None
         }
+        if progress.usage is not None:
+            counts["usage"] = progress.usage.model_dump()
         if progress.kind == "tool":
             # A call that is not running was over when it was reported; one that began before it may still run.
             self._busy = self._busy or progress.running

@@ -54,6 +54,7 @@ from contexer.cli.run_resources import (
     choose_agent,
     coding_cost,
     coding_spend,
+    coding_tokens,
     crew_model,
     crew_models,
     escalate_after_for,
@@ -1101,6 +1102,9 @@ def _render(
     rows.append(("Report", escape(term.path(Path(outcome.run_dir, "report.html")))))
     spend = coding_spend(outcome)
     rows.append(("Took", term.duration(outcome.duration_seconds) + (f" · {spend}" if spend else "")))
+    used = coding_tokens(outcome)
+    if used:  # every coding turn of the run, by what its tokens are paid as (issue 241)
+        rows.append(("Coding agent", escape(used)))
     bill = bill_line(outcome)
     if bill:
         rows.append(("Contexer's agents", escape(bill)))

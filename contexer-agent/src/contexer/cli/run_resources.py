@@ -14,6 +14,7 @@ from typing import Any
 
 from contexer.agents import CodingAgentAdapter
 from contexer.agents.lean import Lean
+from contexer.cli.usage import turns_words
 from contexer.config.project import (
     CREW_AGENTS,
     AgentSettings,
@@ -130,6 +131,11 @@ def coding_spend(outcome: RunOutcome) -> str:
     if silent == len(outcome.attempts):
         return "coding agent cost unknown (no turn reported one)"
     return f"${outcome.cost_usd:.2f} {spend} · {silent} turn{'s' if silent != 1 else ''} with no cost reported"
+
+
+def coding_tokens(outcome: RunOutcome) -> str:
+    """What the coding agent's turns used, by what it is paid as, for the summary; "" when no turn said (cli/usage.py)."""
+    return turns_words((a.agent.usage.model_dump() if a.agent.usage is not None else None, a.agent.tokens) for a in outcome.attempts)
 
 
 def _run_budget_note(budget: Budget | None) -> str:

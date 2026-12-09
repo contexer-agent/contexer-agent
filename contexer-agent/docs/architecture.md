@@ -1237,7 +1237,8 @@ timeout, budget_usd, on_progress, silence_timeout) -> AgentTurn` with `status`
 (`completed`, `failed`, `timeout`, `budget_exceeded`, `cancelled`),
 `session_id`, `summary`, `error`, `cost_usd`, `duration_seconds`,
 `num_turns`, `tool_calls`, `tokens` (every token of the turn's model calls,
-where the agent says), `files_touched`, `permission_denials`. The turn is
+where the agent says), `usage` (the same tokens by what they are paid as,
+below), `files_touched`, `permission_denials`. The turn is
 informational only. Process-based adapters track their running trees
 (`_track`/`_untrack`); `stop()` kills them, and `close()` calls `stop()`.
 
@@ -1256,6 +1257,29 @@ never zero). What each adapter can say:
 | Claude Code | each `tool_use`, running until its `tool_result` | each text block | per message of the model as the stream has it; the whole turn from `result` | inside a tool call only: the stream has whole messages, so a model that is writing one sends nothing |
 | Codex | commands and MCP calls from `item.started` to `item.completed`; edits when done | each `agent_message` | once, at `turn.completed` | inside a command or a tool call only |
 | OpenCode | each tool part, running until it is `completed` or `error` | each text part when it has ended | per `step-finish` part | also while a thought, a message or a tool call's input has begun and not ended (the server stores a part at its start and at its end, not the words between) |
+
+**What a turn's tokens are paid as** (`agents/base.py: TokenCounts`, issue
+241). One figure for every token read as `165.6k tokens` for a turn that
+sent 56,531 fresh, read 108,016 from the cache and wrote 1,004, in 6 model
+calls. `AgentTurn.usage`, and `Progress.usage` while the turn runs, hold
+`input` (sent fresh: neither read from a cache nor written to one),
+`cache_read`, `cache_write`, `output` (reasoning included) and `calls` (the
+model calls they are of; null where the agent does not say). No part is
+inside another, so the four add up to `tokens`, which is what it always was.
+`usage` is null when the agent said nothing, and in a `run.json` from before
+it was recorded. The agents count differently, and each adapter brings its
+agent's count to this one:
+
+| Adapter | Its agent's count | Model calls | A resumed session |
+| --- | --- | --- | --- |
+| Claude Code | `input_tokens` leaves the cache out; `cache_read_input_tokens` and `cache_creation_input_tokens` stand beside it. Taken as they come | the messages of the model in the stream (one id, one call) | the stream's messages are the invocation's own, and the `result`'s `usage` is taken to be (as `tokens` always took it; not measured on a live resumed session). `total_cost_usd` runs on, and is charged as the difference (`SessionTotals.turn_cost`) |
+| Codex | `cached_input_tokens` is part of `input_tokens`, and `reasoning_output_tokens` part of `output_tokens`: `input` is the input without its cached part. It reports no cache write | not said: `calls` is null | `turn.completed` has the thread's counts so far: each part is the difference from the thread's last turn (`SessionTotals.turn_counts`), kept in the run's state with the total, so a resumed run goes on counting. A thread whose total was kept by an older Contexer has no parts for its next turn (`usage` null, `tokens` still the difference) |
+| OpenCode | a `step-finish` part's `tokens.input` leaves the cache out (measured on 1.4.3: input 764 beside `cache.read` 26,620); `reasoning` is added to the output | the `step-finish` parts of the turn | the session's earlier parts are set aside before the prompt is sent, so only this turn's steps count |
+
+No price is worked out from these: Claude Code reports its own cost, and a
+turn of Codex or OpenCode is recorded with no cost, as before. The counts
+are what a price would need (`crew/budget.py: Budget.price` takes the cached
+and the written part for Contexer's own agents).
 
 No adapter reports cost before its turn ends. The run turns this into
 events (`graph/turn_events.py`, below under the run view).
@@ -1612,6 +1636,21 @@ loads with 0 and null. `contexer runs --stats` shows the agents' tokens with
 the cached share of the input, added up from `run.json`; `--by model` shows
 the same share per model, added up from the trace. Both count the same
 replies, so they agree for a run that has both files.
+
+**The coding agent's usage** is with each attempt: `run.json` has
+`attempts[].agent.tokens`, every token of that turn, and beside it
+`attempts[].agent.usage` with `input`, `cache_read`, `cache_write`, `output`
+and `calls` (above; null in a file from before issue 241, and for an agent
+that said nothing). Mind the two vocabularies: for Contexer's own agents
+`tokens_cached` is a part of `tokens_in`; for the coding agent `cache_read`
+is beside `input`. `contexer runs show` words each attempt's usage,
+and `contexer runs --stats` adds them up (`cli/usage.py`): `coder_usage`
+(the parts, where a turn has them), `coder_tokens` (every token of every
+turn that said any) and `coder_turns_without_parts` in `--json`, and one
+row for people (`Coding agent  113,062 tokens in, 216,032 more from cache,
+2,008 out, 12 model calls`), which says the tokens of turns that were not
+told apart beside the rest. The model calls are summed only when every one
+of those turns said them.
 
 **Masking** (`crew/transcript.py: Masker`): one masker is used in five
 places.
@@ -2316,8 +2355,11 @@ events (`graph/context.py: RunEvent`: the words the log always had, plus
 the values a view needs). Two things come from the same events:
 
 - *Lines that stay.* `› Attempt 1 · implementing with claude-code`, then
-  `1 file changed · 5 tool calls · 12.4k tokens · 1m 16s · $1.06` (tokens
-  and cost when the agent reported them), then the verdict (`✗ 5 of 7 checks proven
+  `1 file changed · 5 tool calls · 1m 16s · $1.06` (the cost when the agent
+  reported it) and under it the turn's tokens by what they are paid as,
+  `56.5k tokens in, 108.0k more from cache, 1.0k out, 6 model calls`
+  (`cli/usage.py`; an agent that says one figure has `· 12.4k tokens` on the
+  first line instead), then the verdict (`✗ 5 of 7 checks proven
   · 2 failed`) with each check that did not hold and what the browser saw
   under it, with a hanging indent. Triage's decision, a revert and the
   review are one line each. They are printed once, so a terminal, a CI
@@ -2359,7 +2401,8 @@ events under the coding agent's lane:
 
 ```
 ⠋ opencode  azure/gpt-5.4 · writing the code · this turn 1:16
-      7 tool calls · 2 files changed · 21.9k tokens
+      7 tool calls · 2 files changed
+      13.4k tokens in, 7.6k more from cache, 890 out, 3 model calls
       Read src/app.js
       Edit src/app.js
     › Run npm test · this call 45s
@@ -2373,7 +2416,11 @@ the `›` mark and is not dim, with its age once that passes 30 s; so does
 "Thinking" when the adapter knows the model has begun to answer. The last
 thing the agent said is one quoted line, cut after a word. The counts are
 the ones the agent reported, and a count it did not report is left out,
-never shown as 0. When nothing is running and nothing has arrived for 30 s
+never shown as 0. The tokens have the line under the counts, by what they
+are paid as (`runblock._usage_line`): beside the counts they did not fit 80
+columns. A terminal too narrow for the line drops whole parts from its end,
+the model calls first, and a block with no room for all its lines drops this
+one after the older calls and before what the agent said. When nothing is running and nothing has arrived for 30 s
 the block says `no answer from <model> for 2m 10s` (the model the run
 chose, else the agent's name), and from 3 minutes with the `!` mark in
 yellow. Terminals have one dim, so the earlier calls are all equally dim.
@@ -2388,9 +2435,11 @@ what the agent said, at most 300 characters, secrets masked),
 done to the turn: a permission that was refused), and `agent-quiet`
 (`model`, `seconds`): the run's own line about a silence, after 30 s and
 then every 30 s while it lasts, for a log that has no clock. `files`,
-`tokens` and `cost_usd` ride on these when the agent reported them;
-`attempt-start` has the `model`, and `agent-done` has `tool_calls` and
-`tokens`.
+`tokens` and `cost_usd` ride on these when the agent reported them, and
+with `tokens` its parts in `usage` (`input`, `cache_read`, `cache_write`,
+`output`, `calls`) when the agent says them apart;
+`attempt-start` has the `model`, and `agent-done` has `tool_calls`,
+`tokens` and `usage` (null when the agent did not say).
 
 **Who acts** (issue 233). An event that begins a piece of work says whose
 it is in `actor`: `contexer` on `phase-quiet` (with `agent`, the one of

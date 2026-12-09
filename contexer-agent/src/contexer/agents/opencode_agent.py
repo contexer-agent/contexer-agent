@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
-from contexer.agents.base import AgentTurn, CodingAgentAdapter, Progress, ProgressFn, span, tell
+from contexer.agents.base import AgentTurn, CodingAgentAdapter, Progress, ProgressFn, TokenCounts, span, tell
 from contexer.agents.claude_code import agent_env
 from contexer.agents.lean import Lean, nothing_off
 from contexer.agents.opencode_lean import LEAN_TOOLS, asked_for, lean_config, mcp_server_names
@@ -147,7 +147,7 @@ class OpenCodeAgent(CodingAgentAdapter):
                     ),  # fmt: skip
                     duration_seconds=time.monotonic() - started,
                     tool_calls=tools.count,
-                    tokens=tools.tokens,
+                    usage=tools.usage,
                     files_touched=sorted(tools.edited),
                 )
             await tools.poll(adapter, session_id, on_progress)  # the calls made since the last poll
@@ -166,7 +166,7 @@ class OpenCodeAgent(CodingAgentAdapter):
                 error=f"OpenCode unavailable: {exc}",
                 duration_seconds=time.monotonic() - started,
                 tool_calls=tools.count,
-                tokens=tools.tokens,
+                usage=tools.usage,
             )
         status = {
             ExecutionStatus.COMPLETED: "completed",
@@ -187,7 +187,7 @@ class OpenCodeAgent(CodingAgentAdapter):
             error=error,
             duration_seconds=time.monotonic() - started,
             tool_calls=tools.count,
-            tokens=tools.tokens,
+            usage=tools.usage,
             files_touched=[d.file for d in result.diff],
         )
 
@@ -401,8 +401,8 @@ class _ToolWatch:
         self.workdir = workdir.resolve()
         self.interval = interval
         self.count = 0
-        # Every token of this turn's model calls so far. None: the server has not said any yet.
-        self.tokens: int | None = None
+        # The tokens of this turn's model calls so far, by what they are paid as. None: the server has said none yet.
+        self.usage: TokenCounts | None = None
         self._seen: set[str] = set()
         # Parts and messages the session held before this turn: an earlier turn's, never this one's.
         self._earlier: set[str] = set()
@@ -491,7 +491,7 @@ class _ToolWatch:
         self, adapter: OpenCodeAdapter, session_id: str, on_progress: ProgressFn | None, count: bool = True
     ) -> None:
         running = writing_call = writing_message = thinking = False
-        tokens = self.tokens
+        usage = self.usage
         held: list[Any] = []
         for message in await adapter.get_messages(session_id):
             if not count:
@@ -527,7 +527,7 @@ class _ToolWatch:
                         tell(on_progress, Progress("message", part.text))
                 elif part.type == "step-finish" and part.tokens and key not in self._seen:
                     self._seen.add(key)
-                    self.tokens = (self.tokens or 0) + _step_tokens(part.tokens)
+                    self.usage = (self.usage or TokenCounts(calls=0)).plus(_step_tokens(part.tokens))
         if tuple(held) != self._held:  # a new part, a call that went on, text that grew, a part that ended
             self._held = tuple(held)
             self.heard = time.monotonic()
@@ -545,8 +545,8 @@ class _ToolWatch:
                 tell(on_progress, Progress("idle"))
             elif begun != "tool":  # a running call was passed on as the call itself
                 tell(on_progress, Progress("busy", begun))
-        if self.tokens != tokens:
-            tell(on_progress, Progress("usage", tokens=self.tokens))
+        if self.usage is not None and self.usage != usage:
+            tell(on_progress, Progress("usage", tokens=self.usage.total, usage=self.usage))
 
     def _call(self, tool: str, params: dict, running: bool) -> Progress:
         target = next((str(params[k]) for k in _TARGET_KEYS if params.get(k)), "")
@@ -623,12 +623,12 @@ def _error_text(error: dict[str, Any]) -> str:
     return " ".join(text.split()).rstrip(".")[:300]
 
 
-def _step_tokens(tokens: dict[str, Any]) -> int:
-    """Every token of one model call as a ``step-finish`` part counts them: in, out, reasoning, and the cache's."""
-    cache = tokens.get("cache")
-    cached = [cache.get("read"), cache.get("write")] if isinstance(cache, dict) else []
-    counts = [tokens.get("input"), tokens.get("output"), tokens.get("reasoning"), *cached]
-    return sum(int(c) for c in counts if isinstance(c, (int, float)))
+def _step_tokens(tokens: dict[str, Any]) -> TokenCounts:
+    """One model call as its ``step-finish`` part counts it. ``input`` leaves the cache out (1.4.3); reasoning is output."""
+    cache: dict[str, Any] = tokens["cache"] if isinstance(tokens.get("cache"), dict) else {}
+    counts = [tokens.get("input"), tokens.get("output"), tokens.get("reasoning"), cache.get("read"), cache.get("write")]
+    fresh, out, thought, read, written = (int(c) if isinstance(c, (int, float)) else 0 for c in counts)
+    return TokenCounts(input=fresh, cache_read=read, cache_write=written, output=out + thought, calls=1)
 
 
 def _free_port() -> int:

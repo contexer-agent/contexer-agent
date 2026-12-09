@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from contexer.agents import create_agent
-from contexer.agents.base import Progress, TurnWatcher
+from contexer.agents.base import Progress, TokenCounts, TurnWatcher
 from contexer.agents.codex_agent import CodexAgent
 
 pytestmark = pytest.mark.anyio
@@ -40,7 +40,10 @@ FAKE = textwrap.dedent(
         subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], stdout=sys.stdout, stderr=sys.stdout)
         sys.exit(0)
     if mode == "total":  # `codex exec resume` says the thread's tokens so far, not the turn's
-        emit({"type": "turn.completed", "usage": {"input_tokens": int(os.environ["FAKE_CODEX_TOTAL"]), "output_tokens": 0}})
+        usage = {"input_tokens": int(os.environ["FAKE_CODEX_TOTAL"]), "output_tokens": int(os.environ.get("FAKE_CODEX_OUT", "0"))}
+        if "FAKE_CODEX_CACHED" in os.environ:
+            usage["cached_input_tokens"] = int(os.environ["FAKE_CODEX_CACHED"])
+        emit({"type": "turn.completed", "usage": usage})
         sys.exit(0)
     if mode == "auth":
         for n in (2, 3):
@@ -124,9 +127,72 @@ async def test_a_watcher_is_told_the_commands_the_edits_what_was_said_and_the_to
         Progress("tool", "Edited app.js", tool="edit", target="app.js", files=1),
         Progress("tool", "Created src/new.js", tool="write", target="src/new.js", files=2),
         Progress("message", "Fixed the counter in app.js"),
-        Progress("usage", tokens=1500),  # Codex says them once, when the turn is over
+        # Codex says them once, when the turn is over, and never how many model calls the turn made.
+        Progress("usage", tokens=1500, usage=TokenCounts(input=1200, output=300)),
     ]
     assert turn.tokens == 1500 and turn.tool_calls == 2
+    assert turn.usage == TokenCounts(input=1200, output=300, calls=None)  # reasoning (50) is part of the output
+
+
+async def test_cached_input_is_a_part_of_codex_input_and_is_counted_once(
+    fake_codex: Path, workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue 241: `cached_input_tokens` is inside `input_tokens` (OpenAI's count), so the fresh input is the rest."""
+    monkeypatch.setenv("FAKE_CODEX_MODE", "total")
+    monkeypatch.setenv("FAKE_CODEX_TOTAL", "5000")
+    monkeypatch.setenv("FAKE_CODEX_CACHED", "3000")
+    monkeypatch.setenv("FAKE_CODEX_OUT", "300")
+    turn = await CodexAgent(executable=str(fake_codex)).run_turn(workdir, "Fix it")
+    assert turn.usage == TokenCounts(input=2000, cache_read=3000, output=300)
+    assert turn.tokens == 5300 == turn.usage.total  # the total is what it was: input and output
+
+
+async def test_a_resumed_thread_counts_each_part_the_turn_added(
+    fake_codex: Path, workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The thread's totals come back at every turn: fresh input, cached input and output are each the difference."""
+    monkeypatch.setenv("FAKE_CODEX_MODE", "total")
+    agent = CodexAgent(executable=str(fake_codex))
+    session, seen = None, []
+    for total, cached, out in (("1000", "600", "100"), ("2500", "1800", "150")):
+        monkeypatch.setenv("FAKE_CODEX_TOTAL", total)
+        monkeypatch.setenv("FAKE_CODEX_CACHED", cached)
+        monkeypatch.setenv("FAKE_CODEX_OUT", out)
+        turn = await agent.run_turn(workdir, "Fix it", session_id=session)
+        session = turn.session_id
+        seen.append((turn.tokens, turn.usage))
+    assert seen == [
+        (1100, TokenCounts(input=400, cache_read=600, output=100)),
+        (1550, TokenCounts(input=300, cache_read=1200, output=50)),
+    ]
+
+    # A resumed run is a new process: the parts are carried with the total (issue 209).
+    resumed = CodexAgent(executable=str(fake_codex))
+    resumed.session_totals().carry(agent.session_totals().saved())
+    monkeypatch.setenv("FAKE_CODEX_TOTAL", "2600")
+    monkeypatch.setenv("FAKE_CODEX_CACHED", "1850")
+    monkeypatch.setenv("FAKE_CODEX_OUT", "160")
+    turn = await resumed.run_turn(workdir, "Fix it", session_id=session)
+    assert (turn.tokens, turn.usage) == (110, TokenCounts(input=50, cache_read=50, output=10))
+
+
+async def test_a_run_kept_before_the_parts_were_counts_the_total_and_says_no_parts(
+    fake_codex: Path, workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A state written by an older Contexer holds a thread's total only: the parts of the first turn after it are
+    not known, and the thread's whole count is not given as the turn's."""
+    thread = "0199a213-81c0-7800-8aa1-bbab2a035a53"
+    monkeypatch.setenv("FAKE_CODEX_MODE", "total")
+    monkeypatch.setenv("FAKE_CODEX_TOTAL", "1500")
+    monkeypatch.setenv("FAKE_CODEX_CACHED", "900")
+    agent = CodexAgent(executable=str(fake_codex))
+    agent.session_totals().carry({thread: 1000.0})
+    turn = await agent.run_turn(workdir, "Fix it", session_id=thread)
+    assert turn.tokens == 500 and turn.usage is None
+    monkeypatch.setenv("FAKE_CODEX_TOTAL", "1800")
+    monkeypatch.setenv("FAKE_CODEX_CACHED", "1100")
+    turn = await agent.run_turn(workdir, "Fix it", session_id=thread)
+    assert turn.tokens == 300 and turn.usage == TokenCounts(input=100, cache_read=200)  # known from here on
 
 
 async def test_a_repair_turn_resumes_the_same_thread(fake_codex: Path, workdir: Path) -> None:

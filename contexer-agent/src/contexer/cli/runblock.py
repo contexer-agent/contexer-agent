@@ -15,6 +15,7 @@ from rich.console import Group, RenderableType
 from rich.text import Text
 
 from contexer.cli import mascot, term
+from contexer.cli.usage import count, usage_parts
 
 if TYPE_CHECKING:
     from contexer.cli.runview import RunView
@@ -225,17 +226,31 @@ def _counts(view: RunView) -> list[str]:
         counts.append(f"{view.tool_calls} tool call{'' if view.tool_calls == 1 else 's'}")
     if view.files:
         counts.append(f"{view.files} file{'' if view.files == 1 else 's'} changed")
-    if view.tokens:
+    if view.tokens and not usage_parts(view.usage):  # an agent that says one figure; the parts have their own line
         counts.append(f"{count(view.tokens)} tokens")
     if view.turn_cost:
         counts.append(f"${view.turn_cost:.2f}")
     return counts
 
 
+def _usage_line(view: RunView, width: int) -> str:
+    """The turn's tokens so far by what they are paid as, for the line under its counts; "" when the agent has not said.
+
+    ``      56.5k tokens in, 108.0k more from cache, 1.0k out, 6 model calls``
+
+    A terminal with no room for all of it drops whole parts from the end, the model calls first: what went in
+    and what came from the cache are the last to go."""
+    parts = usage_parts(view.usage)
+    while len(parts) > 1 and 6 + len(", ".join(parts)) > width:
+        parts.pop()
+    return "      " + ", ".join(parts) if parts else ""
+
+
 def _turn_lines(view: RunView, now: float, width: int, most: int = 2 * MAX_CALL_LINES) -> list[Text]:
     """Under the coding agent's lane: its counts, its last calls, the one it is at, what it said, and its silence.
 
-    ``      7 tool calls · 2 files changed · 12.4k tokens``
+    ``      7 tool calls · 2 files changed``
+    ``      56.5k tokens in, 108.0k more from cache, 1.0k out, 6 model calls``
     ``      Read src/app.js``
     ``    › Run npm test · this call 45s``
     ``      "I'll add a delete button to every row…"``
@@ -243,14 +258,17 @@ def _turn_lines(view: RunView, now: float, width: int, most: int = 2 * MAX_CALL_
     And when nothing is running and nothing has arrived for a while, as the last line:
     ``      no answer from azure/gpt-5.4 for 2m 10s``, with the mark of a warning after three minutes.
 
-    With room for ``most`` lines only, the ones that go first are the oldest calls, then what it said, then
-    its counts: what it is at now, and that its model is silent, are the last to go.
+    With room for ``most`` lines only, the ones that go first are the oldest calls, then its tokens and what it
+    said, then its counts: what it is at now, and that its model is silent, are the last to go.
     """
     # Each line with how soon it goes when there is no room (the highest first).
     ranked: list[tuple[int, Text]] = []
     counts = _counts(view)
     if counts:
         ranked.append((2, Text("      " + " · ".join(counts), style="dim")))
+    used = _usage_line(view, width)
+    if used:
+        ranked.append((3, Text(used, style="dim")))
     # The call it is inside is the marked line; a thought takes the place of the oldest call.
     before = view.calls[:-1] if view.in_call else view.calls[-(MAX_CALL_LINES - 1) :] if view.busy else view.calls
     for age, call in zip(range(len(before), 0, -1), before):
@@ -341,13 +359,6 @@ def _cut(text: str, room: int) -> str:
     if not text[room - 1].isspace() and " " in head[-20:]:
         head = head.rsplit(" ", 1)[0]  # not in the middle of a word
     return head.rstrip(" ,;:.") + "…"
-
-
-def count(n: int) -> str:
-    """``950``, ``12.4k``, ``2.2M``: a count of tokens, short enough for a status line."""
-    if n < 1000:
-        return str(n)
-    return f"{n / 1000:.1f}k" if n < 999_950 else f"{n / 1_000_000:.1f}M"
 
 
 def _short_reason(evidence: str) -> str:

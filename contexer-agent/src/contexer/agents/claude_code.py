@@ -29,7 +29,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from contexer.agents.base import AgentTurn, CodingAgentAdapter, Progress, ProgressFn, SessionTotals, tell
+from contexer.agents.base import AgentTurn, CodingAgentAdapter, Progress, ProgressFn, SessionTotals, TokenCounts, tell
 from contexer.agents.lean import Lean
 from contexer.procutil import AGENT_SESSION_PREFIXES, AGENT_SESSION_VARS, REPOSITORY_TOKENS, ProcessTree, spawn_tree
 
@@ -207,16 +207,29 @@ class _StreamState:
         # Tool calls whose result has not come back, by id.
         self.running: set[str] = set()
         # Tokens by the model's message. A message can arrive as one event per block, each with the same usage.
-        self._usage: dict[str, int] = {}
+        self._usage: dict[str, TokenCounts] = {}
+
+    @property
+    def usage(self) -> TokenCounts | None:
+        """The turn's tokens so far by what they are paid as, as the stream has said them; None before it said any.
+
+        A message of the model is one model call, so the messages counted are the calls."""
+        if not self._usage:
+            return None
+        used = TokenCounts(calls=0)
+        for message in self._usage.values():
+            used = used.plus(message)
+        return used
 
     @property
     def tokens(self) -> int | None:
-        """The turn's tokens so far, as the stream has said them; None before it said any."""
-        return sum(self._usage.values()) if self._usage else None
+        """Every token of the turn so far; None before the stream said any."""
+        used = self.usage
+        return None if used is None else used.total
 
     def count_tokens(self, message: dict[str, Any]) -> bool:
         """Count ``message``'s usage once; whether the total changed."""
-        used = _tokens(message.get("usage"))
+        used = _counts(message.get("usage"))
         key = str(message.get("id") or f"#{len(self._usage)}")
         if used is None or self._usage.get(key) == used:
             return False
@@ -226,6 +239,10 @@ class _StreamState:
     def to_turn(self, *, timed_out: bool, duration: float, returncode: int | None) -> AgentTurn:
         r = self.result or {}
         denials = [_denial_text(d) for d in r.get("permission_denials") or []]
+        # The result counts the whole turn; without one, what the messages said on their way. The model calls
+        # are the messages the stream had either way: the result does not count them.
+        whole = _counts(r.get("usage"), calls=len(self._usage) or None)
+        usage = whole if whole is not None and whole.total else self.usage
         base: dict[str, Any] = dict(
             session_id=r.get("session_id") or self.session_id,
             summary=str(r.get("result") or self.last_text)[:4000],
@@ -233,8 +250,8 @@ class _StreamState:
             duration_seconds=duration,
             num_turns=r.get("num_turns"),
             tool_calls=self.tool_calls,
-            # The result counts the whole turn; without one, what the messages said on their way.
-            tokens=_tokens(r.get("usage")) or self.tokens,
+            tokens=None if usage is None else usage.total,
+            usage=usage,
             files_touched=sorted(dict.fromkeys(self.files)),
             permission_denials=denials,
         )
@@ -300,7 +317,7 @@ def _handle_event(event: dict[str, Any], state: _StreamState, on_progress: Progr
                 state.last_text = str(block["text"])
                 tell(on_progress, Progress("message", state.last_text))
         if state.count_tokens(message):
-            tell(on_progress, Progress("usage", tokens=state.tokens))
+            tell(on_progress, Progress("usage", tokens=state.tokens, usage=state.usage))
     elif kind == "user":
         content = (event.get("message") or {}).get("content")
         blocks = content if isinstance(content, list) else []  # a line of text is a string, not blocks
@@ -314,13 +331,21 @@ def _handle_event(event: dict[str, Any], state: _StreamState, on_progress: Progr
         state.session_id = event.get("session_id") or state.session_id
 
 
-def _tokens(usage: Any) -> int | None:
-    """Every token of a ``usage`` object, in and out, read from a cache and written to one; None when it has none."""
+def _counts(usage: Any, calls: int | None = 1) -> TokenCounts | None:
+    """A ``usage`` object by what its tokens are paid as; None when it has none of the four counts.
+
+    Anthropic's ``input_tokens`` leaves the cache out: what was read from it and what was written to it
+    stand beside it, so the four are apart as they come and add up to every token. ``calls``: the model
+    calls the usage is of (a message's usage is of one).
+    """
     if not isinstance(usage, dict):
         return None
-    counts = [usage.get(k) for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")]
-    known = [int(c) for c in counts if isinstance(c, (int, float))]
-    return sum(known) if known else None
+    keys = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens")
+    said = [usage.get(key) for key in keys]
+    if not any(isinstance(count, (int, float)) for count in said):
+        return None
+    fresh, read, written, out = (int(count) if isinstance(count, (int, float)) else 0 for count in said)
+    return TokenCounts(input=fresh, cache_read=read, cache_write=written, output=out, calls=calls)
 
 
 def agent_env() -> dict[str, str]:

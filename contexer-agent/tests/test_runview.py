@@ -311,7 +311,9 @@ def test_the_view_at_a_width_reads_as_its_snapshot(width: int, colour: bool, mon
     _send(view, "checks", contract_id="todo", goal="A todo list", checks=checks, earlier_checks=4)
     _send(view, "attempt-start", n=1, doing="implementing", fresh=False, agent="claude-code")
     _send(view, "agent", "Edit app.js")
-    _send(view, "agent-done", "x", at=23, n=1, status="completed", seconds=23.0, cost_usd=0.65, files=1, spent_usd=0.65)
+    # The turn's tokens by what they are paid as (issue 241): a first call writes the cache and reads nothing from it.
+    first = {"input": 420, "cache_read": 0, "cache_write": 16_900, "output": 1_080, "calls": 2}
+    _send(view, "agent-done", "x", at=23, n=1, status="completed", seconds=23.0, cost_usd=0.65, files=1, spent_usd=0.65, tokens=18_400, usage=first)
     _send(view, "phase", "Attempt 1: proving 3 checks in Chromium", n=1, proving=3)
     _send(
         view, "verdict", "Attempt 1: FAIL", at=31, n=1, outcome="fail",
@@ -325,10 +327,12 @@ def test_the_view_at_a_width_reads_as_its_snapshot(width: int, colour: bool, mon
     _send(view, "strategy", "Triage: fresh approach. The same check failed twice in the same way.", move="fresh_approach", source="model", n=1)
     _send(view, "attempt-start", at=40, n=2, doing="repairing", fresh=True, agent="claude-code (sonnet)", model="sonnet")
     _send(view, "agent", "Read src/components/remaining-count.js", at=43, tool="Read", target="src/components/remaining-count.js")
-    _send(view, "agent-says", "The count is read before the task is marked done, so it is one behind. I'll move the update after it.", at=46, tokens=8_240)
+    _send(view, "agent-says", "The count is read before the task is marked done, so it is one behind. I'll move the update after it.", at=46, tokens=8_240,
+          usage={"input": 240, "cache_read": 0, "cache_write": 7_600, "output": 400, "calls": 1})  # fmt: skip
     _send(view, "agent", "Edit src/components/remaining-count.js", at=52, tool="Edit", target="src/components/remaining-count.js", files=1)
     _send(view, "agent-idle", at=53)
-    _send(view, "agent", "Bash npm run build", at=58, tool="Bash", target="npm run build", running=True, files=1, tokens=21_900)
+    _send(view, "agent", "Bash npm run build", at=58, tool="Bash", target="npm run build", running=True, files=1, tokens=21_900,
+          usage={"input": 310, "cache_read": 7_600, "cache_write": 13_100, "output": 890, "calls": 3})  # fmt: skip
     block = new_console()
     block.print(view.live_block(now=65.0))
     _send(view, "agent-idle", at=70)  # the build is over, and then the model sends nothing

@@ -68,6 +68,7 @@ class LoopState(_Always, total=False):
     session_id: str | None
     # What each coding-agent session had used by its last turn, in the agent's own count (USD for Claude Code,
     # tokens for Codex): a resumed run's new adapter starts from it, so its first turn is charged what it added.
+    # For Codex the parts of the count are here too, under "<thread>#input" and the like (SessionTotals.turn_counts).
     session_totals: dict[str, float]
     fresh: bool
     # What a lean run turned off in its coding agent, as names (agents/lean.py: Lean.as_json). None or absent:
