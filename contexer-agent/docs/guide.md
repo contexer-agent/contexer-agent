@@ -216,7 +216,9 @@ contexer run "Deleting a task asks for confirmation first" --pr
 7. With `--pr`: a branch, a commit and a pull request with the evidence.
 
 You can stop it with Ctrl+C (your files are put back) and continue with
-`contexer run --resume RUN`. `contexer restore` puts back any snapshot.
+`contexer run --resume RUN`: a coding turn that was cut off goes on in the
+agent's own session, with the files it had written, and `contexer runs show
+RUN` says so beforehand. `contexer restore` puts back any snapshot.
 
 Limits you set: `--attempts` (or `--rounds`, which counts only the repairs),
 `--max-usd` (one budget for everything),

@@ -257,6 +257,39 @@ to the best attempt (or to how it was), and the unfinished work is kept:
 `contexer restore <run> --stopped` brings it back, `--attempt N` any attempt,
 and `--undo` reverses a restore.
 
+`contexer run --resume <run>` continues it. Everything that finished is kept:
+the approved checks, every attempt with its snapshot and verdict, what was
+spent. A coding turn that was cut off is continued too, not started from
+nothing: the files it had written are put back in the project, and the agent
+is told in the same session, in one sentence, that it was interrupted and
+should finish. That holds for a closed terminal and a killed process as well
+(after a kill the turn's files are still in the project, and stay). The run
+says which it does:
+
+```text
+Continuing attempt 2's turn where it was cut off: in the agent's session ses_4f2a, with the 3 file(s) it had written.
+```
+
+The turn starts again from the last finished step instead, and a line says
+why, when the agent's session is gone or the agent opens another one; when
+you changed files after stopping (code cannot tell your edit from the
+agent's, so your files are kept as `--before-resume` and the turn begins
+clean); when you resume with another `--agent`; or when the unfinished work
+had changed `contexer.toml` or another file that defines done. A turn that
+had not got as far as a session has nothing to continue and starts again as
+it always did. `--resume <run> --correct "..."` changes what done means, so
+it restates the job and continues nothing.
+
+`contexer runs show <run>` says where a stopped run would continue from,
+before you resume it:
+
+```text
+› `contexer run --resume 20261209-101500-3fbd` continues attempt 2's coding turn where it was cut off: in the
+  opencode session ses_4f2a, with the 3 files it had written (`contexer restore 20261209-101500-3fbd --stopped`
+  is that work). If that session is gone, the turn starts again instead, and also if files were changed since
+  the stop.
+```
+
 ## Free, with only an OpenRouter key
 
 With `OPENROUTER_API_KEY` in your environment or `.env`, and
