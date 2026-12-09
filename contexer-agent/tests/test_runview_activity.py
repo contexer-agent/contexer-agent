@@ -43,6 +43,16 @@ def _block(view: RunView, now: float, width: int = 80) -> list[str]:
     return [line.rstrip() for line in block.export_text().splitlines() if line.strip()]
 
 
+def _lane(lines: list[str]) -> str:
+    """The coding agent's lane: the line that begins with its name, after the mark of the one that works."""
+    return next(line for line in lines if line.lstrip("› ").startswith(("opencode", "claude-code")))
+
+
+def _counts(lines: list[str]) -> str:
+    """The line under the coding agent's lane, where its counts are once it has any."""
+    return lines[lines.index(_lane(lines)) + 1]
+
+
 def _start(view: RunView, at: float = 0.0) -> None:
     _send(view, "checks", contract_id="todo", goal="A todo list", checks=CHECKS, earlier_checks=0)
     _send(view, "attempt-start", at=at, n=1, doing="implementing", fresh=False, agent=f"opencode ({MODEL})", model=MODEL)
@@ -61,10 +71,11 @@ def test_the_block_says_what_the_agent_is_doing_now_and_the_calls_before_it() ->
     _four_calls(view)
     lines = _block(view, 20.0)
 
-    status = next(line for line in lines if "Agent working" in line)
-    assert "0:20" in status and "4 tool calls" in status and "1 file changed" in status
-    at = lines.index(status)
-    assert lines[at + 1 : at + 4] == ["    Search for remaining", "    Edit src/app.js", "  › Run npm test"]
+    status = _lane(lines)
+    assert f"{MODEL} · writing the code · this turn 0:20" in status  # who, on which model, what, and what the clock counts
+    assert _counts(lines) == "      4 tool calls · 1 file changed"
+    at = lines.index(status) + 1
+    assert lines[at + 1 : at + 4] == ["      Search for remaining", "      Edit src/app.js", "    › Run npm test"]
     assert not any("Read src/app.js" in line for line in lines)  # the fourth one back has left the block
     assert all(len(line) <= 80 for line in lines)
 
@@ -73,12 +84,12 @@ def test_a_call_that_is_still_running_shows_how_long_and_a_finished_one_is_no_lo
     view, _ = _view()
     _start(view)
     _four_calls(view)
-    assert "  › Run npm test · 2m 10s" in _block(view, 142.0)
+    assert "    › Run npm test · this call 2m 10s" in _block(view, 142.0)
     assert not any("no answer" in line for line in _block(view, 142.0))  # a long command is not a silent model
 
     _send(view, "agent-idle", at=150)
     lines = _block(view, 152.0)
-    assert "    Run npm test" in lines and not any(line.startswith("  ›") for line in lines)
+    assert "      Run npm test" in lines and not any(line.startswith("    ›") for line in lines)
 
 
 def test_a_call_that_ended_while_another_still_runs_goes_before_it() -> None:
@@ -87,8 +98,8 @@ def test_a_call_that_ended_while_another_still_runs_goes_before_it() -> None:
     _send(view, "agent", "bash npm install", at=3, tool="bash", target="npm install", running=True)
     _send(view, "agent", "read package.json", at=5, tool="read", target="package.json")  # began and ended meanwhile
     lines = _block(view, 60.0)
-    at = lines.index("    Read package.json")
-    assert lines[at + 1] == "  › Run npm install · 57s" and sum("npm install" in line for line in lines) == 1
+    at = lines.index("      Read package.json")
+    assert lines[at + 1] == "    › Run npm install · this call 57s" and sum("npm install" in line for line in lines) == 1
     assert not any("no answer" in line for line in lines)  # the install is still what the agent is inside
 
 
@@ -98,8 +109,8 @@ def test_what_the_model_has_begun_is_the_current_line_and_is_not_counted_as_a_ca
     _send(view, "agent", "read src/app.js", at=3, tool="read", target="src/app.js")
     _send(view, "agent-busy", "Thinking", at=4)
     lines = _block(view, 50.0)
-    assert "    Read src/app.js" in lines and "  › Thinking · 46s" in lines
-    assert "1 tool call" in next(line for line in lines if "Agent working" in line)
+    assert "      Read src/app.js" in lines and "    › Thinking · this call 46s" in lines
+    assert _counts(lines) == "      1 tool call"
     assert not any("no answer" in line for line in lines)
 
 
@@ -109,24 +120,24 @@ def test_the_agents_last_message_is_one_quoted_line_cut_to_the_width() -> None:
     _send(view, "agent-says", SAID, at=4)
     lines = _block(view, 6.0)
     quote = next(line for line in lines if line.lstrip().startswith('"'))
-    assert quote.startswith('    "I\'ll add a delete button') and quote.endswith('…"') and len(quote) <= 80
+    assert quote.startswith('      "I\'ll add a delete button') and quote.endswith('…"') and len(quote) <= 80
     assert sum(SAID[:20] in line for line in lines) == 1
 
     _send(view, "agent-says", "Done.", at=8)
-    assert '    "Done."' in _block(view, 9.0)  # the latest one, whole when it fits
+    assert '      "Done."' in _block(view, 9.0)  # the latest one, whole when it fits
 
 
 def test_tokens_and_cost_are_shown_when_the_agent_reports_them_and_not_at_all_when_it_does_not() -> None:
     view, _ = _view()
     _start(view)
     _send(view, "agent", "read src/app.js", at=3, tool="read", target="src/app.js")
-    status = next(line for line in _block(view, 5.0) if "Agent working" in line)
+    status = _counts(_block(view, 5.0))
     assert "token" not in status and "$" not in status and "file" not in status  # nothing is said, not "0 tokens"
 
     _send(view, "agent-usage", at=6, tokens=12_431)
-    assert "12.4k tokens" in next(line for line in _block(view, 7.0) if "Agent working" in line)
+    assert "12.4k tokens" in _counts(_block(view, 7.0))
     _send(view, "agent-usage", at=8, tokens=2_160_000, cost_usd=0.31)
-    status = next(line for line in _block(view, 9.0) if "Agent working" in line)
+    status = _counts(_block(view, 9.0))
     assert "2.2M tokens" in status and "$0.31" in status
 
 
@@ -135,8 +146,8 @@ def test_silence_is_said_after_half_a_minute_and_is_a_warning_after_three() -> N
     _start(view)
     _send(view, "agent", "read src/app.js", at=10, tool="read", target="src/app.js")
     assert not any("no answer" in line for line in _block(view, 39.0))  # 29 s: between two calls, nothing to say
-    assert f"    no answer from {MODEL} for 2m 10s" in _block(view, 140.0)
-    assert f"  ! no answer from {MODEL} for 3m 20s" in _block(view, 210.0)  # the mark of a warning, with or without colour
+    assert f"      no answer from {MODEL} for 2m 10s" in _block(view, 140.0)
+    assert f"    ! no answer from {MODEL} for 3m 20s" in _block(view, 210.0)  # the mark of a warning, with or without colour
 
     _send(view, "agent-says", "Still here.", at=215)  # anything the agent sends ends the silence
     assert not any("no answer" in line for line in _block(view, 220.0))
@@ -146,14 +157,14 @@ def test_a_model_that_never_answers_is_said_from_the_start_of_the_turn() -> None
     view, _ = _view()
     _start(view, at=40.0)
     lines = _block(view, 280.0)
-    assert f"  ! no answer from {MODEL} for 4m 00s" in lines
-    assert "Agent working · 4:00" in next(line for line in lines if "Agent working" in line)
+    assert f"    ! no answer from {MODEL} for 4m 00s" in lines
+    assert "this turn 4:00" in _lane(lines)
 
 
 def test_an_agent_with_no_model_named_is_called_by_its_own_name() -> None:
     view, _ = _view()
     _send(view, "attempt-start", n=1, doing="implementing", fresh=False, agent="claude-code")
-    assert "    no answer from claude-code for 45s" in _block(view, 45.0)
+    assert "      no answer from claude-code for 45s" in _block(view, 45.0)
 
 
 def test_the_line_that_stays_has_the_calls_and_the_tokens_of_the_turn() -> None:
@@ -202,11 +213,11 @@ def test_a_plain_run_prints_them_as_lines() -> None:
     assert view._live is None
     assert [line for line in out.getvalue().splitlines() if line.strip()] == [
         f"> Attempt 1, implementing with opencode ({MODEL})",
-        "    Read src/app.js",
-        "    Search for remaining",
-        "    Edit src/app.js",
-        "    Run npm test",
-        f'    "{SAID}"',
+        "    opencode > Read src/app.js",  # every call says who made it: the coding agent, not Contexer
+        "    opencode > Search for remaining",
+        "    opencode > Edit src/app.js",
+        "    opencode > Run npm test",
+        f'    opencode: "{SAID}"',
         f"    no answer from {MODEL} for 30s",
         f"  warning: no answer from {MODEL} for 3m 00s",
         "  1 file changed, 4 tool calls, 12.4k tokens, 3m 20s",
@@ -229,7 +240,7 @@ def test_what_the_run_did_to_the_turn_is_a_line_that_stays() -> None:
     _send(view, "agent", "glob **/notes.txt", at=3, tool="glob", target="**/notes.txt", running=True)
     _send(view, "agent-notice", said, at=5)
     assert f"  ! {said}" in console.export_text().splitlines()  # with the mark of a warning: the agent tried to leave the project
-    assert "  › Find **/notes.txt" in _block(view, 6.0)  # and the call it is inside is still the one shown
+    assert "    › Find **/notes.txt" in _block(view, 6.0)  # and the call it is inside is still the one shown
 
     out = io.StringIO()
     plain = RunView(term.plain_console(out))
@@ -244,4 +255,4 @@ def test_the_clocks_of_a_resumed_run_keep_moving(monkeypatch: pytest.MonkeyPatch
     view, _ = _view()
     _start(view, at=500.0)  # the run had used 500 s before this process began
     clock[0] += 60
-    assert f"    no answer from {MODEL} for 1m 00s" in _block(view, view._elapsed())
+    assert f"      no answer from {MODEL} for 1m 00s" in _block(view, view._elapsed())
