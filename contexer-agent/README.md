@@ -99,6 +99,12 @@ Useful options:
   `--attempts 5` is the first build and up to four repairs; the default is 3.
   `--agent scripted --model turns.json` replays file edits from a JSON list,
   to try a setup end to end without a model.
+- `run --lean` starts the coding agent, for this run only, without what its
+  turn cannot use: MCP servers, and its tools for skills, to-do lists,
+  sub-agents and web fetching. Their descriptions are otherwise sent with
+  every model call of a turn. It is off unless you ask for it
+  (`[agent] lean = true` does the same); the run's header says what was
+  turned off. See [usage](docs/usage.md#a-lean-coding-turn).
 
 **Exit codes:** `0` pass · `1` fail (a check was refuted) · `2` needs action
 (unverified check, draft or modified contract, budget or time exhausted) ·
@@ -252,6 +258,9 @@ judged = "advisory"                      # or "block": a criterion with no check
 name = "claude-code"                     # or "codex", "opencode"
 max_attempts = 3                         # the first build and up to 2 repairs (--attempts)
 budget_usd = 3.0
+lean = false                             # true: for the run, the agent goes without MCP servers and its tools for
+                                         # skills, to-do lists, sub-agents and web fetching (--lean, --no-lean)
+keep_mcp = []                            # MCP servers a lean turn keeps, by name (OpenCode)
 
 [hook]                                   # the stop hook of an agent you work in (`contexer init --agent`)
 max_blocks = 3                           # times in a row it keeps the agent working while a check fails (--max-blocks)

@@ -273,6 +273,16 @@ do whatever that code does.
 | Codex | `--sandbox workspace-write`, approvals `never`, network access on | Its login and provider. No rule protects `.contexer/` at the agent | `agents/codex_agent.py: CodexAgent.argv` |
 | OpenCode | One added rule: edits under `.contexer/` are denied | Everything else in your OpenCode configuration, including shell access | `agents/opencode_agent.py: opencode_env` |
 
+With `--lean` or `[agent] lean` (off unless asked for) Contexer also turns
+off, for the run, the agent's MCP servers and its tools for skills, to-do
+lists, sub-agents and web fetching ([usage](usage.md#a-lean-coding-turn)).
+That saves tokens and is not a sandbox: the shell and the file tools are as
+before, and so are the rules in the table. To learn the names of OpenCode's
+MCP servers Contexer runs `opencode debug config` in the project, which
+prints your OpenCode configuration to Contexer and calls no model. Contexer
+reads the names of its `mcp` table and discards the rest: no value of it is
+shown, logged or written to the run folder. Nothing is turned off for Codex.
+
 The agent's environment is yours without the repository tokens
 (`GITHUB_TOKEN`, `GH_TOKEN`, `CONTEXER_GITHUB_TOKEN`, the Actions tokens) and
 without a hosting agent session's variables (`agents/claude_code.py: agent_env`).
