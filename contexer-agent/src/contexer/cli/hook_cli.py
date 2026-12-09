@@ -32,8 +32,9 @@ def stop(
     """Replay the approved checks when the agent says it is done; keep it working while one fails.
 
     Reads the hook's JSON on stdin and answers in JSON on stdout, as Claude Code and Codex expect, or, with
-    `--agent opencode`, as one object {"refuse", "message", "gave_up"} for Contexer's OpenCode plugin. It
-    always exits 0: a check that fails is an answer, and a hook that breaks must not trap the agent.
+    `--agent opencode`, as one object {"refuse", "message", "gave_up"} for Contexer's OpenCode plugin, on
+    the last line; before it, when a replay begins, one line {"note"} that the plugin shows while it waits.
+    It always exits 0: a check that fails is an answer, and a hook that breaks must not trap the agent.
     """
     from contexer.integrations import stop_hook
 
@@ -41,6 +42,12 @@ def stop(
         raise typer.BadParameter(f"Choose one of: {', '.join(stop_hook.OUTPUTS)}.", param_hint="--agent")
     raw = "" if sys.stdin is None or sys.stdin.isatty() else sys.stdin.read()
     env_dir = os.environ.get("CLAUDE_PROJECT_DIR", "") if agent == "claude-code" else ""
-    out = stop_hook.main(raw, project_dir, cwd_from_env=env_dir, max_blocks=max_blocks, agent=agent)
+    out = stop_hook.main(raw, project_dir, cwd_from_env=env_dir, max_blocks=max_blocks, agent=agent, say=_say)
     if out:
         sys.stdout.write(out + "\n")
+
+
+def _say(line: str) -> None:
+    """One line now, not when the command ends: whoever started it reads it while the replay runs."""
+    sys.stdout.write(line + "\n")
+    sys.stdout.flush()
