@@ -9,6 +9,7 @@ Turns a goal into acceptance criteria with checks, and describes the project the
 | --- | --- |
 | `criteria.py` | `GoalAnalyzer`: a goal in, criteria with executable checks out, validated against the check language |
 | `inspector.py` | `RepositoryInspector`, `RepositoryContext`: files, framework and scripts of the target project |
+| `repomap.py` | `repository_map`: the project's files ranked for a task, with top-level names, in about 1,000 tokens |
 | `app_server.py` | `StaticAppServer`: serves a static project over HTTP, not `file://` |
 
 ## Inputs
@@ -33,5 +34,5 @@ Turns a goal into acceptance criteria with checks, and describes the project the
 
 ## Tests
 
-`tests/test_goal_analyzer.py`, `tests/test_inspector.py`, `tests/test_app_server.py`,
+`tests/test_goal_analyzer.py`, `tests/test_inspector.py`, `tests/test_repo_map.py`, `tests/test_app_server.py`,
 `tests/test_secret_masking.py`. Reference: `docs/architecture.md` (drafting checks from a goal).

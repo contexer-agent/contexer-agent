@@ -93,3 +93,48 @@ nothing here has been measured yet.
 - `COST-7` is one Tester run and one repeat of it: under $2.
 - A benchmark is run on a sample first (`EVAL-4`), never the full suite
   without saying what it will cost.
+
+## 6. Readers that converge, 2026-12-09
+
+Issue #241, step 4. Nothing in sections 2 and 3 is changed by it: the
+start of each prompt, the cache key and the clearing of old results
+(`_drop_old_results`) are as they were.
+
+**What was measured before** (four recorded runs on a real repository,
+2026-12-02 and -03): the Planner used all 12 of its steps in three of
+four runs, 140k to 214k input tokens a run, the largest call 29k; the
+Reviewer made 6 to 12 calls and used 88k to 196k. Output was 1k to 3k. On
+a small app the Planner needs 3 calls and 8k. The cached share on Azure
+`gpt-5.4` made this cheap there (section 3); on a model or a route with
+no cache all of it is paid in full.
+
+| Change | Before | Now |
+| --- | --- | --- |
+| The Planner's first message | The framework and ten file names in the order of the alphabet | The same, and a map of the repository ranked for the goal and the checks: paths, the length and top-level names of the first twelve files, the folders of the rest; 4,000 characters at most (`workflow/repomap.py`) |
+| `read_file` with no `lines` | 200 lines, then `... N more line(s)` | 100 lines (never less; up to 20 more when that ends the file), then one line with the range, the total and the call for the next window. The cap is 400 as before |
+| `grep` | Up to 60 matches of 300 characters | 20 matches of 160 characters around the match; `limit` asks for up to 60; a cut search says how many more there are and to narrow the pattern |
+| When the Planner stops reading | Its step cap (12) | The cap, or 50,000 tokens carried by its calls (`PLANNER_HAND_IN_TOKENS`) |
+| When the Reviewer stops reading | Its step cap (12) | The cap, or 60,000 tokens (`REVIEWER_HAND_IN_TOKENS`) |
+| The two prompts | Nothing on how to read | Ask for the reads already known to be needed in one reply; the new text is after the first paragraphs and the tool list |
+
+The read tools are shared (`crew/readtools.py`), so the Diagnoser and the
+Prover get the same windows and matches. They got no new mark: the Prover
+has its own (24,000), the Diagnoser has only its step cap.
+
+**Why these marks.** A run past its mark makes one more call. With calls
+that grow to the 29k measured, the Planner passes 50,000 after six to
+eight calls and ends at 70k to 85k, against 140k to 214k. The Reviewer's
+first message holds the diff (30,000 characters at most), so its calls
+start larger: at 60,000 a run of 12 calls ends near 85k against 196k, and
+the run of 6 calls (88k) loses one call at most. The small run is a
+sixth of the lower mark. These are sums over the figures above, not a
+replay of the recorded runs.
+
+**Not measured live.** No model was called for this change. What the
+numbers above do not say: how many steps a model saves with the map in
+front of it, whether it asks for several reads in one reply when told
+to, whether a 100-line window makes it ask twice where it asked once,
+and whether a Planner or a Reviewer that hands in at its mark writes a
+worse brief or misses a note. The saving is claimed when the fixed
+sample of #241 (step 2) has run before and after: model calls, fresh and
+cached input, the largest call, and the same checks proven.

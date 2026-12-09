@@ -14,6 +14,7 @@ brief the instruction is sent as it is.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,13 +26,20 @@ from contexer.contract import Contract
 from contexer.crew.base import AgentSpec, AgentStatus, run_agent
 from contexer.crew.budget import Budget
 from contexer.crew.context_sources import ContextSource, context_section, stated_line
-from contexer.crew.diagnoser import existing_files, project_tools
+from contexer.crew.readtools import existing_files, project_tools
 from contexer.crew.untrusted import quoted_goal, untrusted
 from contexer.verification.models import format_contract
+from contexer.workflow.repomap import repository_map
 
 DEFAULT_MAX_STEPS = 12
 _TIMEOUT = 300.0
 _PROMPT = Path(__file__).resolve().parent / "prompts" / "planner.md"
+# Once the Planner's calls have carried this many tokens, its next call is its last: it hands in the brief
+# it can write (#241). Each call sends the whole conversation again, and on a real repository (four runs,
+# 2026-12-02 and -03) it read until its 12th step in three of them: 140k to 214k input tokens a run, the
+# largest call 29k. With calls that grow to that size it passes this mark after six to eight of them and
+# hands in at 70k to 85k, about half. On a small app it needs 3 calls and 8k: a sixth of the mark.
+PLANNER_HAND_IN_TOKENS = 50_000
 
 # What a brief may carry into the first instruction. It is written by a model that read the project's
 # files, and it is read by a coding agent: every list is short and every item is one capped line.
@@ -95,6 +103,7 @@ async def plan_task(
         output_schema=TaskBrief,
         max_steps=max_steps,
         timeout=_TIMEOUT,
+        hand_in_at_tokens=PLANNER_HAND_IN_TOKENS,
     )
     parts = [
         "## The goal",
@@ -106,8 +115,13 @@ async def plan_task(
     ]
     if others:
         parts += ["## Behaviour approved earlier that must keep working", *[f"- {other.goal}" for other in others], ""]
-    if repo_summary.strip():
-        parts += ["## The project", untrusted("project", repo_summary), ""]
+    # The summary, then where things are: a ranked map of the files, so no step is spent on finding the layout.
+    # Both are text from the repository, a file's name included, and go in as data.
+    about = "\n".join([contract.goal, format_contract(contract.criteria)])
+    layout = await asyncio.to_thread(repository_map, project_dir, about)
+    project = "\n\n".join(part for part in (repo_summary.strip(), layout) if part)
+    if project:
+        parts += ["## The project", untrusted("project", project), ""]
     if sources:
         parts += [context_section(sources), ""]
     parts.append("Read what you need and hand in the brief.")
