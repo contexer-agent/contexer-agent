@@ -62,6 +62,10 @@ class Attempt(BaseModel):
     fresh_session: bool
     # The model the coding agent was told to use for this attempt. None: its own default, or an older run.json.
     model: str | None = None
+    # Seconds between the end of the session's turn before this one and the start of this one. None: the turn
+    # started a session, or an older run.json. Beside `agent.first_call.cache_read` it says how long the
+    # provider's cache lasted (issue 241, step 5).
+    idle_seconds: float | None = None
     agent: AgentTurn
     snapshot: str
     changed_files: list[str] = Field(default_factory=list)

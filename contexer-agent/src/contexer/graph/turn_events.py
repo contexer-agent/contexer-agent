@@ -29,7 +29,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from contexer.agents.base import CodingAgentAdapter, Progress, TurnWatcher, span
+from contexer.agents.base import CallWatch, CodingAgentAdapter, Progress, TurnWatcher, span
 from contexer.crew.transcript import Masker
 from contexer.graph.context import RunContext
 
@@ -62,10 +62,13 @@ class TurnEvents:
         self._mask = Masker(ctx.secrets()).text
         self._heard = time.monotonic()
         self._busy = False
+        # The turn's first model call and its latest, from the counts that ride on what is reported (issue 241).
+        self.calls = CallWatch()
 
     def tell(self, progress: Progress) -> None:
         """One thing the agent reported. Called from the adapter, for Claude Code and Codex on its reader thread."""
         self._heard = time.monotonic()
+        self.calls.see(progress.usage)
         if progress.kind == "session":
             # Not an event: it is for the run, which keeps it in case the turn is cut off (graph/cut_off.py).
             if self._on_session is not None and progress.session_id:

@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field
 
 from contexer.crew.base import AgentSpec, run_agent
 from contexer.crew.budget import Budget
+from contexer.crew.session_cost import SessionCost, session_choice
 from contexer.crew.untrusted import untrusted
 
 Move = Literal["repair_same_session", "fresh_approach", "rollback_and_retry", "ask_user", "stop"]
@@ -79,6 +80,9 @@ class Situation(BaseModel):
     best_attempt: int | None = None
     # Whether the coding agent gave a session that can be continued.
     has_session: bool = True
+    # What continuing that session would carry, where the agent said its model calls apart (session_cost.py).
+    # None: not known, and the session is judged as it was before issue 241.
+    session: SessionCost | None = None
     # Whether a person is there to answer.
     can_ask: bool = False
     asked: int = 0
@@ -119,8 +123,9 @@ def legal_moves(situation: Situation) -> list[Move]:
         return ["stop"]
     latest = situation.attempts[-1]
     moves: list[Move] = []
-    # After a revert the session remembers code that is no longer there.
-    if situation.has_session and latest.reverted_to is None:
+    # After a revert the session remembers code that is no longer there. A session whose history costs more
+    # than a fresh start is not offered either: the rule can take this move away, and nothing gives it back.
+    if situation.has_session and latest.reverted_to is None and _too_costly(situation) is None:
         moves.append("repair_same_session")
     moves.append("fresh_approach")
     best = situation.best_attempt
@@ -132,8 +137,15 @@ def legal_moves(situation: Situation) -> list[Move]:
     return moves
 
 
+def _too_costly(situation: Situation) -> str | None:
+    """Why the session is not worth continuing, by the rule in ``session_cost.py``; None when it is, or is not known."""
+    choice = session_choice(situation.session)
+    return choice.reason if choice is not None and choice.fresh else None
+
+
 def rule_move(situation: Situation) -> TriageDecision:
-    """The 0.4 rules: the same failure again, or a revert, means a fresh session; otherwise the same one."""
+    """The rules: the same failure again, a revert, or a session that costs more than a fresh start means a
+    fresh session; otherwise the same one."""
     legal = legal_moves(situation)
     attempt = situation.attempts[-1].n if situation.attempts else 0
     if legal == ["stop"]:
@@ -145,6 +157,9 @@ def rule_move(situation: Situation) -> TriageDecision:
     if latest.reverted_to is not None:
         reason = f"Attempt {latest.n} was reverted to attempt {latest.reverted_to}; the next repair starts a fresh session."
         return TriageDecision(move="fresh_approach", reason=reason, attempt=attempt)
+    costly = _too_costly(situation)
+    if costly is not None and situation.has_session:
+        return TriageDecision(move="fresh_approach", reason=costly, attempt=attempt)
     if "repair_same_session" in legal:
         return TriageDecision(move="repair_same_session", reason="A first failure of this kind: repair it in the same session.", attempt=attempt)
     return TriageDecision(move="fresh_approach", reason="There is no session to continue.", attempt=attempt)
@@ -201,6 +216,9 @@ def _task(situation: Situation, legal: list[Move]) -> str:
         lines.append(line)
     best = situation.best_attempt
     lines += ["", f"Best attempt so far: {best if best is not None else 'none'}.", f"Limits: {'; '.join(limits)}."]
+    costly = _too_costly(situation)
+    if costly is not None and situation.has_session:
+        lines.append(f"The session that did the work is not offered again. {costly}")
     if situation.findings.strip():
         lines += ["", "## The latest failures", untrusted("failures", situation.findings.strip()[:_MAX_FINDINGS_CHARS])]
     lines += ["", "## The moves allowed now", *[f"- `{move}`: {_MOVE_MEANS[move]}" for move in legal]]

@@ -7,7 +7,7 @@ Group: Agents (`docs/decisions/0004-where-code-lives.md`).
 
 | File | What it holds |
 | --- | --- |
-| `base.py` | `CodingAgentAdapter`, `AgentTurn`, `Progress`, `TurnWatcher`, `SessionTotals`, `TokenCounts`: the interface |
+| `base.py` | `CodingAgentAdapter`, `AgentTurn`, `Progress`, `TurnWatcher`, `SessionTotals`, `TokenCounts`, `CallWatch`: the interface |
 | `claude_code.py` | `ClaudeCodeAgent`: `claude -p` with stream-json; `agent_env` |
 | `codex_agent.py` | `CodexAgent`: `codex exec --json`, resumed by thread id for a repair turn |
 | `opencode_agent.py` | `OpenCodeAgent`: OpenCode over its HTTP server, started and stopped by the adapter if none answers |

@@ -85,6 +85,10 @@ class LoopState(_Always, total=False):
     escalated_at: int | None
     # The coding agent's last turn, between `coder_turn` and `guard_snapshot`.
     turn: dict[str, Any]
+    # When that turn ended, by the clock (time.time), and how many seconds its session had waited when it
+    # began (None: the turn started a session). A provider's cache lives for minutes: `facts.py: session_cost`.
+    turn_ended: float
+    turn_idle: float | None
     changed: list[str]
     app_error: str | None
 
