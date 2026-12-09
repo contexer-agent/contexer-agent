@@ -377,7 +377,8 @@ Where a flaky check is marked:
   request from the run (`--pr`, or the issue workflow) is opened as a draft
   that names the check.
 - **The MCP server:** `contexer_verify` adds `(flaky: ...)` to the check's
-  line.
+  line, and the progress notification for the check, sent to a client that
+  asked for progress, says `passed on its second replay`.
 - **`contexer verify` and `contexer replay`** (which the CI gate runs): the
   check's row has a `!` mark, the word `flaky` and its first failure, in the
   terminal and in `report.html`. The verdict stays PASS, with exit code 0,
