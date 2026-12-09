@@ -7,6 +7,7 @@ approve a contract, edit one or change a setting: no tool does that, and the tes
 from __future__ import annotations
 
 import hashlib
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -167,3 +168,106 @@ async def test_the_command_speaks_the_protocol_over_stdio_and_nothing_else_reach
 
     assert sorted(tool.name for tool in listed.tools) == sorted(TOOL_NAMES)
     assert CONTRACT_ID in _text(checks)
+
+
+# -- while it replays: progress for a client that asked, and the browser by name (issue 237) ---------
+
+
+def _checks_of(project: Path) -> list[str]:
+    return [criterion.id for criterion in ContractStore(project).load(CONTRACT_ID).criteria if criterion.check is not None]
+
+
+async def test_a_client_that_asks_for_progress_hears_of_each_check_before_the_result(project: Path) -> None:
+    heard: list[tuple[float, float | None, str]] = []
+
+    async def progress(progress: float, total: float | None, message: str | None) -> None:
+        heard.append((progress, total, message or ""))
+
+    async with Client(build_server(project, runner=fast_runner())) as client:
+        result = await client.call_tool("contexer_verify", {}, progress_callback=progress)
+        before_the_result = list(heard)  # what had arrived when the answer did
+
+    assert not result.is_error and "PASS" in _text(result)
+    checks = _checks_of(project)
+    messages = [message for _, _, message in before_the_result]
+    ended = [message for message in messages if message.startswith("Check ")]
+    assert len(ended) == len(checks) >= 2  # one for each check, and each says which one and how it ended
+    for n, (criterion, message) in enumerate(zip(checks, ended), start=1):
+        assert message.startswith(f"Check {n} of {len(checks)} passed: [{criterion}]")
+    # Before the first check: what is about to happen, the app, then the browser as it names itself.
+    said_before = " ".join(messages[: messages.index(ended[0])])
+    assert f"{len(checks)} approved checks" in said_before
+    assert "http://127.0.0.1:" in said_before
+    assert re.search(r"Launched Chromium \d+\.\d+\S* \(headless\)", said_before)
+    # The protocol's rule: progress only goes up, and the total says where it ends.
+    steps = [step for step, _, _ in before_the_result]
+    assert steps == sorted(set(steps))
+    assert {total for _, total, _ in before_the_result} == {steps[-1]}
+
+
+async def test_progress_says_which_check_failed_and_the_verdict_stays_the_results(project: Path) -> None:
+    (project / "app.js").write_text(COUNT_BUG_JS, encoding="utf-8")
+    heard: list[str] = []
+
+    async def progress(progress: float, total: float | None, message: str | None) -> None:
+        heard.append(message or "")
+
+    async with Client(build_server(project, runner=fast_runner())) as client:
+        result = await client.call_tool("contexer_verify", {}, progress_callback=progress)
+
+    ended = [message for message in heard if message.startswith("Check ")]
+    assert len(ended) == len(_checks_of(project))
+    assert any(" failed: [" in message for message in ended) and any(" passed: [" in message for message in ended)
+    assert "FAIL" in _text(result) and "Not done" in _text(result)
+
+
+async def test_a_client_that_asks_for_no_progress_is_sent_none_and_reads_the_same_verdict(project: Path) -> None:
+    from mcp.types import ProgressNotification
+
+    sent: list[object] = []
+
+    async def every_message(message: object) -> None:
+        sent.append(message)
+
+    async with Client(build_server(project, runner=fast_runner()), message_handler=every_message) as client:
+        result = await client.call_tool("contexer_verify", {})
+
+    assert not [message for message in sent if isinstance(message, ProgressNotification)]
+    text = _text(result)
+    assert not result.is_error and "PASS" in text and "Every approved check passed" in text
+
+
+async def test_a_client_whose_progress_view_breaks_reads_the_same_verdict(project: Path) -> None:
+    async def broken(progress: float, total: float | None, message: str | None) -> None:
+        raise RuntimeError("the client's view fell over")
+
+    async with Client(build_server(project, runner=fast_runner())) as client:
+        result = await client.call_tool("contexer_verify", {}, progress_callback=broken)
+
+    assert not result.is_error and "PASS" in _text(result)
+
+
+async def test_the_verdict_names_the_browser_that_replayed_the_checks(project: Path) -> None:
+    (project / "app.js").write_text(COUNT_BUG_JS, encoding="utf-8")
+    async with Client(build_server(project, runner=fast_runner())) as client:
+        broken = await client.call_tool("contexer_verify", {})
+        (project / "app.js").write_text(GOOD_JS, encoding="utf-8")
+        fixed = await client.call_tool("contexer_verify", {})
+
+    for text in (_text(broken), _text(fixed)):
+        assert re.search(r"Replayed in a real browser: Chromium \d+\.\d+\S* \(headless\)", text), text
+
+
+async def test_a_verdict_with_no_replay_names_no_browser(project: Path) -> None:
+    (project / "contexer.toml").write_text('[app]\nstart = "exit 3"\nready_timeout = 5\n', encoding="utf-8")
+    heard: list[str] = []
+
+    async def progress(progress: float, total: float | None, message: str | None) -> None:
+        heard.append(message or "")
+
+    async with Client(build_server(project, runner=fast_runner())) as client:
+        result = await client.call_tool("contexer_verify", {}, progress_callback=progress)
+
+    text = _text(result)
+    assert "ERROR" in text and "Replayed in a real browser" not in text  # nothing was replayed, so nothing says it was
+    assert not [message for message in heard if message.startswith(("Check ", "Launched "))]
