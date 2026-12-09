@@ -211,7 +211,7 @@ async def test_an_agent_that_opens_another_session_instead_is_stopped_and_the_tu
     stopped = await _stop(project, _CutOff([]))
 
     events: list[tuple[str, str]] = []
-    agent = _OpensAnother([{"app.js": GOOD_JS}])
+    agent = _OpensAnother([{"app.js": GOOD_JS + "\n// built again\n"}])  # not the fixture's own text: a change everywhere
     resumed = await _graph(project, agent, on_event=lambda kind, message: events.append((kind, message))).resume(stopped.run_id)
 
     assert resumed.terminal == "succeeded", resumed.reason
