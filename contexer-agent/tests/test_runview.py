@@ -118,13 +118,15 @@ def test_the_live_block_lists_every_check_with_its_state_and_what_is_happening_n
     text = block.export_text()
 
     lines = [line.rstrip() for line in text.splitlines() if line.strip()]
-    assert lines[1].startswith("Attempt 2 · repairing")  # under the plan of the run
+    assert "Attempt 2 · repairing" in lines[1]  # under the plan of the run, beside the mascot
     assert any("Adding a task shows it in the list" in line for line in lines)  # all three checks, each on a line
     failing = next(line for line in lines if "Completing a task" in line)
     assert '"1 left"' in failing  # what the last attempt saw, next to the check it has to fix
-    assert any("Agent working" in line and "1 tool call" in line for line in lines)
-    assert "    Edit app.js" in lines  # what it did last, on a line of its own under the status
-    assert "1m 05s" in lines[-1] and "$0.65" in lines[-1]  # the footer: time and money so far
+    working = next(line for line in lines if line.lstrip("›> ").startswith("claude-code"))  # the coding agent's lane
+    assert "writing the code" in working and "this turn 0:25" in working
+    assert lines[lines.index(working) + 1] == "      1 tool call"  # its counts so far, on the line under its lane
+    assert "      Edit app.js" in lines  # what it did last, on a line of its own under its lane
+    assert "run 1m 05s" in lines[2] and "$0.65" in lines[2]  # the run's clock and money so far, each with its name
 
 
 def test_before_the_first_verdict_every_check_is_waiting() -> None:
@@ -191,7 +193,7 @@ def test_while_the_checks_run_the_status_line_does_not_repeat_the_agents_last_to
     block = Console(record=True, width=100, force_terminal=False, color_system=None)
     block.print(view.live_block(now=25.0))
     text = block.export_text()
-    assert "Proving 3 checks in Chromium" in text and "Edit app.js" not in text and "tool call" not in text
+    assert "3 checks to replay" in text and "Edit app.js" not in text and "tool call" not in text
 
 
 # -- the plan of the run, the ceilings, and the snapshots (DX-4) ---------------------------------------
@@ -204,7 +206,7 @@ def _block(view: RunView, now: float, width: int = 100) -> list[str]:
 
 
 def _plan(view: RunView) -> str:
-    return " ".join(_block(view, 1.0)[0].split())
+    return " ".join(_block(view, 1.0)[0].split()[1:])  # after the mascot's first line
 
 
 def test_the_block_starts_with_the_plan_of_the_run_and_marks_the_step_it_is_at(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -251,8 +253,8 @@ def test_the_ceilings_stand_next_to_what_was_used() -> None:
     _first_attempt(view)
     _send(view, "attempt-start", at=40, n=2, doing="repairing", fresh=False, agent="claude-code")
     lines = _block(view, 65.0)
-    assert lines[1].startswith("Attempt 2 of at most 4 · repairing")
-    assert "$0.65 of $5.00" in lines[-1]
+    assert "Attempt 2 of at most 4 · repairing" in lines[1]
+    assert "$0.65 of $5.00" in lines[2]
 
 
 def test_a_budget_alone_is_not_shown_as_money_spent() -> None:
@@ -394,7 +396,7 @@ def test_while_a_project_command_runs_the_block_names_it() -> None:
     _send(view, "command-start", "Running npm run test", at=100, name="test", command="npm run test")
     block = Console(record=True, width=100, force_terminal=False, color_system=None)
     block.print(view.live_block(now=130.0))
-    assert "Running npm run test · 0:30" in block.export_text()
+    assert "Running npm run test · this step 0:30" in block.export_text()
     _send(view, "command", "npm run test passed in 30s", at=130, name="test", command="npm run test", status="passed", exit_code=0, seconds=30.0)
     after = Console(record=True, width=100, force_terminal=False, color_system=None)
     after.print(view.live_block(now=131.0))

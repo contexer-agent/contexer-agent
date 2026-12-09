@@ -104,7 +104,7 @@ from contexer.graph.turn_events import TurnEvents
 from contexer.intent.store import IntentSpec
 from contexer.llm.chat import model_failed
 from contexer.verification.models import CriterionResult, VerificationResult
-from contexer.verification.runner import CheckRunner
+from contexer.verification.runner import CheckRunner, ReplayProgress
 from contexer.verification.verifier import Verifier
 
 Node = Callable[[LoopState], Awaitable[dict[str, Any]]]
@@ -136,7 +136,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         stored = ctx.intents.load(intent_id) if intent_id and ctx.intents.exists(intent_id) else ctx.intents.find(goal)
         spec = stored or IntentSpec(id=ctx.intents.id_for(goal), goal=goal.strip())
         known = _saved_checks(existing) if existing is not None else ctx.intents.load_checks(spec.id)
-        ctx.event("phase-quiet", "Redrafting the checks for your correction" if correction else "Drafting checks from the goal")
+        ctx.event("phase-quiet", "Redrafting the checks for your correction" if correction else "Drafting checks from the goal", **_crew(ctx, "intent"))
         start_data, data_names = _start_data(ctx)
         result = await run_intent(
             goal,
@@ -293,7 +293,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             cannot_sign_in = await _before_spending_problem(ctx)  # before a model is paid for a run that cannot check anything
             if cannot_sign_in:
                 return {"terminal": "needs_human", "reason": cannot_sign_in}
-            ctx.event("phase-quiet", "Reading the project to plan the work")
+            ctx.event("phase-quiet", "Reading the project to plan the work", **_crew(ctx, "planner"))
             found = await plan_task(
                 _contract(ctx),
                 planner_model,
@@ -330,6 +330,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         ctx.event(
             "phase-quiet",
             f"Replaying {count} earlier check{'' if count == 1 else 's'} on the project as it is, before the first turn",
+            actor="chromium",
+            proving=count,
         )
         passed: list[str] = []
         failing: list[str] = []
@@ -340,7 +342,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             path.mkdir(parents=True, exist_ok=True)
             folder = RunDir(run_id=f"{ctx.run.run_id}/{BASELINE_DIR}", path=path)
             session = VerificationSession(ctx.project, folder, verifier=Verifier(llm_provider=None, runner=ctx.runner))
-            result = await session.verify(ctx.app, ctx.others, judged_policy=ctx.settings.judged_policy)
+            result = await session.verify(ctx.app, ctx.others, judged_policy=ctx.settings.judged_policy, on_check=_replay_watcher(ctx))
             write_whole(path / "run-result.json", result.model_dump_json())  # what the baseline is read from, kept
             ran = bool(result.contracts)  # none when the page did not load or the sign-in failed
             passed, failing = baseline_checks(result)
@@ -386,7 +388,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         doing = "implementing" if n == 1 else "repairing"
         coder = ctx.coder(state, n)  # the second model's agent, from the attempt the run switched at
         _announce_checks(ctx)
-        ctx.detail("attempt-start", n=n, doing=doing, fresh=bool(fresh and n > 1), agent=coder.describe(), model=coder.model)
+        ctx.detail("attempt-start", n=n, doing=doing, fresh=bool(fresh and n > 1), agent=coder.describe(), model=coder.model, actor="coder")
         ctx.event("phase", f"Attempt {n}: {doing}{' (fresh session)' if fresh and n > 1 else ''} with {coder.describe()}")
         # Every prompt to the coding agent passes here: the first instruction, a repair, a restated job. What is
         # sent is masked, and the same text is kept as evidence in the run folder (never in a snapshot or a hand-off).
@@ -526,10 +528,12 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             # attempt: its verdict from then stands in for it (COST-10). It is replayed once more at the end.
             carried = _carried_from_baseline(ctx, stale)
             proving = check_count(contracts) - len(carried)
-            ctx.event("phase", f"Attempt {n}: proving {proving} checks in Chromium", n=n, proving=proving)
+            ctx.event("phase", f"Attempt {n}: proving {proving} checks in Chromium", n=n, proving=proving, actor="chromium")
             log_from = _log_size(ctx.run.server_log)
             session = VerificationSession(ctx.project, folder, verifier=Verifier(llm_provider=None, runner=ctx.runner))
-            result = await session.verify(ctx.app, _without(contracts, set(carried)), judged_policy=ctx.settings.judged_policy)
+            result = await session.verify(
+                ctx.app, _without(contracts, set(carried)), judged_policy=ctx.settings.judged_policy, on_check=_replay_watcher(ctx)
+            )
             if result.contracts:
                 _put_back(result, contracts, carried)
             if stale and result.contracts:
@@ -661,7 +665,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         snapshots = state["snapshots"]
         passed = snapshots[str(n)]
         contract = _contract(ctx)
-        ctx.event("phase-quiet", "Reading the change before it is handed over")
+        ctx.event("phase-quiet", "Reading the change before it is handed over", **_crew(ctx, "reviewer"))
         found = await review(
             ctx.shadow.diff(snapshots["0"], passed, max_chars=_REVIEW_DIFF_CHARS),
             ctx.project,
@@ -880,7 +884,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         failures = _failures(shown)
         diagnoser_model = ctx.model_for("diagnoser")
         if diagnoser_model is not None and failures and not app_error and not (ctx.budget is not None and ctx.budget.exhausted()):
-            ctx.event("phase-quiet", "Reading the code for the cause")
+            ctx.event("phase-quiet", "Reading the code for the cause", **_crew(ctx, "diagnoser"))
             found = await diagnose(
                 failures,
                 diagnoser_model,
@@ -1241,6 +1245,45 @@ def _job_prompt(ctx: RunContext, contract: Contract, state: LoopState, correctio
 def _contracts(ctx: RunContext) -> list[Contract]:
     return [_contract(ctx), *ctx.others]
 
+
+
+def _crew(ctx: RunContext, agent: str) -> dict[str, Any]:
+    """Who works in a step of Contexer's own, for an event: the agent by its name, and the model it reads with.
+
+    Every event of a run says who acts (issue 233): ``contexer`` (its own agents, which only read), ``coder``
+    (the coding agent, the only one that edits the project) or ``chromium`` (the browser that replays the checks).
+    """
+    model = ctx.model_for(agent)
+    inner = getattr(model, "bound", model)
+    name = getattr(inner, "model_name", None) or getattr(inner, "model", None)
+    return {"actor": "contexer", "agent": agent, **({"model": name} if isinstance(name, str) and name else {})}
+
+
+def _replay_watcher(ctx: RunContext) -> Callable[[str, ReplayProgress], None]:
+    """What a replay reports while it runs, as events: the browser it launched, and each check as it starts and ends.
+
+    The verdict still comes from the result of the replay; these events only show it happening (issue 234).
+    """
+
+    def tell(contract_id: str, progress: ReplayProgress) -> None:
+        if progress.kind == "browser":
+            ctx.detail(
+                "browser",
+                actor="chromium",
+                contract=contract_id,
+                browser=progress.browser,
+                version=progress.version,
+                headless=progress.headless,
+                url=progress.url,
+                checks=progress.total,
+            )
+            return
+        said: dict[str, Any] = {"actor": "chromium", "contract": contract_id, "id": progress.criterion_id, "index": progress.index, "of": progress.total}
+        if progress.kind == "check-done":
+            said.update(passed=bool(progress.passed), seconds=round(progress.seconds, 2), flaky=progress.flaky)
+        ctx.detail(progress.kind, **said)
+
+    return tell
 
 
 def _announce_checks(ctx: RunContext) -> None:

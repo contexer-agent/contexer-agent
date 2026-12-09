@@ -37,6 +37,8 @@ Prompts are in `prompts/`, one file per agent.
 - A finding counts only when code replays its steps; a model's note is advice unless a test code ran failed.
 - Text from the app, an issue or a diff goes into a prompt through `untrusted.py`; secrets through the masker.
 - A new tool goes into the tool audit in `docs/architecture.md`.
+- `__init__.py` loads its names when first asked for: importing `base.py` there makes the MCP server and the
+  stop hook load LangChain, which they never use (`tests/test_import_weight.py`).
 
 ## Tests
 

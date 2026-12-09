@@ -93,7 +93,10 @@ Useful options:
   login").
 - `--json` prints `result.json`.
 - `--open` opens the HTML report.
-- `run` also takes `--agent`, `--model`, `--rounds`, `--budget` and `--yes`.
+- `--headed` opens the browser's window, to watch the checks being replayed
+  (`run`, `verify` and `replay`).
+- `run` also takes `--agent`, `--model`, `--attempts`, `--budget` and `--yes`.
+  `--attempts 5` is the first build and up to four repairs; the default is 3.
   `--agent scripted --model turns.json` replays file edits from a JSON list,
   to try a setup end to end without a model.
 
@@ -230,7 +233,7 @@ judged = "advisory"                      # or "block": a criterion with no check
 
 [agent]
 name = "claude-code"                     # or "codex", "opencode"
-max_repair_rounds = 2
+max_attempts = 3                         # the first build and up to 2 repairs (--attempts)
 budget_usd = 3.0
 
 [review]                                 # what the review of a passing run may do; both are on by default

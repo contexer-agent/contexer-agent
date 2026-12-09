@@ -213,7 +213,7 @@ def project_findings(project: Path) -> list[Finding]:
 
         first = settings.agent.model or "the coding agent's own default"
         try:
-            after = escalate_after_for(settings.agent, settings.agent.max_repair_rounds)
+            after = escalate_after_for(settings.agent, settings.agent.repair_rounds)
             findings.append(
                 Finding(
                     "Coding models",

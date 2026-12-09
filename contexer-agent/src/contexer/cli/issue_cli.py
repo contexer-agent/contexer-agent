@@ -29,7 +29,7 @@ from contexer.agents import create_agent
 from contexer.appserver import AppStartError, open_app
 from contexer.appserver.reset import starting_data
 from contexer.browser.tools import sign_in_secrets
-from contexer.cli import run_cli
+from contexer.cli import run_cli, run_resources
 from contexer.cli.gate_cli import compiler_llm, preview_draft
 from contexer.cli.run_cli import (
     RUN_AGENTS,
@@ -218,7 +218,12 @@ def build(
     project_dir: Path = DirOption,
     agent_name: str | None = typer.Option(None, "--agent", help="claude-code, codex or opencode."),
     model: str | None = typer.Option(None, "--model", help="Model for the coding agent."),
-    rounds: int | None = typer.Option(None, "--rounds", min=0, help="Maximum repair rounds (default 2)."),
+    attempts: int | None = typer.Option(
+        None, "--attempts", min=1, help="Attempts the coding agent gets: the first build and each repair after it (default 3)."
+    ),
+    rounds: int | None = typer.Option(
+        None, "--rounds", min=0, help="The same limit as repair rounds after the first build: --rounds 2 is --attempts 3."
+    ),
     budget: float | None = typer.Option(None, "--budget", help="Stop when the agent has spent this many USD."),
     engine: str | None = typer.Option(None, "--engine", hidden=True, help="Removed in 0.5.0: there is one run loop."),
     approved_at: str | None = typer.Option(
@@ -281,7 +286,10 @@ def build(
             models = crew_models(project, config, default_provider=config.compiler.provider, agents=RUN_AGENTS) if crew is not None else {}
         except (IssueFlowError, HandoffError, ValueError) as exc:
             _stop(console, client, number, str(exc), 3, hand_over)
-        repair_rounds = rounds if rounds is not None else config.agent.max_repair_rounds
+        try:  # as `contexer run` does: one limit, said once
+            repair_rounds = run_resources.repair_rounds(config.agent, rounds=rounds, attempts=attempts)
+        except run_resources.AttemptsRefused as exc:
+            _stop(console, client, number, str(exc), 2, hand_over)
         try:  # as `contexer run` does: a second coding model that could never take a turn is refused, not ignored
             stronger = escalation_agent(config.agent, chosen_agent, agent, rounds=repair_rounds)
             switch_after = escalate_after_for(config.agent, repair_rounds)
@@ -386,7 +394,7 @@ def event(
             _writers_only(project_dir.resolve(), number, who, hand_over)
         draft(number, project_dir, None, hand_over)
     else:
-        build(number, who, project_dir, agent_name, model, None, None, None, _said_at(payload), hand_over, allow_write_token)
+        build(number, who, project_dir, agent_name, model, None, None, None, None, _said_at(payload), hand_over, allow_write_token)
 
 
 @issue_app.command("publish")

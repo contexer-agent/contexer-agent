@@ -18,7 +18,7 @@ from contexer.verification.models import (
     GoalAnalysis,
     VerificationResult,
 )
-from contexer.verification.runner import CheckRunner
+from contexer.verification.runner import CheckRunner, ReplayWatcher
 
 if TYPE_CHECKING:
     from contexer.workflow.inspector import RepositoryContext
@@ -71,13 +71,15 @@ class Verifier:
         storage_state: dict[str, Any] | None = None,
         before_each: Callable[[], Awaitable[str | None]] | None = None,
         timeout_scale: float = 1.0,
+        on_progress: ReplayWatcher | None = None,
     ) -> VerificationResult:
         """Verify the application at ``observation.url`` against ``analysis``.
 
         ``artifacts_dir`` receives per-check screenshots (and traces, if the
         runner records them). ``storage_state``, ``before_each`` and
         ``timeout_scale`` are passed to the runner (signed-in state; the
-        ``[app] reset`` before each check; longer waits for a dev server).
+        ``[app] reset`` before each check; longer waits for a dev server), and so is
+        ``on_progress``, which is told the browser and each check as it is replayed.
         """
         if not observation.success:
             err = observation.error or "Application was not reachable."
@@ -124,6 +126,8 @@ class Verifier:
                 extra["before_each"] = before_each
             if timeout_scale != 1.0:
                 extra["timeout_scale"] = timeout_scale
+            if on_progress is not None:
+                extra["on_progress"] = on_progress
             check_results = await self.runner.run(observation.url, pairs, **extra)
             for criterion, outcome in zip(asserted, check_results):
                 results.append(

@@ -200,7 +200,7 @@ class RunContext:
     def command_event(self, command: ProjectCommand, ran: CommandRun | None) -> None:
         """A project command the review runs: ``command-start`` as it starts, ``command`` with its seconds as it ends."""
         if ran is None:
-            self.event("command-start", f"Running {command.shown}", name=command.name, command=command.shown)
+            self.event("command-start", f"Running {command.shown}", actor="contexer", name=command.name, command=command.shown)
             return
         said = f"{command.shown} {ran.status.replace('_', ' ')} in {ran.seconds:g}s"
         if ran.retried:  # run twice on the same files (REL-19): both ends are said
@@ -209,6 +209,7 @@ class RunContext:
         self.event(
             "command",
             said,
+            actor="contexer",
             name=command.name,
             command=command.shown,
             status=ran.status,

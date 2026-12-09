@@ -5,7 +5,8 @@ from __future__ import annotations
 import asyncio
 import re
 import time
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable
+from functools import partial
 from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import urljoin, urlsplit
@@ -24,7 +25,7 @@ from contexer.config.project import (
 from contexer.contract.models import Contract, utc_now
 from contexer.evidence.rundir import RunDir
 from contexer.gate.decision import decide
-from contexer.gate.models import ContractOutcome, GateDecision, JudgedPolicy, RunResult
+from contexer.gate.models import BrowserUsed, ContractOutcome, GateDecision, JudgedPolicy, RunResult
 from contexer.llm.chat import clean_error
 from contexer.observer.browser import browser_problem
 from contexer.observer.models import BrowserObservation
@@ -32,7 +33,7 @@ from contexer.observer.network import DEFAULT_NETWORK_ERRORS, NetworkErrors
 from contexer.observer.playwright import PlaywrightObserver
 from contexer.procutil import ProcessTree
 from contexer.verification.checks import allow_secret_names
-from contexer.verification.runner import SignInError
+from contexer.verification.runner import ReplayProgress, SignInError
 from contexer.verification.verifier import Verifier
 from contexer.workflow.criteria import GoalAnalyzer
 from contexer.workflow.inspector import RepositoryContext
@@ -41,6 +42,9 @@ from contexer.workflow.inspector import RepositoryContext
 # on a cold start or a busy machine takes seconds; static files answer at once.
 DEV_SERVER_TIMEOUT_SCALE = 2.5
 DEV_SERVER_LOAD_TIMEOUT = 60.0
+
+# Who watches a replay: told the contract's id with each thing the runner reports.
+CheckWatcher = Callable[[str, ReplayProgress], None]
 
 
 class ResetBeforeEach(Protocol):
@@ -105,6 +109,8 @@ class VerificationSession:
         # Where the replay's time went besides the checks, kept with its result (DX-11).
         self.reset_seconds = 0.0
         self.sign_in_seconds = 0.0
+        # The browser that replayed the checks, as it said of itself; None until one was launched (issue 234).
+        self.browser: BrowserUsed | None = None
 
     async def signed_in_state(self, app: RunningApp) -> dict[str, Any] | None:
         """Sign in once per session; None when there is no [auth] or it failed."""
@@ -246,7 +252,13 @@ class VerificationSession:
         *,
         require_approval: bool = True,
         judged_policy: JudgedPolicy = "advisory",
+        on_check: CheckWatcher | None = None,
     ) -> RunResult:
+        """Replay ``contracts`` on ``app`` and decide.
+
+        ``on_check`` is told, with the contract's id, the browser that was launched and each check as it
+        starts and ends (``verification/runner.py: ReplayProgress``). It watches; the decision is made here.
+        """
         # Decided from the two files alone, before the app is opened: no check of a run is replayed when one
         # of them could only start from the wrong data.
         undefined = self.undefined_data(contracts)
@@ -284,6 +296,7 @@ class VerificationSession:
                     extra["before_each"] = before_each
                 if app.kind == "dev":
                     extra["timeout_scale"] = DEV_SERVER_TIMEOUT_SCALE
+                extra["on_progress"] = partial(self._replayed, contract.id, on_check)
                 verification = await self.verifier.verify(
                     contract.goal,
                     load,
@@ -300,6 +313,13 @@ class VerificationSession:
             app_error=app_error,
         )
         return self.result(app, outcomes, decision, require_approval=require_approval)
+
+    def _replayed(self, contract_id: str, on_check: CheckWatcher | None, progress: ReplayProgress) -> None:
+        """Keep which browser replayed the checks, for the result, and pass ``progress`` on with its contract."""
+        if progress.kind == "browser":
+            self.browser = BrowserUsed(name=progress.browser, version=progress.version, headless=progress.headless)
+        if on_check is not None:
+            on_check(contract_id, progress)
 
     def result(
         self,
@@ -326,6 +346,7 @@ class VerificationSession:
             error=error,
             reset_seconds=round(self.reset_seconds, 2),
             sign_in_seconds=round(self.sign_in_seconds, 2),
+            browser=self.browser,
         )
 
 

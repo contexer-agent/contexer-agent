@@ -34,9 +34,74 @@ says what each one should show.
 
 ## While `contexer run` works
 
-A block is redrawn in place while the coding agent works: every check that
-decides the run with its state, what is happening now, and the time and
-money so far. This frame is from a real run with Claude Code:
+A block is redrawn in place while a run works. It says who is working:
+there is one lane for each of the three that take part, always in the same
+place. These two frames are from a real run with OpenCode on
+`azure/DeepSeek-V4.1-Flash-1017`, drawn at 80 columns from the run's own
+events: the first while the coding agent works, the second five seconds into
+the replay.
+
+```
+ ╭───╮  ✓ draft  ✓ approve  › build  · prove  · review  · hand off
+ │o o│  Attempt 1 of at most 3 · implementing
+ ╰─┬─╯  run 54s
+  contexer  guides and checks, never edits your code · waiting for opencode
+⠹ opencode  azure/DeepSeek-V4.1-Flash-1017 · writing the code · this turn 0:41
+      4 tool calls · 1 file changed · 108.9k tokens
+      Read app.js
+      Read index.html
+      Edit app.js
+  chromium  replays the checks in a real browser · idle
+  · Adding a task shows it in the list
+  · The input is cleared after adding a task
+  · Submitting an empty task adds nothing
+  · The remaining count goes up with each task added
+  · Completing a task lowers the remaining count and raises no errors
+  · Deleting a task removes that task and keeps the others
+  · The app loads without uncaught exceptions or console errors
+```
+
+```
+ ╭───╮  ✓ draft  ✓ approve  ✓ build  › prove  · review  · hand off
+ │◉ ◉│  Attempt 1 of at most 3 · proving
+ ╰─┬─╯  run 1m 02s
+  contexer  guides and checks, never edits your code · waiting for chromium
+  opencode  writes the code · idle
+⠹ chromium  Chromium 151.0.7922.34 (headless) · replaying check 5 of 7
+      ━━━━━━━━━━━─────────  4 of 7 replayed · this replay 0:05
+  ✓ Adding a task shows it in the list
+  ✓ The input is cleared after adding a task
+  ✓ Submitting an empty task adds nothing
+  ✓ The remaining count goes up with each task added
+  › Completing a task lowers the remaining count and raises no errors
+  · Deleting a task removes that task and keeps the others
+  · The app loads without uncaught exceptions or console errors
+```
+
+- `contexer` is Contexer itself. It drafts the checks, plans, reads a
+  failure for its cause and reviews the change. Its own agents only read:
+  when one works, the line under the lane names it and its model (`Planner
+  (gpt-5.4, reads only)`). It never edits your code.
+- The second lane is your coding agent, by its own name (`opencode`,
+  `claude-code`, `codex`) and model. Every edit and every command listed
+  under it is that agent's work, not Contexer's.
+- `chromium` is the browser that replays the checks. While it does, its lane
+  names the browser as it reported itself and the check it is at, a bar
+  counts the checks replayed, and each check below is marked as it ends,
+  before the verdict. A line that stays says which browser replayed how many
+  checks at which address (`Chromium 151.0.7922.34 (headless) replays 7
+  checks at http://127.0.0.1:65459/`). With `--headed` the browser has a
+  window and you can watch it.
+
+Every clock is named for what it counts: `this step`, `this turn`, `this
+call`, `this replay`, and `run` for the whole run. The mascot's face follows
+the run: it watches while the agent works, its eyes are wide during a replay,
+it sleeps when the model has sent nothing for three minutes, and it shows how
+the last verdict went. None of it is drawn in a log, a pipe or with `--plain`.
+
+The pictures below are from real runs with Claude Code and were made before
+the lanes and the mascot were added: the block in the first two looks as it
+did then, and the lines that stay are unchanged.
 
 <img src="img/run-live.svg" alt="contexer run while the agent works: seven checks waiting, the agent editing app.js, 28 seconds in" width="760">
 
@@ -58,11 +123,11 @@ take no time.)
 
 <img src="img/run-repair.svg" alt="a contexer run where one check fails, the agent repairs it, and the second attempt passes" width="760">
 
-While the coding agent works, the block under the checks shows what it is
-doing, from the agent's own events: its last tool calls with the one it is
-at marked (`› Run npm test`), the last thing it said in quotes, and its
-counts so far (tool calls, files changed, and tokens when the agent reports
-them). When it has sent nothing for half a minute the block says so
+While the coding agent works, the lines under its lane show what it is
+doing, from the agent's own events: its counts so far (tool calls, files
+changed, and tokens when the agent reports them), its last tool calls with
+the one it is at marked (`› Run npm test`), and the last thing it said in
+quotes. When it has sent nothing for half a minute the block says so
 (`no answer from <model> for 2m 10s`), as a warning after three minutes.
 When the turn ends one line stays: `1 file changed · 5 tool calls · 12.4k
 tokens · 1m 16s · $1.06`.
@@ -71,7 +136,10 @@ tokens · 1m 16s · $1.06`.
 prints the run as one event per line instead, for CI and other tools.
 `--plain` prints the lines without colour, redrawing or symbols, for a log or
 a screen reader; it has no block, so each tool call, what the agent said and
-each `no answer` line is a line of its own.
+each `no answer` line is a line of its own. There a tool call carries its
+agent's name (`opencode > Edit src/app.js`), and a step of Contexer's own
+agents says so (`Contexer's Planner (gpt-5.4, reads only): Reading the
+project to plan the work`).
 
 Each run also writes a self-contained `report.html`. It contains:
 

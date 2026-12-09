@@ -517,8 +517,10 @@ def _log_section(result: RunResult) -> str:
 
 
 def _footer(result: RunResult) -> str:
+    # The browser as it said of itself when it was launched; a result written before that was recorded has none.
+    browser = result.browser.describe() if result.browser is not None else "Chromium"
     return (
-        "<footer><p><strong>proven</strong> verdicts come from executing the check in Chromium. "
+        f"<footer><p><strong>proven</strong> verdicts come from executing the check in {_e(browser)}. "
         "<strong>LLM-judged</strong> and <strong>heuristic</strong> verdicts are advisory and never pass the gate "
         f"on their own.</p><p class='muted'>Contexer {_e(result.contexer_version)} · "
         f"<code>{_e(result.run_dir)}</code></p></footer>"

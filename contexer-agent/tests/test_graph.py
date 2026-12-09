@@ -612,3 +612,5 @@ async def test_the_review_says_each_project_command_with_its_seconds(project: Pa
         ("command-start", "npm run lint", None),
         ("command", "npm run lint", 2.5),
     ]
+    # A project command is run by Contexer, not by the coding agent, and its events say so (issue 233).
+    assert {e.data.get("actor") for e in events if e.kind.startswith("command")} == {"contexer"}

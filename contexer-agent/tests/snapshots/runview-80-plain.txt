@@ -13,27 +13,33 @@ still pass
 
 › Attempt 2 · repairing in a fresh session with claude-code (sonnet)
 --- the block that is redrawn ---
-✓ draft  ✓ approve  › build  · prove  · review  · hand off
-Attempt 2 of at most 4 · repairing
+ ╭───╮  ✓ draft  ✓ approve  › build  · prove  · review  · hand off
+ │o o│  Attempt 2 of at most 4 · repairing
+ ╰─┬─╯  run 1m 05s · $0.65 of $5.00
+  contexer     guides and checks, never edits your code
+› claude-code  sonnet · writing the code · this turn 0:25
+      3 tool calls · 1 file changed · 21.9k tokens
+      Read src/components/remaining-count.js
+      Edit src/components/remaining-count.js
+    › Run npm run build
+      "The count is read before the task is marked done, so it is one behind…"
+  chromium     replays the checks in a real browser
   ✗ Completing a task lowers the remaining coun…  got "1 left"
   ? Deleting a task removes it and lowers the c…  the page did not load
   ✓ Adding a task shows it in the list
-  Agent working · 0:25 · 3 tool calls · 1 file changed · 21.9k tokens
-    Read src/components/remaining-count.js
-    Edit src/components/remaining-count.js
-  › Run npm run build
-    "The count is read before the task is marked done, so it is one behind…"
-  1m 05s · $0.65 of $5.00
 --- the block when the model has sent nothing for three minutes ---
-✓ draft  ✓ approve  › build  · prove  · review  · hand off
-Attempt 2 of at most 4 · repairing
+ ╭───╮  ✓ draft  ✓ approve  › build  · prove  · review  · hand off
+ │z z│  Attempt 2 of at most 4 · repairing
+ ╰─┬─╯  run 4m 25s · $0.65 of $5.00
+  contexer     guides and checks, never edits your code
+› claude-code  sonnet · writing the code · this turn 3:45
+      3 tool calls · 1 file changed · 21.9k tokens
+      Read src/components/remaining-count.js
+      Edit src/components/remaining-count.js
+      Run npm run build
+      "The count is read before the task is marked done, so it is one behind…"
+    ! no answer from sonnet for 3m 15s
+  chromium     replays the checks in a real browser
   ✗ Completing a task lowers the remaining coun…  got "1 left"
   ? Deleting a task removes it and lowers the c…  the page did not load
   ✓ Adding a task shows it in the list
-  Agent working · 3:45 · 3 tool calls · 1 file changed · 21.9k tokens
-    Read src/components/remaining-count.js
-    Edit src/components/remaining-count.js
-    Run npm run build
-    "The count is read before the task is marked done, so it is one behind…"
-  ! no answer from sonnet for 3m 15s
-  4m 25s · $0.65 of $5.00

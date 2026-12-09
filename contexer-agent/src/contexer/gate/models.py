@@ -212,6 +212,19 @@ class AgentRunSummary(BaseModel):
     baseline_ran: bool | None = None
 
 
+class BrowserUsed(BaseModel):
+    """The browser that replayed the checks, as it says of itself: what "proven in a real browser" rests on."""
+
+    name: str
+    version: str = ""
+    headless: bool = True
+
+    def describe(self) -> str:
+        """``Chromium 131.0.6778.33 (headless)``; ``(with a window)`` when it was opened to be watched."""
+        named = self.name[:1].upper() + self.name[1:]
+        return f"{named} {self.version}".rstrip() + (" (headless)" if self.headless else " (with a window)")
+
+
 class RunResult(BaseModel):
     """Everything a verification run produced; serialised as ``result.json``."""
 
@@ -233,3 +246,6 @@ class RunResult(BaseModel):
     # Seconds of the replay spent putting the app's data back ([app] reset and [app.data]) and signing in.
     reset_seconds: float = 0.0
     sign_in_seconds: float = 0.0
+    # The browser the checks were replayed in. None: no check was replayed (the app did not start), or the
+    # result was written before 0.11.
+    browser: BrowserUsed | None = None

@@ -2,6 +2,42 @@
 
 ## Unreleased
 
+### Added
+
+- **The live view of `contexer run` says who is working (#233).** There is one lane for each of the three that
+  take part, always in the same place: `contexer` (guides and checks, never edits your code; when one of its
+  own agents works, its name, its model and "reads only"), the coding agent by its own name and model (its
+  tool calls are listed under it), and `chromium`. The header says the split before anything starts. With
+  `--plain` and `--verbose` a tool call carries the agent's name (`opencode > Edit src/app.js`). Events have an
+  `actor` (`contexer`, `coder`, `chromium`); no field was removed.
+- **A replay is shown check by check, with the browser that runs it (#234).** New events `browser` (name,
+  version, headless or not, address), `check-start` and `check-done`. The view marks each check as it ends and
+  draws a bar; a line that stays says `Chromium 131.0.6778.33 (headless) replays 7 checks at
+  http://127.0.0.1:5173`. `result.json`, the report and `contexer verify` name the browser and its version.
+  `--headed` on `run`, `verify` and `replay` opens the browser's window.
+- **`--attempts N` and `[agent] max_attempts` (#235).** The most attempts a run may take, the first build
+  included; the default is 3. `--rounds` and `max_repair_rounds` still work and mean the same limit less one.
+  Both forms at once are refused before anything starts. The header says `up to 3 attempts (1 build, then up
+  to 2 repairs)`.
+- **A mascot, and a name on every clock (#232).** In a terminal the block has a small face that follows the
+  run (watching, reading, proving, asleep when the model is silent, passed, failed) and every clock says what
+  it counts: `this step`, `this turn`, `this call`, `this replay`, `run`. Not drawn in a log, a pipe, `--plain`
+  or `--json`.
+
+### Changed
+
+- A lane or a header line that has no room for all it would say drops a whole part instead of cutting a word,
+  and the turn's counts are on a line of their own, so a terminal of 80 columns shows them whole.
+- The output of `--plain` changed where it names the agent: a tool call line is `opencode > Edit app.js`, and
+  what the agent said is `opencode: "..."`. A script that matched the bare line needs the prefix.
+
+### Fixed
+
+- **`contexer mcp` and `contexer hook stop` start faster (#236).** Each loaded every other command, and with
+  them LangChain and LangGraph, before it could answer. Started by a coding agent, each now registers only
+  itself, and the modules behind them import no model package. Measured on a laptop with 8 GB: `hook stop` in
+  an empty folder 2.8 s to 1.5 s, the MCP `initialize` 4.5 s to 2.8 s.
+
 ## 0.10.0 — 2026-12-08
 
 This release fixes five security problems found by an audit of 0.9.2. If you run the issue workflow, read the

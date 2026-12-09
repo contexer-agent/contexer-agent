@@ -12,6 +12,7 @@ The `contexer` command: parses arguments, calls the packages below, prints, sets
 | `test_cli.py` | `contexer test`: understand the goal, test the app, write the fix prompt. No coding agent, no app code changed |
 | `issue_cli.py` | `contexer issue`: `draft`, `build`, `event`, from a GitHub issue to a pull request |
 | `runview.py`, `term.py` | The live view of a run; the one terminal style (no boxes, colour only means something) |
+| `runblock.py`, `mascot.py` | The redrawn block: a lane for each actor; the mascot |
 | `runs_cli.py` | `contexer runs`, `show`, `prune`, `restore` |
 | `init_cli.py`, `setup_cli.py`, `doctor_cli.py` | `init`; `setup` and `models` (keys, models); `doctor` (what is missing and the fix) |
 | `update_cli.py` | `contexer update`: update this copy to the newest release on PyPI, by the way it was installed |
@@ -38,6 +39,8 @@ The `contexer` command: parses arguments, calls the packages below, prints, sets
   `term.escape`, never `rich.markup.escape` alone, and into a `Text` through `term.inert`: both show control
   characters as stand-ins (`␛`). The run view makes every event inert before it draws it.
 - Exit codes are part of the interface: changing one is a changelog entry.
+- The view says who acts: a tool call is drawn under the coding agent's name.
+- `mcp` and `hook` load no other command (`tests/test_import_weight.py`).
 - Only a person approves checks: at the `run` prompt (`run_approval.py`), with `contexer contract approve`, or
   with `/contexer approve` from someone with write access in the issue flow.
 - Tests replace names such as `run_cli.crew_model` and `test_cli.build_model`: a function moves only with
