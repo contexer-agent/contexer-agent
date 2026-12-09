@@ -8,6 +8,7 @@ recorded in ``docs/agentic/architecture.md`` §8.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 from langgraph.checkpoint.base import BaseCheckpointSaver
@@ -22,8 +23,20 @@ CHECKPOINT_FILE = "checkpoint.sqlite"
 
 
 def build_graph(ctx: RunContext, checkpointer: BaseCheckpointSaver[Any]) -> Any:
+    return _compile(make_nodes(ctx), checkpointer)
+
+
+def shape_only(checkpointer: BaseCheckpointSaver[Any]) -> Any:
+    """The loop with nothing behind its nodes: enough to ask a checkpoint which node is next, and no more."""
+
+    async def never(_state: LoopState) -> dict[str, Any]:
+        raise RuntimeError("this graph reads a checkpoint; it does not run")
+
+    return _compile({name: never for name in NODES}, checkpointer)
+
+
+def _compile(nodes: Mapping[str, Any], checkpointer: BaseCheckpointSaver[Any]) -> Any:
     graph = StateGraph(LoopState)
-    nodes = make_nodes(ctx)
     for name in NODES:
         graph.add_node(name, nodes[name])  # type: ignore[call-overload]
     graph.add_edge(START, "intent")

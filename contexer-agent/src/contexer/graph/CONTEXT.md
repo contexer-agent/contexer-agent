@@ -17,6 +17,8 @@ every node. Group: Runs (`docs/decisions/0004-where-code-lives.md`).
 | `context.py` | `RunContext`: the live objects (browser, dev server, agent, models) a checkpoint cannot hold |
 | `turn_events.py` | `TurnEvents`: a coding turn as events, and a line when the agent reports nothing |
 | `cut_off.py` | A coding turn that was cut off: `turn.json` (its session, kept while it runs), and continuing it on a resume |
+| `resume_point.py` | `resume_point()`: where a resume would continue a run from, for `contexer runs show` |
+
 ## Inputs
 
 - `controller/` for settings, prompts, scoring and the tamper guard; `crew/` for the agents and the budget.

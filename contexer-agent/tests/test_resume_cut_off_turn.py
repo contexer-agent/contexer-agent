@@ -12,10 +12,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from typer.testing import CliRunner
 
 from contexer.agents import ScriptedAgent
 from contexer.agents.base import AgentTurn, Progress, tell
 from contexer.checkpoint import ShadowRepo
+from contexer.cli import app as cli
 from contexer.controller import RunOutcome, RunSettings
 from contexer.graph import GraphController, ResumeError
 from tests.fakes import AgentScript, submit
@@ -363,3 +365,46 @@ async def test_a_stop_marker_that_does_not_name_the_runs_own_snapshot_is_not_res
 
     assert resumed.terminal == "succeeded", resumed.reason
     assert agent.sessions == [None] and agent.found == [{}]
+
+
+# -- `contexer runs show` says where a stopped run would continue from ------------------------------
+
+
+def _show(project: Path, run: str) -> str:
+    result = CliRunner().invoke(cli, ["runs", "show", run, "--dir", str(project)], env={"COLUMNS": "400"})
+    assert result.exit_code == 0, result.output
+    return " ".join(result.output.split())
+
+
+async def test_runs_show_says_a_cut_off_turn_would_be_continued_in_its_session(project: Path) -> None:
+    stopped = await _stop(project, _CutOff([]))
+    out = _show(project, stopped.run_id)
+    assert f"contexer run --resume {stopped.run_id}" in out
+    assert "continues attempt 1" in out and SESSION in out and "1 file" in out
+
+
+async def test_runs_show_says_a_turn_with_no_session_would_start_again(project: Path) -> None:
+    class _Silent(_CutOff):  # stuck before its agent had a session
+        async def run_turn(self, workdir: Path, prompt: str, **kwargs: Any) -> AgentTurn:
+            if len(self.prompts) + 1 != self.at:
+                return await super().run_turn(workdir, prompt, **kwargs)
+            self.started.set()
+            await asyncio.sleep(3600)
+            raise AssertionError("unreachable")
+
+    stopped = await _stop(project, _Silent([{"app.js": COUNT_BUG_JS}], at=2))
+    out = _show(project, stopped.run_id)
+    assert "starts attempt 2" in out and "again" in out and "attempt 1" in out
+
+
+async def test_runs_show_of_a_killed_run_says_where_it_would_continue(project: Path) -> None:
+    with pytest.raises(Killed):
+        await _graph(project, _CutOff([], killed=True)).run(contract(project))
+    [run_dir] = [p for p in (project / ".contexer" / "runs").iterdir() if (p / "checkpoint.sqlite").is_file()]
+    out = _show(project, run_dir.name)
+    assert "continues attempt 1" in out and SESSION in out
+
+
+async def test_runs_show_of_a_finished_run_says_nothing_about_resuming(project: Path) -> None:
+    done = await _graph(project, ScriptedAgent([{"app.js": GOOD_JS}])).run(contract(project))
+    assert "--resume" not in _show(project, done.run_id)
