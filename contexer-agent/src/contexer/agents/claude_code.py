@@ -25,10 +25,12 @@ import shutil
 import subprocess
 import threading
 import time
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 from contexer.agents.base import AgentTurn, CodingAgentAdapter, Progress, ProgressFn, SessionTotals, tell
+from contexer.agents.lean import Lean
 from contexer.procutil import AGENT_SESSION_PREFIXES, AGENT_SESSION_VARS, REPOSITORY_TOKENS, ProcessTree, spawn_tree
 
 DEFAULT_ALLOWED_TOOLS = (
@@ -73,6 +75,18 @@ _REPOSITORY_TOKENS = REPOSITORY_TOKENS
 
 _EDIT_TOOLS = {"Edit", "MultiEdit", "Write", "NotebookEdit"}
 
+# What a lean turn goes without (agents/lean.py): skills, sub-agents, the to-do list in both its forms, and
+# fetching a page. A bare tool name in --disallowedTools removes the tool from the model's context (the CLI
+# reference, https://code.claude.com/docs/en/cli-reference, read 2026-12-09; the flag is in `claude --help`
+# of 2.1.325, the names are from https://code.claude.com/docs/en/tools-reference and not from the help).
+LEAN_TOOLS = ("Skill", "Agent", "TodoWrite", "TaskCreate", "TaskGet", "TaskList", "TaskUpdate", "WebFetch")
+# `claude --help` (2.1.325): "Only use MCP servers from --mcp-config, ignoring all other MCP configurations".
+# Contexer passes no --mcp-config, so a lean turn has no MCP server. One switch for all of them: it cannot
+# keep some by name.
+NO_MCP_SERVERS = "--strict-mcp-config"
+# `claude --help` (2.1.325): "Disable all skills and commands".
+NO_SKILLS = "--disable-slash-commands"
+
 
 class ClaudeCodeAgent(CodingAgentAdapter):
     name = "claude-code"
@@ -99,7 +113,16 @@ class ClaudeCodeAgent(CodingAgentAdapter):
     def session_totals(self) -> SessionTotals:
         return self._totals
 
+    def go_lean(self, workdir: Path, keep_mcp: Sequence[str] = (), *, same_as: Lean | None = None) -> Lean:
+        """Every later turn is started without LEAN_TOOLS, without skills and, unless one is to be kept, without
+        MCP servers. The set is the same for every run, so ``same_as`` adds nothing here."""
+        keep = tuple(keep_mcp)
+        kept_all = "MCP servers stay on: Claude Code turns them off all at once or not at all, and [agent] keep_mcp names one to keep"
+        self.lean = Lean(tools=LEAN_TOOLS, every_mcp_server=not keep, kept_mcp_servers=keep, note=kept_all if keep else "")
+        return self.lean
+
     def argv(self, session_id: str | None, budget_usd: float | None) -> list[str]:
+        off = self.lean.tools if self.lean is not None else ()
         args = [
             self.executable,
             "-p",
@@ -109,10 +132,12 @@ class ClaudeCodeAgent(CodingAgentAdapter):
             "--permission-mode",
             "acceptEdits",
             "--allowedTools",
-            ",".join(self.allowed_tools),
+            ",".join(tool for tool in self.allowed_tools if tool not in off),
             "--disallowedTools",
-            ",".join(self.denied_tools),
+            ",".join((*self.denied_tools, *off)),  # Contexer's own denials first, unchanged
         ]
+        if self.lean is not None:
+            args += [NO_SKILLS, *([NO_MCP_SERVERS] if self.lean.every_mcp_server else [])]
         if self.model:
             args += ["--model", self.model]
         if session_id:

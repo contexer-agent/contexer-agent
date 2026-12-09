@@ -15,6 +15,7 @@ import re
 import shutil
 import socket
 import time
+from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -22,6 +23,8 @@ import httpx
 
 from contexer.agents.base import AgentTurn, CodingAgentAdapter, Progress, ProgressFn, span, tell
 from contexer.agents.claude_code import agent_env
+from contexer.agents.lean import Lean, nothing_off
+from contexer.agents.opencode_lean import LEAN_TOOLS, asked_for, lean_config, mcp_server_names
 from contexer.checkpoint.shadow import SECRET_FILES
 from contexer.opencode.adapter import OpenCodeAdapter
 from contexer.opencode.models import ExecutionStatus, OpenCodeExecutionResult, OpenCodePermission
@@ -70,6 +73,26 @@ class OpenCodeAgent(CodingAgentAdapter):
     def describe(self) -> str:
         return f"opencode ({self.provider}/{self.model_id})"
 
+    def go_lean(self, workdir: Path, keep_mcp: Sequence[str] = (), *, same_as: Lean | None = None) -> Lean:
+        """The server this run starts goes without LEAN_TOOLS and without the person's MCP servers, except
+        ``keep_mcp`` (agents/opencode_lean.py). Decided here, once: a server started again gets the same set."""
+        keep = tuple(keep_mcp)
+        if not self._own_server and _healthy(self.base_url):
+            # Its configuration was read when the person started it; nothing Contexer writes reaches it.
+            self.lean = nothing_off(self.name, keep, "the OpenCode server this run uses was not started by Contexer")
+            return self.lean
+        note = ""
+        if same_as is not None:
+            servers: tuple[str, ...] = same_as.mcp_servers
+        else:
+            exe = shutil.which("opencode")
+            listed = mcp_server_names(exe, Path(workdir), agent_env()) if exe else None
+            servers = tuple(name for name in listed or () if name not in keep)
+            if listed is None:
+                note = "MCP servers stay on: they could not be listed (`opencode debug config` did not answer)"
+        self.lean = Lean(tools=LEAN_TOOLS, mcp_servers=servers, kept_mcp_servers=keep, note=note)
+        return self.lean
+
     async def run_turn(
         self,
         workdir: Path,
@@ -83,6 +106,7 @@ class OpenCodeAgent(CodingAgentAdapter):
     ) -> AgentTurn:
         started = time.monotonic()
         tools = _ToolWatch(Path(workdir))
+        tools.off = frozenset(self.lean.tools) if self.lean is not None else frozenset()
         result: OpenCodeExecutionResult | None = None
         quiet = 0.0
         try:
@@ -184,7 +208,7 @@ class OpenCodeAgent(CodingAgentAdapter):
             if exe is None:
                 raise RuntimeError("the opencode CLI is not installed")
             port = self.base_url.rsplit(":", 1)[-1]
-            self._server = spawn_tree([exe, "serve", "--port", port], workdir, opencode_env(self.model))
+            self._server = spawn_tree([exe, "serve", "--port", port], workdir, opencode_env(self.model, self.lean))
             deadline = time.monotonic() + 60
             while not _healthy(self.base_url):
                 if self._server.poll() is not None or time.monotonic() > deadline:
@@ -291,11 +315,12 @@ def _for_a_run(given: Any) -> dict[str, Any]:
     return permission
 
 
-def opencode_env(model: str | None = None) -> dict[str, str]:
+def opencode_env(model: str | None = None, lean: Lean | None = None) -> dict[str, str]:
     """The environment for `opencode serve`: the agent environment, plus rules that deny edits under .contexer/
     and reading the project's secret files, and that refuse whatever OpenCode would ask a person.
     ``model`` is the ``provider/model`` the turns will ask for: an Azure deployment is described to OpenCode
-    here (:func:`_azure_provider`)."""
+    here (:func:`_azure_provider`). ``lean`` names the tools and MCP servers the server goes without
+    (agents/opencode_lean.py); the rules above are the same with it and without."""
     env = agent_env()
     raw = env.get("OPENCODE_CONFIG_CONTENT", "").strip()
     try:
@@ -316,6 +341,7 @@ def opencode_env(model: str | None = None) -> dict[str, str]:
     # server and never came back, so a one-line change took the whole turn. The work is proven in a
     # browser; the editor's diagnostics are not needed for that.
     config.setdefault("lsp", False)
+    lean_config(config, lean)
     azure = _azure_provider(model, env)
     providers = config.get("provider")
     providers = dict(providers) if isinstance(providers, dict) else {}
@@ -367,6 +393,9 @@ class _ToolWatch:
     writes its input, then ``running``, then ``completed`` or ``error``. The words in between are not
     stored, so a part that has begun and not ended is all that says the model is at work.
     """
+
+    # The tools a lean run turned off (agents/opencode_lean.py): a call that asks for one is said.
+    off: frozenset[str] = frozenset()
 
     def __init__(self, workdir: Path, interval: float = 2.0) -> None:
         self.workdir = workdir.resolve()
@@ -486,6 +515,9 @@ class _ToolWatch:
                         self._seen.add(key)
                         self.count += 1
                         tell(on_progress, self._call(part.tool or "tool", (part.state or {}).get("input") or {}, status == "running"))
+                        wanted = asked_for(part.tool or "", (part.state or {}).get("input") or {}, self.off)
+                        if wanted:  # the server answers such a call itself; this only says that it happened
+                            tell(on_progress, Progress("notice", _TURNED_OFF.format(tool=wanted)))
                 elif part.type == "reasoning":
                     thinking = thinking or unfinished
                 elif part.type == "text":
@@ -551,6 +583,8 @@ async def _stop(adapter: OpenCodeAdapter, session_id: str) -> None:
 # the turn goes on; a refusal without one ends the turn (1.4.3, permission/index.ts and session/processor.ts).
 REFUSAL = "Nobody is here to answer during this run, so this was refused. Work inside the project folder."
 _WAITED = "OpenCode was waiting for a permission nobody could give"
+# Said when the model calls a tool a lean run turned off. Nothing is done to the turn: this is the record.
+_TURNED_OFF = "OpenCode's model asked for {tool}, which this lean run turned off: the turn goes on without it"
 
 
 def _asked(request: OpenCodePermission) -> str:

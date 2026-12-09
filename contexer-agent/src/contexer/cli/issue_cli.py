@@ -231,6 +231,7 @@ def build(
     ),
     hand_over: Path | None = HandOverOption,
     allow_write_token: bool = AllowWriteTokenOption,
+    lean: bool | None = run_cli.LeanOption,
 ) -> None:
     """Approve the checks drafted on an issue in BY's name, build them, and open a pull request that closes it."""
     console = Console()
@@ -295,6 +296,7 @@ def build(
             switch_after = escalate_after_for(config.agent, repair_rounds)
         except EscalationRefused as exc:
             _stop(console, client, number, str(exc), 2, hand_over)
+        run_resources.lean_turn(agent, stronger, project, config.agent, lean)  # as `contexer run` does: once, before the first turn
         # Before anything is spent or approved, as `contexer run` does: a dollar limit that would count
         # unknown spend as 0 is refused, and the issue is told why.
         crew_budget = run_budget(config)
@@ -394,7 +396,8 @@ def event(
             _writers_only(project_dir.resolve(), number, who, hand_over)
         draft(number, project_dir, None, hand_over)
     else:
-        build(number, who, project_dir, agent_name, model, None, None, None, None, _said_at(payload), hand_over, allow_write_token)
+        # No --lean here: a build from an event is lean when the project's [agent] lean says so.
+        build(number, who, project_dir, agent_name, model, None, None, None, None, _said_at(payload), hand_over, allow_write_token, None)
 
 
 @issue_app.command("publish")

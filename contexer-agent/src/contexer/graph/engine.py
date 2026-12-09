@@ -124,7 +124,9 @@ class GraphController:
 
     def initial_state(self, ctx: RunContext, *, goal: str, contract_id: str, origin: str = "") -> LoopState:
         baseline = ctx.shadow.snapshot(f"{ctx.run.run_id}/0", "baseline")
+        lean = getattr(ctx.agent, "lean", None)
         return LoopState(
+            lean=lean.as_json() if lean is not None else None,
             run_id=ctx.run.run_id,
             goal=goal,
             goal_origin=origin,
