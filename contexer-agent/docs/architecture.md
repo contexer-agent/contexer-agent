@@ -811,7 +811,7 @@ when there are other approved contracts and no baseline yet, `plan` leads to
 | `approve` | Waits for a person (`interrupt`) unless the contract is approved at the hash the state holds | No |
 | `plan` | Before the first turn only: reads the project and adds a brief after the first instruction. Does nothing with no model, a spent budget or `--no-plan` | The Planner, when a model is configured |
 | `baseline` | Once, before the first turn, when there are other approved contracts: replays their checks on the project as found and keeps which passed and which failed. A run resumed after it does not replay them again | No |
-| `coder_turn` | One turn of the coding agent; before it, the wall-clock and budget limits | No |
+| `coder_turn` | One turn of the coding agent; before it, the wall-clock and budget limits. After a resume into a turn that was cut off, it continues that turn (see Resuming) | No |
 | `guard_snapshot` | Restores the files that define done if the agent touched them (`tampered`), snapshots the work | No |
 | `ensure_app` | Starts or refreshes the app | No |
 | `test` | Replays every approved check in Chromium | No |
@@ -1008,6 +1008,37 @@ when there are other approved contracts and no baseline yet, `plan` leads to
   `refs/contexer/<run>/before-resume`, the work tree is reset to the snapshot
   the next node expects, and the graph continues; a pending question is
   asked again.
+- **Resuming into a coding turn that was cut off** (`graph/cut_off.py`). A
+  node writes to the state only by returning, so a turn that never returned
+  left nothing in the checkpoint: not its session, not its files. The turn is
+  therefore written down while it runs: each adapter says the session a turn
+  runs in as soon as its agent has one (`agents/base.py: Progress("session")`),
+  and the run keeps it in `turn.json` beside the checkpoint (the attempt, the
+  adapter's name, the session id). When the next node is `coder_turn` and
+  `turn.json` is for that attempt and that adapter, `coder_turn` brings the
+  turn's files back (the `stopped` snapshot after an orderly stop, the files
+  as they were found after a kill), runs the tamper guard on them, and sends
+  one sentence in that session: the agent was interrupted, the files are as
+  it left them, finish. Both halves are one attempt: one snapshot, one diff.
+  `attempt-<n>/prompt.md` holds the instruction and that sentence.
+  The turn starts again from the last finished step, as a resume always did
+  before, and a line says why, when: the files were changed after an
+  orderly stop (code cannot tell whose they are); the brought-back files
+  changed what defines done (they are not kept in the project, and the
+  guard's files are put back); another adapter is resumed with; the agent
+  fails at once with no tool call and no file changed (the session is gone);
+  or the agent says it is in another session than the one asked for (it is
+  stopped at once: a new session knows nothing of the job). A turn whose
+  agent had not said a session starts again too, with no line: there is
+  nothing of it to continue. A correction given with the resume restates the
+  job and continues nothing. The stopped work stays restorable either way
+  (`contexer restore RUN --stopped` or `--before-resume`). `turn.json` and
+  `stopped.ref` are in a folder the
+  coding agent's shell can write to, so what is read from them is held to a
+  shape first: a session id that could read as an option is no session id,
+  and a stop marker must name the run's own `stopped` snapshot.
+  `contexer runs show RUN` says which of the two a resume would do
+  (`graph/resume_point.py`); it reads the checkpoint and changes nothing.
 - **Not built.** The Tester does not explore inside the loop: `test` replays
   approved checks only.
 
@@ -1309,6 +1340,27 @@ denied in the configuration.
 | Codex (`codex_agent.py`) | `codex exec --json --skip-git-repo-check --sandbox workspace-write --config approval_policy="never" --config sandbox_workspace_write.network_access=true --cd <dir> [--model] -`, and `resume <thread_id> -` for repairs. Only `turn.completed` / `turn.failed` end a turn. Codex reports no cost, so `--budget` does not apply |
 | OpenCode (`opencode_agent.py`) | Talks to `opencode serve` over HTTP (its own server on a free port for each run; `OPENCODE_SERVER_URL` names one to use instead), starting it if `/global/health` does not answer (60 s). A session per run; tool calls are polled every 2 s for progress. The server is started with `OPENCODE_CONFIG_CONTENT` carrying `permission.edit` rules that deny `.contexer/**` and rules that refuse whatever OpenCode would ask a person (above), added to any config the user passes (checked live on OpenCode 1.4.3; a shell command can still write there, which the tamper guard catches). On a timeout, a silence longer than `silence_timeout` or Ctrl+C the session is aborted. The model is chosen in `opencode_model.py`: the one that was named (`--model`, `[agent] model`, what setup saved, `OPENCODE_MODEL_ID` with `OPENCODE_MODEL_PROVIDER`), else Contexer's own provider and model when OpenCode knows the provider, else `openrouter/nvidia/nemotron-3-ultra-550b-a55b:free` with an `OPENROUTER_API_KEY`. With none of these the adapter is not built (`NoCodingModel`) and `contexer run` is refused before anything is drafted: OpenCode's own free models answer nothing to a program, so there is no default behind them |
 | Scripted (`scripted.py`) | Applies queued file writes per turn (`None` deletes). `--agent scripted --model turns.json` reads them from a JSON list; used by tests and to try a setup without a model |
+
+When each adapter says the session a turn runs in (`Progress("session")`),
+which is what a resume into a cut-off turn continues (§9, Resuming):
+
+| Adapter | Says its session | What a resume into a cut-off turn sends |
+| --- | --- | --- |
+| Claude Code | At the stream's first line (`system` / `init`), before the model has answered | `claude -p --resume <session>` with the one sentence on stdin |
+| Codex | At `thread.started`, the first event of `codex exec --json` | `codex exec resume <thread_id> -` with the one sentence on stdin |
+| OpenCode | As soon as the session is created, before the prompt is sent (a continued session: before the prompt too) | The one sentence to the same session id, on the server the resumed run starts. A session that server does not have fails the turn before any call (tested against a scripted server) |
+| Scripted | Before its writes | The next queued turn, in the session asked for |
+
+The rules for giving up are the same for all of them and are code, not what
+an agent prints: a turn that fails with no tool call and no file changed, or
+a session id other than the one asked for. The second is strict: a version
+of an agent that gives a continued session a new id is stopped and its turn
+started again, with the line that says so.
+
+Not tried against the real agents: that each of them still has a session
+whose turn was killed, that it picks the work up from the one sentence, and
+what each does for a session it no longer has. The tests script those cases
+with the scripted agent (`tests/test_resume_cut_off_turn.py`).
 
 Claude Code and Codex run in a worker thread; on cancellation the tree is
 killed so the thread (and Python's executor shutdown) does not wait for the
@@ -1933,6 +1985,11 @@ checks/<contract>/     per-check screenshots (and traces when kept)
 attempt-<n>/           contexer run: the same, per attempt (plus run-result.json, and prompt.md:
                        what the coding agent was sent, secrets masked; it can quote the app's pages)
 checkpoint.sqlite      contexer run: the state after every node; what --resume reads
+turn.json              contexer run: the coding turn under way (attempt, adapter, the agent's session id),
+                       written when the agent says its session and removed when the turn ends; left by a
+                       stop or a kill, and then a resume reads it once and removes it
+stopped.ref            contexer run: the snapshot of the unfinished work of a run stopped in order;
+                       a resume reads it once and removes it
 agents/<name>.jsonl    one transcript per Contexer agent (crew/), secrets masked
 trace.jsonl            every run event, model call and tool call in order; no prompts or page content,
                        but one line of each thing the coding agent said (secrets masked)

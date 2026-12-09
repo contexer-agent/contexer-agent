@@ -167,7 +167,43 @@ async def test_a_turn_says_how_many_tokens_it_used_and_a_repair_turn_only_its_ow
     seen: list[Progress] = []
     turn = await agent.run_turn(tmp_path, "Fix the failing checks", session_id="ses_1", on_progress=TurnWatcher(seen.append))
     assert turn.status == "completed" and turn.tokens == 1200
-    assert seen == [Progress("note", "OpenCode session ses_1 working"), Progress("message", "Fixed the count."), Progress("usage", tokens=1200)]
+    assert seen == [
+        Progress("session", session_id="ses_1"),
+        Progress("note", "OpenCode session ses_1 working"),
+        Progress("message", "Fixed the count."),
+        Progress("usage", tokens=1200),
+    ]
+
+
+async def test_a_new_session_is_said_before_the_prompt_is_sent(tmp_path: Path) -> None:
+    """Issue 238: a turn that is cut off returns nothing, so the session is said while the turn is under way."""
+    agent = OpenCodeAgent(model="azure/gpt-5.4", start_server=False)
+    fake = _FakeAdapter(tmp_path)
+    seen: list[Progress] = []
+    known_when_sent: list[bool] = []
+
+    async def send_prompt(session_id: str, prompt: str, wait: bool, timeout: float) -> OpenCodeExecutionResult:
+        known_when_sent.append(Progress("session", session_id=session_id) in seen)
+        return OpenCodeExecutionResult(session_id=session_id, status=ExecutionStatus.COMPLETED, response_text="Done")
+
+    fake.send_prompt = send_prompt  # type: ignore[method-assign]
+    agent._ensure_server = lambda workdir: fake  # type: ignore[method-assign]
+    turn = await agent.run_turn(tmp_path, "Add delete buttons", on_progress=TurnWatcher(seen.append))
+    assert turn.session_id == "ses_1" and known_when_sent == [True]
+
+
+async def test_a_session_the_server_does_not_have_is_a_failed_turn_with_no_call(tmp_path: Path) -> None:
+    """What a resumed run takes as "this session cannot be continued" (graph/cut_off.py): failed, and nothing done."""
+    agent = OpenCodeAgent(model="azure/gpt-5.4", start_server=False)
+    fake = _FakeAdapter(tmp_path)
+
+    async def get_messages(session_id: str) -> list[OpenCodeMessage]:
+        raise RuntimeError(f"Session not found: {session_id}")
+
+    fake.get_messages = get_messages  # type: ignore[method-assign]
+    agent._ensure_server = lambda workdir: fake  # type: ignore[method-assign]
+    turn = await agent.run_turn(tmp_path, "Carry on", session_id="ses_gone")
+    assert turn.status == "failed" and turn.tool_calls == 0 and "Session not found" in (turn.error or "")
 
 
 def test_an_openrouter_key_picks_a_model_that_works_headless(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

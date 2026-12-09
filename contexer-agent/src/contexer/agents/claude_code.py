@@ -252,6 +252,9 @@ def _handle_event(event: dict[str, Any], state: _StreamState, on_progress: Progr
     kind = event.get("type")
     if kind == "system" and event.get("subtype") == "init":
         state.session_id = event.get("session_id") or state.session_id
+        if state.session_id:
+            # The first line of the stream. Said now: a turn that is cut off has no `result` to say it (issue 238).
+            tell(on_progress, Progress("session", session_id=str(state.session_id)))
     elif kind == "assistant":
         message = event.get("message") or {}
         for block in message.get("content") or []:

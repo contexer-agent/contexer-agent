@@ -427,20 +427,26 @@ def show(
     project = Path(given).resolve()
     # The name is checked before it is joined to a path: a run is never named by a path.
     data = _load(project / CONTEXER_DIR / RUNS_DIR / run / "run.json") if _RUN_ID.fullmatch(run) else None
-    if data is None:
+    # A run that was killed wrote no run.json; its checkpoint is what is left, and what a resume reads.
+    resumes = _resume_line(project, run, data) if _RUN_ID.fullmatch(run) and not diff else ""
+    if data is None and not resumes:
         _stop(console, f"No agent run named {escape(run)} in this project. `contexer runs` lists them.")
-    assert data is not None
+    data = data or {}
     attempts = [row for row in data.get("attempts") or [] if isinstance(row, dict)]
     if not diff:
         if attempt is not None:
             _stop(console, f"`--attempt` goes with `--diff`: `contexer runs show {run} --diff --attempt {attempt}`.")
-        term.header(console, "runs show", f"{run} · {data.get('terminal', '')}")
-        if not attempts:
+        term.header(console, "runs show", f"{run} · {data.get('terminal') or 'no outcome written'}")
+        if not data:
+            console.print("  [dim]The run is still going, or was ended before it could write an outcome.[/]")
+        elif not attempts:
             console.print("  [dim]The run made no attempt.[/]")
-            return
         folder = project / CONTEXER_DIR / RUNS_DIR / run
         term.fields(console, [(str(row.get("n", "")), escape(_attempt_line(row, folder))) for row in attempts])
-        console.print(f"[dim]`contexer runs show {run} --diff` prints the change of the run; add `--attempt N` for one attempt.[/]")
+        if resumes:
+            term.note(console, "info", escape(resumes if data else f"If it is not running: {resumes}"))
+        if attempts:
+            console.print(f"[dim]`contexer runs show {run} --diff` prints the change of the run; add `--attempt N` for one attempt.[/]")
         return
     if attempt is None:
         text = str(data.get("diff") or "")
@@ -450,6 +456,15 @@ def show(
         console.print("[dim]" + ("This attempt changed no file." if attempt is not None else "This run changed no file.") + "[/]")
         return
     _print_diff(console, text)
+
+
+def _resume_line(project: Path, run: str, data: dict[str, Any] | None) -> str:
+    """Where `contexer run --resume` would continue this run from; '' for a run that reached its own end."""
+    if data is not None and data.get("terminal") not in ("cancelled", "internal_error"):
+        return ""
+    from contexer.graph.resume_point import resume_point  # the graph and its checkpoint, only when asked
+
+    return resume_point(project, run)
 
 
 def _stop(console: Console, sentence: str) -> None:

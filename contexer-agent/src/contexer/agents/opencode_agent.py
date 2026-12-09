@@ -92,6 +92,8 @@ class OpenCodeAgent(CodingAgentAdapter):
                 session_id = session.id
             else:
                 await tools.poll(adapter, session_id, None, count=False)  # earlier turns' calls are not this turn's
+            # The session exists on the server before the prompt is sent, and outlives this process (issue 238).
+            tell(on_progress, Progress("session", session_id=session_id))
             tell(on_progress, Progress("note", f"OpenCode session {session_id} working"))
             # The message endpoint answers only when the turn ends; report what the session gains as it happens.
             # The watcher ends on its own only when the session has gained nothing for `silence_timeout`.

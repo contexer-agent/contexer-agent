@@ -72,7 +72,7 @@ The same groups as `contexer --help`:
 | `contexer contract approve ID` | Lock a contract at its current content (sha256). Any later edit needs re-approval |
 | `contexer contract remove ID` | Delete a contract of the project. A draft is removed at once; one that was approved is asked about first (`--yes` does not ask) |
 | `contexer runs` | Recent runs with outcome, check counts and report paths. `--stats` adds up how the agent runs ended and what they cost, and the tokens Contexer's own agents used with the share of the input a provider read from its cache; `--stats --by model` adds a row per model Contexer's own agents called, counted from each run's `trace.jsonl`, with the same share; `--json` prints the list or the numbers as JSON |
-| `contexer runs show RUN` | The attempts of one agent run. `--diff` prints what the run changed, `--diff --attempt N` what one attempt changed; coloured and paged in a terminal, a plain diff into a pipe |
+| `contexer runs show RUN` | The attempts of one agent run, and for a stopped run where `--resume` would continue from. `--diff` prints what the run changed, `--diff --attempt N` what one attempt changed; coloured and paged in a terminal, a plain diff into a pipe |
 | `contexer runs prune --keep N` | Remove all but the newest N run folders (20 by default) and their snapshots. Lists them with sizes and asks first; `--dry-run` only lists, `--yes` does not ask. A stopped run that can still be resumed is kept unless `--include-unfinished` is given |
 | `contexer restore RUN --attempt N` / `--stopped` / `--undo` | Put the files back to a snapshot a run took |
 | `contexer mcp` | Serve the approved checks to the coding agent you already work in, over MCP (see below) |

@@ -31,6 +31,8 @@ Group: Agents (`docs/decisions/0004-where-code-lives.md`).
   Contexer's checks and the diff from Contexer's snapshots.
 - Only these adapters let a model edit the user's project; Contexer's own agents (`crew/`) never do.
 - A new adapter implements `CodingAgentAdapter`; the same interface serves all of them.
+- An adapter says the session a turn runs in as soon as its agent has one (`Progress("session")`), not only in
+  the `AgentTurn`: a turn that is cut off returns nothing, and a resumed run continues the session it was told of.
 - OpenCode has no default model behind a person's choice: with none set, the adapter is not built and the
   command says what to set.
 
