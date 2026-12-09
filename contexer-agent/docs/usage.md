@@ -124,13 +124,34 @@ take no time.)
 <img src="img/run-repair.svg" alt="a contexer run where one check fails, the agent repairs it, and the second attempt passes" width="760">
 
 While the coding agent works, the lines under its lane show what it is
-doing, from the agent's own events: its counts so far (tool calls, files
-changed, and tokens when the agent reports them), its last tool calls with
+doing, from the agent's own events: its counts so far (tool calls and files
+changed), its tokens when the agent reports them, its last tool calls with
 the one it is at marked (`› Run npm test`), and the last thing it said in
 quotes. When it has sent nothing for half a minute the block says so
 (`no answer from <model> for 2m 10s`), as a warning after three minutes.
-When the turn ends one line stays: `1 file changed · 5 tool calls · 12.4k
-tokens · 1m 16s · $1.06`.
+When the turn ends two lines stay: `1 file changed · 5 tool calls · 1m 16s ·
+$1.06`, and under it the turn's tokens.
+
+The tokens are said by what they are paid as, on a line of their own:
+
+```
+      56.5k tokens in, 108.0k more from cache, 1.0k out, 6 model calls
+```
+
+`in` is what was sent to the model fresh and is paid in full. `more from
+cache` is input the provider read from its cache: it is beside what went in,
+not part of it, and costs a fraction where the provider has a cached rate.
+`out` is what the model wrote, its reasoning included. `model calls` is how
+many requests the turn made; every one of them sends the agent's whole
+context again, which is why a turn of 6 calls reads so much from the cache.
+Added up, the turn above is 165.6k tokens, the one figure a run showed
+before, for 56.5k sent fresh and 1.0k written. A part the agent does not
+report is left out, never shown as 0: Codex does not say its model calls, and
+an agent that says one figure is shown as `12.4k tokens` beside the counts,
+as before. The summary of a run has the same line for all its coding turns
+(`Coding agent`), `contexer runs show <run>` has it for each attempt, and
+`contexer runs --stats` adds it up over the project's runs, in whole numbers.
+(The picture further up was drawn before this: it still has the one figure.)
 
 `--verbose` keeps every tool call of the agent in the output. `--json`
 prints the run as one event per line instead, for CI and other tools.
