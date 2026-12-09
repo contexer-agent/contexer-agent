@@ -23,9 +23,32 @@
   run (watching, reading, proving, asleep when the model is silent, passed, failed) and every clock says what
   it counts: `this step`, `this turn`, `this call`, `this replay`, `run`. Not drawn in a log, a pipe, `--plain`
   or `--json`.
+- **Inside a coding agent, a replay says what it is doing (#237).** `contexer_verify` sends MCP progress
+  notifications to a client that asks for them: that the replay begins and how many checks it has, the app's
+  address, the browser and its version, then each check as it ends. A client that sends no progress token gets
+  what it got before. In OpenCode the plugin first shows one line without starting the model (`Contexer is
+  replaying 7 approved checks in Chromium`), once for each replay; run `contexer init --agent opencode` again to
+  bring the plugin up to date. Claude Code and Codex read a hook's output only when it ends, so nothing can be
+  said to them before the answer. The verdict an agent reads names the browser and its version.
+- **`[hook] max_blocks` in `contexer.toml` (#237).** How many times in a row the stop hook keeps an agent
+  working while a check fails; the default is 3, and 0 only reports. `--max-blocks` on the command wins.
+- **`contexer run --resume` continues a coding turn that was cut off (#238).** Each adapter says its session as
+  soon as it has one, and the run keeps it in `turn.json` beside the checkpoint while the turn runs. On a
+  resume the turn's files are put back, the tamper guard looks at them, and the agent is told in the same
+  session, in one sentence, that it was interrupted and should finish. The turn starts again from the last
+  finished step, and a line says why, when the session is gone or the agent opens another one, when files were
+  changed after the stop, when another `--agent` is used, or when the unfinished work had changed what defines
+  done. `contexer runs show RUN` says where a stopped run would continue from. Not yet tried with a live agent.
 
 ### Changed
 
+- `contexer hook stop --agent opencode` prints one line `{"note": ...}` before its answer when it replays. The
+  answer is still the last line; a script that read the whole output as one object must read the last line.
+- When the app did not start, the stop hook says "Contexer could not replay the approved checks" instead of
+  saying they were replayed in a real browser.
+- What a resume reads from the run folder is held to a shape before it is used: a session id that could read
+  as an option of the agent's command line is not a session id, and a stop marker must name the run's own
+  `stopped` snapshot (#238).
 - A lane or a header line that has no room for all it would say drops a whole part instead of cutting a word,
   and the turn's counts are on a line of their own, so a terminal of 80 columns shows them whole.
 - The output of `--plain` changed where it names the agent: a tool call line is `opencode > Edit app.js`, and
@@ -37,6 +60,12 @@
   them LangChain and LangGraph, before it could answer. Started by a coding agent, each now registers only
   itself, and the modules behind them import no model package. Measured on a laptop with 8 GB: `hook stop` in
   an empty folder 2.8 s to 1.5 s, the MCP `initialize` 4.5 s to 2.8 s.
+- The block that is redrawn during a run is always at least one row shorter than the terminal. In a terminal
+  of about 14 rows or fewer it could be as tall as the screen, and a stop or a question in the middle of a turn
+  then left its top rows above the lines that stay. Where there is no room the checks go first, then the older
+  lines under the lane that works, then the mascot; the three lanes go last (refs #239).
+- The last event of a run takes the block away for good; it was started once more and stood until the command
+  stopped it again (refs #239).
 
 ## 0.10.0 — 2026-12-08
 
