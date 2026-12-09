@@ -132,6 +132,29 @@ def test_what_a_sign_in_types_is_never_quoted(tmp_path: Path) -> None:
     assert "valeu" in said and "hunter2" not in said
 
 
+# -- [hook]: how long the stop hook keeps an agent working (issue 237) ---------------------------------
+
+
+def test_the_cap_of_the_stop_hook_is_a_setting_and_is_three_when_unset(tmp_path: Path) -> None:
+    from contexer.integrations.stop_hook import MAX_BLOCKS
+
+    assert load_project_config(tmp_path).hook.max_blocks == MAX_BLOCKS == 3  # one default, said in two places
+    (tmp_path / "contexer.toml").write_text("[hook]\nmax_blocks = 5\n", encoding="utf-8")
+    assert load_project_config(tmp_path).hook.max_blocks == 5
+    (tmp_path / "contexer.toml").write_text("[hook]\nmax_blocks = 0\n", encoding="utf-8")
+    assert load_project_config(tmp_path).hook.max_blocks == 0  # never keep the agent working: only report
+
+
+@pytest.mark.parametrize("value", ["-1", "true", "2.5", '"3"'])
+def test_a_cap_that_is_not_a_count_is_refused(tmp_path: Path, value: str) -> None:
+    assert "[hook] max_blocks" in _refusal(tmp_path, f"[hook]\nmax_blocks = {value}\n")
+
+
+def test_the_cap_written_where_it_does_not_belong_is_pointed_to_its_section(tmp_path: Path) -> None:
+    assert "[agent] max_blocks is not a setting; did you mean [hook] max_blocks?" in _refusal(tmp_path, "[agent]\nmax_blocks = 2\n")
+    assert "[hook] max_block is not a setting; did you mean max_blocks?" in _refusal(tmp_path, "[hook]\nmax_block = 2\n")
+
+
 # -- what must still load -------------------------------------------------------------------------
 
 

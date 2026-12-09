@@ -375,3 +375,57 @@ def test_a_verify_of_one_contract_out_of_several_does_not_excuse_the_stop(projec
     answer_stop(project, {"session_id": "s1"}, make_runner=fast_runner)
 
     assert _runs(project) == runs_before + 2  # the hook replayed: only part of what defines done was proven
+
+
+# -- how many times in a row: --max-blocks, or [hook] max_blocks in contexer.toml ----------------------
+
+
+def _fast(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The command's own replays, with the short waits the other tests use."""
+    from contexer.integrations import stop_hook
+
+    monkeypatch.setattr(stop_hook, "_default_runner", fast_runner)
+
+
+def _stop(project: Path, *flags: str) -> dict[str, str]:
+    result = CliRunner().invoke(app, ["hook", "stop", "--dir", str(project), *flags], input=json.dumps({"session_id": "s1"}))
+    assert result.exit_code == 0, result.output
+    return json.loads(result.stdout)
+
+
+def test_the_cap_can_be_set_in_contexer_toml(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _fast(monkeypatch)
+    (project / "contexer.toml").write_text("[hook]\nmax_blocks = 1\n", encoding="utf-8")
+    _break(project)
+
+    first, second = _stop(project), _stop(project)
+
+    assert first["decision"] == "block" and "try 1 of 1" in first["reason"]
+    assert "decision" not in second  # the stop goes through after the one try the file allows
+    assert "after 1 try in a row" in second["systemMessage"] and "NOT proven" in second["systemMessage"]
+
+
+def test_the_flag_wins_over_contexer_toml(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _fast(monkeypatch)
+    (project / "contexer.toml").write_text("[hook]\nmax_blocks = 1\n", encoding="utf-8")
+    _break(project)
+
+    assert "try 1 of 2" in _stop(project, "--max-blocks", "2")["reason"]
+
+
+def test_with_neither_the_cap_is_three(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _fast(monkeypatch)
+    _break(project)
+
+    assert MAX_BLOCKS == 3 and "try 1 of 3" in _stop(project)["reason"]
+
+
+def test_a_contexer_toml_that_cannot_be_read_does_not_break_the_hook(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _fast(monkeypatch)
+    (project / "contexer.toml").write_text("[hook]\nmax_block = 1\n", encoding="utf-8")  # misspelt
+    _break(project)
+
+    told = _stop(project)
+
+    # The replay says what is wrong with the file, as every replay does; the cap is the default meanwhile.
+    assert told["decision"] == "block" and "try 1 of 3" in told["reason"] and "max_block" in told["reason"]

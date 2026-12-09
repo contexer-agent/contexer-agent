@@ -105,9 +105,13 @@ OUTPUTS: dict[str, Callable[[StopAnswer], str]] = {"claude-code": claude_code_ou
 
 
 def main(
-    raw: str, project_dir: str | Path | None, *, cwd_from_env: str = "", max_blocks: int = MAX_BLOCKS, agent: str = "claude-code"
+    raw: str, project_dir: str | Path | None, *, cwd_from_env: str = "", max_blocks: int | None = None, agent: str = "claude-code"
 ) -> str:
-    """The whole command: read the harness's JSON, decide, return what to print in ``agent``'s shape. Never raises."""
+    """The whole command: read the harness's JSON, decide, return what to print in ``agent``'s shape. Never raises.
+
+    ``max_blocks`` is the flag; without it the cap is ``[hook] max_blocks`` in the project's ``contexer.toml``,
+    else ``MAX_BLOCKS``.
+    """
     output = OUTPUTS.get(agent, claude_code_output)
     try:
         try:
@@ -120,7 +124,8 @@ def main(
         from contexer.config.project import load_project_env
 
         load_project_env(project)  # what `[auth]` names: test accounts for the sign-in
-        return output(answer_stop(project, payload, max_blocks=max_blocks))
+        cap = max_blocks if max_blocks is not None else _configured_blocks(project)
+        return output(answer_stop(project, payload, max_blocks=cap))
     except Exception as exc:  # noqa: BLE001 - a hook that breaks must not trap the agent
         from contexer.llm.chat import clean_error
 
@@ -154,6 +159,16 @@ def record_pass(project: Path, fingerprint: str) -> None:
 
 def _default_runner() -> CheckRunner:
     return CheckRunner(trace="on-failure")
+
+
+def _configured_blocks(project: Path) -> int:
+    """``[hook] max_blocks`` of the project. The default when its ``contexer.toml`` cannot be used: the replay says why."""
+    from contexer.config.project import ProjectConfigError, load_project_config
+
+    try:
+        return load_project_config(project).hook.max_blocks
+    except ProjectConfigError:
+        return MAX_BLOCKS
 
 
 def _decide(project: Path, approved: list[Contract], session: str, max_blocks: int, make_runner: Callable[[], CheckRunner]) -> StopAnswer:

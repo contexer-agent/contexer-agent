@@ -19,7 +19,12 @@ def _hooks() -> None:
 @hook_app.command("stop")
 def stop(
     project_dir: Path | None = typer.Option(None, "--dir", "-d", help="Project directory. Default: where the agent works.", file_okay=False),
-    max_blocks: int = typer.Option(3, "--max-blocks", min=0, help="How many times in a row the agent is kept working before the stop goes through."),
+    max_blocks: int | None = typer.Option(
+        None,
+        "--max-blocks",
+        min=0,
+        help="How many times in a row the agent is kept working before the stop goes through. Default: [hook] max_blocks in contexer.toml, else 3.",
+    ),
     agent: str = typer.Option(
         "claude-code", "--agent", help="Whose shape to answer in: claude-code and codex (a hook decision) or opencode (for Contexer's plugin)."
     ),
