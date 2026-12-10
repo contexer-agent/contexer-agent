@@ -129,13 +129,6 @@ def test_counting_what_was_left_out_is_bounded_too(tmp_path: Path, asked: dict[s
     assert len(answer) == 21 and f"at least {readtools._MAX_COUNTED:,} more" in answer[-1]
 
 
-# -- a path that is not there, and a pattern searched as text (#247, #244) -----------------------
-#
-# Recorded on a real repository: `grep` on AGENTS.md, CLAUDE.md and src/worker/parsing, none of which
-# was there, answered "No match for '...'", which reads as "the file is there and does not say this".
-# `formatDate|export function` and `route\(` sent with regex false got the same answer.
-
-
 def test_a_regular_expression_gets_its_whole_limit_however_long_its_process_takes_to_start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Seen on a laptop running three test processes at once: `tot.l` answered "ran into the limit of 2 seconds".
 
@@ -147,6 +140,13 @@ def test_a_regular_expression_gets_its_whole_limit_however_long_its_process_take
     monkeypatch.setattr(readtools, "_REGEX_CHILD", slow_start + readtools._REGEX_CHILD)
 
     assert _tool(tmp_path, "grep").invoke({"pattern": "tot.l", "regex": True}) == "app.js:1: const total = 1;"
+
+
+# -- a path that is not there, and a pattern searched as text (#247, #244) -----------------------
+#
+# Recorded on a real repository: `grep` on AGENTS.md, CLAUDE.md and src/worker/parsing, none of which
+# was there, answered "No match for '...'", which reads as "the file is there and does not say this".
+# `formatDate|export function` and `route\(` sent with regex false got the same answer.
 
 
 def _project(root: Path) -> Path:
