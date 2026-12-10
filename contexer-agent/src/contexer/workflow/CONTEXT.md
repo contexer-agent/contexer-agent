@@ -16,7 +16,7 @@ Turns a goal into acceptance criteria with checks, and describes the project the
 
 - A goal, a model from `llm/`, and the project folder.
 - `verification/` for the check language, `contract/coverage.py` for the hollow-check tests, and
-  `checkpoint/shadow.py` for which files are secret or tool leftovers.
+  `secretfiles.py` for which files are secret, `checkpoint/shadow.py` for tool leftovers.
 
 ## Outputs
 

@@ -12,7 +12,7 @@ exceptions). Do not add an import that goes up it: move what is needed down inst
 | Agents | `crew/`, `agents/`, `opencode/` | Contexer's own read-only agents, and the adapters that start a coding agent |
 | Proof | `verification/`, `gate/`, `browser/`, `observer/`, `appserver/`, `workflow/` | Start the app, replay checks in a browser, turn verdicts into a decision |
 | Records | `contract/`, `intent/`, `skills/`, `evidence/`, `checkpoint/` | What is kept in a project: contracts, intent, run folders, snapshots |
-| Base | `llm/`, `config/`, `procutil.py`, `procwatch.py`, `riskscan.py` | Model providers, settings and helpers |
+| Base | `llm/`, `config/`, `procutil.py`, `procwatch.py`, `riskscan.py`, `secretfiles.py` | Model providers, settings and helpers |
 
 ## Where a task usually starts
 
@@ -40,3 +40,4 @@ exceptions). Do not add an import that goes up it: move what is needed down inst
 | `procutil.py` | Starting and ending process trees, Ctrl+C and signal handling, leaving the terminal |
 | `procwatch.py` | The watcher that ends Contexer's process trees once Contexer is gone, SIGKILL included |
 | `riskscan.py` | A look at the project before a coding agent works in it: what could leak into a commit |
+| `secretfiles.py` | `is_secret_file`: the one rule for which files hold secrets, asked by every place that keeps one out |

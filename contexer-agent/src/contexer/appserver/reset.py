@@ -19,10 +19,12 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from contexer.appserver.detect import shell_argv
-from contexer.checkpoint.shadow import left_out
+from contexer.checkpoint.shadow import ignored_by_git, left_out
 from contexer.procutil import ProcessTree, child_env, run_tree
 
 RESET_TIMEOUT_SECONDS = 120.0
+# Files the command names that are left out are named, this many of them.
+_MAX_LEFT_OUT = 5
 
 
 def reset_command(template: str, url: str) -> str:
@@ -48,8 +50,9 @@ def starting_data(project: Path, template: str | None, data: Mapping[str, str] |
     Seen in a field test: the goal quoted sentences with the values of the seeded test account
     ("HbA1c of 6.1 % ..."), the seed file was named in ``[app] reset``, and the Intent agent, never shown
     it, wrote the sentences as templates no check could expect. A word of the command is read as a file
-    only when it is an existing file under the project, and never when the snapshots leave it out as a
-    secret or as local data (``.env``, ``*.db``; ``checkpoint/shadow.py``). The command is not run here.
+    only when it is an existing file under the project, and never when it holds secrets or local data
+    (``.env.development``, ``*.db``; ``checkpoint/shadow.py: left_out``) or git ignores it: such a file is
+    named as left out, and none of it is shown (#228). The command is not run here.
     """
     command = (template or "").strip()
     named = {name: text.strip() for name, text in (data or {}).items() if text.strip()}
@@ -81,7 +84,12 @@ def starting_data(project: Path, template: str | None, data: Mapping[str, str] |
 def _file_parts(project: Path, command: str, left: list[int]) -> list[str]:
     """The files ``command`` names, as lines to show; ``left[0]`` is the file text that may still be shown."""
     parts: list[str] = []
-    for name, path in _named_files(project, command)[:START_DATA_FILES]:
+    named, kept_out = _named_files(project, command)
+    if kept_out:
+        # Said, so the Intent agent does not take the data for missing; never a word of what is in them.
+        shown = ", ".join(kept_out[:_MAX_LEFT_OUT]) + (f" and {len(kept_out) - _MAX_LEFT_OUT} more" if len(kept_out) > _MAX_LEFT_OUT else "")
+        parts += ["", f"The command also names {shown}, left out here: a secret, local data or a file git ignores is never shown."]
+    for name, path in named[:START_DATA_FILES]:
         try:
             text = path.read_bytes().decode("utf-8", errors="replace")
         except OSError:
@@ -105,10 +113,12 @@ def unknown_data(name: str, defined: Iterable[str]) -> str:
     return f'the project has no starting data named "{name}" under [app.data] in contexer.toml ({has})'
 
 
-def _named_files(project: Path, command: str) -> list[tuple[str, Path]]:
-    """The words of ``command`` that are files inside ``project``, as (path in the project, file)."""
+def _named_files(project: Path, command: str) -> tuple[list[tuple[str, Path]], list[str]]:
+    """The words of ``command`` that are files inside ``project``: those that may be shown, as (path in the
+    project, file), and the paths of those that may not (``left_out``, or ignored by git)."""
     root = project.resolve()
     found: dict[str, Path] = {}
+    kept_out: list[str] = []
     for word in _WORD.findall(command):
         if ":" in word[2:]:  # past a drive letter a colon names a stream of a file on Windows, or it is no path
             continue
@@ -120,9 +130,13 @@ def _named_files(project: Path, command: str) -> list[tuple[str, Path]]:
         if not inside:
             continue
         name = path.relative_to(root).as_posix()
-        if not left_out(name):
+        if left_out(name):
+            kept_out.append(name)
+        else:
             found.setdefault(name, path)
-    return list(found.items())
+    ignored = ignored_by_git(root, list(found))  # `.env.test` by another name, a local export of real data
+    kept_out += [name for name in found if name in ignored]
+    return [(name, path) for name, path in found.items() if name not in ignored], list(dict.fromkeys(kept_out))
 
 
 def run_reset(

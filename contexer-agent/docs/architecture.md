@@ -230,9 +230,11 @@ whole milliseconds up to 10,000.
 root, with forward slashes. It is refused when the contract is read, before
 the check opens the page and again when the step runs if it is absolute, has
 a drive letter, a `..` part, a `${NAME}` or an address in it, resolves
-outside the project (links are followed), names a secret or local data (the
-snapshots' `DEFAULT_EXCLUDES`: `.env`, `*.db`, `node_modules/`, ...), is not
-a regular file, or is over 20 MB (`verification/uploads.py`); the check is
+outside the project (links are followed), names a secret or local data
+(`checkpoint/shadow.py: left_out`: a secret file by `secretfiles.py`, such as
+`.env.production`, `.npmrc`, `deploy.pem` or anything under `.git/`, and the
+snapshots' `DEFAULT_EXCLUDES`: `*.db`, `node_modules/`, ...), names a file
+the repository ignores, is not a regular file, or is over 20 MB (`verification/uploads.py`); the check is
 then blocked and nothing is sent. The input may be hidden (`sr-only`,
 `display: none`): the target can be the input, its label (`<label>` around
 it or `for=`), or a button whose click opens the file chooser. A target that

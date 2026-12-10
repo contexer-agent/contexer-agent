@@ -25,13 +25,12 @@ from time import monotonic
 from langchain_core.tools import BaseTool, StructuredTool
 from pydantic import BaseModel, Field
 
-# What the read tools never open: Contexer's own files, version control, dependencies, secrets.
+from contexer.secretfiles import is_secret_file
+
+# What the read tools never open: Contexer's own files, version control, dependencies, secrets. Which files hold
+# secrets is ``secretfiles.is_secret_file``: what the tools read goes to a model provider, and from there it can
+# reach the coding agent's prompt and a pull request.
 _CLOSED_DIRS = {".contexer", ".git", "node_modules", ".venv", "venv", "__pycache__", ".next", "dist", "build", ".aws", ".ssh", ".gnupg"}
-# Files that hold credentials by convention, lower case. The read tools send what they read to a model provider,
-# and from there it can reach the coding agent's prompt and a pull request.
-_SECRET_NAMES = {".envrc", ".npmrc", ".netrc", ".pypirc", ".git-credentials", ".dev.vars", "credentials.toml"}
-_SECRET_SUFFIXES = (".env", ".pem", ".key", ".p12", ".pfx")
-_SECRET_PREFIXES = (".env.", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519")
 _MAX_FILE_BYTES = 400_000
 # The most one call may return, whatever it asks for: lines of a file, matches of a search, characters of a line.
 _MAX_READ_LINES = 400
@@ -459,7 +458,6 @@ def _closed(relative: Path) -> str:
             return f"`{part}/` is closed to this tool."
     if parts and parts[-1] in _CLOSED_DIRS:
         return f"`{parts[-1]}/` is closed to this tool."
-    name = parts[-1].lower() if parts else ""
-    if name == ".env" or name in _SECRET_NAMES or name.endswith(_SECRET_SUFFIXES) or name.startswith(_SECRET_PREFIXES):
+    if is_secret_file(relative.as_posix()):
         return "environment and credential files hold secrets."
     return ""
