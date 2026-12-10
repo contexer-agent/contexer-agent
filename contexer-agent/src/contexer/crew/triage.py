@@ -112,7 +112,9 @@ class _Choice(BaseModel):
     """Triage's answer."""
 
     move: str = Field(description="One of the moves listed as allowed in the task, spelled exactly.")
-    reason: str = Field(description="One line: why this move, naming what in the history shows it.")
+    reason: str = Field(
+        description=f"One line of at most {_MAX_REASON_CHARS} characters (more is cut): why this move, naming what in the history shows it."
+    )
 
 
 def triage_prompt() -> str:

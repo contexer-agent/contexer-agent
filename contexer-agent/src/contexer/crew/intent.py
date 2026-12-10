@@ -74,13 +74,22 @@ class DraftCheck(BaseModel):
 class IntentDraft(BaseModel):
     """The Intent agent's answer."""
 
-    behaviours: list[str] = Field(default_factory=list, description="Each stated behaviour as one checkable sentence.")
-    questions: list[Question] = Field(default_factory=list, description="At most 3; only where two readings test differently.")
+    behaviours: list[str] = Field(
+        default_factory=list,
+        description=f"Each stated behaviour as one checkable sentence. At most {MAX_BEHAVIOURS}, most important first, each at most "
+        f"{MAX_BEHAVIOUR_CHARS} characters: what is past either is cut.",
+    )
+    questions: list[Question] = Field(
+        default_factory=list,
+        description=f"At most {MAX_QUESTIONS}, most important first (more are dropped); only where two readings test differently.",
+    )
     assumptions: list[str] = Field(default_factory=list)
     checks: list[DraftCheck] = Field(default_factory=list)
     remove_checks: list[str] = Field(default_factory=list, description="Ids of draft checks a correction makes wrong.")
     not_checkable: list[str] = Field(
-        default_factory=list, description="Parts of the goal nothing in the running app shows, one line each. No check for these."
+        default_factory=list,
+        description="Parts of the goal nothing in the running app shows, one line each. No check for these. "
+        f"At most {MAX_BEHAVIOURS} lines of at most {MAX_BEHAVIOUR_CHARS} characters: what is past either is cut.",
     )
 
 
@@ -92,7 +101,9 @@ class _FixedChecks(BaseModel):
 
 class Uncheckable(BaseModel):
     sentence: str = Field(description="The sentence, as the goal writes it.")
-    reason: str = Field("", description="One line: why a browser cannot check that it is shown.")
+    reason: str = Field(
+        "", description=f"One line of at most {MAX_BEHAVIOUR_CHARS} characters (more is cut): why a browser cannot check that it is shown."
+    )
 
 
 class _Covering(BaseModel):
