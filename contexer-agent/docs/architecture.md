@@ -811,7 +811,7 @@ when there are other approved contracts and no baseline yet, `plan` leads to
 | `approve` | Waits for a person (`interrupt`) unless the contract is approved at the hash the state holds | No |
 | `plan` | Before the first turn only: reads the project and adds a brief after the first instruction. Does nothing with no model, a spent budget or `--no-plan` | The Planner, when a model is configured |
 | `baseline` | Once, before the first turn, when there are other approved contracts: replays their checks on the project as found and keeps which passed and which failed. A run resumed after it does not replay them again | No |
-| `coder_turn` | One turn of the coding agent; before it, the wall-clock and budget limits | No |
+| `coder_turn` | One turn of the coding agent; before it, the wall-clock and budget limits. After a resume into a turn that was cut off, it continues that turn (see Resuming) | No |
 | `guard_snapshot` | Restores the files that define done if the agent touched them (`tampered`), snapshots the work | No |
 | `ensure_app` | Starts or refreshes the app | No |
 | `test` | Replays every approved check in Chromium | No |
@@ -928,7 +928,10 @@ when there are other approved contracts and no baseline yet, `plan` leads to
   - the Reviewer agent, when a model is configured: `read_file`, `grep`
     and `list_changed_files`, all read-only. Its notes must name a file
     the diff touches, are capped at 500 characters and 20 notes, and
-    repeat nothing the scan found.
+    repeat nothing the scan found. Once its calls have carried
+    `REVIEWER_HAND_IN_TOKENS` (60,000) its next call offers only
+    `submit`, as at its step cap; its prompt, like the Planner's, says
+    to ask for the reads it already knows it needs in one reply.
   - the Prover (`ask_for_tests`), when the Reviewer left notes above
     low and the project has a `test` script: a second call that is
     given the notes (at most 8), the goal, the checks and the start of
@@ -1008,6 +1011,37 @@ when there are other approved contracts and no baseline yet, `plan` leads to
   `refs/contexer/<run>/before-resume`, the work tree is reset to the snapshot
   the next node expects, and the graph continues; a pending question is
   asked again.
+- **Resuming into a coding turn that was cut off** (`graph/cut_off.py`). A
+  node writes to the state only by returning, so a turn that never returned
+  left nothing in the checkpoint: not its session, not its files. The turn is
+  therefore written down while it runs: each adapter says the session a turn
+  runs in as soon as its agent has one (`agents/base.py: Progress("session")`),
+  and the run keeps it in `turn.json` beside the checkpoint (the attempt, the
+  adapter's name, the session id). When the next node is `coder_turn` and
+  `turn.json` is for that attempt and that adapter, `coder_turn` brings the
+  turn's files back (the `stopped` snapshot after an orderly stop, the files
+  as they were found after a kill), runs the tamper guard on them, and sends
+  one sentence in that session: the agent was interrupted, the files are as
+  it left them, finish. Both halves are one attempt: one snapshot, one diff.
+  `attempt-<n>/prompt.md` holds the instruction and that sentence.
+  The turn starts again from the last finished step, as a resume always did
+  before, and a line says why, when: the files were changed after an
+  orderly stop (code cannot tell whose they are); the brought-back files
+  changed what defines done (they are not kept in the project, and the
+  guard's files are put back); another adapter is resumed with; the agent
+  fails at once with no tool call and no file changed (the session is gone);
+  or the agent says it is in another session than the one asked for (it is
+  stopped at once: a new session knows nothing of the job). A turn whose
+  agent had not said a session starts again too, with no line: there is
+  nothing of it to continue. A correction given with the resume restates the
+  job and continues nothing. The stopped work stays restorable either way
+  (`contexer restore RUN --stopped` or `--before-resume`). `turn.json` and
+  `stopped.ref` are in a folder the
+  coding agent's shell can write to, so what is read from them is held to a
+  shape first: a session id that could read as an option is no session id,
+  and a stop marker must name the run's own `stopped` snapshot.
+  `contexer runs show RUN` says which of the two a resume would do
+  (`graph/resume_point.py`); it reads the checkpoint and changes nothing.
 - **Not built.** The Tester does not explore inside the loop: `test` replays
   approved checks only.
 
@@ -1120,10 +1154,28 @@ server on stdio, built on the official `mcp` SDK. Its tools are
 each taking at most one optional string (`contract`, an id matched against
 the project's contracts and never opened as a path). `contexer_verify` takes
 the run lock, replays in a worker thread so the server keeps answering, and
-returns the same expected-and-actual report a repair prompt carries. Nothing
-in the module prints, because stdout carries the protocol. No tool writes
-what defines done; `tests/test_mcp_server.py` drives the server with a real
-client and holds that.
+returns the same expected-and-actual report a repair prompt carries, with
+the browser that replayed the checks on its second line (`Replayed in a real
+browser: Chromium 131.0.6778.33 (headless).`; absent when no check was
+replayed). Nothing in the module prints, because stdout carries the
+protocol. No tool writes what defines done; `tests/test_mcp_server.py`
+drives the server with a real client and holds that.
+
+**While a replay runs** (issue 237). `integrations/replay.py: replay` takes
+`on_note` and tells it what the replay does as it does it (`ReplayNote`):
+`start` before the app is started (how many checks), `app` when it answers
+(its address), `browser` once (name, version, headless or not, from the
+runner's `ReplayProgress`), and `check` as each check ends (which one, passed
+or failed, the seconds). A note has a `step` of `steps`, the checks plus
+two, counted over every contract. `contexer_verify` sends each as an MCP
+`notifications/progress` (`progress`, `total`, `message`). The replay runs
+on an event loop of its own in the worker thread, so a note crosses to the
+server's loop through a queue and the replay does not wait for the client to
+read; every note is sent before the result. The SDK sends a notification
+only when the call carried a progress token, so a client that asked for
+none gets none, and a notification that cannot be sent is dropped. A
+listener that raises is ignored: the verdict is the result's, with a
+listener or without.
 
 The server is something the agent may call. The stop hook is something it
 cannot skip. `contexer init --agent claude-code|codex`
@@ -1134,10 +1186,14 @@ run lock, replays the approved contracts with `integrations/replay.py` (the
 code `contexer_verify` uses) and prints `{"decision": "block", "reason":
 ...}` while one fails. Its state is `.contexer/hook-state.json`: the
 session, the blocks in a row (the stop goes through after `--max-blocks`,
-three by default, with a message to the person), and a fingerprint of the
+else `[hook] max_blocks` in `contexer.toml`, else three, with a message to
+the person; a `contexer.toml` that cannot be used leaves three, and the
+replay says what is wrong with the file), and a fingerprint of the
 project's files (the snapshot repository's tree id) and approved contracts,
 so nothing is replayed when nothing changed since a pass. It always exits
-0, and an exception inside Contexer lets the stop through.
+0, and an exception inside Contexer lets the stop through. Claude Code and
+Codex parse the hook's whole output as one object when it ends, so the hook
+prints nothing before its decision for them.
 
 OpenCode has no hook that can refuse a stop, so `init --agent opencode`
 copies a plugin into `.opencode/plugins/contexer.js` (OpenCode 1.4 loads
@@ -1148,13 +1204,20 @@ line marks it as Contexer's: a file there without that line is never
 overwritten, and an older one of Contexer's is brought up to date. On
 `session.idle` for a session with no `parentID` (a sub-agent's session has
 one), it runs `contexer hook stop --agent opencode --dir <project>` with
-`{"session_id", "cwd"}` on stdin. With `--agent opencode` the command prints
-one object, always: `{"refuse": bool, "message": str, "gave_up": bool}`.
-The decision is `answer_stop`'s, so the cap, the "nothing changed" skip and
-a remembered `contexer_verify` pass hold unchanged. On `refuse` the plugin
-sends `message` into the same session with `client.session.promptAsync`;
-any other non-empty message (giving up, or Contexer failing) goes with
-`noReply: true`, shown without a model turn. One check runs per session at
+`{"session_id", "cwd"}` on stdin. With `--agent opencode` the command's last
+line is one object, always: `{"refuse": bool, "message": str, "gave_up":
+bool}`. When it replays, it first prints and flushes one line `{"note":
+str}` (`stop_hook.opencode_note`), before the app is started: "Contexer is
+replaying 7 approved checks in Chromium", and what follows. The plugin reads
+the command's output line by line and sends the first note of a check run
+into the session with `noReply: true`, so the wait has a name; a stop that
+replays nothing prints no note. A plugin from before 0.11 reads only the
+last line, and this plugin needs no note, so either side can be the older
+one. The decision is `answer_stop`'s, so the cap, the "nothing changed" skip
+and a remembered `contexer_verify` pass hold unchanged. On `refuse` the
+plugin sends `message` into the same session with
+`client.session.promptAsync`; any other non-empty message (giving up, or
+Contexer failing) goes with `noReply: true`, shown without a model turn. One check runs per session at
 a time, the child is killed with its tree after 11 minutes, and nothing
 thrown inside the plugin reaches OpenCode. `tests/js/opencode_plugin.test.mjs`
 drives it with a fake client, run from `tests/test_opencode_plugin.py`
@@ -1174,7 +1237,8 @@ timeout, budget_usd, on_progress, silence_timeout) -> AgentTurn` with `status`
 (`completed`, `failed`, `timeout`, `budget_exceeded`, `cancelled`),
 `session_id`, `summary`, `error`, `cost_usd`, `duration_seconds`,
 `num_turns`, `tool_calls`, `tokens` (every token of the turn's model calls,
-where the agent says), `files_touched`, `permission_denials`. The turn is
+where the agent says), `usage` (the same tokens by what they are paid as,
+below), `files_touched`, `permission_denials`. The turn is
 informational only. Process-based adapters track their running trees
 (`_track`/`_untrack`); `stop()` kills them, and `close()` calls `stop()`.
 
@@ -1193,6 +1257,29 @@ never zero). What each adapter can say:
 | Claude Code | each `tool_use`, running until its `tool_result` | each text block | per message of the model as the stream has it; the whole turn from `result` | inside a tool call only: the stream has whole messages, so a model that is writing one sends nothing |
 | Codex | commands and MCP calls from `item.started` to `item.completed`; edits when done | each `agent_message` | once, at `turn.completed` | inside a command or a tool call only |
 | OpenCode | each tool part, running until it is `completed` or `error` | each text part when it has ended | per `step-finish` part | also while a thought, a message or a tool call's input has begun and not ended (the server stores a part at its start and at its end, not the words between) |
+
+**What a turn's tokens are paid as** (`agents/base.py: TokenCounts`, issue
+241). One figure for every token read as `165.6k tokens` for a turn that
+sent 56,531 fresh, read 108,016 from the cache and wrote 1,004, in 6 model
+calls. `AgentTurn.usage`, and `Progress.usage` while the turn runs, hold
+`input` (sent fresh: neither read from a cache nor written to one),
+`cache_read`, `cache_write`, `output` (reasoning included) and `calls` (the
+model calls they are of; null where the agent does not say). No part is
+inside another, so the four add up to `tokens`, which is what it always was.
+`usage` is null when the agent said nothing, and in a `run.json` from before
+it was recorded. The agents count differently, and each adapter brings its
+agent's count to this one:
+
+| Adapter | Its agent's count | Model calls | A resumed session |
+| --- | --- | --- | --- |
+| Claude Code | `input_tokens` leaves the cache out; `cache_read_input_tokens` and `cache_creation_input_tokens` stand beside it. Taken as they come | the messages of the model in the stream (one id, one call) | the stream's messages are the invocation's own, and the `result`'s `usage` is taken to be (as `tokens` always took it; not measured on a live resumed session). `total_cost_usd` runs on, and is charged as the difference (`SessionTotals.turn_cost`) |
+| Codex | `cached_input_tokens` is part of `input_tokens`, and `reasoning_output_tokens` part of `output_tokens`: `input` is the input without its cached part. It reports no cache write | not said: `calls` is null | `turn.completed` has the thread's counts so far: each part is the difference from the thread's last turn (`SessionTotals.turn_counts`), kept in the run's state with the total, so a resumed run goes on counting. A thread whose total was kept by an older Contexer has no parts for its next turn (`usage` null, `tokens` still the difference) |
+| OpenCode | a `step-finish` part's `tokens.input` leaves the cache out (measured on 1.4.3: input 764 beside `cache.read` 26,620); `reasoning` is added to the output | the `step-finish` parts of the turn | the session's earlier parts are set aside before the prompt is sent, so only this turn's steps count |
+
+No price is worked out from these: Claude Code reports its own cost, and a
+turn of Codex or OpenCode is recorded with no cost, as before. The counts
+are what a price would need (`crew/budget.py: Budget.price` takes the cached
+and the written part for Contexer's own agents).
 
 No adapter reports cost before its turn ends. The run turns this into
 events (`graph/turn_events.py`, below under the run view).
@@ -1280,6 +1367,48 @@ denied in the configuration.
 | Codex (`codex_agent.py`) | `codex exec --json --skip-git-repo-check --sandbox workspace-write --config approval_policy="never" --config sandbox_workspace_write.network_access=true --cd <dir> [--model] -`, and `resume <thread_id> -` for repairs. Only `turn.completed` / `turn.failed` end a turn. Codex reports no cost, so `--budget` does not apply |
 | OpenCode (`opencode_agent.py`) | Talks to `opencode serve` over HTTP (its own server on a free port for each run; `OPENCODE_SERVER_URL` names one to use instead), starting it if `/global/health` does not answer (60 s). A session per run; tool calls are polled every 2 s for progress. The server is started with `OPENCODE_CONFIG_CONTENT` carrying `permission.edit` rules that deny `.contexer/**` and rules that refuse whatever OpenCode would ask a person (above), added to any config the user passes (checked live on OpenCode 1.4.3; a shell command can still write there, which the tamper guard catches). On a timeout, a silence longer than `silence_timeout` or Ctrl+C the session is aborted. The model is chosen in `opencode_model.py`: the one that was named (`--model`, `[agent] model`, what setup saved, `OPENCODE_MODEL_ID` with `OPENCODE_MODEL_PROVIDER`), else Contexer's own provider and model when OpenCode knows the provider, else `openrouter/nvidia/nemotron-3-ultra-550b-a55b:free` with an `OPENROUTER_API_KEY`. With none of these the adapter is not built (`NoCodingModel`) and `contexer run` is refused before anything is drafted: OpenCode's own free models answer nothing to a program, so there is no default behind them |
 | Scripted (`scripted.py`) | Applies queued file writes per turn (`None` deletes). `--agent scripted --model turns.json` reads them from a JSON list; used by tests and to try a setup without a model |
+
+**A lean coding turn** (`agents/lean.py`; `[agent] lean`, `--lean`; off
+unless asked for). An agent sends its tools' descriptions with every model
+call, and a turn Contexer drives has no use for MCP servers, skills, a to-do
+list, sub-agents or web fetching (issue 241: 25,002 input tokens for one
+request before any work on OpenCode 1.4.3, about 6,500 without them).
+`run_resources.lean_turn` asks the adapter once, before the first turn
+(`CodingAgentAdapter.go_lean`), and the adapter keeps the set for every turn
+of the run, a server it starts again included: tools that changed inside a
+session would change the start of the next request and lose the provider's
+cache. The record (`Lean`: names of tools and servers, never a value) is the
+`Lean` row of the header, `lean` in the `run-start` event, and `lean` in the
+run's state, from where a resume gives the agent the same set
+(`graph/resume_point.py: started_lean`); the second coding model gets the
+first one's.
+
+| Adapter | What `go_lean` does |
+| --- | --- |
+| OpenCode | `opencode_lean.py`. `tools.{skill,task,todowrite,webfetch} = false` and `mcp.<name>.enabled = false` for every server that is on and not in `[agent] keep_mcp`, written into `OPENCODE_CONFIG_CONTENT` beside the `permission` block, which is the same with it and without (both shapes checked on 1.4.3). The names come from `opencode debug config`, OpenCode's own resolved configuration, run once in the project with no model call; only the keys of its `mcp` table are read. If it does not answer, the tools are turned off and the servers stay on. A server Contexer did not start is left as it is. A call of the model to a tool that was turned off (the tool itself, or OpenCode's `invalid` tool naming it) is passed on as a notice; the turn is not touched |
+| Claude Code | `--disallowedTools` gains `Skill`, `Agent`, `TodoWrite`, `TaskCreate`, `TaskGet`, `TaskList`, `TaskUpdate`, `WebFetch` after Contexer's own denials (a bare name removes the tool from the model's context), `TodoWrite` leaves `--allowedTools`, and `--disable-slash-commands` and `--strict-mcp-config` are added (the three flags are in `claude --help` of 2.1.325; the tool names are from the tools reference). `--strict-mcp-config` is one switch for all servers, so with `keep_mcp` set it is left out and every server stays |
+| Codex, Scripted | Nothing is turned off and the record says so. Codex was not installed where this was written, so no flag of its could be checked |
+
+When each adapter says the session a turn runs in (`Progress("session")`),
+which is what a resume into a cut-off turn continues (§9, Resuming):
+
+| Adapter | Says its session | What a resume into a cut-off turn sends |
+| --- | --- | --- |
+| Claude Code | At the stream's first line (`system` / `init`), before the model has answered | `claude -p --resume <session>` with the one sentence on stdin |
+| Codex | At `thread.started`, the first event of `codex exec --json` | `codex exec resume <thread_id> -` with the one sentence on stdin |
+| OpenCode | As soon as the session is created, before the prompt is sent (a continued session: before the prompt too) | The one sentence to the same session id, on the server the resumed run starts. A session that server does not have fails the turn before any call (tested against a scripted server) |
+| Scripted | Before its writes | The next queued turn, in the session asked for |
+
+The rules for giving up are the same for all of them and are code, not what
+an agent prints: a turn that fails with no tool call and no file changed, or
+a session id other than the one asked for. The second is strict: a version
+of an agent that gives a continued session a new id is stopped and its turn
+started again, with the line that says so.
+
+Not tried against the real agents: that each of them still has a session
+whose turn was killed, that it picks the work up from the one sentence, and
+what each does for a session it no longer has. The tests script those cases
+with the scripted agent (`tests/test_resume_cut_off_turn.py`).
 
 Claude Code and Codex run in a worker thread; on cancellation the tree is
 killed so the thread (and Python's executor shutdown) does not wait for the
@@ -1508,6 +1637,21 @@ the cached share of the input, added up from `run.json`; `--by model` shows
 the same share per model, added up from the trace. Both count the same
 replies, so they agree for a run that has both files.
 
+**The coding agent's usage** is with each attempt: `run.json` has
+`attempts[].agent.tokens`, every token of that turn, and beside it
+`attempts[].agent.usage` with `input`, `cache_read`, `cache_write`, `output`
+and `calls` (above; null in a file from before issue 241, and for an agent
+that said nothing). Mind the two vocabularies: for Contexer's own agents
+`tokens_cached` is a part of `tokens_in`; for the coding agent `cache_read`
+is beside `input`. `contexer runs show` words each attempt's usage,
+and `contexer runs --stats` adds them up (`cli/usage.py`): `coder_usage`
+(the parts, where a turn has them), `coder_tokens` (every token of every
+turn that said any) and `coder_turns_without_parts` in `--json`, and one
+row for people (`Coding agent  113,062 tokens in, 216,032 more from cache,
+2,008 out, 12 model calls`), which says the tokens of turns that were not
+told apart beside the rest. The model calls are summed only when every one
+of those turns said them.
+
 **Masking** (`crew/transcript.py: Masker`): one masker is used in five
 places.
 
@@ -1651,13 +1795,22 @@ flowchart LR
   wrong" (the steps, each failed expectation with what the browser saw, the
   uncaught exceptions) is inserted by code from the `CheckResult`, word for
   word, and is the same text with or without a brief. `diagnose` runs the
-  agent with `read_file` and `grep`, both read-only, confined to the project
+  agent with `read_file` and `grep` (`crew/readtools.py`), both read-only, confined to the project
   and closed to `.contexer/`, `.git/`, dependencies, `.aws/`, `.ssh/` and files that hold
   credentials by name (`.env`, `*.env`, `.npmrc`, `.netrc`, `*.pem`, `*.key`, `id_rsa`...).
   `grep` resolves every file first, so a link or a junction cannot lead out of the project
   or into a closed folder. It searches for the literal text; a regular expression,
   when the model asks for one, runs in a separate process. One search has two seconds
-  for the walk and the matching, then is stopped and says so. Its
+  for the walk and the matching, then is stopped and says so. What the two return is
+  sized for a conversation that is sent again at every step (#241): `read_file` gives a
+  window of 100 lines from `start` (more when `lines` asks, 400 at most; up to 20 lines
+  past a default window come with it) and ends with one line that says which lines these
+  are of how many and the call for the next window; `grep` gives 20 matches (more when
+  `limit` asks, 60 at most), each cut to 160 characters around the match, and when it
+  cut says how many more there are (counted up to 1,000) and to narrow the pattern. The
+  window is not under 100 lines: SWE-agent measured a 100-line viewer above whole files
+  and a 30-line one below. The Planner, the Reviewer and the Prover use the same two
+  tools, so this holds for all four. Its
   `RepairBrief` adds the likely cause (labelled a hypothesis), the files,
   the instruction and what must keep working. With no brief the prompt is
   still complete. In a run, each lead is kept in the state (`leads`), and the next
@@ -1668,11 +1821,25 @@ flowchart LR
 - **Planner** (`crew/planner.py`). Runs once before the first coding turn,
   in the `plan` node, with the Diagnoser's two tools and nothing else. It
   is given the goal, the approved checks as `format_contract` prints them,
-  the goals of earlier contracts and the project summary (marked
-  untrusted), and returns a `TaskBrief`: files to change, files to read
+  the goals of earlier contracts, and the project summary with a map of
+  the repository after it (both marked untrusted). The map
+  (`workflow/repomap.py: repository_map`) is built by code, with no model:
+  the files git tracks or would add (the folder itself when it is no
+  repository), without lock files, build output, binaries, files that
+  hold secrets and `.contexer/`; ranked by the words of the goal and the
+  checks that a path or a file's text holds (a word half of the opened
+  files hold counts for nothing), by being an entry point, by a commit
+  among the last ten, and a little by size; the first twelve with their
+  length and top-level names, then paths, then the folders of what did
+  not fit, in 4,000 characters at most (about 1,000 tokens). At most 300
+  files are opened, for two seconds. A path is cut to one line, so a file
+  named like an instruction stays a line of data inside the block. Once
+  its calls have carried `PLANNER_HAND_IN_TOKENS` (50,000) its next call
+  offers only `submit`, as at its step cap (`AgentSpec.hand_in_at_tokens`,
+  the Prover's mark). It returns a `TaskBrief`: files to change, files to read
   first, what is already there to reuse, the order of work, the edge cases
   the checks imply, and what must not change. `validated_task_brief`
-  passes both file lists through `diagnoser.py: existing_files`, the same
+  passes both file lists through `readtools.py: existing_files`, the same
   check the `RepairBrief` gets: a path that is absolute, leaves the
   project, is not a file that exists, is under `.contexer/` or another
   closed folder, or holds credentials by name is dropped. Every other item
@@ -1830,8 +1997,8 @@ and is not checked again.
 | Tester | `snapshot`, `click`, `fill`, `press`, `select`, `check`, `uncheck`, `hover`, `goto`, `read_errors`, `screenshot`, `expect`, `reset`, `record_finding` | Only the app under test, through its own UI, on its own origin. `screenshot` writes a JPEG into the run folder |
 | Challenger | none (only `submit`) | No. It can only set a confirmed bug aside, with a reason |
 | Triage | none (only `submit`) | No. It chooses one of the moves code lists as legal; no move ends a run as succeeded |
-| Diagnoser | `read_file`, `grep` | No. Both are read-only and confined |
-| Planner | `read_file`, `grep` | No. The Diagnoser's two tools. Code adds its brief after the first instruction |
+| Diagnoser | `read_file`, `grep` (`crew/readtools.py`) | No. Both are read-only and confined. A read is a window of 100 lines (400 at most), a search 20 matches (60 at most); each says how to get more |
+| Planner | `read_file`, `grep` | No. The Diagnoser's two tools. Code adds its brief after the first instruction. The repository map in its task is built by code before it starts and is no tool |
 | Reviewer | `read_file`, `grep`, `list_changed_files` | No. All three are read-only and confined. The project's `test`, `lint` and `typecheck` scripts are run by code before the agent starts, not by the agent; files they write are put back |
 | Prover | `read_file`, `grep` | No. It hands in the text of a test; code writes it to a new test file, runs it with the project's `test` script and removes it. The file stays only when it failed before a repair and passes after it |
 | Referee | none (only `submit`) | No. It can only set aside a test that failed; with no answer from it, every test is set aside |
@@ -1904,6 +2071,11 @@ checks/<contract>/     per-check screenshots (and traces when kept)
 attempt-<n>/           contexer run: the same, per attempt (plus run-result.json, and prompt.md:
                        what the coding agent was sent, secrets masked; it can quote the app's pages)
 checkpoint.sqlite      contexer run: the state after every node; what --resume reads
+turn.json              contexer run: the coding turn under way (attempt, adapter, the agent's session id),
+                       written when the agent says its session and removed when the turn ends; left by a
+                       stop or a kill, and then a resume reads it once and removes it
+stopped.ref            contexer run: the snapshot of the unfinished work of a run stopped in order;
+                       a resume reads it once and removes it
 agents/<name>.jsonl    one transcript per Contexer agent (crew/), secrets masked
 trace.jsonl            every run event, model call and tool call in order; no prompts or page content,
                        but one line of each thing the coding agent said (secrets masked)
@@ -2183,8 +2355,11 @@ events (`graph/context.py: RunEvent`: the words the log always had, plus
 the values a view needs). Two things come from the same events:
 
 - *Lines that stay.* `› Attempt 1 · implementing with claude-code`, then
-  `1 file changed · 5 tool calls · 12.4k tokens · 1m 16s · $1.06` (tokens
-  and cost when the agent reported them), then the verdict (`✗ 5 of 7 checks proven
+  `1 file changed · 5 tool calls · 1m 16s · $1.06` (the cost when the agent
+  reported it) and under it the turn's tokens by what they are paid as,
+  `56.5k tokens in, 108.0k more from cache, 1.0k out, 6 model calls`
+  (`cli/usage.py`; an agent that says one figure has `· 12.4k tokens` on the
+  first line instead), then the verdict (`✗ 5 of 7 checks proven
   · 2 failed`) with each check that did not hold and what the browser saw
   under it, with a hanging indent. Triage's decision, a revert and the
   review are one line each. They are printed once, so a terminal, a CI
@@ -2207,6 +2382,18 @@ the values a view needs). Two things come from the same events:
   still shows `build`. Nothing says how full a model's context is, so the
   block does not either.
 
+  The block is always at least one row shorter than the terminal
+  (`runblock.draw`). It is erased from the row under it, and a terminal
+  cannot go up into its scrollback: a block as tall as the screen has
+  scrolled its top row away by then, and that row would stay above the
+  lines that stay. Where there is no room the checks go first (one line,
+  `… 7 checks`, then none), then the lines under the lane that works (the
+  oldest calls, what the agent said, its counts; the call it is at and a
+  silent model last), then the mascot and the lines beside it. The three
+  lanes go last, and a terminal with fewer rows than lanes has the lane
+  that works. `tests/test_runview_frames.py` replays what the view writes
+  into a small model of a terminal and reads what is left.
+
 **While the coding agent works** (`graph/turn_events.py`,
 `RunView._turn_lines`). A timer reads the same for a turn that goes well
 and for a model that never answers, so the block shows the agent's own
@@ -2214,7 +2401,8 @@ events under the coding agent's lane:
 
 ```
 ⠋ opencode  azure/gpt-5.4 · writing the code · this turn 1:16
-      7 tool calls · 2 files changed · 21.9k tokens
+      7 tool calls · 2 files changed
+      13.4k tokens in, 7.6k more from cache, 890 out, 3 model calls
       Read src/app.js
       Edit src/app.js
     › Run npm test · this call 45s
@@ -2228,7 +2416,11 @@ the `›` mark and is not dim, with its age once that passes 30 s; so does
 "Thinking" when the adapter knows the model has begun to answer. The last
 thing the agent said is one quoted line, cut after a word. The counts are
 the ones the agent reported, and a count it did not report is left out,
-never shown as 0. When nothing is running and nothing has arrived for 30 s
+never shown as 0. The tokens have the line under the counts, by what they
+are paid as (`runblock._usage_line`): beside the counts they did not fit 80
+columns. A terminal too narrow for the line drops whole parts from its end,
+the model calls first, and a block with no room for all its lines drops this
+one after the older calls and before what the agent said. When nothing is running and nothing has arrived for 30 s
 the block says `no answer from <model> for 2m 10s` (the model the run
 chose, else the agent's name), and from 3 minutes with the `!` mark in
 yellow. Terminals have one dim, so the earlier calls are all equally dim.
@@ -2243,9 +2435,11 @@ what the agent said, at most 300 characters, secrets masked),
 done to the turn: a permission that was refused), and `agent-quiet`
 (`model`, `seconds`): the run's own line about a silence, after 30 s and
 then every 30 s while it lasts, for a log that has no clock. `files`,
-`tokens` and `cost_usd` ride on these when the agent reported them;
-`attempt-start` has the `model`, and `agent-done` has `tool_calls` and
-`tokens`.
+`tokens` and `cost_usd` ride on these when the agent reported them, and
+with `tokens` its parts in `usage` (`input`, `cache_read`, `cache_write`,
+`output`, `calls`) when the agent says them apart;
+`attempt-start` has the `model`, and `agent-done` has `tool_calls`,
+`tokens` and `usage` (null when the agent did not say).
 
 **Who acts** (issue 233). An event that begins a piece of work says whose
 it is in `actor`: `contexer` on `phase-quiet` (with `agent`, the one of
@@ -2281,7 +2475,9 @@ other events of a turn (above), `agent-done`, `phase`, `browser`, `check-start`,
 `strategy`, `review`, `revert`, `app`, and a last `end` with `terminal`, `reason`, `exit_code`, `attempts`,
 `cost_usd`, `caveats` (what a pass does not know; empty for a clean run),
 `report`, `pull_request` and `draft`. It needs `--yes`, since
-it cannot stop to ask.
+it cannot stop to ask. `run-start` has `lean`: what a lean run turned off in
+the coding agent (`tools`, `mcp_servers`, `every_mcp_server`,
+`kept_mcp_servers`, `note`), or `null` when the run is not lean.
 
 `contexer run --plain` (`term.plain_console`) prints the lines that stay
 for a CI log, a pipe or a screen reader: no colour, nothing redrawn, a
@@ -2374,6 +2570,8 @@ provider's bare error.
 | `[agent] budget_usd` | none | Stop when the agent has spent this much |
 | `[agent] turn_timeout` | 900 | Seconds per agent turn |
 | `[agent] silence_timeout` | 240 | Seconds a turn may go with nothing at all from the agent before it is ended early, with the model and the time in the reason. 0 turns it off. Acted on by OpenCode; Claude Code and Codex are left to `turn_timeout` ([adapters](#11-coding-agent-adapters)) |
+| `[agent] lean` | `false` | A lean coding turn: for the run, the coding agent goes without MCP servers and its tools for skills, to-do lists, sub-agents and web fetching. `--lean` and `--no-lean` win; a resumed run keeps what it was started with. Read by `run` and `issue build` ([adapters](#11-coding-agent-adapters)) |
+| `[agent] keep_mcp` | `[]` | MCP servers a lean turn keeps, by the names the coding agent's configuration gives them |
 | `[agent] escalate_model` | none | A stronger model for what `model` could not fix ([the run loop](#9-the-run-loop)) |
 | `[agent] escalate_after` | unset: 2, or rounds − 1 when that is less | Repair rounds in a row that did not help before the switch (at least 1, below the rounds) |
 | `[agents] max_usd` | none | One budget in USD for the coding agent and Contexer's agents together; `--max-usd` wins. Read by `run`, `test` and `issue build`. Refused at the start when part of the spend cannot be known |
@@ -2386,6 +2584,7 @@ provider's bare error.
 | `[review] command_timeout` | 600 | Seconds each of the project's own commands (`npm run test`, `lint`, `typecheck`) may take in the review, not all of them together. A command that takes longer is stopped: the run says the project's tests are not known to pass and a pull request stays a draft. Must be above 0 |
 | `[limits] tokens` | 1,500,000 | Tokens (in and out) Contexer's own agents may use in one run |
 | `[limits] cost_usd` | none | Cost limit for the same. Refused at the start when a model that will be called has no known price |
+| `[hook] max_blocks` | 3 | Times in a row the stop hook (`contexer hook stop`) keeps a coding agent working while an approved check fails, before the stop goes through and the person is told the work is not proven. A whole number, 0 or more; 0 never keeps the agent working. `--max-blocks` wins ([adapters](#11-coding-agent-adapters)) |
 
 ### Environment variables
 

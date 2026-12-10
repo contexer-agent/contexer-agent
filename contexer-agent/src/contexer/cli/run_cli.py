@@ -19,6 +19,7 @@ from rich.console import Console
 
 from contexer import procutil
 from contexer.agents import CodingAgentAdapter, create_agent
+from contexer.agents.lean import Lean
 from contexer.agents.opencode_model import NoCodingModel
 from contexer.appserver import AppStartError, open_app
 from contexer.checkpoint.lock import RunLocked, run_lock
@@ -53,10 +54,13 @@ from contexer.cli.run_resources import (
     choose_agent,
     coding_cost,
     coding_spend,
+    coding_tokens,
     crew_model,
     crew_models,
     escalate_after_for,
     escalation_agent,
+    lean_row,
+    lean_turn,
     model_origin,
     next_steps,
     repair_rounds,
@@ -93,6 +97,14 @@ from contexer.riskscan import scan_project
 from contexer.verification.runner import CheckRunner
 from contexer.workflow.criteria import GoalAnalyzer
 
+LeanOption = typer.Option(
+    None,  # `contexer run` and `contexer issue build` take it; unset, `[agent] lean` in contexer.toml decides
+
+    "--lean/--no-lean",
+    help="For this run, the coding agent goes without what its turn cannot use: MCP servers (but [agent] keep_mcp) "
+    "and its tools for skills, to-do lists, sub-agents and web fetching. Fewer tokens at every step. Off unless asked for.",
+)
+
 
 def run(
     goal: str | None = typer.Argument(None, help="What should be true when the work is done."),
@@ -116,6 +128,7 @@ def run(
     ),
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Keep every tool call of the coding agent in the output."),
     headed: bool = typer.Option(False, "--headed", help="Open the browser's window, to watch the checks being replayed."),
+    lean: bool | None = LeanOption,
     pr: bool = typer.Option(
         False, "--pr", help="Commit the result to a new branch and open a pull request with the evidence."
     ),
@@ -275,6 +288,14 @@ def run(
         settings.escalate_after = escalate_after_for(config.agent, settings.max_repair_rounds)
     except EscalationRefused as exc:
         refuse(exc.why, exc.remedy)
+    # Decided once, before the first turn. A resumed run keeps what it was started with (graph/resume_point.py).
+    from contexer.graph.resume_point import started_lean  # the checkpoint is read only for a resume
+
+    started = Lean.from_json(started_lean(project, resume)) if resume else None
+    if resume and lean is not None and lean != (started is not None):
+        was = "lean" if started is not None else "not lean"
+        term.note(console, "warn", f"{escape(resume)} was started {was} and stays so: a set of tools that changed inside a session would lose the provider's cache.")
+    lean_turn(agent, stronger, project, config.agent, lean, resuming=bool(resume), started=started)
     crew_budget = run_budget(config, max_usd)
     model_for_crew = crew_model(
         project,
@@ -705,6 +726,7 @@ def execute_graph(
                 "your code [dim]·[/] Chromium replays the checks",
             ),
             ("Limits", _limits_line(agent, settings) + _run_budget_note(budget)),
+            ("Lean", lean_row(agent.lean)),  # what the coding agent goes without for this run; no row when it is not lean
             (
                 "Estimate",
                 escape(_estimate(settings, budget, model is not None, contract is None and not resume, model, models, project).describe()),
@@ -742,6 +764,8 @@ def execute_graph(
                 "attempts": settings.max_repair_rounds + 1,
                 "repair_rounds": settings.max_repair_rounds,
                 "model": describe_model(model) if model is not None else None,
+                # What a lean run turned off in the coding agent, as names; null when the run is not lean.
+                "lean": agent.lean.as_json() if agent.lean is not None else None,
             }
         )
     controller = GraphController(
@@ -1078,6 +1102,9 @@ def _render(
     rows.append(("Report", escape(term.path(Path(outcome.run_dir, "report.html")))))
     spend = coding_spend(outcome)
     rows.append(("Took", term.duration(outcome.duration_seconds) + (f" · {spend}" if spend else "")))
+    used = coding_tokens(outcome)
+    if used:  # every coding turn of the run, by what its tokens are paid as (issue 241)
+        rows.append(("Coding agent", escape(used)))
     bill = bill_line(outcome)
     if bill:
         rows.append(("Contexer's agents", escape(bill)))

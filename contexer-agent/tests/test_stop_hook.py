@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -331,7 +332,7 @@ def test_the_command_answers_the_opencode_plugin_in_its_shape(project: Path) -> 
     result = CliRunner().invoke(app, ["hook", "stop", "--agent", "opencode", "--dir", str(project)], input=payload)
 
     assert result.exit_code == 0, result.output
-    told = json.loads(result.stdout)
+    told = json.loads(result.stdout.strip().splitlines()[-1])  # the answer is the last line, as the plugin reads it
     assert told["refuse"] is True and "expected" in told["message"] and told["gave_up"] is False
 
 
@@ -375,3 +376,140 @@ def test_a_verify_of_one_contract_out_of_several_does_not_excuse_the_stop(projec
     answer_stop(project, {"session_id": "s1"}, make_runner=fast_runner)
 
     assert _runs(project) == runs_before + 2  # the hook replayed: only part of what defines done was proven
+
+
+# -- while it replays: the wait has a name, and the browser has one too (issue 237) -------------------
+
+
+def _check_count(project: Path) -> int:
+    return len([c for c in ContractStore(project).load(CONTRACT_ID).criteria if c.check is not None])
+
+
+def _fast(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The command's own replays, with the short waits the other tests use."""
+    from contexer.integrations import stop_hook
+
+    monkeypatch.setattr(stop_hook, "_default_runner", fast_runner)
+
+
+def test_the_agent_is_told_which_browser_replayed_the_checks(project: Path) -> None:
+    _break(project)
+
+    answer = answer_stop(project, {"session_id": "s1"}, make_runner=fast_runner)
+
+    assert answer.block
+    assert re.search(r"Replayed in a real browser: Chromium \d+\.\d+\S* \(headless\)", answer.message), answer.message
+
+
+def test_the_hook_says_once_that_a_replay_begins_and_how_many_checks_it_has(project: Path) -> None:
+    _break(project)
+    said: list[str] = []
+
+    answer = answer_stop(project, {"session_id": "s1"}, make_runner=fast_runner, on_replay=said.append)
+
+    assert answer.block
+    assert len(said) == 1
+    assert f"Contexer is replaying {_check_count(project)} approved checks in Chromium" in said[0]
+
+
+def test_the_hook_says_nothing_of_a_replay_it_does_not_make(project: Path) -> None:
+    said: list[str] = []
+
+    answer_stop(project, {"session_id": "s1"}, make_runner=fast_runner, on_replay=said.append)
+    answer_stop(project, {"session_id": "s1"}, make_runner=fast_runner, on_replay=said.append)  # nothing changed
+
+    assert len(said) == 1
+
+
+def test_a_listener_that_breaks_does_not_change_the_answer(project: Path) -> None:
+    def broken(text: str) -> None:
+        raise RuntimeError("the pipe is closed")
+
+    _break(project)
+
+    answer = answer_stop(project, {"session_id": "s1"}, make_runner=fast_runner, on_replay=broken)
+
+    assert answer.block and "expected" in answer.message
+
+
+def test_the_opencode_plugin_is_told_that_a_replay_begins_before_it_is_told_the_answer(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _fast(monkeypatch)
+    _break(project)
+    payload = json.dumps({"session_id": "ses_1", "cwd": str(project)})
+
+    result = CliRunner().invoke(app, ["hook", "stop", "--agent", "opencode", "--dir", str(project)], input=payload)
+
+    assert result.exit_code == 0, result.output
+    lines = [json.loads(line) for line in result.stdout.strip().splitlines()]
+    assert len(lines) == 2
+    assert set(lines[0]) == {"note"}
+    assert f"Contexer is replaying {_check_count(project)} approved checks in Chromium" in lines[0]["note"]
+    assert lines[1]["refuse"] is True  # the answer stays the last line, where a plugin from before 0.11 reads it
+
+
+def test_the_opencode_plugin_is_told_of_no_replay_when_nothing_is_replayed(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _fast(monkeypatch)
+    answer_stop(project, {"session_id": "ses_1"}, make_runner=fast_runner)  # passes, and is remembered
+
+    result = CliRunner().invoke(app, ["hook", "stop", "--agent", "opencode", "--dir", str(project)], input=json.dumps({"session_id": "ses_1"}))
+
+    assert [json.loads(line) for line in result.stdout.strip().splitlines()] == [{"refuse": False, "message": "", "gave_up": False}]
+
+
+@pytest.mark.parametrize("agent", ["claude-code", "codex"])
+def test_a_harness_that_reads_one_object_is_printed_one_object(project: Path, monkeypatch: pytest.MonkeyPatch, agent: str) -> None:
+    _fast(monkeypatch)
+    _break(project)
+
+    result = CliRunner().invoke(app, ["hook", "stop", "--agent", agent, "--dir", str(project)], input=json.dumps({"session_id": "s1"}))
+
+    assert result.exit_code == 0, result.output
+    assert len(result.stdout.strip().splitlines()) == 1  # their harness parses all of stdout: no line before the decision
+    assert json.loads(result.stdout)["decision"] == "block"
+
+
+# -- how many times in a row: --max-blocks, or [hook] max_blocks in contexer.toml ----------------------
+
+
+def _stop(project: Path, *flags: str) -> dict[str, str]:
+    result = CliRunner().invoke(app, ["hook", "stop", "--dir", str(project), *flags], input=json.dumps({"session_id": "s1"}))
+    assert result.exit_code == 0, result.output
+    return json.loads(result.stdout)
+
+
+def test_the_cap_can_be_set_in_contexer_toml(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _fast(monkeypatch)
+    (project / "contexer.toml").write_text("[hook]\nmax_blocks = 1\n", encoding="utf-8")
+    _break(project)
+
+    first, second = _stop(project), _stop(project)
+
+    assert first["decision"] == "block" and "try 1 of 1" in first["reason"]
+    assert "decision" not in second  # the stop goes through after the one try the file allows
+    assert "after 1 try in a row" in second["systemMessage"] and "NOT proven" in second["systemMessage"]
+
+
+def test_the_flag_wins_over_contexer_toml(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _fast(monkeypatch)
+    (project / "contexer.toml").write_text("[hook]\nmax_blocks = 1\n", encoding="utf-8")
+    _break(project)
+
+    assert "try 1 of 2" in _stop(project, "--max-blocks", "2")["reason"]
+
+
+def test_with_neither_the_cap_is_three(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _fast(monkeypatch)
+    _break(project)
+
+    assert MAX_BLOCKS == 3 and "try 1 of 3" in _stop(project)["reason"]
+
+
+def test_a_contexer_toml_that_cannot_be_read_does_not_break_the_hook(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _fast(monkeypatch)
+    (project / "contexer.toml").write_text("[hook]\nmax_block = 1\n", encoding="utf-8")  # misspelt
+    _break(project)
+
+    told = _stop(project)
+
+    # The replay says what is wrong with the file, as every replay does; the cap is the default meanwhile.
+    assert told["decision"] == "block" and "try 1 of 3" in told["reason"] and "max_block" in told["reason"]

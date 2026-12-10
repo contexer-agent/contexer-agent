@@ -22,11 +22,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 from collections.abc import Callable
 from pathlib import Path
 
 import anyio
 from mcp.server import MCPServer
+from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
@@ -38,7 +40,7 @@ from contexer.controller.prompts import implement_prompt
 from contexer.evidence.rundir import RUNS_DIR
 from contexer.gate import RunResult
 from contexer.integrations import stop_hook
-from contexer.integrations.replay import access_advice, probe_project, replay, verdict
+from contexer.integrations.replay import ReplayListener, ReplayNote, access_advice, probe_project, replay, verdict
 from contexer.verification.models import format_contract
 from contexer.verification.runner import CheckRunner
 from contexer.workflow.inspector import RepositoryInspector
@@ -76,11 +78,12 @@ def build_server(project_dir: str | Path, *, runner: CheckRunner | None = None) 
         return _checks(project, contract)
 
     @server.tool(name="contexer_verify", annotations=replays, structured_output=False)
-    async def contexer_verify(contract: str = "") -> str:
+    async def contexer_verify(ctx: Context, contract: str = "") -> str:
         """Replay the approved checks against the app in a real browser and report each one.
 
         Call it when you think the work is finished. For every check it says whether it passed, or what the
-        check expected and what the browser saw instead. It starts the app itself and can take a minute.
+        check expected and what the browser saw instead. It starts the app itself and can take a minute;
+        a client that asked for progress is told of the app, the browser and each check as it ends.
         `contract` is a contract id; leave it empty to replay every approved contract.
         """
         chosen = _approved(project, contract)
@@ -89,7 +92,7 @@ def build_server(project_dir: str | Path, *, runner: CheckRunner | None = None) 
             return runner or CheckRunner(trace="on-failure")
 
         try:
-            result = await anyio.to_thread.run_sync(lambda: _replay_locked(project, chosen, make_runner))
+            result = await _replay_and_tell(ctx, lambda on_note: _replay_locked(project, chosen, make_runner, on_note))
         except RunLocked as exc:
             raise ToolError(f"Not replayed: {exc}") from None
         return verdict(result, then="Then call contexer_verify again.")
@@ -212,11 +215,53 @@ def _checks(project: Path, contract: str) -> str:
     return "\n\n".join(parts)
 
 
-def _replay_locked(project: Path, contracts: list[Contract], make_runner: Callable[[], CheckRunner]) -> RunResult:
+async def _replay_and_tell(ctx: Context, replaying: Callable[[ReplayListener], RunResult]) -> RunResult:
+    """Run ``replaying`` in a thread of its own and send what the replay says to the client as progress.
+
+    The replay has an event loop of its own in that thread, so each note crosses to this one through a
+    queue, and the replay never waits for the client to read. A notification goes out only when the request
+    carried a progress token (the SDK drops it otherwise), and one that cannot be sent is dropped: the
+    verdict is the result, with or without a listener.
+    """
+    send, receive = anyio.create_memory_object_stream[ReplayNote](math.inf)
+
+    def heard(note: ReplayNote) -> None:  # called in the replay's thread
+        anyio.from_thread.run_sync(send.send_nowait, note)
+
+    async def tell() -> None:
+        telling = True
+        async with receive:
+            async for note in receive:
+                if not telling:
+                    continue
+                try:
+                    await ctx.report_progress(note.step, note.steps, note.text)
+                except Exception:  # noqa: BLE001 - a client that left, or a transport that closed: the replay goes on
+                    telling = False
+
+    result: RunResult | None = None
+    failed: Exception | None = None
+    async with anyio.create_task_group() as tasks:
+        tasks.start_soon(tell)
+        try:
+            result = await anyio.to_thread.run_sync(lambda: replaying(heard))
+        except Exception as exc:  # noqa: BLE001 - raised again below, as itself and not inside the group's exception group
+            failed = exc
+        finally:
+            send.close()  # every note is sent before the result is: the group waits for `tell` to end
+    if failed is not None:
+        raise failed
+    assert result is not None
+    return result
+
+
+def _replay_locked(
+    project: Path, contracts: list[Contract], make_runner: Callable[[], CheckRunner], on_note: ReplayListener | None = None
+) -> RunResult:
     """Replay in a thread of its own: starting the app blocks, and the server must go on answering."""
     with run_lock(project, "contexer mcp (verify)"):
         seen = stop_hook.whole_fingerprint(project, contracts)
-        result = asyncio.run(replay(project, contracts, make_runner()))
+        result = asyncio.run(replay(project, contracts, make_runner(), on_note))
         if result.decision.outcome == "pass":
             stop_hook.record_pass(project, seen)  # the stop hook need not replay what just passed
         return result

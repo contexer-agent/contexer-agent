@@ -1,6 +1,7 @@
 
 [2m›[0m [1mAttempt 1[0m [2m·[0m implementing with claude-code
   1 file changed [2m·[0m 1 tool call [2m·[0m 23s [2m·[0m $0.65
+  [2m17.3k tokens in, 1.1k out, 2 model calls[0m
   [31m✗[0m [31m1 of 3 checks proven[0m [2m·[0m 1 failed [2m·[0m 1 could not be checked [2m·[0m 4 earlier checks still pass
       [31m✗[0m Completing a task lowers the remaining count shown under the list, and the count never goes below zero
         [2mexpected text of [data-testid="remaining-count"] equals "0 left", got "1 left"[0m
@@ -15,7 +16,8 @@
  [2m╰─┬─╯[0m  [2mrun 1m 05s · $0.65 of $5.00[0m
   [2mcontexer     [0m[2mguides and checks, never edits your code · waiting for claude-code[0m
 [2m⠋[0m [1mclaude-code  [0m[1;2msonnet[0m[1;2m · [0m[1mwriting the code[0m[1;2m · [0m[1;2mthis turn 0:25[0m
-[2m      3 tool calls · 1 file changed · 21.9k tokens[0m
+[2m      3 tool calls · 1 file changed[0m
+[2m      13.4k tokens in, 7.6k more from cache, 890 out, 3 model calls[0m
 [2m      Read src/components/remaining-count.js[0m
 [2m      Edit src/components/remaining-count.js[0m
 [2m    › [0mRun npm run build
@@ -30,7 +32,8 @@
  [2m╰─┬─╯[0m  [2mrun 4m 25s · $0.65 of $5.00[0m
   [2mcontexer     [0m[2mguides and checks, never edits your code · waiting for claude-code[0m
 [2m⠋[0m [1mclaude-code  [0m[1;2msonnet[0m[1;2m · [0m[1mwriting the code[0m[1;2m · [0m[1;2mthis turn 3:45[0m
-[2m      3 tool calls · 1 file changed · 21.9k tokens[0m
+[2m      3 tool calls · 1 file changed[0m
+[2m      13.4k tokens in, 7.6k more from cache, 890 out, 3 model calls[0m
 [2m      Read src/components/remaining-count.js[0m
 [2m      Edit src/components/remaining-count.js[0m
 [2m      Run npm run build[0m

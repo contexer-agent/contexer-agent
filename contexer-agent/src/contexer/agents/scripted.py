@@ -15,7 +15,7 @@ import json
 import time
 from pathlib import Path
 
-from contexer.agents.base import AgentTurn, CodingAgentAdapter, ProgressFn
+from contexer.agents.base import AgentTurn, CodingAgentAdapter, Progress, ProgressFn, tell
 
 FileWrites = dict[str, str | None]
 _TURNS_SHAPE = 'a JSON list of {"path": "content"} objects, one for each turn'
@@ -87,6 +87,7 @@ class ScriptedAgent(CodingAgentAdapter):
         if session_id is None:
             self._session_counter += 1
         sid = session_id or f"scripted-{self._session_counter}"
+        tell(on_progress, Progress("session", session_id=sid))  # as every adapter does, before any work
         if self._fail_after is not None and len(self.prompts) > self._fail_after:
             return AgentTurn(status="failed", session_id=sid, error="scripted failure")
         if not self.turns:

@@ -32,7 +32,7 @@ from contexer.checkpoint.shadow import ShadowRepo, SnapshotError
 from contexer.contract import Contract, ContractError, ContractStore
 from contexer.contract.store import CONTEXER_DIR
 from contexer.evidence.rundir import write_whole
-from contexer.integrations.replay import replay, verdict
+from contexer.integrations.replay import ReplayNote, checks_said, replay, verdict
 from contexer.verification.runner import CheckRunner
 
 MAX_BLOCKS = 3
@@ -63,8 +63,13 @@ def answer_stop(
     *,
     max_blocks: int = MAX_BLOCKS,
     make_runner: Callable[[], CheckRunner] | None = None,
+    on_replay: Callable[[str], None] | None = None,
 ) -> StopAnswer:
-    """Decide one stop. ``payload`` is what the agent's harness sent; only ``session_id`` is read."""
+    """Decide one stop. ``payload`` is what the agent's harness sent; only ``session_id`` is read.
+
+    ``on_replay`` is told, once and before the app is started, that the checks are being replayed and how
+    many there are. It is not called for a stop that replays nothing, and it changes no answer.
+    """
     project = Path(project_dir).resolve()
     store = ContractStore(project)
     if not store.root.is_dir():
@@ -78,7 +83,7 @@ def answer_stop(
     session = str(payload.get("session_id") or "")
     try:
         with run_lock(project, "contexer hook (stop)"):
-            return _decide(project, approved, session, max(0, max_blocks), make_runner or _default_runner)
+            return _decide(project, approved, session, max(0, max_blocks), make_runner or _default_runner, on_replay)
     except RunLocked:
         return _ALLOW  # a Contexer run is working here and has its own verdict
 
@@ -101,14 +106,38 @@ def opencode_output(answer: StopAnswer) -> str:
     return json.dumps({"refuse": answer.block, "message": answer.message, "gave_up": answer.gave_up})
 
 
+def opencode_note(text: str) -> str:
+    """A line for Contexer's OpenCode plugin while the command still works: one JSON object, ``{"note": ...}``.
+
+    It comes before the answer, which stays the last line. The plugin shows the first note of a check run in
+    the session without starting the model; a plugin from before 0.11 reads only the last line.
+    """
+    return json.dumps({"note": text})
+
+
 OUTPUTS: dict[str, Callable[[StopAnswer], str]] = {"claude-code": claude_code_output, "codex": claude_code_output, "opencode": opencode_output}
+# Who can be told something before the answer. Claude Code and Codex parse all of stdout as one object when
+# the hook ends, so a line before the decision would break it: they are told nothing while the hook works.
+NOTES: dict[str, Callable[[str], str]] = {"opencode": opencode_note}
 
 
 def main(
-    raw: str, project_dir: str | Path | None, *, cwd_from_env: str = "", max_blocks: int = MAX_BLOCKS, agent: str = "claude-code"
+    raw: str,
+    project_dir: str | Path | None,
+    *,
+    cwd_from_env: str = "",
+    max_blocks: int | None = None,
+    agent: str = "claude-code",
+    say: Callable[[str], None] | None = None,
 ) -> str:
-    """The whole command: read the harness's JSON, decide, return what to print in ``agent``'s shape. Never raises."""
+    """The whole command: read the harness's JSON, decide, return what to print in ``agent``'s shape. Never raises.
+
+    ``max_blocks`` is the flag; without it the cap is ``[hook] max_blocks`` in the project's ``contexer.toml``,
+    else ``MAX_BLOCKS``. ``say`` writes one line at once, while the command still works: it is given the note
+    that a replay begins, for an agent whose side reads such a line (``NOTES``), and nothing for the others.
+    """
     output = OUTPUTS.get(agent, claude_code_output)
+    note = NOTES.get(agent)
     try:
         try:
             payload = json.loads(raw) if raw.strip() else {}
@@ -120,7 +149,9 @@ def main(
         from contexer.config.project import load_project_env
 
         load_project_env(project)  # what `[auth]` names: test accounts for the sign-in
-        return output(answer_stop(project, payload, max_blocks=max_blocks))
+        cap = max_blocks if max_blocks is not None else _configured_blocks(project)
+        on_replay = (lambda text: say(note(text))) if say is not None and note is not None else None
+        return output(answer_stop(project, payload, max_blocks=cap, on_replay=on_replay))
     except Exception as exc:  # noqa: BLE001 - a hook that breaks must not trap the agent
         from contexer.llm.chat import clean_error
 
@@ -156,7 +187,32 @@ def _default_runner() -> CheckRunner:
     return CheckRunner(trace="on-failure")
 
 
-def _decide(project: Path, approved: list[Contract], session: str, max_blocks: int, make_runner: Callable[[], CheckRunner]) -> StopAnswer:
+def _configured_blocks(project: Path) -> int:
+    """``[hook] max_blocks`` of the project. The default when its ``contexer.toml`` cannot be used: the replay says why."""
+    from contexer.config.project import ProjectConfigError, load_project_config
+
+    try:
+        return load_project_config(project).hook.max_blocks
+    except ProjectConfigError:
+        return MAX_BLOCKS
+
+
+def _replaying(checks: int) -> str:
+    """What a person who watches the agent's session is told when a replay begins, so the wait has a name."""
+    return (
+        f"Contexer is replaying {checks_said(checks)} in Chromium: it starts the app and uses it in a real browser, "
+        "which can take a minute. You are told here if a check fails; when every check passes, nothing more is said."
+    )
+
+
+def _decide(
+    project: Path,
+    approved: list[Contract],
+    session: str,
+    max_blocks: int,
+    make_runner: Callable[[], CheckRunner],
+    on_replay: Callable[[str], None] | None = None,
+) -> StopAnswer:
     state = _read_state(project)
     same_session = state.get("session") == session
     blocks = int(state.get("blocks") or 0) if same_session else 0
@@ -165,7 +221,11 @@ def _decide(project: Path, approved: list[Contract], session: str, max_blocks: i
         if state.get("outcome") == "pass" or (same_session and state.get("outcome") == "gave_up"):
             return _ALLOW  # nothing changed since Contexer last answered
 
-    result = asyncio.run(replay(project, approved, make_runner()))
+    def begun(note: ReplayNote) -> None:
+        if on_replay is not None and note.kind == "start" and note.checks:
+            on_replay(_replaying(note.checks))
+
+    result = asyncio.run(replay(project, approved, make_runner(), begun if on_replay is not None else None))
     if result.decision.outcome == "pass":
         _write_state(project, session, 0, seen, "pass")
         return _ALLOW
@@ -183,10 +243,9 @@ def _decide(project: Path, approved: list[Contract], session: str, max_blocks: i
         )
     blocks += 1
     _write_state(project, session, blocks, seen, "fail")
-    head = (
-        f"Contexer replayed the approved checks in a real browser and they do not pass (try {blocks} of "
-        f"{max_blocks}). You are not done.\n"
-    )
+    # No browser in the result: the app did not start or did not load, and no check was replayed.
+    found = "replayed the approved checks in a real browser and they do not pass" if result.browser is not None else "could not replay the approved checks"
+    head = f"Contexer {found} (try {blocks} of {max_blocks}). You are not done.\n"
     return StopAnswer(block=True, message=head + verdict(result, then="Contexer replays the checks when you stop again."))
 
 

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from contexer.agents.base import Progress, TurnWatcher
+from contexer.agents.base import Progress, TokenCounts, TurnWatcher
 from contexer.agents.claude_code import ClaudeCodeAgent, _handle_event, _StreamState, agent_env
 
 pytestmark = pytest.mark.anyio
@@ -108,12 +108,47 @@ async def test_a_watcher_is_told_what_the_agent_said_its_calls_and_its_tokens(fa
     turn = await ClaudeCodeAgent(executable=str(fake_claude)).run_turn(workdir, "Make the counter work", timeout=60, on_progress=TurnWatcher(seen.append))
     assert turn.status == "completed", turn.error
     assert seen == [
+        Progress("session", session_id="sess-new"),  # from the stream's first line, not from its result (issue 238)
         Progress("message", "Fixing the counter"),
         Progress("tool", "Edit app.js", tool="Edit", target="app.js", running=True, files=1),
-        Progress("usage", tokens=1540),  # as the stream has it so far: in, read from the cache, out
+        # As the stream has it so far: in, read from the cache, out, of the one model call it has seen.
+        Progress("usage", tokens=1540, usage=TokenCounts(input=1200, cache_read=300, output=40, calls=1)),
         Progress("idle"),  # the tool's result came back: the next thing is the model's to send
     ]
     assert turn.tokens == 1760  # the result's own count of the whole turn
+    # `input_tokens` leaves the cache out: what was read from it stands beside it, and is not part of it.
+    assert turn.usage == TokenCounts(input=1200, cache_read=300, cache_write=0, output=260, calls=1)
+
+
+def test_a_turn_counts_fresh_input_the_cache_output_and_model_calls_apart() -> None:
+    """Issue 241: four counts from a recorded stream. A message's blocks repeat its usage and are one model call."""
+    state, seen = _StreamState(session_id=None), []
+    watcher = TurnWatcher(seen.append)
+
+    def assistant(message_id: str, text: str, **usage: int) -> dict:
+        return {"type": "assistant", "message": {"id": message_id, "usage": usage, "content": [{"type": "text", "text": text}]}}
+
+    first = dict(input_tokens=12, cache_creation_input_tokens=9000, cache_read_input_tokens=0, output_tokens=80)
+    second = dict(input_tokens=30, cache_creation_input_tokens=500, cache_read_input_tokens=9000, output_tokens=120)
+    _handle_event(assistant("msg_1", "Reading.", **first), state, watcher)
+    _handle_event(assistant("msg_1", "Still reading.", **first), state, watcher)
+    _handle_event(assistant("msg_2", "Done.", **second), state, watcher)
+    assert [p.usage for p in seen if p.kind == "usage"] == [
+        TokenCounts(input=12, cache_write=9000, output=80, calls=1),
+        TokenCounts(input=42, cache_read=9000, cache_write=9500, output=200, calls=2),
+    ]
+    turn = state.to_turn(timed_out=True, duration=1.0, returncode=None)  # cut off: no result, the stream's own count
+    assert turn.usage == TokenCounts(input=42, cache_read=9000, cache_write=9500, output=200, calls=2)
+    assert turn.tokens == 18742 == turn.usage.total
+
+
+async def test_a_resumed_session_reports_the_turn_and_not_the_session_again(fake_claude: Path, workdir: Path) -> None:
+    """The stream and the result's `usage` are the turn's own: a repair turn is not the first one counted again."""
+    agent = ClaudeCodeAgent(executable=str(fake_claude))
+    first = await agent.run_turn(workdir, "Make the counter work", timeout=60)
+    second = await agent.run_turn(workdir, "Fix it", timeout=60, session_id=first.session_id)
+    assert second.usage == first.usage == TokenCounts(input=1200, cache_read=300, output=260, calls=1)
+    assert second.tokens == first.tokens == 1760
 
 
 def test_calls_made_together_are_over_when_the_last_result_is_back_and_tokens_count_once_a_message() -> None:
@@ -143,6 +178,7 @@ def test_calls_made_together_are_over_when_the_last_result_is_back_and_tokens_co
         ("tool", "Read app.js"), ("usage", ""), ("tool", "Bash npm test"), ("idle", ""), ("message", "All green."), ("usage", ""),
     ]  # fmt: skip
     assert [p.tokens for p in seen if p.kind == "usage"] == [110, 240]  # msg_1 once, then msg_2
+    assert [p.usage.calls for p in seen if p.usage] == [1, 2]  # two messages of the model: two model calls
     assert seen[0].files is None and state.tool_calls == 2  # a read changes no file: nothing is said, not 0
 
 
@@ -167,9 +203,12 @@ async def test_api_errors_and_budget_are_reported_not_hidden(fake_claude: Path, 
 
 async def test_a_hung_agent_times_out_and_is_killed(fake_claude: Path, workdir: Path, monkeypatch) -> None:
     monkeypatch.setenv("FAKE_CLAUDE_MODE", "hang")
-    turn = await ClaudeCodeAgent(executable=str(fake_claude)).run_turn(workdir, "x", timeout=3)
+    seen: list[Progress] = []
+    turn = await ClaudeCodeAgent(executable=str(fake_claude)).run_turn(workdir, "x", timeout=3, on_progress=TurnWatcher(seen.append))
     assert turn.status == "timeout"
     assert turn.session_id == "sess-new"  # known from the init line, so a repair can resume it
+    # And said while the turn ran: a turn that is cut off has no result to say it in (issue 238).
+    assert seen == [Progress("session", session_id="sess-new")]
     assert turn.duration_seconds < 20
 
 

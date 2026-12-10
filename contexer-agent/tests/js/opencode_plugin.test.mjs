@@ -158,6 +158,84 @@ test("a sub-agent's session is left alone", async () => {
   assert.equal(client.sent.length, 0);
 });
 
+// -- while the checks are replayed: the wait has a name (issue 237) ----------------------------------
+
+const REPLAYING = "Contexer is replaying 3 approved checks in Chromium.";
+
+// A `contexer hook stop` that says a replay begins, waits, then answers; `during` runs while it waits.
+function replaying(answer, { notes = [REPLAYING], during = () => {} } = {}) {
+  const calls = [];
+  const run = async (request) => {
+    calls.push(request);
+    const lines = notes.map((note) => JSON.stringify({ note }));
+    for (const line of lines) request.onLine?.(line);
+    await new Promise((r) => setTimeout(r, 20));
+    during();
+    return { stdout: [...lines, JSON.stringify(answer)].join("\n") + "\n" };
+  };
+  return { run, calls };
+}
+
+test("a check run that replays says so once, before the answer and without starting the model", async () => {
+  const client = fakeClient();
+  let shownWhileReplaying;
+  const { run } = replaying(
+    { refuse: true, message: "FAIL [count]: expected 1, actual 2", gave_up: false },
+    { during: () => (shownWhileReplaying = client.sent.map((request) => request.body)) },
+  );
+  const hooks = await ContexerPlugin({ client, directory: DIR }, { run });
+
+  await hooks.event(idle("ses_1"));
+
+  assert.deepEqual(shownWhileReplaying, [{ noReply: true, parts: [{ type: "text", text: REPLAYING }] }]);
+  assert.equal(client.sent.length, 2);
+  assert.equal(client.sent[0].path.id, "ses_1");
+  assert.ok(!client.sent[1].body.noReply); // then the failure, as the agent's next prompt
+  assert.equal(client.sent[1].body.parts[0].text, "FAIL [count]: expected 1, actual 2");
+});
+
+test("one check run posts one note, however many the command prints, and the next run posts its own", async () => {
+  const client = fakeClient();
+  const { run } = replaying({ refuse: false, message: "", gave_up: false }, { notes: [REPLAYING, "Launched Chromium.", "Check 1 of 3 passed."] });
+  const hooks = await ContexerPlugin({ client, directory: DIR }, { run });
+
+  await hooks.event(idle("ses_1"));
+  assert.deepEqual(client.sent.map((request) => request.body.parts[0].text), [REPLAYING]);
+  assert.equal(client.sent[0].body.noReply, true);
+
+  await hooks.event(idle("ses_1"));
+  assert.equal(client.sent.length, 2);
+  assert.ok(client.sent.every((request) => request.body.noReply === true && request.body.parts[0].text === REPLAYING));
+});
+
+test("a line that is not a note is not shown, and breaks nothing", async () => {
+  const client = fakeClient();
+  const run = async (request) => {
+    for (const line of ["", "not json", "[1, 2]", "null", '{"note": 7}', '{"note": ""}', '{"refuse": true, "message": "x"}']) request.onLine?.(line);
+    return { stdout: JSON.stringify({ refuse: false, message: "", gave_up: false }) + "\n" };
+  };
+  const hooks = await ContexerPlugin({ client, directory: DIR }, { run });
+
+  await hooks.event(idle("ses_1"));
+
+  assert.equal(client.sent.length, 0);
+});
+
+test("a note that cannot be shown does not lose the answer", async () => {
+  const client = fakeClient();
+  const send = client.session.promptAsync;
+  client.session.promptAsync = async (request) => {
+    if (request.body.noReply) throw new Error("server busy");
+    return send(request);
+  };
+  const { run } = replaying({ refuse: true, message: "fix it", gave_up: false });
+  const hooks = await ContexerPlugin({ client, directory: DIR }, { run });
+
+  await hooks.event(idle("ses_1"));
+
+  assert.deepEqual(client.sent.map((request) => request.body.parts[0].text), ["fix it"]);
+});
+
 // -- the real child process, with a stand-in for `contexer` ------------------------------------------
 
 const PROJECT = mkdtempSync(join(tmpdir(), "contexer-project-")); // the child runs in it, so it must exist
@@ -182,6 +260,29 @@ test("the plugin runs the command, sends it the session and reads its answer", a
 
   assert.equal(client.sent.length, 1);
   assert.equal(client.sent[0].body.parts[0].text, `seen ses_9 hook stop --agent opencode --dir ${PROJECT}`);
+});
+
+test("what the command prints while it works is shown while it works", async () => {
+  // The note in two writes, to be put together; then the wait a replay is; then the answer.
+  const command = fakeContexer(
+    'process.stdin.resume(); process.stdout.write(\'{"note": "Contexer is replaying\');' +
+      ' setTimeout(() => process.stdout.write(\' 3 approved checks in Chromium."}\\n\'), 50);' +
+      ' setTimeout(() => { process.stdout.write(JSON.stringify({ refuse: true, message: "fix it", gave_up: false }) + "\\n"); process.exit(0); }, 800);',
+  );
+  const client = fakeClient();
+  const at = [];
+  const send = client.session.promptAsync;
+  client.session.promptAsync = async (request) => {
+    at.push(Date.now());
+    return send(request);
+  };
+  const hooks = await ContexerPlugin({ client, directory: PROJECT }, { command });
+
+  await hooks.event(idle("ses_1"));
+
+  assert.deepEqual(client.sent.map((request) => request.body.parts[0].text), [REPLAYING, "fix it"]);
+  assert.equal(client.sent[0].body.noReply, true);
+  assert.ok(at[1] - at[0] > 300, `the note came ${at[1] - at[0]} ms before the answer`);
 });
 
 test("a check that hangs is stopped and said once, without trapping the editor", async () => {

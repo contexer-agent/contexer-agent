@@ -216,7 +216,9 @@ contexer run "Deleting a task asks for confirmation first" --pr
 7. With `--pr`: a branch, a commit and a pull request with the evidence.
 
 You can stop it with Ctrl+C (your files are put back) and continue with
-`contexer run --resume RUN`. `contexer restore` puts back any snapshot.
+`contexer run --resume RUN`: a coding turn that was cut off goes on in the
+agent's own session, with the files it had written, and `contexer runs show
+RUN` says so beforehand. `contexer restore` puts back any snapshot.
 
 Limits you set: `--attempts` (or `--rounds`, which counts only the repairs),
 `--max-usd` (one budget for everything),
@@ -350,6 +352,12 @@ returns for a failing check is the same material a repair prompt is made
 of: the failed step, expected against actual, page errors, and what the
 page offered when a control was not found. The agent reads it and fixes.
 
+A replay takes 20 to 60 seconds. An agent that asks for progress (it sends
+a progress token with the call) is told while it waits: how many checks
+there are, the app's address, the browser and its version, then each check
+as it ends. The verdict names the same browser:
+`Replayed in a real browser: Chromium 131.0.6778.33 (headless).`
+
 No tool approves a contract, edits one or changes a setting. Approval is
 yours, in a terminal: `contexer contract approve ID`.
 
@@ -365,17 +373,31 @@ When the agent says "done", the hook replays the approved contracts:
   are told the work is not proven;
 - nothing changed since the checks last passed: nothing is replayed.
 
+Three is the default. To change it, write the number in `contexer.toml`:
+
+```toml
+[hook]
+max_blocks = 5   # 0: never keep the agent working, only say the work is not proven
+```
+
+`--max-blocks N` on `contexer hook stop` wins over the file.
+
 **OpenCode** has no hook that can refuse a stop, so Contexer installs a
 small plugin instead (`.opencode/plugins/contexer.js`, which OpenCode loads
 when it starts). When a session goes idle, the plugin runs
 `contexer hook stop --agent opencode`, the same decision as above:
 
+- a replay begins: one line is shown in the session, and the model is not
+  started: `Contexer is replaying 7 approved checks in Chromium`, and that
+  you are told if one fails. The session looks finished while the browser
+  works, and this line says that it is not;
 - a check fails: what the browser saw is sent into the same session as its
   next prompt, so the agent repairs it in the chat you are in;
-- still failing after three tries in a row: you are shown that the work is
-  not proven, and the model is not started;
-- the checks pass, nothing changed, or there is no approved check: nothing
-  is sent.
+- still failing after three tries in a row (or `[hook] max_blocks`): you are
+  shown that the work is not proven, and the model is not started;
+- the checks pass: nothing more is sent;
+- nothing changed since they passed, or there is no approved check: nothing
+  is replayed and nothing is sent.
 
 The plugin ignores a sub-agent's session and a turn you stopped yourself,
 runs one check per session at a time, and stops a check that has not finished after 11 minutes. If

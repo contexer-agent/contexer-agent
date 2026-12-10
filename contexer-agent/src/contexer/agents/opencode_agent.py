@@ -15,13 +15,16 @@ import re
 import shutil
 import socket
 import time
+from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import httpx
 
-from contexer.agents.base import AgentTurn, CodingAgentAdapter, Progress, ProgressFn, span, tell
+from contexer.agents.base import AgentTurn, CodingAgentAdapter, Progress, ProgressFn, TokenCounts, span, tell
 from contexer.agents.claude_code import agent_env
+from contexer.agents.lean import Lean, nothing_off
+from contexer.agents.opencode_lean import LEAN_TOOLS, asked_for, lean_config, mcp_server_names
 from contexer.checkpoint.shadow import SECRET_FILES
 from contexer.opencode.adapter import OpenCodeAdapter
 from contexer.opencode.models import ExecutionStatus, OpenCodeExecutionResult, OpenCodePermission
@@ -70,6 +73,26 @@ class OpenCodeAgent(CodingAgentAdapter):
     def describe(self) -> str:
         return f"opencode ({self.provider}/{self.model_id})"
 
+    def go_lean(self, workdir: Path, keep_mcp: Sequence[str] = (), *, same_as: Lean | None = None) -> Lean:
+        """The server this run starts goes without LEAN_TOOLS and without the person's MCP servers, except
+        ``keep_mcp`` (agents/opencode_lean.py). Decided here, once: a server started again gets the same set."""
+        keep = tuple(keep_mcp)
+        if not self._own_server and _healthy(self.base_url):
+            # Its configuration was read when the person started it; nothing Contexer writes reaches it.
+            self.lean = nothing_off(self.name, keep, "the OpenCode server this run uses was not started by Contexer")
+            return self.lean
+        note = ""
+        if same_as is not None:
+            servers: tuple[str, ...] = same_as.mcp_servers
+        else:
+            exe = shutil.which("opencode")
+            listed = mcp_server_names(exe, Path(workdir), agent_env()) if exe else None
+            servers = tuple(name for name in listed or () if name not in keep)
+            if listed is None:
+                note = "MCP servers stay on: they could not be listed (`opencode debug config` did not answer)"
+        self.lean = Lean(tools=LEAN_TOOLS, mcp_servers=servers, kept_mcp_servers=keep, note=note)
+        return self.lean
+
     async def run_turn(
         self,
         workdir: Path,
@@ -83,6 +106,7 @@ class OpenCodeAgent(CodingAgentAdapter):
     ) -> AgentTurn:
         started = time.monotonic()
         tools = _ToolWatch(Path(workdir))
+        tools.off = frozenset(self.lean.tools) if self.lean is not None else frozenset()
         result: OpenCodeExecutionResult | None = None
         quiet = 0.0
         try:
@@ -92,6 +116,8 @@ class OpenCodeAgent(CodingAgentAdapter):
                 session_id = session.id
             else:
                 await tools.poll(adapter, session_id, None, count=False)  # earlier turns' calls are not this turn's
+            # The session exists on the server before the prompt is sent, and outlives this process (issue 238).
+            tell(on_progress, Progress("session", session_id=session_id))
             tell(on_progress, Progress("note", f"OpenCode session {session_id} working"))
             # The message endpoint answers only when the turn ends; report what the session gains as it happens.
             # The watcher ends on its own only when the session has gained nothing for `silence_timeout`.
@@ -121,7 +147,7 @@ class OpenCodeAgent(CodingAgentAdapter):
                     ),  # fmt: skip
                     duration_seconds=time.monotonic() - started,
                     tool_calls=tools.count,
-                    tokens=tools.tokens,
+                    usage=tools.usage,
                     files_touched=sorted(tools.edited),
                 )
             await tools.poll(adapter, session_id, on_progress)  # the calls made since the last poll
@@ -140,7 +166,7 @@ class OpenCodeAgent(CodingAgentAdapter):
                 error=f"OpenCode unavailable: {exc}",
                 duration_seconds=time.monotonic() - started,
                 tool_calls=tools.count,
-                tokens=tools.tokens,
+                usage=tools.usage,
             )
         status = {
             ExecutionStatus.COMPLETED: "completed",
@@ -161,7 +187,7 @@ class OpenCodeAgent(CodingAgentAdapter):
             error=error,
             duration_seconds=time.monotonic() - started,
             tool_calls=tools.count,
-            tokens=tools.tokens,
+            usage=tools.usage,
             files_touched=[d.file for d in result.diff],
         )
 
@@ -182,7 +208,7 @@ class OpenCodeAgent(CodingAgentAdapter):
             if exe is None:
                 raise RuntimeError("the opencode CLI is not installed")
             port = self.base_url.rsplit(":", 1)[-1]
-            self._server = spawn_tree([exe, "serve", "--port", port], workdir, opencode_env(self.model))
+            self._server = spawn_tree([exe, "serve", "--port", port], workdir, opencode_env(self.model, self.lean))
             deadline = time.monotonic() + 60
             while not _healthy(self.base_url):
                 if self._server.poll() is not None or time.monotonic() > deadline:
@@ -289,11 +315,12 @@ def _for_a_run(given: Any) -> dict[str, Any]:
     return permission
 
 
-def opencode_env(model: str | None = None) -> dict[str, str]:
+def opencode_env(model: str | None = None, lean: Lean | None = None) -> dict[str, str]:
     """The environment for `opencode serve`: the agent environment, plus rules that deny edits under .contexer/
     and reading the project's secret files, and that refuse whatever OpenCode would ask a person.
     ``model`` is the ``provider/model`` the turns will ask for: an Azure deployment is described to OpenCode
-    here (:func:`_azure_provider`)."""
+    here (:func:`_azure_provider`). ``lean`` names the tools and MCP servers the server goes without
+    (agents/opencode_lean.py); the rules above are the same with it and without."""
     env = agent_env()
     raw = env.get("OPENCODE_CONFIG_CONTENT", "").strip()
     try:
@@ -314,6 +341,7 @@ def opencode_env(model: str | None = None) -> dict[str, str]:
     # server and never came back, so a one-line change took the whole turn. The work is proven in a
     # browser; the editor's diagnostics are not needed for that.
     config.setdefault("lsp", False)
+    lean_config(config, lean)
     azure = _azure_provider(model, env)
     providers = config.get("provider")
     providers = dict(providers) if isinstance(providers, dict) else {}
@@ -366,12 +394,15 @@ class _ToolWatch:
     stored, so a part that has begun and not ended is all that says the model is at work.
     """
 
+    # The tools a lean run turned off (agents/opencode_lean.py): a call that asks for one is said.
+    off: frozenset[str] = frozenset()
+
     def __init__(self, workdir: Path, interval: float = 2.0) -> None:
         self.workdir = workdir.resolve()
         self.interval = interval
         self.count = 0
-        # Every token of this turn's model calls so far. None: the server has not said any yet.
-        self.tokens: int | None = None
+        # The tokens of this turn's model calls so far, by what they are paid as. None: the server has said none yet.
+        self.usage: TokenCounts | None = None
         self._seen: set[str] = set()
         # Parts and messages the session held before this turn: an earlier turn's, never this one's.
         self._earlier: set[str] = set()
@@ -460,7 +491,7 @@ class _ToolWatch:
         self, adapter: OpenCodeAdapter, session_id: str, on_progress: ProgressFn | None, count: bool = True
     ) -> None:
         running = writing_call = writing_message = thinking = False
-        tokens = self.tokens
+        usage = self.usage
         held: list[Any] = []
         for message in await adapter.get_messages(session_id):
             if not count:
@@ -484,6 +515,9 @@ class _ToolWatch:
                         self._seen.add(key)
                         self.count += 1
                         tell(on_progress, self._call(part.tool or "tool", (part.state or {}).get("input") or {}, status == "running"))
+                        wanted = asked_for(part.tool or "", (part.state or {}).get("input") or {}, self.off)
+                        if wanted:  # the server answers such a call itself; this only says that it happened
+                            tell(on_progress, Progress("notice", _TURNED_OFF.format(tool=wanted)))
                 elif part.type == "reasoning":
                     thinking = thinking or unfinished
                 elif part.type == "text":
@@ -493,7 +527,7 @@ class _ToolWatch:
                         tell(on_progress, Progress("message", part.text))
                 elif part.type == "step-finish" and part.tokens and key not in self._seen:
                     self._seen.add(key)
-                    self.tokens = (self.tokens or 0) + _step_tokens(part.tokens)
+                    self.usage = (self.usage or TokenCounts(calls=0)).plus(_step_tokens(part.tokens))
         if tuple(held) != self._held:  # a new part, a call that went on, text that grew, a part that ended
             self._held = tuple(held)
             self.heard = time.monotonic()
@@ -511,8 +545,8 @@ class _ToolWatch:
                 tell(on_progress, Progress("idle"))
             elif begun != "tool":  # a running call was passed on as the call itself
                 tell(on_progress, Progress("busy", begun))
-        if self.tokens != tokens:
-            tell(on_progress, Progress("usage", tokens=self.tokens))
+        if self.usage is not None and self.usage != usage:
+            tell(on_progress, Progress("usage", tokens=self.usage.total, usage=self.usage))
 
     def _call(self, tool: str, params: dict, running: bool) -> Progress:
         target = next((str(params[k]) for k in _TARGET_KEYS if params.get(k)), "")
@@ -549,6 +583,8 @@ async def _stop(adapter: OpenCodeAdapter, session_id: str) -> None:
 # the turn goes on; a refusal without one ends the turn (1.4.3, permission/index.ts and session/processor.ts).
 REFUSAL = "Nobody is here to answer during this run, so this was refused. Work inside the project folder."
 _WAITED = "OpenCode was waiting for a permission nobody could give"
+# Said when the model calls a tool a lean run turned off. Nothing is done to the turn: this is the record.
+_TURNED_OFF = "OpenCode's model asked for {tool}, which this lean run turned off: the turn goes on without it"
 
 
 def _asked(request: OpenCodePermission) -> str:
@@ -587,12 +623,12 @@ def _error_text(error: dict[str, Any]) -> str:
     return " ".join(text.split()).rstrip(".")[:300]
 
 
-def _step_tokens(tokens: dict[str, Any]) -> int:
-    """Every token of one model call as a ``step-finish`` part counts them: in, out, reasoning, and the cache's."""
-    cache = tokens.get("cache")
-    cached = [cache.get("read"), cache.get("write")] if isinstance(cache, dict) else []
-    counts = [tokens.get("input"), tokens.get("output"), tokens.get("reasoning"), *cached]
-    return sum(int(c) for c in counts if isinstance(c, (int, float)))
+def _step_tokens(tokens: dict[str, Any]) -> TokenCounts:
+    """One model call as its ``step-finish`` part counts it. ``input`` leaves the cache out (1.4.3); reasoning is output."""
+    cache: dict[str, Any] = tokens["cache"] if isinstance(tokens.get("cache"), dict) else {}
+    counts = [tokens.get("input"), tokens.get("output"), tokens.get("reasoning"), cache.get("read"), cache.get("write")]
+    fresh, out, thought, read, written = (int(c) if isinstance(c, (int, float)) else 0 for c in counts)
+    return TokenCounts(input=fresh, cache_read=read, cache_write=written, output=out + thought, calls=1)
 
 
 def _free_port() -> int:

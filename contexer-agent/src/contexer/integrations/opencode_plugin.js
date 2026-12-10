@@ -2,10 +2,13 @@
 //
 // What it does: when an OpenCode session goes idle (the agent has finished its turn), it runs
 // `contexer hook stop --agent opencode` in this project. That command replays the acceptance checks a
-// person approved, in a real browser, and answers in JSON. When a check fails, this plugin sends what the
-// browser saw into the same session as the next prompt, so the agent repairs it in the chat you are in.
-// After three failures in a row Contexer gives up, and the plugin shows that the work is NOT proven,
-// without starting the model. When the checks pass, or there is no approved check, it sends nothing.
+// person approved, in a real browser, and answers in JSON. When a replay begins, this plugin shows one
+// line in the session that says so ("Contexer is replaying 7 approved checks in Chromium"), without
+// starting the model, so the wait has a name. When a check fails, it sends what the browser saw into the
+// same session as the next prompt, so the agent repairs it in the chat you are in. After three failures
+// in a row (`[hook] max_blocks` in contexer.toml) Contexer gives up, and the plugin shows that the work is
+// NOT proven, without starting the model. When the checks pass it sends nothing more, and nothing at all
+// when no file changed since they passed or there is no approved check.
 // It leaves alone a sub-agent's session and a turn you stopped yourself.
 // Every decision is Contexer's (in Python); this file only carries it. It runs only a local command and
 // sends text only into your own OpenCode session.
@@ -42,7 +45,15 @@ export const ContexerPlugin = async ({ client, directory }, options = {}) => {
     if (await isSubAgent(id)) return;
     const args = [...command.slice(1), "hook", "stop", "--agent", "opencode", "--dir", directory];
     const input = JSON.stringify({ session_id: id, cwd: directory, hook_event_name: "session.idle" });
-    const result = await run({ file: command[0], args, cwd: directory, input, timeoutMs });
+    // The command prints {"note": ...} when a replay begins, long before its answer: shown at once, without
+    // starting the model, and once for this check run whatever else it prints.
+    let shown = null;
+    const onLine = (line) => {
+      const note = shown ? "" : noteIn(line);
+      if (note) shown = (async () => say(id, note, true))().catch(() => {}); // one that cannot be shown loses nothing
+    };
+    const result = await run({ file: command[0], args, cwd: directory, input, timeoutMs, onLine });
+    await shown; // the note is in the session before what follows it
     if (result.missing) {
       if (!saidMissing) {
         saidMissing = true;
@@ -83,10 +94,22 @@ export const ContexerPlugin = async ({ client, directory }, options = {}) => {
   };
 };
 
-// Run one command with `input` on stdin; resolve with what it printed. Never rejects.
-function runCommand({ file, args, cwd, input, timeoutMs }) {
+// The text of a line that is {"note": "..."}; empty for the answer, and for anything that is not such a line.
+function noteIn(line) {
+  try {
+    const note = JSON.parse(line)?.note;
+    return typeof note === "string" ? note : "";
+  } catch {
+    return "";
+  }
+}
+
+// Run one command with `input` on stdin; resolve with what it printed. Each whole line goes to `onLine` as
+// it is printed. Never rejects.
+function runCommand({ file, args, cwd, input, timeoutMs, onLine }) {
   return new Promise((resolve) => {
     let stdout = "";
+    let unread = ""; // what was printed since the last whole line
     let done = false;
     let timer;
     const finish = (result) => {
@@ -106,7 +129,16 @@ function runCommand({ file, args, cwd, input, timeoutMs }) {
       finish({ timedOut: true });
     }, timeoutMs);
     child.on("error", (error) => finish({ missing: error?.code === "ENOENT", failed: true }));
-    child.stdout.on("data", (chunk) => (stdout += chunk));
+    child.stdout.on("data", (chunk) => {
+      stdout += chunk;
+      const lines = (unread + chunk).split("\n");
+      unread = lines.pop();
+      for (const line of lines) {
+        try {
+          onLine?.(line);
+        } catch {}
+      }
+    });
     child.on("close", () => finish({}));
     child.stdin.on("error", () => {});
     child.stdin.end(input);

@@ -31,6 +31,7 @@ from contexer.checkpoint.lock import RunLocked, run_lock
 from contexer.cli import term
 from contexer.cli.term import escape
 from contexer.cli.test_cli import is_interactive
+from contexer.cli.usage import PARTS, add_up, sum_words, turns_words
 from contexer.contract.store import CONTEXER_DIR
 from contexer.crew.transcript import read_transcript
 from contexer.evidence.rundir import RUNS_DIR, TRACE_FILE
@@ -171,6 +172,13 @@ class RunStats(BaseModel):
     tokens_in: int = 0
     tokens_out: int = 0
     tokens_cached: int = 0
+    # What the coding agent's turns used, from the attempts of each run.json (issue 241). coder_usage: the parts
+    # added up where a turn says them, named as run.json names them (there cache_read is beside input, not part
+    # of it); empty when no turn does. coder_tokens: every token of every turn that said any. The last: turns
+    # that said a total and no parts (a run.json from before the parts were recorded).
+    coder_usage: dict[str, int] = Field(default_factory=dict)
+    coder_tokens: int = 0
+    coder_turns_without_parts: int = 0
     by_model: list[ModelStats] = Field(default_factory=list)
     # Runs with no model call in a trace: from before 2026-11-26, with no model, or with a trace that cannot be read.
     runs_without_model_calls: int = 0
@@ -207,7 +215,15 @@ def run_stats(project: Path) -> RunStats:
     stats.tokens_in, stats.tokens_out, stats.tokens_cached = (
         sum(int(row.get(key) or 0) for row in agents) for key in ("tokens_in", "tokens_out", "tokens_cached")
     )
+    turns = [_turn_used(row) for r in found for row in r.get("attempts") or [] if isinstance(row, dict)]
+    stats.coder_usage, stats.coder_tokens, stats.coder_turns_without_parts, _ = add_up(turns)
     return stats
+
+
+def _turn_used(attempt: dict[str, Any]) -> tuple[Any, Any]:
+    """An attempt's coding turn as run.json holds it: its usage (absent before issue 241) and its total."""
+    turn = attempt.get("agent")
+    return (turn.get("usage"), turn.get("tokens")) if isinstance(turn, dict) else (None, None)
 
 
 def _cost_unknown(run: dict[str, Any]) -> bool:
@@ -304,6 +320,10 @@ def _print_stats(console: Console, stats: RunStats, by_model: bool = False) -> N
     if stats.tokens_in or stats.tokens_out:
         cached = _cached_share(stats.tokens_cached, stats.tokens_in, "read from cache")
         rows.append(("Agents' tokens", f"{stats.tokens_in:,} in{cached} · {stats.tokens_out:,} out"))
+    unsplit = stats.coder_tokens - sum(stats.coder_usage.get(name, 0) for name in PARTS)
+    coder = sum_words(stats.coder_usage, stats.coder_turns_without_parts, unsplit, exact=True)
+    if coder:
+        rows.append(("Coding agent", coder))
     rows.append(("Review", f"{stats.runs_with_high_note} run(s) with a high-severity note"))
     rows.append(("Typical run", term.duration(stats.median_seconds)))
     term.fields(console, rows)
@@ -427,20 +447,26 @@ def show(
     project = Path(given).resolve()
     # The name is checked before it is joined to a path: a run is never named by a path.
     data = _load(project / CONTEXER_DIR / RUNS_DIR / run / "run.json") if _RUN_ID.fullmatch(run) else None
-    if data is None:
+    # A run that was killed wrote no run.json; its checkpoint is what is left, and what a resume reads.
+    resumes = _resume_line(project, run, data) if _RUN_ID.fullmatch(run) and not diff else ""
+    if data is None and not resumes:
         _stop(console, f"No agent run named {escape(run)} in this project. `contexer runs` lists them.")
-    assert data is not None
+    data = data or {}
     attempts = [row for row in data.get("attempts") or [] if isinstance(row, dict)]
     if not diff:
         if attempt is not None:
             _stop(console, f"`--attempt` goes with `--diff`: `contexer runs show {run} --diff --attempt {attempt}`.")
-        term.header(console, "runs show", f"{run} · {data.get('terminal', '')}")
-        if not attempts:
+        term.header(console, "runs show", f"{run} · {data.get('terminal') or 'no outcome written'}")
+        if not data:
+            console.print("  [dim]The run is still going, or was ended before it could write an outcome.[/]")
+        elif not attempts:
             console.print("  [dim]The run made no attempt.[/]")
-            return
         folder = project / CONTEXER_DIR / RUNS_DIR / run
         term.fields(console, [(str(row.get("n", "")), escape(_attempt_line(row, folder))) for row in attempts])
-        console.print(f"[dim]`contexer runs show {run} --diff` prints the change of the run; add `--attempt N` for one attempt.[/]")
+        if resumes:
+            term.note(console, "info", escape(resumes if data else f"If it is not running: {resumes}"))
+        if attempts:
+            console.print(f"[dim]`contexer runs show {run} --diff` prints the change of the run; add `--attempt N` for one attempt.[/]")
         return
     if attempt is None:
         text = str(data.get("diff") or "")
@@ -450,6 +476,15 @@ def show(
         console.print("[dim]" + ("This attempt changed no file." if attempt is not None else "This run changed no file.") + "[/]")
         return
     _print_diff(console, text)
+
+
+def _resume_line(project: Path, run: str, data: dict[str, Any] | None) -> str:
+    """Where `contexer run --resume` would continue this run from; '' for a run that reached its own end."""
+    if data is not None and data.get("terminal") not in ("cancelled", "internal_error"):
+        return ""
+    from contexer.graph.resume_point import resume_point  # the graph and its checkpoint, only when asked
+
+    return resume_point(project, run)
 
 
 def _stop(console: Console, sentence: str) -> None:
@@ -474,6 +509,7 @@ def _attempt_line(row: dict[str, Any], folder: Path | None = None) -> str:
     back = row.get("reverted_to")
     if back is not None:
         parts.append(f"undone, back to {'attempt ' + str(back) if back else 'the files as they were found'}")
+    parts.append(turns_words([_turn_used(row)]))  # what its coding turn used; nothing for a turn that did not say
     return " · ".join(part for part in parts if part)
 
 

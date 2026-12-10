@@ -40,7 +40,9 @@ replayed how many checks at which address.
 
 The counts are the ones the agent reports: tool calls always, files, tokens
 and cost when its stream has them, and nothing in their place when it does
-not. Nothing says how full a model's context is, so the block does not either.
+not. Tokens are said by what they are paid as where the agent says the parts
+(``usage.py``): sent fresh, read from a cache, written, in how many model
+calls. Nothing says how full a model's context is, so the block does not either.
 
 Same rules as the rest of the terminal output (``term.py``): no boxes,
 colour for meaning only, one set of marks.
@@ -59,8 +61,9 @@ from rich.spinner import Spinner
 from rich.table import Table
 
 from contexer.cli import runblock, term
-from contexer.cli.runblock import CREW_NAMES, MAX_CALL_LINES, QUIET_WARN_AFTER, STATE_MARK, count
+from contexer.cli.runblock import CREW_NAMES, MAX_CALL_LINES, QUIET_WARN_AFTER, STATE_MARK
 from contexer.cli.term import escape
+from contexer.cli.usage import count, usage_of, usage_words
 from contexer.graph.context import RunEvent
 
 # Failed checks listed under a verdict in the lines that stay.
@@ -188,8 +191,10 @@ class RunView:
             # The turn's own count of its calls and tokens; an event without them (an older run) has the view's.
             calls = int(data["tool_calls"]) if data.get("tool_calls") is not None else self.tool_calls
             tokens = data.get("tokens") or self.tokens
+            # The same tokens by what they are paid as, on a line of their own: beside the rest they are past 80 columns.
+            used = usage_words(data.get("usage")) or usage_words(self.usage)
             parts = [f"{files} file{'' if files == 1 else 's'} changed", f"{calls} tool call{'' if calls == 1 else 's'}"]
-            if tokens:
+            if tokens and not used:
                 parts.append(f"{count(int(tokens))} tokens")
             parts.append(term.duration(float(data.get("seconds") or 0.0)))
             if cost:
@@ -197,6 +202,8 @@ class RunView:
             if data.get("status") not in (None, "completed"):
                 parts.insert(0, f"[yellow]{escape(str(data.get('status')))}[/]")
             self._line("  " + " [dim]·[/] ".join(parts))
+            if used:
+                self._line(f"  [dim]{escape(used)}[/]")
             if data.get("status") not in (None, "completed") and data.get("error"):
                 # Why the turn did not complete: it was in the trace and in run.json, and not on the screen.
                 self._line(f"  {term.mark('warn')} {escape(str(data['error']))}")
@@ -240,6 +247,9 @@ class RunView:
             self._line(f"  [dim]{escape(event.message)}[/]")
         elif kind == "end":
             self.step = "hand off"
+            # Nothing is happening from here on, so the block does not come back: with the last step still
+            # named, the line below started it again, and it stood there until the command stopped it once more.
+            self._now("", event.at)
             self.stop()
         self._refresh()
 
@@ -260,6 +270,8 @@ class RunView:
         # Counts the agent reported for the turn so far. None: it has not said, which is not zero.
         self.files: int | None = None
         self.tokens: int | None = None
+        # The same tokens by what they are paid as (cli/usage.py), where the agent says the parts.
+        self.usage: dict[str, int] | None = None
         self.turn_cost: float | None = None
 
     def _agent(self, event: RunEvent) -> None:
@@ -284,6 +296,7 @@ class RunView:
             self.files = int(data["files"])
         if data.get("tokens") is not None:
             self.tokens = int(data["tokens"])
+            self.usage = usage_of(data.get("usage"))  # said with the total, or not at all
         if data.get("cost_usd") is not None:
             self.turn_cost = float(data["cost_usd"])
         log = term.is_plain(self.console)  # --plain has no block: what the agent does and says is a line

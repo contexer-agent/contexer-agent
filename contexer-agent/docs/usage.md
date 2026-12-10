@@ -124,13 +124,34 @@ take no time.)
 <img src="img/run-repair.svg" alt="a contexer run where one check fails, the agent repairs it, and the second attempt passes" width="760">
 
 While the coding agent works, the lines under its lane show what it is
-doing, from the agent's own events: its counts so far (tool calls, files
-changed, and tokens when the agent reports them), its last tool calls with
+doing, from the agent's own events: its counts so far (tool calls and files
+changed), its tokens when the agent reports them, its last tool calls with
 the one it is at marked (`› Run npm test`), and the last thing it said in
 quotes. When it has sent nothing for half a minute the block says so
 (`no answer from <model> for 2m 10s`), as a warning after three minutes.
-When the turn ends one line stays: `1 file changed · 5 tool calls · 12.4k
-tokens · 1m 16s · $1.06`.
+When the turn ends two lines stay: `1 file changed · 5 tool calls · 1m 16s ·
+$1.06`, and under it the turn's tokens.
+
+The tokens are said by what they are paid as, on a line of their own:
+
+```
+      56.5k tokens in, 108.0k more from cache, 1.0k out, 6 model calls
+```
+
+`in` is what was sent to the model fresh and is paid in full. `more from
+cache` is input the provider read from its cache: it is beside what went in,
+not part of it, and costs a fraction where the provider has a cached rate.
+`out` is what the model wrote, its reasoning included. `model calls` is how
+many requests the turn made; every one of them sends the agent's whole
+context again, which is why a turn of 6 calls reads so much from the cache.
+Added up, the turn above is 165.6k tokens, the one figure a run showed
+before, for 56.5k sent fresh and 1.0k written. A part the agent does not
+report is left out, never shown as 0: Codex does not say its model calls, and
+an agent that says one figure is shown as `12.4k tokens` beside the counts,
+as before. The summary of a run has the same line for all its coding turns
+(`Coding agent`), `contexer runs show <run>` has it for each attempt, and
+`contexer runs --stats` adds it up over the project's runs, in whole numbers.
+(The picture further up was drawn before this: it still has the one figure.)
 
 `--verbose` keeps every tool call of the agent in the output. `--json`
 prints the run as one event per line instead, for CI and other tools.
@@ -148,6 +169,65 @@ Each run also writes a self-contained `report.html`. It contains:
 - the screenshot each check was judged on;
 - Playwright traces for failures;
 - for `contexer run`, every attempt the agent made and the final diff.
+
+## A lean coding turn
+
+A coding agent sends the descriptions of all its tools with every model
+call of a turn. Measured on OpenCode 1.4.3, one request before any work was
+25,002 input tokens; about 18,500 of them described a list of installed
+skills, a browser MCP server from the person's own configuration, a to-do
+list, sub-agents and web fetching. A turn Contexer drives uses none of
+these: Contexer writes the prompt, proves the result in its own browser and
+decides the repairs. With those off, the same request was about 6,500.
+
+```bash
+contexer run "..." --lean        # this run
+```
+
+```toml
+[agent]
+lean = true            # every run of this project; --no-lean turns it off for one
+keep_mcp = ["docs"]    # MCP servers a lean turn keeps, by name
+```
+
+**It is off unless you ask for it.** It becomes the default only once a
+measurement on a fixed sample shows the same checks proven with it.
+
+For the run only, and without changing any file of yours:
+
+| Agent | What a lean run turns off | How |
+| --- | --- | --- |
+| OpenCode | Every MCP server that is on, except those in `keep_mcp`; the tools `skill`, `task`, `todowrite`, `webfetch` | `mcp.<name>.enabled = false` and `tools.<name> = false` in the configuration Contexer starts its server with. The servers' names are read from `opencode debug config`, which calls no model (a few seconds, once, before the run starts) |
+| Claude Code | Every MCP server; skills and slash commands; the tools `Skill`, `Agent`, `TodoWrite`, `TaskCreate`, `TaskGet`, `TaskList`, `TaskUpdate`, `WebFetch` | `--strict-mcp-config`, `--disable-slash-commands`, and the tools added to `--disallowedTools` |
+| Codex | Nothing | Not built yet: the run says so, and runs as before |
+
+The header of the run has a `Lean` row with what was turned off, by name
+(`off for this run: MCP server playwright · tools skill, task, todowrite,
+webfetch`), and the `run-start` event of `--json` carries the same as
+`lean` (`null` when the run is not lean). Only names are read and shown:
+no value of your configuration is printed, logged or kept.
+
+What to know:
+
+- The set is decided once, before the first turn, and stays the same until
+  the run ends. A set that changed inside a session would change the start
+  of every later request, and the provider's cache would be lost. A resumed
+  run (`--resume`) keeps what it was started with: `--lean` and `--no-lean`
+  are not applied to it, and a line says so.
+- The rules that protect `.contexer/` and your secret files are the same
+  with it and without.
+- If the model asks for a tool that was turned off, the agent tells it the
+  tool is not there and the turn goes on. With OpenCode the run notes it
+  (`OpenCode's model asked for skill, which this lean run turned off`).
+- Claude Code turns MCP servers off all at once or not at all. With
+  `keep_mcp` set, a lean Claude Code turn keeps every server and the header
+  says so.
+- An OpenCode server you started yourself (`OPENCODE_SERVER_URL`) read its
+  configuration when it started: nothing is turned off there, and the
+  header says so. The same when `opencode debug config` does not answer:
+  the tools are turned off, the servers stay on.
+- A rule of your own in OpenCode's `permission` for one of the four tools
+  (or for `*`) can win over `tools.<name> = false`.
 
 ## Bring your own key
 
@@ -256,6 +336,39 @@ Stopped a run with Ctrl+C? The agent is stopped at once, the project goes back
 to the best attempt (or to how it was), and the unfinished work is kept:
 `contexer restore <run> --stopped` brings it back, `--attempt N` any attempt,
 and `--undo` reverses a restore.
+
+`contexer run --resume <run>` continues it. Everything that finished is kept:
+the approved checks, every attempt with its snapshot and verdict, what was
+spent. A coding turn that was cut off is continued too, not started from
+nothing: the files it had written are put back in the project, and the agent
+is told in the same session, in one sentence, that it was interrupted and
+should finish. That holds for a closed terminal and a killed process as well
+(after a kill the turn's files are still in the project, and stay). The run
+says which it does:
+
+```text
+Continuing attempt 2's turn where it was cut off: in the agent's session ses_4f2a, with the 3 file(s) it had written.
+```
+
+The turn starts again from the last finished step instead, and a line says
+why, when the agent's session is gone or the agent opens another one; when
+you changed files after stopping (code cannot tell your edit from the
+agent's, so your files are kept as `--before-resume` and the turn begins
+clean); when you resume with another `--agent`; or when the unfinished work
+had changed `contexer.toml` or another file that defines done. A turn that
+had not got as far as a session has nothing to continue and starts again as
+it always did. `--resume <run> --correct "..."` changes what done means, so
+it restates the job and continues nothing.
+
+`contexer runs show <run>` says where a stopped run would continue from,
+before you resume it:
+
+```text
+› `contexer run --resume 20261209-101500-3fbd` continues attempt 2's coding turn where it was cut off: in the
+  opencode session ses_4f2a, with the 3 files it had written (`contexer restore 20261209-101500-3fbd --stopped`
+  is that work). If that session is gone, the turn starts again instead, and also if files were changed since
+  the stop.
+```
 
 ## Free, with only an OpenRouter key
 
@@ -377,7 +490,8 @@ Where a flaky check is marked:
   request from the run (`--pr`, or the issue workflow) is opened as a draft
   that names the check.
 - **The MCP server:** `contexer_verify` adds `(flaky: ...)` to the check's
-  line.
+  line, and the progress notification for the check, sent to a client that
+  asked for progress, says `passed on its second replay`.
 - **`contexer verify` and `contexer replay`** (which the CI gate runs): the
   check's row has a `!` mark, the word `flaky` and its first failure, in the
   terminal and in `report.html`. The verdict stays PASS, with exit code 0,

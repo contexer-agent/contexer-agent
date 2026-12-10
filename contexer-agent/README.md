@@ -71,8 +71,8 @@ The same groups as `contexer --help`:
 | `contexer contract draft "GOAL"` / `list` / `show ID` | Create and review contracts |
 | `contexer contract approve ID` | Lock a contract at its current content (sha256). Any later edit needs re-approval |
 | `contexer contract remove ID` | Delete a contract of the project. A draft is removed at once; one that was approved is asked about first (`--yes` does not ask) |
-| `contexer runs` | Recent runs with outcome, check counts and report paths. `--stats` adds up how the agent runs ended and what they cost, and the tokens Contexer's own agents used with the share of the input a provider read from its cache; `--stats --by model` adds a row per model Contexer's own agents called, counted from each run's `trace.jsonl`, with the same share; `--json` prints the list or the numbers as JSON |
-| `contexer runs show RUN` | The attempts of one agent run. `--diff` prints what the run changed, `--diff --attempt N` what one attempt changed; coloured and paged in a terminal, a plain diff into a pipe |
+| `contexer runs` | Recent runs with outcome, check counts and report paths. `--stats` adds up how the agent runs ended and what they cost, the coding agent's tokens by what they are paid as (sent fresh, read from a cache, written, and in how many model calls), and the tokens Contexer's own agents used with the share of the input a provider read from its cache; `--stats --by model` adds a row per model Contexer's own agents called, counted from each run's `trace.jsonl`, with the same share; `--json` prints the list or the numbers as JSON |
+| `contexer runs show RUN` | The attempts of one agent run, each with the tokens its coding turn used, and for a stopped run where `--resume` would continue from. `--diff` prints what the run changed, `--diff --attempt N` what one attempt changed; coloured and paged in a terminal, a plain diff into a pipe |
 | `contexer runs prune --keep N` | Remove all but the newest N run folders (20 by default) and their snapshots. Lists them with sizes and asks first; `--dry-run` only lists, `--yes` does not ask. A stopped run that can still be resumed is kept unless `--include-unfinished` is given |
 | `contexer restore RUN --attempt N` / `--stopped` / `--undo` | Put the files back to a snapshot a run took |
 | `contexer mcp` | Serve the approved checks to the coding agent you already work in, over MCP (see below) |
@@ -99,6 +99,12 @@ Useful options:
   `--attempts 5` is the first build and up to four repairs; the default is 3.
   `--agent scripted --model turns.json` replays file edits from a JSON list,
   to try a setup end to end without a model.
+- `run --lean` starts the coding agent, for this run only, without what its
+  turn cannot use: MCP servers, and its tools for skills, to-do lists,
+  sub-agents and web fetching. Their descriptions are otherwise sent with
+  every model call of a turn. It is off unless you ask for it
+  (`[agent] lean = true` does the same); the run's header says what was
+  turned off. See [usage](docs/usage.md#a-lean-coding-turn).
 
 **Exit codes:** `0` pass · `1` fail (a check was refuted) · `2` needs action
 (unverified check, draft or modified contract, budget or time exhausted) ·
@@ -135,7 +141,7 @@ already working in starts it and can then ask Contexer five things:
 | Tool | What the agent gets |
 | --- | --- |
 | `contexer_checks` | The approved contract: every check's steps and what it expects |
-| `contexer_verify` | The checks replayed in a real browser: passed, or what was expected and what the browser saw |
+| `contexer_verify` | The checks replayed in a real browser, named with its version: passed, or what was expected and what the browser saw |
 | `contexer_brief` | The instruction a Contexer run would give for the contract |
 | `contexer_status` | How the last run in the project ended |
 | `contexer_probe` | Advice, not a check: which API reads of the signed-in pages also answer a signed-out visitor |
@@ -155,6 +161,14 @@ a terminal, with `contexer contract approve ID`. `contexer_verify` starts the
 app, runs your `[app] reset` if you have one, and writes its evidence under
 `.contexer/runs`; it changes nothing else.
 
+A replay takes 20 to 60 seconds. While it runs, `contexer_verify` sends MCP
+progress notifications to a client that asked for them (one that sent a
+progress token with the call): that it begins and how many checks there are,
+the app's address once it answers, the browser and its version once it is
+launched, then each check as it ends. What your agent shows of them is up to
+the agent. The verdict it reads names the same browser:
+`Replayed in a real browser: Chromium 131.0.6778.33 (headless).`
+
 ### The stop hook
 
 An agent that may call a verifier may also not call it. A hook is code, so
@@ -172,7 +186,9 @@ have there. When the agent says it is done, its own harness runs
 - **A check fails:** the stop is refused and the agent is handed what was
   expected and what the browser saw. It keeps working.
 - **Still failing after three tries in a row:** the stop goes through and you
-  are told, in the agent's own window, that the work is not proven.
+  are told, in the agent's own window, that the work is not proven. Another
+  number: `[hook] max_blocks` in `contexer.toml` (below), or `--max-blocks N`
+  on the command, which wins.
 - **Nothing changed since the checks last passed:** nothing is replayed, so a
   turn that only answered a question costs about two seconds.
 - **No approved contract, or a `contexer run` is working here:** the hook
@@ -186,6 +202,13 @@ The hook never approves, edits or skips a check, and writes only under
 | Claude Code | Yes |
 | Codex | Yes, once you have trusted the hook (`/hooks` in Codex) |
 | OpenCode | Not a stop, but the same effect: Contexer's plugin replays the checks when a session goes idle and sends a failure into that session as its next prompt |
+
+In OpenCode the session looks finished while the checks are replayed, so the
+plugin first shows one line in it, without starting the model: `Contexer is
+replaying 7 approved checks in Chromium`, and what follows. It is shown once
+for each replay, and not at all when nothing is replayed. Claude Code and
+Codex read a hook's output only when the hook ends, so there Contexer can say
+nothing until it has the answer.
 
 ## Project files
 
@@ -235,6 +258,12 @@ judged = "advisory"                      # or "block": a criterion with no check
 name = "claude-code"                     # or "codex", "opencode"
 max_attempts = 3                         # the first build and up to 2 repairs (--attempts)
 budget_usd = 3.0
+lean = false                             # true: for the run, the agent goes without MCP servers and its tools for
+                                         # skills, to-do lists, sub-agents and web fetching (--lean, --no-lean)
+keep_mcp = []                            # MCP servers a lean turn keeps, by name (OpenCode)
+
+[hook]                                   # the stop hook of an agent you work in (`contexer init --agent`)
+max_blocks = 3                           # times in a row it keeps the agent working while a check fails (--max-blocks)
 
 [review]                                 # what the review of a passing run may do; both are on by default
 dependency_lookup = true                 # ask npm or PyPI about each package the change adds (only its name is sent)

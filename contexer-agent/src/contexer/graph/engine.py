@@ -34,6 +34,7 @@ from contexer.crew.transcript import Masker, Trace, repaired_calls
 from contexer.evidence.rundir import RUNS_DIR, RunDir, write_whole
 from contexer.graph.build import CHECKPOINT_FILE, build_graph, step_limit
 from contexer.graph.context import STOPPED_FILE, AskFn, DetailFn, EventFn, RunContext, RunEvent, guard_digest
+from contexer.graph.cut_off import cut_off_turn, take_turn
 from contexer.graph.endings import crashed_outcome, stopped_outcome
 from contexer.graph.state import UNSCORED, LoopState
 from contexer.intent.store import IntentStore
@@ -123,7 +124,9 @@ class GraphController:
 
     def initial_state(self, ctx: RunContext, *, goal: str, contract_id: str, origin: str = "") -> LoopState:
         baseline = ctx.shadow.snapshot(f"{ctx.run.run_id}/0", "baseline")
+        lean = getattr(ctx.agent, "lean", None)
         return LoopState(
+            lean=lean.as_json() if lean is not None else None,
             run_id=ctx.run.run_id,
             goal=goal,
             goal_origin=origin,
@@ -164,7 +167,10 @@ class GraphController:
     # -- continuing ------------------------------------------------------------------------------
 
     async def resume(self, run_id: str, *, correction: str | None = None) -> RunOutcome:
-        """Continue a run from its checkpoint: reset the files to the last snapshot, then go on."""
+        """Continue a run from its checkpoint: reset the files to the last snapshot, then go on.
+
+        A coding turn the run was stopped in is continued in its session, with its files (``cut_off.py``).
+        """
         path = self.project / CONTEXER_DIR / RUNS_DIR / run_id
         if not run_id.strip() or not path.is_dir():
             raise ResumeError(f"There is no run '{run_id}' in this project (looked in {path.parent}).")
@@ -222,6 +228,8 @@ class GraphController:
         except (OSError, ValueError) as exc:
             raise ResumeError(f"Run '{ctx.run.run_id}' cannot be continued: {marker.name} cannot be read ({type(exc).__name__}).") from exc
         marker.unlink(missing_ok=True)
+        # The coding turn that was under way, if its agent had said its session. Read once, like the marker.
+        under_way = take_turn(ctx.run.path)
         current = values.get("current")
         if not current:
             return
@@ -236,15 +244,23 @@ class GraphController:
         # Whatever a cut-off turn left behind was kept above; the files go back to the state the next node expects.
         put_back = ctx.shadow.changed_paths(found, current)
         ctx.shadow.restore(current)
+        said = ""
         if put_back:
             # It may be what a cut-off turn left, or what the person changed since. Code cannot tell which, so it
             # says what it did and where the files are.
             listed = ", ".join(put_back[:8]) + (f" and {len(put_back) - 8} more" if len(put_back) > 8 else "")
-            ctx.event(
-                "revert",
+            said = (
                 f"Resuming put {len(put_back)} file(s) back to where the run left off: {listed}. What was there is "
-                f"kept: `contexer restore {ctx.run.run_id} --before-resume`.",
+                f"kept: `contexer restore {ctx.run.run_id} --before-resume`."
             )
+        if next_nodes == ("coder_turn",) and not waiting:
+            # Stopped inside a coding turn. The node brings that turn's files back and goes on in its session
+            # (graph/cut_off.py); until it does, the files are where every other node expects them.
+            ctx.cut_off = cut_off_turn(ctx, values, under_way, stopped_work, found)
+        if ctx.cut_off is not None:
+            ctx.cut_off.put_back = said  # said by the node, if the turn is not continued after all
+        elif said:
+            ctx.event("revert", said)
 
     # -- the loop ----------------------------------------------------------------------------------
 

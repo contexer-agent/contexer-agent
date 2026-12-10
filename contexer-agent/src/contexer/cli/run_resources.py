@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import Any
 
 from contexer.agents import CodingAgentAdapter
+from contexer.agents.lean import Lean
+from contexer.cli.usage import turns_words
 from contexer.config.project import (
     CREW_AGENTS,
     AgentSettings,
@@ -129,6 +131,11 @@ def coding_spend(outcome: RunOutcome) -> str:
     if silent == len(outcome.attempts):
         return "coding agent cost unknown (no turn reported one)"
     return f"${outcome.cost_usd:.2f} {spend} · {silent} turn{'s' if silent != 1 else ''} with no cost reported"
+
+
+def coding_tokens(outcome: RunOutcome) -> str:
+    """What the coding agent's turns used, by what it is paid as, for the summary; "" when no turn said (cli/usage.py)."""
+    return turns_words((a.agent.usage.model_dump() if a.agent.usage is not None else None, a.agent.tokens) for a in outcome.attempts)
 
 
 def _run_budget_note(budget: Budget | None) -> str:
@@ -291,6 +298,48 @@ def model_origin(agent: CodingAgentAdapter, project: AgentSettings, flag_name: s
     if source == "named":
         return _choice(project, flag_name, flag_model)[2] or "named for this run"
     return _MODEL_SOURCES.get(source, "")
+
+
+def lean_turn(
+    agent: CodingAgentAdapter,
+    escalation: CodingAgentAdapter | None,
+    project_dir: Path,
+    project: AgentSettings,
+    flag: bool | None,
+    *,
+    resuming: bool = False,
+    started: Lean | None = None,
+) -> Lean | None:
+    """Make the run's coding turns lean when it is asked for, and say what was turned off; None when it is not.
+
+    ``--lean`` or ``--no-lean`` (``flag``), then ``[agent] lean``, then off. Decided here, once, before the
+    first turn: the set must not change inside a session, or the provider's cache is lost (issue 241). So a
+    resumed run (``resuming``) is not asked again: it gets what it was ``started`` with, and nothing when it
+    was started without. The second coding model gets the first one's set.
+    """
+    if resuming:
+        if started is None:
+            return None
+        lean = agent.go_lean(project_dir, started.kept_mcp_servers, same_as=started)
+    elif not (project.lean if flag is None else flag):
+        return None
+    else:
+        lean = agent.go_lean(project_dir, project.keep_mcp)
+    if escalation is not None:
+        escalation.go_lean(project_dir, lean.kept_mcp_servers, same_as=lean)
+    return lean
+
+
+def lean_row(lean: Lean | None) -> str:
+    """What a lean run turned off, as Rich markup for a header's ``Lean`` row; '' for a run that is not lean.
+
+    Names of tools and MCP servers only. A server's name is the person's own text, so it is shown inert.
+    """
+    from contexer.cli.term import escape
+
+    if lean is None:
+        return ""
+    return escape(lean.describe() if lean.nothing else f"off for this run: {lean.describe()}")
 
 
 def agent_line(agent: CodingAgentAdapter, origin: str) -> str:

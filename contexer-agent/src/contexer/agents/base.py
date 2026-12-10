@@ -12,12 +12,14 @@ import logging
 import threading
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from contexer.agents.lean import Lean, nothing_off
 
 if TYPE_CHECKING:
     from contexer.procutil import ProcessTree
@@ -29,7 +31,46 @@ TurnStatus =Literal["completed", "failed", "timeout", "budget_exceeded", "cancel
 # Progress callback: short human-readable lines ("Editing src/App.tsx"), one per tool call.
 ProgressFn = Callable[[str], None]
 
-ProgressKind = Literal["tool", "busy", "idle", "message", "usage", "note", "notice"]
+ProgressKind = Literal["tool", "busy", "idle", "message", "usage", "note", "notice", "session"]
+
+
+class TokenCounts(BaseModel):
+    """The tokens of a turn's model calls, by what they are paid as (issue 241).
+
+    One figure for all of them read as 165.6k tokens for a turn that sent 56.5k fresh, read 108k from the
+    cache and wrote 1k. No part is inside another, whatever the agent's own count does (Codex's cached
+    input is part of its input; here it is taken out of it), so the four add up to ``total``:
+
+    * ``input``: sent to the model and neither read from a cache nor written to one. The full input price.
+    * ``cache_read``: input the provider read from its cache. A fraction of the input price where one is known.
+    * ``cache_write``: input the provider wrote to its cache, where the agent says (Anthropic charges more for it).
+    * ``output``: what the model wrote, its reasoning included.
+
+    ``calls`` is the number of model calls the counts are of. None: the agent does not say (Codex), never 0.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    input: int = 0
+    cache_read: int = 0
+    cache_write: int = 0
+    output: int = 0
+    calls: int | None = None
+
+    @property
+    def total(self) -> int:
+        """Every token: what ``tokens`` has always been."""
+        return self.input + self.cache_read + self.cache_write + self.output
+
+    def plus(self, other: TokenCounts) -> TokenCounts:
+        calls = None if self.calls is None and other.calls is None else (self.calls or 0) + (other.calls or 0)
+        return TokenCounts(
+            input=self.input + other.input,
+            cache_read=self.cache_read + other.cache_read,
+            cache_write=self.cache_write + other.cache_write,
+            output=self.output + other.output,
+            calls=calls,
+        )
 
 
 @dataclass(frozen=True)
@@ -46,10 +87,13 @@ class Progress:
     * ``note``: a line for a log that is none of these (the session's id).
     * ``notice``: something the adapter did to the turn that a person should see (a permission the agent
       asked for and was refused).
+    * ``session``: the session this turn runs in, in ``session_id``. An adapter says it as soon as its agent
+      has one, not when the turn ends: a turn that is cut off (Ctrl+C, a killed process) returns nothing, and
+      the run can continue it only in a session it was told of (issue 238).
 
     The counts are for the turn so far and ride on any kind. None means the agent's stream has not said:
     never zero. ``files`` are the files its edit tools touched, ``tokens`` every token of its model calls,
-    in and out, the ones read from a cache included.
+    in and out, the ones read from a cache included, and ``usage`` the same tokens by what they are paid as.
     """
 
     kind: ProgressKind
@@ -60,6 +104,8 @@ class Progress:
     files: int | None = None
     tokens: int | None = None
     cost_usd: float | None = None
+    session_id: str = ""
+    usage: TokenCounts | None = None
 
 
 class TurnWatcher:
@@ -112,11 +158,21 @@ class AgentTurn(BaseModel):
     tool_calls: int = 0
     # Every token of the turn's model calls, in and out, where the agent says. None: it did not say.
     tokens: int | None = None
+    # The same tokens by what they are paid as, and the model calls they are of; `tokens` is their sum. None:
+    # the agent did not say, a run.json from before issue 241, or a resumed Codex thread whose earlier parts
+    # were not kept.
+    usage: TokenCounts | None = None
     files_touched: list[str] = Field(default_factory=list)
     permission_denials: list[str] = Field(default_factory=list)
     # Why Contexer ended the turn before the agent said it was done, other than the time limit (which is
     # the status `timeout`): "its model sent nothing for 4m 00s". Empty when the agent ended its own turn.
     stopped_early: str = ""
+
+    @model_validator(mode="after")
+    def _total_of_the_parts(self) -> AgentTurn:
+        if self.tokens is None and self.usage is not None:
+            self.tokens = self.usage.total
+        return self
 
     @property
     def ok(self) -> bool:
@@ -166,6 +222,20 @@ class CodingAgentAdapter(ABC):
         into the adapter before a turn (issue 209). None: the agent reports each turn on its own.
         """
         return None
+
+    # What a lean run turned off in this agent (agents/lean.py). None: the run is not lean.
+    lean: Lean | None = None
+
+    def go_lean(self, workdir: Path, keep_mcp: Sequence[str] = (), *, same_as: Lean | None = None) -> Lean:
+        """Turn off, for every turn of this adapter, what a turn Contexer drives cannot use, and say what that was.
+
+        Called once, before the run's first turn, and never during one: the set stays as it is for the whole
+        run. ``keep_mcp`` are the MCP servers to leave on. ``same_as`` is a set that was decided already (the
+        run's first coding model, or the run this one resumes): the adapter takes its names and looks nothing
+        up. An adapter with no switch Contexer has checked turns nothing off and says so; that is this one.
+        """
+        self.lean = nothing_off(self.name, tuple(keep_mcp), f"Contexer has no checked way to do it for the {self.name} agent")
+        return self.lean
 
     def close(self) -> None:
         """Release anything the adapter started (servers, sessions)."""
@@ -260,6 +330,31 @@ class SessionTotals:
         if session:
             self._last[session] = total
         return round(total - before, 6) if total >= before else total
+
+    def turn_counts(self, resumed: str | None, session: str | None, counts: TokenCounts | None) -> TokenCounts | None:
+        """The part of ``counts``, a session's running counts, that this turn added: :meth:`turn_cost` for each part.
+
+        The parts are kept beside the session's total, under the session and the part's name, so they are saved
+        and carried with it. None when the session's total before this turn is known and its parts are not (a
+        run kept by a Contexer from before issue 241): the turn's parts cannot be told from the session's.
+        Asked before :meth:`turn_cost`, which keeps the session's new total.
+        """
+        if counts is None:
+            return None
+        now = {name: float(getattr(counts, name)) for name in _PARTS}
+        before: dict[str, float | None] = {name: self._last.get(f"{resumed}#{name}") if resumed else 0.0 for name in _PARTS}
+        unknown = resumed is not None and resumed in self._last and any(value is None for value in before.values())
+        if session:
+            self._last.update({f"{session}#{name}": value for name, value in now.items()})
+        if unknown:
+            return None
+        if any(now[name] < (before[name] or 0.0) for name in _PARTS):
+            return counts  # the session started counting again: taken whole, as its total is
+        return TokenCounts(**{name: int(now[name] - (before[name] or 0.0)) for name in _PARTS}, calls=counts.calls)
+
+
+# The parts of a TokenCounts that a session's running count is kept by.
+_PARTS = ("input", "cache_read", "cache_write", "output")
 
 
 # Seconds a CLI whose result arrived has to exit on its own before its tree is ended.

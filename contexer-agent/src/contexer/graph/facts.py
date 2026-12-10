@@ -6,6 +6,7 @@ result) and answers from it, so the nodes stay about what happens next and these
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +29,13 @@ def _attempts(state: LoopState) -> list[Attempt]:
 
 def _dump(attempts: list[Attempt]) -> list[dict[str, Any]]:
     return [a.model_dump(mode="json") for a in attempts]
+
+
+def left_by_a_stop(state: Mapping[str, Any]) -> str:
+    """The snapshot a stopped run leaves in the project: the best attempt reached, else the project as it was found."""
+    snapshots = state.get("snapshots", {})
+    best = state.get("best")
+    return snapshots[str(best)] if best is not None and str(best) in snapshots else snapshots["0"]
 
 
 def escalation_due(state: LoopState, after: int) -> bool:

@@ -27,6 +27,11 @@ Everything is optional; detection fills the gaps. Example::
     name = "claude-code"
     max_attempts = 3             # the first build and up to 2 repairs (or max_repair_rounds = 2: the same limit)
     budget_usd = 3.0
+    lean = true                  # the agent goes without MCP servers, skills, to-do lists, sub-agents, web fetching
+    keep_mcp = ["docs"]          # MCP servers a lean turn keeps
+
+    [hook]
+    max_blocks = 3               # how many times in a row the stop hook keeps a coding agent working
 """
 
 from __future__ import annotations
@@ -217,6 +222,20 @@ class AgentSettings(BaseModel):
     # escalate_after_for); a number written here is taken as written.
     escalate_model: str | None = None
     escalate_after: int | None = Field(default=None, ge=1)
+    # A lean coding turn (issue 241): for the run, the coding agent goes without what a turn Contexer drives
+    # cannot use (MCP servers, and its tools for skills, to-do lists, sub-agents and web fetching), so their
+    # descriptions are not sent with every model call. Off unless asked for; `--lean` and `--no-lean` win.
+    lean: bool = False
+    # MCP servers a lean turn keeps, by the names the coding agent's own configuration gives them.
+    keep_mcp: list[str] = Field(default_factory=list)
+
+    @field_validator("keep_mcp")
+    @classmethod
+    def _names_servers(cls, value: list[str]) -> list[str]:
+        names = [name.strip() for name in value]
+        if not all(names):
+            raise ValueError("has an empty name: give each MCP server's name as the coding agent's configuration has it")
+        return names
 
     @field_validator("escalate_model")
     @classmethod
@@ -334,6 +353,25 @@ class ChecksSettings(BaseModel):
     network_errors: NetworkErrors = DEFAULT_NETWORK_ERRORS
 
 
+class HookSettings(BaseModel):
+    """The stop hook of a coding agent a person works in (``contexer hook stop``, set up by ``contexer init --agent``).
+
+    ```toml
+    [hook]
+    max_blocks = 5   # default 3; 0 never keeps the agent working, and only says the work is not proven
+    ```
+
+    ``max_blocks`` is how many times in a row the hook keeps the agent working while an approved check
+    fails, before the stop goes through and the person is told the work is not proven. ``--max-blocks`` on
+    the command wins. The default is the hook's ``MAX_BLOCKS`` (a test keeps the two the same).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    # Strict: TOML's `true` would otherwise be read as one block, and 2.0 as two.
+    max_blocks: int = Field(default=3, ge=0, strict=True)
+
+
 class ProjectConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -346,6 +384,7 @@ class ProjectConfig(BaseModel):
     limits: LimitSettings = Field(default_factory=LimitSettings)
     review: ReviewSettings = Field(default_factory=ReviewSettings)
     checks: ChecksSettings = Field(default_factory=ChecksSettings)
+    hook: HookSettings = Field(default_factory=HookSettings)
 
 
 class ProjectConfigError(Exception):

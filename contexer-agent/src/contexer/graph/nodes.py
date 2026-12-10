@@ -3,7 +3,8 @@
 A node may be run again from its start: when a run is resumed after its
 process died, and (for the two that wait for a person) when the answer
 arrives. So a node writes to the state only by returning, and the work tree
-is reset to the last snapshot before a resumed node runs.
+is reset to the last snapshot before a resumed node runs. A coding turn that
+was cut off is the one thing a resumed node goes on with (``cut_off.py``).
 
 Who decides what:
 
@@ -78,7 +79,8 @@ from contexer.evidence.rundir import PROMPT_FILE, RunDir, write_whole
 from contexer.gate.decision import decide
 from contexer.gate.models import ContractOutcome, GateDecision, RunResult
 from contexer.gate.session import VerificationSession
-from contexer.graph.context import RunContext
+from contexer.graph.context import CutOffTurn, RunContext
+from contexer.graph.cut_off import TurnSession, continue_turn, continued_prompt, forget_turn, say_put_back
 from contexer.graph.endings import _outcome
 from contexer.graph.facts import (
     BASELINE_DIR,
@@ -360,6 +362,15 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
     # -- coder_turn: the coding agent edits files --------------------------------------------
 
     async def coder_turn(state: LoopState) -> dict[str, Any]:
+        # The turn this run was stopped in, when the resume found one it can continue (graph/cut_off.py). It is
+        # for this visit alone: a visit that ends before a turn runs (a correction, a budget) leaves it behind.
+        cut, ctx.cut_off = ctx.cut_off, None
+        updates = await _coder_turn(state, cut)
+        if cut is not None:
+            say_put_back(ctx, cut)
+        return updates
+
+    async def _coder_turn(state: LoopState, cut: CutOffTurn | None) -> dict[str, Any]:
         correction = ctx.take_correction()
         if correction:
             return {"correction": correction}
@@ -393,33 +404,50 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         # Every prompt to the coding agent passes here: the first instruction, a repair, a restated job. What is
         # sent is masked, and the same text is kept as evidence in the run folder (never in a snapshot or a hand-off).
         sent = masked_for_agent(state["prompt"], ctx.secrets())
-        write_whole(ctx.attempt_dir(n).path / PROMPT_FILE, sent)
-        # What the agent does, says and uses while it works is passed on as events, and so is its silence.
-        told = TurnEvents(ctx, coder)
+        prompt_file = ctx.attempt_dir(n).path / PROMPT_FILE
+        write_whole(prompt_file, sent)
+        # What the agent does, says and uses while it works is passed on as events, and so is its silence. Its
+        # session is written beside the checkpoint as soon as it says it: this node returns nothing until the
+        # turn ends, and a turn that is cut off never returns (issue 238).
+        session = TurnSession(ctx.run.path, n, coder)
+        told = TurnEvents(ctx, coder, on_session=session)
         # A resumed run has a new adapter that knows nothing of the session it continues (issue 209).
         totals = coder.session_totals()
         if totals is not None:
             totals.carry(state.get("session_totals") or {})
-        quiet = asyncio.create_task(told.say_when_quiet())
-        try:
-            turn = await coder.run_turn(
+
+        async def run(prompt: str, in_session: str | None) -> AgentTurn:
+            return await coder.run_turn(
                 ctx.project,
-                sent,
-                session_id=None if fresh else state.get("session_id"),
+                prompt,
+                session_id=in_session,
                 timeout=ctx.settings.turn_timeout,
                 budget_usd=remaining,
                 on_progress=told.watcher,
                 silence_timeout=ctx.settings.silence_timeout,
             )
+
+        turn: AgentTurn | None = None
+        lost = 0.0  # what a try to continue a cut-off turn cost, when its session could not be continued
+        quiet = asyncio.create_task(told.say_when_quiet())
+        try:
+            if cut is not None and cut.n == n:
+                turn, lost = await continue_turn(ctx, state["current"], cut, session, run)
+                if turn is not None:
+                    write_whole(prompt_file, continued_prompt(sent))
+            if turn is None:
+                turn = await run(sent, None if fresh else state.get("session_id"))
         finally:
             quiet.cancel()
-        ctx.spent(cost + (turn.cost_usd or 0.0))  # so the agents that run next see it
+        forget_turn(ctx.run.path)  # the turn ended: the record is of a turn under way (a stop never gets here)
+        cost += lost + (turn.cost_usd or 0.0)
+        ctx.spent(cost)  # so the agents that run next see it
         kept = {"session_totals": {**(state.get("session_totals") or {}), **totals.saved()}} if totals is not None else {}
         return {
             "n": n,
             "turn": turn.model_dump(mode="json"),
             "session_id": turn.session_id or state.get("session_id"),
-            "cost_usd": cost + (turn.cost_usd or 0.0),
+            "cost_usd": cost,
             **kept,
         }
 
@@ -456,6 +484,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             spent_usd=state.get("cost_usd", 0.0),
             tool_calls=turn.tool_calls,
             tokens=turn.tokens,
+            # The same tokens by what they are paid as, where the agent says the parts (issue 241).
+            usage=turn.usage.model_dump() if turn.usage is not None else None,
         )
         if (turn.status == "timeout" or turn.stopped_early) and changed:
             # The adapter says so (AgentTurn.status, or stopped_early for a turn ended for another reason). The
