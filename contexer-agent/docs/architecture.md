@@ -1772,15 +1772,25 @@ first call's `cache_read` beside `idle_seconds` says what the provider's
 cache still held; the `agent-done` event carries both. The rule that reads
 them is in `docs/production/cost.md` §7.
 
-**Masking** (`crew/transcript.py: Masker`): one masker is used in five
+**Masking** (`crew/transcript.py: Masker`): one masker is used in six
 places.
 
+- What a check saw is masked where its result is made
+  (`verification/runner.py: CheckRunner.masker`, applied in `finish`), and
+  the page as a replay first loaded it as `gate/session.py` keeps it. The
+  runner is given the `[auth]` values by `VerificationSession` (and by the
+  runners of `contexer test`). So every reader gets masked text:
+  `contexer_verify` and the stop hook (`integrations/replay.py: verdict`),
+  the pull request's body, the commit message, the issue comment, the job
+  summary, `result.json`, the report, the repair prompt and the fix prompt
+  of `contexer test`.
 - Every prompt for the coding agent (the first instruction, a repair, a
   restated job) is masked in `coder_turn` before it is handed over
   (`controller/prompts.py: masked_for_agent`), and that same text is kept
-  as `attempt-<n>/prompt.md`. A prompt with no secret in it is sent as
-  code wrote it. A password that is also an ordinary word is replaced
-  wherever the word stands, in the rules and the checks too.
+  as `attempt-<n>/prompt.md`. The graph's state, which the checkpoint
+  keeps, holds the prompt masked as well. A prompt with no secret in it is
+  sent as code wrote it. A password that is also an ordinary word is
+  replaced wherever the word stands, in the rules and the checks too.
 
 - The task an agent is given and every tool result are masked before the
   model is sent them (`crew/base.py`), and so is every line of the transcript.

@@ -14,7 +14,7 @@ than being half-executed.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -545,18 +545,22 @@ class CheckResult(BaseModel):
         """A copy with sensitive values (expanded ``${NAME}`` secrets) masked in every text field."""
         if not any(len(v) >= _MIN_REDACTED_LENGTH for v in values):
             return self
+        return self.masked(lambda text: redact(text, values))
+
+    def masked(self, mask: Callable[[str], str]) -> CheckResult:
+        """A copy with ``mask`` applied to every text field the page could have put something in."""
         return self.model_copy(
             update={
-                "failed_step": redact(self.failed_step, values) if self.failed_step else self.failed_step,
-                "ui_at_failure": redact(self.ui_at_failure, values),
-                "first_failure": redact(self.first_failure, values),
-                "page_errors": [redact(e, values) for e in self.page_errors],
-                "console_errors": [redact(e, values) for e in self.console_errors],
-                "network_errors": [redact(e, values) for e in self.network_errors],
-                "dialogs": [redact(d, values) for d in self.dialogs],
+                "failed_step": mask(self.failed_step) if self.failed_step else self.failed_step,
+                "ui_at_failure": mask(self.ui_at_failure),
+                "first_failure": mask(self.first_failure),
+                "page_errors": [mask(e) for e in self.page_errors],
+                "console_errors": [mask(e) for e in self.console_errors],
+                "network_errors": [mask(e) for e in self.network_errors],
+                "dialogs": [mask(d) for d in self.dialogs],
+                "redirect": mask(self.redirect),
                 "outcomes": [
-                    o.model_copy(update={"actual": redact(o.actual, values), "description": redact(o.description, values)})
-                    for o in self.outcomes
+                    o.model_copy(update={"actual": mask(o.actual), "description": mask(o.description)}) for o in self.outcomes
                 ],
             }
         )

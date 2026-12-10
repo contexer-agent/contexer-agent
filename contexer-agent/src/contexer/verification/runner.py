@@ -167,6 +167,10 @@ class CheckRunner:
 
     ``network_errors`` says which requests to the app ``no_errors`` counts
     (``[checks] network_errors``, ``observer/network.py``).
+
+    What a check saw is masked here, where its result is made, so every reader of it gets masked text: the
+    values in ``secrets`` (the passwords and codes ``[auth]`` types, which ``gate/session.py`` sets), the
+    provider keys and tokens in the environment, and text shaped like a key (``crew/transcript.py: Masker``).
     """
 
     def __init__(
@@ -180,8 +184,11 @@ class CheckRunner:
         replay_failed: bool = True,
         project_root: Path | None = None,
         network_errors: NetworkErrors = DEFAULT_NETWORK_ERRORS,
+        secrets: list[str] | None = None,
     ) -> None:
         self.replay_failed = replay_failed
+        # Values no result may show besides a check's own ${NAME} values: the [auth] passwords and codes.
+        self.secrets: list[str] = list(secrets or [])
         self.network_errors: NetworkErrors = network_errors
         # The project the checks belong to: the only place an `upload` step may take a file from. A replay
         # of a project's contracts sets it (gate/session.py); without it an upload step is refused.
@@ -363,6 +370,12 @@ class CheckRunner:
         finally:
             await close_browser(context)  # bounded: a cancelled check must not wait on its page forever
 
+    def masker(self) -> Callable[[str], str]:
+        """What masks a result: ``secrets``, the keys and tokens in the environment, and key-shaped text."""
+        from contexer.crew.transcript import Masker  # the masker is a helper used from below (decision 0004)
+
+        return Masker(self.secrets).text
+
     async def _capture_evidence(
         self,
         context: BrowserContext,
@@ -434,7 +447,7 @@ class CheckRunner:
                 uploads=list(self._uploads.get(page, [])) if page is not None else [],
                 ambiguous=list(self._ambiguous.get(page, [])) if page is not None else [],
                 duration_seconds=time.monotonic() - started,
-            ).redacted(secret_values)
+            ).redacted(secret_values).masked(self.masker())
 
         for n, step in enumerate(check.steps, 1):
             if step.action == "upload":

@@ -101,6 +101,8 @@ class VerificationSession:
         load_project_env(self.project_dir)  # [auth] secrets can live in the project's .env
         if self.auth is not None:
             allow_secret_names(self.auth.as_check().secrets())  # what the person's own sign-in steps name
+        # What [auth] types is masked in every check result, where the result is made (verification/runner.py).
+        self.verifier.runner.secrets = sign_in_secrets(self.auth)
         self._started = time.monotonic()
         self._started_at = utc_now()
         self.load: BrowserObservation | None = None
@@ -143,7 +145,8 @@ class VerificationSession:
         if app.kind == "dev":
             kwargs["timeout"] = DEV_SERVER_LOAD_TIMEOUT
         home = self._signed_in_home(app) if state is not None else ""
-        self.load = await self.observer.observe(urljoin(app.url, home) if home else app.url, **kwargs)
+        loaded = await self.observer.observe(urljoin(app.url, home) if home else app.url, **kwargs)
+        self.load = loaded.masked(self.verifier.runner.masker())  # it is kept in result.json, as a check's result is
         if home and self.load.ui_snapshot:
             # Seen on a real app: "/" was a public landing page even signed in, checks were drafted from
             # it, and the model never saw the app's own menu. The page shown is where sign-in lands, and

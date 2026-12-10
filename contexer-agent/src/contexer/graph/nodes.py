@@ -993,7 +993,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         answer = (state.get("answer") or "").strip()
         if answer:
             prompt += "\n\nThe person you are working for was asked about these failures and answered:\n" + answer
-        updates.update(prompt=prompt, answer="")
+        # Kept in the graph's state, and so in the checkpoint a workflow uploads: masked as it is when it is sent.
+        updates.update(prompt=masked_for_agent(prompt, ctx.secrets()), answer="")
         return updates
 
     # -- finalize: leave the best state, and say what happened ------------------------------------
@@ -1316,13 +1317,13 @@ def _contract(ctx: RunContext) -> Contract:
 
 
 def _job_prompt(ctx: RunContext, contract: Contract, state: LoopState, correction: str) -> str:
-    """The whole job: for a first turn, or restated after a correction changed it in the middle of a run."""
+    """The whole job: for a first turn, or restated after a correction changed it in the middle of a run. Masked."""
     if state.get("n", 0) > 0:
-        return restated_prompt(contract, ctx.others, correction or "The checks changed.")
+        return masked_for_agent(restated_prompt(contract, ctx.others, correction or "The checks changed."), ctx.secrets())
     prompt = implement_prompt(contract, ctx.repo, ctx.others)
     if correction:
         prompt += f"\n\nA correction from the person you are working for:\n{correction.strip()}"
-    return prompt
+    return masked_for_agent(prompt, ctx.secrets())
 
 
 def _contracts(ctx: RunContext) -> list[Contract]:
