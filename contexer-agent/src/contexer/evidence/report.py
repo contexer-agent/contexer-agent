@@ -452,7 +452,11 @@ def _loop_details(run: AgentRunSummary) -> str:
         rows = "".join(
             f"<tr><td>{_e(n.severity)}</td><td>{_e(n.category)}</td>"
             f"<td><code>{_e(n.file)}{f':{n.line}' if n.line else ''}</code></td>"
-            f"<td>{_e(n.found_by or ('a program' if n.backed else 'a model (advice)'))}</td><td>{_e(n.explanation)}</td></tr>"
+            f"<td>{_e(n.found_by or ('a program' if n.backed else 'a model (advice)'))}</td><td>{_e(n.explanation)}"
+            # What a model's note shows for its claim: the input it names, and the line code found where it points.
+            + (f"<div class='muted'>Case: {_e(n.case)}</div>" if n.case else "")
+            + (f"<div class='muted'>{'Line the change removed' if n.quote_removed else 'Line'}: <code>{_e(n.quote)}</code></div>" if n.quote else "")
+            + "</td></tr>"
             for n in run.review
         )
         parts.append(

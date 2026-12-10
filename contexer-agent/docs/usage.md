@@ -319,7 +319,13 @@ With `--pr`, a run ends on a new branch `contexer/<contract>` with one commit,
 pushed, and a pull request whose description lists every check with its
 verdict, the regression replay, the attempts and the agent's cost. When every
 check passed the pull request is ready for review; otherwise it is a draft
-that says what still fails. An earlier check that was already failing before
+that says what still fails. A pull request whose checks all passed is also a
+draft while the review of the diff has a high-severity note: its Review table
+lists each note with who found it. For a note a model wrote, the table shows
+the line it quotes as Contexer found it in the file, and says whether a
+program checked it. A high note of a model's whose own test ran and passed
+is still listed, with "the test it wrote passed", and does not keep the pull
+request a draft. An earlier check that was already failing before
 the run does not count: it is listed in the pull request as not proven. The
 commit holds only the files the run changed
 plus the approved contract, never other work in your checkout. Contexer checks

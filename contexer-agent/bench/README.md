@@ -214,16 +214,37 @@ of a diff (`crew/reviewer.py`). `reviewer/<case>/` holds `before/`,
 
 A planted issue is **flagged** when a note points at its file with a
 fitting category. Whether the note's words are right is not judged, so the
-number is an upper bound. A **false high** is a high-severity note on a
-clean diff; a high-severity security note is what turns a pull request into
-a draft.
+number is an upper bound. It is flagged **at the line** when a model's note
+is within 2 lines of the line `case.json` names (`planted.line`, in the file
+as it is after the change); a note from the scan or a project command counts
+as it is, since the scan's note about a removed confirmation names no line.
+A note on the right file about another function is flagged and is not at
+the line.
+
+Every note on a clean diff is a false alarm. A **false high** is a
+high-severity one: a high note is what turns a pull request into a draft.
+The notes on clean diffs are also counted at medium and at low, with the
+clean diffs that have any note above low, and the model's notes above low on
+their own: those are the ones a test would be asked for.
+
+With a model, each run also counts what the model handed in before code
+looked at it, how many of those notes were kept, how many quote a line that
+code found in the file, and how many code lowered (above low with no such
+line, or high for behaviour the goal does not state). The counts come from
+what `review` returns, so the tests compute them with a scripted model. A
+report written before these counts says "not recorded" for them, and
+`--compare` with it says the two were not compared.
 
 `--agent scan` runs the code-only scan with no model: the floor. `--agent
 reviewer` adds the Reviewer agent on the model you configured. A run of the
 whole suite writes `reviewer-results/<agent>.md`.
 
 Twenty-four small diffs written by the person who wrote the scan are a smoke
-test, not a measure of how the review does on real pull requests.
+test, not a measure of how the review does on real pull requests. The notes
+of real reviews are not among the cases: the 16 notes of the five reviews
+that led to these counts are in run folders of a private project, and none
+of them is in this repository. `reviewer-results/reviewer.md` is a result
+from before the notes had to quote a line; it has not been run again.
 
 ## The agent suite
 

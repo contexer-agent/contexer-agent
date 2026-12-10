@@ -63,7 +63,7 @@ the external coding agent (Claude Code, Codex, OpenCode), unchanged.
 | --- | --- | --- | --- |
 | Intent | Turns the goal and every later correction into a written intent spec. Asks only when something is ambiguous | repo summary, live UI snapshot, ask the user | intent spec, draft checks |
 | Tester | Uses the running app like a user: clicks, types, signs in, tries edge cases, reads console and network errors | browser tools, run a check, record a finding | findings with replayable steps |
-| Reviewer | Reads the coding agent's diff against the intent: wrong logic, missing cases, secrets, weakened tests | diff, read file, grep, run tests / lint / typecheck | findings with file and line |
+| Reviewer | Reads the coding agent's diff against the intent: wrong logic, missing cases, secrets, weakened tests | diff, read file, grep, run tests / lint / typecheck | findings with file, line and the line's own text; code looks for the quoted line, and a finding about code that is not there stays low |
 | Diagnoser | Works out the likely cause of each confirmed failure, or says that it is not in the code, and writes the fix prompt | failure evidence (failed requests and console errors too), the checks that pass, diff, server log, read file | quoted lines code looks up, where the cause is, repair prompt |
 | Triage | Picks the next move from a fixed menu | none | one validated decision |
 

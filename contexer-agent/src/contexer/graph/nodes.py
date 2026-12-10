@@ -66,6 +66,8 @@ from contexer.crew.reviewer import (
     ReviewNote,
     check_kept_tests,
     command_caveats,
+    contradicted,
+    holding_notes,
     name_agents_files,
     proven_notes,
     review,
@@ -787,12 +789,20 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         if found.notes:
             # What a repair would be asked to fix is named, not only counted: a person reads why a turn is spent.
             named = f": {_first_sentence(to_fix[0].explanation)}" if to_fix else ""
+            # A model's high note that its own test did not support holds no pull request (#248): said here,
+            # and `high` counts the ones a person has to read before merging.
+            released = sum(1 for note in found.notes if note.severity == "high" and contradicted(note))
+            not_held = (
+                f"; {released} high note(s) do not hold the pull request: the test written for each did not support it"
+                if released
+                else ""
+            )
             ctx.event(
                 "review",
-                f"Review: {len(found.notes)} note(s), {len(to_fix)} to fix{named}",
+                f"Review: {len(found.notes)} note(s), {len(to_fix)} to fix{named}{not_held}",
                 notes=len(found.notes),
                 to_fix=len(to_fix),
-                high=sum(1 for note in found.notes if note.severity == "high"),
+                high=len(holding_notes(found.notes)),
             )
 
         budget_left = ctx.settings.budget_usd is None or ctx.settings.budget_usd - state.get("cost_usd", 0.0) > 0

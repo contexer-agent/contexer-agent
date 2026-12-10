@@ -46,6 +46,9 @@ def _note(**over: Any) -> dict[str, Any]:
     note = {
         "file": "src/total.js",
         "line": 1,
+        # What a note has to show since #248: the line it is about, and for a high one the goal's sentence.
+        "quote": "export const total = (lines) => lines[0];",
+        "goal_says": "The total is the sum of every line.",
         "severity": "medium",
         "category": "logic",
         "explanation": "total returns the first line, not the sum.",
@@ -141,7 +144,8 @@ async def test_a_note_whose_test_passes_is_advice_and_says_its_test_passed(tmp_p
 
     assert not note.backed and note.proof is not None and note.proof.status == "passed"
     assert blocking_notes([note]) == []
-    assert holds_pull_request([note])  # a high note still holds the pull request, as any high note does
+    # Its own test ran and did not show the fault: the note is still said, and the pull request is ready (#248).
+    assert note.severity == "high" and not holds_pull_request([note])
 
 
 async def test_a_test_that_could_not_be_loaded_proves_nothing(tmp_path: Path, runner: Runner) -> None:
@@ -220,7 +224,9 @@ async def test_a_project_with_no_test_script_proves_no_note(
 
 
 async def test_three_tests_are_run_for_one_review_and_no_more(tmp_path: Path, runner: Runner) -> None:
-    notes = [_note(line=n, test_file=f"src/p{n}.test.js") for n in range(1, 6)]
+    # Five notes on the one line the file has: a second note on a line in the same category is the first one again.
+    kinds = ["logic", "security", "tests", "other", "debug"]
+    notes = [_note(category=kind, test_file=f"src/p{n}.test.js") for n, kind in enumerate(kinds, 1)]
     found = await _review(_project(tmp_path), *notes)
 
     assert len(runner.ran) == 3
@@ -401,7 +407,8 @@ async def test_a_real_test_script_runs_only_the_test_it_is_given(
     (project / "src" / "total.js").write_text(
         "export const total = (lines) => lines.reduce((a, b) => a + b, 0);\n", encoding="utf-8"
     )
-    [note] = await _review(project, _note(test_code=code))
+    # The file is another one now, so the note quotes the line that is there (#248): a quote of the old line is not found.
+    [note] = await _review(project, _note(test_code=code, quote="export const total = (lines) => lines.reduce((a, b) => a + b, 0);"))
     assert note.proof is not None and note.proof.status == "passed" and not note.backed
 
 
@@ -448,7 +455,8 @@ def app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, AppRunne
 def _opinion(project: Path, **over: Any) -> dict[str, Any]:
     goal = contract(project).goal
     note = {
-        "file": "app.js", "line": 3, "severity": "medium", "category": "logic", "explanation": "The count leaves out the done ones.",
+        "file": "app.js", "line": 3, "quote": "const tasks = [];", "goal_says": goal.strip().splitlines()[0].strip(),
+        "severity": "medium", "category": "logic", "explanation": "The count leaves out the done ones.",
         "test_file": "tests/count.proof.test.js", "test_code": PROOF, "goal_quote": goal.strip().splitlines()[0].strip(),
     }  # fmt: skip
     return {**note, **over}
@@ -489,6 +497,25 @@ async def test_a_note_whose_test_passes_costs_no_turn(app: tuple[Path, AppRunner
     [note] = outcome.review
     assert not note.backed and note.proof is not None and note.proof.status == "passed"
     assert not (project / "tests" / "count.proof.test.js").exists()
+
+
+async def test_a_high_note_whose_test_passes_leaves_the_pull_request_ready_and_the_run_says_so(app: tuple[Path, AppRunner]) -> None:
+    project, runner = app
+    events: list[tuple[str, str]] = []
+    model = _script(_opinion(project, severity="high"))
+    agent = RecordingAgent([{"app.js": FIXED_JS}])
+    graph = GraphController(
+        project, agent, RunSettings(max_repair_rounds=2), runner=fast_runner(), model=model,
+        on_event=lambda kind, message: events.append((kind, message)),
+    )  # fmt: skip
+    outcome = await graph.run(contract(project))
+
+    assert outcome.terminal == "succeeded" and len(agent.prompts) == 1
+    [note] = outcome.review
+    assert note.severity == "high" and note.proof is not None and note.proof.status == "passed"
+    assert not holds_pull_request(outcome.review)
+    [said] = [message for kind, message in events if kind == "review"]
+    assert said == "Review: 1 note(s), 0 to fix; 1 high note(s) do not hold the pull request: the test written for each did not support it"
 
 
 async def test_a_repair_that_does_not_make_the_test_pass_leaves_the_note_open_and_drops_the_test(

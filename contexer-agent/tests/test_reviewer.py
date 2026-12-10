@@ -246,7 +246,8 @@ async def test_the_reviewer_reads_the_code_and_its_notes_are_advice(tmp_path: Pa
         calls(("list_changed_files", {}), ("read_file", {"path": "src/cart.js"}), ("grep", {"pattern": "total"})),
         submit(
             notes=[
-                {"file": "src/cart.js", "line": 2, "severity": "high", "category": "logic",
+                {"file": "src/cart.js", "line": 2, "quote": "return items.length;", "goal_says": "The cart shows the total price",
+                 "severity": "high", "category": "logic",
                  "explanation": "total() now returns the number of items, not the sum of their prices."},
             ]
         ),
