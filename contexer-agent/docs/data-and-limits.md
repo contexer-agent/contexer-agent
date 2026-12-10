@@ -102,10 +102,10 @@ The OpenCode plugin that `contexer init --agent opencode` installs
 makes no model call and opens no connection of its own. When a session goes
 idle it runs one local command, `contexer hook stop --agent opencode`, and
 sends what that command printed (that a replay of so many checks begins,
-then what the browser saw when a check failed) as text into your own
+then that it passed, or what the browser saw when a check failed) as text into your own
 OpenCode session through OpenCode's client. OpenCode then sends it to its
 provider as the next prompt, as it would anything you typed; a message sent
-with `noReply` (the line that a replay begins is one) starts no model turn
+with `noReply` (the lines that a replay begins and that it passed) starts no model turn
 and is part of the session the model reads on its next turn. Nothing else
 leaves the machine because of the plugin.
 

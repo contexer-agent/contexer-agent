@@ -166,7 +166,8 @@ progress notifications to a client that asked for them (one that sent a
 progress token with the call): that it begins and how many checks there are,
 the app's address once it answers, the browser and its version once it is
 launched, then each check as it ends. What your agent shows of them is up to
-the agent. The verdict it reads names the same browser:
+the agent; OpenCode 1.4.3 asks for none, so there the call is a wait until
+the verdict. The verdict it reads names the same browser:
 `Replayed in a real browser: Chromium 131.0.6778.33 (headless).`
 
 ### The stop hook
@@ -206,7 +207,9 @@ The hook never approves, edits or skips a check, and writes only under
 In OpenCode the session looks finished while the checks are replayed, so the
 plugin first shows one line in it, without starting the model: `Contexer is
 replaying 7 approved checks in Chromium`, and what follows. It is shown once
-for each replay, and not at all when nothing is replayed. Claude Code and
+for each replay, and not at all when nothing is replayed. A replay that
+passes ends with one more such line, `Contexer: all 7 approved checks passed
+in Chromium 151.0.7922.34 (headless).`, so the wait has an end. Claude Code and
 Codex read a hook's output only when the hook ends, so there Contexer can say
 nothing until it has the answer.
 
