@@ -46,10 +46,22 @@ calls. Nothing says how full a model's context is, so the block does not either.
 
 Same rules as the rest of the terminal output (``term.py``): no boxes,
 colour for meaning only, one set of marks.
+
+**More than one thread tells the view** (issue 239): the event loop's thread
+(every node of the run), the thread that reads a coding agent's stream
+(Claude Code and Codex, through ``graph/turn_events.py``), and the main
+thread again when Ctrl+C takes the block away. So ``handle``, ``start`` and
+``stop`` hold the view's own lock. Rich's refresh thread asks for the block
+while it holds the lock of its ``Live``, and a line printed in ``handle``
+takes that lock while it holds the view's: the two are taken in both orders.
+The drawing therefore never waits for the view (``live_block``): when
+another thread is inside ``handle`` it gives the block it drew last, and
+the next refresh, an eighth of a second later, draws the new one.
 """
 
 from __future__ import annotations
 
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -59,6 +71,7 @@ from rich.live import Live
 from rich.padding import Padding
 from rich.spinner import Spinner
 from rich.table import Table
+from rich.text import Text
 
 from contexer.cli import runblock, term
 from contexer.cli.runblock import CREW_NAMES, MAX_CALL_LINES, QUIET_WARN_AFTER, STATE_MARK
@@ -151,12 +164,22 @@ class RunView:
         # How far the run's clock is ahead of this view's: the time a resumed run had used before.
         self._ahead = 0.0
         self._live: Live | None = None
+        # Held while an event changes the view or the block is started or taken away; a thread may take it
+        # again (Ctrl+C arrives on the main thread, which may be inside ``handle``).
+        self._lock = threading.RLock()
+        # The block as it was last drawn, for a refresh that comes while another thread changes the view.
+        self._drawn: RenderableType = Text("")
         # One spinner for the whole run: a new one at every redraw would always show its first frame.
         self.spinner = Spinner("dots", style="dim")
 
     # -- events ---------------------------------------------------------------------------------
 
     def handle(self, event: RunEvent) -> None:
+        """One event of the run, from any thread: one at a time."""
+        with self._lock:
+            self._handle(event)
+
+    def _handle(self, event: RunEvent) -> None:
         # Page text, the agent's words and the app's log are in events: their control characters are shown,
         # never sent to the terminal. The block is made of Text, which does not go through ``escape``.
         event = RunEvent(event.kind, term.inert(event.message), _inert(event.data), event.at)
@@ -465,15 +488,17 @@ class RunView:
 
     def start(self) -> None:
         """Begin drawing the live block. Does nothing where there is no terminal (CI, a pipe)."""
-        if self._live is None and self.console.is_terminal:
-            self._live = Live(_Block(self), console=self.console, refresh_per_second=8, transient=True)
-            self._live.start()
+        with self._lock:
+            if self._live is None and self.console.is_terminal:
+                self._live = Live(_Block(self), console=self.console, refresh_per_second=8, transient=True)
+                self._live.start()
 
     def stop(self) -> None:
         """Take the live block away, for a question to the person or at the end. ``handle`` brings it back."""
-        if self._live is not None:
-            self._live.stop()
-            self._live = None
+        with self._lock:
+            if self._live is not None:
+                self._live.stop()
+                self._live = None
 
     def _refresh(self) -> None:
         if self._live is None and self.activity:  # before the first attempt too: drafting and planning take time
@@ -484,8 +509,17 @@ class RunView:
         return time.monotonic() - self._started + self._ahead
 
     def live_block(self, now: float | None = None) -> RenderableType:
-        """The block as it would be drawn ``now`` seconds into the run (``runblock.py``)."""
-        return runblock.draw(self, self._elapsed() if now is None else now)
+        """The block as it would be drawn ``now`` seconds into the run (``runblock.py``).
+
+        It never waits: while another thread is inside ``handle`` it is the block that was drawn last.
+        """
+        if not self._lock.acquire(blocking=False):
+            return self._drawn
+        try:
+            self._drawn = runblock.draw(self, self._elapsed() if now is None else now)
+            return self._drawn
+        finally:
+            self._lock.release()
 
 
 class _Block:

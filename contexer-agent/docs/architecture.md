@@ -2394,6 +2394,18 @@ the values a view needs). Two things come from the same events:
   that works. `tests/test_runview_frames.py` replays what the view writes
   into a small model of a terminal and reads what is left.
 
+  The view is told of events from more than one thread: the event loop's
+  (every node), the thread that reads a coding agent's stream (Claude Code
+  and Codex), and the main thread again when Ctrl+C takes the block away.
+  `RunView.handle`, `start` and `stop` hold the view's own re-entrant lock,
+  so one block is started however many threads find none, and it is taken
+  away once. Rich's refresh thread asks for the block while it holds the
+  lock of its `Live`, and a line printed inside `handle` takes that lock
+  while it holds the view's, so the drawing never waits for the view: when
+  another thread is inside `handle`, `live_block` returns the block it drew
+  last and the next refresh, an eighth of a second later, draws the new
+  one (`tests/test_runview_threads.py`).
+
 **While the coding agent works** (`graph/turn_events.py`,
 `RunView._turn_lines`). A timer reads the same for a turn that goes well
 and for a model that never answers, so the block shows the agent's own
