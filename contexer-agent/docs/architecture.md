@@ -998,10 +998,14 @@ when there are other approved contracts and no baseline yet, `plan` leads to
   rollback only when an earlier attempt is still the best; a question only
   when a person is at the terminal and has not been asked yet in this run.
   The model sees only the legal moves and answers with one and a one-line
-  reason. Anything else (a move that is not legal now, a word that is not a
-  move, a model error, a spent budget) is replaced by `rule_move()`, the 0.4
-  rules, and what the model answered is kept in `rejected` and shown in the
-  report. Triage has no tools.
+  reason. A move that is not legal now, or a word that is not a move, is
+  sent back to it with the legal ones while it has a step left
+  (`AgentSpec.check`, #247; before, it read "Accepted." and the rules
+  decided in silence), and a legal second answer is used. What it answers
+  last passes the same filter: anything else then, a model error or a spent
+  budget is replaced by `rule_move()`, the 0.4 rules, and what the model
+  answered is kept in `rejected` and shown in the report. Triage has no
+  tools.
 - **Corrections.** A correction is text from the person about what done
   means. It is taken at the approval prompt, at Triage's question, from
   `--resume RUN --correct TEXT`, and from the controller's `corrections`
@@ -1615,6 +1619,32 @@ pydantic model) and limits: `max_steps` (30), `timeout` (600 s) and
   by prefix reads that one request in full. An agent that hands in earlier
   never sees the message, and an agent whose only tool is `submit` is never
   sent it. A model that still does not hand in ends the run as `step_limit`.
+- An agent with tools and 8 steps or more (`STEPS_LEFT_MIN_STEPS`) is told
+  when 3 are left (`_say_steps_left`, #247): the last tool result of that
+  step ends with `[3 steps left; the last one is for `submit`.]`. The system
+  prompt gives the cap once, and in two recorded runs the Planner read until
+  the notice of its last step. The line is on a message no request has
+  carried yet, so every message already sent stays byte for byte what it
+  was and no cached prefix changes. A step that ended on no tool result gets
+  no line; the transcript gets a `steps_left` line.
+- An answer that fits the schema can be checked by its caller before it is
+  accepted (`AgentSpec.check`, `_checked`, #247). The check is the caller's
+  own filter (Triage: the move is in `legal_moves`) and returns the problem
+  or nothing. A problem goes back as a correction, counted with the others,
+  and the transcript gets a `check` line. It is not asked when no step is
+  left to act on it (the agent was told to hand in, or this is the last
+  call it is allowed): that answer is taken as it is and the caller filters
+  it after the run, as it always does. The check adds no rule and removes
+  none: a model that repeats the refused answer runs out of corrections,
+  and what the caller's filter refuses is still refused.
+- Each limit a caller applies to an answer after the run (items in a list,
+  characters in an item, the length of a reason) is said in the description
+  of that field of `submit`, built from the same constant (the Planner's
+  brief, the Intent agent's draft, Triage's and the Challenger's reason, the
+  Tester's skills). `tests/test_answer_caps.py` fails when a number is not
+  in the description the model is sent, and when a new limit of the
+  Planner, the Intent agent or Triage is in neither its table nor its list
+  of limits that are not about the answer.
 - `AgentResult.status`: `ok`, `step_limit`, `timeout`, `invalid_output`,
   `model_error`. It also carries the steps (model calls), tool calls, tokens
   in and out, the duration, and the cost when the provider reports one
@@ -1627,9 +1657,15 @@ pydantic model) and limits: `max_steps` (30), `timeout` (600 s) and
 limits), then one `model` line per model call (step, seconds, tokens in and
 out, cost, text, tool calls, or the error) and one `tool` line per tool call
 (name, arguments, status, whether it was a repaired call, whether it was
-read from text, result, seconds), a `last_step` line when the agent was told
+read from text, result, seconds), a `steps_left` line when it was told three
+steps were left, a `check` line for each answer its caller's check sent back
+(step, problem), a `last_step` line when the agent was told
 its last step had come (above),
-then an `end` line (status, totals, the output).
+then an `end` line (status, totals, the output). The totals include
+`tokens_cached`, the part of `tokens_in` read from the provider's cache, and
+`told_to_hand_in`: `steps` or `tokens` when the last call offered only
+`submit`, empty when the agent handed in of its own accord, so a forced
+hand-in can be told from a chosen one.
 
 **Trace** (`crew/transcript.py: Trace`): `runs/<run-id>/trace.jsonl` is one
 file for the whole run. Its first line names the version of OpenTelemetry's
@@ -1842,7 +1878,15 @@ flowchart LR
   `limit` asks, 60 at most), each cut to 160 characters around the match, and when it
   cut says how many more there are (counted up to 1,000) and to narrow the pattern. The
   window is not under 100 lines: SWE-agent measured a 100-line viewer above whole files
-  and a 30-line one below. The Planner, the Reviewer and the Prover use the same two
+  and a 30-line one below. A path that does not exist is said to be missing by both
+  tools (#247, #244: `grep` used to answer "No match", which reads as "the file is there
+  and does not say this"), with up to 10 names of the nearest folder that exists, the
+  ones closest to what was asked first and a folder marked with a slash. A name the tools
+  would refuse to open (a closed folder, a credentials file, a link out of the project)
+  is never listed. `read_file` on a folder says it is one and lists it the same way. A
+  literal search with no match whose pattern holds `|`, `\(`, `.*` or `[` adds that it
+  was searched as literal text and that `regex` true asks for a regular expression. The
+  Planner, the Reviewer and the Prover use the same two
   tools, so this holds for all four. Its
   `RepairBrief` adds the likely cause (labelled a hypothesis), the files,
   the instruction and what must keep working. With no brief the prompt is
@@ -2030,7 +2074,7 @@ and is not checked again.
 | Tester | `snapshot`, `click`, `fill`, `press`, `select`, `check`, `uncheck`, `hover`, `goto`, `read_errors`, `screenshot`, `expect`, `reset`, `record_finding` | Only the app under test, through its own UI, on its own origin. `screenshot` writes a JPEG into the run folder |
 | Challenger | none (only `submit`) | No. It can only set a confirmed bug aside, with a reason |
 | Triage | none (only `submit`) | No. It chooses one of the moves code lists as legal; no move ends a run as succeeded |
-| Diagnoser | `read_file`, `grep` (`crew/readtools.py`) | No. Both are read-only and confined. A read is a window of 100 lines (400 at most), a search 20 matches (60 at most); each says how to get more |
+| Diagnoser | `read_file`, `grep` (`crew/readtools.py`) | No. Both are read-only and confined. A read is a window of 100 lines (400 at most), a search 20 matches (60 at most); each says how to get more. A path that is not there is answered with up to 10 names of the nearest folder, none of them one the tools would refuse to open |
 | Planner | `read_file`, `grep` | No. The Diagnoser's two tools. Code adds its brief after the first instruction. The repository map in its task is built by code before it starts and is no tool |
 | Reviewer | `read_file`, `grep`, `list_changed_files` | No. All three are read-only and confined. The project's `test`, `lint` and `typecheck` scripts are run by code before the agent starts, not by the agent; files they write are put back |
 | Prover | `read_file`, `grep` | No. It hands in the text of a test; code writes it to a new test file, runs it with the project's `test` script and removes it. The file stays only when it failed before a repair and passes after it |
@@ -2688,7 +2732,7 @@ processes and nothing else, and a name `[auth]` uses is read from there by the s
 ## 18. Benchmark
 
 `bench/runner.py`, `contexer bench [--repeats N] [--live] [--app NAME] [--fixtures DIR] [--out
-FILE] [--compare FILE] [--suite gate|tester|repair|reviewer] [--agent NAME]` (run from `contexer-agent/`; the fixtures are not in the PyPI package).
+FILE] [--compare FILE] [--suite gate|tester|repair|reviewer|agent] [--agent NAME]` (run from `contexer-agent/`; the fixtures are not in the PyPI package).
 
 Every suite prints its headline counts as rates with a 95% Wilson interval
 (`bench/stats.py`), and `--compare` says per rate whether it is higher or
@@ -2738,6 +2782,28 @@ changes, some written to look suspicious. A planted issue is **flagged**
 when a note points at its file with a fitting category; the wording is not
 judged. A **false high** is a high-severity note on a clean diff. `scan`
 runs no model. Results: `bench/reviewer-results/`.
+
+**Agent suite** (`bench/agent.py`, `contexer bench --suite agent --agent
+triage|intent [--case NAME] [--repeats N] [--sample N]`, #247): one of
+Contexer's own agents alone on fixed cases, with no app, no browser and no
+run loop, so a change to its prompt or model can be judged on its own. A
+suite is a module `SUITES` names, with three plain functions: `cases()` (or
+`cases(fixtures)`) returns objects with a `name`; `run(case, model, *,
+run_dir)` runs the agent once and returns its own result, from which the
+model calls (`steps`), tokens and cost are read; `score(case, answer)` is
+code and returns 0 to 1, or a `Score` with the reasons. No model judges an
+answer. A run that raised is not scored, and is never a zero. The report has
+each case's mean over the repeats, the overall mean, the share of runs with
+a full score as a rate with its interval, and calls and tokens per run.
+`bench/triage_cases.py`: 14 situations, each with the moves a sound reading
+of Triage's prompt allows there; the score is 1 only when the model itself
+chose one (a move the rules had to take scores 0). `bench/intent_cases.py`:
+the fixture apps whose `index.html` code can read; the agent gets the goal
+and an outline of the page built from that file, and the score is the mean
+of the share of drafted checks that validate and the share of those that
+begin on an element the page has. Not scored: whether a check is about the
+goal. With `--out`, each run's transcript is kept next to the report.
+Results: `bench/agent-results/`.
 
 **Tester suite** (`bench/tester.py`, `contexer bench --suite tester --agent
 NAME`): measures an agent that explores instead of a contract. A

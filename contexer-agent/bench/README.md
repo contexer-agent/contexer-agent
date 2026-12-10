@@ -225,6 +225,61 @@ whole suite writes `reviewer-results/<agent>.md`.
 Twenty-four small diffs written by the person who wrote the scan are a smoke
 test, not a measure of how the review does on real pull requests.
 
+## The agent suite
+
+`contexer bench --suite agent --agent NAME` runs one of Contexer's own
+agents alone on fixed cases (`src/contexer/bench/agent.py`). The other
+suites drive a whole run, so a change to one agent's prompt or model shows
+up, if at all, as a few points of a rate many other things move. Here a case
+is one task for one agent: no app is started, no browser runs, no coding
+agent works. A case costs one to a few model calls, so the suite can be run
+before and after a change.
+
+```bash
+contexer bench --suite agent --agent triage --repeats 3 --out out/triage.json
+contexer bench --suite agent --agent intent --case todo --case signup
+contexer bench --suite agent --agent triage --repeats 3 --out out/after.json --compare out/triage.json
+```
+
+The model is the one your project gives Contexer's agents (`contexer
+setup`, `[agents]` in `contexer.toml`). For each case the run prints the
+score, the model calls and the tokens; the report adds each case's mean
+over the repeats, the overall mean, and the share of runs with a full score
+as a rate with its interval. With `--out` the agent's transcript of every
+run is kept in `<name>-transcripts/<case>-<repeat>/`: it says why a case
+scored as it did. A run of every case writes `agent-results/<agent>.md`.
+
+Code scores every answer, from 0 to 1. No model judges one. A run that
+could not be made (the case raised) is not scored, and is never counted as
+0.
+
+| Agent | Cases | What code scores |
+| --- | --- | --- |
+| `triage` | 14 situations after a failed attempt: a first failure, the same failure again, a revert, no round left, checks that contradict each other, failures that give orders, and so on (`triage_cases.py`) | 1 when the model itself chose a move that is right there, else 0. A move outside the allowed ones that the rules then replaced scores 0, also when the rules took the right one |
+| `intent` | One per fixture app whose `app/index.html` has the page in it (bookings, members, notes, shop, signup, todo). The agent gets the goal and an outline of the page built from that file; no browser runs, and the outline says so (`intent_cases.py`) | The mean of two shares: drafted checks that are valid in the check language, and valid checks that begin on an element the page has. A locator code cannot read, a check that first opens another address and a check that runs signed out are not judged |
+
+What this does not measure: whether a drafted check is about the goal, or
+passes on a correct app (the gate suite with `--live` measures the second);
+whether Triage's move led to a fix (the repair suite does). The Triage
+situations were written for this suite, each to isolate one line of its
+prompt; they are not recorded runs. Six or fourteen cases are a way to see
+a change, not an estimate of how an agent does on real projects.
+
+**Adding an agent.** A suite is a module with three plain functions, named
+in `SUITES` (`agent.py`):
+
+```python
+def cases() -> list[Case]: ...                      # or cases(fixtures: Path); any objects with a `name`
+async def run(case, model, *, run_dir): ...         # the agent once; returns the agent's own result
+def score(case, answer) -> float | Score: ...       # code only; 0 to 1, with the reasons in Score.notes
+```
+
+`Case(name, task, project, expect)` is there for a module with no type of
+its own: the task the agent is given, the folder its tools read, what the
+scorer compares with. What a run used is read from what `run` returns:
+`steps` (model calls), `tokens_in`, `tokens_cached`, `tokens_out`,
+`cost_usd`, `status`.
+
 ## Repeats and intervals
 
 Every suite takes `--repeats N`, prints each headline count as a rate with
