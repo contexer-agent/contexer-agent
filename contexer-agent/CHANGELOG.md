@@ -39,7 +39,33 @@
   finished step, and a line says why, when the session is gone or the agent opens another one, when files were
   changed after the stop, when another `--agent` is used, or when the unfinished work had changed what defines
   done. `contexer runs show RUN` says where a stopped run would continue from. Tried live with OpenCode after
-  Ctrl+C; not yet after a killed process, nor with Claude Code or Codex.
+  Ctrl+C, after a killed process, with the session deleted, and with a second stop in the continued turn; not
+  yet with Claude Code or Codex.
+- **In OpenCode, a replay that passes is said in the session (#237).** The line that a replay began was never
+  followed by anything on a pass. The stop hook now ends with one line, shown without starting the model:
+  `Contexer: all 7 approved checks passed in Chromium 151.0.7922.34 (headless)`, with the report. Claude Code
+  and Codex are told nothing on a pass, as before. OpenCode 1.4.3 sends no progress token with a tool call, so
+  `contexer_verify` reports no progress there; the docs say so.
+- **A repair continues the coding agent's session or starts a fresh one by what the session costs (#241).** A
+  fresh session is started when the session's history is more than 3 times its first request, or when the
+  provider's cache is cold (300 seconds without a call, or a turn that read nothing from one) and the history
+  is larger than that request; a history under 20,000 tokens is never dropped. The numbers are named constants
+  in `crew/session_cost.py` and first guesses from one measurement; `docs/production/cost.md` says how to
+  measure them. The choice is a `strategy` line with its numbers. Triage can still start fresh where the rule
+  would continue, and cannot continue a session the rule dropped. With an agent that does not report its model
+  calls one by one (Codex) nothing changes. Not yet tried with a live agent.
+- `run.json` keeps each coding turn's first and last model call on their own (`attempts[].agent.first_call`,
+  `last_call`), the input of its largest single call (`largest_call`, cached tokens included), and
+  `attempts[].idle_seconds`, how long the session had waited when the turn continued it. All are null where an
+  agent does not say them, and absent from older files.
+- **A fixed sample to measure a change to the tokens with (#241).** `contexer bench --suite repair --sample N
+  --rows FILE` writes one row per run: checks proven of all replayed, attempts, and for the coding agent and
+  each of Contexer's own agents the model calls, input, cached input, output and the largest single call.
+  `--label NAME` names what was measured; `--lean` runs the sample with lean coding turns. `contexer runs row
+  RUN` gives the same row for any run, so one on a real repository goes in the same file. `contexer runs
+  compare BEFORE AFTER` prints before, after and the difference, and exits 1 when a case proved fewer checks,
+  its checks were not recorded, or the two replayed different checks: that is never called a saving. A cell
+  that was not recorded is empty, never 0.
 - **A coding turn's tokens are said by what they are paid as (#241).** Not one figure but `56.5k tokens in,
   108.0k more from cache, 1.0k out, 6 model calls`: a turn that read `165.6k tokens` was 56.5k sent fresh, 108k
   read from the cache and 1k written. The line is under the coding agent's counts in the run view and under
@@ -69,6 +95,13 @@
 - `tokens` in `run.json` and in the events means what it did, every token of the turn; what was paid for is
   in `usage` beside it, which is null in a `run.json` written before this release. The run view's count line
   no longer has `· N tokens` when the agent reports the parts; they are on the line below.
+- A repair prompt is shorter (#241). A fresh session gets the goal, the rules and only the checks that do not
+  pass in full (every check when none could run). The dev server's log is in it when a line says something
+  went wrong, or when no check could run. An error or a page that several checks saw alike is shown under the
+  first and pointed at by the others. One value from the page is cut at 400 characters. On the fixture cases a
+  prompt is 21% to 38% shorter (`docs/production/cost.md`). Not yet tried with a live agent.
+- OpenCode's `agent-usage` events come once per model call instead of once per look at the session, so a
+  script that counts those events sees more of them; the totals are the same.
 
 - `contexer hook stop --agent opencode` prints one line `{"note": ...}` before its answer when it replays. The
   answer is still the last line; a script that read the whole output as one object must read the last line.
@@ -94,6 +127,9 @@
   lines under the lane that works, then the mascot; the three lanes go last (refs #239).
 - The last event of a run takes the block away for good; it was started once more and stood until the command
   stopped it again (refs #239).
+- The run view takes events from more than one thread one at a time. Two threads that both found no live block
+  each started one, which Rich refuses ("Only one live display may be active at once"), and a block could be
+  left redrawing after the run (refs #239).
 
 ## 0.10.0 — 2026-12-08
 
