@@ -241,8 +241,10 @@ contexer bench --suite agent --agent intent --case todo --case signup
 contexer bench --suite agent --agent triage --repeats 3 --out out/after.json --compare out/triage.json
 ```
 
-The model is the one your project gives Contexer's agents (`contexer
-setup`, `[agents]` in `contexer.toml`). For each case the run prints the
+The model is the one Contexer's agents run on by default, as the reviewer
+suite takes it: `[compiler]` in the `contexer.toml` of the folder the
+command is run from, else what `contexer setup` saved. A model or an effort
+set for one agent under `[agents]` is not applied here. For each case the run prints the
 score, the model calls and the tokens; the report adds each case's mean
 over the repeats, the overall mean, and the share of runs with a full score
 as a rate with its interval. With `--out` the agent's transcript of every

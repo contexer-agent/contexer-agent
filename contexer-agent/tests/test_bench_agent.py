@@ -138,6 +138,10 @@ async def test_a_scorer_may_answer_with_a_bare_number_and_a_score_stays_between_
 
     assert [r.score for r in report.runs] == [1.0, 1.0]
 
+    # A pair of the number and the reasons is read like a Score, so a module needs nothing of the runner's to be a suite.
+    paired = await run_agent_bench(AgentSuite("echo", _echo().cases, _run, lambda case, answer: (0.25, ["a quarter right"])), _always("1"))
+    assert [(r.score, r.notes) for r in paired.runs] == [(0.25, ["a quarter right"])] * 2
+
 
 def test_a_suite_is_three_plain_functions_of_a_module_and_an_unknown_agent_is_refused() -> None:
     assert set(SUITES) >= {"triage", "intent"}

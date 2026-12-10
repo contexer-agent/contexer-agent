@@ -14,8 +14,9 @@ A suite for an agent is a module with three plain functions (``SUITES`` names th
 * ``run(case, model, *, run_dir)`` runs the agent once on the case and returns the agent's own result.
   ``run_dir`` is where its transcript goes (None: nowhere). What the run used is read from that result:
   ``steps`` (model calls), ``tokens_in``, ``tokens_cached``, ``tokens_out``, ``cost_usd``, ``status``.
-* ``score(case, answer)`` is code: it returns a number from 0 to 1, or a :class:`Score` with the
-  reasons a person reads beside it. ``answer`` is what ``run`` returned. No model judges an answer.
+* ``score(case, answer)`` is code: it returns a number from 0 to 1, or a :class:`Score` (or a plain
+  pair) of that number and the reasons a person reads beside it. ``answer`` is what ``run`` returned.
+  No model judges an answer.
 
 A run that raised is not scored, and is never a zero: nothing was measured. The report gives each
 case its mean score over the repeats, the overall mean, and the share of runs with a full score as
@@ -232,13 +233,14 @@ async def _run_case(suite: AgentSuite, case: Any, repeat: int, model: Any, keep_
     try:
         answer = await suite.run(case, model, run_dir=run_dir)
         scored = suite.score(case, answer)
+        # A Score, a pair of the number and the reasons, or the bare number.
+        pair: Any = scored if isinstance(scored, tuple) and len(scored) == 2 else (scored, ())
+        run.score = min(1.0, max(0.0, float(pair[0])))
+        run.notes = [str(note) for note in pair[1]]
     except Exception as exc:  # the case could not be run or scored: nothing was measured
-        run.status, run.error = "error", f"{type(exc).__name__}: {exc}"[:300]
+        run.status, run.error, run.score, run.notes = "error", f"{type(exc).__name__}: {exc}"[:300], None, []
         run.seconds = round(time.monotonic() - began, 2)
         return run
-    value, notes = (scored.value, scored.notes) if isinstance(scored, Score) else (scored, ())
-    run.score = min(1.0, max(0.0, float(value)))
-    run.notes = [str(note) for note in notes]
     run.status = str(getattr(answer, "status", "") or "")
     run.calls = int(getattr(answer, "steps", 0) or 0)
     run.tokens_in = int(getattr(answer, "tokens_in", 0) or 0)
