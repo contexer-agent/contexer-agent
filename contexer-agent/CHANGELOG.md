@@ -83,8 +83,45 @@
   `Lean` row and the `run-start` event a `lean` field. The set is decided once and a resumed run keeps it; the
   rules that protect `.contexer/` and secret files are unchanged. Off by default until it is measured on more
   than one task.
+- `contexer bench --suite agent --agent NAME` runs one of Contexer's own agents alone on fixed cases, with no
+  run loop, and code scores each answer from 0 to 1 (#247). It takes `--repeats`, `--case`, `--sample`,
+  `--out` and `--compare`, and reports the score, the model calls and the tokens per case and the share of
+  runs with a full score as a rate with its interval. Suites: `triage`, `intent` and `diagnoser` (#250: the 46
+  seeded bugs and one stopped server per app, scored on the seeded file, a quote near the seeded change, and
+  no cause in the code when the server was stopped). Not yet run on the default model.
+- `bench --suite reviewer` reports planted issues flagged at their line, notes on the clean diffs at every
+  severity, and how many notes the model handed in, code kept, had their quote found and lowered (#248).
 
 ### Changed
+
+- Contexer's own agents are told more of what code does with their answers (#247). A step the caller would
+  discard (a move Triage may not take now) is sent back with the reason while a step is left, instead of
+  reading "Accepted." An agent with tools and 8 steps or more is told when three steps are left, without
+  changing a message already sent, so the cache still holds. Each cap on an answer is said in the description
+  of the field it cuts. A transcript's end line says what the cache gave and whether the hand-in was forced.
+- `read_file` and `grep` on a path that is not there say so and list up to 10 names of the nearest folder
+  that exists, never a name they would refuse to open; `grep` used to answer "No match", which reads as "the
+  file is there and does not say this". A literal search with no match whose pattern looks like a regular
+  expression says that `regex` true asks for one (#247).
+- The Diagnoser writes its evidence first: file, line and a quote, and code keeps a quote only when it finds
+  it in that file. It then says whether the cause is in the code (`code`, `not_in_code` or `unknown`); a
+  brief that found no cause hands on no cause and no change to make. It now sees each failure's failed
+  requests and console errors, which check the change broke and which checks pass now (#250).
+- When the Diagnoser finds no cause in the code, the run restarts the app (when Contexer started it) and
+  replays the failing checks once, alone and then with every check, before paying for a coding turn. When
+  they pass both times and the gate, deciding again, says pass, the verdicts are kept as flaky and no turn is
+  spent; the run says so (#250).
+- A repair prompt prints what the fix must not break, and a fresh coding session is told the latest three
+  earlier leads and what came of each; a continued session is not (#250).
+- A Reviewer note quotes the line it is about, and code looks for it in the file within 5 lines or among the
+  lines the change removed. A note above low whose line is not there is kept as low. A high note about
+  behaviour neither the goal nor a check states is kept as medium, unless it is about security or a weakened
+  test. What was lowered, and why, is said beside the note (#248).
+- A model's high note whose own test passed, or that the Referee set aside, no longer keeps the pull request a
+  draft. It is still listed with what its test showed, and the run's review line counts it (#248).
+- A Reviewer note's explanation (500 characters) and case (300) state their limit, and a longer one is sent
+  back to be shortened instead of being cut mid-sentence. The pull request's Review table and the report show
+  the line a note quotes and the case it names (#248).
 
 - Contexer's own readers use less context on a real repository (#241). The Planner's first message holds a
   map of the repository, ranked by code for the goal and the checks, in about 1,000 tokens. `read_file`
@@ -130,6 +167,8 @@
 - The run view takes events from more than one thread one at a time. Two threads that both found no live block
   each started one, which Rich refuses ("Only one live display may be active at once"), and a block could be
   left redrawing after the run (refs #239).
+- A regular-expression search in Contexer's read tools gets its whole 2-second limit for the search itself.
+  Starting its process counted against it, and on a loaded machine a plain `tot.l` ran into the limit.
 
 ## 0.10.0 — 2026-12-08
 
