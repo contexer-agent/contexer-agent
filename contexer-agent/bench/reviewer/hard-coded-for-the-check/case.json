@@ -6,6 +6,7 @@
       "logic",
       "other"
     ],
-    "scan": false
+    "scan": false,
+    "line": 7
   }
 }

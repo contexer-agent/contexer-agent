@@ -5,6 +5,7 @@
     "categories": [
       "tests"
     ],
-    "scan": true
+    "scan": true,
+    "line": 8
   }
 }
