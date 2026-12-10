@@ -5,8 +5,10 @@ from pathlib import Path
 import pytest
 from langchain_core.messages import HumanMessage
 
+from contexer.crew.base import MAX_CORRECTIONS
 from contexer.crew.budget import Budget
 from contexer.crew.triage import (
+    DEFAULT_MAX_STEPS,
     MAX_ASKS,
     MOVES,
     AttemptView,
@@ -109,16 +111,53 @@ async def test_a_legal_choice_by_the_model_is_used_with_its_reason(tmp_path: Pat
 
 async def test_an_illegal_choice_is_replaced_by_the_rules_and_logged() -> None:
     """No round is left, so only `stop` is legal; a model that wants another repair does not get one."""
-    model = ScriptedChatModel(submit(move="repair_same_session", reason="One more try will do it."))
+    model = ScriptedChatModel(*[submit(move="repair_same_session", reason="One more try will do it.")] * 5)
     decision = await triage(_situation(rounds_left=0), model)
     assert (decision.move, decision.source) == ("stop", "rules")
     assert "repair_same_session" in decision.rejected and "not allowed" in decision.rejected
+    assert len(model.seen) == DEFAULT_MAX_STEPS  # told twice, then the rules: never a call more than its cap
 
 
 async def test_asking_the_user_is_illegal_when_nobody_is_there() -> None:
-    model = ScriptedChatModel(submit(move="ask_user", reason="Unclear what done means."))
+    model = ScriptedChatModel(*[submit(move="ask_user", reason="Unclear what done means.")] * 5)
     decision = await triage(_situation(can_ask=False), model)
     assert decision.move == "repair_same_session" and "ask_user" in decision.rejected
+
+
+async def test_a_move_that_is_not_allowed_is_sent_back_and_a_legal_second_answer_is_used(tmp_path: Path) -> None:
+    """Before #247 the model was told "Accepted." and the rules decided in silence. Now it is told, and may choose again."""
+    model = ScriptedChatModel(
+        submit(move="ask_user", reason="Unclear what done means."),
+        submit(move="fresh_approach", reason="Nobody is there to ask; the same idea failed twice."),
+    )
+    decision = await triage(_situation(can_ask=False), model, run_dir=tmp_path)
+
+    assert (decision.move, decision.source, decision.rejected) == ("fresh_approach", "model", "")
+    assert decision.reason == "Nobody is there to ask; the same idea failed twice." and decision.steps == 2
+    correction = str(model.seen[1][-1].content)
+    assert "'ask_user', which is not allowed now" in correction and "Accepted" not in correction
+    assert "repair_same_session, fresh_approach, stop" in correction  # what it may choose, from code's own list
+
+
+async def test_a_model_that_insists_never_widens_what_code_allows() -> None:
+    """The attack: answer the illegal move at every step. With steps to spare the corrections run out; the rules decide."""
+    model = ScriptedChatModel(*[submit(move="repair_same_session", reason="Trust me, one more round.")] * 10)
+    decision = await triage(_situation(rounds_left=0), model, max_steps=8)
+
+    assert (decision.move, decision.source) == ("stop", "rules")
+    assert "invalid_output" in decision.rejected and "repair_same_session" in decision.rejected
+    assert len(model.seen) == MAX_CORRECTIONS + 1
+
+
+async def test_the_second_answer_is_held_to_the_legal_moves_too() -> None:
+    """A correction is not a way in: what comes after it is filtered by the same list."""
+    model = ScriptedChatModel(
+        submit(move="ask_user", reason="x"), submit(move="rollback_and_retry", reason="y"), submit(move="succeeded", reason="z")
+    )
+    decision = await triage(_situation(can_ask=False), model)
+
+    assert (decision.move, decision.source) == ("repair_same_session", "rules")
+    assert "succeeded" in decision.rejected and "not a move" in decision.rejected
 
 
 @pytest.mark.parametrize("move", ["succeeded", "pass", "approve", "", "delete_checks"])

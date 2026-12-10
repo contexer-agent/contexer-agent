@@ -23,6 +23,12 @@ are not JSON, talk where a call was expected) is answered with a correction.
 ``MAX_CORRECTIONS`` of them in a row are allowed; a reply without a mistake
 starts the count again.
 
+An answer that fits may still be one its caller will discard in part (a file
+that is not there, a move that is not allowed). A caller that gives its
+filter as ``AgentSpec.check`` has the problem sent back as a correction too,
+while a step is left to act on it; on a last step the answer is taken as it
+is and the caller filters, as it always does.
+
 A tool call is checked against the tool's schema before the tool runs. One
 that does not fit gets the problem and the required fields as its result, and
 the call that then runs is counted as repaired.
@@ -34,6 +40,8 @@ read tolerantly: a null for a field that does not take one means its default.
 The last step is for the answer: before the last model call an agent with
 tools is told so, and that call offers only ``submit`` (see ``_last_step``). An agent
 with ``hand_in_at_tokens`` gets the same last call once its calls have carried that many tokens.
+An agent with tools and eight steps or more is told when three are left, at the end of the last
+tool result of that step (see ``_say_steps_left``).
 
 When the conversation nears the model's context window, the content of old
 tool results (page snapshots, mostly) is replaced by a one-line note. See
@@ -80,6 +88,14 @@ AgentStatus = Literal["ok", "step_limit", "timeout", "invalid_output", "model_er
 SUBMIT_TOOL = "submit"
 # How many replies in a row may be sent back for correction. The next mistake ends the run.
 MAX_CORRECTIONS = 2
+# The most of a problem from an agent's own check (``AgentSpec.check``) that goes back to the model.
+MAX_CHECK_PROBLEM_CHARS = 1_000
+# An agent with tools and at least ``STEPS_LEFT_MIN_STEPS`` steps is told when ``STEPS_LEFT_AT`` are left:
+# the line ends the last tool result of that step (see ``_Run._say_steps_left``). A shorter agent has
+# its cap in view from the start, and the notice of its last step is never far.
+STEPS_LEFT_MIN_STEPS = 8
+STEPS_LEFT_AT = 3
+STEPS_LEFT_NOTICE = f"\n\n[{STEPS_LEFT_AT} steps left; the last one is for `{SUBMIT_TOOL}`.]"
 # What an agent with tools is told before its last model call, where `submit` is the only tool offered.
 _LAST_STEP_NOTICE = (
     f"This is your last step: nothing you send after this reply will be read. Call the `{SUBMIT_TOOL}` tool now "
@@ -129,6 +145,10 @@ class AgentSpec:
     # offered only `submit`, as at its step cap. Each call sends the whole conversation again, so a model
     # that reads on costs more with every step. None: the step cap alone decides.
     hand_in_at_tokens: int | None = None
+    # The caller's own filter, asked about an answer that fits the shape: what is wrong with it, or ''.
+    # A problem goes back to the model as a correction while a step is left (see ``_Run._checked``). It
+    # adds no rule: the caller still filters what it is handed, because a last step's answer is not asked about.
+    check: Callable[[BaseModel], str] | None = None
 
 
 @dataclass
@@ -219,8 +239,12 @@ async def run_agent(
         tool_calls=result.tool_calls,
         tokens_in=result.tokens_in,
         tokens_out=result.tokens_out,
+        # The part of tokens_in read from the provider's cache, over the calls that said.
+        tokens_cached=result.tokens_cached,
         cost_usd=result.cost_usd,
         seconds=round(result.duration_seconds, 3),
+        # "steps" or "tokens" when its last call offered only `submit`; '' when it handed in of its own accord.
+        told_to_hand_in=result.told_to_hand_in,
         corrections=result.corrections,
         repaired_calls=result.repaired_calls,
         text_fallback_calls=result.text_fallback_calls,
@@ -377,7 +401,29 @@ class _Run:
                     "without handing in an answer"
                 )
                 return
+            self._say_steps_left()
         result.error = f"{spec.name} used all {spec.max_steps} steps without handing in an answer"
+
+    def _say_steps_left(self) -> None:
+        """After the step that leaves ``STEPS_LEFT_AT``: its last tool result ends with a line that says so.
+
+        The system prompt gives the cap once, and the next word about it is the notice of the last
+        step. A model that does not keep count reads until then and hands in what one call can write.
+        The line stands at the end of the conversation, where the model reads next, and on a message
+        no request has carried yet: every message already sent stays byte for byte what it was, so a
+        provider's cached prefix is untouched. Only for an agent with tools and ``STEPS_LEFT_MIN_STEPS``
+        steps or more, and only when that step ended on a tool result: no message is made for it.
+        """
+        spec = self.spec
+        if not self.tools or spec.max_steps < STEPS_LEFT_MIN_STEPS or spec.max_steps - self.result.steps != STEPS_LEFT_AT:
+            return
+        last = self.messages[-1]
+        if not isinstance(last, ToolMessage):
+            return
+        self.messages[-1] = ToolMessage(
+            f"{last.content}{STEPS_LEFT_NOTICE}", tool_call_id=last.tool_call_id, name=last.name, status=last.status
+        )
+        self.transcript.write("steps_left", step=self.result.steps, left=STEPS_LEFT_AT, message=STEPS_LEFT_NOTICE.strip())
 
     def _last_step(self) -> Any:
         """Before the last model call: tell the agent so, and return the model with ``submit`` as its only tool.
@@ -684,11 +730,42 @@ class _Run:
                 return True
             self.messages.append(on_invalid(problem))
             return False
+        problem = self._checked(output)
+        if problem:
+            if self._mistake(problem):
+                return True
+            self.messages.append(on_invalid(problem))
+            return False
         if on_valid:
             self.messages.append(on_valid())
         self.result.status = "ok"
         self.result.output = output
         return True
+
+    def _checked(self, output: BaseModel) -> str:
+        """What the caller's check (``AgentSpec.check``) finds wrong with an answer that fits, or ''.
+
+        A caller discards parts of an answer after the run: a file that is not there, a move that is
+        not allowed. Told "Accepted.", the model never learns of it. Asked here, the problem goes back
+        as a correction, counted like any other mistake, and the model can hand in an answer that is used.
+
+        Not asked when no step is left to act on it: the agent was told to hand in (its step cap or its
+        token mark), or this is the last call it is allowed. That answer is taken as it is and the caller
+        filters it, so what the agent read is not thrown away for one bad item. A check that raises is
+        the caller's bug, and the answer is taken the same way.
+        """
+        check = self.spec.check
+        if check is None or self.result.told_to_hand_in or self.result.steps >= self.spec.max_steps:
+            return ""
+        try:
+            found = check(output)
+        except Exception:
+            return ""
+        # It may quote what the agent read from the app. One sentence fits the correction it becomes part of.
+        problem = self.transcript.masker.text(str(found or "").strip())[:MAX_CHECK_PROBLEM_CHARS].rstrip(". ")
+        if problem:
+            self.transcript.write("check", step=self.result.steps, problem=problem)
+        return problem
 
     async def _call_tool(self, name: str, args: dict[str, Any]) -> tuple[str, Literal["success", "error"]]:
         tool = self.tools.get(name)

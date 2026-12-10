@@ -25,7 +25,7 @@ from pydantic import BaseModel, Field
 from contexer.contract import Contract
 from contexer.crew.base import AgentSpec, AgentStatus, run_agent
 from contexer.crew.budget import Budget
-from contexer.crew.context_sources import ContextSource, context_section, stated_line
+from contexer.crew.context_sources import MAX_QUOTE_CHARS, ContextSource, context_section, stated_line
 from contexer.crew.readtools import existing_files, project_tools
 from contexer.crew.untrusted import quoted_goal, untrusted
 from contexer.verification.models import format_contract
@@ -46,20 +46,42 @@ PLANNER_HAND_IN_TOKENS = 50_000
 MAX_FILES = 8
 MAX_ITEMS = 8
 MAX_ITEM_CHARS = 300
+# The same limits as the model reads them, in the description of each field of the answer (#247). On a real
+# repository a brief of 10 steps and 11 edge cases lost five of them, and nothing the Planner read had said so.
+_FILES_LIMIT = f"At most {MAX_FILES}, most important first: the rest is cut, and so is a file that does not exist."
+_ITEMS_LIMIT = (
+    f"At most {MAX_ITEMS} items, most important first, each one line of at most {MAX_ITEM_CHARS} characters: what is past either is cut."
+)
 
 
 class TaskBrief(BaseModel):
     """What the Planner adds to the first instruction. Every field may be empty."""
 
-    change: list[str] = Field(default_factory=list, description="Existing files inside the project the change most likely edits.")
-    read_first: list[str] = Field(default_factory=list, description="Existing files to read before editing, for how things are done here.")
-    reuse: list[str] = Field(default_factory=list, description="What already exists that the change should use instead of writing it again.")
-    order: list[str] = Field(default_factory=list, description="The steps of the work, in order. A file to create is named here.")
-    edge_cases: list[str] = Field(default_factory=list, description="Cases the checks imply and a first attempt tends to miss.")
-    keep: list[str] = Field(default_factory=list, description="What must not change: names, behaviour, files next to the change.")
+    change: list[str] = Field(
+        default_factory=list, description=f"Existing files inside the project the change most likely edits. {_FILES_LIMIT}"
+    )
+    read_first: list[str] = Field(
+        default_factory=list, description=f"Existing files to read before editing, for how things are done here. {_FILES_LIMIT}"
+    )
+    reuse: list[str] = Field(
+        default_factory=list, description=f"What already exists that the change should use instead of writing it again. {_ITEMS_LIMIT}"
+    )
+    order: list[str] = Field(
+        default_factory=list,
+        description=f"The steps of the work, in order. A file to create is named here. At most {MAX_ITEMS} steps, each one line of at "
+        f"most {MAX_ITEM_CHARS} characters: what is past either is cut, so join small steps rather than lose the last ones.",
+    )
+    edge_cases: list[str] = Field(
+        default_factory=list, description=f"Cases the checks imply and a first attempt tends to miss. {_ITEMS_LIMIT}"
+    )
+    keep: list[str] = Field(
+        default_factory=list, description=f"What must not change: names, behaviour, files next to the change. {_ITEMS_LIMIT}"
+    )
     conventions: list[str] = Field(
         default_factory=list,
-        description="Lines from the project's instruction files that this change must follow, each quoted word for word.",
+        description="Lines from the project's instruction files that this change must follow, each quoted word for word. "
+        f"At most {MAX_ITEMS}, most important first; a quote is shown up to {MAX_QUOTE_CHARS} characters, and one no "
+        "instruction file states is dropped.",
     )
 
 

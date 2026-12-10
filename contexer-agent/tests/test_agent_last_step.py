@@ -26,7 +26,7 @@ from contexer.crew.planner import TaskBrief, plan_task
 from contexer.crew.transcript import read_transcript
 from contexer.llm.catalog import PROVIDERS
 from contexer.llm.chat import chat_model
-from tests.fakes import ScriptedChatModel, calls, says, submit
+from tests.fakes import ScriptedChatModel, cached, calls, says, submit
 
 pytestmark = pytest.mark.anyio
 
@@ -296,3 +296,35 @@ async def test_without_a_token_mark_the_step_cap_alone_decides(tmp_path: Path) -
 
     assert result.status == "ok" and result.steps == 5
     assert model.offered[:4] == [["look", "submit"]] * 4
+
+
+# -- the transcript's last line says how the run ended (#247) ---------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("limits", "told"),
+    [
+        ({"max_steps": 3}, "steps"),  # read until the cap: the answer was asked for
+        ({"max_steps": 10, "hand_in_at_tokens": 1_000}, "tokens"),  # past its token mark
+        ({"max_steps": 10}, ""),  # handed in of its own accord
+    ],
+)
+async def test_the_end_line_tells_a_forced_hand_in_from_a_chosen_one(tmp_path: Path, limits: dict[str, Any], told: str) -> None:
+    model = ScriptedChatModel(*_heavy_reads(2), submit(summary="two pages read", bugs=0))
+    result = await run_agent(_spec(**limits), model, [look], "Go.", run_dir=tmp_path)
+
+    end = _events(tmp_path)[-1]
+    assert end["event"] == "end" and end["told_to_hand_in"] == told == result.told_to_hand_in
+
+
+async def test_the_end_line_says_how_much_of_the_input_was_read_from_the_cache(tmp_path: Path) -> None:
+    model = ScriptedChatModel(
+        calls(("look", {"page": "p0"}), tokens=(100, 5)),
+        cached(calls(("look", {"page": "p1"}), tokens=(180, 5)), 96),
+        cached(submit(summary="two pages read", bugs=0), 170),
+    )
+    result = await run_agent(_spec(max_steps=10), model, [look], "Go.", run_dir=tmp_path)
+
+    end = _events(tmp_path)[-1]
+    assert end["tokens_cached"] == 266 == result.tokens_cached
+    assert end["tokens_in"] == result.tokens_in  # the cached part is a part of this, not on top of it

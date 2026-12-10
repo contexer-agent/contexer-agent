@@ -66,7 +66,7 @@ class TesterSummary(BaseModel):
     )
     skills: list[Skill] = Field(
         default_factory=list,
-        description="At most 3 things you learned about operating this app that would save the next tester steps: "
+        description=f"At most {MAX_PROPOSED} things (more are dropped) you learned about operating this app that would save the next tester steps: "
         "how to reach a screen, how to seed or reset data, which flow is slow. Never a credential.",
     )
 
