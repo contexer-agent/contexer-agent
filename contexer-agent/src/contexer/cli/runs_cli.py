@@ -28,6 +28,7 @@ from rich.text import Text
 
 from contexer.checkpoint import ShadowRepo, SnapshotError
 from contexer.checkpoint.lock import RunLocked, run_lock
+from contexer.cli import measure_cli as _measure
 from contexer.cli import term
 from contexer.cli.term import escape
 from contexer.cli.test_cli import is_interactive
@@ -783,6 +784,12 @@ def _bytes(size: int) -> str:
 
 def _count(number: int, noun: str) -> str:
     return f"{number} {noun}" + ("" if number == 1 else "s")
+
+
+# -- row, compare: what a run was sent and proved, and two sets of runs side by side (measure_cli.py) ------------
+
+runs_app.command("row")(_measure.row)
+runs_app.command("compare")(_measure.compare)
 
 
 def restore(

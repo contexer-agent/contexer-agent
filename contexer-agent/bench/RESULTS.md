@@ -264,6 +264,57 @@ cases. Contexer's agents on top of the rules fixed the same 16 of 16 in one run 
 times as long. The page with all arms, repair-only and what this does not show:
 [stacked results](repair-results/opencode-azure-deepseek-v4.1-flash-stacked.md).
 
+## What a change to the tokens did (measures a run before and after)
+
+Issue #241, step 2. Not measured yet: this section says how the numbers
+are made, and the tables are filled in from runs, not from estimates.
+
+The sample is the repair suite's `--sample 4`: one seeded bug from each of
+the first four apps, the same four every time (`bookings/books-wrong-slot`,
+`budget-react/amount-not-cleared`, `guestbook-next/latest-replaces-all`,
+`members/blank-project-added`). `--rows` writes one row per run; a run on
+a real repository is added to the same file with `contexer runs row`.
+
+```bash
+# before: the coding agent as it is installed
+contexer bench --suite repair --agent opencode --model azure/DeepSeek-V4.1-Flash-1017 \
+  --arm rules --sample 4 --rows before.jsonl --label before
+# after: the same four cases with lean coding turns
+contexer bench --suite repair --agent opencode --model azure/DeepSeek-V4.1-Flash-1017 \
+  --arm rules --sample 4 --lean --rows lean.jsonl --label lean
+# one run on a real repository into each file (the same task, named the same)
+contexer runs row RUN --dir PROJECT --rows before.jsonl --label before --as healthcare/TASK
+contexer runs row RUN --dir PROJECT --rows lean.jsonl --label lean --as healthcare/TASK
+# the table
+contexer runs compare before.jsonl lean.jsonl --out lean-compared.md
+```
+
+`--arm rules` keeps Contexer's own agents out of it, so the rows are the
+coding agent's alone. For the Planner and the Reviewer (step 4) the same
+two runs with `--arm agents`, before and after the change to them.
+
+What a row holds, and how to read the table:
+
+- **Checks proven** of all that were replayed, and the attempts. The
+  comparison exits 1 and says `Not a saving` when a case proved fewer
+  checks after than before, and `Cannot be called a saving` when a case's
+  checks were not recorded or the two runs replayed different checks.
+- **The coding agent**: model calls, fresh input (everything sent that was
+  not read from a cache; a cache write is in it), cached input, output, and
+  the largest single call (its input, cached tokens included).
+- **Each of Contexer's agents**: model calls, input (the provider's count,
+  the cached part included), cached input, output, largest call.
+- An empty cell was not recorded: a run made before the counts were kept,
+  Codex's model calls, a provider that does not say what it cached. It is
+  never a zero, and a line with an empty side has no difference.
+- Sums are over the cases both files have; a case in only one file is
+  named and left out. One run of each case is one draw: the table says
+  what happened in these runs, not what a change does on average.
+
+### OpenCode on Azure `DeepSeek-V4.1-Flash-1017`, lean against not lean
+
+To be filled in from `lean-compared.md`.
+
 ## What the prompt cache saves (measures the cost of an agent's input)
 
 ### Azure AI Foundry `gpt-5.4`, 2026-11-30

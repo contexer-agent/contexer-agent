@@ -62,6 +62,11 @@ class TokenCounts(BaseModel):
         """Every token: what ``tokens`` has always been."""
         return self.input + self.cache_read + self.cache_write + self.output
 
+    @property
+    def sent(self) -> int:
+        """What the model was sent: every input token, read from a cache or not. For one call, its size."""
+        return self.input + self.cache_read + self.cache_write
+
     def plus(self, other: TokenCounts) -> TokenCounts:
         calls = None if self.calls is None and other.calls is None else (self.calls or 0) + (other.calls or 0)
         return TokenCounts(
@@ -162,6 +167,10 @@ class AgentTurn(BaseModel):
     # the agent did not say, a run.json from before issue 241, or a resumed Codex thread whose earlier parts
     # were not kept.
     usage: TokenCounts | None = None
+    # The input tokens of the turn's largest single model call, cached ones included (`TokenCounts.sent`):
+    # a sum over six calls does not show the one that was sent everything again. None: the agent counts a
+    # turn and not its calls (Codex), or a run.json from before this was kept.
+    largest_call: int | None = None
     files_touched: list[str] = Field(default_factory=list)
     permission_denials: list[str] = Field(default_factory=list)
     # Why Contexer ended the turn before the agent said it was done, other than the time limit (which is
