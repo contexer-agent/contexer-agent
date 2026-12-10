@@ -292,7 +292,9 @@ def test_grep_alternation_backtracking_is_bounded(tmp_path: Path) -> None:
     answer = grep.invoke({"pattern": "(a|a)*$", "regex": True})
     took = time.monotonic() - started
 
-    assert took < 2.0, f"the search took {took:.1f}s"
+    # Bounded: the search itself stops at its limit. Starting its process is not counted, so a loaded
+    # machine adds to this, never 2**59 steps.
+    assert took < 10.0, f"the search took {took:.1f}s"
     # What it found before the line that never ends, then the error: the pattern matches the end of line 1.
     found, error = answer.splitlines()
     assert found == "app.js:1: const total = 1;"

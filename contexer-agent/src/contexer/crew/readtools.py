@@ -16,6 +16,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 from collections.abc import Sequence
 from pathlib import Path
 from time import monotonic
@@ -54,7 +55,10 @@ _MAX_WALKED_FILES = 20_000
 _NESTED_QUANTIFIER = re.compile(r"\([^()]*[+*][^()]*\)\s*(?:[+*]|\{\d*,\d*\})")
 # One search, from the first folder walked to the answer. A regular expression holds the interpreter
 # lock while it runs, so no timeout in this process can stop one: it runs in a process that can be killed.
+# Starting that process is not counted: on a loaded laptop it took most of the limit, and `tot.l` failed.
 _SEARCH_SECONDS = 2.0
+# How long the search process may take to start and say it is ready, before the search is given up.
+_START_SECONDS = 20.0
 # What starting the walk may use of that before a regular expression gets the rest, and what stopping its process may take.
 _LISTING_SECONDS = 1.0
 _STOP_MARGIN = 0.5
@@ -63,6 +67,7 @@ _STOP_MARGIN = 0.5
 # than what was searched]; the last line is {"more": matches past the ones shown}.
 _REGEX_CHILD = """
 import json, re, sys
+print("ready", flush=True)
 job = json.loads(sys.stdin.buffer.read())
 try:
     regex = re.compile(job["pattern"])
@@ -316,24 +321,43 @@ def _regex_matches(pattern: str, files: list[tuple[str, str]], most: int, second
     job = {"pattern": pattern, "files": files, "searched": _MAX_SEARCHED_LINE, "most": most, "counted": _MAX_COUNTED}
     problem = ""
     try:
-        ran = subprocess.run(
+        process = subprocess.Popen(
             [sys.executable, "-I", "-S", "-c", _REGEX_CHILD],
-            input=json.dumps(job).encode(),
+            stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
-            timeout=max(seconds, 0.1),
         )
-        output = ran.stdout
-        if ran.returncode != 0:
+    except OSError as exc:
+        return [], 0, f"Error: the regular expression search could not start ({exc}). Search for the literal text instead."
+    # The limit is for the search, so it starts when the process says it is ready. A process that never
+    # says so is killed after _START_SECONDS, which ends the read below.
+    starting = threading.Timer(_START_SECONDS, process.kill)
+    starting.start()
+    try:
+        assert process.stdin is not None and process.stdout is not None
+        process.stdin.write(json.dumps(job).encode())
+        process.stdin.close()
+        ready = process.stdout.readline()
+    except OSError:  # the process was killed while the job was handed over
+        ready = b""
+    finally:
+        starting.cancel()
+    if ready.strip() != b"ready":
+        process.kill()
+        process.wait()
+        return [], 0, "Error: the regular expression search did not start in time. Search for the literal text instead."
+    process.stdin = None  # handed over and closed: there is nothing more to send
+    try:
+        output, _ = process.communicate(timeout=max(seconds, 0.1))
+        if process.returncode != 0:
             problem = "Error: the regular expression search failed. Search for the literal text instead."
-    except subprocess.TimeoutExpired as exc:
-        output = exc.stdout or b""
+    except subprocess.TimeoutExpired:
+        process.kill()
+        output, _ = process.communicate()
         problem = (
             f"Error: the regular expression ran into the limit of {_SEARCH_SECONDS:g} seconds and was stopped. "
             "Write a simpler one, search a narrower path, or search for the literal text."
         )
-    except OSError as exc:
-        return [], 0, f"Error: the regular expression search could not start ({exc}). Search for the literal text instead."
     matches: list[str] = []
     more: int | None = None
     for raw in output.split(b"\n")[:-1]:  # a line cut off by the stop has no newline, and is dropped
