@@ -40,6 +40,8 @@ read tolerantly: a null for a field that does not take one means its default.
 The last step is for the answer: before the last model call an agent with
 tools is told so, and that call offers only ``submit`` (see ``_last_step``). An agent
 with ``hand_in_at_tokens`` gets the same last call once its calls have carried that many tokens.
+An agent with tools and eight steps or more is told when three are left, at the end of the last
+tool result of that step (see ``_say_steps_left``).
 
 When the conversation nears the model's context window, the content of old
 tool results (page snapshots, mostly) is replaced by a one-line note. See
@@ -88,6 +90,12 @@ SUBMIT_TOOL = "submit"
 MAX_CORRECTIONS = 2
 # The most of a problem from an agent's own check (``AgentSpec.check``) that goes back to the model.
 MAX_CHECK_PROBLEM_CHARS = 1_000
+# An agent with tools and at least ``STEPS_LEFT_MIN_STEPS`` steps is told when ``STEPS_LEFT_AT`` are left:
+# the line ends the last tool result of that step (see ``_Run._say_steps_left``). A shorter agent has
+# its cap in view from the start, and the notice of its last step is never far.
+STEPS_LEFT_MIN_STEPS = 8
+STEPS_LEFT_AT = 3
+STEPS_LEFT_NOTICE = f"\n\n[{STEPS_LEFT_AT} steps left; the last one is for `{SUBMIT_TOOL}`.]"
 # What an agent with tools is told before its last model call, where `submit` is the only tool offered.
 _LAST_STEP_NOTICE = (
     f"This is your last step: nothing you send after this reply will be read. Call the `{SUBMIT_TOOL}` tool now "
@@ -389,7 +397,29 @@ class _Run:
                     "without handing in an answer"
                 )
                 return
+            self._say_steps_left()
         result.error = f"{spec.name} used all {spec.max_steps} steps without handing in an answer"
+
+    def _say_steps_left(self) -> None:
+        """After the step that leaves ``STEPS_LEFT_AT``: its last tool result ends with a line that says so.
+
+        The system prompt gives the cap once, and the next word about it is the notice of the last
+        step. A model that does not keep count reads until then and hands in what one call can write.
+        The line stands at the end of the conversation, where the model reads next, and on a message
+        no request has carried yet: every message already sent stays byte for byte what it was, so a
+        provider's cached prefix is untouched. Only for an agent with tools and ``STEPS_LEFT_MIN_STEPS``
+        steps or more, and only when that step ended on a tool result: no message is made for it.
+        """
+        spec = self.spec
+        if not self.tools or spec.max_steps < STEPS_LEFT_MIN_STEPS or spec.max_steps - self.result.steps != STEPS_LEFT_AT:
+            return
+        last = self.messages[-1]
+        if not isinstance(last, ToolMessage):
+            return
+        self.messages[-1] = ToolMessage(
+            f"{last.content}{STEPS_LEFT_NOTICE}", tool_call_id=last.tool_call_id, name=last.name, status=last.status
+        )
+        self.transcript.write("steps_left", step=self.result.steps, left=STEPS_LEFT_AT, message=STEPS_LEFT_NOTICE.strip())
 
     def _last_step(self) -> Any:
         """Before the last model call: tell the agent so, and return the model with ``submit`` as its only tool.
