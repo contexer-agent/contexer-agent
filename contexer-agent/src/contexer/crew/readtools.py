@@ -11,6 +11,7 @@ many more there are.
 
 from __future__ import annotations
 
+import difflib
 import json
 import os
 import re
@@ -50,6 +51,11 @@ _MAX_COUNTED = 1_000
 _MAX_PATTERN_CHARS = 300
 _MAX_SEARCHED_LINE = 2_000
 _MAX_WALKED_FILES = 20_000
+# What a call on a path that is not there is shown of the nearest folder that is: this many names, each this long.
+_MAX_LISTED_NAMES = 10
+_MAX_NAME_CHARS = 60
+# What marks a pattern as written for a regular expression: an alternation, an escaped parenthesis, `.*`, a class.
+_REGEX_LIKE = re.compile(r"\||\\\(|\.\*|\[")
 # A group that ends in a quantifier and is itself repeated: the shape of a pattern that backtracks without end.
 _NESTED_QUANTIFIER = re.compile(r"\([^()]*[+*][^()]*\)\s*(?:[+*]|\{\d*,\d*\})")
 # One search, from the first folder walked to the answer. A regular expression holds the interpreter
@@ -155,8 +161,10 @@ def project_tools(project_dir: Path) -> list[BaseTool]:
         target = resolve(path)
         if isinstance(target, str):
             return target
+        if not target.exists():
+            return _not_there(path, target, root)
         if not target.is_file():
-            return f"Error: there is no file '{path}' in the project."
+            return f"Error: '{_said(path)}' is a folder, not a file. {_holds(target, root, 'It')} Read one of its files, or search it with grep."
         if target.stat().st_size > _MAX_FILE_BYTES:
             return f"Error: '{path}' is too large to read ({target.stat().st_size:,} bytes). Use grep to find the part you need."
         try:
@@ -198,6 +206,9 @@ def project_tools(project_dir: Path) -> list[BaseTool]:
         target = resolve(path)
         if isinstance(target, str):
             return target
+        if not target.exists():
+            # Before, the walk found no file and the answer was "No match": read as "it is there and does not say this".
+            return _not_there(path, target, root)
         if len(pattern) > _MAX_PATTERN_CHARS:
             return f"Error: the pattern is longer than {_MAX_PATTERN_CHARS} characters. Search for a shorter, more exact one."
         if regex and _NESTED_QUANTIFIER.search(pattern):
@@ -255,7 +266,11 @@ def project_tools(project_dir: Path) -> list[BaseTool]:
             return "\n".join([*matches, f"{left} Narrow the pattern or the path{wider}."])
         if stopped:
             return "\n".join([*matches, stopped])
-        return "\n".join(matches) if matches else f"No match for '{pattern}'."
+        if matches:
+            return "\n".join(matches)
+        # A pattern written as a regular expression and sent as text finds nothing, and "No match" alone does not say why.
+        as_text = " Searched as literal text. Set regex to true if this is a regular expression." if not regex and _REGEX_LIKE.search(pattern) else ""
+        return f"No match for '{pattern}'.{as_text}"
 
     return [
         StructuredTool.from_function(
@@ -276,6 +291,56 @@ def project_tools(project_dir: Path) -> list[BaseTool]:
             args_schema=_Grep,
         ),
     ]
+
+
+def _said(path: str) -> str:
+    """A path as the model wrote it, on one capped line: it goes back into the answer."""
+    return " ".join(path.split())[:_MAX_LINE_CHARS]
+
+
+def _not_there(path: str, target: Path, root: Path) -> str:
+    """What a call on a path that does not exist is told: that it is not there, and what the nearest folder holds.
+
+    ``target`` passed ``resolve``: it is inside the project and no part of it is closed, so neither is
+    any folder above it. The nearest one that exists is listed, so the next call can name something real.
+    """
+    nearest = target.parent
+    while nearest != root and root in nearest.parents and not nearest.is_dir():
+        nearest = nearest.parent
+    if nearest != root and root not in nearest.parents:
+        nearest = root
+    missing = target.relative_to(nearest).parts[0] if target != nearest else ""
+    where = "The project's root" if nearest == root else f"`{nearest.relative_to(root).as_posix()}/`"
+    return f"Error: there is no file or folder '{_said(path)}' in the project. {_holds(nearest, root, where, like=missing)}"
+
+
+def _holds(folder: Path, root: Path, where: str, like: str = "") -> str:
+    """``<where> holds: a, b/, c (and 12 more).``: at most ``_MAX_LISTED_NAMES`` names of ``folder``, a folder with a slash.
+
+    Never a name the tools would refuse to open (a closed folder, a file that holds credentials, a link
+    that leads out of the project): saying it is there would tell what a read is not allowed to.
+    The names closest to ``like`` (what was asked for and is not there) come first, then the alphabet.
+    """
+    names: list[str] = []
+    try:
+        entries = sorted(os.scandir(folder), key=lambda entry: entry.name)
+    except OSError:
+        entries = []
+    for entry in entries[:_MAX_WALKED_FILES]:
+        child = Path(entry.path)
+        try:
+            real = child.resolve()
+            if root not in real.parents or _closed(child.relative_to(root)) or _closed(real.relative_to(root)):
+                continue
+            names.append(entry.name[:_MAX_NAME_CHARS] + ("/" if real.is_dir() else ""))
+        except (OSError, ValueError):
+            continue
+    if not names:
+        return f"{where} holds nothing this tool can open."
+    close = difflib.get_close_matches(like, names, n=3, cutoff=0.6) if like else []
+    shown = [*close, *(name for name in names if name not in close)][:_MAX_LISTED_NAMES]
+    more = f" (and {len(names) - len(shown)} more)" if len(names) > len(shown) else ""
+    return f"{where} holds: {', '.join(shown)}{more}."
 
 
 def _match_line(line: str, at: int, length: int, longer: bool = False) -> str:
