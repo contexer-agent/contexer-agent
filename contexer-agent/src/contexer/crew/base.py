@@ -23,6 +23,12 @@ are not JSON, talk where a call was expected) is answered with a correction.
 ``MAX_CORRECTIONS`` of them in a row are allowed; a reply without a mistake
 starts the count again.
 
+An answer that fits may still be one its caller will discard in part (a file
+that is not there, a move that is not allowed). A caller that gives its
+filter as ``AgentSpec.check`` has the problem sent back as a correction too,
+while a step is left to act on it; on a last step the answer is taken as it
+is and the caller filters, as it always does.
+
 A tool call is checked against the tool's schema before the tool runs. One
 that does not fit gets the problem and the required fields as its result, and
 the call that then runs is counted as repaired.
@@ -80,6 +86,8 @@ AgentStatus = Literal["ok", "step_limit", "timeout", "invalid_output", "model_er
 SUBMIT_TOOL = "submit"
 # How many replies in a row may be sent back for correction. The next mistake ends the run.
 MAX_CORRECTIONS = 2
+# The most of a problem from an agent's own check (``AgentSpec.check``) that goes back to the model.
+MAX_CHECK_PROBLEM_CHARS = 1_000
 # What an agent with tools is told before its last model call, where `submit` is the only tool offered.
 _LAST_STEP_NOTICE = (
     f"This is your last step: nothing you send after this reply will be read. Call the `{SUBMIT_TOOL}` tool now "
@@ -129,6 +137,10 @@ class AgentSpec:
     # offered only `submit`, as at its step cap. Each call sends the whole conversation again, so a model
     # that reads on costs more with every step. None: the step cap alone decides.
     hand_in_at_tokens: int | None = None
+    # The caller's own filter, asked about an answer that fits the shape: what is wrong with it, or ''.
+    # A problem goes back to the model as a correction while a step is left (see ``_Run._checked``). It
+    # adds no rule: the caller still filters what it is handed, because a last step's answer is not asked about.
+    check: Callable[[BaseModel], str] | None = None
 
 
 @dataclass
@@ -684,11 +696,42 @@ class _Run:
                 return True
             self.messages.append(on_invalid(problem))
             return False
+        problem = self._checked(output)
+        if problem:
+            if self._mistake(problem):
+                return True
+            self.messages.append(on_invalid(problem))
+            return False
         if on_valid:
             self.messages.append(on_valid())
         self.result.status = "ok"
         self.result.output = output
         return True
+
+    def _checked(self, output: BaseModel) -> str:
+        """What the caller's check (``AgentSpec.check``) finds wrong with an answer that fits, or ''.
+
+        A caller discards parts of an answer after the run: a file that is not there, a move that is
+        not allowed. Told "Accepted.", the model never learns of it. Asked here, the problem goes back
+        as a correction, counted like any other mistake, and the model can hand in an answer that is used.
+
+        Not asked when no step is left to act on it: the agent was told to hand in (its step cap or its
+        token mark), or this is the last call it is allowed. That answer is taken as it is and the caller
+        filters it, so what the agent read is not thrown away for one bad item. A check that raises is
+        the caller's bug, and the answer is taken the same way.
+        """
+        check = self.spec.check
+        if check is None or self.result.told_to_hand_in or self.result.steps >= self.spec.max_steps:
+            return ""
+        try:
+            found = check(output)
+        except Exception:
+            return ""
+        # It may quote what the agent read from the app. One sentence fits the correction it becomes part of.
+        problem = self.transcript.masker.text(str(found or "").strip())[:MAX_CHECK_PROBLEM_CHARS].rstrip(". ")
+        if problem:
+            self.transcript.write("check", step=self.result.steps, problem=problem)
+        return problem
 
     async def _call_tool(self, name: str, args: dict[str, Any]) -> tuple[str, Literal["success", "error"]]:
         tool = self.tools.get(name)

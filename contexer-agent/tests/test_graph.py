@@ -272,8 +272,8 @@ async def test_the_user_can_stop_the_run_when_asked(project: Path) -> None:
 
 
 async def test_nobody_is_asked_when_nobody_is_there(project: Path) -> None:
-    """Without an `ask` function the move is not legal, so the rules decide and the run goes on."""
-    model = AgentScript(triage=[submit(move="ask_user", reason="Unclear.")])
+    """Without an `ask` function the move is not legal: the model is told, insists, and the rules decide. The run goes on."""
+    model = AgentScript(triage=[submit(move="ask_user", reason="Unclear.")] * 3)
     agent = RecordingAgent([{"app.js": COUNT_BUG_JS}, {"app.js": GOOD_JS}])
     outcome = await _graph(project, agent, model=model).run(contract(project))
     assert outcome.terminal == "succeeded" and "ask_user" in outcome.triage[0].rejected

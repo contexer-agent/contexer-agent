@@ -6,9 +6,12 @@ judgment, and keeps the answer inside limits a model cannot move:
 * code builds the list of legal moves first (:func:`legal_moves`). No repair
   is legal when no round or money is left; nobody is asked when nobody is
   there. The model is shown only that list;
-* an answer outside the list, an answer that is not a move at all, a model
-  error and a spent budget all end the same way: the 0.4 rules decide
-  (:func:`rule_move`), and what the model said is kept in ``rejected``;
+* an answer outside the list, or one that is not a move at all, is sent back
+  to the model with the list while it has a step left (``AgentSpec.check``).
+  What it answers after that passes the same filter: when its last answer is
+  still outside the list, and on a model error or a spent budget, the 0.4
+  rules decide (:func:`rule_move`), and what the model said is kept in
+  ``rejected``;
 * no move can end a run as ``succeeded``. That is decided by the gate, in
   code, from checks replayed in a browser. Triage is only asked after it
   said no.
@@ -182,7 +185,20 @@ async def triage(
     legal = legal_moves(situation)
     if model is None or (budget is not None and budget.exhausted()):
         return fallback
-    spec = AgentSpec(name="triage", system_prompt=triage_prompt(), output_schema=_Choice, max_steps=max_steps, timeout=120.0, max_output_tokens=1000)
+    def not_legal(answer: BaseModel) -> str:
+        """Said to the model while it can still choose again. The filter below is what holds, whatever it then answers."""
+        chosen = answer.move.strip() if isinstance(answer, _Choice) else ""
+        return "" if chosen in legal else f"the move {_refused(chosen, legal)}. Choose one of the allowed moves, spelled exactly"
+
+    spec = AgentSpec(
+        name="triage",
+        system_prompt=triage_prompt(),
+        output_schema=_Choice,
+        max_steps=max_steps,
+        timeout=120.0,
+        max_output_tokens=1000,
+        check=not_legal,
+    )
     ran = await run_agent(spec, model, [], _task(situation, legal), run_dir=run_dir, secrets=list(secrets), budget=budget)
     usage = {"steps": ran.steps, "tokens_in": ran.tokens_in, "tokens_out": ran.tokens_out, "cost_usd": ran.cost_usd}
     usage |= {"tokens_cached": ran.tokens_cached, "model": ran.model}
@@ -191,11 +207,22 @@ async def triage(
         return fallback.model_copy(update={"rejected": why[:_MAX_REASON_CHARS], **usage})
     chosen = ran.output.move.strip()
     if chosen not in legal:
-        known = "not allowed now" if chosen in MOVES else "not a move"
-        why = f"Triage answered '{chosen[:60]}', which is {known} (allowed: {', '.join(legal)}); the rules decided."
+        # The last answer it was allowed, after the corrections: a model never widens what code allows.
+        why = f"Triage answered {_refused(chosen, legal)}; the rules decided."
         return fallback.model_copy(update={"rejected": why, **usage})
     reason = " ".join(ran.output.reason.split())[:_MAX_REASON_CHARS]
     return TriageDecision(move=chosen, reason=reason, source="model", attempt=fallback.attempt, **usage)  # type: ignore[arg-type]
+
+
+def triage_task(situation: Situation) -> str:
+    """The task Triage is given for ``situation``: the attempts, the limits, the failures and the moves allowed now."""
+    return _task(situation, legal_moves(situation))
+
+
+def _refused(chosen: str, legal: Sequence[str]) -> str:
+    """``'ask_user', which is not allowed now (allowed: ...)``: one wording for the model and for the record."""
+    known = "not allowed now" if chosen in MOVES else "not a move"
+    return f"'{chosen[:60]}', which is {known} (allowed: {', '.join(legal)})"
 
 
 def _task(situation: Situation, legal: list[Move]) -> str:
