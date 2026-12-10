@@ -239,8 +239,12 @@ async def run_agent(
         tool_calls=result.tool_calls,
         tokens_in=result.tokens_in,
         tokens_out=result.tokens_out,
+        # The part of tokens_in read from the provider's cache, over the calls that said.
+        tokens_cached=result.tokens_cached,
         cost_usd=result.cost_usd,
         seconds=round(result.duration_seconds, 3),
+        # "steps" or "tokens" when its last call offered only `submit`; '' when it handed in of its own accord.
+        told_to_hand_in=result.told_to_hand_in,
         corrections=result.corrections,
         repaired_calls=result.repaired_calls,
         text_fallback_calls=result.text_fallback_calls,
