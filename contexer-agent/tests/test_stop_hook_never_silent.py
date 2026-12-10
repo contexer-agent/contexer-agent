@@ -162,8 +162,11 @@ def test_an_edit_the_agent_did_not_make_still_lets_it_stop_after_the_cap(project
 # -- 3. a lock that names a live process --------------------------------------------------------------
 
 
-@pytest.mark.parametrize("pid", [os.getpid(), os.getppid()])
-def test_a_lock_the_agent_wrote_is_named_and_not_passed_over(project: Path, pid: int) -> None:
+# Named, not given as numbers: a process id in a test's name differs between pytest-xdist workers, and
+# workers that collect different tests stop the whole run.
+@pytest.mark.parametrize("whose", ["own", "parent"])
+def test_a_lock_the_agent_wrote_is_named_and_not_passed_over(project: Path, whose: str) -> None:
+    pid = os.getpid() if whose == "own" else os.getppid()
     (project / ".contexer" / "run.lock").write_text(json.dumps({"pid": pid}), encoding="utf-8")
     (project / "app.js").write_text(COUNT_BUG_JS, encoding="utf-8")
 
