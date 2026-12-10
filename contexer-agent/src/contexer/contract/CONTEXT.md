@@ -11,11 +11,13 @@ The acceptance contract: a goal, its criteria and their checks, approved at a co
 | `store.py` | `ContractStore` under `.contexer/contracts`: `save`, `load`, `approve`, `remove`; `ensure_contexer_dir` |
 | `keys.py` | `unknown_keys`: the keys a contract file may hold, so a misspelt key is an error |
 | `coverage.py` | `unchecked_sentences`, `hollow_checks`, `repeated_smoke_checks`: code tests whether checks expect what the goal quotes |
+| `runrecord.py` | A run's record outside the project (`~/.contexer/runs/`): the hashes a person approved and the guard's digest, which a resume checks |
 
 ## Inputs
 
 - `verification/checks.py` and `verification/models.py` (the check language and criteria), shared data types.
 - The project folder; the person's name for an approval comes from `current_user`.
+- `config/user.py` for the per-user folder (`CONTEXER_HOME`) that holds the run records.
 
 ## Outputs
 
@@ -33,9 +35,11 @@ The acceptance contract: a goal, its criteria and their checks, approved at a co
 - A second draft of one goal gets a numbered id; it is never written over the first. An id is a name, never a path.
 - Coverage is decided by code, not a model, and is strict: a sentence is expected only when a check cannot
   pass unless the page shows it.
+- What is in the project can be rewritten by the agent's code. A resume trusts a run's approval only as far as
+  the record outside the project agrees; a test points `CONTEXER_HOME` at its `tmp_path`.
 
 ## Tests
 
-`tests/test_contract_store.py`, `tests/test_contract_files.py`, `tests/test_hollow_checks.py`,
+`tests/test_contract_store.py`, `tests/test_contract_files.py`, `tests/test_resume_record.py`, `tests/test_hollow_checks.py`,
 `tests/test_hollow_false_positives.py`, `tests/test_intent_goal_coverage.py`.
 Reference: `docs/architecture.md` (Contract), `docs/decisions/0003-what-defines-done-is-out-of-the-agents-reach.md`.
