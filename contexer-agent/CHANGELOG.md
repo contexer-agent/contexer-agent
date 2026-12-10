@@ -2,6 +2,51 @@
 
 ## Unreleased
 
+Read the Security entries first: a resume of a run started by an earlier version, or of a finished run, is now
+refused, and `--resume --pr` asks for the checks to be approved again.
+
+### Security
+
+- **What a check saw is masked where the check result is made (#223).** Its value, the page's errors and
+  outline, and the page as first loaded are masked for the `[auth]` values, the known keys and tokens, and
+  key-shaped text. Before, they were masked only in the coding agent's prompt in `contexer run`. Every reader
+  now gets masked text: `contexer_verify` and the stop hook, the pull request body, the commit message, the issue
+  comment, the Actions job summary, `result.json` and `report.html`, the checkpoint, and the `contexer test`
+  fix prompt. The caveats in an issue's status comment are shown inert, as in the pull request body.
+- **A run reads `contexer.toml` once, from the bytes its tamper guard keeps (#224).** The app's own code (a dev
+  server start, an install) can no longer change what a replay uses between two checks. A change `finalize`
+  finds now ends the run `tampered`, with no hand-over; before, it was put back and the run went on.
+- **`contexer run --resume` no longer trusts the approval and guard values in the run folder (#225).** Each run
+  keeps the content hashes a person approved and a digest of the files that define done in
+  `~/.contexer/runs/<project hash>/<run id>.json` (under `CONTEXER_HOME` when set). A resume whose contract,
+  approval or checkpoint disagrees with that record is refused, naming the contract. A run started by an
+  earlier version has no record and is not resumed: start it again. `--resume RUN --pr` shows the checks and
+  asks for them to be approved again, and `--json` with it needs `--yes`. A finished run is no longer resumed,
+  so its `run.json` is never handed off as written; `contexer runs show RUN` says how it ended. `contexer runs
+  prune` removes a removed run's record.
+- **The stop hook never stands aside without a word (#226).** When it replays nothing it says why: no
+  `.contexer/contracts` folder, no approved contract, a draft ("not checked, so not proven"), a run's lock and
+  the process it names, or that nothing changed since the checks passed. An approved contract that was edited,
+  or that the last commit had approved and is now gone or a draft, keeps the agent working under the same cap
+  as a failing check, as the gate holds it. `contexer init --agent` writes a deny rule for `.contexer/` into
+  Claude Code's `permissions.deny` (`Edit(/.contexer/**)`) and OpenCode's `permission.edit`, keeping the
+  settings already there and adding the rule once. Codex has no such rule, and a shell command can still reach
+  the folder, so the CI gate stays the backstop.
+- **One rule for which files hold secrets (#228).** `secretfiles.py` is used by the reset preview, the `upload`
+  step, the read tools of Contexer's own agents, the repository map and the secret scan. A reset command naming
+  `.env.development` (any `.env.*` but `.env.example` and `.env.sample`), `.npmrc`, a key or a file git ignores
+  no longer sends its text to the Intent agent; the preview names it as left out. A check can no longer upload
+  `.npmrc`, a key, anything under `.git/` or a file git ignores. The secret scan warns about a secret file
+  committed in a subfolder. Contexer's own agents may now read `.env.example` and `.env.sample`.
+- **A run names what changed in files the pull request leaves out (#227).** It records the path, size and time
+  of installed packages, `.env*` files and local databases before and after each coding turn, never their
+  content. A change there, which no snapshot, diff or commit holds, is named in the verdict, the report and the
+  pull request, and the pull request opens as a draft. `node_modules` changes in a turn that also changed
+  `package.json` or a lockfile are not counted: the install explains them.
+- **The gate names an approved contract a pull request deletes (#229):** "[id] was deleted in this pull
+  request: its N check(s) are no longer verified", in the terminal and the job summary, beside the change
+  warning. A contract new in the pull request gives no warning.
+
 ### Added
 
 - **The live view of `contexer run` says who is working (#233).** There is one lane for each of the three that
