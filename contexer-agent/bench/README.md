@@ -319,6 +319,35 @@ what a run spends is not a rate.
   total of zero, is `not reported`). The token lines and `cost of Contexer's
   agents` are Triage, the Diagnoser and the Reviewer.
 
+### A row per run, before and after
+
+The report's totals say what a suite spent. To see what a change to the
+tokens did, the repair suite also writes one row per run, and two files of
+rows are set side by side:
+
+```bash
+contexer bench --suite repair --agent opencode --sample 4 --rows before.jsonl --label before
+contexer bench --suite repair --agent opencode --sample 4 --lean --rows lean.jsonl --label lean
+contexer runs compare before.jsonl lean.jsonl --out compared.md
+```
+
+- A row (`src/contexer/bench/measure.py`) is read from the folder the run
+  left: checks proven of all replayed, attempts, and for the coding agent
+  and each of Contexer's agents the model calls, input, cached input,
+  output and largest single call. `--rows` starts the file again; `--label`
+  names what was measured (default `lean` or `not lean`).
+- `--lean` makes every run's coding turns lean through the function
+  `contexer run --lean` calls (`cli/run_resources.py: lean_turn`), once
+  per run and before its first turn.
+- `contexer runs row RUN --rows FILE --as APP/NAME` adds a run from any
+  project to a file, so a real repository is in the same table. Without
+  `--rows` it prints the row.
+- `contexer runs compare` matches rows by case (`app/bug`, and `#2` for a
+  repeat), prints before, after and the difference, and exits 1 when the
+  difference may not be called a saving: a case proved fewer checks, its
+  checks were not recorded, or the two replayed different checks.
+- A cell that was not recorded is empty, never 0.
+
 ## Release gates
 
 A release is cut only when the gates in

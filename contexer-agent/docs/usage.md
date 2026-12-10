@@ -151,6 +151,13 @@ an agent that says one figure is shown as `12.4k tokens` beside the counts,
 as before. The summary of a run has the same line for all its coding turns
 (`Coding agent`), `contexer runs show <run>` has it for each attempt, and
 `contexer runs --stats` adds it up over the project's runs, in whole numbers.
+`contexer runs row <run>` prints one run as a row (checks proven, attempts,
+and for the coding agent and each of Contexer's agents the model calls,
+input, cached input, output and the largest single call; `run.json` keeps
+that call as `attempts[].agent.largest_call`), and `contexer runs compare
+before.jsonl after.jsonl` sets two files of such rows side by side. It exits
+1 when a case proved fewer checks after than before: fewer tokens for less
+proof is not a saving (`bench/README.md`, "A row per run").
 (The picture further up was drawn before this: it still has the one figure.)
 
 `--verbose` keeps every tool call of the agent in the output. `--json`
