@@ -107,10 +107,13 @@ def repair_prompt(
     fresh_session: bool = False,
     others: list[Contract] | None = None,
     brief: str = "",
+    tried: str = "",
 ) -> str:
     """What a repair turn is told: the checks that do not pass with what the browser saw, and the names of
     the ones that do. A continued session has the job already and is not told it again. A fresh one is, with
-    only the checks that do not pass spelled out (issue 241, step 6)."""
+    only the checks that do not pass spelled out (issue 241, step 6), and with ``tried``: what the earlier
+    attempts worked from and what came of it (``crew/diagnoser.py: tried_for_fresh_session``), which only
+    the session that made them remembers (issue 250)."""
     parts: list[str] = []
     if fresh_session:
         # A fresh session has no memory of the earlier turns: restate the job. ``brief`` is the Planner's, for
@@ -119,7 +122,11 @@ def repair_prompt(
             r.criterion_id for o in result.contracts if o.contract.id == contract.id for r in _results(o.verification) if r.verdict == "verified"
         }
         parts.append(with_brief(implement_prompt(contract, None, others or [], passing=passing_here), brief))
-        parts.append("Earlier attempts did not pass. Here is what Contexer observed on the current code.")
+        if tried.strip():
+            parts.append("Earlier attempts did not pass. " + tried.strip())
+            parts.append("Here is what Contexer observed on the current code.")
+        else:
+            parts.append("Earlier attempts did not pass. Here is what Contexer observed on the current code.")
     else:
         parts.append("Contexer started the app and executed the acceptance checks against your changes.")
     parts.append(OBSERVED_RULE)

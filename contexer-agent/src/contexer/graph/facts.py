@@ -281,19 +281,37 @@ def _criteria(checks: list[SavedCheck], existing: Contract | None) -> list[Accep
 
 
 def _failures(result: RunResult) -> list[Failure]:
-    """The checks that were run and did not hold, in the shape the Diagnoser reads."""
+    """The checks that were run and did not hold, in the shape the Diagnoser reads.
+
+    Each is named as the run names it, and one that passed before the change (``decision.regressions``)
+    says which attempt broke it: the coding agent's prompt says both, and the Diagnoser was not told (#250).
+    """
     failures: list[Failure] = []
     stale = set(result.decision.stale)  # already failing before the run: not this change's to repair
+    regressions = result.decision.regressions
     for outcome in result.contracts:
         checks = {c.id: c for c in outcome.contract.criteria}
         for r in outcome.verification.criteria_results if outcome.verification else []:
             criterion = checks.get(r.criterion_id)
             if not r.proven or r.verdict == "verified" or r.check_result is None or criterion is None or criterion.check is None:
                 continue
-            if f"{outcome.contract.id}/{r.criterion_id}" in stale:
+            label = f"{outcome.contract.id}/{r.criterion_id}"
+            if label in stale:
                 continue
-            failures.append(Failure(title=criterion.description, check=criterion.check, result=r.check_result))
+            failures.append(
+                Failure(title=criterion.description, check=criterion.check, result=r.check_result, label=label, broken_in=regressions.get(label))
+            )
     return failures
+
+
+def _passing(result: RunResult) -> list[str]:
+    """The checks a browser ran in ``result`` that hold, as ``contract/check``, in the contracts' order."""
+    return [
+        f"{outcome.contract.id}/{r.criterion_id}"
+        for outcome in result.contracts
+        for r in (outcome.verification.criteria_results if outcome.verification else [])
+        if r.proven and r.verdict == "verified"
+    ]
 
 
 def _tried(state: LoopState) -> list[Tried]:
@@ -312,6 +330,7 @@ def _tried(state: LoopState) -> list[Tried]:
                 attempt=after.n,
                 cause=lead.get("cause", ""),
                 instruction=lead.get("instruction", ""),
+                found=lead.get("found", "code"),  # a lead from before the field existed named a cause
                 changed_files=after.changed_files,
                 fixed=sorted(was - now),
                 broke=sorted(now - was),

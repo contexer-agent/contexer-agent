@@ -142,6 +142,116 @@ def test_a_regular_expression_gets_its_whole_limit_however_long_its_process_take
     assert _tool(tmp_path, "grep").invoke({"pattern": "tot.l", "regex": True}) == "app.js:1: const total = 1;"
 
 
+# -- a path that is not there, and a pattern searched as text (#247, #244) -----------------------
+#
+# Recorded on a real repository: `grep` on AGENTS.md, CLAUDE.md and src/worker/parsing, none of which
+# was there, answered "No match for '...'", which reads as "the file is there and does not say this".
+# `formatDate|export function` and `route\(` sent with regex false got the same answer.
+
+
+def _project(root: Path) -> Path:
+    for name in ("README.md", "src/app.js", "src/worker/parse.ts", "src/worker/dal/reports.ts"):
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text("export function parse(line) { return line; }\n", encoding="utf-8")
+    for closed in (".env", ".git/config", "node_modules/pkg/index.js", ".contexer/contracts/a.json", "id_rsa", "src/worker/.env.local"):
+        (root / closed).parent.mkdir(parents=True, exist_ok=True)
+        (root / closed).write_text("SECRET=1\n", encoding="utf-8")
+    return root
+
+
+@pytest.mark.parametrize(
+    ("name", "asked"),
+    [
+        ("grep", {"pattern": ".", "path": "AGENTS.md"}),
+        ("grep", {"pattern": "parse", "path": "AGENTS.md", "regex": True}),
+        ("read_file", {"path": "AGENTS.md"}),
+    ],
+    ids=["grep", "grep-regex", "read_file"],
+)
+def test_a_path_that_is_not_there_is_said_and_the_folder_is_listed(tmp_path: Path, name: str, asked: dict[str, Any]) -> None:
+    answer = _tool(_project(tmp_path), name).invoke(asked)
+
+    assert answer.startswith("Error: there is no file or folder 'AGENTS.md'") and "No match" not in answer
+    assert "README.md" in answer and "src/" in answer  # what is there, a folder marked as one
+    # Never a name the tools would refuse to open: listing it would say that it exists.
+    for closed in (".env", ".git", "node_modules", ".contexer", "id_rsa"):
+        assert closed not in answer, closed
+
+
+def test_the_folder_listed_is_the_nearest_one_that_exists(tmp_path: Path) -> None:
+    grep = _tool(_project(tmp_path), "grep")
+
+    answer = grep.invoke({"pattern": "parse", "path": "src/worker/parsing/lines.ts"})
+
+    assert answer.startswith("Error: there is no file or folder 'src/worker/parsing/lines.ts'")
+    assert "`src/worker/` holds: dal/, parse.ts" in answer and ".env.local" not in answer
+    assert "README.md" not in answer  # the root is not the nearest folder
+
+
+def test_at_most_ten_names_are_listed_the_likeliest_first_and_the_rest_are_counted(tmp_path: Path) -> None:
+    for n in range(30):
+        (tmp_path / f"module{n:02}.ts").write_text("x\n", encoding="utf-8")
+    (tmp_path / "zz-handlers.ts").write_text("x\n", encoding="utf-8")
+
+    answer = _tool(tmp_path, "read_file").invoke({"path": "zz-handler.ts"})
+
+    names = answer.split("holds: ", 1)[1].split(" (and ")[0].split(", ")
+    assert len(names) == 10 and names[0] == "zz-handlers.ts"  # the name it most likely meant, though last by the alphabet
+    assert "(and 21 more)" in answer and len(answer) < 400
+
+
+def test_a_missing_path_in_a_closed_folder_or_outside_the_project_is_refused_as_before(tmp_path: Path) -> None:
+    project = _project(tmp_path / "project")
+    (tmp_path / "outside.txt").write_text("not the project's\n", encoding="utf-8")
+    grep, read = _tool(project, "grep"), _tool(project, "read_file")
+
+    for asked in (".git/nothing", "node_modules/nothing/x.js", ".contexer/runs/none"):
+        for answer in (grep.invoke({"pattern": "x", "path": asked}), read.invoke({"path": asked})):
+            assert "closed to this tool" in answer and "holds" not in answer, asked
+    for asked in ("../nothing.txt", "../../etc"):
+        for answer in (grep.invoke({"pattern": "x", "path": asked}), read.invoke({"path": asked})):
+            assert "outside the project" in answer and "holds" not in answer and "outside.txt" not in answer, asked
+
+
+def test_a_link_that_leads_out_of_the_project_is_not_listed(tmp_path: Path) -> None:
+    """Its name is inside the project and what it holds is not: listing it would invite a read the tools refuse."""
+    project = _project(tmp_path / "project")
+    (tmp_path / "private").mkdir()
+    (tmp_path / "private" / "keys.txt").write_text("not the project's\n", encoding="utf-8")
+    try:
+        (project / "shared").symlink_to(tmp_path / "private", target_is_directory=True)
+    except OSError:
+        pytest.skip("this account may not create links")
+
+    answer = _tool(project, "read_file").invoke({"path": "AGENTS.md"})
+
+    assert "README.md" in answer and "shared" not in answer and "keys.txt" not in answer
+
+
+def test_reading_a_folder_says_that_it_is_one_and_what_it_holds(tmp_path: Path) -> None:
+    answer = _tool(_project(tmp_path), "read_file").invoke({"path": "src/worker"})
+
+    assert answer.startswith("Error: 'src/worker' is a folder") and "dal/, parse.ts" in answer
+
+
+@pytest.mark.parametrize("pattern", ["formatDate|export class", r"route\(", "parse.*nothing", "[A-Z]+Error"])
+def test_a_literal_search_for_what_looks_like_a_regular_expression_says_how_it_was_searched(tmp_path: Path, pattern: str) -> None:
+    answer = _tool(_project(tmp_path), "grep").invoke({"pattern": pattern})
+
+    assert answer.startswith(f"No match for '{pattern}'.")
+    assert "literal text" in answer and "regex" in answer and "true" in answer
+    assert len(answer) < 200
+
+
+def test_the_hint_is_only_for_a_literal_search_with_no_match_and_such_a_pattern(tmp_path: Path) -> None:
+    grep = _tool(_project(tmp_path), "grep")
+    (tmp_path / "table.md").write_text("| a|b | c |\n", encoding="utf-8")
+
+    assert grep.invoke({"pattern": "nowhere at all"}) == "No match for 'nowhere at all'."  # plain text: nothing to add
+    assert grep.invoke({"pattern": "nowhere|at all", "regex": True}) == "No match for 'nowhere|at all'."  # it was a regex
+    assert grep.invoke({"pattern": "a|b"}) == "table.md:1: | a|b | c |"  # found as text: nothing to explain
+
+
 def test_the_tools_say_in_their_descriptions_what_a_caller_gets_by_default(tmp_path: Path) -> None:
     read, grep = project_tools(tmp_path)
 

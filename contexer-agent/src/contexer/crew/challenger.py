@@ -43,7 +43,10 @@ DEFAULT_MAX_STEPS = 3
 class Verdict(BaseModel):
     finding: int = Field(description="The number of the finding, as listed.")
     verdict: str = Field(description="'stands' or 'tester_error'.")
-    reason: str = Field("", description="For tester_error: one sentence naming the reason and the evidence.")
+    reason: str = Field(
+        "",
+        description=f"For tester_error: one sentence of at most {_MAX_REASON_CHARS} characters (more is cut) naming the reason and the evidence.",
+    )
 
 
 class Verdicts(BaseModel):

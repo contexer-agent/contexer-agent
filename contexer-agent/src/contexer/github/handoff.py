@@ -1021,7 +1021,14 @@ def _review_lines(outcome: RunOutcome) -> list[str]:
         file = _code(note.file).replace("|", "\\|")  # in a table a bar ends the cell, inside a code span too
         where = f"`{file}:{note.line}`" if file and note.line else (f"`{file}`" if file else "")
         by = found_by(note)
-        lines.append(f"| {note.severity} | {note.category} | {where} | {by} | {_md(note.explanation, 400)} |")
+        said = _md(note.explanation, 400)
+        # What a model's note shows for its claim: the input it names, and the line code found where it points.
+        if note.case:
+            said += f" **Case:** {_md(note.case, 300)}"
+        if note.quote:
+            quoted = _code(note.quote).replace("|", "\\|")
+            said += f" **{'Line the change removed' if note.quote_removed else 'Line'}:** `{quoted}`"
+        lines.append(f"| {note.severity} | {note.category} | {where} | {by} | {said} |")
     return [*lines, ""]
 
 

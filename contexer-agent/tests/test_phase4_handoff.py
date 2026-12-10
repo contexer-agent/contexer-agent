@@ -65,7 +65,11 @@ async def test_the_pull_request_of_a_graph_run_shows_the_attempts_the_triage_and
 
 async def test_a_high_severity_note_keeps_a_proven_run_a_draft(repo: Path) -> None:  # noqa: F811
     plan = plan_handoff(repo)
-    opinion = {"file": "app.js", "line": 3, "severity": "high", "category": "logic", "explanation": "The count ignores archived tasks."}
+    # A high note has to show the line it is about and the goal's own sentence (#248); nothing checked this one.
+    opinion = {
+        "file": "app.js", "line": 1, "quote": "const tasks = [];", "goal_says": "the remaining count stays correct",
+        "severity": "high", "category": "logic", "explanation": "The count ignores archived tasks.",
+    }  # fmt: skip
     outcome, contract = await _graph_run(repo, [{"app.js": GOOD_JS + "// x\n"}], rounds=0, model=AgentScript(reviewer=[submit(notes=[opinion])]))
     assert outcome.terminal == "succeeded" and outcome.review[0].severity == "high"
 
@@ -74,6 +78,9 @@ async def test_a_high_severity_note_keeps_a_proven_run_a_draft(repo: Path) -> No
     assert handoff is not None and handoff.draft and github_.pulls[0]["draft"] is True
     body = github_.pulls[0]["body"]
     assert "All 7 checks proven" in body  # the checks did pass, and the body says so
+    # What stands behind the note is beside it: the line code found, and that no program checked the claim.
+    assert "**Line:** `const tasks = [];`" in body
+    assert "no program checked it: a person reads it before merging" in body
     assert "opened as a draft" in body.lower() and "archived tasks" in body  # the banner, and the note in the table
 
 

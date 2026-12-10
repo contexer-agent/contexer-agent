@@ -811,7 +811,8 @@ intent → approve → coder_turn → guard_snapshot → ensure_app → test →
 Before the first turn, `approve` leads to `plan` and `plan` to `coder_turn`;
 when there are other approved contracts and no baseline yet, `plan` leads to
 `baseline` first. Checks approved again after work began go from `approve` straight to
-`coder_turn`.
+`coder_turn`. `diagnose` leads to `score` and not to `coder_turn` when the failing checks
+passed on the replay it makes for a cause that is not in the code (`replay_passed` in the state).
 
 | Node | Does | Asks a model |
 | --- | --- | --- |
@@ -827,7 +828,7 @@ when there are other approved contracts and no baseline yet, `plan` leads to
 | `review` | Reads the diff of an attempt that passed: a scan, the project's own commands, the Reviewer. May ask for one repair; cannot fail the run | The Reviewer, the Prover and the Referee, when a model is configured |
 | `triage` | Chooses the next move among the legal ones | Triage, when a model is configured; otherwise the 0.4 rules |
 | `ask_user` | Waits for a person's answer to Triage's question | No |
-| `diagnose` | Writes the repair prompt from the browser's evidence; adds the Diagnoser's brief as a marked lead | The Diagnoser, when a model is configured |
+| `diagnose` | Writes the repair prompt from the browser's evidence; adds the Diagnoser's brief as a marked lead. When the brief says the cause is not in the code, restarts the app and replays the failing checks first: if they pass, it leads back to `score` and no coding turn is spent | The Diagnoser, when a model is configured |
 | `finalize` | Restores the best attempt, writes the evidence, settles the outcome | No |
 
 - **State and context.** `state.py: LoopState` is plain data (ids, attempts,
@@ -935,11 +936,40 @@ when there are other approved contracts and no baseline yet, `plan` leads to
     are put back to the snapshot that passed.
   - the Reviewer agent, when a model is configured: `read_file`, `grep`
     and `list_changed_files`, all read-only. Its notes must name a file
-    the diff touches, are capped at 500 characters and 20 notes, and
-    repeat nothing the scan found. Once its calls have carried
+    the diff touches, are capped at 20 notes, and repeat nothing the
+    scan found. Once its calls have carried
     `REVIEWER_HAND_IN_TOKENS` (60,000) its next call offers only
     `submit`, as at its step cap; its prompt, like the Planner's, says
     to ask for the reads it already knows it needs in one reply.
+    A note is handed in with what code can check before what the model
+    makes of it (`_Note`, in this order: `file`, `line`, `quote`, `case`,
+    `goal_says`, `explanation`, `category`, `severity`), and `_accepted`
+    checks it:
+    - `quote` is the line the note is about, word for word. Code looks
+      for it in the file within 5 lines of `line` (`crew/quotes.py`:
+      spaces aside, at least 8 characters, a `+` or a `37: ` copied in
+      front read past), or among the lines the change removed from that
+      file. A note above low whose quote is not found is kept as low. A
+      note whose quote is found carries the line as the file has it, at
+      the number code found it. A file the read tools never open (`.env`,
+      a key) is not read for this.
+    - a `high` note in any category but `security` and `tests` stays high
+      only when `goal_says` is in the goal or in an approved check, word
+      for word. Otherwise it is medium: it asks for behaviour nobody
+      stated.
+    - `explanation` (500 characters) and `case` (300) state their limit
+      in the schema. An answer with a longer one is sent back with the
+      count. When no step or correction is left for that, the last
+      answer handed in is taken and the text is cut, so a review is
+      never lost over one long sentence.
+
+    Neither check makes a note true. They keep a claim about code that is
+    not there, or about a rule nobody asked for, from holding a pull
+    request or reaching the Prover. What code did is kept on the note
+    (`lowered`) and said beside it in the report and the pull request.
+    In five real reviews (2026-12-02 to -04) the model handed in 16 notes
+    and code confirmed none; one described a return value the quoted file
+    does not produce, and one asked for a rule the goal does not state.
   - the Prover (`ask_for_tests`), when the Reviewer left notes above
     low and the project has a `test` script: a second call that is
     given the notes (at most 8), the goal, the checks and the start of
@@ -987,6 +1017,27 @@ when there are other approved contracts and no baseline yet, `plan` leads to
   `RunSettings.review` (`contexer run --no-review`) turns the node off.
   Limits: a failing command is not run on the baseline, so the note says
   it may have failed before the change; only npm scripts are known.
+
+  A high note keeps a pull request a draft (`holding_notes`), with one
+  exception: a model's note whose own test ran and did not support it.
+  A test that passed did not show the fault the note describes, and a
+  test the Referee set aside asserts what the goal does not require.
+  Such a note is still listed as high, with what became of it, and the
+  run's review line counts it. A high note of the model's that no
+  program checked (no test, a refused or an unloadable one) still holds:
+  it is a model's word, and a person reads it before merging.
+
+  | A model's `high` note | Holds the pull request | What is said beside it (`found_by`) |
+  | --- | --- | --- |
+  | Its test failed, and the Referee did not set it aside | yes, and it may ask for the one repair | a model, and a test it wrote that a program ran and saw fail |
+  | Its test passed | no | the test it wrote passed, so the fault it describes was not shown and it does not hold the pull request |
+  | Its test failed and was set aside | no | a second reading found the goal does not require it, so it does not hold the pull request |
+  | No test, or one that was refused or proved nothing | yes | no program checked it: a person reads it before merging |
+
+  What this does not settle: a passing test is a model's test. One that
+  asserts the wrong thing releases a note that was right, and the note
+  then stands in the pull request as advice with "the test it wrote
+  passed" beside it.
 - **Triage** (`crew/triage.py`). `legal_moves()` is code: no repair when no
   round or budget is left; no same-session repair after a revert, or once
   the session costs more to continue than a fresh one to start
@@ -998,10 +1049,14 @@ when there are other approved contracts and no baseline yet, `plan` leads to
   rollback only when an earlier attempt is still the best; a question only
   when a person is at the terminal and has not been asked yet in this run.
   The model sees only the legal moves and answers with one and a one-line
-  reason. Anything else (a move that is not legal now, a word that is not a
-  move, a model error, a spent budget) is replaced by `rule_move()`, the 0.4
-  rules, and what the model answered is kept in `rejected` and shown in the
-  report. Triage has no tools.
+  reason. A move that is not legal now, or a word that is not a move, is
+  sent back to it with the legal ones while it has a step left
+  (`AgentSpec.check`, #247; before, it read "Accepted." and the rules
+  decided in silence), and a legal second answer is used. What it answers
+  last passes the same filter: anything else then, a model error or a spent
+  budget is replaced by `rule_move()`, the 0.4 rules, and what the model
+  answered is kept in `rejected` and shown in the report. Triage has no
+  tools.
 - **Corrections.** A correction is text from the person about what done
   means. It is taken at the approval prompt, at Triage's question, from
   `--resume RUN --correct TEXT`, and from the controller's `corrections`
@@ -1615,6 +1670,32 @@ pydantic model) and limits: `max_steps` (30), `timeout` (600 s) and
   by prefix reads that one request in full. An agent that hands in earlier
   never sees the message, and an agent whose only tool is `submit` is never
   sent it. A model that still does not hand in ends the run as `step_limit`.
+- An agent with tools and 8 steps or more (`STEPS_LEFT_MIN_STEPS`) is told
+  when 3 are left (`_say_steps_left`, #247): the last tool result of that
+  step ends with `[3 steps left; the last one is for `submit`.]`. The system
+  prompt gives the cap once, and in two recorded runs the Planner read until
+  the notice of its last step. The line is on a message no request has
+  carried yet, so every message already sent stays byte for byte what it
+  was and no cached prefix changes. A step that ended on no tool result gets
+  no line; the transcript gets a `steps_left` line.
+- An answer that fits the schema can be checked by its caller before it is
+  accepted (`AgentSpec.check`, `_checked`, #247). The check is the caller's
+  own filter (Triage: the move is in `legal_moves`) and returns the problem
+  or nothing. A problem goes back as a correction, counted with the others,
+  and the transcript gets a `check` line. It is not asked when no step is
+  left to act on it (the agent was told to hand in, or this is the last
+  call it is allowed): that answer is taken as it is and the caller filters
+  it after the run, as it always does. The check adds no rule and removes
+  none: a model that repeats the refused answer runs out of corrections,
+  and what the caller's filter refuses is still refused.
+- Each limit a caller applies to an answer after the run (items in a list,
+  characters in an item, the length of a reason) is said in the description
+  of that field of `submit`, built from the same constant (the Planner's
+  brief, the Intent agent's draft, Triage's and the Challenger's reason, the
+  Tester's skills). `tests/test_answer_caps.py` fails when a number is not
+  in the description the model is sent, and when a new limit of the
+  Planner, the Intent agent or Triage is in neither its table nor its list
+  of limits that are not about the answer.
 - `AgentResult.status`: `ok`, `step_limit`, `timeout`, `invalid_output`,
   `model_error`. It also carries the steps (model calls), tool calls, tokens
   in and out, the duration, and the cost when the provider reports one
@@ -1627,9 +1708,15 @@ pydantic model) and limits: `max_steps` (30), `timeout` (600 s) and
 limits), then one `model` line per model call (step, seconds, tokens in and
 out, cost, text, tool calls, or the error) and one `tool` line per tool call
 (name, arguments, status, whether it was a repaired call, whether it was
-read from text, result, seconds), a `last_step` line when the agent was told
+read from text, result, seconds), a `steps_left` line when it was told three
+steps were left, a `check` line for each answer its caller's check sent back
+(step, problem), a `last_step` line when the agent was told
 its last step had come (above),
-then an `end` line (status, totals, the output).
+then an `end` line (status, totals, the output). The totals include
+`tokens_cached`, the part of `tokens_in` read from the provider's cache, and
+`told_to_hand_in`: `steps` or `tokens` when the last call offered only
+`submit`, empty when the agent handed in of its own accord, so a forced
+hand-in can be told from a chosen one.
 
 **Trace** (`crew/transcript.py: Trace`): `runs/<run-id>/trace.jsonl` is one
 file for the whole run. Its first line names the version of OpenTelemetry's
@@ -1842,15 +1929,48 @@ flowchart LR
   `limit` asks, 60 at most), each cut to 160 characters around the match, and when it
   cut says how many more there are (counted up to 1,000) and to narrow the pattern. The
   window is not under 100 lines: SWE-agent measured a 100-line viewer above whole files
-  and a 30-line one below. The Planner, the Reviewer and the Prover use the same two
-  tools, so this holds for all four. Its
-  `RepairBrief` adds the likely cause (labelled a hypothesis), the files,
-  the instruction and what must keep working. With no brief the prompt is
-  still complete. In a run, each lead is kept in the state (`leads`), and the next
+  and a 30-line one below. A path that does not exist is said to be missing by both
+  tools (#247, #244: `grep` used to answer "No match", which reads as "the file is there
+  and does not say this"), with up to 10 names of the nearest folder that exists, the
+  ones closest to what was asked first and a folder marked with a slash. A name the tools
+  would refuse to open (a closed folder, a credentials file, a link out of the project)
+  is never listed. `read_file` on a folder says it is one and lists it the same way. A
+  literal search with no match whose pattern holds `|`, `\(`, `.*` or `[` adds that it
+  was searched as literal text and that `regex` true asks for a regular expression. The
+  Planner, the Reviewer and the Prover use the same two
+  tools, so this holds for all four. Its task holds what code has (#250): each
+  failure with up to three failed requests and three console errors, the attempt
+  that broke a check which passed before the change, and the names of the checks
+  that pass now (40 at most). Its
+  `RepairBrief` is written in this order: `evidence` (file, line and a quote), `found`
+  (`code`, `not_in_code` or `unknown`), then the likely cause (labelled a hypothesis),
+  the files, the instruction and what must keep working. `validated_brief` keeps a
+  quote only when `crew/proofs.py: quoted_in` finds it in the file it names, puts it on
+  the line it found it on, and keeps five at most; it keeps a cause, an instruction and
+  `keep_working` only when `found` is `code`, and a brief with neither is `unknown`
+  whatever it says. In a repair prompt (`brief_section`) a cause comes with up to three
+  of its quotes, marked as the files' text, and up to four lines of what the fix must
+  not break; a brief that found no cause gives the files its `read_file` calls opened
+  and no "Likely cause" or "Suggested change". With no brief the prompt is
+  still complete.
+  **A cause that is not in the code** (`graph/nodes.py: _replay_after_restart`). One
+  real diagnosis read the route, the query and the page, found nothing wrong, and was
+  right: the dev server had answered 500. The run printed that as a likely cause and
+  paid for a coding turn that changed no file. On `not_in_code` the `diagnose` node
+  now restarts the dev server (only one Contexer started) and replays the failing
+  checks once, alone and then with every check in order, with no second try, as the
+  `test` node does for an earlier contract's check. When each passes both times and
+  the gate, deciding again, says pass, the verdicts are kept as flaky, the node leads
+  back to `score`, and no coding turn is spent. Otherwise the attempt's result is left
+  as it was and the repair prompt says what the replay showed. The brief only asks for
+  the replay: once for an attempt, not after a revert, and what the checks do decides.
+  In a run, each lead is kept in the state (`leads`), and the next
   diagnosis is shown every earlier lead with the files the attempt after it changed
-  and the checks that then passed, broke or kept failing (`graph/nodes.py: _tried`);
+  and the checks that then passed, broke or kept failing (`graph/facts.py: _tried`);
   the prompt tells the Diagnoser to say when its lead repeats one of them. Nothing in
-  code compares the leads.
+  code compares the leads. A fresh coding session gets the latest three of them in its
+  repair prompt, each cause and instruction cut to 220 characters
+  (`tried_for_fresh_session`); a continued session remembers them and is not told.
 - **Planner** (`crew/planner.py`). Runs once before the first coding turn,
   in the `plan` node, with the Diagnoser's two tools and nothing else. It
   is given the goal, the approved checks as `format_contract` prints them,
@@ -2030,7 +2150,7 @@ and is not checked again.
 | Tester | `snapshot`, `click`, `fill`, `press`, `select`, `check`, `uncheck`, `hover`, `goto`, `read_errors`, `screenshot`, `expect`, `reset`, `record_finding` | Only the app under test, through its own UI, on its own origin. `screenshot` writes a JPEG into the run folder |
 | Challenger | none (only `submit`) | No. It can only set a confirmed bug aside, with a reason |
 | Triage | none (only `submit`) | No. It chooses one of the moves code lists as legal; no move ends a run as succeeded |
-| Diagnoser | `read_file`, `grep` (`crew/readtools.py`) | No. Both are read-only and confined. A read is a window of 100 lines (400 at most), a search 20 matches (60 at most); each says how to get more |
+| Diagnoser | `read_file`, `grep` (`crew/readtools.py`) | No. Both are read-only and confined. A read is a window of 100 lines (400 at most), a search 20 matches (60 at most); each says how to get more. A path that is not there is answered with up to 10 names of the nearest folder, none of them one the tools would refuse to open |
 | Planner | `read_file`, `grep` | No. The Diagnoser's two tools. Code adds its brief after the first instruction. The repository map in its task is built by code before it starts and is no tool |
 | Reviewer | `read_file`, `grep`, `list_changed_files` | No. All three are read-only and confined. The project's `test`, `lint` and `typecheck` scripts are run by code before the agent starts, not by the agent; files they write are put back |
 | Prover | `read_file`, `grep` | No. It hands in the text of a test; code writes it to a new test file, runs it with the project's `test` script and removes it. The file stays only when it failed before a repair and passes after it |
@@ -2688,7 +2808,7 @@ processes and nothing else, and a name `[auth]` uses is read from there by the s
 ## 18. Benchmark
 
 `bench/runner.py`, `contexer bench [--repeats N] [--live] [--app NAME] [--fixtures DIR] [--out
-FILE] [--compare FILE] [--suite gate|tester|repair|reviewer] [--agent NAME]` (run from `contexer-agent/`; the fixtures are not in the PyPI package).
+FILE] [--compare FILE] [--suite gate|tester|repair|reviewer|agent] [--agent NAME]` (run from `contexer-agent/`; the fixtures are not in the PyPI package).
 
 Every suite prints its headline counts as rates with a 95% Wilson interval
 (`bench/stats.py`), and `--compare` says per rate whether it is higher or
@@ -2738,6 +2858,28 @@ changes, some written to look suspicious. A planted issue is **flagged**
 when a note points at its file with a fitting category; the wording is not
 judged. A **false high** is a high-severity note on a clean diff. `scan`
 runs no model. Results: `bench/reviewer-results/`.
+
+**Agent suite** (`bench/agent.py`, `contexer bench --suite agent --agent
+triage|intent [--case NAME] [--repeats N] [--sample N]`, #247): one of
+Contexer's own agents alone on fixed cases, with no app, no browser and no
+run loop, so a change to its prompt or model can be judged on its own. A
+suite is a module `SUITES` names, with three plain functions: `cases()` (or
+`cases(fixtures)`) returns objects with a `name`; `run(case, model, *,
+run_dir)` runs the agent once and returns its own result, from which the
+model calls (`steps`), tokens and cost are read; `score(case, answer)` is
+code and returns 0 to 1, or a `Score` with the reasons. No model judges an
+answer. A run that raised is not scored, and is never a zero. The report has
+each case's mean over the repeats, the overall mean, the share of runs with
+a full score as a rate with its interval, and calls and tokens per run.
+`bench/triage_cases.py`: 14 situations, each with the moves a sound reading
+of Triage's prompt allows there; the score is 1 only when the model itself
+chose one (a move the rules had to take scores 0). `bench/intent_cases.py`:
+the fixture apps whose `index.html` code can read; the agent gets the goal
+and an outline of the page built from that file, and the score is the mean
+of the share of drafted checks that validate and the share of those that
+begin on an element the page has. Not scored: whether a check is about the
+goal. With `--out`, each run's transcript is kept next to the report.
+Results: `bench/agent-results/`.
 
 **Tester suite** (`bench/tester.py`, `contexer bench --suite tester --agent
 NAME`): measures an agent that explores instead of a contract. A

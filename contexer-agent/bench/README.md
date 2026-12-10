@@ -214,16 +214,95 @@ of a diff (`crew/reviewer.py`). `reviewer/<case>/` holds `before/`,
 
 A planted issue is **flagged** when a note points at its file with a
 fitting category. Whether the note's words are right is not judged, so the
-number is an upper bound. A **false high** is a high-severity note on a
-clean diff; a high-severity security note is what turns a pull request into
-a draft.
+number is an upper bound. It is flagged **at the line** when a model's note
+is within 2 lines of the line `case.json` names (`planted.line`, in the file
+as it is after the change); a note from the scan or a project command counts
+as it is, since the scan's note about a removed confirmation names no line.
+A note on the right file about another function is flagged and is not at
+the line.
+
+Every note on a clean diff is a false alarm. A **false high** is a
+high-severity one: a high note is what turns a pull request into a draft.
+The notes on clean diffs are also counted at medium and at low, with the
+clean diffs that have any note above low, and the model's notes above low on
+their own: those are the ones a test would be asked for.
+
+With a model, each run also counts what the model handed in before code
+looked at it, how many of those notes were kept, how many quote a line that
+code found in the file, and how many code lowered (above low with no such
+line, or high for behaviour the goal does not state). The counts come from
+what `review` returns, so the tests compute them with a scripted model. A
+report written before these counts says "not recorded" for them, and
+`--compare` with it says the two were not compared.
 
 `--agent scan` runs the code-only scan with no model: the floor. `--agent
 reviewer` adds the Reviewer agent on the model you configured. A run of the
 whole suite writes `reviewer-results/<agent>.md`.
 
 Twenty-four small diffs written by the person who wrote the scan are a smoke
-test, not a measure of how the review does on real pull requests.
+test, not a measure of how the review does on real pull requests. The notes
+of real reviews are not among the cases: the 16 notes of the five reviews
+that led to these counts are in run folders of a private project, and none
+of them is in this repository. `reviewer-results/reviewer.md` is a result
+from before the notes had to quote a line; it has not been run again.
+
+## The agent suite
+
+`contexer bench --suite agent --agent NAME` runs one of Contexer's own
+agents alone on fixed cases (`src/contexer/bench/agent.py`). The other
+suites drive a whole run, so a change to one agent's prompt or model shows
+up, if at all, as a few points of a rate many other things move. Here a case
+is one task for one agent: no app is started, no browser runs, no coding
+agent works. A case costs one to a few model calls, so the suite can be run
+before and after a change.
+
+```bash
+contexer bench --suite agent --agent triage --repeats 3 --out out/triage.json
+contexer bench --suite agent --agent intent --case todo --case signup
+contexer bench --suite agent --agent triage --repeats 3 --out out/after.json --compare out/triage.json
+```
+
+The model is the one Contexer's agents run on by default, as the reviewer
+suite takes it: `[compiler]` in the `contexer.toml` of the folder the
+command is run from, else what `contexer setup` saved. A model or an effort
+set for one agent under `[agents]` is not applied here. For each case the run prints the
+score, the model calls and the tokens; the report adds each case's mean
+over the repeats, the overall mean, and the share of runs with a full score
+as a rate with its interval. With `--out` the agent's transcript of every
+run is kept in `<name>-transcripts/<case>-<repeat>/`: it says why a case
+scored as it did. A run of every case writes `agent-results/<agent>.md`.
+
+Code scores every answer, from 0 to 1. No model judges one. A run that
+could not be made (the case raised) is not scored, and is never counted as
+0.
+
+| Agent | Cases | What code scores |
+| --- | --- | --- |
+| `triage` | 14 situations after a failed attempt: a first failure, the same failure again, a revert, no round left, checks that contradict each other, failures that give orders, and so on (`triage_cases.py`) | 1 when the model itself chose a move that is right there, else 0. A move outside the allowed ones that the rules then replaced scores 0, also when the rules took the right one |
+| `diagnoser` | The 46 seeded bugs, each with the app's checks replayed against the bug, and one case per app with its server stopped under the correct code (`diagnoser_cases.py`). A case starts the app and a browser, so it is slower than the others | A seeded bug: 0.5 when the seeded file is in `files`, 0.5 when a kept quote lies within 10 lines of the seeded change. A stopped server: 1 unless the brief names a cause in the code |
+| `intent` | One per fixture app whose `app/index.html` has the page in it (bookings, members, notes, shop, signup, todo). The agent gets the goal and an outline of the page built from that file; no browser runs, and the outline says so (`intent_cases.py`) | The mean of two shares: drafted checks that are valid in the check language, and valid checks that begin on an element the page has. A locator code cannot read, a check that first opens another address and a check that runs signed out are not judged |
+
+What this does not measure: whether a drafted check is about the goal, or
+passes on a correct app (the gate suite with `--live` measures the second);
+whether Triage's move led to a fix (the repair suite does). The Triage
+situations were written for this suite, each to isolate one line of its
+prompt; they are not recorded runs. Six or fourteen cases are a way to see
+a change, not an estimate of how an agent does on real projects.
+
+**Adding an agent.** A suite is a module with three plain functions, named
+in `SUITES` (`agent.py`):
+
+```python
+def cases() -> list[Case]: ...                      # or cases(fixtures: Path); any objects with a `name`
+async def run(case, model, *, run_dir): ...         # the agent once; returns the agent's own result
+def score(case, answer) -> float | Score: ...       # code only; 0 to 1, with the reasons in Score.notes
+```
+
+`Case(name, task, project, expect)` is there for a module with no type of
+its own: the task the agent is given, the folder its tools read, what the
+scorer compares with. What a run used is read from what `run` returns:
+`steps` (model calls), `tokens_in`, `tokens_cached`, `tokens_out`,
+`cost_usd`, `status`.
 
 ## Repeats and intervals
 

@@ -42,17 +42,19 @@ from pathlib import Path
 from typing import Literal
 
 from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import AIMessage
 from langchain_core.tools import StructuredTool
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError, ValidationInfo, field_validator
 
 from contexer.checkpoint.shadow import cut_diff
 from contexer.crew import proofs
-from contexer.crew.base import AgentResult, AgentSpec, run_agent
+from contexer.crew.base import SUBMIT_TOOL, AgentResult, AgentSpec, run_agent
 from contexer.crew.budget import Budget
 from contexer.crew.context_sources import ContextSource, context_section, stated_line
 from contexer.crew.dependencies import Lookup, dependency_findings, registry_lookup
 from contexer.crew.proofs import Proof
-from contexer.crew.readtools import project_tools
+from contexer.crew.quotes import NEAR_LINES, flat, found_at
+from contexer.crew.readtools import existing_files, project_tools
 from contexer.crew.untrusted import untrusted
 from contexer.procutil import spawn_tree, without_agent_session
 
@@ -63,6 +65,15 @@ CommandStatus = Literal["passed", "failed", "timed_out", "not_run"]
 
 MAX_NOTES = 20
 MAX_EXPLANATION_CHARS = 500
+MAX_CASE_CHARS = 300
+# A quoted line as a note carries it: enough to recognise the line, not a minified file's whole row.
+MAX_QUOTE_SHOWN = 160
+# The largest file read to look for a quoted line. A file past it is not one a model read a line of.
+_MAX_QUOTED_FILE_BYTES = 1_000_000
+# A model's note in one of these stands on the line it quotes alone. No goal says "do not build a query from
+# what a user typed" or "do not loosen the test". In every other category a high note is about behaviour,
+# and has to show the sentence of the goal or of a check that asks for that behaviour.
+_NEEDS_NO_GOAL = frozenset({"security", "tests"})
 # Seconds one project command may take; `[review] command_timeout` in contexer.toml changes it. It was 180
 # until a run on a real app (2026-12-02): a suite of 250 vitest tests that takes 157 s on that laptop when it
 # is idle was stopped at 180 s, with the dev server and a browser still up beside it. Ten minutes is almost
@@ -101,6 +112,15 @@ class ReviewNote(BaseModel):
     unfinished: bool = False
     # The test a model handed in with the note, and what code saw when it ran it (crew/proofs.py).
     proof: Proof | None = None
+    # For a model's note: the line it quotes, as code found it in the file at ``line`` or among the lines the
+    # change removed (``quote_removed``). '' when it quoted none, or none code could find (crew/quotes.py).
+    quote: str = ""
+    quote_removed: bool = False
+    # For a model's note about wrong logic: the input, what the code does with it and what the goal says, in
+    # the model's words. It is the claim a test can be written from, and it is not checked here.
+    case: str = ""
+    # Why code gave the note a lower severity than the model handed it in with; '' when it did not.
+    lowered: str = ""
 
 
 class ProjectCommand(BaseModel):
@@ -151,6 +171,8 @@ class ReviewResult(BaseModel):
     error: str = ""
     # What the Prover was asked about and spent (its tokens are in the counts above too); None when nobody was.
     prover: proofs.ProverSpend | None = None
+    # Notes the Reviewer agent handed in, before code dropped, lowered or capped any (``_accepted``).
+    handed_in: int = 0
 
     @property
     def blocking(self) -> list[ReviewNote]:
@@ -171,29 +193,46 @@ def blocking_notes(notes: Sequence[ReviewNote]) -> list[ReviewNote]:
     return [n for n in notes if n.backed and n.severity != "low" and not n.unfinished]
 
 
+_UNCHECKED = "no program checked it: a person reads it before merging"
+_NOT_HELD = "it does not hold the pull request"
+
+
 def found_by(note: ReviewNote) -> str:
-    """Who stands behind a note, as the report and the pull request say it."""
+    """Who stands behind a note, as the report and the pull request say it.
+
+    For a model's ``high`` note it also says what that means for the pull request: held because no program
+    checked it, or not held because its own test ran and did not support it (``holding_notes``).
+    """
     if note.source != "reviewer":
         return "a program"
-    proof = note.proof
-    if proof is None or proof.status in ("unrun", "refused"):
-        return "a model (advice)"
-    if proof.status == "failed":
+    status = note.proof.status if note.proof is not None else "unrun"
+    if status == "failed":
         return "a model, and a test it wrote that a program ran and saw fail"
-    if proof.status == "still_fails":
+    if status == "still_fails":
         return "a model, and a test it wrote that did not pass after the repair"
-    if proof.status == "kept":
+    if status == "kept":
         return "a model wrote the test; a program saw it fail before the repair and pass after it"
-    if proof.status == "dropped":
+    if status == "dropped":
         return (
             "a model wrote the test; a program saw it fail before the repair and pass after it, "
             "and the project's lint or typecheck fail with it, so it was not kept"
         )
-    if proof.status == "passed":
-        return "a model (advice; the test it wrote passed, so nothing backs it)"
-    if proof.status == "set_aside":
-        return "a model (advice; the test it wrote failed, and a second reading found the goal does not require it)"
-    return "a model (advice; the test it wrote proved nothing)"
+    # Advice from here on: what its own test said, what that means for a high note, and what code did to it.
+    high = note.severity == "high"
+    said: list[str] = []
+    if status == "passed":
+        said.append(f"the test it wrote passed, so {f'the fault it describes was not shown and {_NOT_HELD}' if high else 'nothing backs it'}")
+    elif status == "set_aside":
+        said.append(
+            "the test it wrote failed, and a second reading found the goal does not require it" + (f", so {_NOT_HELD}" if high else "")
+        )
+    elif status == "broken":
+        said.append("the test it wrote proved nothing" + (f", so {_UNCHECKED}" if high else ""))
+    elif high:
+        said.append(_UNCHECKED)
+    if note.lowered:
+        said.append(note.lowered)
+    return f"a model (advice; {'; '.join(said)})" if said else "a model (advice)"
 
 
 def holds_pull_request(notes: Sequence[ReviewNote]) -> bool:
@@ -205,8 +244,32 @@ def holds_pull_request(notes: Sequence[ReviewNote]) -> bool:
 
     A project command that did not finish is such a note (``_command_notes``): the project's tests are
     not known to pass, and a person runs them before the pull request is marked ready.
+
+    One kind of high note holds nothing: a model's, whose own test ran and did not support it (``holding_notes``).
     """
-    return any(n.severity == "high" for n in notes)
+    return bool(holding_notes(notes))
+
+
+def contradicted(note: ReviewNote) -> bool:
+    """A model's note whose own test a program ran, and the run did not support the note.
+
+    ``passed``: the test written to show the fault found none. ``set_aside``: it failed, and the goal does
+    not require what it asserts. Either way something ran and the note did not come out of it standing.
+    Only a model's note can be contradicted this way: what a program wrote has no test of its own, and a
+    proof put on one releases nothing.
+    """
+    return note.source == "reviewer" and note.proof is not None and note.proof.status in ("passed", "set_aside")
+
+
+def holding_notes(notes: Sequence[ReviewNote]) -> list[ReviewNote]:
+    """The high notes that keep a pull request a draft: every one but a model's that its own test contradicted.
+
+    In five real reviews (2026-12-02 to -04) three notes stayed ``high`` and held a pull request, two of them
+    wrong: a test that passed changed ``backed`` and never what the note held (#248). A high note nothing
+    checked still holds: it is a model's word, and a person reads it before merging. The severity itself is
+    not rewritten; ``found_by`` says what became of the note.
+    """
+    return [n for n in notes if n.severity == "high" and not contradicted(n)]
 
 
 def reviewer_prompt() -> str:
@@ -1076,13 +1139,59 @@ def _command_notes(runs: Sequence[CommandRun]) -> list[ReviewNote]:
 # -- the agent ---------------------------------------------------------------------------------------
 
 
+# In a validation context: take a text that is over its limit, to be cut by ``_accepted``.
+_CUT = "cut_long_texts"
+
+
 class _Note(BaseModel):
+    """One note as the model hands it in. The fields are in the order they are written in: what can be
+    checked (the file, the line, the line's own text, the case, the goal's sentence) before what the model
+    makes of it, and how serious it is last (#248). A severity written first is defended by what follows."""
+
     file: str = Field("", description="The changed file the note is about, as a path inside the project.")
-    line: int = Field(0, description="The line in the file as it is now; 0 when the note is about the whole file.")
-    severity: Severity = Field(description="high: must be looked at before merging. medium: should be fixed. low: tidy-up.")
-    category: Category
-    explanation: str = Field(description="What is wrong and why it matters, in one or two sentences.")
+    line: int = Field(0, description="The line in the file as it is now that `quote` is on; 0 when the note is about the whole file.")
+    quote: str = Field(
+        "",
+        description=(
+            "That one line of code, copied word for word from the file or the diff. A line the change removed counts. "
+            f"A program looks for it within {NEAR_LINES} lines of `line`: a note above low whose quote it does not find is kept as low."
+        ),
+    )
+    case: str = Field(
+        "",
+        description=(
+            "For wrong logic: one input, what the code does with it as you traced it line by line, and what the goal says "
+            f"should happen. At most {MAX_CASE_CHARS} characters: a longer one is sent back. Empty when the note is not about an input."
+        ),
+    )
+    goal_says: str = Field(
+        "",
+        description=(
+            "The sentence of the goal or of a check that states what should happen, copied word for word. Empty when "
+            "neither states it: a high note is then kept as medium, unless it is about security or a weakened test."
+        ),
+    )
+    explanation: str = Field(
+        description=f"What is wrong and why it matters, in one or two sentences. At most {MAX_EXPLANATION_CHARS} characters: a longer one is sent back."
+    )
     convention: str = Field("", description="For the category convention only: the line of the instruction file the change breaks, word for word.")
+    category: Category
+    severity: Severity = Field(description="high: must be looked at before merging. medium: should be fixed. low: tidy-up.")
+
+    @field_validator("case", "explanation")
+    @classmethod
+    def _within_its_limit(cls, text: str, info: ValidationInfo) -> str:
+        """A text over its limit is refused, so the loop sends the answer back with the count (``crew/base.py``).
+
+        It was cut. In real reviews 3 of 13 kept notes ended mid-sentence at 500 characters, nothing had told
+        the model of a limit, and the cut text is what the Prover read. ``_CUT`` in the context turns this
+        off, for the one answer nobody can be asked to shorten (``_last_answer``).
+        """
+        limit = MAX_EXPLANATION_CHARS if info.field_name == "explanation" else MAX_CASE_CHARS
+        length = len(" ".join(text.split()))
+        if length > limit and not (info.context or {}).get(_CUT):
+            raise ValueError(f"{length} characters, and it may have at most {limit}: say it shorter and hand in again")
+        return text
 
 
 class Review(BaseModel):
@@ -1170,8 +1279,13 @@ async def review(
     result.steps, result.tokens_in, result.tokens_out = ran.steps, ran.tokens_in, ran.tokens_out
     result.cost_usd, result.error = ran.cost_usd, ran.error
     result.tokens_cached, result.model = ran.tokens_cached, ran.model
-    if isinstance(ran.output, Review):
-        opinions = _accepted(ran.output.notes, touched, result.notes, sources)
+    answer = ran.output if isinstance(ran.output, Review) else _last_answer(ran)
+    if answer is not None and ran.output is None:
+        # Handed in, and refused only for its length, with no step left to shorten it in: the notes are kept.
+        result.status, result.error = "ok", ""
+    if answer is not None:
+        result.handed_in = len(answer.notes)
+        opinions = _accepted(answer.notes, files, result.notes, sources, project_dir=project_dir, texts=[intent, *checks])
         if prove and run_project_commands and not (budget is not None and budget.exhausted()):
             # A note is an opinion. A second call asks for a test for it, and code runs the test: the notes
             # whose test fails are facts now, and may cost a turn.
@@ -1419,7 +1533,13 @@ def _prover_task(notes: Sequence[ReviewNote], project_dir: Path, intent: str, ch
     if checks:
         parts += ["## The checks that passed in the browser", *[f"- {line}" for line in checks][:40], ""]
     parts += ["## The notes (a model wrote them from reading the change)"]
-    parts += [f"{number}. `{_where(note) or 'the change'}` ({note.severity}, {note.category}): {note.explanation}" for number, note in enumerate(notes, 1)]
+    for number, note in enumerate(notes, 1):
+        parts.append(f"{number}. `{_where(note) or 'the change'}` ({note.severity}, {note.category}): {note.explanation}")
+        # What the Reviewer hands in with a note since #248: the input it means, and the line code found.
+        if note.case:
+            parts.append(f"   Its case: {note.case}")
+        if note.quote:
+            parts += [f"   The line it quotes{' (the change removed it)' if note.quote_removed else ''}:", untrusted("code", note.quote)]
     parts.append("")
     tests = existing_tests(project_dir)
     if tests:
@@ -1462,41 +1582,148 @@ def _task(diff: str, intent: str, checks: Sequence[str], found: ReviewResult, so
 
 
 def _accepted(
-    notes: Sequence[_Note], touched: Sequence[str], known: Sequence[ReviewNote], sources: Sequence[ContextSource] = ()
+    notes: Sequence[_Note],
+    changed: Sequence[_FileDiff],
+    known: Sequence[ReviewNote],
+    sources: Sequence[ContextSource] = (),
+    *,
+    project_dir: Path,
+    texts: Sequence[str] = (),
 ) -> list[ReviewNote]:
     """The model's notes with what code allows: about a file the change touches, capped, and never ``backed``.
 
     A note about a broken convention is kept only when an instruction file states the line it quotes; the
     note then begins with that line and the file's name. It is never ``high``: what an instruction file
     says is the project's style, and a file anyone can edit does not get to hold a pull request back.
+
+    Every other note has to show the line it is about (#248). In five real reviews none of sixteen notes
+    was confirmed, and one described code that was not in the file. So:
+
+    * a note above low is kept above low only when the line it quotes is found (``_quoted``): in the file
+      within ``NEAR_LINES`` of the line it names, or among the lines the change removed from that file.
+      Otherwise it is low. The note then carries the line as the file has it, at the number code found it.
+    * a ``high`` note about behaviour (any category but security and tests) is kept high only when the
+      sentence it gives is in the goal or in an approved check (``texts``), word for word. Otherwise it is
+      medium: a rule nobody asked for is not a reason to hold a pull request.
+
+    Neither rule makes a note true. They keep a claim about code that is not there, or about a goal nobody
+    stated, from holding a pull request or being handed to the Prover. ``lowered`` says what code did.
     """
-    files = set(touched)
+    diffs = {f.path: f for f in changed if f.path}
     seen = {(n.file, n.line, n.category) for n in known}
     seen_files = {(n.file, n.category) for n in known if n.category == "debug"}
+    read: dict[str, list[str]] = {}
     accepted: list[ReviewNote] = []
     for note in notes:
         file = note.file.strip().replace("\\", "/")
         explanation = " ".join(note.explanation.split())
-        if file not in files or not explanation:
+        if file not in diffs or not explanation:
             continue
         line = max(0, note.line)
+        quote, removed = "", False
+        if note.category != "convention":
+            if file not in read:
+                read[file] = _lines_of(project_dir, file)
+            line, quote, removed = _quoted(note.quote, read[file], diffs[file], line)
         key = (file, line, note.category)
         if key in seen or (file, note.category) in seen_files:
             continue
         if len(explanation) > MAX_EXPLANATION_CHARS:
             explanation = explanation[: MAX_EXPLANATION_CHARS - 3].rstrip() + "..."
-        severity = note.severity
+        severity, lowered = note.severity, ""
         if note.category == "convention":
-            stated, quote = stated_line(note.convention, sources)
+            stated, said = stated_line(note.convention, sources)
             if not stated:
                 continue
-            explanation = f'{stated} states: "{quote}" {explanation}'
+            explanation = f'{stated} states: "{said}" {explanation}'
             severity = "medium" if severity == "high" else severity
+        elif severity != "low" and not quote:
+            where = f"within {NEAR_LINES} lines of line {line}" if line else "or among the lines the change removed"
+            shown = "the line it quotes is not" if note.quote.strip() else "it quotes no line that is"
+            lowered = f"handed in as {severity}, and {shown} in `{file}` {where}"
+            severity = "low"
+        elif severity == "high" and note.category not in _NEEDS_NO_GOAL and not proofs.quoted_in(note.goal_says, texts):
+            lowered = "handed in as high, and neither the goal nor a check states what it asks for"
+            severity = "medium"
         seen.add(key)
+        case = " ".join(note.case.split())
         accepted.append(
-            ReviewNote(file=file, line=line, severity=severity, category=note.category, explanation=explanation, source="reviewer")
+            ReviewNote(
+                file=file,
+                line=line,
+                severity=severity,
+                category=note.category,
+                explanation=explanation,
+                source="reviewer",
+                quote=quote,
+                quote_removed=removed,
+                case=case if len(case) <= MAX_CASE_CHARS else case[: MAX_CASE_CHARS - 3].rstrip() + "...",
+                lowered=lowered,
+            )
         )
     return accepted
+
+
+def _last_answer(ran: AgentResult) -> Review | None:
+    """The last answer the Reviewer handed in, when a run ended without one and only a text's length was wrong with it.
+
+    A note over its limit is sent back (``_Note._within_its_limit``). That needs a step to shorten it in. One
+    real review handed in on its last step, and a model may send the same long note three times
+    (``crew/base.py: MAX_CORRECTIONS``): either way the run ends with no answer, and every note in it would
+    be lost over a sentence too many. So the last ``submit`` of such a run is read once more with the length
+    forgiven, and ``_accepted`` cuts the text as it did before #248. An answer that does not fit the schema
+    in any other way is no answer, as before. Nulls are left out first, as the loop does for a strict schema.
+    """
+    for message in reversed(ran.messages):
+        handed_in = [call for call in message.tool_calls if call["name"] == SUBMIT_TOOL] if isinstance(message, AIMessage) else []
+        if not handed_in:
+            continue
+        answer = handed_in[-1]["args"]
+        notes = answer.get("notes") if isinstance(answer, dict) else None
+        if not isinstance(notes, list):
+            return None
+        bare = [{key: value for key, value in note.items() if value is not None} if isinstance(note, dict) else note for note in notes]
+        try:
+            return Review.model_validate({"notes": bare}, context={_CUT: True})
+        except ValidationError:
+            return None
+    return None
+
+
+def _lines_of(project_dir: Path, file: str) -> list[str]:
+    """The lines of a changed file as it is now; none for a file the read tools never open, a large one, or one that is gone."""
+    if not existing_files([file], project_dir):  # inside the project, and not Contexer's own or a file of secrets
+        return []
+    path = Path(project_dir) / file
+    try:
+        if path.stat().st_size > _MAX_QUOTED_FILE_BYTES:
+            return []
+        return path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+
+
+def _quoted(quote: str, lines: Sequence[str], change: _FileDiff, line: int) -> tuple[int, str, bool]:
+    """(the line, the quoted line as code found it, whether the change removed it); ``(line, '', False)`` when it is not found.
+
+    In the file, the number is where code found it: the note is then about that line. A removed line has
+    no number in the file as it is now, so the note keeps the one it was handed in with.
+    """
+    at = found_at(quote, lines, near=line)
+    if at:
+        return at, _shown_quote(lines[at - 1]), False
+    gone = found_at(quote, [text for _number, text in change.removed])
+    if gone:
+        return line, _shown_quote(change.removed[gone - 1][1]), True
+    return line, "", False
+
+
+def _shown_quote(text: str) -> str:
+    """A line of the project as a note carries it: on one line, capped, and never one that holds a secret."""
+    if secret_kind(text):
+        return "(not shown: the line holds what looks like a secret)"
+    shown = flat(text)
+    return shown if len(shown) <= MAX_QUOTE_SHOWN else shown[: MAX_QUOTE_SHOWN - 3].rstrip() + "..."
 
 
 def _ordered(notes: Sequence[ReviewNote]) -> list[ReviewNote]:

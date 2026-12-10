@@ -127,14 +127,24 @@ _THREE_FILES = (
 )
 
 
+def _three_files(folder: Path) -> Path:
+    """The project with the page and the migration of ``_THREE_FILES`` in it: a note has to quote a line that is there (#248)."""
+    project = _project(folder)
+    (project / "app" / "patients").mkdir(parents=True)
+    (project / "app" / "patients" / "page.tsx").write_text("export default function Page() {}\n// tidied\n", encoding="utf-8")
+    (project / "db" / "migrations").mkdir(parents=True)
+    (project / "db" / "migrations" / "002_add.sql").write_text("ALTER TABLE patients ADD age int;\n", encoding="utf-8")
+    return project
+
+
 async def test_notes_on_pages_and_migrations_are_not_offered_to_the_prover(tmp_path: Path, runner: Runner) -> None:
     notes = [
-        _plain(_note(file="app/patients/page.tsx", explanation="The page shows the wrong total.")),
-        _plain(_note(file="db/migrations/002_add.sql", explanation="The column has no default.")),
+        _plain(_note(file="app/patients/page.tsx", quote="export default function Page() {}", explanation="The page shows the wrong total.")),
+        _plain(_note(file="db/migrations/002_add.sql", quote="ALTER TABLE patients ADD age int;", explanation="The column has no default.")),
         _plain(_note()),
     ]
     model = AgentScript(reviewer=[submit(notes=notes)], prover=[submit(tests=[])])
-    found = await review(_THREE_FILES, _project(tmp_path), model, intent=GOAL, lookup=None)
+    found = await review(_THREE_FILES, _three_files(tmp_path), model, intent=GOAL, lookup=None)
 
     [asked] = model.seen["prover"]
     task = str(asked[-1].content)
@@ -143,9 +153,9 @@ async def test_notes_on_pages_and_migrations_are_not_offered_to_the_prover(tmp_p
 
 
 async def test_when_no_note_can_be_unit_tested_nobody_is_asked(tmp_path: Path, runner: Runner) -> None:
-    notes = [_plain(_note(file="app/patients/page.tsx", explanation="The page shows the wrong total."))]
+    notes = [_plain(_note(file="app/patients/page.tsx", quote="export default function Page() {}", explanation="The page shows the wrong total."))]
     model = AgentScript(reviewer=[submit(notes=notes)])
-    found = await review(_THREE_FILES, _project(tmp_path), model, intent=GOAL, lookup=None)
+    found = await review(_THREE_FILES, _three_files(tmp_path), model, intent=GOAL, lookup=None)
 
     assert "prover" not in model.seen and runner.ran == []
     assert found.prover is not None and (found.prover.asked, found.prover.left_out, found.prover.steps) == (0, 1, 0)
@@ -175,7 +185,10 @@ async def test_a_run_says_what_the_prover_spent_and_that_it_handed_in_no_test(tm
     project = copy_todo(tmp_path)
     monkeypatch.setattr("contexer.crew.reviewer.no_test_runner", lambda _project: "")
     monkeypatch.setattr("contexer.crew.reviewer.run_commands", lambda *_a, **_k: [])
-    note = {"file": "app.js", "line": 3, "severity": "medium", "category": "logic", "explanation": "The count leaves out the done ones."}
+    note = {
+        "file": "app.js", "line": 3, "quote": "const tasks = [];", "severity": "medium", "category": "logic",
+        "explanation": "The count leaves out the done ones.",
+    }  # fmt: skip
     model = AgentScript(reviewer=[submit(notes=[note])], prover=_reads(8))
     events: list[tuple[str, str]] = []
     agent = RecordingAgent([{"app.js": GOOD_JS + "// tidied\n"}])

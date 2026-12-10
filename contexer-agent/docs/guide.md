@@ -529,7 +529,7 @@ step cap. They run on the model you chose.
 | Challenger | Set aside findings that were the tester's mistake | It can only remove |
 | Triage | After a failure, decide what kind it is (app bug, bad check, environment) | No |
 | Diagnoser | Read the code for the likely cause; write the repair brief | No |
-| Reviewer | Read the diff of a passing run (scope, dependencies, removed safeguards) | No: advice; a high-severity note makes the pull request a draft |
+| Reviewer | Read the diff of a passing run (scope, dependencies, removed safeguards) | No: advice. A note has to quote the line it is about, and code looks for that line. A high-severity note makes the pull request a draft, unless a test written for it ran and did not support it |
 | Prover | Write a unit test for a Reviewer's note, with the sentence of the goal it is about | No: code runs the test. Only a test that code saw fail lets the note ask for one repair |
 | Referee | Read a test that failed against the goal alone: does the goal require what it asserts? | It can only set a test aside |
 
