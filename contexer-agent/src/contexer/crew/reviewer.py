@@ -171,13 +171,31 @@ def blocking_notes(notes: Sequence[ReviewNote]) -> list[ReviewNote]:
     return [n for n in notes if n.backed and n.severity != "low" and not n.unfinished]
 
 
+_UNCHECKED = "no program checked it: a person reads it before merging"
+_NOT_HELD = "it does not hold the pull request"
+
+
 def found_by(note: ReviewNote) -> str:
-    """Who stands behind a note, as the report and the pull request say it."""
+    """Who stands behind a note, as the report and the pull request say it.
+
+    For a model's ``high`` note it also says what that means for the pull request: held because no program
+    checked it, or not held because its own test ran and did not support it (``holding_notes``).
+    """
     if note.source != "reviewer":
         return "a program"
     proof = note.proof
+    high = note.severity == "high"
     if proof is None or proof.status in ("unrun", "refused"):
-        return "a model (advice)"
+        return f"a model (advice; {_UNCHECKED})" if high else "a model (advice)"
+    if proof.status == "passed" and high:
+        return f"a model (advice; the test it wrote passed, so the fault it describes was not shown and {_NOT_HELD})"
+    if proof.status == "set_aside" and high:
+        return (
+            "a model (advice; the test it wrote failed, and a second reading found the goal does not require it, "
+            f"so {_NOT_HELD})"
+        )
+    if proof.status == "broken" and high:
+        return f"a model (advice; the test it wrote proved nothing, so {_UNCHECKED})"
     if proof.status == "failed":
         return "a model, and a test it wrote that a program ran and saw fail"
     if proof.status == "still_fails":
@@ -205,8 +223,32 @@ def holds_pull_request(notes: Sequence[ReviewNote]) -> bool:
 
     A project command that did not finish is such a note (``_command_notes``): the project's tests are
     not known to pass, and a person runs them before the pull request is marked ready.
+
+    One kind of high note holds nothing: a model's, whose own test ran and did not support it (``holding_notes``).
     """
-    return any(n.severity == "high" for n in notes)
+    return bool(holding_notes(notes))
+
+
+def contradicted(note: ReviewNote) -> bool:
+    """A model's note whose own test a program ran, and the run did not support the note.
+
+    ``passed``: the test written to show the fault found none. ``set_aside``: it failed, and the goal does
+    not require what it asserts. Either way something ran and the note did not come out of it standing.
+    Only a model's note can be contradicted this way: what a program wrote has no test of its own, and a
+    proof put on one releases nothing.
+    """
+    return note.source == "reviewer" and note.proof is not None and note.proof.status in ("passed", "set_aside")
+
+
+def holding_notes(notes: Sequence[ReviewNote]) -> list[ReviewNote]:
+    """The high notes that keep a pull request a draft: every one but a model's that its own test contradicted.
+
+    In five real reviews (2026-12-02 to -04) three notes stayed ``high`` and held a pull request, two of them
+    wrong: a test that passed changed ``backed`` and never what the note held (#248). A high note nothing
+    checked still holds: it is a model's word, and a person reads it before merging. The severity itself is
+    not rewritten; ``found_by`` says what became of the note.
+    """
+    return [n for n in notes if n.severity == "high" and not contradicted(n)]
 
 
 def reviewer_prompt() -> str:

@@ -141,7 +141,8 @@ async def test_a_note_whose_test_passes_is_advice_and_says_its_test_passed(tmp_p
 
     assert not note.backed and note.proof is not None and note.proof.status == "passed"
     assert blocking_notes([note]) == []
-    assert holds_pull_request([note])  # a high note still holds the pull request, as any high note does
+    # Its own test ran and did not show the fault: the note is still said, and the pull request is ready (#248).
+    assert note.severity == "high" and not holds_pull_request([note])
 
 
 async def test_a_test_that_could_not_be_loaded_proves_nothing(tmp_path: Path, runner: Runner) -> None:
@@ -489,6 +490,25 @@ async def test_a_note_whose_test_passes_costs_no_turn(app: tuple[Path, AppRunner
     [note] = outcome.review
     assert not note.backed and note.proof is not None and note.proof.status == "passed"
     assert not (project / "tests" / "count.proof.test.js").exists()
+
+
+async def test_a_high_note_whose_test_passes_leaves_the_pull_request_ready_and_the_run_says_so(app: tuple[Path, AppRunner]) -> None:
+    project, runner = app
+    events: list[tuple[str, str]] = []
+    model = _script(_opinion(project, severity="high"))
+    agent = RecordingAgent([{"app.js": FIXED_JS}])
+    graph = GraphController(
+        project, agent, RunSettings(max_repair_rounds=2), runner=fast_runner(), model=model,
+        on_event=lambda kind, message: events.append((kind, message)),
+    )  # fmt: skip
+    outcome = await graph.run(contract(project))
+
+    assert outcome.terminal == "succeeded" and len(agent.prompts) == 1
+    [note] = outcome.review
+    assert note.severity == "high" and note.proof is not None and note.proof.status == "passed"
+    assert not holds_pull_request(outcome.review)
+    [said] = [message for kind, message in events if kind == "review"]
+    assert said == "Review: 1 note(s), 0 to fix; 1 high note(s) do not hold the pull request: the test written for each did not support it"
 
 
 async def test_a_repair_that_does_not_make_the_test_pass_leaves_the_note_open_and_drops_the_test(
