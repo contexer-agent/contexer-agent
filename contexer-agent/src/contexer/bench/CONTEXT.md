@@ -17,6 +17,7 @@ plus the tester, repair and reviewer suites and the release gates. Group: Comman
 | `stats.py` | `Rate` with intervals, `compare`, `Spend`: so a result says how sure it is |
 | `measure.py` | `--rows`: one `Row` per run from its run folder (calls, tokens, checks proven); `compare` of two files of rows |
 | `gates.py` | The release gates code can check: the gate benchmark and CI. Run as `python -m contexer.bench.gates` |
+| `diagnoser_cases.py` | The Diagnoser alone: a case per seeded bug and per app with its server stopped; `cases`, `run`, `score` for an agent runner |
 
 ## Inputs
 
@@ -43,4 +44,5 @@ plus the tester, repair and reviewer suites and the release gates. Group: Comman
 
 `tests/test_bench.py`, `tests/test_bench_arms.py`, `tests/test_bench_tester.py`, `tests/test_bench_repair.py`,
 `tests/test_bench_reviewer.py`, `tests/test_bench_stack.py`, `tests/test_bench_sample.py`,
-`tests/test_bench_stats.py`, `tests/test_bench_measure.py`, `tests/test_release_gates.py`. Reference: `bench/README.md`.
+`tests/test_bench_stats.py`, `tests/test_bench_measure.py`, `tests/test_release_gates.py`,
+`tests/test_bench_diagnoser.py`. Reference: `bench/README.md`.
