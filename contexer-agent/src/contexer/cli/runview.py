@@ -497,8 +497,13 @@ class RunView:
         """Take the live block away, for a question to the person or at the end. ``handle`` brings it back."""
         with self._lock:
             if self._live is not None:
+                # Rich's stop only tells its refresh thread to end. Waiting for it means nothing redraws the
+                # block once this returns: the thread never waits for the view (``live_block``), so it cannot hang.
+                refresher = getattr(self._live, "_refresh_thread", None)
                 self._live.stop()
                 self._live = None
+                if refresher is not None and refresher is not threading.current_thread():
+                    refresher.join(timeout=2.0)
 
     def _refresh(self) -> None:
         if self._live is None and self.activity:  # before the first attempt too: drafting and planning take time
