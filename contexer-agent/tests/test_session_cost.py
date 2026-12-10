@@ -131,10 +131,13 @@ def test_a_failure_that_came_back_keeps_its_own_reason() -> None:
 
 @pytest.mark.anyio
 async def test_a_model_cannot_choose_the_session_the_rule_took_away() -> None:
-    model = ScriptedChatModel(submit(move="repair_same_session", reason="It remembers what it tried."))
+    # It insists at every step: each time it is told the move is not allowed now (#247), the corrections run
+    # out, and the rules start fresh.
+    model = ScriptedChatModel(*[submit(move="repair_same_session", reason="It remembers what it tried.")] * 10)
     decision = await triage(_situation(_cost(100_000)), model)
     assert decision.move == "fresh_approach" and decision.source == "rules"
-    assert "not allowed now" in decision.rejected
+    assert "repair_same_session" in decision.rejected
+    assert "'repair_same_session', which is not allowed now" in str(model.seen[1][-1].content)
     task = next(m for m in model.seen[0] if isinstance(m, HumanMessage)).text
     assert "`repair_same_session`" not in task  # the move is not offered ...
     assert "100.0k" in task  # ... and the task says why
