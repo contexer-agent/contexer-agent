@@ -190,6 +190,26 @@ def test_a_step_counts_fresh_input_the_cache_and_output_apart() -> None:
     assert module._step_tokens({"input": 900, "output": 100}) == TokenCounts(input=900, output=100, calls=1)
 
 
+async def test_a_turn_says_its_largest_model_call_and_an_earlier_turns_call_is_not_it(tmp_path: Path) -> None:
+    """Issue 241, step 2: a sum hides one call sent at the full size. Everything sent in it counts, cached or not."""
+    agent = OpenCodeAgent(model="azure/gpt-5.4", start_server=False)
+    fake = _FakeAdapter(tmp_path)
+    fake.parts = [_step_finish("old-finish", 90_000, 500)]
+
+    async def send_prompt(session_id: str, prompt: str, wait: bool, timeout: float) -> OpenCodeExecutionResult:
+        fake.parts.append(_step_finish("first", 1000, 200))
+        fake.parts.append(_step_finish("second", 300, 50, read=26_000))
+        fake.parts.append(_step_finish("third", 700, 900, read=1_000))
+        return OpenCodeExecutionResult(session_id=session_id, status=ExecutionStatus.COMPLETED, response_text="Done.")
+
+    fake.send_prompt = send_prompt  # type: ignore[method-assign]
+    agent._ensure_server = lambda workdir: fake  # type: ignore[method-assign]
+    turn = await agent.run_turn(tmp_path, "Fix the failing checks", session_id="ses_1")
+    assert turn.usage is not None and turn.usage.calls == 3
+    assert turn.largest_call == 26_300  # output is not part of what a call was sent
+    assert TokenCounts(input=300, cache_read=26_000, cache_write=12, output=50).sent == 26_312
+
+
 async def test_a_new_session_is_said_before_the_prompt_is_sent(tmp_path: Path) -> None:
     """Issue 238: a turn that is cut off returns nothing, so the session is said while the turn is under way."""
     agent = OpenCodeAgent(model="azure/gpt-5.4", start_server=False)

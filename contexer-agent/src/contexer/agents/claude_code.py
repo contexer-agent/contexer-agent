@@ -252,6 +252,8 @@ class _StreamState:
             tool_calls=self.tool_calls,
             tokens=None if usage is None else usage.total,
             usage=usage,
+            # A message of the model is one call: the largest of them, by what it was sent.
+            largest_call=max((used.sent for used in self._usage.values()), default=None),
             files_touched=sorted(dict.fromkeys(self.files)),
             permission_denials=denials,
         )

@@ -142,6 +142,20 @@ def test_a_turn_counts_fresh_input_the_cache_output_and_model_calls_apart() -> N
     assert turn.tokens == 18742 == turn.usage.total
 
 
+def test_a_turn_says_its_largest_model_call() -> None:
+    """Issue 241, step 2: the largest of the messages' own counts, cached input and cache writes included."""
+    state = _StreamState(session_id=None)
+    assert state.to_turn(timed_out=True, duration=1.0, returncode=None).largest_call is None  # the stream said nothing
+
+    def assistant(message_id: str, **usage: int) -> dict:
+        return {"type": "assistant", "message": {"id": message_id, "usage": usage, "content": [{"type": "text", "text": "."}]}}
+
+    _handle_event(assistant("msg_1", input_tokens=12, cache_creation_input_tokens=9000, cache_read_input_tokens=0, output_tokens=80), state, None)
+    _handle_event(assistant("msg_2", input_tokens=30, cache_creation_input_tokens=500, cache_read_input_tokens=9000, output_tokens=120), state, None)
+    _handle_event(assistant("msg_3", input_tokens=5, cache_creation_input_tokens=0, cache_read_input_tokens=9000, output_tokens=4000), state, None)
+    assert state.to_turn(timed_out=True, duration=1.0, returncode=None).largest_call == 9530
+
+
 async def test_a_resumed_session_reports_the_turn_and_not_the_session_again(fake_claude: Path, workdir: Path) -> None:
     """The stream and the result's `usage` are the turn's own: a repair turn is not the first one counted again."""
     agent = ClaudeCodeAgent(executable=str(fake_claude))

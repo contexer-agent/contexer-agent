@@ -148,6 +148,7 @@ class OpenCodeAgent(CodingAgentAdapter):
                     duration_seconds=time.monotonic() - started,
                     tool_calls=tools.count,
                     usage=tools.usage,
+                    largest_call=tools.largest,
                     files_touched=sorted(tools.edited),
                 )
             await tools.poll(adapter, session_id, on_progress)  # the calls made since the last poll
@@ -167,6 +168,7 @@ class OpenCodeAgent(CodingAgentAdapter):
                 duration_seconds=time.monotonic() - started,
                 tool_calls=tools.count,
                 usage=tools.usage,
+                largest_call=tools.largest,
             )
         status = {
             ExecutionStatus.COMPLETED: "completed",
@@ -188,6 +190,7 @@ class OpenCodeAgent(CodingAgentAdapter):
             duration_seconds=time.monotonic() - started,
             tool_calls=tools.count,
             usage=tools.usage,
+            largest_call=tools.largest,
             files_touched=[d.file for d in result.diff],
         )
 
@@ -403,6 +406,8 @@ class _ToolWatch:
         self.count = 0
         # The tokens of this turn's model calls so far, by what they are paid as. None: the server has said none yet.
         self.usage: TokenCounts | None = None
+        # The input tokens of the largest of those calls, cached ones included. None: no call has ended yet.
+        self.largest: int | None = None
         self._seen: set[str] = set()
         # Parts and messages the session held before this turn: an earlier turn's, never this one's.
         self._earlier: set[str] = set()
@@ -527,7 +532,9 @@ class _ToolWatch:
                         tell(on_progress, Progress("message", part.text))
                 elif part.type == "step-finish" and part.tokens and key not in self._seen:
                     self._seen.add(key)
-                    self.usage = (self.usage or TokenCounts(calls=0)).plus(_step_tokens(part.tokens))
+                    step = _step_tokens(part.tokens)
+                    self.usage = (self.usage or TokenCounts(calls=0)).plus(step)
+                    self.largest = max(self.largest or 0, step.sent)
         if tuple(held) != self._held:  # a new part, a call that went on, text that grew, a part that ended
             self._held = tuple(held)
             self.heard = time.monotonic()
