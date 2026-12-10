@@ -386,7 +386,7 @@ def test_the_command_writes_a_row_for_each_run_of_the_sample(fixtures: Path, tmp
         ("before", "todo", "count-ignores-done", False),
     ]
     assert all(row.proven == row.checks and row.attempts == 1 and row.coder == Counts() for row in found)
-    assert "before.jsonl" in _words(result.output)
+    assert "before.jsonl" in "".join(result.output.split())  # a narrow terminal wraps the path inside a name
 
 
 def test_lean_is_turned_on_the_way_a_run_turns_it_on(fixtures: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
