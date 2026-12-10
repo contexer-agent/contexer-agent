@@ -16,7 +16,7 @@ Contexer's own model-driven agents and the code that bounds them. Group: Agents
 | `reviewer.py`, `proofs.py` | Reviewer (prescan, project scripts, diff agent); proofs (a model's test run by code) |
 | `quotes.py` | `found_at`: the line a note quotes, looked for in the file by code |
 | `diagnoser.py`, `triage.py` | Diagnoser (fix prompt naming the cause); Triage (next move from `legal_moves`) |
-| `session_cost.py` | `session_choice`: continue the coding session or start fresh, by measured cost |
+| `session_cost.py` | `session_choice`: continue the session or start fresh, by measured cost |
 | `readtools.py` | `project_tools`: `read_file` and `grep`, shared by Diagnoser, Planner, Reviewer and Prover |
 | `context_sources.py`, `dependencies.py` | Issue, instruction-file and intent context; package-registry lookups |
 
@@ -49,5 +49,5 @@ Prompts are in `prompts/`, one file per agent.
 `tests/test_crew_base.py`, `tests/test_agent_check.py`, `tests/test_agent_steps_left.py`, `tests/test_answer_caps.py`,
 `tests/test_budget.py`, `tests/test_tester.py`, `tests/test_challenger.py`, `tests/test_reviewer.py`,
 `tests/test_review_notes.py`, `tests/test_quotes.py`, `tests/test_review_proofs.py`, `tests/test_diagnoser.py`, `tests/test_planner.py`,
-`tests/test_read_tools.py`, `tests/test_reader_marks.py`, `tests/test_reader_prompts.py`,`tests/test_triage.py`, `tests/test_session_cost.py`, `tests/test_intent.py`, `tests/test_context_sources.py`, `tests/test_dependencies.py`,
+`tests/test_read_tools.py`, `tests/test_reader_marks.py`, `tests/test_reader_prompts.py`, `tests/test_triage.py`, `tests/test_session_cost.py`, `tests/test_intent.py`, `tests/test_context_sources.py`, `tests/test_dependencies.py`,
 `tests/test_transcripts.py`, `tests/test_guardrails.py`. Reference: `docs/agentic/architecture.md`.
