@@ -7,7 +7,8 @@ sees the same definition of done.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import re
+from collections.abc import Collection, Sequence
 
 from contexer.contract import Contract
 from contexer.crew.transcript import Masker
@@ -38,16 +39,35 @@ OBSERVED_RULE = (
 
 _MAX_UI_LINES = 25
 _MAX_LOG_LINES = 25
+# One value the browser saw (a text, an exception, a console line), as a repair prompt carries it. The start
+# of it says what is wrong; a whole page or a long stack under every check does not say it better.
+_MAX_SEEN_CHARS = 400
+# A line of a dev server's log that says something went wrong. A log with no such line (requests answered,
+# a rebuild) is left out of a repair prompt whose checks ran: what the browser saw is the evidence.
+_LOG_TROUBLE = re.compile(
+    r"error|exception|traceback|fail|cannot|can't|unable|not found|refused|denied|invalid|warn|panic|fatal|crash"
+    r"|(?-i:\bE[A-Z]{4,}\b)|\b[45]\d\d\b",  # ENOENT, EADDRINUSE; a 4xx or 5xx status
+    re.IGNORECASE,
+)
 
 
-def implement_prompt(contract: Contract, repo: RepositoryContext | None, others: list[Contract]) -> str:
+def implement_prompt(contract: Contract, repo: RepositoryContext | None, others: list[Contract], *, passing: Collection[str] = ()) -> str:
+    """The job. ``passing`` are checks of the contract (their ids) that pass on the code as it is: a repair
+    in a fresh session spells out only the others, and names these where it lists what must keep working."""
+    criteria = [c for c in contract.criteria if c.id not in passing] or contract.criteria
+    left_out = len(contract.criteria) - len(criteria)
+    heading = "Acceptance checks (the approved contract; each 'do:' step and 'expect:' line is executed verbatim):"
+    if left_out:
+        heading = (
+            f"Acceptance checks that do not pass yet (from the approved contract; each 'do:' step and 'expect:' line is "
+            f"executed verbatim; the {left_out} that pass on the code as it is are named further down):"
+        )
     parts = [
         "You are implementing a change in this repository. When you finish, Contexer starts the app and executes "
         "the acceptance checks below in a real browser. Those checks — not your own judgement — decide whether the "
         "work is done.",
         _goal(contract),
-        "Acceptance checks (the approved contract; each 'do:' step and 'expect:' line is executed verbatim):\n"
-        + format_contract(contract.criteria),
+        heading + "\n" + format_contract(criteria),
     ]
     if others:
         parts.append(
@@ -88,22 +108,32 @@ def repair_prompt(
     others: list[Contract] | None = None,
     brief: str = "",
 ) -> str:
+    """What a repair turn is told: the checks that do not pass with what the browser saw, and the names of
+    the ones that do. A continued session has the job already and is not told it again. A fresh one is, with
+    only the checks that do not pass spelled out (issue 241, step 6)."""
     parts: list[str] = []
     if fresh_session:
         # A fresh session has no memory of the earlier turns: restate the job. ``brief`` is the Planner's, for
-        # a second model's first turn: it never read it.
-        parts.append(with_brief(implement_prompt(contract, None, others or []), brief))
+        # a second model's first turn: it never read it. The checks that pass are named below, not spelled out.
+        passing_here = {
+            r.criterion_id for o in result.contracts if o.contract.id == contract.id for r in _results(o.verification) if r.verdict == "verified"
+        }
+        parts.append(with_brief(implement_prompt(contract, None, others or [], passing=passing_here), brief))
         parts.append("Earlier attempts did not pass. Here is what Contexer observed on the current code.")
     else:
         parts.append("Contexer started the app and executed the acceptance checks against your changes.")
     parts.append(OBSERVED_RULE)
 
+    nothing_ran = bool(app_error) or result.decision.outcome == "error"
     if app_error:
         parts.append("The app did not start, so no check could run:\n" + untrusted("app-start", app_error))
     elif result.decision.outcome == "error":
         # The app started but nothing could be checked, e.g. the sign-in flow broke.
         parts.append("No check could run:\n" + untrusted("browser", "\n".join(result.decision.reasons)))
     failing = _failing(result)
+    # What several checks saw alike (one exception on every page, the same page with the button missing) is
+    # said under the first of them, and the others point at it.
+    said: dict[str, str] = {}
     # What this change broke comes first: an earlier approved behaviour that passed before the first turn.
     regressions = result.decision.regressions
     broken = [(cid, r) for cid, r in failing if f"{cid}/{r.criterion_id}" in regressions]
@@ -111,20 +141,20 @@ def repair_prompt(
         named = "\n".join(
             f"- {cid}/{r.criterion_id}: broken in attempt {regressions[f'{cid}/{r.criterion_id}']}" for cid, r in broken
         )
-        observed = "\n\n".join(_bundle(cid, r) for cid, r in broken)
+        observed = "\n\n".join(_bundle(cid, r, said) for cid, r in broken)
         parts.append(
             f"{len(broken)} check(s) of previously approved behaviour passed before your changes and fail now. "
             f"These are regressions. Repair them first, before the new work:\n{named}\n\n" + untrusted("browser", observed)
         )
         failing = [(cid, r) for cid, r in failing if f"{cid}/{r.criterion_id}" not in regressions]
     if failing:
-        observed = "\n\n".join(_bundle(cid, r) for cid, r in failing)
+        observed = "\n\n".join(_bundle(cid, r, said) for cid, r in failing)
         parts.append(f"{len(failing)} check(s) did not pass:\n\n" + untrusted("browser", observed))
     passing = [r.criterion_id for o in result.contracts for r in _results(o.verification) if r.verdict == "verified"]
     if passing:
         parts.append("Already passing (keep them passing): " + ", ".join(passing))
 
-    log = _log_excerpt(result.server_log_tail)
+    log = _log_excerpt(result.server_log_tail, always=nothing_ran)
     if log:
         parts.append("Dev server log (last lines):\n" + untrusted("server-log", log))
     if reverted_from is not None:
@@ -144,7 +174,8 @@ def repair_prompt(
 
 def failure_report(result: RunResult) -> str:
     """The checks that did not pass, with what the browser saw. It quotes the app, so callers treat it as untrusted."""
-    return "\n\n".join(_bundle(cid, r) for cid, r in _failing(result))
+    said: dict[str, str] = {}
+    return "\n\n".join(_bundle(cid, r, said) for cid, r in _failing(result))
 
 
 def restated_prompt(contract: Contract, others: list[Contract], correction: str) -> str:
@@ -189,31 +220,49 @@ def _failing(result: RunResult) -> list[tuple[str, CriterionResult]]:
     return out
 
 
-def _bundle(contract_id: str, result: CriterionResult) -> str:
-    lines = [f"[{contract_id}/{result.criterion_id}] {result.description} — {result.verdict.upper()}"]
+def _bundle(contract_id: str, result: CriterionResult, said: dict[str, str]) -> str:
+    """One check that did not pass: what was expected against what the browser saw.
+
+    ``said`` holds what earlier checks of the same prompt already showed (an error line, the page's
+    controls) with the check that showed it first. A check that saw the same points at that one.
+    """
+    label = f"{contract_id}/{result.criterion_id}"
+    lines = [f"[{label}] {result.description} — {result.verdict.upper()}"]
     check = result.check_result
     if check is None:
-        lines.append(f"  {result.evidence}")
+        lines.append(f"  {_cut(result.evidence)}")
         return "\n".join(lines)
     if check.failed_step:
         lines.append(f"  could not perform {check.failed_step}")
     for o in check.outcomes:
         if not o.passed:
             lines.append(f"  expected: {o.description}")
-            lines.append(f"  actual:   {o.actual}")
-    for err in check.page_errors[:3]:
-        lines.append(f"  uncaught exception: {err}")
-    for err in check.network_errors[:3]:
-        lines.append(f"  request: {err}")
-    for err in check.console_errors[:3]:
-        lines.append(f"  console: {err}")
+            lines.append(f"  actual:   {_cut(o.actual)}")
+    errors = [f"  uncaught exception: {_cut(err)}" for err in check.page_errors[:3]]
+    errors += [f"  request: {_cut(err)}" for err in check.network_errors[:3]]
+    errors += [f"  console: {_cut(err)}" for err in check.console_errors[:3]]
+    shown_by = [said[line] for line in errors if said.get(line, label) != label]
+    lines.extend(line for line in errors if said.setdefault(line, label) == label)
+    if shown_by:
+        lines.append(f"  the same {len(shown_by)} error line(s) as [{shown_by[0]}]")
     lines.extend(check.dialog_lines())
     if check.ui_at_failure and check.blocked:
-        lines.append("  the page offered instead:")
-        lines.extend(f"    {line}" for line in check.ui_at_failure.splitlines()[:_MAX_UI_LINES])
+        offered = [f"    {line}" for line in check.ui_at_failure.splitlines()[:_MAX_UI_LINES]]
+        first = said.setdefault("the page offered:\n" + "\n".join(offered), label)
+        lines.extend(["  the page offered instead:", *offered] if first == label else [f"  the page offered the same as [{first}]"])
     return "\n".join(lines)
 
 
-def _log_excerpt(tail: str) -> str:
+def _cut(seen: str) -> str:
+    """``seen`` at the length a repair prompt carries of one value, saying how much was left out."""
+    if len(seen) <= _MAX_SEEN_CHARS:
+        return seen
+    return f"{seen[:_MAX_SEEN_CHARS].rstrip()}… ({len(seen) - _MAX_SEEN_CHARS} more characters)"
+
+
+def _log_excerpt(tail: str, *, always: bool) -> str:
+    """The end of the dev server's log, when it says something went wrong or (``always``) no check could run."""
     lines = [line for line in tail.splitlines() if line.strip()]
+    if not always and not any(_LOG_TROUBLE.search(line) for line in lines):
+        return ""
     return "\n".join(lines[-_MAX_LOG_LINES:])

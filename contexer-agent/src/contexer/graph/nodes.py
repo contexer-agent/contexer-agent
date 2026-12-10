@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import re
+import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
@@ -71,6 +72,7 @@ from contexer.crew.reviewer import (
     review_repair_prompt,
     settle_proofs,
 )
+from contexer.crew.session_cost import session_choice
 from contexer.crew.transcript import Masker
 from contexer.crew.triage import DEFAULT_MAX_STEPS as DEFAULT_TRIAGE_STEPS
 from contexer.crew.triage import MOVE_LABELS, AttemptView, Situation, TriageDecision, legal_moves, triage
@@ -99,6 +101,7 @@ from contexer.graph.facts import (
     already_failing_line,
     baseline_checks,
     escalation_due,
+    session_cost,
 )
 from contexer.graph.routing import settle
 from contexer.graph.state import CARRIED_SCORE, UNSCORED, LoopState
@@ -429,6 +432,9 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
 
         turn: AgentTurn | None = None
         lost = 0.0  # what a try to continue a cut-off turn cost, when its session could not be continued
+        # How long the session this turn continues had waited: what its first call reads from the cache depends on it.
+        ended = state.get("turn_ended")
+        idle = None if fresh or ended is None else round(max(0.0, time.time() - ended), 1)
         quiet = asyncio.create_task(told.say_when_quiet())
         try:
             if cut is not None and cut.n == n:
@@ -440,6 +446,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         finally:
             quiet.cancel()
         forget_turn(ctx.run.path)  # the turn ended: the record is of a turn under way (a stop never gets here)
+        # The turn's first and last model call, as the adapter reported them on the way (issue 241, step 5).
+        turn = turn.model_copy(update={"first_call": turn.first_call or told.calls.first, "last_call": turn.last_call or told.calls.last})
         cost += lost + (turn.cost_usd or 0.0)
         ctx.spent(cost)  # so the agents that run next see it
         kept = {"session_totals": {**(state.get("session_totals") or {}), **totals.saved()}} if totals is not None else {}
@@ -448,6 +456,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             "turn": turn.model_dump(mode="json"),
             "session_id": turn.session_id or state.get("session_id"),
             "cost_usd": cost,
+            "turn_ended": time.time(),
+            "turn_idle": idle,
             **kept,
         }
 
@@ -465,6 +475,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             kind="implement" if n == 1 else "repair",
             fresh_session=state.get("fresh", True),
             model=ctx.coder(state, n).model,
+            idle_seconds=state.get("turn_idle"),
             agent=turn,
             snapshot=snapshot,
             changed_files=changed,
@@ -486,6 +497,9 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             tokens=turn.tokens,
             # The same tokens by what they are paid as, where the agent says the parts (issue 241).
             usage=turn.usage.model_dump() if turn.usage is not None else None,
+            # The first model call on its own, and how long the session had waited for it: what a cache gave (step 5).
+            first_call=turn.first_call.model_dump() if turn.first_call is not None else None,
+            idle_seconds=attempt.idle_seconds,
         )
         if (turn.status == "timeout" or turn.stopped_early) and changed:
             # The adapter says so (AgentTurn.status, or stopped_early for a turn ended for another reason). The
@@ -827,6 +841,16 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             updates["agents"] = _used(state, "triage", decision, _cost(ctx, decision))
         if decision.rejected:
             ctx.event("strategy", decision.rejected)
+        # Whether the session is worth continuing is code's choice, from what the turns measured, and it is
+        # said with its numbers: when it took the session away from what Triage could choose, and when the
+        # session is continued. Where the rules took its reason as their own, the line below says it.
+        choice = session_choice(situation.session)
+        # Only where the session could have been continued at all: not after a revert, or with no round left.
+        otherwise_legal = "repair_same_session" in legal_moves(situation.model_copy(update={"session": None}))
+        told_already = choice is None or choice.reason == decision.reason
+        if choice is not None and otherwise_legal and not told_already and (choice.fresh or decision.move == "repair_same_session"):
+            kept = situation.session.model_dump() if situation.session is not None else {}
+            ctx.event("strategy", choice.reason, session="fresh" if choice.fresh else "continue", n=n, **kept)
         if decision.source == "model":
             ctx.event("strategy", f"Triage: {MOVE_LABELS[decision.move]}. {decision.reason}", move=decision.move, source="model", n=n)
         elif decision.move != "repair_same_session":
@@ -886,6 +910,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         # The person answered; how the repair continues is the rules' call (they were just asked once).
         repeated = state.get("repeats", {}).get(str(n), [])
         fresh = bool(repeated) or state.get("reverted_from") is not None or not state.get("session_id")
+        costly = session_choice(session_cost(state, time.time()))
+        fresh = fresh or (costly is not None and costly.fresh)
         return {"asked": asked, "answer": str(answer.get("answer") or typed).strip(), "fresh": fresh}
 
     # -- diagnose: write the repair prompt ---------------------------------------------------------
@@ -1390,6 +1416,7 @@ def _situation(ctx: RunContext, state: LoopState) -> Situation:
         budget_left_usd=_budget_left(ctx, budget, state.get("cost_usd", 0.0)),
         best_attempt=state.get("best"),
         has_session=bool(state.get("session_id")),
+        session=session_cost(state, time.time()),
         can_ask=ctx.can_ask,
         asked=state.get("asked", 0),
         findings=findings,

@@ -496,7 +496,8 @@ class _ToolWatch:
         self, adapter: OpenCodeAdapter, session_id: str, on_progress: ProgressFn | None, count: bool = True
     ) -> None:
         running = writing_call = writing_message = thinking = False
-        usage = self.usage
+        # The counts after each model call that ended since the last look: each is said, so a call can be told apart.
+        after_each: list[TokenCounts] = []
         held: list[Any] = []
         for message in await adapter.get_messages(session_id):
             if not count:
@@ -535,6 +536,7 @@ class _ToolWatch:
                     step = _step_tokens(part.tokens)
                     self.usage = (self.usage or TokenCounts(calls=0)).plus(step)
                     self.largest = max(self.largest or 0, step.sent)
+                    after_each.append(self.usage)
         if tuple(held) != self._held:  # a new part, a call that went on, text that grew, a part that ended
             self._held = tuple(held)
             self.heard = time.monotonic()
@@ -552,8 +554,8 @@ class _ToolWatch:
                 tell(on_progress, Progress("idle"))
             elif begun != "tool":  # a running call was passed on as the call itself
                 tell(on_progress, Progress("busy", begun))
-        if self.usage is not None and self.usage != usage:
-            tell(on_progress, Progress("usage", tokens=self.usage.total, usage=self.usage))
+        for so_far in after_each:
+            tell(on_progress, Progress("usage", tokens=so_far.total, usage=so_far))
 
     def _call(self, tool: str, params: dict, running: bool) -> Progress:
         target = next((str(params[k]) for k in _TARGET_KEYS if params.get(k)), "")

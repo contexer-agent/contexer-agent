@@ -544,9 +544,13 @@ before anything starts and says to run `contexer setup`.
 For each failing check: the step that failed, expected against actual, up
 to three exceptions, failed requests to the app and console errors, what
 the page offered when a control was missing, the checks already passing
-("keep these passing"),
-the last lines of the server log, whether an attempt was undone, and which
-failures repeat. With a model, the Diagnoser adds the likely cause and the
+by name ("keep these passing"), whether an attempt was undone, and which
+failures repeat. What several checks saw alike (one exception, the same
+page) is said under the first and pointed at by the others. The last lines
+of the server log are in it when one of them says something went wrong, or
+when no check could run. A session that is continued is not told the job
+again; a fresh one gets the goal, the rules and the checks that do not
+pass in full. With a model, the Diagnoser adds the likely cause and the
 files involved. Secrets typed during sign-in are masked.
 
 ---

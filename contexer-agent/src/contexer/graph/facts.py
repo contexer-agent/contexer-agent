@@ -15,6 +15,7 @@ from contexer.controller.models import Attempt
 from contexer.controller.shared import sig_label, signatures
 from contexer.crew.diagnoser import Failure, Tried
 from contexer.crew.reviewer import CommandRun, command_caveats
+from contexer.crew.session_cost import SessionCost
 from contexer.evidence.test_report import AgentUsage
 from contexer.gate.models import RunResult
 from contexer.graph.context import RunContext
@@ -36,6 +37,32 @@ def left_by_a_stop(state: Mapping[str, Any]) -> str:
     snapshots = state.get("snapshots", {})
     best = state.get("best")
     return snapshots[str(best)] if best is not None and str(best) in snapshots else snapshots["0"]
+
+
+def session_cost(state: LoopState, now: float) -> SessionCost | None:
+    """What continuing the coding agent's session would carry, for the rule in ``crew/session_cost.py``.
+
+    ``now`` is the clock's time in seconds (``time.time``), as ``turn_ended`` in the state is. None when the
+    run has no session, or its agent did not say its model calls apart: then nothing is decided on cost.
+    The session began with the latest attempt that started a fresh one; its first model call is the fixed
+    cost, and what the latest attempt's last call carried and wrote beyond that is the history.
+    """
+    attempts = _attempts(state)
+    if not attempts or not state.get("session_id"):
+        return None
+    began = next((a for a in reversed(attempts) if a.fresh_session), attempts[0])
+    first, last, used = began.agent.first_call, attempts[-1].agent.last_call, attempts[-1].agent.usage
+    if first is None or last is None:
+        return None
+    fixed = first.input + first.cache_read + first.cache_write
+    ended = state.get("turn_ended")
+    return SessionCost(
+        fixed=fixed,
+        history=max(0, last.total - fixed),
+        idle_seconds=None if ended is None else max(0.0, now - ended),
+        # One call says nothing about a cache: its prompt was new. Two or more that read none: there is none.
+        cached=used.cache_read > 0 if used is not None and (used.calls or 0) >= 2 else None,
+    )
 
 
 def escalation_due(state: LoopState, after: int) -> bool:
