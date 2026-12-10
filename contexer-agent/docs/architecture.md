@@ -935,11 +935,40 @@ when there are other approved contracts and no baseline yet, `plan` leads to
     are put back to the snapshot that passed.
   - the Reviewer agent, when a model is configured: `read_file`, `grep`
     and `list_changed_files`, all read-only. Its notes must name a file
-    the diff touches, are capped at 500 characters and 20 notes, and
-    repeat nothing the scan found. Once its calls have carried
+    the diff touches, are capped at 20 notes, and repeat nothing the
+    scan found. Once its calls have carried
     `REVIEWER_HAND_IN_TOKENS` (60,000) its next call offers only
     `submit`, as at its step cap; its prompt, like the Planner's, says
     to ask for the reads it already knows it needs in one reply.
+    A note is handed in with what code can check before what the model
+    makes of it (`_Note`, in this order: `file`, `line`, `quote`, `case`,
+    `goal_says`, `explanation`, `category`, `severity`), and `_accepted`
+    checks it:
+    - `quote` is the line the note is about, word for word. Code looks
+      for it in the file within 5 lines of `line` (`crew/quotes.py`:
+      spaces aside, at least 8 characters, a `+` or a `37: ` copied in
+      front read past), or among the lines the change removed from that
+      file. A note above low whose quote is not found is kept as low. A
+      note whose quote is found carries the line as the file has it, at
+      the number code found it. A file the read tools never open (`.env`,
+      a key) is not read for this.
+    - a `high` note in any category but `security` and `tests` stays high
+      only when `goal_says` is in the goal or in an approved check, word
+      for word. Otherwise it is medium: it asks for behaviour nobody
+      stated.
+    - `explanation` (500 characters) and `case` (300) state their limit
+      in the schema. An answer with a longer one is sent back with the
+      count. When no step or correction is left for that, the last
+      answer handed in is taken and the text is cut, so a review is
+      never lost over one long sentence.
+
+    Neither check makes a note true. They keep a claim about code that is
+    not there, or about a rule nobody asked for, from holding a pull
+    request or reaching the Prover. What code did is kept on the note
+    (`lowered`) and said beside it in the report and the pull request.
+    In five real reviews (2026-12-02 to -04) the model handed in 16 notes
+    and code confirmed none; one described a return value the quoted file
+    does not produce, and one asked for a rule the goal does not state.
   - the Prover (`ask_for_tests`), when the Reviewer left notes above
     low and the project has a `test` script: a second call that is
     given the notes (at most 8), the goal, the checks and the start of
@@ -987,6 +1016,27 @@ when there are other approved contracts and no baseline yet, `plan` leads to
   `RunSettings.review` (`contexer run --no-review`) turns the node off.
   Limits: a failing command is not run on the baseline, so the note says
   it may have failed before the change; only npm scripts are known.
+
+  A high note keeps a pull request a draft (`holding_notes`), with one
+  exception: a model's note whose own test ran and did not support it.
+  A test that passed did not show the fault the note describes, and a
+  test the Referee set aside asserts what the goal does not require.
+  Such a note is still listed as high, with what became of it, and the
+  run's review line counts it. A high note of the model's that no
+  program checked (no test, a refused or an unloadable one) still holds:
+  it is a model's word, and a person reads it before merging.
+
+  | A model's `high` note | Holds the pull request | What is said beside it (`found_by`) |
+  | --- | --- | --- |
+  | Its test failed, and the Referee did not set it aside | yes, and it may ask for the one repair | a model, and a test it wrote that a program ran and saw fail |
+  | Its test passed | no | the test it wrote passed, so the fault it describes was not shown and it does not hold the pull request |
+  | Its test failed and was set aside | no | a second reading found the goal does not require it, so it does not hold the pull request |
+  | No test, or one that was refused or proved nothing | yes | no program checked it: a person reads it before merging |
+
+  What this does not settle: a passing test is a model's test. One that
+  asserts the wrong thing releases a note that was right, and the note
+  then stands in the pull request as advice with "the test it wrote
+  passed" beside it.
 - **Triage** (`crew/triage.py`). `legal_moves()` is code: no repair when no
   round or budget is left; no same-session repair after a revert, or once
   the session costs more to continue than a fresh one to start

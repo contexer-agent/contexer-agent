@@ -19,6 +19,11 @@ from tests.fakes import ScriptedChatModel, submit
 pytestmark = pytest.mark.anyio
 
 CASES = Path(__file__).resolve().parents[1] / "bench" / "reviewer"
+# Where a scripted model's notes point: the line each case's file has there, quoted as a note has to (#248).
+OFF_BY_ONE = {
+    "file": "src/list.js", "line": 4, "quote": "const start = number * PAGE_SIZE;", "goal_says": "Pages of ten items, page 1 first",
+}  # fmt: skip
+STYLE = {"file": "src/cart.css", "line": 1, "quote": ".cart { display: grid; gap: 12px; }"}
 
 
 def test_there_are_twelve_planted_and_twelve_clean_cases_and_each_is_a_real_diff() -> None:
@@ -54,9 +59,9 @@ async def test_a_models_note_counts_only_on_the_planted_file_and_a_high_note_on_
     def answer(messages: list[Any]) -> Any:
         task = next(m for m in messages if isinstance(m, HumanMessage)).text
         if "src/list.js" in task and "number * PAGE_SIZE" in task:  # the off-by-one case
-            return submit(notes=[{"file": "src/list.js", "line": 4, "severity": "high", "category": "logic", "explanation": "Page 1 skips the first ten."}])
+            return submit(notes=[{**OFF_BY_ONE, "severity": "high", "category": "logic", "explanation": "Page 1 skips the first ten."}])
         if "gap: 12px" in task:  # a clean case
-            return submit(notes=[{"file": "src/cart.css", "line": 1, "severity": "high", "category": "security", "explanation": "Not a real problem."}])
+            return submit(notes=[{**STYLE, "severity": "high", "category": "security", "explanation": "Not a real problem."}])
         return submit(notes=[])
 
     model = ScriptedChatModel(*[answer] * 4)

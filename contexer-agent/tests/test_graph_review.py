@@ -117,7 +117,10 @@ async def test_the_review_can_be_turned_off(project: Path) -> None:
 
 
 async def test_the_models_notes_are_recorded_and_never_start_a_repair(project: Path) -> None:
-    opinion = {"file": "app.js", "line": 3, "severity": "high", "category": "security", "explanation": "innerHTML is fed user text."}
+    opinion = {
+        "file": "app.js", "line": 1, "quote": "const tasks = [];", "severity": "high", "category": "security",
+        "explanation": "innerHTML is fed user text.",
+    }  # fmt: skip
     model = AgentScript(reviewer=[submit(notes=[opinion])])
     # A real change: on a checkout without line-ending conversion GOOD_JS alone is no diff, and nothing is reviewed.
     agent = RecordingAgent([{"app.js": GOOD_JS + "// tidied\n"}])
@@ -126,6 +129,10 @@ async def test_the_models_notes_are_recorded_and_never_start_a_repair(project: P
     assert outcome.terminal == "succeeded" and len(agent.prompts) == 1
     [note] = outcome.review
     assert note.source == "reviewer" and not note.backed and note.explanation == opinion["explanation"]
+    # The line the note quotes is kept with it, as code found it, in run.json and in the report (#248).
+    saved = json.loads((Path(outcome.run_dir) / "run.json").read_text(encoding="utf-8"))
+    assert [(row["quote"], row["quote_removed"], row["case"]) for row in saved["review"]] == [("const tasks = [];", False, "")]
+    assert "Line: <code>const tasks = [];</code>" in (Path(outcome.run_dir) / "report.html").read_text(encoding="utf-8")
     assert [a.agent for a in outcome.agents] == ["planner", "reviewer"]  # the brief before the turn, the review after it
     assert (Path(outcome.run_dir) / "agents" / "reviewer.jsonl").is_file()
 

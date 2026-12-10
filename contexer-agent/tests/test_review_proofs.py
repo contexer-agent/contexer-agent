@@ -46,6 +46,9 @@ def _note(**over: Any) -> dict[str, Any]:
     note = {
         "file": "src/total.js",
         "line": 1,
+        # What a note has to show since #248: the line it is about, and for a high one the goal's sentence.
+        "quote": "export const total = (lines) => lines[0];",
+        "goal_says": "The total is the sum of every line.",
         "severity": "medium",
         "category": "logic",
         "explanation": "total returns the first line, not the sum.",
@@ -221,7 +224,9 @@ async def test_a_project_with_no_test_script_proves_no_note(
 
 
 async def test_three_tests_are_run_for_one_review_and_no_more(tmp_path: Path, runner: Runner) -> None:
-    notes = [_note(line=n, test_file=f"src/p{n}.test.js") for n in range(1, 6)]
+    # Five notes on the one line the file has: a second note on a line in the same category is the first one again.
+    kinds = ["logic", "security", "tests", "other", "debug"]
+    notes = [_note(category=kind, test_file=f"src/p{n}.test.js") for n, kind in enumerate(kinds, 1)]
     found = await _review(_project(tmp_path), *notes)
 
     assert len(runner.ran) == 3
@@ -402,7 +407,8 @@ async def test_a_real_test_script_runs_only_the_test_it_is_given(
     (project / "src" / "total.js").write_text(
         "export const total = (lines) => lines.reduce((a, b) => a + b, 0);\n", encoding="utf-8"
     )
-    [note] = await _review(project, _note(test_code=code))
+    # The file is another one now, so the note quotes the line that is there (#248): a quote of the old line is not found.
+    [note] = await _review(project, _note(test_code=code, quote="export const total = (lines) => lines.reduce((a, b) => a + b, 0);"))
     assert note.proof is not None and note.proof.status == "passed" and not note.backed
 
 
@@ -449,7 +455,8 @@ def app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, AppRunne
 def _opinion(project: Path, **over: Any) -> dict[str, Any]:
     goal = contract(project).goal
     note = {
-        "file": "app.js", "line": 3, "severity": "medium", "category": "logic", "explanation": "The count leaves out the done ones.",
+        "file": "app.js", "line": 3, "quote": "const tasks = [];", "goal_says": goal.strip().splitlines()[0].strip(),
+        "severity": "medium", "category": "logic", "explanation": "The count leaves out the done ones.",
         "test_file": "tests/count.proof.test.js", "test_code": PROOF, "goal_quote": goal.strip().splitlines()[0].strip(),
     }  # fmt: skip
     return {**note, **over}

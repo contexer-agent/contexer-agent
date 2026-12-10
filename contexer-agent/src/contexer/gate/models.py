@@ -161,6 +161,11 @@ class ReviewRow(BaseModel):
     backed: bool = False
     # Who stands behind it, in words (crew/reviewer.py: found_by). '' in a run.json older than this field.
     found_by: str = ""
+    # For a model's note: the line it quotes as code found it (in the file, or among the lines the change
+    # removed), and the input it names in its own words. '' when there is none, and in an older run.json.
+    quote: str = ""
+    quote_removed: bool = False
+    case: str = ""
 
 
 class CommandRow(BaseModel):
