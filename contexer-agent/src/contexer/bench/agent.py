@@ -40,6 +40,7 @@ from contexer.bench.stats import Rate, Spend, sentence
 
 # The agents that have cases, and the module that holds them.
 SUITES: dict[str, str] = {
+    "diagnoser": "contexer.bench.diagnoser_cases",
     "intent": "contexer.bench.intent_cases",
     "triage": "contexer.bench.triage_cases",
 }

@@ -115,7 +115,12 @@ def after_ask_user(state: LoopState) -> str:
 
 
 def after_diagnose(state: LoopState) -> str:
-    return "finalize" if _ended(state) else "coder_turn"
+    if _ended(state):
+        return "finalize"
+    # The failing checks passed when they were replayed (the cause was not in the code): the attempt is scored
+    # again on what stands, and no coding turn is spent. `score` and the gate decide what that is worth.
+    replayed = state.get("replay_passed")
+    return "score" if replayed is not None and replayed == state.get("n") else "coder_turn"
 
 
 EDGES: dict[str, Callable[[LoopState], str]] = {
@@ -148,7 +153,7 @@ TARGETS: dict[str, tuple[str, ...]] = {
     "review": ("coder_turn", "finalize"),
     "triage": ("diagnose", "ask_user", "intent", "finalize"),
     "ask_user": ("diagnose", "intent", "finalize"),
-    "diagnose": ("coder_turn", "finalize"),
+    "diagnose": ("coder_turn", "score", "finalize"),
 }
 
 

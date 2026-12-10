@@ -811,7 +811,8 @@ intent → approve → coder_turn → guard_snapshot → ensure_app → test →
 Before the first turn, `approve` leads to `plan` and `plan` to `coder_turn`;
 when there are other approved contracts and no baseline yet, `plan` leads to
 `baseline` first. Checks approved again after work began go from `approve` straight to
-`coder_turn`.
+`coder_turn`. `diagnose` leads to `score` and not to `coder_turn` when the failing checks
+passed on the replay it makes for a cause that is not in the code (`replay_passed` in the state).
 
 | Node | Does | Asks a model |
 | --- | --- | --- |
@@ -827,7 +828,7 @@ when there are other approved contracts and no baseline yet, `plan` leads to
 | `review` | Reads the diff of an attempt that passed: a scan, the project's own commands, the Reviewer. May ask for one repair; cannot fail the run | The Reviewer, the Prover and the Referee, when a model is configured |
 | `triage` | Chooses the next move among the legal ones | Triage, when a model is configured; otherwise the 0.4 rules |
 | `ask_user` | Waits for a person's answer to Triage's question | No |
-| `diagnose` | Writes the repair prompt from the browser's evidence; adds the Diagnoser's brief as a marked lead | The Diagnoser, when a model is configured |
+| `diagnose` | Writes the repair prompt from the browser's evidence; adds the Diagnoser's brief as a marked lead. When the brief says the cause is not in the code, restarts the app and replays the failing checks first: if they pass, it leads back to `score` and no coding turn is spent | The Diagnoser, when a model is configured |
 | `finalize` | Restores the best attempt, writes the evidence, settles the outcome | No |
 
 - **State and context.** `state.py: LoopState` is plain data (ids, attempts,
@@ -1887,14 +1888,39 @@ flowchart LR
   literal search with no match whose pattern holds `|`, `\(`, `.*` or `[` adds that it
   was searched as literal text and that `regex` true asks for a regular expression. The
   Planner, the Reviewer and the Prover use the same two
-  tools, so this holds for all four. Its
-  `RepairBrief` adds the likely cause (labelled a hypothesis), the files,
-  the instruction and what must keep working. With no brief the prompt is
-  still complete. In a run, each lead is kept in the state (`leads`), and the next
+  tools, so this holds for all four. Its task holds what code has (#250): each
+  failure with up to three failed requests and three console errors, the attempt
+  that broke a check which passed before the change, and the names of the checks
+  that pass now (40 at most). Its
+  `RepairBrief` is written in this order: `evidence` (file, line and a quote), `found`
+  (`code`, `not_in_code` or `unknown`), then the likely cause (labelled a hypothesis),
+  the files, the instruction and what must keep working. `validated_brief` keeps a
+  quote only when `crew/proofs.py: quoted_in` finds it in the file it names, puts it on
+  the line it found it on, and keeps five at most; it keeps a cause, an instruction and
+  `keep_working` only when `found` is `code`, and a brief with neither is `unknown`
+  whatever it says. In a repair prompt (`brief_section`) a cause comes with up to three
+  of its quotes, marked as the files' text, and up to four lines of what the fix must
+  not break; a brief that found no cause gives the files its `read_file` calls opened
+  and no "Likely cause" or "Suggested change". With no brief the prompt is
+  still complete.
+  **A cause that is not in the code** (`graph/nodes.py: _replay_after_restart`). One
+  real diagnosis read the route, the query and the page, found nothing wrong, and was
+  right: the dev server had answered 500. The run printed that as a likely cause and
+  paid for a coding turn that changed no file. On `not_in_code` the `diagnose` node
+  now restarts the dev server (only one Contexer started) and replays the failing
+  checks once, alone and then with every check in order, with no second try, as the
+  `test` node does for an earlier contract's check. When each passes both times and
+  the gate, deciding again, says pass, the verdicts are kept as flaky, the node leads
+  back to `score`, and no coding turn is spent. Otherwise the attempt's result is left
+  as it was and the repair prompt says what the replay showed. The brief only asks for
+  the replay: once for an attempt, not after a revert, and what the checks do decides.
+  In a run, each lead is kept in the state (`leads`), and the next
   diagnosis is shown every earlier lead with the files the attempt after it changed
-  and the checks that then passed, broke or kept failing (`graph/nodes.py: _tried`);
+  and the checks that then passed, broke or kept failing (`graph/facts.py: _tried`);
   the prompt tells the Diagnoser to say when its lead repeats one of them. Nothing in
-  code compares the leads.
+  code compares the leads. A fresh coding session gets the latest three of them in its
+  repair prompt, each cause and instruction cut to 220 characters
+  (`tried_for_fresh_session`); a continued session remembers them and is not told.
 - **Planner** (`crew/planner.py`). Runs once before the first coding turn,
   in the `plan` node, with the Diagnoser's two tools and nothing else. It
   is given the goal, the approved checks as `format_contract` prints them,

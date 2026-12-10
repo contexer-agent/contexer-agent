@@ -15,7 +15,14 @@ import pytest
 
 from contexer.contract import Contract, ContractStore
 from contexer.controller.prompts import OBSERVED_RULE, RULES, failure_report, masked_for_agent, repair_prompt
-from contexer.crew.diagnoser import MODEL_WRITTEN_NOTE, RepairBrief, brief_section
+from contexer.crew.diagnoser import (
+    MODEL_WRITTEN_NOTE,
+    Evidence,
+    RepairBrief,
+    Tried,
+    brief_section,
+    tried_for_fresh_session,
+)
 from contexer.gate.models import ContractOutcome, GateDecision, RunResult
 from contexer.verification.checks import MASK, CheckResult, ExpectationOutcome
 from contexer.verification.models import CriterionResult, VerificationResult
@@ -213,6 +220,52 @@ def test_a_secret_the_page_showed_is_still_masked_and_quoted() -> None:
 def test_triage_reads_the_same_failures_without_the_repeats() -> None:
     report = failure_report(three_blocked())
     assert report.count('button "Add task"') == 1 and report.count("could not perform step 2") == 3
+
+
+# -- what a lead and the earlier leads add (issue 250) ---------------------------------------------------
+
+LEAD_WITH_ITS_LINES = BRIEF.model_copy(
+    update={
+        "evidence": [Evidence(file="app.js", line=33, quote="const left = tasks.length;")],
+        "keep_working": ["Deleting a task still lowers the count", "Adding a task raises the count"],
+    }
+)
+TRIED = [
+    Tried(attempt=2, cause=BRIEF.cause, instruction=BRIEF.instruction, changed_files=["app.js"], still_failing=[f"{CONTRACT_ID}/complete-decrements"])
+]
+
+
+def test_a_fresh_session_is_told_what_was_tried_and_a_continued_one_is_not() -> None:
+    told = tried_for_fresh_session(TRIED)
+    fresh = repair_prompt(todo(), one_refuted(), repeated=[], reverted_from=None, fresh_session=True, tried=told)
+
+    order = ["Earlier attempts did not pass", "The lead after attempt 1", "Attempt 2 changed: app.js", "Here is what Contexer observed", "expected:"]
+    assert [fresh.index(part) for part in order] == sorted(fresh.index(part) for part in order)
+    assert BRIEF.cause in fresh and f"Still failing: {CONTRACT_ID}/complete-decrements" in fresh
+    # The session that is continued has its own memory of the leads: it is not sent them again.
+    continued = repair_prompt(todo(), one_refuted(), repeated=[], reverted_from=None, fresh_session=False, tried=told)
+    assert "The lead after attempt 1" not in continued and BRIEF.cause not in continued
+    # With no earlier lead the sentence is the one it was.
+    assert "Earlier attempts did not pass. Here is what Contexer observed on the current code." in _prompt(one_refuted(), fresh=True)
+
+
+def test_what_a_lead_and_the_earlier_leads_add_to_a_repair_prompt_is_capped() -> None:
+    plain = len(brief_section(BRIEF))
+    usual = len(brief_section(LEAD_WITH_ITS_LINES)) - plain
+    most_brief = BRIEF.model_copy(
+        update={
+            "evidence": [Evidence(file="src/components/list.js", line=1000 + n, quote="q" * 160) for n in range(5)],
+            "keep_working": ["k" * 200] * 8,
+        }
+    )
+    most = len(brief_section(most_brief)) - plain
+    long_leads = [Tried(attempt=n, cause="c" * 800, instruction="i" * 1500, changed_files=[f"src/file-{k}.js" for k in range(12)]) for n in range(2, 9)]
+    told = len(tried_for_fresh_session(long_leads))
+
+    assert usual <= 350, usual  # one quoted line and two neighbours of the fix
+    assert most <= 1300, most  # three quotes and four neighbours, each cut, however many were handed in
+    assert told <= 2500, told  # the latest three leads, each cut
+    assert len(tried_for_fresh_session(TRIED)) <= 700
 
 
 # -- how long it is ------------------------------------------------------------------------------------

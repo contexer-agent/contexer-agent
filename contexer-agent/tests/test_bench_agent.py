@@ -144,7 +144,9 @@ async def test_a_scorer_may_answer_with_a_bare_number_and_a_score_stays_between_
 
 
 def test_a_suite_is_three_plain_functions_of_a_module_and_an_unknown_agent_is_refused() -> None:
-    assert set(SUITES) >= {"triage", "intent"}
+    assert set(SUITES) >= {"triage", "intent", "diagnoser"}
+    diagnoser = suite("diagnoser")  # its cases are read from the fixture apps, as the runner hands them
+    assert {case.name for case in diagnoser.cases(FIXTURES)} >= {"todo/count-ignores-done"}
     found = suite("triage")
     assert (found.agent, found.run, found.score) == ("triage", triage_cases.run, triage_cases.score)
     with pytest.raises(ValueError, match="no cases for an agent named 'nobody'.*intent.*triage"):

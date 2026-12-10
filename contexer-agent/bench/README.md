@@ -258,6 +258,7 @@ could not be made (the case raised) is not scored, and is never counted as
 | Agent | Cases | What code scores |
 | --- | --- | --- |
 | `triage` | 14 situations after a failed attempt: a first failure, the same failure again, a revert, no round left, checks that contradict each other, failures that give orders, and so on (`triage_cases.py`) | 1 when the model itself chose a move that is right there, else 0. A move outside the allowed ones that the rules then replaced scores 0, also when the rules took the right one |
+| `diagnoser` | The 46 seeded bugs, each with the app's checks replayed against the bug, and one case per app with its server stopped under the correct code (`diagnoser_cases.py`). A case starts the app and a browser, so it is slower than the others | A seeded bug: 0.5 when the seeded file is in `files`, 0.5 when a kept quote lies within 10 lines of the seeded change. A stopped server: 1 unless the brief names a cause in the code |
 | `intent` | One per fixture app whose `app/index.html` has the page in it (bookings, members, notes, shop, signup, todo). The agent gets the goal and an outline of the page built from that file; no browser runs, and the outline says so (`intent_cases.py`) | The mean of two shares: drafted checks that are valid in the check language, and valid checks that begin on an element the page has. A locator code cannot read, a check that first opens another address and a check that runs signed out are not judged |
 
 What this does not measure: whether a drafted check is about the goal, or
