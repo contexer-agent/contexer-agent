@@ -495,6 +495,16 @@ def test_a_review_with_a_high_note_and_a_revert_to_nothing_are_warnings() -> Non
     assert not _informational(RunEvent("revert", "No attempt produced a working app; restored the project as it was.", {}, 1.0))
 
 
+def test_the_choice_to_continue_a_session_or_start_a_fresh_one_is_information_not_a_warning() -> None:
+    """Seen in a live run: every repair printed "warning: Continuing the session: ...", the run working as designed."""
+    from contexer.cli.runview import _informational
+
+    said = "Continuing the session: its history (1.2k tokens) is small next to a request's own 8.0k."
+    assert _informational(RunEvent("strategy", said, {"session": "continue", "n": 2, "fixed": 8000, "history": 1200}, 1.0))
+    assert _informational(RunEvent("strategy", "The next repair starts a fresh session.", {"session": "fresh", "n": 2}, 1.0))
+    assert not _informational(RunEvent("strategy", "The Planner did not finish (timeout).", {}, 1.0))
+
+
 def test_the_fix_prompt_and_the_findings_of_contexer_test_print_control_characters_as_stand_ins(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from contexer.cli.test_cli import render_test_result
     from contexer.evidence.test_report import ConfirmedFinding, ExplorationResult

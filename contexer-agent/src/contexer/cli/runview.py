@@ -548,15 +548,15 @@ def _inert(value: Any) -> Any:
 def _informational(event: RunEvent) -> bool:
     """Whether a decision of the run is information, not something a person must look at.
 
-    A review's count of notes, a revert to a better attempt, the context that was read and the move
-    triage chose are the run working as designed. Any other ``strategy`` line says something did not
+    A review's count of notes, a revert to a better attempt, the context that was read, the move triage
+    chose and whether a repair continues the session are the run working as designed. Any other ``strategy`` line says something did not
     finish or is not known (an agent that stopped, checks that were already failing): those stay warnings.
     """
     if event.kind == "review":  # a repair it asks for is the run working; a high-severity note is for a person
         return not event.data.get("high")
     if event.kind == "revert":  # back to a better attempt is the run working; back to nothing is not
         return not event.message.startswith("No attempt")
-    return "move" in event.data or "sources" in event.data
+    return "move" in event.data or "sources" in event.data or "session" in event.data
 
 
 def _command_line(data: dict[str, Any]) -> str:
