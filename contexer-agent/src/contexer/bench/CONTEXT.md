@@ -15,6 +15,7 @@ plus the tester, repair and reviewer suites and the release gates. Group: Comman
 | `stack.py` | `--stack N`: several seeded bugs laid on the good app at once |
 | `sample.py` | `--sample N`: a fixed part of a suite, the same every time |
 | `stats.py` | `Rate` with intervals, `compare`, `Spend`: so a result says how sure it is |
+| `measure.py` | `--rows`: one `Row` per run from its run folder (calls, tokens, checks proven); `compare` of two files of rows |
 | `gates.py` | The release gates code can check: the gate benchmark and CI. Run as `python -m contexer.bench.gates` |
 
 ## Inputs
@@ -26,6 +27,7 @@ plus the tester, repair and reviewer suites and the release gates. Group: Comman
 ## Outputs
 
 - `cli/bench_cli.py` runs the suites and renders them; results are kept under `bench/` (`bench/RESULTS.md`).
+- `cli/measure_cli.py` (`contexer runs row`, `runs compare`) reads and compares the rows of `measure.py`.
 - The release workflow runs `gates.py` on the tagged commit and publishes only if it exits 0.
 
 ## Rules
@@ -34,10 +36,11 @@ plus the tester, repair and reviewer suites and the release gates. Group: Comman
 - A contract that fails on the good app is broken: the app is reported as invalid, not scored.
 - A false failure is any outcome but a pass on good or benign code. Only a refuted proven check is caught.
 - `gates.py` does not stand in for the model suites; it lists them so their absence is not read as a pass.
+- A cell nobody recorded is empty, never zero, and fewer checks proven is never called a saving (`measure.py`).
 - Tests need no network and no model: use the stub tester and the scripted agent.
 
 ## Tests
 
 `tests/test_bench.py`, `tests/test_bench_arms.py`, `tests/test_bench_tester.py`, `tests/test_bench_repair.py`,
 `tests/test_bench_reviewer.py`, `tests/test_bench_stack.py`, `tests/test_bench_sample.py`,
-`tests/test_bench_stats.py`, `tests/test_release_gates.py`. Reference: `bench/README.md`.
+`tests/test_bench_stats.py`, `tests/test_bench_measure.py`, `tests/test_release_gates.py`. Reference: `bench/README.md`.

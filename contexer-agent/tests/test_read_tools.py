@@ -129,6 +129,19 @@ def test_counting_what_was_left_out_is_bounded_too(tmp_path: Path, asked: dict[s
     assert len(answer) == 21 and f"at least {readtools._MAX_COUNTED:,} more" in answer[-1]
 
 
+def test_a_regular_expression_gets_its_whole_limit_however_long_its_process_takes_to_start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Seen on a laptop running three test processes at once: `tot.l` answered "ran into the limit of 2 seconds".
+
+    The search runs in a process of its own, and starting Python under load took most of the limit. What
+    the limit is for is the search: a pattern that never ends. Starting the process is not counted.
+    """
+    (tmp_path / "app.js").write_text("const total = 1;\n", encoding="utf-8")
+    slow_start = "import time\ntime.sleep(2.5)\n"  # longer than the whole limit, before the search begins
+    monkeypatch.setattr(readtools, "_REGEX_CHILD", slow_start + readtools._REGEX_CHILD)
+
+    assert _tool(tmp_path, "grep").invoke({"pattern": "tot.l", "regex": True}) == "app.js:1: const total = 1;"
+
+
 def test_the_tools_say_in_their_descriptions_what_a_caller_gets_by_default(tmp_path: Path) -> None:
     read, grep = project_tools(tmp_path)
 

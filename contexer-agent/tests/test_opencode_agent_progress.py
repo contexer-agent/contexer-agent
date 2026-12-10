@@ -139,6 +139,20 @@ async def test_a_watcher_follows_the_model_from_its_first_thought_to_its_tokens(
     assert watch.count == 2 and watch.usage is not None and watch.usage.total == 3000
 
 
+async def test_two_model_calls_between_two_looks_are_said_one_by_one(tmp_path: Path) -> None:
+    """The run keeps a turn's first model call (issue 241, step 5): it can only when each call is reported."""
+    import contexer.agents.opencode_agent as module
+
+    session, seen = _Session(), []
+    watch = module._ToolWatch(tmp_path)
+    session.parts = [_step_finish("f1", 26_000, 100), _step_finish("f2", 1_000, 200, read=26_000)]
+    await watch.poll(session, "ses_1", TurnWatcher(seen.append))  # type: ignore[arg-type]
+    assert seen == [
+        Progress("usage", tokens=26_100, usage=TokenCounts(input=26_000, output=100, calls=1)),
+        Progress("usage", tokens=53_300, usage=TokenCounts(input=27_000, cache_read=26_000, output=300, calls=2)),
+    ]
+
+
 async def test_a_patch_names_the_files_it_changes(tmp_path: Path) -> None:
     """Models of the gpt-5 family edit with `apply_patch`, whose input is one patch text and no path: seen live
     on 2026-12-05 as a bare "Edit" with no file and "0 files" until the turn ended."""
@@ -188,6 +202,26 @@ def test_a_step_counts_fresh_input_the_cache_and_output_apart() -> None:
     assert counts == TokenCounts(input=764, cache_read=26620, cache_write=12, output=191, calls=1)
     assert counts.total == 764 + 151 + 40 + 26620 + 12
     assert module._step_tokens({"input": 900, "output": 100}) == TokenCounts(input=900, output=100, calls=1)
+
+
+async def test_a_turn_says_its_largest_model_call_and_an_earlier_turns_call_is_not_it(tmp_path: Path) -> None:
+    """Issue 241, step 2: a sum hides one call sent at the full size. Everything sent in it counts, cached or not."""
+    agent = OpenCodeAgent(model="azure/gpt-5.4", start_server=False)
+    fake = _FakeAdapter(tmp_path)
+    fake.parts = [_step_finish("old-finish", 90_000, 500)]
+
+    async def send_prompt(session_id: str, prompt: str, wait: bool, timeout: float) -> OpenCodeExecutionResult:
+        fake.parts.append(_step_finish("first", 1000, 200))
+        fake.parts.append(_step_finish("second", 300, 50, read=26_000))
+        fake.parts.append(_step_finish("third", 700, 900, read=1_000))
+        return OpenCodeExecutionResult(session_id=session_id, status=ExecutionStatus.COMPLETED, response_text="Done.")
+
+    fake.send_prompt = send_prompt  # type: ignore[method-assign]
+    agent._ensure_server = lambda workdir: fake  # type: ignore[method-assign]
+    turn = await agent.run_turn(tmp_path, "Fix the failing checks", session_id="ses_1")
+    assert turn.usage is not None and turn.usage.calls == 3
+    assert turn.largest_call == 26_300  # output is not part of what a call was sent
+    assert TokenCounts(input=300, cache_read=26_000, cache_write=12, output=50).sent == 26_312
 
 
 async def test_a_new_session_is_said_before_the_prompt_is_sent(tmp_path: Path) -> None:

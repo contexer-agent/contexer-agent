@@ -98,6 +98,21 @@ def bench(
         min=1,
         help="Repair suite, --arm ladder: repairs in a row that do not help before the switch (default: as contexer run decides).",
     ),
+    lean: bool = typer.Option(
+        False,
+        "--lean",
+        help="Repair suite: lean coding turns, as `contexer run --lean` makes them (the agent goes without what the turn cannot use).",
+    ),
+    rows: Path | None = typer.Option(
+        None,
+        "--rows",
+        help="Repair suite: write one row per run to this file (JSON Lines): model calls, fresh and cached input, output and "
+        "the largest call of the coding agent and of each of Contexer's agents, attempts, checks proven. "
+        "`contexer runs compare` sets two such files side by side.",
+    ),
+    label: str | None = typer.Option(
+        None, "--label", help="With --rows: the name of what is measured, kept in every row (default: lean, or not lean)."
+    ),
 ) -> None:
     """Run the seeded-bug benchmark against every fixture app."""
     console = Console()
@@ -114,6 +129,10 @@ def bench(
         raise typer.BadParameter("--stack belongs to the repair suite", param_hint="--stack")
     if suite != "repair" and (arm or escalate_model or escalate_after):
         raise typer.BadParameter("--arm, --escalate-model and --escalate-after belong to the repair suite", param_hint="--arm")
+    if suite != "repair" and (lean or rows is not None or label is not None):
+        raise typer.BadParameter("--lean, --rows and --label belong to the repair suite (--suite repair)", param_hint="--rows")
+    if label is not None and rows is None:
+        raise typer.BadParameter("--label names the rows that --rows writes: add --rows FILE", param_hint="--label")
     root = fixtures or _default_fixtures()
     if not root.is_dir():
         raise typer.BadParameter(
@@ -140,6 +159,7 @@ def bench(
             console, root, app, out, agent, model, bug, limit, rounds, repair_only, repeats or 1, earlier, sample,
             _Arm(arm, escalate_model, escalate_after),
             stack,
+            _Measure(lean, rows, label),
         )  # fmt: skip
         return
     if suite == "tester":
@@ -259,6 +279,14 @@ class _Arm(NamedTuple):
     name: str | None = None
     escalate_model: str | None = None
     escalate_after: int | None = None
+
+
+class _Measure(NamedTuple):
+    """The repair suite's ``--lean``, and the file of rows ``--rows`` writes with the name ``--label`` gives them."""
+
+    lean: bool = False
+    rows: Path | None = None
+    label: str | None = None
 
 
 def _print_rates(console: Console, report: Any, earlier: _Earlier | None, now_name: str = "This run") -> None:
@@ -469,10 +497,12 @@ def _bench_repair(
     sample: int | None = None,
     arm: _Arm = _Arm(),
     stack: int | None = None,
+    measure: _Measure = _Measure(),
 ) -> None:
-    from contexer.agents import create_agent
+    from contexer.agents import CodingAgentAdapter, create_agent
+    from contexer.bench.measure import Row, append_row
     from contexer.bench.repair import ARMS, RepairRun, results_markdown, run_repair_bench, stack_line, switch_line
-    from contexer.cli import run_cli
+    from contexer.cli import run_cli, run_resources
     from contexer.cli.run_resources import agent_not_installed
     from contexer.config.project import AgentSettings, load_project_env
     from contexer.llm.chat import describe_model
@@ -519,11 +549,33 @@ def _bench_repair(
             f"[dim]{run.duration_seconds:.0f}s{cost}[/]"
         )
 
+    said_off: list[str] = []
+
+    def go_lean(coder: CodingAgentAdapter, second: CodingAgentAdapter | None, project: Path) -> None:
+        # What `contexer run --lean` calls, once for each run and before its first turn, in that run's project.
+        off = run_resources.lean_row(run_resources.lean_turn(coder, second, project, AgentSettings(), True))
+        if off and off not in said_off:  # the same for every run of one agent: said once
+            said_off.append(off)
+            term.fields(console, [("Lean", off)])
+
+    name = measure.label or ("lean" if measure.lean else "not lean")
+
+    def keep(row: Row) -> None:
+        assert measure.rows is not None
+        append_row(measure.rows, row.model_copy(update={"configuration": name}))
+
+    if measure.rows is not None:
+        # The file is this run's rows and no others: a row left from an earlier run would be compared as this one's.
+        measure.rows.parent.mkdir(parents=True, exist_ok=True)
+        measure.rows.write_text("", encoding="utf-8")
+
     mode = "repair only" if repair_only else "from the first turn"
     if arm.name is not None:
         mode += f" · arm {arm.name}" + (f" (then {arm.escalate_model})" if arm.escalate_model else "")
     if stack is not None:
         mode += f" · bugs stacked, up to {stack} at once"
+    if measure.lean:
+        mode += " · lean coding turns"
     term.header(console, "bench", f"{term.path(root)} · repair suite · {agent} · {mode}")
     try:
         report = asyncio.run(
@@ -543,10 +595,13 @@ def _bench_repair(
                 make_escalation=make_escalation,
                 escalate_after=escalate_after,
                 stack=stack,
+                prepare=go_lean if measure.lean else None,
+                on_row=keep if measure.rows is not None else None,
             )
         )
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
+    report.lean = measure.lean
     report.agent = f"{agent} ({model})" if model else agent
     report.crew_model = describe_model(crew) if crew is not None else ""
     report.coding_model = model or ""
@@ -578,6 +633,11 @@ def _bench_repair(
         out.write_text(report.to_json(), encoding="utf-8")
         out.with_suffix(".md").write_text(results_markdown(report), encoding="utf-8")
         console.print(f"[dim]Report written to {escape(str(out))} and {escape(str(out.with_suffix('.md')))}[/]")
+    if measure.rows is not None:
+        console.print(
+            f"[dim]{len(report.runs)} row(s) written to {escape(str(measure.rows))}. Set it beside another run of the same cases: "
+            f"contexer runs compare BEFORE {escape(str(measure.rows))}[/]"
+        )
 
 
 def _ladder(agent: str, model: str | None, arm: _Arm, repair_rounds: int) -> tuple[Any, int]:

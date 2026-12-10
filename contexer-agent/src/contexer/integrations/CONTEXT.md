@@ -11,7 +11,7 @@ Commands (`docs/decisions/0004-where-code-lives.md`).
 | `stop_hook.py` | `answer_stop()`: replay the approved checks when the agent says it is done, let it stop or keep it working. Capped, skips an unchanged tree |
 | `replay.py` | Replays approved contracts for an agent and says what the browser saw; `on_note` hears it as it runs (`ReplayNote`). Shared by the server and the hook |
 | `agent_setup.py` | `set_up()` for `contexer init --agent`: writes the agent's MCP entry, stop hook and instructions |
-| `opencode_plugin.js` | The OpenCode plugin `init` writes: on idle it runs `contexer hook stop --agent opencode`, shows that a replay begins and sends a failure back as the next prompt |
+| `opencode_plugin.js` | The OpenCode plugin `init` writes: on idle it runs `contexer hook stop --agent opencode`, shows that a replay begins and that it passed, and sends a failure back as the next prompt |
 
 ## Inputs
 
@@ -35,6 +35,7 @@ Commands (`docs/decisions/0004-where-code-lives.md`).
   (`--max-blocks`, else `[hook] max_blocks`) the stop goes through and the work is reported as not proven.
 - What a replay says while it runs (MCP progress, the plugin's note) is told and decides nothing: a listener
   that fails is ignored. Claude Code and Codex parse the hook's stdout whole, so only its decision is printed.
+  Who was told that a replay began is told that it passed; nobody else is told anything on a pass.
 - `agent_setup.py` keeps what a person already has in a file, adds each thing once and leaves an unreadable
   file alone. `opencode_plugin.js` only carries Python's decision and is not overwritten if Contexer did not
   write it.

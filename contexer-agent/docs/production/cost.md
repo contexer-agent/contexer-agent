@@ -41,7 +41,7 @@ Read from the code on 2026-11-30 (`src/contexer/`).
 | A model per agent | Done (`[agents.<name>]`, `MOD-5`). No setting for how hard a model thinks. |
 | A stronger model only when needed | Not built. The coding agent has one model for the whole run. |
 | A planner apart from the coder | Done (`BRIEF-1`). Not measured with a cheap coder (`BRIEF-2`, `EVAL-2`). |
-| The coding agent keeps its session | Done: a repair resumes the session unless it repeated itself or was undone (`graph/nodes.py`). |
+| The coding agent keeps its session | Done: a repair resumes the session unless it repeated itself or was undone (`graph/nodes.py`). Since 2026-12-10 also unless the session costs more to continue than a fresh one to start (section 7). |
 | Work skipped when nothing changed | `contexer test --again` replays with no model. `contexer test` always runs the Intent agent. |
 
 ## 3. What is built, in order
@@ -138,3 +138,138 @@ and whether a Planner or a Reviewer that hands in at its mark writes a
 worse brief or misses a note. The saving is claimed when the fixed
 sample of #241 (step 2) has run before and after: model calls, fresh and
 cached input, the largest call, and the same checks proven.
+
+## 7. A repair where it is cheapest, 2026-12-10
+
+Issue #241, step 5. Until now a repair continued the coding agent's
+session unless the same failure came back or the attempt was undone. A
+session that is continued remembers what it read and tried, and every
+model call of the repair carries that history again: cheap while the
+provider reads it from its cache, paid in full once the cache has gone
+cold.
+
+**What is recorded.** For every coding turn, in `run.json`, in the
+`agent-done` event and so in `trace.jsonl`:
+
+| Field | What it is |
+| --- | --- |
+| `attempts[].agent.first_call` | The turn's first model call on its own: `input` (sent fresh), `cache_read`, `cache_write`, `output` |
+| `attempts[].agent.last_call` | Its last model call, the same way: what the session holds when the turn ends |
+| `attempts[].idle_seconds` | Seconds between the end of the session's turn before and the start of this one; null for a turn that started a session |
+
+OpenCode and Claude Code report their counts call by call, so the run
+keeps the first and the last (`agents/base.py: CallWatch`). Codex reports
+one count for a turn: both are null, and the rule below is not applied.
+
+**The rule** (`crew/session_cost.py: session_choice`), from four numbers:
+`fixed`, the tokens of the first model call of the session (the agent's
+own prompt, its tools and the job: what a fresh session pays again);
+`history`, what the session's last call carried and wrote beyond that;
+the seconds since its last turn ended; and whether that turn read
+anything from a cache.
+
+| The session is | When | Constant |
+| --- | --- | --- |
+| Dropped for a fresh one | `history` is more than 3 times `fixed`, warm cache or not | `HISTORY_OUTGROWN = 3.0` |
+| Dropped for a fresh one | the cache is cold and `history` is more than `fixed` | `HISTORY_LARGE = 1.0` |
+| Continued | otherwise | |
+
+The cache is taken to be cold after 300 seconds without a call
+(`CACHE_LIFETIME_SECONDS`), or at once when the last turn made two or
+more calls and read nothing from a cache (a route with none). A history
+under 20,000 tokens is never dropped (`HISTORY_WORTH_DROPPING`): a fresh
+session reads the files again, and with a lean agent (`fixed` about 6.5k)
+three times the fixed cost is less than that. The two earlier reasons
+stand as they were, and so does everything else about the move.
+
+The rule can only take the same session away. `legal_moves` leaves
+`repair_same_session` out when the rule says fresh, so a Triage model
+that asks for it is answered as for any move that is not allowed; where
+the rule would continue, Triage may still start fresh. The choice is a
+`strategy` line with its numbers, for a continued session too:
+`Continuing the session: its history (1.3k tokens) is small next to a
+request's own 26.0k, and the provider's cache is likely warm (41s since
+its last model call).`
+
+**Where the numbers come from.** One measurement (2026-12-09, OpenCode
+1.4.3 on `azure/DeepSeek-V4.1-Flash-1017`, the table in #241):
+a first request of about 26k tokens, and 26k read from the cache from
+the third call of the turn on. The lifetime is what the providers' pages
+say (five minutes at Anthropic, five to ten of inactivity at Azure
+OpenAI), not something measured here. The factors 3 and 1 and the 20,000
+are first guesses: no run has compared a continued repair with a fresh
+one on the same failure. The time is taken when Triage decides; the
+Diagnoser runs after that, so the repair's first call comes later than
+the figure the rule saw.
+
+**How to measure it.** No model was called for this change.
+
+1. The lifetime: for the repair turns of the fixed sample (#241, step 2),
+   read `idle_seconds` beside the cached share of the first call,
+   `cache_read / (input + cache_read + cache_write)`:
+
+   ```bash
+   jq '.attempts[] | select(.kind == "repair" and .fresh_session == false)
+       | {n, idle_seconds, first: .agent.first_call}' .contexer/runs/<run>/run.json
+   ```
+
+   The lifetime is the wait past which that share falls to nothing. A
+   share near zero at a short wait means the route has no cache.
+2. The factors: run the sample's failing cases twice, once with the
+   session always continued (`HISTORY_OUTGROWN` and `HISTORY_LARGE` set
+   very high) and once always fresh (both and `HISTORY_WORTH_DROPPING`
+   set to 0), and compare for the repair turns the fresh input, the cache
+   reads, the model calls and the checks proven, by `history / fixed` of
+   the session when the repair began. The factor is where the fresh
+   session starts to cost less with the same checks proven.
+
+## 8. Shorter repair prompts, 2026-12-10
+
+Issue #241, step 6. A repair prompt is small next to what the coding
+agent sends by itself at every call (section 7: 26k), so this is not
+where a run's tokens go. It is what the model reads to decide what to
+change, and a short one that says each thing once is easier to act on.
+
+**What it held before** (read from `controller/prompts.py`): a continued
+session already got no second copy of the job, and the passing checks
+were already names. What was more than a repair needs:
+
+| What | Before | Now |
+| --- | --- | --- |
+| A fresh session's copy of the job | The whole contract, every step of the checks that pass too | The goal, the rules and the checks that do not pass in full; the ones that pass stay the list of names. Every check when none could run |
+| The dev server's log | Its last 25 lines in every repair | Those lines when one says something went wrong (an error word, an `E...` code, a 4xx or 5xx), or when no check could run |
+| What several checks saw alike | The same exception, console line and page under each check | Under the first; the others say `the same 2 error line(s) as [contract/check]` |
+| One value from the page | As long as the page made it | 400 characters, then how many more there were |
+
+Kept as they were: the line that says quoted text is evidence, the
+`<untrusted>` blocks, the masking of the whole prompt, the rules and the
+note about `.contexer/` in a fresh session, regressions first, the
+revert and same-failure notices, and the Diagnoser's lead with the note
+that a model wrote it (cause up to 800 characters, instruction up to
+1,500: `crew/diagnoser.py`).
+
+**Sizes**, in characters, on the cases in `tests/test_repair_prompt.py`
+(the todo fixture's contract of seven checks, a quiet log of 16 lines, a
+Diagnoser's lead of 250 characters). Divide by four for a rough count of
+tokens; no tokenizer was run.
+
+| Case | Before | Now | |
+| --- | --- | --- | --- |
+| One check refuted, session continued | 1,966 | 1,549 | -21% |
+| One check refuted, fresh session | 5,584 | 3,463 | -38% |
+| Three checks blocked on one page with one exception, continued | 4,035 | 2,674 | -34% |
+| The same, fresh session | 7,653 | 4,943 | -35% |
+| One check refuted and a server error in the log, continued | 2,083 | 2,083 | 0% |
+
+The test holds each case to a size, so a prompt that grows again fails
+it. The saving in a fresh session grows with the number of checks that
+pass; the saving from repeats, with the number of checks that fail the
+same way.
+
+**Not measured.** Whether a model repairs as well from the shorter
+prompt: no model was called. The two things that could cost a repair are
+a log line that mattered and matched none of the words (the prompt then
+has what the browser saw and no log), and a fresh session that would
+have used the steps of a passing check to find its way. Both show on the
+fixed sample of #241 (step 2) as a repair that needs one more attempt
+than before, with the same checks proven in the end or not.

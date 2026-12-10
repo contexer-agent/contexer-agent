@@ -25,6 +25,8 @@ Group: Runs (`docs/decisions/0004-where-code-lives.md`). The loop itself is in `
 
 - The prompt keeps a stable prefix (rules, contract) and puts the evidence of an attempt at the end, so a
   resumed session stays cache-friendly and the agent always sees the same definition of done.
+- A repair prompt says each thing once: failing checks with expected against seen, passing ones by name. A
+  continued session is not told the job again; a fresh one gets it (`tests/test_repair_prompt.py` holds the sizes).
 - What goes into a prompt is masked (`masked_for_agent`); text from the app or an issue is wrapped as untrusted.
 - After every coding turn `ContractGuard` compares the contracts, the intent, the skills and `contexer.toml`
   byte for byte and puts them back if they differ (`docs/decisions/0003-what-defines-done-is-out-of-the-agents-reach.md`).
@@ -35,5 +37,5 @@ Group: Runs (`docs/decisions/0004-where-code-lives.md`). The loop itself is in `
 
 ## Tests
 
-`tests/test_controller.py`, `tests/test_run_prompts.py`, `tests/test_coder_prompt_masked.py`,
+`tests/test_controller.py`, `tests/test_run_prompts.py`, `tests/test_repair_prompt.py`, `tests/test_coder_prompt_masked.py`,
 `tests/test_guardrails.py`, `tests/test_scope_guard.py`. Reference: `docs/architecture.md` (the run loop).

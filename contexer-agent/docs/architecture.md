@@ -606,14 +606,22 @@ Per attempt *n*:
    SHA-1 (10 hex) of the verdict, the failed expectations with their actual
    values, the failed step and the first page error. If a signature survives
    a repair unchanged, or the attempt was reverted, the next repair starts a
-   fresh agent session focused on that failure.
+   fresh agent session focused on that failure. So does a session that
+   costs more to continue than a fresh one to start (Triage, below).
 9. **Repair prompt** (`controller/prompts.py: repair_prompt`): the app-start
    error or reasons, a failure bundle per failing proven check (failed step,
    expected vs actual, up to 3 exceptions, 3 counted requests (`GET
    /api/boom 500`) and 3 console errors, and when
    blocked up to 25 lines of what the page offered), the checks already
-   passing (keep them passing), the last 25 server-log lines, a revert notice,
-   and the repeated failures.
+   passing by name (keep them passing), a revert notice, and the repeated
+   failures. Each thing is said once: an error line or a page that a later
+   check saw too is a pointer to the first check that showed it, and one
+   value from the page is cut at 400 characters with the number left out.
+   The last 25 server-log lines are in it when one of them says something
+   went wrong (an error word, an `E...` code, a 4xx or 5xx) or when no
+   check could run. A continued session is not told the job again; a fresh
+   one gets the goal, the rules and the checks that do not pass spelled
+   out, every check when none could run (`docs/production/cost.md` §8).
 
 **A second coding model** (`[agent] escalate_model`, `escalate_after`). The
 run starts on `[agent] model` and can switch once to a stronger one. The rule
@@ -980,7 +988,13 @@ when there are other approved contracts and no baseline yet, `plan` leads to
   Limits: a failing command is not run on the baseline, so the note says
   it may have failed before the change; only npm scripts are known.
 - **Triage** (`crew/triage.py`). `legal_moves()` is code: no repair when no
-  round or budget is left; no same-session repair after a revert; a
+  round or budget is left; no same-session repair after a revert, or once
+  the session costs more to continue than a fresh one to start
+  (`crew/session_cost.py: session_choice`, from the first and last model
+  call of the session's turns and the time since the last one; the choice
+  is a `strategy` event with `session`, `fixed`, `history`, `idle_seconds`
+  and `cached`; with an agent that does not say its calls apart nothing is
+  decided on cost); a
   rollback only when an earlier attempt is still the best; a question only
   when a person is at the terminal and has not been asked yet in this run.
   The model sees only the legal moves and answers with one and a one-line
@@ -1173,7 +1187,10 @@ on an event loop of its own in the worker thread, so a note crosses to the
 server's loop through a queue and the replay does not wait for the client to
 read; every note is sent before the result. The SDK sends a notification
 only when the call carried a progress token, so a client that asked for
-none gets none, and a notification that cannot be sent is dropped. A
+none gets none, and a notification that cannot be sent is dropped.
+OpenCode 1.4.3 is such a client: its `tools/call` carries no `_meta`
+(recorded between it and `contexer mcp` on 2026-12-10), so nothing is sent
+to it while a replay runs, and nothing is shown in its place. A
 listener that raises is ignored: the verdict is the result's, with a
 listener or without.
 
@@ -1216,8 +1233,14 @@ last line, and this plugin needs no note, so either side can be the older
 one. The decision is `answer_stop`'s, so the cap, the "nothing changed" skip
 and a remembered `contexer_verify` pass hold unchanged. On `refuse` the
 plugin sends `message` into the same session with
-`client.session.promptAsync`; any other non-empty message (giving up, or
-Contexer failing) goes with `noReply: true`, shown without a model turn. One check runs per session at
+`client.session.promptAsync`; any other non-empty message (the replay
+passed, giving up, or Contexer failing) goes with `noReply: true`, shown
+without a model turn. A pass has a message only for a listener that was told
+the replay began (`stop_hook._passed`: "all 7 approved checks passed in
+Chromium 151.0 (headless)", and the report), so Claude Code and Codex are
+still told nothing on a pass. Seen in OpenCode 1.4.3: a `noReply` message
+is stored as a user message that no assistant message answers, and it
+raises no `session.idle`, so it starts no second check. One check runs per session at
 a time, the child is killed with its tree after 11 minutes, and nothing
 thrown inside the plugin reaches OpenCode. `tests/js/opencode_plugin.test.mjs`
 drives it with a fake client, run from `tests/test_opencode_plugin.py`
@@ -1651,6 +1674,16 @@ row for people (`Coding agent  113,062 tokens in, 216,032 more from cache,
 2,008 out, 12 model calls`), which says the tokens of turns that were not
 told apart beside the rest. The model calls are summed only when every one
 of those turns said them.
+
+Each attempt also keeps the turn's first model call and its last, each on
+its own: `attempts[].agent.first_call` and `attempts[].agent.last_call`,
+in the shape of `usage` with `calls` 1 (`agents/base.py: CallWatch`; null
+for Codex, which does not count its calls, and when several calls were
+reported together). `attempts[].idle_seconds` is how long the session had
+waited when a turn continued it (null for a turn that started one). The
+first call's `cache_read` beside `idle_seconds` says what the provider's
+cache still held; the `agent-done` event carries both. The rule that reads
+them is in `docs/production/cost.md` §7.
 
 **Masking** (`crew/transcript.py: Masker`): one masker is used in five
 places.
@@ -2394,6 +2427,18 @@ the values a view needs). Two things come from the same events:
   that works. `tests/test_runview_frames.py` replays what the view writes
   into a small model of a terminal and reads what is left.
 
+  The view is told of events from more than one thread: the event loop's
+  (every node), the thread that reads a coding agent's stream (Claude Code
+  and Codex), and the main thread again when Ctrl+C takes the block away.
+  `RunView.handle`, `start` and `stop` hold the view's own re-entrant lock,
+  so one block is started however many threads find none, and it is taken
+  away once. Rich's refresh thread asks for the block while it holds the
+  lock of its `Live`, and a line printed inside `handle` takes that lock
+  while it holds the view's, so the drawing never waits for the view: when
+  another thread is inside `handle`, `live_block` returns the block it drew
+  last and the next refresh, an eighth of a second later, draws the new
+  one (`tests/test_runview_threads.py`).
+
 **While the coding agent works** (`graph/turn_events.py`,
 `RunView._turn_lines`). A timer reads the same for a turn that goes well
 and for a model that never answers, so the block shows the agent's own
@@ -2439,7 +2484,9 @@ then every 30 s while it lasts, for a log that has no clock. `files`,
 with `tokens` its parts in `usage` (`input`, `cache_read`, `cache_write`,
 `output`, `calls`) when the agent says them apart;
 `attempt-start` has the `model`, and `agent-done` has `tool_calls`,
-`tokens` and `usage` (null when the agent did not say).
+`tokens` and `usage` (null when the agent did not say), and `first_call`
+with `idle_seconds` (the turn's first model call, and how long its session
+had waited; null where not known).
 
 **Who acts** (issue 233). An event that begins a piece of work says whose
 it is in `actor`: `contexer` on `phase-quiet` (with `agent`, the one of

@@ -73,6 +73,7 @@ The same groups as `contexer --help`:
 | `contexer contract remove ID` | Delete a contract of the project. A draft is removed at once; one that was approved is asked about first (`--yes` does not ask) |
 | `contexer runs` | Recent runs with outcome, check counts and report paths. `--stats` adds up how the agent runs ended and what they cost, the coding agent's tokens by what they are paid as (sent fresh, read from a cache, written, and in how many model calls), and the tokens Contexer's own agents used with the share of the input a provider read from its cache; `--stats --by model` adds a row per model Contexer's own agents called, counted from each run's `trace.jsonl`, with the same share; `--json` prints the list or the numbers as JSON |
 | `contexer runs show RUN` | The attempts of one agent run, each with the tokens its coding turn used, and for a stopped run where `--resume` would continue from. `--diff` prints what the run changed, `--diff --attempt N` what one attempt changed; coloured and paged in a terminal, a plain diff into a pipe |
+| `contexer runs row RUN` / `runs compare BEFORE AFTER` | One agent run as a row: checks proven, attempts, and the model calls, fresh and cached input, output and largest call of the coding agent and of each of Contexer's agents (`--rows FILE` adds it to a file, as `contexer bench --suite repair --rows` writes its runs). `compare` sets two such files side by side with the difference, and exits 1 when a case proved fewer checks: that is never called a saving |
 | `contexer runs prune --keep N` | Remove all but the newest N run folders (20 by default) and their snapshots. Lists them with sizes and asks first; `--dry-run` only lists, `--yes` does not ask. A stopped run that can still be resumed is kept unless `--include-unfinished` is given |
 | `contexer restore RUN --attempt N` / `--stopped` / `--undo` | Put the files back to a snapshot a run took |
 | `contexer mcp` | Serve the approved checks to the coding agent you already work in, over MCP (see below) |
@@ -166,7 +167,8 @@ progress notifications to a client that asked for them (one that sent a
 progress token with the call): that it begins and how many checks there are,
 the app's address once it answers, the browser and its version once it is
 launched, then each check as it ends. What your agent shows of them is up to
-the agent. The verdict it reads names the same browser:
+the agent; OpenCode 1.4.3 asks for none, so there the call is a wait until
+the verdict. The verdict it reads names the same browser:
 `Replayed in a real browser: Chromium 131.0.6778.33 (headless).`
 
 ### The stop hook
@@ -206,7 +208,9 @@ The hook never approves, edits or skips a check, and writes only under
 In OpenCode the session looks finished while the checks are replayed, so the
 plugin first shows one line in it, without starting the model: `Contexer is
 replaying 7 approved checks in Chromium`, and what follows. It is shown once
-for each replay, and not at all when nothing is replayed. Claude Code and
+for each replay, and not at all when nothing is replayed. A replay that
+passes ends with one more such line, `Contexer: all 7 approved checks passed
+in Chromium 151.0.7922.34 (headless).`, so the wait has an end. Claude Code and
 Codex read a hook's output only when the hook ends, so there Contexer can say
 nothing until it has the answer.
 

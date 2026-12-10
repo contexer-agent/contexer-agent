@@ -355,7 +355,9 @@ page offered when a control was not found. The agent reads it and fixes.
 A replay takes 20 to 60 seconds. An agent that asks for progress (it sends
 a progress token with the call) is told while it waits: how many checks
 there are, the app's address, the browser and its version, then each check
-as it ends. The verdict names the same browser:
+as it ends. OpenCode 1.4.3 sends no progress token with a tool call, so
+there the call is still a wait until the verdict. The verdict names the
+same browser:
 `Replayed in a real browser: Chromium 131.0.6778.33 (headless).`
 
 No tool approves a contract, edits one or changes a setting. Approval is
@@ -389,13 +391,15 @@ when it starts). When a session goes idle, the plugin runs
 
 - a replay begins: one line is shown in the session, and the model is not
   started: `Contexer is replaying 7 approved checks in Chromium`, and that
-  you are told if one fails. The session looks finished while the browser
+  you are told how it ends. The session looks finished while the browser
   works, and this line says that it is not;
 - a check fails: what the browser saw is sent into the same session as its
   next prompt, so the agent repairs it in the chat you are in;
 - still failing after three tries in a row (or `[hook] max_blocks`): you are
   shown that the work is not proven, and the model is not started;
-- the checks pass: nothing more is sent;
+- the replay passes: one closing line is shown, and the model is not
+  started: `Contexer: all 7 approved checks passed in Chromium 151.0.7922.34
+  (headless).`, with the path of the report;
 - nothing changed since they passed, or there is no approved check: nothing
   is replayed and nothing is sent.
 
@@ -540,9 +544,13 @@ before anything starts and says to run `contexer setup`.
 For each failing check: the step that failed, expected against actual, up
 to three exceptions, failed requests to the app and console errors, what
 the page offered when a control was missing, the checks already passing
-("keep these passing"),
-the last lines of the server log, whether an attempt was undone, and which
-failures repeat. With a model, the Diagnoser adds the likely cause and the
+by name ("keep these passing"), whether an attempt was undone, and which
+failures repeat. What several checks saw alike (one exception, the same
+page) is said under the first and pointed at by the others. The last lines
+of the server log are in it when one of them says something went wrong, or
+when no check could run. A session that is continued is not told the job
+again; a fresh one gets the goal, the rules and the checks that do not
+pass in full. With a model, the Diagnoser adds the likely cause and the
 files involved. Secrets typed during sign-in are masked.
 
 ---

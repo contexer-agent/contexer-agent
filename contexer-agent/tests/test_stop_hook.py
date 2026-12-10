@@ -421,6 +421,48 @@ def test_the_hook_says_nothing_of_a_replay_it_does_not_make(project: Path) -> No
     assert len(said) == 1
 
 
+def test_who_was_told_that_a_replay_began_is_told_that_it_passed(project: Path) -> None:
+    """Seen live in OpenCode: "replaying 7 approved checks" stood in the session and nothing ever followed it."""
+    said: list[str] = []
+
+    answer = answer_stop(project, {"session_id": "s1"}, make_runner=fast_runner, on_replay=said.append)
+
+    assert len(said) == 1 and "You are told here how it ends" in said[0] and "nothing more is said" not in said[0]
+    assert not answer.block and not answer.gave_up  # shown to the person; the model is not started
+    count = _check_count(project)
+    assert re.fullmatch(
+        rf"Contexer: all {count} approved checks passed in Chromium \d+\.\d+\S* \(headless\)\. Evidence: \S.*report\.html", answer.message
+    ), answer.message
+    assert str(project) in answer.message
+
+
+def test_a_pass_is_said_once_and_not_again_while_nothing_changes(project: Path) -> None:
+    said: list[str] = []
+    first = answer_stop(project, {"session_id": "s1"}, make_runner=fast_runner, on_replay=said.append)
+
+    again = answer_stop(project, {"session_id": "s1"}, make_runner=fast_runner, on_replay=said.append)
+
+    assert first.message and again.message == "" and len(said) == 1
+
+
+def test_a_harness_that_was_told_of_no_replay_is_told_nothing_when_it_passes(project: Path) -> None:
+    """Claude Code and Codex are told nothing while the hook works (``NOTES``), so a pass stays silent for them."""
+    assert answer_stop(project, {"session_id": "s1"}, make_runner=fast_runner).message == ""
+
+
+def test_a_fix_that_passes_at_the_next_stop_is_said_to_the_person_not_the_model(project: Path) -> None:
+    _break(project)
+    said: list[str] = []
+    assert answer_stop(project, {"session_id": "s1"}, make_runner=fast_runner, on_replay=said.append).block
+    (project / "app.js").write_text(GOOD_JS, encoding="utf-8")
+
+    answer = answer_stop(project, {"session_id": "s1"}, make_runner=fast_runner, on_replay=said.append)
+
+    assert len(said) == 2 and not answer.block
+    assert "approved checks passed in Chromium" in answer.message
+    assert json.loads(opencode_output(answer))["refuse"] is False
+
+
 def test_a_listener_that_breaks_does_not_change_the_answer(project: Path) -> None:
     def broken(text: str) -> None:
         raise RuntimeError("the pipe is closed")
@@ -445,6 +487,27 @@ def test_the_opencode_plugin_is_told_that_a_replay_begins_before_it_is_told_the_
     assert set(lines[0]) == {"note"}
     assert f"Contexer is replaying {_check_count(project)} approved checks in Chromium" in lines[0]["note"]
     assert lines[1]["refuse"] is True  # the answer stays the last line, where a plugin from before 0.11 reads it
+
+
+def test_the_opencode_plugin_is_told_that_a_replay_passed_on_the_last_line(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _fast(monkeypatch)
+
+    result = CliRunner().invoke(app, ["hook", "stop", "--agent", "opencode", "--dir", str(project)], input=json.dumps({"session_id": "ses_1"}))
+
+    assert result.exit_code == 0, result.output
+    lines = [json.loads(line) for line in result.stdout.strip().splitlines()]
+    assert len(lines) == 2 and set(lines[0]) == {"note"}
+    assert lines[1]["refuse"] is False and lines[1]["gave_up"] is False  # shown without starting the model
+    assert f"all {_check_count(project)} approved checks passed in Chromium" in lines[1]["message"]
+
+
+@pytest.mark.parametrize("agent", ["claude-code", "codex"])
+def test_a_pass_prints_nothing_for_a_harness_that_reads_a_decision(project: Path, monkeypatch: pytest.MonkeyPatch, agent: str) -> None:
+    _fast(monkeypatch)
+
+    result = CliRunner().invoke(app, ["hook", "stop", "--agent", agent, "--dir", str(project)], input=json.dumps({"session_id": "s1"}))
+
+    assert result.exit_code == 0 and result.stdout.strip() == ""
 
 
 def test_the_opencode_plugin_is_told_of_no_replay_when_nothing_is_replayed(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:

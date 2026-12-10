@@ -208,6 +208,23 @@ test("one check run posts one note, however many the command prints, and the nex
   assert.ok(client.sent.every((request) => request.body.noReply === true && request.body.parts[0].text === REPLAYING));
 });
 
+test("a replay that passes is said in one closing line, after the note and without starting the model", async () => {
+  const client = fakeClient();
+  const PASSED = "Contexer: all 3 approved checks passed in Chromium 131.0 (headless).";
+  const { run } = replaying({ refuse: false, message: PASSED, gave_up: false });
+  const hooks = await ContexerPlugin({ client, directory: DIR }, { run });
+
+  await hooks.event(idle("ses_1"));
+
+  assert.deepEqual(
+    client.sent.map((request) => request.body),
+    [
+      { noReply: true, parts: [{ type: "text", text: REPLAYING }] },
+      { noReply: true, parts: [{ type: "text", text: PASSED }] },
+    ],
+  );
+});
+
 test("a line that is not a note is not shown, and breaks nothing", async () => {
   const client = fakeClient();
   const run = async (request) => {

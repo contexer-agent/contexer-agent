@@ -62,6 +62,11 @@ class TokenCounts(BaseModel):
         """Every token: what ``tokens`` has always been."""
         return self.input + self.cache_read + self.cache_write + self.output
 
+    @property
+    def sent(self) -> int:
+        """What the model was sent: every input token, read from a cache or not. For one call, its size."""
+        return self.input + self.cache_read + self.cache_write
+
     def plus(self, other: TokenCounts) -> TokenCounts:
         calls = None if self.calls is None and other.calls is None else (self.calls or 0) + (other.calls or 0)
         return TokenCounts(
@@ -71,6 +76,42 @@ class TokenCounts(BaseModel):
             output=self.output + other.output,
             calls=calls,
         )
+
+
+class CallWatch:
+    """The first and the latest model call of a turn, from the counts so far that ride on its progress.
+
+    An adapter reports a turn's counts after each model call, so what a report added is one call. The first
+    one says what a turn found in the provider's cache when it began, which is what tells a session worth
+    continuing from one that is not (issue 241, step 5; ``crew/session_cost.py``). Both stay None where no
+    one call can be told apart: an agent that does not count its calls (Codex), or calls reported together.
+    """
+
+    def __init__(self) -> None:
+        self.first: TokenCounts | None = None
+        self.last: TokenCounts | None = None
+        self._calls = 0
+        # The counts when the call before the latest ended. None: not known, so the latest call is not either.
+        self._before: TokenCounts | None = TokenCounts(calls=0)
+        self._so_far: TokenCounts | None = None
+
+    def see(self, so_far: TokenCounts | None) -> None:
+        """Take the turn's counts so far, as a ``Progress`` carried them."""
+        if so_far is None or not so_far.calls:
+            return
+        if so_far.calls < self._calls:  # the count began again: the turn was started a second time
+            self.first, self._calls, self._so_far = None, 0, None
+        if so_far.calls != self._calls:
+            one_more = so_far.calls == self._calls + 1  # more than one: reported together, none can be told apart
+            self._before = (self._so_far or TokenCounts(calls=0)) if one_more else None
+            self._calls = so_far.calls
+        self._so_far = so_far
+        before = self._before
+        self.last = None if before is None else TokenCounts(
+            **{name: max(0, getattr(so_far, name) - getattr(before, name)) for name in _PARTS}, calls=1
+        )  # fmt: skip
+        if so_far.calls == 1:  # a first message can arrive in pieces, its count growing: the latest is the call
+            self.first = self.last
 
 
 @dataclass(frozen=True)
@@ -162,6 +203,15 @@ class AgentTurn(BaseModel):
     # the agent did not say, a run.json from before issue 241, or a resumed Codex thread whose earlier parts
     # were not kept.
     usage: TokenCounts | None = None
+    # The input tokens of the turn's largest single model call, cached ones included (`TokenCounts.sent`):
+    # a sum over six calls does not show the one that was sent everything again. None: the agent counts a
+    # turn and not its calls (Codex), or a run.json from before this was kept.
+    largest_call: int | None = None
+    # The turn's first model call and its last one, each on its own (`calls` is 1), kept by the run from the
+    # counts the adapter reports while the turn runs (CallWatch). The first says what the turn read from the
+    # provider's cache when it began; the last, how much the session holds now. None: no one call was told apart.
+    first_call: TokenCounts | None = None
+    last_call: TokenCounts | None = None
     files_touched: list[str] = Field(default_factory=list)
     permission_denials: list[str] = Field(default_factory=list)
     # Why Contexer ended the turn before the agent said it was done, other than the time limit (which is

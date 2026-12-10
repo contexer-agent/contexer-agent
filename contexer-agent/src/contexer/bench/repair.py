@@ -37,6 +37,11 @@ one turn. A case is then named ``a+b+c`` and is fixed only when every check pass
 
 With no arm the run is the one this suite has always made (no brief, the review on, Contexer's agents on
 whatever model is configured, or the rules), and so is its report.
+
+Rows (issue 241). ``on_row`` is given one :class:`contexer.bench.measure.Row` for each run, read from the run
+folder that run left: what the coding agent and each of Contexer's agents were sent and wrote, beside the
+checks proven. ``prepare`` is called with each run's coding agents and its project before the first turn; the
+command uses it to make the coding turns lean the way ``contexer run`` does.
 """
 
 from __future__ import annotations
@@ -51,6 +56,7 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from pydantic import BaseModel, Field
 
 from contexer.agents.base import AgentTurn, CodingAgentAdapter
+from contexer.bench.measure import Row, row_of, said_lean
 from contexer.bench.runner import FixtureApp, Variant, Workspace, discover
 from contexer.bench.sample import sample_line, spread
 from contexer.bench.stack import size_of, stacks
@@ -120,6 +126,11 @@ _ARM_RUN_FIELDS = {"escalated_at"}
 _ARM_SCORE_FIELDS = {"switched", "switched_fixed"}
 # What a stacked report has (EVAL-5), left out of every other report's JSON for the same reason.
 _STACK_FIELDS = {"stack"}
+# What a report of lean coding turns has (issue 241), left out of every other report's JSON for the same reason.
+_LEAN_FIELDS = {"lean"}
+
+# Called with a run's coding agent, its second one (or None) and the run's project, before the first turn.
+Prepare = Callable[[CodingAgentAdapter, CodingAgentAdapter | None, Path], object]
 
 
 class RepairReport(BaseModel):
@@ -133,6 +144,8 @@ class RepairReport(BaseModel):
     coding_model: str = ""
     escalate_model: str = ""
     repair_only: bool = False
+    # The coding turns were lean (`--lean`): the agent went without what a turn Contexer drives cannot use.
+    lean: bool = False
     rounds: int = 2
     # Runs of each bug. The score counts runs.
     repeats: int = 1
@@ -176,6 +189,8 @@ class RepairReport(BaseModel):
         if self.escalate_model:
             parts.append(f"second model {self.escalate_model}")
         parts.append(f"Contexer's agents {self.crew_model or 'off (the rules decide)'}")
+        if self.lean:
+            parts.append("lean coding turns")
         return ", ".join(parts)
 
     def to_json(self) -> str:
@@ -185,6 +200,8 @@ class RepairReport(BaseModel):
             exclude = {**dict.fromkeys(_ARM_FIELDS, True), "score": _ARM_SCORE_FIELDS, "runs": {"__all__": _ARM_RUN_FIELDS}}
         if self.stack is None:
             exclude.update(dict.fromkeys(_STACK_FIELDS, True))
+        if not self.lean:
+            exclude.update(dict.fromkeys(_LEAN_FIELDS, True))
         return self.model_dump_json(indent=2, exclude=exclude or None)
 
 
@@ -207,8 +224,13 @@ async def run_repair_bench(
     make_escalation: Callable[[], CodingAgentAdapter] | None = None,
     escalate_after: int = 2,
     stack: int | None = None,
+    prepare: Prepare | None = None,
+    on_row: Callable[[Row], None] | None = None,
 ) -> RepairReport:
     """Run every chosen bug, ``repeats`` times over. ``make_agent`` is called once per run, for a clean session.
+
+    ``prepare`` and ``on_row`` are in the module's docstring (Rows): the first is called before each run's
+    first turn, the second with the row of each run when it is over.
 
     ``sample`` runs only that many of the bugs ``only`` and ``bugs`` left, the same ones every time and
     spread over the apps (:func:`sampled`). ``limit`` takes the first bugs instead, so the two are not combined.
@@ -269,13 +291,20 @@ async def run_repair_bench(
         # One whole pass after another, so what changes over the hours of a run touches every bug alike.
         for repeat, (app, bug) in ((r, pair) for r in range(repeats) for pair in chosen):
             workspace = workspaces.setdefault(app.name, Workspace(app))
+            rows: list[Row] | None = [] if on_row is not None else None
             run = await _one(
-                app, bug, workspace, make_agent, settings, repair_only, model, crew_tokens, runner, make_escalation, arm == "goal"
-            )
+                app, bug, workspace, make_agent, settings, repair_only, model, crew_tokens, runner, make_escalation, arm == "goal",
+                prepare, rows,
+            )  # fmt: skip
             run.repeat = repeat
             report.runs.append(run)
             if on_run is not None:
                 on_run(run)
+            if on_row is not None:
+                # A run that could not be made has a row too, with nothing in it: a case that vanished from
+                # the file would be left out of a comparison without a word.
+                row = rows[0] if rows else Row(terminal=run.terminal)
+                on_row(row.model_copy(update={"app": app.name, "bug": bug.name, "repeat": repeat}))
     finally:
         for workspace in workspaces.values():
             workspace.close()
@@ -340,7 +369,10 @@ async def _one(
     runner: CheckRunner | None,
     make_escalation: Callable[[], CodingAgentAdapter] | None = None,
     goal_only: bool = False,
+    prepare: Prepare | None = None,
+    rows: list[Row] | None = None,
 ) -> RepairRun:
+    """One run of one bug. With ``rows``, the run's row is added to it, read from the folder the run left."""
     run = RepairRun(app=app.name, bug=bug.name)
     started = time.monotonic()
     project = workspace.materialise(bug.overlay)  # the good app, the bug on top, and nothing of the last run
@@ -349,6 +381,8 @@ async def _one(
     try:
         agent = make_agent()
         second = make_escalation() if make_escalation is not None else None
+        if prepare is not None:
+            prepare(agent, second, project)  # once, before the first turn: what is set here holds for the run
         contract = next((c for c in app.contracts if c.status == "approved"), None)
         if contract is None:
             raise ValueError(f"{app.name} has no approved contract")
@@ -370,6 +404,16 @@ async def _one(
         run.crew_cost_usd = outcome.crew_cost_usd
         run.error = outcome.reason if not run.fixed else ""
         run.moves = [d.move for d in outcome.triage]
+        if rows is not None:
+            # Now: the next run lays the app out again, and this run's folder goes with the old one.
+            try:
+                row = row_of(Path(outcome.run_dir))
+            except ValueError:  # the run wrote no outcome to read; it is still scored, and its row is empty
+                row = Row(terminal=outcome.terminal, attempts=len(outcome.attempts))
+            if row.lean is None:  # the folder does not say: the agent itself does
+                lean, off = said_lean(agent.lean)
+                row = row.model_copy(update={"lean": lean, "off": off})
+            rows.append(row)
     except Exception as exc:  # one bug that cannot be run must not end a benchmark of forty
         run.terminal, run.error = "error", f"{type(exc).__name__}: {exc}"
     finally:
@@ -458,6 +502,11 @@ def results_markdown(report: RepairReport) -> str:
         lines.append(
             "Repair only: the first turn gave the agent the job and told it to change nothing, so every fix "
             "below is a repair. \"Attempts\" counts that first turn."
+        )
+    if report.lean:
+        lines.append(
+            "Each run was a lean coding turn (`--lean`): the coding agent went without the tools and MCP servers "
+            "that a turn Contexer drives cannot use. Compare its tokens with a run that was not, on the same cases."
         )
     s = report.score
     cost = f"${s.cost_usd:.2f}" if s.cost_usd else "not reported"

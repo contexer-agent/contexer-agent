@@ -32,6 +32,7 @@ from contexer.checkpoint.shadow import ShadowRepo, SnapshotError
 from contexer.contract import Contract, ContractError, ContractStore
 from contexer.contract.store import CONTEXER_DIR
 from contexer.evidence.rundir import write_whole
+from contexer.gate import RunResult
 from contexer.integrations.replay import ReplayNote, checks_said, replay, verdict
 from contexer.verification.runner import CheckRunner
 
@@ -201,8 +202,20 @@ def _replaying(checks: int) -> str:
     """What a person who watches the agent's session is told when a replay begins, so the wait has a name."""
     return (
         f"Contexer is replaying {checks_said(checks)} in Chromium: it starts the app and uses it in a real browser, "
-        "which can take a minute. You are told here if a check fails; when every check passes, nothing more is said."
+        "which can take a minute. You are told here how it ends."
     )
+
+
+def _passed(checks: int, result: RunResult) -> str:
+    """What the same person is told when that replay passed: a wait that was named gets an end.
+
+    Shown without starting the model. Seen in OpenCode before this line existed: "replaying 7 approved
+    checks" stood in the session, and whoever read it never learned that they had passed.
+    """
+    which = "the 1 approved check" if checks == 1 else f"all {checks_said(checks)}"
+    where = f" in {result.browser.describe()}" if result.browser is not None else ""
+    evidence = f" Evidence: {Path(result.run_dir) / 'report.html'}" if result.run_dir else ""
+    return f"Contexer: {which} passed{where}.{evidence}"
 
 
 def _decide(
@@ -221,14 +234,20 @@ def _decide(
         if state.get("outcome") == "pass" or (same_session and state.get("outcome") == "gave_up"):
             return _ALLOW  # nothing changed since Contexer last answered
 
+    told = 0  # how many checks the listener was told are being replayed; 0: it was told nothing
+
     def begun(note: ReplayNote) -> None:
+        nonlocal told
         if on_replay is not None and note.kind == "start" and note.checks:
             on_replay(_replaying(note.checks))
+            told = note.checks  # a listener that broke was told nothing, and is told nothing more
 
     result = asyncio.run(replay(project, approved, make_runner(), begun if on_replay is not None else None))
     if result.decision.outcome == "pass":
         _write_state(project, session, 0, seen, "pass")
-        return _ALLOW
+        # Who read that a replay began reads that it passed. A harness that is told nothing while the hook
+        # works (Claude Code, Codex) is told nothing now either.
+        return StopAnswer(block=False, message=_passed(told, result)) if told else _ALLOW
     evidence = f" Evidence: {Path(result.run_dir) / 'report.html'}" if result.run_dir else ""
     if blocks >= max_blocks:
         _write_state(project, session, 0, seen, "gave_up")
