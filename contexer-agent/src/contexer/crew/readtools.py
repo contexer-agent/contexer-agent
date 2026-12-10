@@ -411,14 +411,25 @@ def _regex_matches(pattern: str, files: list[tuple[str, str]], most: int, second
         process.kill()
         process.wait()
         return [], 0, "Error: the regular expression search did not start in time. Search for the literal text instead."
-    process.stdin = None  # handed over and closed: there is nothing more to send
+    # The rest is read through the same reader as the ready line: what came with that line may already be in
+    # its buffer. `communicate` reads the pipe itself on Linux and macOS and lost it (CI, 2026-12-10).
+    stopped = threading.Event()
+
+    def stop() -> None:
+        if process.poll() is None:
+            stopped.set()
+            process.kill()
+
+    searching = threading.Timer(max(seconds, 0.1), stop)
+    searching.start()
     try:
-        output, _ = process.communicate(timeout=max(seconds, 0.1))
-        if process.returncode != 0:
-            problem = "Error: the regular expression search failed. Search for the literal text instead."
-    except subprocess.TimeoutExpired:
-        process.kill()
-        output, _ = process.communicate()
+        output = process.stdout.read() if process.stdout is not None else b""
+    finally:
+        searching.cancel()
+    process.wait()
+    if not stopped.is_set() and process.returncode != 0:
+        problem = "Error: the regular expression search failed. Search for the literal text instead."
+    if stopped.is_set():
         problem = (
             f"Error: the regular expression ran into the limit of {_SEARCH_SECONDS:g} seconds and was stopped. "
             "Write a simpler one, search a narrower path, or search for the literal text."
