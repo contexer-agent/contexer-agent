@@ -63,6 +63,16 @@ password or a key the app displays would otherwise reach the coding agent
 and its provider. A password that is also an ordinary word is replaced
 wherever that word stands in the prompt.
 
+What a check saw (the value it read, the page's errors, the page's outline
+when a step could not act, the page as it was first loaded) is masked where
+the check result is made, before anything reads it. So the same replacement
+holds in every place that text goes: the answer of `contexer_verify` and of
+the stop hook to Claude Code, Codex or OpenCode, the pull request's body,
+the commit message, the issue comment, the Actions job summary,
+`result.json` and `report.html`, the run's checkpoint (`checkpoint.sqlite`,
+which keeps the prompts of a run, masked), and the fix prompt of
+`contexer test`.
+
 Nothing else is recognised. A secret of your app under another variable name
 (`DATABASE_URL`, `STRIPE_SECRET_KEY`), a key of another shape (AWS, a GitHub
 `ghp_...` token, a JWT), or a value that is encoded or split over lines

@@ -354,6 +354,7 @@ async def test_a_file_that_defines_done_changed_after_the_last_turn_is_put_back_
 
     assert path.read_bytes() == approved
     assert "put back" in outcome.reason and "todo-basics.json" in outcome.reason
+    assert outcome.terminal == "tampered"  # as a change found after a turn: no hand-over (#224)
 
 
 # -- the hand-off's own git calls (SEC-1) -----------------------------------------------------------------

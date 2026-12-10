@@ -64,6 +64,7 @@ from contexer.github.handoff import (
     Handoff,
     HandoffError,
     _intent,
+    _md,
     _plain,
     hand_off,
     make_patch,
@@ -722,7 +723,8 @@ def _result_headline(outcome: RunOutcome, handoff: Handoff | None, error: str | 
     else:
         headline = f"⚠️ Not done: {outcome.reason[:200]}"
     # Under "Done": what the run does not know (the project's tests did not finish, the coding turn was stopped).
-    unknown = " ".join(f"⚠️ {line}" for line in outcome.caveats) if outcome.terminal == "succeeded" else ""
+    # In the two-job flow they come from the build job's hand-over, which the coding agent can write: shown inert.
+    unknown = " ".join(f"⚠️ {_md(line)}" for line in outcome.caveats) if outcome.terminal == "succeeded" else ""
     footer = "\n\n".join(part for part in (unknown, link, handoff.note.strip() if handoff and handoff.note else "", _run_link()) if part)
     return headline, footer
 
