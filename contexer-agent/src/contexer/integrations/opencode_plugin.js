@@ -7,8 +7,9 @@
 // starting the model, so the wait has a name. When a check fails, it sends what the browser saw into the
 // same session as the next prompt, so the agent repairs it in the chat you are in. After three failures
 // in a row (`[hook] max_blocks` in contexer.toml) Contexer gives up, and the plugin shows that the work is
-// NOT proven, without starting the model. When the checks pass it sends nothing more, and nothing at all
-// when no file changed since they passed or there is no approved check.
+// NOT proven, without starting the model. When the replay passes it shows one closing line ("all 7
+// approved checks passed in Chromium ..."), again without starting the model, so a wait that was named has
+// an end. It shows nothing at all when no file changed since the checks passed or there is no approved check.
 // It leaves alone a sub-agent's session and a turn you stopped yourself.
 // Every decision is Contexer's (in Python); this file only carries it. It runs only a local command and
 // sends text only into your own OpenCode session.
@@ -66,8 +67,9 @@ export const ContexerPlugin = async ({ client, directory }, options = {}) => {
       return;
     }
     const answer = JSON.parse(result.stdout.trim().split("\n").pop() || "{}");
-    if (!answer.message) return; // passed, nothing changed, or no approved check
-    await say(id, answer.message, !answer.refuse); // refused: the agent's next prompt; otherwise shown only
+    if (!answer.message) return; // nothing was replayed: nothing changed, or no approved check
+    // Refused: the agent's next prompt. Otherwise shown only: the replay passed, or Contexer gave up.
+    await say(id, answer.message, !answer.refuse);
   }
 
   return {

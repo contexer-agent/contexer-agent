@@ -1173,7 +1173,10 @@ on an event loop of its own in the worker thread, so a note crosses to the
 server's loop through a queue and the replay does not wait for the client to
 read; every note is sent before the result. The SDK sends a notification
 only when the call carried a progress token, so a client that asked for
-none gets none, and a notification that cannot be sent is dropped. A
+none gets none, and a notification that cannot be sent is dropped.
+OpenCode 1.4.3 is such a client: its `tools/call` carries no `_meta`
+(recorded between it and `contexer mcp` on 2026-12-10), so nothing is sent
+to it while a replay runs, and nothing is shown in its place. A
 listener that raises is ignored: the verdict is the result's, with a
 listener or without.
 
@@ -1216,8 +1219,14 @@ last line, and this plugin needs no note, so either side can be the older
 one. The decision is `answer_stop`'s, so the cap, the "nothing changed" skip
 and a remembered `contexer_verify` pass hold unchanged. On `refuse` the
 plugin sends `message` into the same session with
-`client.session.promptAsync`; any other non-empty message (giving up, or
-Contexer failing) goes with `noReply: true`, shown without a model turn. One check runs per session at
+`client.session.promptAsync`; any other non-empty message (the replay
+passed, giving up, or Contexer failing) goes with `noReply: true`, shown
+without a model turn. A pass has a message only for a listener that was told
+the replay began (`stop_hook._passed`: "all 7 approved checks passed in
+Chromium 151.0 (headless)", and the report), so Claude Code and Codex are
+still told nothing on a pass. Seen in OpenCode 1.4.3: a `noReply` message
+is stored as a user message that no assistant message answers, and it
+raises no `session.idle`, so it starts no second check. One check runs per session at
 a time, the child is killed with its tree after 11 minutes, and nothing
 thrown inside the plugin reaches OpenCode. `tests/js/opencode_plugin.test.mjs`
 drives it with a fake client, run from `tests/test_opencode_plugin.py`
@@ -2393,6 +2402,18 @@ the values a view needs). Two things come from the same events:
   lanes go last, and a terminal with fewer rows than lanes has the lane
   that works. `tests/test_runview_frames.py` replays what the view writes
   into a small model of a terminal and reads what is left.
+
+  The view is told of events from more than one thread: the event loop's
+  (every node), the thread that reads a coding agent's stream (Claude Code
+  and Codex), and the main thread again when Ctrl+C takes the block away.
+  `RunView.handle`, `start` and `stop` hold the view's own re-entrant lock,
+  so one block is started however many threads find none, and it is taken
+  away once. Rich's refresh thread asks for the block while it holds the
+  lock of its `Live`, and a line printed inside `handle` takes that lock
+  while it holds the view's, so the drawing never waits for the view: when
+  another thread is inside `handle`, `live_block` returns the block it drew
+  last and the next refresh, an eighth of a second later, draws the new
+  one (`tests/test_runview_threads.py`).
 
 **While the coding agent works** (`graph/turn_events.py`,
 `RunView._turn_lines`). A timer reads the same for a turn that goes well
