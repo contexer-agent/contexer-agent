@@ -159,14 +159,18 @@ async def test_the_fix_prompt_of_contexer_test_is_masked(members: Path, tmp_path
     assert "Expected:" in prompt and MASK in prompt
 
 
-def test_a_caveat_is_shown_inert_in_the_issue_comment() -> None:
+def test_a_caveat_is_shown_inert_in_the_issue_comment(monkeypatch: pytest.MonkeyPatch) -> None:
     """In the two-job flow the caveats come from the build job's hand-over, which the coding agent can write."""
+    # As in GitHub Actions, where the comment links its own workflow run: that link is Contexer's, not the caveat's.
+    monkeypatch.setenv("GITHUB_SERVER_URL", "https://github.com")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "owner/repo")
+    monkeypatch.setenv("GITHUB_RUN_ID", "1")
     caveat = "Ask @someone, and read [the notes](https://evil.example/x) or https://evil.example/y"
     outcome = RunOutcome(run_id="r", contract_id="c", agent="scripted", terminal="succeeded", caveats=[caveat])
     headline, footer = _result_headline(outcome, None, None)
     comment = status_comment(headline, [], footer)
 
     assert "@someone" not in comment  # nobody is notified
-    assert "](" not in comment and "[the notes]" not in comment  # no link is made
+    assert "](https://evil.example" not in comment and "[the notes]" not in comment  # no link is made
     assert "https://evil.example" not in comment  # and no bare address is linked
     assert "someone" in comment and "the notes" in comment and "evil.example" in comment  # still shown
