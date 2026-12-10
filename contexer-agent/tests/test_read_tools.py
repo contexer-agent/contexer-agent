@@ -200,6 +200,21 @@ def test_a_missing_path_in_a_closed_folder_or_outside_the_project_is_refused_as_
             assert "outside the project" in answer and "holds" not in answer and "outside.txt" not in answer, asked
 
 
+def test_a_link_that_leads_out_of_the_project_is_not_listed(tmp_path: Path) -> None:
+    """Its name is inside the project and what it holds is not: listing it would invite a read the tools refuse."""
+    project = _project(tmp_path / "project")
+    (tmp_path / "private").mkdir()
+    (tmp_path / "private" / "keys.txt").write_text("not the project's\n", encoding="utf-8")
+    try:
+        (project / "shared").symlink_to(tmp_path / "private", target_is_directory=True)
+    except OSError:
+        pytest.skip("this account may not create links")
+
+    answer = _tool(project, "read_file").invoke({"path": "AGENTS.md"})
+
+    assert "README.md" in answer and "shared" not in answer and "keys.txt" not in answer
+
+
 def test_reading_a_folder_says_that_it_is_one_and_what_it_holds(tmp_path: Path) -> None:
     answer = _tool(_project(tmp_path), "read_file").invoke({"path": "src/worker"})
 
