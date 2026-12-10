@@ -3,7 +3,8 @@
 Three suites share the fixtures: ``gate`` replays each app's approved contract
 (the default), ``tester`` lets an agent explore each app from its goal and
 replays what it reports, and ``repair`` has a coding agent fix each seeded bug
-with ``contexer run``'s loop. ``reviewer`` has cases of its own.
+with ``contexer run``'s loop. ``reviewer`` has cases of its own, and ``agent``
+runs one of Contexer's own agents alone on the cases of :mod:`contexer.bench.agent`.
 
 The three that call a model take ``--sample N`` (:mod:`contexer.bench.sample`)
 and print what the run spent beside what it scored. The gate suite does
@@ -54,11 +55,16 @@ def bench(
         "gate",
         "--suite",
         help="gate: replay each app's contract. tester: an agent explores each app from its goal. "
-        "repair: a coding agent, driven by Contexer, fixes each seeded bug.",
+        "repair: a coding agent, driven by Contexer, fixes each seeded bug. reviewer: planted issues in diffs. "
+        "agent: one of Contexer's own agents alone on fixed cases, scored by code (--agent names it).",
     ),
     agent: str = typer.Option(
-        "stub", "--agent", help="tester suite: the agent it measures (stub: reports nothing). repair suite: the coding agent."
+        "stub",
+        "--agent",
+        help="tester suite: the agent it measures (stub: reports nothing). repair suite: the coding agent. "
+        "agent suite: the one of Contexer's agents to run on its cases (triage, intent).",
     ),
+    case: list[str] = typer.Option([], "--case", help="Agent suite: only these cases (repeatable)."),
     model: str | None = typer.Option(None, "--model", help="Repair suite: the coding agent's model."),
     bug: list[str] = typer.Option([], "--bug", help="Repair suite: only these bugs, as app/bug (repeatable)."),
     limit: int | None = typer.Option(None, "--limit", min=1, help="Repair suite: only the first N bugs."),
@@ -116,8 +122,11 @@ def bench(
 ) -> None:
     """Run the seeded-bug benchmark against every fixture app."""
     console = Console()
-    if suite not in ("gate", "tester", "repair", "reviewer"):
-        raise typer.BadParameter(f"unknown suite '{suite}': choose gate, tester, repair or reviewer", param_hint="--suite")
+    suite = "agent" if suite == "agents" else suite
+    if suite not in ("gate", "tester", "repair", "reviewer", "agent"):
+        raise typer.BadParameter(f"unknown suite '{suite}': choose gate, tester, repair, reviewer or agent", param_hint="--suite")
+    if case and suite != "agent":
+        raise typer.BadParameter("--case belongs to the agent suite (--suite agent)", param_hint="--case")
     if len(compare) > 2:
         raise typer.BadParameter("--compare takes one report (compared with this run) or two (compared with each other)", param_hint="--compare")
     if len(compare) == 2:
@@ -153,6 +162,9 @@ def bench(
 
     if suite == "reviewer":
         _bench_reviewer(console, root, app, out, agent, repeats or 1, earlier, sample)
+        return
+    if suite == "agent":
+        _bench_agent(console, root, agent, case, out, repeats or 1, earlier, sample)
         return
     if suite == "repair":
         _bench_repair(
@@ -268,6 +280,10 @@ def _earlier_report(path: Path, suite: str) -> Any:
             from contexer.bench.reviewer import ReviewerBenchReport
 
             return ReviewerBenchReport.model_validate(data)
+        if suite == "agent":
+            from contexer.bench.agent import AgentBenchReport
+
+            return AgentBenchReport.model_validate(data)
         return BenchReport.model_validate(data)
     except ValidationError as exc:
         raise refuse(f"is not a report of the {suite} suite: {exc.errors()[0]['msg']}") from exc
@@ -477,6 +493,87 @@ def _bench_reviewer(
         console.print(f"[dim]Report written to {escape(str(out))} and {escape(str(out.with_suffix('.md')))}[/]")
     if not only and report.sample is None:  # a run of the whole suite is the published result
         page = root.parent / "reviewer-results" / f"{agent}.md"
+        page.parent.mkdir(parents=True, exist_ok=True)
+        page.write_text(results_markdown(report), encoding="utf-8", newline=chr(10))
+
+
+def _bench_agent(
+    console: Console,
+    root: Path,
+    agent: str,
+    only: list[str],
+    out: Path | None,
+    repeats: int = 1,
+    earlier: _Earlier | None = None,
+    sample: int | None = None,
+) -> None:
+    """One of Contexer's own agents on its fixed cases: the score code gives each answer, the calls and the tokens."""
+    from contexer.bench.agent import SUITES, CaseRun, results_markdown, run_agent_bench
+    from contexer.bench.agent import suite as suite_of
+    from contexer.cli import run_cli
+    from contexer.config.project import load_project_env
+    from contexer.llm.chat import describe_model
+
+    if agent == "stub":
+        raise typer.BadParameter(f"the agent suite takes the agent to measure: --agent {' or '.join(sorted(SUITES))}", param_hint="--agent")
+    try:
+        found = suite_of(agent)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc), param_hint="--agent") from exc
+    load_project_env(Path.cwd())
+    model = run_cli.crew_model(Path.cwd())
+    if model is None:
+        raise typer.BadParameter(f"the agent suite needs a model to run {agent} on: run `contexer setup`", param_hint="--agent")
+
+    def progress(run: CaseRun) -> None:
+        colour = "red" if not run.score else "green" if run.score >= 1 else "yellow"
+        score = "not scored" if run.score is None else f"{run.score:.2f}"
+        used = f"{run.calls} call(s) · {run.tokens_in:,} in / {run.tokens_out:,} out · {run.seconds:.0f}s"
+        console.print(f"  [{colour}]{score}[/] {escape(run.case)} [dim]{used}[/]")
+        for note in [note for note in [*run.notes, run.error] if note][:3]:  # a note may quote the model: shown, never obeyed
+            console.print(f"       [dim]{escape(note)}[/]")
+
+    term.header(console, "bench", f"agent suite · {escape(agent)} · {escape(describe_model(model))} · {repeats} repeat(s)")
+    keep = out.parent / f"{out.stem}-transcripts" if out is not None else None
+    try:
+        report = asyncio.run(
+            run_agent_bench(found, model, repeats=repeats, only=only or None, sample=sample, fixtures=root, keep_dir=keep, on_run=progress)
+        )
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc), param_hint="--case") from exc
+    report.model = describe_model(model)
+
+    table = Table(title=f"Agent benchmark: {agent}", show_lines=False)
+    for column in ("Case", "Score", "Runs", "Model calls", "Tokens in/out", "Cost"):
+        table.add_column(column, justify="right" if column != "Case" else "left")
+    for row in report.by_case():
+        table.add_row(
+            escape(row.case),
+            f"{row.score:.2f}" if row.score is not None else "not scored",
+            str(row.runs),
+            str(row.calls),
+            f"{row.tokens_in:,} / {row.tokens_out:,}",
+            f"${row.cost_usd:.4f}" if row.cost_usd is not None else "—",
+        )
+    console.print()
+    console.print(table)
+    mean, not_scored = report.score(), len(report.runs) - len(report.scored())
+    console.print(
+        f"Score: [bold]{'not scored' if mean is None else f'{mean:.2f}'}[/], the mean of {len(report.scored())} scored run(s) "
+        f"· [dim]{report.duration_seconds:.0f}s[/]"
+    )
+    if not_scored:
+        console.print(f"[red]{not_scored} run(s) not scored: the case could not be run. That is not a score of 0.[/]")
+    _sample_note(console, report)
+    _print_rates(console, report, earlier)
+    if out:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(report.model_dump_json(indent=2), encoding="utf-8")
+        out.with_suffix(".md").write_text(results_markdown(report), encoding="utf-8", newline=chr(10))
+        console.print(f"[dim]Report written to {escape(str(out))} and {escape(str(out.with_suffix('.md')))}; transcripts in {escape(str(keep))}[/]")
+    # Next to bench/RESULTS.md, when the fixtures are the repository's own. A part of the suite is not the published result.
+    if (root.parent / "RESULTS.md").is_file() and not only and report.sample is None:
+        page = root.parent / "agent-results" / f"{agent}.md"
         page.parent.mkdir(parents=True, exist_ok=True)
         page.write_text(results_markdown(report), encoding="utf-8", newline=chr(10))
 

@@ -12,6 +12,8 @@ plus the tester, repair and reviewer suites and the release gates. Group: Comman
 | `tester.py` | The tester suite: an agent explores each app with no contract and its findings are replayed |
 | `repair.py` | The repair suite: a coding agent driven by Contexer fixes each seeded bug |
 | `reviewer.py` | The reviewer suite: planted issues in diffs and clean diffs |
+| `agent.py` | The agent suite: one of Contexer's agents alone on fixed cases. A suite is `cases()`, `run()` and `score()` of a module in `SUITES` |
+| `triage_cases.py`, `intent_cases.py` | Its cases: situations with the moves that are right there; fixture goals with a page read from `index.html` |
 | `stack.py` | `--stack N`: several seeded bugs laid on the good app at once |
 | `sample.py` | `--sample N`: a fixed part of a suite, the same every time |
 | `stats.py` | `Rate` with intervals, `compare`, `Spend`: so a result says how sure it is |
@@ -38,9 +40,11 @@ plus the tester, repair and reviewer suites and the release gates. Group: Comman
 - `gates.py` does not stand in for the model suites; it lists them so their absence is not read as a pass.
 - A cell nobody recorded is empty, never zero, and fewer checks proven is never called a saving (`measure.py`).
 - Tests need no network and no model: use the stub tester and the scripted agent.
+- In the agent suite code scores an answer, never a model, and a run that raised is not scored (never 0).
 
 ## Tests
 
 `tests/test_bench.py`, `tests/test_bench_arms.py`, `tests/test_bench_tester.py`, `tests/test_bench_repair.py`,
 `tests/test_bench_reviewer.py`, `tests/test_bench_stack.py`, `tests/test_bench_sample.py`,
-`tests/test_bench_stats.py`, `tests/test_bench_measure.py`, `tests/test_release_gates.py`. Reference: `bench/README.md`.
+`tests/test_bench_stats.py`, `tests/test_bench_measure.py`, `tests/test_bench_agent.py`, `tests/test_release_gates.py`.
+Reference: `bench/README.md`.
