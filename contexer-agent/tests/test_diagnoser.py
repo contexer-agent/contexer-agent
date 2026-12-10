@@ -379,7 +379,7 @@ def test_the_lead_in_a_repair_prompt_says_what_the_fix_must_not_break(tmp_path: 
 
     assert MODEL_WRITTEN_NOTE in section and "- Deleting a task lowers the count" in section
     assert section.index("Suggested change:") < section.index("- Deleting a task lowers the count")
-    assert section.count("\n- ") == 5 and len(section) < 2800  # a few short lines, however much was handed in
+    assert section.count("\n- ") == 4 and "x" * 130 not in section  # a few short lines, however much was handed in
     assert "must not break" not in brief_section(RepairBrief(cause="A typo.", instruction="Fix it."))
 
 
