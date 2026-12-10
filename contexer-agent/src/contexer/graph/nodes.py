@@ -349,7 +349,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             path = ctx.run.path / BASELINE_DIR
             path.mkdir(parents=True, exist_ok=True)
             folder = RunDir(run_id=f"{ctx.run.run_id}/{BASELINE_DIR}", path=path)
-            session = VerificationSession(ctx.project, folder, verifier=Verifier(llm_provider=None, runner=ctx.runner))
+            session = VerificationSession(ctx.project, folder, verifier=Verifier(llm_provider=None, runner=ctx.runner), config=ctx.config())
             result = await session.verify(ctx.app, ctx.others, judged_policy=ctx.settings.judged_policy, on_check=_replay_watcher(ctx))
             write_whole(path / "run-result.json", result.model_dump_json())  # what the baseline is read from, kept
             ran = bool(result.contracts)  # none when the page did not load or the sign-in failed
@@ -577,7 +577,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             proving = check_count(contracts) - len(carried)
             ctx.event("phase", f"Attempt {n}: proving {proving} checks in Chromium", n=n, proving=proving, actor="chromium")
             log_from = _log_size(ctx.run.server_log)
-            session = VerificationSession(ctx.project, folder, verifier=Verifier(llm_provider=None, runner=ctx.runner))
+            session = VerificationSession(ctx.project, folder, verifier=Verifier(llm_provider=None, runner=ctx.runner), config=ctx.config())
             result = await session.verify(
                 ctx.app, _without(contracts, set(carried)), judged_policy=ctx.settings.judged_policy, on_check=_replay_watcher(ctx)
             )
@@ -592,7 +592,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 await _replay_earlier_alone(ctx, state, folder, result, log_from)
                 _flaky_on_the_same_files(ctx, state, result)
         else:
-            session = VerificationSession(ctx.project, folder)
+            session = VerificationSession(ctx.project, folder, config=ctx.config())
             decision = GateDecision(outcome="error", reasons=[f"App did not start: {error}"])
             result = session.result(ctx.app, [], decision, error=error)
             if not result.server_log_tail and error:
@@ -1053,8 +1053,10 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         # review's commands) and could have rewritten what defines done; whatever it changed is put back now.
         late = ctx.guard.restore_if_changed() if ctx.guard is not None else []
         if late:
+            # The same ending as a change found after a turn: what was proven was proven against other rules.
             ctx.event("strategy", f"Files that define done were changed after the agent's turn and were put back: {', '.join(late)}")
-            reason = f"{reason} Files that define done were changed while the app ran and were put back: {', '.join(late)}.".strip()
+            terminal, caveats = "tampered", []
+            reason = f"Files that define done were changed while the app ran and were put back: {', '.join(late)}."
 
         end = snapshots.get(str(best), baseline) if best is not None else ctx.shadow.snapshot()
         outcome = _outcome(ctx, state, attempts)
@@ -1218,7 +1220,7 @@ async def _reset_problem(ctx: RunContext) -> str | None:
     if ctx.reset_checked:
         return None
     ctx.reset_checked = True
-    session = VerificationSession(ctx.project, ctx.run)
+    session = VerificationSession(ctx.project, ctx.run, config=ctx.config())
     if not session.reset or _start_app(ctx, []) is not None or ctx.app is None:
         return None
     reset = session.reset_before_each(ctx.app)
@@ -1242,7 +1244,7 @@ async def _sign_in_problem(ctx: RunContext) -> str | None:
     if ctx.signed_in_checked:
         return None
     ctx.signed_in_checked = True
-    session = VerificationSession(ctx.project, ctx.run)
+    session = VerificationSession(ctx.project, ctx.run, config=ctx.config())
     if session.auth is None or _start_app(ctx, []) is not None or ctx.app is None:
         return None
     await session.signed_in_state(ctx.app)
@@ -1266,7 +1268,7 @@ async def _ui_snapshot(ctx: RunContext, goal: str = "") -> str:
     if _start_app(ctx, []) is not None or ctx.app is None:
         ctx.event("app", "Nothing runs yet, so the checks are drafted from the goal alone.")
         return ""
-    session = VerificationSession(ctx.project, ctx.run)
+    session = VerificationSession(ctx.project, ctx.run, config=ctx.config())
     try:
         seen = await session.observe(ctx.app)
     except Exception as exc:  # a page that will not load must not stop the drafting
@@ -1647,7 +1649,7 @@ async def _replay_only(ctx: RunContext, folder: RunDir, labels: set[str], *, sec
         return {}
     runner = copy.copy(ctx.runner) if ctx.runner is not None else CheckRunner()
     runner.replay_failed = second_try
-    session = VerificationSession(ctx.project, folder, verifier=Verifier(llm_provider=None, runner=runner))
+    session = VerificationSession(ctx.project, folder, verifier=Verifier(llm_provider=None, runner=runner), config=ctx.config())
     replayed = await session.verify(ctx.app, picked, require_approval=False, judged_policy=ctx.settings.judged_policy)
     return {label: r for label, r in _verdicts(replayed).items() if label in labels}
 

@@ -54,7 +54,7 @@ class ResetBeforeEach(Protocol):
 
 
 class _FromProject:
-    """Sentinel: read [auth] from the project's contexer.toml."""
+    """Sentinel: read [auth], or the whole of contexer.toml, from the project's file."""
 
 
 FROM_PROJECT = _FromProject()
@@ -80,6 +80,7 @@ class VerificationSession:
         verifier: Verifier | None = None,
         observer: PlaywrightObserver | None = None,
         auth: AuthSettings | None | _FromProject = FROM_PROJECT,
+        config: ProjectConfig | None | _FromProject = FROM_PROJECT,
     ) -> None:
         self.project_dir = Path(project_dir).resolve()
         self.run = run
@@ -87,7 +88,10 @@ class VerificationSession:
         self.verifier = verifier or Verifier(llm_provider=None)
         self.verifier.runner.project_root = self.project_dir  # where an `upload` step may take a file from
         self.observer = observer or PlaywrightObserver()
-        config = _project_config(self.project_dir)
+        # A run passes contexer.toml as its guard keeps it (graph/context.py: RunContext.config); None when it
+        # is not valid. Anything else reads the file as it is now.
+        if isinstance(config, _FromProject):
+            config = _project_config(self.project_dir)
         # [checks] network_errors: which requests to the app `no_errors` counts, in every replay and on load.
         self.network_errors: NetworkErrors = config.checks.network_errors if config else DEFAULT_NETWORK_ERRORS
         self.verifier.runner.network_errors = self.network_errors
