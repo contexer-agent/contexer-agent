@@ -151,7 +151,7 @@ def init(
     issues: bool = typer.Option(False, "--issues", help="Also write a workflow that builds labelled issues into pull requests."),
     repo_root: Path = typer.Option(Path("."), "--repo-root", help="Repository root, for the workflow file."),
     agent: str | None = typer.Option(
-        None, "--agent", help="Also set up a coding agent you work in (MCP server, stop hook, instructions): claude-code, codex or opencode."
+        None, "--agent", help="Also set up a coding agent you work in (MCP server, stop hook, a deny rule for .contexer/, instructions): claude-code, codex or opencode."
     ),
 ) -> None:
     """Detect how the app starts, prepare .contexer/, and add the merge gate (--ci), the issue workflow (--issues)
@@ -208,7 +208,7 @@ def init(
 
 
 def _set_up_agent(console: Console, project: Path, agent: str) -> None:
-    """Register the MCP server, write the stop hook and the instructions for a coding agent."""
+    """Register the MCP server, write the stop hook, the deny rules and the instructions for a coding agent."""
     import shutil
 
     from contexer.integrations.agent_setup import set_up
@@ -216,6 +216,7 @@ def _set_up_agent(console: Console, project: Path, agent: str) -> None:
     names = {
         "server": ("the MCP server", "has the MCP server"),
         "hook": ("the stop hook", "runs the stop hook"),
+        "permissions": ("a rule that denies the agent edits to .contexer/", "denies the agent edits to .contexer/"),
         "instructions": ("when to call Contexer", "says when to call Contexer"),
     }
     for done in set_up(project, agent):

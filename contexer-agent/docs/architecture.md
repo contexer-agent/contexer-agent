@@ -1250,7 +1250,26 @@ listener that raises is ignored: the verdict is the result's, with a
 listener or without.
 
 The server is something the agent may call. The stop hook is something it
-cannot skip. `contexer init --agent claude-code|codex`
+cannot forget, but it can defeat it: the hook reads files in the project,
+and the agent can write them. It can delete or edit a contract, write a
+`.contexer/run.lock` that names a live process, or a `hook-state.json` that
+says the checks passed at the current fingerprint (which it can compute).
+So the hook never stands aside without a word (#226): a missing
+`.contexer/contracts` folder, a draft ("not checked, so not proven"), a lock
+held by another process (named, with its pid) and a stop with nothing
+replayed because nothing changed are each said to the person. An approved
+contract that was edited (its approval no longer matches), or that was
+approved in the last commit (`contract/history.py`, `git ls-tree HEAD`) and
+is now gone or a draft, blocks the stop under the same cap as a failing
+check, as the gate holds it. `init --agent` also writes a deny rule for
+`.contexer/` into the agent's own permissions (Claude Code:
+`Edit(/.contexer/**)` in `permissions.deny` of `.claude/settings.json`;
+OpenCode: `.contexer/*` and `*/.contexer/*` set to `deny`, last, in
+`permission.edit` of `opencode.json`; Codex has no such rule), merged into
+what the person has and added once. A shell command can still reach the
+folder, so the CI gate is the backstop: it replays the contracts the pull
+request has, holds a modified one and names one the pull request changed or
+deleted. `contexer init --agent claude-code|codex`
 (`integrations/agent_setup.py`) adds one Stop hook to the agent's project
 settings; the agent's harness then runs `contexer hook stop`
 (`integrations/stop_hook.py`) each time the agent ends a turn. It takes the
@@ -1289,7 +1308,7 @@ one. The decision is `answer_stop`'s, so the cap, the "nothing changed" skip
 and a remembered `contexer_verify` pass hold unchanged. On `refuse` the
 plugin sends `message` into the same session with
 `client.session.promptAsync`; any other non-empty message (the replay
-passed, giving up, or Contexer failing) goes with `noReply: true`, shown
+passed, giving up, why nothing was replayed, or Contexer failing) goes with `noReply: true`, shown
 without a model turn. A pass has a message only for a listener that was told
 the replay began (`stop_hook._passed`: "all 7 approved checks passed in
 Chromium 151.0 (headless)", and the report), so Claude Code and Codex are
@@ -1301,13 +1320,13 @@ thrown inside the plugin reaches OpenCode. `tests/js/opencode_plugin.test.mjs`
 drives it with a fake client, run from `tests/test_opencode_plugin.py`
 through `node`.
 
-`init --agent` (`agent_setup.set_up`) does three things per agent, each in
+`init --agent` (`agent_setup.set_up`) does four things per agent, each in
 the file that agent reads: the server (`.mcp.json`; a table appended to
 `.codex/config.toml`, which is parsed to check and never rewritten;
 `mcp.contexer` merged into `opencode.json`, which is created with its
 `$schema` when missing, while an `opencode.jsonc` or a file with comments is
 left alone and the block to add is printed), the hook (or OpenCode's
-plugin), and the instructions (a skill at `.claude/skills/contexer/SKILL.md`,
+plugin), the deny rule for `.contexer/` (above), and the instructions (a skill at `.claude/skills/contexer/SKILL.md`,
 or a block in `AGENTS.md` that starts with a marker so it is added once).
 
 `agents/base.py: CodingAgentAdapter.run_turn(workdir, prompt, *, session_id,

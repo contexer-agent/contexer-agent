@@ -9,6 +9,7 @@ The acceptance contract: a goal, its criteria and their checks, approved at a co
 | --- | --- |
 | `models.py` | `Contract`, `Approval`, `Unchecked`, `Unobservable`: the hash, the approved or modified state, `slugify` |
 | `store.py` | `ContractStore` under `.contexer/contracts`: `save`, `load`, `approve`, `remove`; `ensure_contexer_dir` |
+| `history.py` | `contracts_at`, `approved_and_gone`: the contracts a git commit holds, for the gate's base and the stop hook's last commit |
 | `keys.py` | `unknown_keys`: the keys a contract file may hold, so a misspelt key is an error |
 | `coverage.py` | `unchecked_sentences`, `hollow_checks`, `repeated_smoke_checks`: code tests whether checks expect what the goal quotes |
 
