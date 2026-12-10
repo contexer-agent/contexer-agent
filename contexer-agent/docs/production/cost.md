@@ -222,3 +222,54 @@ the figure the rule saw.
    reads, the model calls and the checks proven, by `history / fixed` of
    the session when the repair began. The factor is where the fresh
    session starts to cost less with the same checks proven.
+
+## 8. Shorter repair prompts, 2026-12-10
+
+Issue #241, step 6. A repair prompt is small next to what the coding
+agent sends by itself at every call (section 7: 26k), so this is not
+where a run's tokens go. It is what the model reads to decide what to
+change, and a short one that says each thing once is easier to act on.
+
+**What it held before** (read from `controller/prompts.py`): a continued
+session already got no second copy of the job, and the passing checks
+were already names. What was more than a repair needs:
+
+| What | Before | Now |
+| --- | --- | --- |
+| A fresh session's copy of the job | The whole contract, every step of the checks that pass too | The goal, the rules and the checks that do not pass in full; the ones that pass stay the list of names. Every check when none could run |
+| The dev server's log | Its last 25 lines in every repair | Those lines when one says something went wrong (an error word, an `E...` code, a 4xx or 5xx), or when no check could run |
+| What several checks saw alike | The same exception, console line and page under each check | Under the first; the others say `the same 2 error line(s) as [contract/check]` |
+| One value from the page | As long as the page made it | 400 characters, then how many more there were |
+
+Kept as they were: the line that says quoted text is evidence, the
+`<untrusted>` blocks, the masking of the whole prompt, the rules and the
+note about `.contexer/` in a fresh session, regressions first, the
+revert and same-failure notices, and the Diagnoser's lead with the note
+that a model wrote it (cause up to 800 characters, instruction up to
+1,500: `crew/diagnoser.py`).
+
+**Sizes**, in characters, on the cases in `tests/test_repair_prompt.py`
+(the todo fixture's contract of seven checks, a quiet log of 16 lines, a
+Diagnoser's lead of 250 characters). Divide by four for a rough count of
+tokens; no tokenizer was run.
+
+| Case | Before | Now | |
+| --- | --- | --- | --- |
+| One check refuted, session continued | 1,966 | 1,549 | -21% |
+| One check refuted, fresh session | 5,584 | 3,463 | -38% |
+| Three checks blocked on one page with one exception, continued | 4,035 | 2,674 | -34% |
+| The same, fresh session | 7,653 | 4,943 | -35% |
+| One check refuted and a server error in the log, continued | 2,083 | 2,083 | 0% |
+
+The test holds each case to a size, so a prompt that grows again fails
+it. The saving in a fresh session grows with the number of checks that
+pass; the saving from repeats, with the number of checks that fail the
+same way.
+
+**Not measured.** Whether a model repairs as well from the shorter
+prompt: no model was called. The two things that could cost a repair are
+a log line that mattered and matched none of the words (the prompt then
+has what the browser saw and no log), and a fresh session that would
+have used the steps of a passing check to find its way. Both show on the
+fixed sample of #241 (step 2) as a repair that needs one more attempt
+than before, with the same checks proven in the end or not.

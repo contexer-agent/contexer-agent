@@ -606,14 +606,22 @@ Per attempt *n*:
    SHA-1 (10 hex) of the verdict, the failed expectations with their actual
    values, the failed step and the first page error. If a signature survives
    a repair unchanged, or the attempt was reverted, the next repair starts a
-   fresh agent session focused on that failure.
+   fresh agent session focused on that failure. So does a session that
+   costs more to continue than a fresh one to start (Triage, below).
 9. **Repair prompt** (`controller/prompts.py: repair_prompt`): the app-start
    error or reasons, a failure bundle per failing proven check (failed step,
    expected vs actual, up to 3 exceptions, 3 counted requests (`GET
    /api/boom 500`) and 3 console errors, and when
    blocked up to 25 lines of what the page offered), the checks already
-   passing (keep them passing), the last 25 server-log lines, a revert notice,
-   and the repeated failures.
+   passing by name (keep them passing), a revert notice, and the repeated
+   failures. Each thing is said once: an error line or a page that a later
+   check saw too is a pointer to the first check that showed it, and one
+   value from the page is cut at 400 characters with the number left out.
+   The last 25 server-log lines are in it when one of them says something
+   went wrong (an error word, an `E...` code, a 4xx or 5xx) or when no
+   check could run. A continued session is not told the job again; a fresh
+   one gets the goal, the rules and the checks that do not pass spelled
+   out, every check when none could run (`docs/production/cost.md` §8).
 
 **A second coding model** (`[agent] escalate_model`, `escalate_after`). The
 run starts on `[agent] model` and can switch once to a stronger one. The rule
