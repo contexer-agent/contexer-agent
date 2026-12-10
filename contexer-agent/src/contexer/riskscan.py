@@ -4,8 +4,9 @@ A run ends in files a coding agent wrote, and with ``--pr`` in a commit that
 is pushed. Two things in a project make that risky, and both can be seen
 before anything is spent:
 
-* an environment file (``.env``, ``.env.*``, ``.dev.vars``) that git does not
-  ignore, or that is committed already;
+* a file that holds secrets by convention (``.env``, ``.env.*``, ``.dev.vars``,
+  ``.npmrc``, a key; ``secretfiles.is_secret_file``) at the project's top that git
+  does not ignore, or one anywhere that is committed already;
 * a secret in a committed file.
 
 The scan reports; it never blocks a run and never prints a secret. It needs
@@ -21,11 +22,11 @@ from pathlib import Path
 from pydantic import BaseModel
 
 from contexer.crew.reviewer import secret_kind
+from contexer.secretfiles import is_secret_file
 
 MAX_RISKS = 20
 _MAX_FILES = 3000
 _MAX_BYTES = 200_000
-_EXAMPLE_ENDINGS = (".example", ".sample", ".template", ".dist", ".defaults")
 _SKIP_SUFFIXES = (".lock", ".min.js", ".map", ".svg", ".png", ".jpg", ".jpeg", ".gif", ".ico", ".woff", ".woff2", ".pdf")
 _SKIP_NAMES = {"package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock"}
 
@@ -37,11 +38,13 @@ class Risk(BaseModel):
     message: str
 
 
-def is_env_file(name: str) -> bool:
-    """``.env``, ``.env.local``, ``.dev.vars``: files that hold real values. Their examples do not."""
-    if name.endswith(_EXAMPLE_ENDINGS):
-        return False
-    return name == ".env" or name.startswith(".env.") or name == ".dev.vars" or name.startswith(".dev.vars.")
+def _committed(path: str) -> Risk:
+    return Risk(
+        kind="env-committed",
+        path=path,
+        message=f"{path} is committed. A file of this name holds secrets, and what it holds is in the repository's "
+        f"history: move the values out, add {path} to .gitignore, and change any that are real.",
+    )
 
 
 def scan_project(project_dir: str | Path) -> list[Risk]:
@@ -54,19 +57,12 @@ def scan_project(project_dir: str | Path) -> list[Risk]:
     risks: list[Risk] = []
 
     try:
-        here = sorted(p.name for p in project.iterdir() if p.is_file() and is_env_file(p.name))
+        here = sorted(p.name for p in project.iterdir() if p.is_file() and is_secret_file(p.name))
     except OSError:
         here = []
     for name in here:
         if name in tracked_set:
-            risks.append(
-                Risk(
-                    kind="env-committed",
-                    path=name,
-                    message=f"{name} is committed. Its values are in the repository's history: move them out, "
-                    f"add {name} to .gitignore, and change any that are real.",
-                )
-            )
+            risks.append(_committed(name))
         elif _git(project, "check-ignore", "--quiet", name) is None:
             risks.append(
                 Risk(
@@ -80,7 +76,11 @@ def scan_project(project_dir: str | Path) -> list[Risk]:
         if len(risks) >= MAX_RISKS:
             break
         name = path.rsplit("/", 1)[-1]
-        if is_env_file(name) or name in _SKIP_NAMES or name.endswith(_SKIP_SUFFIXES):
+        if is_secret_file(path):
+            if "/" in path:  # one at the top was named above
+                risks.append(_committed(path))
+            continue
+        if name in _SKIP_NAMES or name.endswith(_SKIP_SUFFIXES):
             continue
         file = project / path
         try:

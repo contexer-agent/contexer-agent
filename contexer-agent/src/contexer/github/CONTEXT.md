@@ -31,7 +31,7 @@ Group: Reporting (`docs/decisions/0004-where-code-lives.md`).
   or `_code` in `handoff.py`, and an issue's text is quoted when it reaches a prompt.
 - Only `/contexer approve` from a person with write access, checked through the API, approves a contract.
 - A run whose checks all passed opens a ready pull request; any other with changes opens a draft. A passing run
-  with a high-severity security note is a draft too.
+  with a high-severity security note, or with `outside_changes` (files no commit holds), is a draft too.
 - The commit stages only the files the run changed and the approved contract. Screenshots are pushed only when asked.
 - A pushed branch can start the repository's CI with its secrets, unread. Both hand-offs refuse what `patch_problems`
   refuses (`.github/`, another contract) and name the files CI runs. `hand_off` reads all the push adds to

@@ -29,14 +29,17 @@ import shutil
 import subprocess
 import tempfile
 import time
+from collections.abc import Sequence
 from pathlib import Path
 
 from contexer.procutil import REPOSITORY_TOKENS, run_to_the_end
+from contexer.secretfiles import is_secret_file
 
 SHADOW_DIR = Path(".contexer") / "shadow.git"
 
-# Files that hold a project's secrets, by name, as git ignore patterns. The one list: what is kept out of a
-# snapshot, what the coding agent is not shown in the list of files, and what OpenCode is told to refuse.
+# Env files, as git ignore patterns: what is kept out of a snapshot even in a project that ignores nothing, and
+# what OpenCode is told to refuse. Which files hold secrets is decided by ``secretfiles.is_secret_file``, of
+# which these are a part; ``left_out`` asks both.
 SECRET_FILES = (".env", ".env.local", ".env.*.local", ".dev.vars")
 # Folders that a coding agent's own tools write into a project, at any depth. None is the agent's work, and each
 # can hold what a signed-in page showed, so none reaches a snapshot, a diff, a revert or a hand-over.
@@ -93,17 +96,15 @@ class SnapshotError(Exception):
     """A git operation on the snapshot repository failed."""
 
 
-def is_secret_file(name: str) -> bool:
-    """True when a file of this name holds secrets (``SECRET_FILES``). ``.env.example`` does not."""
-    return any(fnmatch.fnmatchcase(name, pattern) for pattern in SECRET_FILES)
-
-
 def left_out(name: str) -> bool:
-    """True when ``DEFAULT_EXCLUDES`` covers ``name``: a secret, local data, or a folder of installed code.
+    """True when ``name`` holds secrets (``secretfiles.is_secret_file``) or ``DEFAULT_EXCLUDES`` covers it.
 
     ``name`` is a path in the project with forward slashes. The one reading of the list outside git: what
-    the Intent agent is not shown of the reset command's files, and what a check may not upload.
+    the Intent agent is not shown of the reset command's files, what a check may not upload, and what the
+    map of the repository leaves out. What git ignores is asked of git (``ignored_by_git``).
     """
+    if is_secret_file(name):
+        return True
     # Compared in lower case: on Windows and macOS `.ENV` opens `.env`.
     *folders, file = name.lower().split("/")
     for pattern in DEFAULT_EXCLUDES:
@@ -115,6 +116,29 @@ def left_out(name: str) -> bool:
         elif any(fnmatch.fnmatchcase(part, wanted) for part in (*folders, file)):
             return True
     return False
+
+
+def ignored_by_git(project: str | Path, paths: Sequence[str]) -> set[str]:
+    """Which of ``paths`` (in the project, forward slashes) the person's own repository ignores.
+
+    Every ignore file of that repository is read, those above the project folder too. A file that is in git
+    already is never one of them. Empty when the project is in no repository, or git cannot say: then
+    ``left_out`` is the only rule. No program a repository's settings name is started (``_NO_PROGRAMS``).
+    """
+    if not paths:
+        return set()
+    env = {name: value for name, value in os.environ.items() if name not in REPOSITORY_TOKENS}
+    try:
+        proc = run_to_the_end(
+            ["git", *_NO_PROGRAMS, "check-ignore", "--stdin", "-z"],
+            cwd=Path(project), env=env, input="\0".join(paths), capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=60,
+        )  # fmt: skip
+    except (OSError, subprocess.TimeoutExpired):
+        return set()
+    if proc.returncode != 0:  # 1 when it ignores none of them; 128 outside a repository
+        return set()
+    return {path for path in proc.stdout.split("\0") if path} & set(paths)
 
 
 def unsafe_work_tree(path: str | Path) -> str | None:

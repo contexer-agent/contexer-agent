@@ -31,6 +31,8 @@ from langgraph.types import interrupt
 from contexer.agents.base import AgentTurn
 from contexer.appserver import AppStartError, open_app
 from contexer.appserver.reset import starting_data
+from contexer.checkpoint.outside import changed as changed_outside
+from contexer.checkpoint.outside import fingerprint, outside_line
 from contexer.config.project import ProjectConfigError, dependency_lookup, load_project_config, prove_notes
 from contexer.contract import Contract
 from contexer.contract.coverage import observes_nothing
@@ -123,6 +125,9 @@ MAX_REVIEW_REPAIRS = 1
 
 def make_nodes(ctx: RunContext) -> dict[str, Node]:
     """The nodes, bound to one run's live objects."""
+    # Attempt -> the fingerprint of what no snapshot holds, taken as its turn began (checkpoint/outside.py). Live,
+    # not state: a turn resumed in another process has none, and its changes there are not compared.
+    before_turn: dict[int, dict[str, str]] = {}
 
     # -- intent: what should be true -----------------------------------------------------
 
@@ -438,6 +443,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         # How long the session this turn continues had waited: what its first call reads from the cache depends on it.
         ended = state.get("turn_ended")
         idle = None if fresh or ended is None else round(max(0.0, time.time() - ended), 1)
+        before_turn[n] = await asyncio.to_thread(fingerprint, ctx.project)  # what no snapshot holds (#227)
         quiet = asyncio.create_task(told.say_when_quiet())
         try:
             if cut is not None and cut.n == n:
@@ -523,6 +529,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             "changed": changed,
             "reverted_from": None,
             "elapsed": ctx.elapsed(),
+            **await _outside_changes(ctx, state, before_turn.pop(n, None), changed),
         }
         if tampered:
             attempt.note = f"Agent modified what defines done (contracts, intent or contexer.toml): {', '.join(tampered)} (restored)."
@@ -1043,6 +1050,12 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             reason = f"{reason} {unobservable_line(len(not_shown))}".strip()
         # Every check was proven, and nothing more: what the run does not know is said in the same line.
         caveats = _caveats(state, attempts, best, ctx.settings.turn_timeout) if terminal == "succeeded" else []
+        # Files the pull request leaves out changed during a turn: the checks may rest on them (#227).
+        outside = outside_line(state.get("outside_changes", []))
+        if outside and terminal == "succeeded":
+            caveats.append(outside)
+        elif outside:
+            reason = f"{reason} {outside}".strip()
         if caveats:
             reason = f"{reason} {' '.join(caveats)}".strip()
 
@@ -1059,6 +1072,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         outcome = _outcome(ctx, state, attempts)
         outcome.terminal, outcome.reason = terminal, reason  # type: ignore[assignment]
         outcome.caveats = caveats
+        outcome.outside_changes = list(state.get("outside_changes", []))
         outcome.best_attempt = best
         outcome.approved_hash = state.get("approved_hash") or ""
         outcome.unchecked = left_out
@@ -1119,6 +1133,23 @@ def _mirrored(ctx: RunContext, node: Node) -> Node:
 
 
 # -- helpers ----------------------------------------------------------------------------------------------
+
+
+async def _outside_changes(ctx: RunContext, state: LoopState, before: dict[str, str] | None, changed: list[str]) -> dict[str, Any]:
+    """The state's ``outside_changes`` with what the coding turn changed that no snapshot holds (#227).
+
+    A turn that changed a dependency file is expected to reinstall, and a clean install does the same: its
+    changes in ``node_modules`` are not counted. Env files and databases always are.
+    """
+    if before is None:
+        return {}
+    moved = changed_outside(before, await asyncio.to_thread(fingerprint, ctx.project))
+    if DEPENDENCY_FILES & {Path(p).name for p in changed}:
+        moved = [path for path in moved if "node_modules/" not in path]
+    if not moved:
+        return {}
+    ctx.event("strategy", f"Changed in this turn and held by no snapshot, diff or commit: {', '.join(moved[:6])}")
+    return {"outside_changes": sorted({*state.get("outside_changes", []), *moved})}
 
 
 def _start_app(ctx: RunContext, changed: list[str]) -> str | None:

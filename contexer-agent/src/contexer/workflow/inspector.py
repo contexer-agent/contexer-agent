@@ -9,7 +9,8 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
-from contexer.checkpoint.shadow import TOOL_LEFTOVERS, is_secret_file
+from contexer.checkpoint.shadow import TOOL_LEFTOVERS
+from contexer.secretfiles import is_secret_file
 
 logger = logging.getLogger(__name__)
 

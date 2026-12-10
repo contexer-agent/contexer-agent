@@ -17,7 +17,8 @@ Gets the target app running for a verification, and puts its data back. Group: P
 ## Inputs
 
 - `config/project.py` for `[app]` and `[auth]`; `workflow/` serves a static site and inspects the project.
-- `procutil.py` for process trees. `reset.py` imports `left_out` from `checkpoint/shadow.py`.
+- `procutil.py` for process trees. `reset.py` imports `left_out` and `ignored_by_git` from `checkpoint/shadow.py`:
+  a file the reset command names that holds secrets or that git ignores is named as left out, never shown.
 
 ## Outputs
 
