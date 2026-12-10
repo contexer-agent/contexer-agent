@@ -291,8 +291,10 @@ def hand_off(
     note += _ci_note(ci_files)
     automatic = contract.approval is not None and contract.approval.by == AUTOMATIC_APPROVAL
     flaky = flaky_checks(outcome)
-    held = holds_pull_request(outcome.review) or automatic or bool(flaky)
+    held = holds_pull_request(outcome.review) or automatic or bool(flaky) or bool(outcome.outside_changes)
     succeeded = outcome.terminal == "succeeded" and not held
+    if outcome.outside_changes:  # #227: the checks may rest on files this commit leaves out
+        note += f"Opened as a draft: {', '.join(outcome.outside_changes[:6])} changed during the run and this commit leaves them out. "
     if held and outcome.terminal == "succeeded":
         if holds_pull_request(outcome.review):
             note += "Opened as a draft: the review has a high-severity note. "
@@ -589,7 +591,8 @@ def publish_patch(
     message = _commit_message(outcome, shown)
     commit = _raw_or_fail(plan.root, *who, "commit-tree", "--no-gpg-sign", "-p", "HEAD", "-m", message, tree).decode().strip()
     automatic = shown.approval is not None and shown.approval.by == AUTOMATIC_APPROVAL
-    succeeded = outcome.terminal == "succeeded" and not (holds_pull_request(outcome.review) or automatic or flaky_checks(outcome))
+    drafted = holds_pull_request(outcome.review) or automatic or bool(flaky_checks(outcome)) or bool(outcome.outside_changes)
+    succeeded = outcome.terminal == "succeeded" and not drafted
     branch = _free_branch(plan, f"contexer/{contract.id}")
     # Pushed by its id: no local branch, no checkout, and no hook of the repository.
     ref = f"{commit}:refs/heads/{branch}"
@@ -792,6 +795,12 @@ def pull_request_body(
                 "",
                 "⚠️ **Opened as a draft:** reading the diff found a high-severity note (see Review below). "
                 "The checks passed; a person should look at it before this is merged.",
+            ]
+        if outcome.outside_changes:  # #227: named in the caveat above
+            lines += [
+                "",
+                "⚠️ **Opened as a draft:** files this pull request leaves out changed while the checks were proven "
+                "(named above). A person should check that the change passes on a clean checkout before this is merged.",
             ]
         flaky = flaky_checks(outcome)
         if flaky:

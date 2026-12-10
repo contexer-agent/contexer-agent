@@ -9,6 +9,7 @@ Group: Records (`docs/decisions/0004-where-code-lives.md`).
 | --- | --- |
 | `shadow.py` | `ShadowRepo`: snapshots in a private git repository at `.contexer/shadow.git`; `left_out`, `ignored_by_git`, `cut_diff` |
 | `lock.py` | `run_lock`, `RunLocked`: one run at a time in a project |
+| `outside.py` | `fingerprint`, `changed`, `outside_line`: what the app loads that no snapshot holds, around each turn |
 
 ## Inputs
 
@@ -21,6 +22,7 @@ Group: Records (`docs/decisions/0004-where-code-lives.md`).
 - `graph/`, `cli/`, `crew/`, `agents/`, `github/` and `integrations/` snapshot, diff and restore through it.
 - `appserver/reset.py`, `verification/uploads.py` and `workflow/` import `left_out`, `ignored_by_git` and `TOOL_LEFTOVERS`.
 - The cut diff is what the hand-over, the reviewer and the changed-files list read; the agent's own log is not.
+- `graph/nodes.py` fingerprints with `outside.py` before and after each coding turn (#227).
 
 ## Rules
 

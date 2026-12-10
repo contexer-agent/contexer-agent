@@ -90,6 +90,8 @@ class LoopState(_Always, total=False):
     turn_ended: float
     turn_idle: float | None
     changed: list[str]
+    # Files no snapshot holds that changed during a coding turn, over the whole run (checkpoint/outside.py).
+    outside_changes: list[str]
     app_error: str | None
 
     # -- deciding what is next ------------------------------------------------------------
