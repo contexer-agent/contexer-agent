@@ -143,7 +143,7 @@ def run(
     ),
     engine: str | None = typer.Option(None, "--engine", hidden=True, help="Removed in 0.5.0: there is one run loop."),
     resume: str | None = typer.Option(
-        None, "--resume", metavar="RUN", help="Continue a run that was stopped."
+        None, "--resume", metavar="RUN", help="Continue a run that was stopped. With --pr, the checks are shown and approved again first."
     ),
     max_usd: float | None = typer.Option(
         None,
@@ -208,7 +208,8 @@ def run(
             "--plain and --json are two forms of output",
             "choose one: --json for a tool that reads events, --plain for a log a person reads.",
         )
-    if json_output and not (yes or resume):
+    if json_output and not (yes or (resume and not pr)):
+        # A resume that ends in a pull request asks for the checks to be approved again.
         refuse(
             "--json cannot stop to ask for an approval",
             "add --yes, or approve the checks first (`contexer contract approve ID`) and pass --contract ID.",
@@ -373,6 +374,7 @@ def run(
         goal=goal,
         contract_id=draft_id,
         resume=resume,
+        reapprove=pr,  # a resume that ends in a pull request shows the checks and asks again
         correction=correct,
         origin=ISSUE_ORIGIN.format(number=issue) if issue is not None else "",
         json_output=json_output,
@@ -508,6 +510,9 @@ def _asker(
 
     def approve(request: dict[str, Any]) -> dict[str, Any]:
         title = "The checks changed" if request.get("changed") else "Checks drafted from the goal"
+        if request.get("again"):
+            # A resume that ends in a pull request: the run's folder is in the project, so the approval is asked again.
+            title = "Approve these checks again"
         term.section(console, title, "what will count as done")
         _numbered(console, [str(line) for line in request.get("checks", [])])
         assumptions = [str(a) for a in request.get("assumptions", [])]
@@ -686,6 +691,7 @@ def execute_graph(
     goal: str | None = None,
     contract_id: str | None = None,
     resume: str | None = None,
+    reapprove: bool = False,
     correction: str | None = None,
     on_progress: Callable[[str, str], None] | None = None,
     origin: str = "",
@@ -788,7 +794,7 @@ def execute_graph(
     stop.install()
     try:
         if resume:
-            outcome = asyncio.run(stop.watch(controller.resume(resume, correction=correction)))
+            outcome = asyncio.run(stop.watch(controller.resume(resume, correction=correction, reapprove=reapprove)))
         elif contract is not None:
             outcome = asyncio.run(stop.watch(controller.run(contract, others)))
         else:

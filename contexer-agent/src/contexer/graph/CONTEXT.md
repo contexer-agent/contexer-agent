@@ -44,6 +44,6 @@ every node. Group: Runs (`docs/decisions/0004-where-code-lives.md`).
 ## Tests
 
 `tests/test_graph.py`, `tests/test_graph_preflight.py`, `tests/test_graph_regressions.py`,
-`tests/test_graph_resume.py`, `tests/test_resume_cut_off_turn.py`, `tests/test_graph_review.py`,
+`tests/test_graph_resume.py`, `tests/test_resume_cut_off_turn.py`, `tests/test_resume_record.py`, `tests/test_graph_review.py`,
 `tests/test_turn_events.py`, `tests/test_run_stop.py`, `tests/test_repair_session.py`,
 `tests/test_diagnose_replay.py`. Reference: `docs/architecture.md` (the graph), `docs/agentic/architecture.md`.

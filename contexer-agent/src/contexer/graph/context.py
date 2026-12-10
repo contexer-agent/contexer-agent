@@ -24,6 +24,7 @@ from contexer.browser.tools import sign_in_secrets
 from contexer.checkpoint import ShadowRepo
 from contexer.config.project import ProjectConfigError, load_project_config
 from contexer.contract import Contract, ContractStore
+from contexer.contract.runrecord import keep_guard
 from contexer.controller.models import RunOutcome, RunSettings
 from contexer.controller.shared import ContractGuard
 from contexer.crew.budget import Budget
@@ -290,9 +291,18 @@ class RunContext:
     # -- what defines done -------------------------------------------------------------------
 
     def recapture_guard(self) -> dict[str, str]:
-        """Accept the files that define done as they are now (Contexer just wrote them); returns their digests."""
+        """Accept the files that define done as they are now (Contexer just wrote them); returns their digests.
+
+        The digests are also kept outside the project (``contract/runrecord.py``), where a resume compares them.
+        """
         self.guard = ContractGuard(self.project)
-        return guard_digest(self.guard)
+        digest = guard_digest(self.guard)
+        try:
+            keep_guard(self.project, self.run.run_id, digest)
+        except (OSError, ValueError) as exc:
+            # The run goes on; a resume finds the record behind the checkpoint and refuses, which is the safe side.
+            self.event("strategy", f"What defines done could not be noted outside the project ({type(exc).__name__}), so this run cannot be resumed.")
+        return digest
 
     def close_app(self) -> None:
         self.stack.close()

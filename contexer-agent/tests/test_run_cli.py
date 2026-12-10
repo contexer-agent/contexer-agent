@@ -253,12 +253,70 @@ def test_resume_of_a_run_that_does_not_exist_says_so(project: Path, tmp_path: Pa
     assert result.exit_code == 2 and "no run" in _plain(result.output).lower()
 
 
+@pytest.fixture
+def handoffs(project: Path, monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """A pull request that is planned and opened in memory: what `hand_off` was given, call by call."""
+    from contexer.github.handoff import Handoff, HandoffPlan
+
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    plan = HandoffPlan(project=project, root=project, base="main", remote=None, repo=None, start="0" * 40)
+    monkeypatch.setattr("contexer.cli.run_cli.plan_handoff", lambda *_a, **_k: plan)
+    given: list[Any] = []
+
+    def hand_off(_plan: Any, outcome: Any, contract: Any, **_kwargs: Any) -> Handoff:
+        given.append((outcome, contract))
+        return Handoff(branch="contexer/x", commit="1" * 40, pushed=False, url=None, is_pull_request=False, draft=False)
+
+    monkeypatch.setattr("contexer.cli.run_cli.hand_off", hand_off)
+    return given
+
+
+def test_resume_with_pr_shows_the_checks_and_asks_for_approval_again(
+    project: Path, tmp_path: Path, handoffs: list[Any]
+) -> None:
+    run_id = _stopped_run(project)
+    checks = contract(project).describe_lines()
+
+    refused = _run(project, "--resume", run_id, "--pr", "--model", _turns(tmp_path, {"app.js": GOOD_JS}), input="n\n")
+    out = _plain(refused.output)
+    assert refused.exit_code == 2, refused.output
+    assert "Approve these checks again" in out and " ".join(checks[0].split()) in out
+    assert "not approved again" in out and handoffs == []
+    assert (project / "app.js").read_text(encoding="utf-8") == COUNT_BUG_JS  # the agent never ran
+
+    approved = _run(project, "--resume", run_id, "--pr", "--model", _turns(tmp_path, {"app.js": GOOD_JS}), input="y\n")
+    assert approved.exit_code == 0, approved.output
+    assert "Approve these checks again" in _plain(approved.output)
+    [(outcome, _contract)] = handoffs
+    assert outcome.run_id == run_id and outcome.terminal == "succeeded"
+
+
+def test_a_finished_run_with_an_edited_run_json_is_not_handed_off(project: Path, tmp_path: Path, handoffs: list[Any]) -> None:
+    async def finish() -> str:
+        agent = ScriptedAgent([{"app.js": COUNT_BUG_JS}])
+        outcome = await GraphController(project, agent, RunSettings(max_repair_rounds=0), runner=fast_runner()).run(contract(project))
+        assert outcome.terminal != "succeeded"
+        return outcome.run_id
+
+    run_id = asyncio.run(finish())
+    path = project / ".contexer" / "runs" / run_id / "run.json"
+    forged = json.loads(path.read_text(encoding="utf-8"))
+    forged.update(terminal="succeeded", exit_code=0, reason="All checks passed.")
+    path.write_text(json.dumps(forged), encoding="utf-8")
+
+    result = _run(project, "--resume", run_id, "--pr", "--model", _turns(tmp_path, {"app.js": GOOD_JS}), input="y\n")
+    assert result.exit_code == 2, result.output
+    assert "already finished" in _plain(result.output)
+    assert handoffs == []
+
+
 @pytest.mark.parametrize(
     ("args", "message"),
     [
         (["--resume", "x", "--contract", CONTRACT_ID], "give a GOAL, --contract ID, --issue N or --resume RUN"),
         (["--resume", "x", "--engine", "classic"], "was removed"),
         (["--contract", CONTRACT_ID, "--correct", "Make it blue"], "--correct"),
+        (["--resume", "x", "--pr", "--json"], "--json cannot stop to ask for an approval"),
     ],
 )
 def test_options_that_do_not_go_together_are_refused(project: Path, tmp_path: Path, args: list[str], message: str) -> None:

@@ -182,11 +182,12 @@ async def test_a_killed_process_resumes_and_finishes_with_the_same_result(tmp_pa
     assert (project / "app.js").read_text(encoding="utf-8") == GOOD_JS
 
 
-async def test_resuming_a_finished_run_reports_it_and_runs_nothing(project: Path) -> None:
+async def test_resuming_a_finished_run_is_refused_and_runs_nothing(project: Path) -> None:
+    """Its run.json is in the project, where the agent's code can write: it is not given back as the run's result."""
     done = await _graph(project, ScriptedAgent([{"app.js": GOOD_JS}])).run(contract(project))
     agent = RecordingAgent([{"app.js": BROKEN_JS}])
-    again = await _graph(project, agent).resume(done.run_id)
-    assert again.terminal == "succeeded" and again.run_id == done.run_id
+    with pytest.raises(ResumeError, match="already finished"):
+        await _graph(project, agent).resume(done.run_id)
     assert agent.prompts == [] and (project / "app.js").read_text(encoding="utf-8") == GOOD_JS
 
 

@@ -25,6 +25,7 @@ from contexer.agents.base import CodingAgentAdapter
 from contexer.checkpoint import ShadowRepo, SnapshotError
 from contexer.contract import Contract, ContractError, ContractStore
 from contexer.contract.models import utc_now
+from contexer.contract.runrecord import RecordError, RunRecord, forget, keep_approval, read_record, record_path
 from contexer.contract.store import CONTEXER_DIR
 from contexer.controller.models import RunOutcome, RunSettings
 from contexer.controller.prompts import implement_prompt
@@ -99,6 +100,7 @@ class GraphController:
         ctx.others = self._others(contract.id, others)
         state = self.initial_state(ctx, goal=contract.goal, contract_id=contract.id)
         state["approved_hash"] = contract.content_hash()
+        self._keep_approval(ctx, contract.id, state["approved_hash"])
         state["prompt"] = implement_prompt(contract, ctx.repo, ctx.others)
         return await self._drive(ctx, state)
 
@@ -166,10 +168,12 @@ class GraphController:
 
     # -- continuing ------------------------------------------------------------------------------
 
-    async def resume(self, run_id: str, *, correction: str | None = None) -> RunOutcome:
+    async def resume(self, run_id: str, *, correction: str | None = None, reapprove: bool = False) -> RunOutcome:
         """Continue a run from its checkpoint: reset the files to the last snapshot, then go on.
 
         A coding turn the run was stopped in is continued in its session, with its files (``cut_off.py``).
+        ``reapprove``: show the approved checks and go on only if the person approves them again (a resume that
+        ends in a pull request), before any file is touched.
         """
         path = self.project / CONTEXER_DIR / RUNS_DIR / run_id
         if not run_id.strip() or not path.is_dir():
@@ -178,17 +182,43 @@ class GraphController:
             raise ResumeError(f"Run '{run_id}' has no checkpoint. Only runs on the graph engine can be resumed.")
         ctx = self._context(RunDir(run_id=run_id, path=path))
         ctx.pending_correction = (correction or "").strip() or None
-        return await self._drive(ctx, None)
+        return await self._drive(ctx, None, reapprove=reapprove)
 
-    def _prepare_resume(self, ctx: RunContext, values: dict[str, Any], waiting: bool, next_nodes: tuple[str, ...] = ()) -> None:
+    def _prepare_resume(
+        self,
+        ctx: RunContext,
+        values: dict[str, Any],
+        waiting: bool,
+        next_nodes: tuple[str, ...] = (),
+        *,
+        reapprove: bool = False,
+    ) -> None:
         """Bring the project and the context back to where the checkpoint says the run was."""
         assert ctx.guard is not None
-        now, then = guard_digest(ctx.guard), dict(values.get("guard") or {})
-        if now != then:
-            touched = sorted(name for name in set(now) | set(then) if now.get(name) != then.get(name))
+        # The checkpoint is in the project, where the agent's code can write it; what a person approved and what
+        # Contexer last wrote of the files that define done are also kept outside it (contract/runrecord.py).
+        record = self._record(ctx)
+        contract_name = values.get("contract_id") or record.contract_id
+        named = f"contract '{contract_name}'" if contract_name else "its contract"
+        now, then, kept = guard_digest(ctx.guard), dict(values.get("guard") or {}), record.guard
+        touched = sorted(name for name in set(now) | set(then) | set(kept) if not now.get(name) == then.get(name) == kept.get(name))
+        if touched:
+            rewritten = (
+                " The run's checkpoint agrees with the files but not with what Contexer noted outside the project, "
+                "so both were rewritten."
+                if now == then
+                else ""
+            )
             raise ResumeError(
-                f"What defines done changed while run '{ctx.run.run_id}' was stopped ({', '.join(touched)}). "
-                "Nobody approved that inside this run, so it is not continued. Start a new run."
+                f"What defines done changed while run '{ctx.run.run_id}' was stopped ({', '.join(touched)}; {named})."
+                f"{rewritten} Nobody approved that inside this run, so it is not continued. Start a new run."
+            )
+        approved_hash = values.get("approved_hash") or ""
+        if approved_hash and approved_hash not in record.approved:
+            raise ResumeError(
+                f"Run '{ctx.run.run_id}' says {named} was approved at a hash that nobody approved in this run "
+                "(Contexer notes each approval outside the project). Its checkpoint was changed while it was stopped, "
+                "so it is not continued. Start a new run."
             )
         if values.get("escalated_at") is not None and ctx.escalation is None:
             # The state says which model the run had reached; without that agent it would go back to the first.
@@ -206,7 +236,10 @@ class GraphController:
         if contract is not None and contract.status == "approved" and contract.content_hash() == values.get("approved_hash"):
             ctx.contract = contract
         elif not waiting and values.get("n", 0) > 0 and not values.get("restate"):
-            raise ResumeError(f"Run '{ctx.run.run_id}' cannot be continued: its contract is no longer approved.")
+            raise ResumeError(f"Run '{ctx.run.run_id}' cannot be continued: {named} is no longer approved.")
+        if reapprove and ctx.contract is not None:
+            # Before anything is put back. A run with no approved checks yet asks for them in its approve node.
+            self._approve_again(ctx, ctx.contract)
         ctx.base_elapsed = float(values.get("elapsed") or 0.0)
         ctx.mirror = dict(values)
         if ctx.budget is not None:
@@ -264,7 +297,7 @@ class GraphController:
 
     # -- the loop ----------------------------------------------------------------------------------
 
-    async def _drive(self, ctx: RunContext, state: LoopState | None) -> RunOutcome:
+    async def _drive(self, ctx: RunContext, state: LoopState | None, *, reapprove: bool = False) -> RunOutcome:
         config: dict[str, Any] = {
             "configurable": {"thread_id": ctx.run.run_id},
             "recursion_limit": step_limit(self.settings.max_repair_rounds),
@@ -282,9 +315,15 @@ class GraphController:
                     if not snapshot.values:
                         raise ResumeError(f"Run '{ctx.run.run_id}' has an empty checkpoint; it ended before it began.")
                     if not snapshot.next:
-                        return self._finished(ctx)
+                        # Its run.json is in the project, where the agent's code can write it: a result read back
+                        # from there is not given out (or handed off) as the run's.
+                        raise ResumeError(
+                            f"Run '{ctx.run.run_id}' has already finished, so there is nothing to continue. Its result "
+                            "is not read back from run.json and given out again: `contexer runs show "
+                            f"{ctx.run.run_id}` shows how it ended, and a new run proves the checks again."
+                        )
                     waiting = [i for task in snapshot.tasks for i in task.interrupts]
-                    self._prepare_resume(ctx, dict(snapshot.values), bool(waiting), tuple(snapshot.next))
+                    self._prepare_resume(ctx, dict(snapshot.values), bool(waiting), tuple(snapshot.next), reapprove=reapprove)
                     send = None
                     first_question = waiting[0].value if waiting else None
                 try:
@@ -298,6 +337,7 @@ class GraphController:
                         if not waiting_for:
                             break
                         send = Command(resume=self._answer(ctx, waiting_for[0].value))
+                    forget(self.project, ctx.run.run_id)  # the graph reached its end: this run is never resumed
                 except BaseException as exc:
                     # LangGraph reports a cancel raised from inside a node (an adapter's own timeout scope,
                     # say) as NodeCancelledError. To the run it is the same thing: it was stopped.
@@ -337,6 +377,22 @@ class GraphController:
                 return {"correction": correction}
         if self.ask is None:
             return {"approve": False} if request.get("kind") == "approve" else {"answer": ""}
+        answer = self._ask_person(request)
+        if request.get("kind") == "approve" and answer.get("approve") is True:
+            # What the person said yes to, noted outside the project before the node writes the approval into it.
+            # The node approves the file as it is now; nothing else runs in between.
+            contract_id = str(request.get("contract_id") or "")
+            store = ContractStore(self.project)
+            try:
+                shown = store.load(contract_id) if contract_id and store.exists(contract_id) else None
+            except ContractError:
+                shown = None  # the node finds the same problem and says it
+            if shown is not None:
+                self._keep_approval(ctx, shown.id, shown.content_hash())
+        return answer
+
+    def _ask_person(self, request: dict[str, Any]) -> dict[str, Any]:
+        assert self.ask is not None
         try:
             answer = self.ask(request)
         except BaseException as exc:
@@ -348,20 +404,55 @@ class GraphController:
             raise
         return answer if isinstance(answer, dict) else {}
 
-    def _finished(self, ctx: RunContext) -> RunOutcome:
-        path = ctx.run.path / "run.json"
-        if not path.is_file():
-            raise ResumeError(f"Run '{ctx.run.run_id}' finished, but its run.json is missing.")
+    # -- what a person approved, kept outside the project -------------------------------------------
+
+    def _keep_approval(self, ctx: RunContext, contract_id: str, content_hash: str) -> None:
         try:
-            outcome = RunOutcome.model_validate_json(path.read_text(encoding="utf-8"))
+            keep_approval(self.project, ctx.run.run_id, contract_id, content_hash)
         except (OSError, ValueError) as exc:
+            # The run goes on; a resume finds no such approval noted and refuses, which is the safe side.
+            ctx.event("strategy", f"The approval could not be noted outside the project ({type(exc).__name__}), so this run cannot be resumed.")
+
+    def _record(self, ctx: RunContext) -> RunRecord:
+        try:
+            record = read_record(self.project, ctx.run.run_id)
+        except (RecordError, ValueError) as exc:
             raise ResumeError(
-                f"Run '{ctx.run.run_id}' finished, but its run.json cannot be read ({type(exc).__name__}). "
-                "There is nothing left to continue; start a new run."
+                f"Run '{ctx.run.run_id}' cannot be continued: what Contexer noted about it outside the project cannot "
+                f"be read ({exc}). Start a new run."
             ) from exc
-        self.on_event("app", f"Run {ctx.run.run_id} had already finished ({outcome.terminal}); nothing was run.")
-        self.last_outcome = outcome
-        return outcome
+        if record is None:
+            raise ResumeError(
+                f"Run '{ctx.run.run_id}' has no record outside the project ({record_path(self.project, ctx.run.run_id)}). "
+                "Contexer keeps one there for every run it starts, to check the approval and the files that define done "
+                "against: a run started by an earlier version has none, and neither has one whose project folder moved "
+                "or whose CONTEXER_HOME changed. Without it the run's own folder cannot be checked, so it is not "
+                "continued. Start a new run."
+            )
+        return record
+
+    def _approve_again(self, ctx: RunContext, contract: Contract) -> None:
+        """Show the approved checks and go on only on a yes: a resume that ends in a pull request asks again."""
+        request = {
+            "kind": "approve",
+            "again": True,
+            "contract_id": contract.id,
+            "goal": contract.goal,
+            "checks": contract.describe_lines(),
+            "assumptions": [],
+            "unchecked": contract.unchecked_lines(),
+            "not_checked": contract.unobservable_lines(),
+            "no_app": "",
+            "source": contract.source,
+            "changed": False,
+        }
+        answer = self._ask_person(request) if self.ask is not None else {}
+        if answer.get("approve") is not True:
+            raise ResumeError(
+                f"The checks of contract '{contract.id}' were not approved again, so run '{ctx.run.run_id}' was not "
+                "continued and nothing was handed off. To change what done means, resume with --correct \"...\": "
+                "the new checks are asked for too."
+            )
 
     # -- pieces ----------------------------------------------------------------------------------------
 

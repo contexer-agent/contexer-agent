@@ -373,6 +373,15 @@ had not got as far as a session has nothing to continue and starts again as
 it always did. `--resume <run> --correct "..."` changes what done means, so
 it restates the job and continues nothing.
 
+A resume is refused when the checks, their approval or the files that define
+done are not what the run left: the run folder is in your project, where the
+agent's code can write, so Contexer also notes what you approved in
+`~/.contexer/runs/` and compares the two. A run started by a Contexer older
+than this check has no such note and is not resumed; start it again.
+`--resume <run> --pr` shows the checks and asks you to approve them again
+before anything runs. A run that has finished is not resumed: there is
+nothing to continue, and its `run.json` is not handed off as a pull request.
+
 `contexer runs show <run>` says where a stopped run would continue from,
 before you resume it:
 

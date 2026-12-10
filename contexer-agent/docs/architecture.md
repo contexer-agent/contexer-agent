@@ -1072,14 +1072,36 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   exits 130.
 - **Resuming** (`GraphController.resume`, `contexer run --resume RUN`). The
   checkpoint is `checkpoint.sqlite` in the run folder, written with
-  `durability="sync"`. Resume refuses a run with no checkpoint (one made
-  before 0.5.0, or a verification), reports a finished run without running anything, and refuses when a
-  file that defines done differs from the hash in the state: those files are
-  not in the snapshots, so a change made while the run was down was approved
-  by nobody. Otherwise the files as they are are kept as
-  `refs/contexer/<run>/before-resume`, the work tree is reset to the snapshot
-  the next node expects, and the graph continues; a pending question is
-  asked again.
+  `durability="sync"`. The run folder is in the project, where the coding
+  agent's code runs as the person and can rewrite the contract, its approval
+  and the checkpoint together. So each run also keeps a record outside the
+  project (`contract/runrecord.py`):
+  `~/.contexer/runs/<project hash>/<run id>.json` (under `CONTEXER_HOME` when
+  it is set) with the contract's id, every content hash a person approved in
+  the run (written at the start of `run`, and in `GraphController._answer`
+  when a person says yes to the checks) and the digest of the files that
+  define done (written by `RunContext.recapture_guard`, at the start and each
+  time Contexer itself writes those files). The record is removed when the
+  graph reaches its end. Resume refuses a run with no checkpoint (one made
+  before 0.5.0, or a verification) and a finished run (its `run.json` is not
+  read back and handed off as the run's result: `contexer runs show RUN`
+  shows it). It refuses a run with no record outside the project (one started
+  by an earlier version, a project folder that moved, another
+  `CONTEXER_HOME`), and a run whose record cannot be read. It refuses, naming
+  the files and the contract, when a file that defines done differs from the
+  digest in the checkpoint or in the record: those files are not in the
+  snapshots, so a change made while the run was down was approved by nobody,
+  and a checkpoint rewritten to agree with the changed files still disagrees
+  with the record. And it refuses when the checkpoint's approved hash is not
+  one the record holds. With `--pr` the approved checks are shown and must be
+  approved again before anything is put back (`reapprove`); a no, a
+  correction typed there, or nobody to ask refuses the resume. Otherwise the
+  files as they are are kept as `refs/contexer/<run>/before-resume`, the work
+  tree is reset to the snapshot the next node expects, and the graph
+  continues; a pending question is asked again. The record is defence in
+  depth, not a sandbox: the agent's code could write `~/.contexer` too, if it
+  knew to; a project's `.env` cannot move it (`CONTEXER_HOME` is refused
+  there).
 - **Resuming into a coding turn that was cut off** (`graph/cut_off.py`). A
   node writes to the state only by returning, so a turn that never returned
   left nothing in the checkpoint: not its session, not its files. The turn is
@@ -2109,7 +2131,7 @@ wants (`tests/test_guardrails.py`). The plan is in
 | Read secrets or Contexer's files | `read_file` and `grep` refuse paths outside the project, `.contexer/`, `.git/`, dependencies and `.env` files; the secrets the masker knows (see Masking above: the `[auth]` password, the known key variables, three key shapes) are masked in the task, in tool results and in transcripts |
 | Steer the coding agent through the fix prompt | `validated_brief`: files must exist inside the project, the cause and instruction are capped, and the prompt tells the coding agent what a model-written section may not ask for |
 | Plant instructions for later runs | Skills are capped (160 and 800 characters, 30 in the store) and `--no-skills` ignores them; the Intent agent cannot change the goal, writes at most 25 behaviours, and what it adds or rewrites is printed |
-| Redefine "done" or the command Contexer runs | The tamper guard covers `contracts/`, `intent/` and `contexer.toml`. A resumed run compares those files with the hashes in its checkpoint and refuses to continue if one changed while it was stopped |
+| Redefine "done" or the command Contexer runs | The tamper guard covers `contracts/`, `intent/` and `contexer.toml`. A resumed run compares those files with the hashes in its checkpoint and in the run's record outside the project (`~/.contexer/runs/`), and refuses to continue if one changed while it was stopped |
 | Declare the work done | `graph/routing.py: settle`: a run ends `succeeded` only when the gate's decision, computed again from the replayed checks, is `pass`. Triage's moves do not include one that passes a run, and a move outside the legal list is replaced by the rules |
 
 Text from the app (page snapshots, project summaries, diffs, server logs,
@@ -2210,6 +2232,8 @@ provider's own variable (`OPENROUTER_MODEL`, `OPENAI_MODEL`,
   model, base URL; `[agent]` name, model) and `credentials.toml` (`[keys]`,
   created with mode 0600 on POSIX, its folder with 0700 when Contexer creates
   it, whichever file is saved first (`home_dir`); on Windows the mode bits do nothing and the folder's access rules apply).
+  `runs/<project hash>/<run id>.json` is each unfinished run's record of what a person approved and of the
+  files that define done, which a resume checks the run folder against (`contract/runrecord.py`, §9 Resuming).
 - Both files are read with a byte-order mark allowed (Windows PowerShell 5.1
   writes one). A file that cannot be read gives no settings and every command
   still starts. `save_credential` writes `credentials.toml` whole from what it
@@ -2816,6 +2840,7 @@ processes and nothing else, and a name `[auth]` uses is read from there by the s
 | Something the agent left runs inside Contexer's own git | Snapshot git passes `core.hooksPath`, `core.fsmonitor` and no external diff on the command line, reads no attributes file the agent can write and runs no filter driver, writes `shadow.git/config` again before each call and has no repository token in its environment (§10). `github/handoff.py` notes a digest of `.git/config` and of every hook where git looks for them (`plan_handoff`, before any agent runs): a changed config stops the hand-off, a changed hook is not run, no call has a repository token in its environment but, on a person's machine, the ones to the remote (a credential helper may read it), and in Actions no hook runs. In Actions the token is on the command line of the calls to the repository alone, and those read no global or system git settings and use https only (§14) |
 | A `.env` file steers Contexer | `config/project.py: load_env_file` is the only loader. A file sets in Contexer's environment only the names Contexer reads (`file_may_set`: provider keys and their endpoints, `CONTEXER_*`, `OPENROUTER_*`, the model names in the table above, the GitHub token, and names that only carry a provider's credential for the coding agent: the endings `_API_KEY`, `_AUTH_TOKEN`, `_ORG_ID`, four `AWS_` names, and `<X>_RESOURCE_NAME` only with `<X>_API_KEY` from the same file). Every other name goes to the app's own processes alone (`procutil.child_env`), so a checkout's `.env` cannot set `PLAYWRIGHT_NODEJS_PATH`, `BROWSER`, `EDITOR`, `PAGER`, `HOME` or `CODEX_HOME` for Contexer, the coding agent or Playwright. A name `[auth]` uses is read where the sign-in uses it, never put in that environment. Names that steer git, GitHub, proxies, certificates, interpreters, traces and `CONTEXER_HOME` are refused outright; an endpoint is taken only with its key from the same file. Playwright's driver gets the person's environment without Contexer's keys, tokens and settings (`browser/launch.py: driver_env`) |
 | A contract is swapped after it was approved | `finalize` runs the tamper guard once more; `RunOutcome.approved_hash` is what the run approved and `hand_off` refuses a contract that differs |
+| A stopped run's folder is rewritten before `--resume` | The run folder is in the project, so the contract, its approval, the checkpoint and `run.json` can all be rewritten while a run is stopped. Each run keeps the hashes a person approved and the digest of the files that define done in `~/.contexer/runs/<project hash>/<run id>.json` (`contract/runrecord.py`); a resume whose project copies disagree with it is refused, naming the contract, and so is one with no record (a run started by an earlier version). `--resume --pr` shows the checks and asks for them to be approved again. A finished run is never resumed, so a `run.json` is never handed off as written. Defence in depth: the agent's code runs as the same user and could write that folder too |
 | A secret is pushed | `hand_off` scans the whole staged change (`git diff --cached`), not the run's cut diff; a hit is committed locally and not pushed |
 | A required check passes on "neutral" | Contexer never reports neutral; undecided is `failure` |
 | Ctrl+C leaves an agent running | The agent's tree is killed (or its OpenCode session aborted) and the project restored |
