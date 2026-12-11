@@ -118,6 +118,10 @@ class RunOutcome(BaseModel):
     # command that did not finish or could not be run, a coding turn that was stopped at its time limit.
     # Every check was still proven; these say what was not.
     caveats: list[str] = Field(default_factory=list)
+    # Files the app can load that no snapshot holds (node_modules packages, env files, local databases) and that
+    # changed during a coding turn (checkpoint/outside.py). The checks may rest on them, and the pull request
+    # leaves them out: the reason says so, and the pull request is a draft.
+    outside_changes: list[str] = Field(default_factory=list)
     # What Contexer's own agents cost in this run. None: the provider reports no price and no rates are configured.
     crew_cost_usd: float | None = None
     # True when any of it was worked out from tokens and the configured rates.

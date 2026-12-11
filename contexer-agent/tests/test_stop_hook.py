@@ -118,14 +118,14 @@ def test_nothing_is_replayed_when_nothing_changed_since_it_passed(project: Path)
     assert len(made) == 1 and _runs(project) == 1
 
 
-def test_a_project_with_no_approved_contract_is_left_alone(project: Path) -> None:
+def test_a_project_with_no_approved_contract_is_not_replayed_and_says_so(project: Path) -> None:
     store = ContractStore(project)
     store.save(store.load(CONTRACT_ID).model_copy(update={"status": "draft", "approval": None}))
     _break(project)
 
     answer = answer_stop(project, {"session_id": "s1"}, make_runner=fast_runner)
 
-    assert not answer.block and answer.message == ""
+    assert not answer.block and "no contract is approved" in answer.message  # issue 226: never silent
     assert _runs(project) == 0
 
 
@@ -253,7 +253,7 @@ def test_init_keeps_the_settings_and_hooks_a_person_already_has(project: Path) -
         assert result.exit_code == 0, result.output
 
     data = json.loads(settings.read_text(encoding="utf-8"))
-    assert data["permissions"] == mine["permissions"]
+    assert data["permissions"] == {**mine["permissions"], "deny": ["Edit(/.contexer/**)"]}  # and the deny rule (issue 226)
     assert data["hooks"]["PreToolUse"] == mine["hooks"]["PreToolUse"]
     assert _stop_commands(settings) == ["say done", "contexer hook stop"]
 
@@ -322,7 +322,8 @@ def test_the_opencode_plugin_is_told_when_the_hook_gave_up_and_then_nothing_whil
     after = json.loads(opencode_output(answer_stop(project, {"session_id": "ses_1"}, max_blocks=2, make_runner=fast_runner)))
 
     assert gave_up["refuse"] is False and gave_up["gave_up"] is True and "not proven" in gave_up["message"].lower()
-    assert after == {"refuse": False, "message": "", "gave_up": False} and _runs(project) == runs
+    assert after["refuse"] is False and after["gave_up"] is False and _runs(project) == runs
+    assert "did not replay" in after["message"] and "NOT proven" in after["message"]  # said, not silent (issue 226)
 
 
 def test_the_command_answers_the_opencode_plugin_in_its_shape(project: Path) -> None:
@@ -442,7 +443,8 @@ def test_a_pass_is_said_once_and_not_again_while_nothing_changes(project: Path) 
 
     again = answer_stop(project, {"session_id": "s1"}, make_runner=fast_runner, on_replay=said.append)
 
-    assert first.message and again.message == "" and len(said) == 1
+    assert first.message and "passed in Chromium" not in again.message and len(said) == 1
+    assert "did not replay" in again.message  # what was not replayed is said, not passed over (issue 226)
 
 
 def test_a_harness_that_was_told_of_no_replay_is_told_nothing_when_it_passes(project: Path) -> None:
@@ -516,7 +518,9 @@ def test_the_opencode_plugin_is_told_of_no_replay_when_nothing_is_replayed(proje
 
     result = CliRunner().invoke(app, ["hook", "stop", "--agent", "opencode", "--dir", str(project)], input=json.dumps({"session_id": "ses_1"}))
 
-    assert [json.loads(line) for line in result.stdout.strip().splitlines()] == [{"refuse": False, "message": "", "gave_up": False}]
+    [told] = [json.loads(line) for line in result.stdout.strip().splitlines()]  # no note: nothing is replayed
+    assert told["refuse"] is False and told["gave_up"] is False
+    assert told["message"].startswith("Contexer did not replay the approved checks")
 
 
 @pytest.mark.parametrize("agent", ["claude-code", "codex"])

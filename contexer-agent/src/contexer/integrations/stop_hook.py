@@ -14,6 +14,11 @@ Three things keep it from being a trap or a tax:
   only answered a question costs a hash, not a browser;
 * any failure of Contexer itself lets the stop through and says so.
 
+It reads files the agent can write too, so it never stands aside without a word: a stop that replays nothing
+says why (no contracts folder, a draft, a run's lock and its process, nothing changed), and an approved
+contract that was edited, or approved in the last commit and is now gone or a draft, keeps the agent working
+under the same cap, as the gate holds it. The deny rules ``init --agent`` writes and the CI gate are the guard.
+
 It never approves, edits or skips a check, and it writes only under ``.contexer/``.
 """
 
@@ -27,9 +32,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from contexer.checkpoint.lock import RunLocked, run_lock
+from contexer.checkpoint.lock import LOCK_FILE, RunLocked, run_lock
 from contexer.checkpoint.shadow import ShadowRepo, SnapshotError
 from contexer.contract import Contract, ContractError, ContractStore
+from contexer.contract.history import contracts_at
 from contexer.contract.store import CONTEXER_DIR
 from contexer.evidence.rundir import write_whole
 from contexer.gate import RunResult
@@ -38,6 +44,7 @@ from contexer.verification.runner import CheckRunner
 
 MAX_BLOCKS = 3
 STATE_FILE = str(Path(CONTEXER_DIR) / "hook-state.json")
+STATE_FILE_SHOWN = f"{CONTEXER_DIR}/hook-state.json"  # as a person reads it, on every system
 HOOK_COMMAND = "contexer hook stop"
 # A replay starts the app and a browser. Both Claude Code and Codex count this in seconds.
 HOOK_TIMEOUT_SECONDS = 600
@@ -57,6 +64,11 @@ class StopAnswer:
 
 _ALLOW = StopAnswer(block=False)
 
+NO_FOLDER = (
+    "Contexer checked nothing: this project has no .contexer/contracts folder, so no check is approved here and "
+    "this stop is not proven."
+)
+
 
 def answer_stop(
     project_dir: str | Path,
@@ -73,20 +85,37 @@ def answer_stop(
     """
     project = Path(project_dir).resolve()
     store = ContractStore(project)
-    if not store.root.is_dir():
-        return _ALLOW  # not a Contexer project: nothing to hold, and nothing is written
     try:
-        approved = [c for c in store.list() if c.status == "approved"]
+        contracts = store.list()
     except ContractError as exc:
         return StopAnswer(block=False, message=f"Contexer checked nothing: a contract cannot be read. {exc}")
-    if not approved:
-        return _ALLOW
+    held = _held(project, store, contracts)
+    if not store.root.is_dir() and not held:
+        # Not a Contexer project, or one whose contracts were never committed: nothing to hold, and nothing is
+        # written. Said, all the same: a hook that stands aside silently looks the same as a pass.
+        return StopAnswer(block=False, message=NO_FOLDER)
+    approved = [c for c in contracts if c.status == "approved"]
+    drafts = [c for c in contracts if c.status == "draft" and c.id not in held]
+    unchecked = _unchecked(drafts)
+    if not approved and not held:
+        return StopAnswer(block=False, message=f"Contexer checked nothing: no contract is approved, so this stop is not proven. {unchecked}".strip())
     session = str(payload.get("session_id") or "")
     try:
         with run_lock(project, "contexer hook (stop)"):
-            return _decide(project, approved, session, max(0, max_blocks), make_runner or _default_runner, on_replay)
-    except RunLocked:
-        return _ALLOW  # a Contexer run is working here and has its own verdict
+            answer = _decide(project, approved, held, session, max(0, max_blocks), make_runner or _default_runner, on_replay)
+    except RunLocked as exc:
+        # A Contexer run is working here and has its own verdict. A lock file is only a file, so it is named.
+        answer = StopAnswer(
+            block=False,
+            message=(
+                f"Contexer did not replay the approved checks, so this stop is not proven: {exc} If no Contexer run is "
+                f"working here, {LOCK_FILE.as_posix()} was left or written by something else."
+                + "".join(f"\n- {reason}" for reason in held.values())
+            ),
+        )
+    if unchecked and not answer.block:
+        return StopAnswer(block=False, message=f"{answer.message} {unchecked}".strip(), gave_up=answer.gave_up)
+    return answer
 
 
 def claude_code_output(answer: StopAnswer) -> str:
@@ -218,9 +247,44 @@ def _passed(checks: int, result: RunResult) -> str:
     return f"Contexer: {which} passed{where}.{evidence}"
 
 
+def _held(project: Path, store: ContractStore, contracts: list[Contract]) -> dict[str, str]:
+    """Approved contracts that were edited, or since the last commit lost their approval or their file, by id.
+
+    The gate treats an edited contract as needing action and names one a pull request deletes; the hook holds
+    both. A modified contract carries the approval it lost. A deleted file or a stripped approval leaves
+    nothing in the folder to see, so the last commit is the record: a contract approved there is looked for here.
+    """
+    held = {c.id: f"[{c.id}] changed after it was approved, so its checks were not replayed." for c in contracts if c.status == "modified"}
+    now = {c.id: c for c in contracts}
+    for name, before in contracts_at(project, "HEAD").items():
+        if before.status != "approved" or before.id in held:
+            continue
+        current = now.get(before.id)
+        if current is None and not (store.root / name).exists():
+            held[before.id] = (
+                f"[{before.id}] was approved in the last commit and its file is gone, so its "
+                f"{len(before.criteria)} check(s) were not replayed."
+            )
+        elif current is not None and current.status == "draft":
+            held[before.id] = f"[{before.id}] was approved in the last commit and is no longer approved, so its checks were not replayed."
+    return held
+
+
+def _unchecked(drafts: list[Contract]) -> str:
+    """The drafts, named: a person may think a goal they wrote is being checked."""
+    if not drafts:
+        return ""
+    names = ", ".join(f"[{c.id}]" for c in drafts)
+    return (
+        f"{names} {'is a draft' if len(drafts) == 1 else 'are drafts'}: not checked, so not proven. A person approves "
+        "one with `contexer contract approve ID`."
+    )
+
+
 def _decide(
     project: Path,
     approved: list[Contract],
+    held: dict[str, str],
     session: str,
     max_blocks: int,
     make_runner: Callable[[], CheckRunner],
@@ -229,10 +293,20 @@ def _decide(
     state = _read_state(project)
     same_session = state.get("session") == session
     blocks = int(state.get("blocks") or 0) if same_session else 0
-    seen = _fingerprint(project, approved)
+    seen = _fingerprint(project, approved, list(held.values()))
     if seen and state.get("fingerprint") == seen:
-        if state.get("outcome") == "pass" or (same_session and state.get("outcome") == "gave_up"):
-            return _ALLOW  # nothing changed since Contexer last answered
+        # Nothing changed since Contexer last answered. Said, not passed over: the state file is only a file.
+        if same_session and state.get("outcome") == "gave_up":
+            return StopAnswer(
+                block=False,
+                message=f"Contexer did not replay the approved checks: nothing changed since it gave up on them, so the work is NOT proven ({STATE_FILE_SHOWN}).",
+            )
+        if state.get("outcome") == "pass" and not held:  # a pass is never recorded while a contract is held
+            return StopAnswer(
+                block=False, message=f"Contexer did not replay the approved checks: no file changed since they passed ({STATE_FILE_SHOWN})."
+            )
+    if held:
+        return _hold(project, held, session, blocks, max_blocks, seen)
 
     told = 0  # how many checks the listener was told are being replayed; 0: it was told nothing
 
@@ -268,8 +342,33 @@ def _decide(
     return StopAnswer(block=True, message=head + verdict(result, then="Contexer replays the checks when you stop again."))
 
 
-def _fingerprint(project: Path, approved: list[Contract]) -> str:
-    """The project's files and its approved contracts as one id; empty when it cannot be taken."""
+def _hold(project: Path, held: dict[str, str], session: str, blocks: int, max_blocks: int, seen: str) -> StopAnswer:
+    """Keep the agent working while what a person approved as done was changed, under the same cap as a failure."""
+    lines = "".join(f"\n- {reason}" for reason in held.values())
+    if blocks >= max_blocks:
+        _write_state(project, session, 0, seen, "gave_up")
+        return StopAnswer(
+            block=False,
+            gave_up=True,
+            message=(
+                f"Contexer: what a person approved as done is still changed after {max_blocks} "
+                f"{'try' if max_blocks == 1 else 'tries'} in a row, so the agent was allowed to stop. The work is NOT proven.{lines}"
+            ),
+        )
+    blocks += 1
+    _write_state(project, session, blocks, seen, "fail")
+    return StopAnswer(
+        block=True,
+        message=(
+            f"Contexer did not replay the checks: what a person approved as done was changed (try {blocks} of {max_blocks}). "
+            f"You are not done.{lines}\nOnly a person approves a contract, and you may not edit `.contexer/`. Tell the person "
+            "which contract changed and why; they review it and approve it with `contexer contract approve ID`, or restore it."
+        ),
+    )
+
+
+def _fingerprint(project: Path, approved: list[Contract], held: list[str] | None = None) -> str:
+    """The project's files, its approved contracts and what is held, as one id; empty when it cannot be taken."""
     try:
         tree = ShadowRepo(project).tree()
     except SnapshotError:
@@ -277,6 +376,8 @@ def _fingerprint(project: Path, approved: list[Contract]) -> str:
     digest = hashlib.sha256(tree.encode())
     for item in approved:  # `.contexer/` is outside the tree, and a newly approved contract must be replayed
         digest.update(json.dumps(item.to_file_dict(), sort_keys=True, ensure_ascii=False).encode())
+    for reason in held or []:  # none: the same id as before there was anything to hold
+        digest.update(reason.encode())
     return digest.hexdigest()
 
 

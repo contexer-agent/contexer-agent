@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from pydantic import BaseModel, Field
 
 
@@ -26,6 +28,15 @@ class BrowserObservation(BaseModel):
     screenshot_base64: str | None = None
     success: bool = True
     error: str | None = None
+
+    def masked(self, mask: Callable[[str], str]) -> BrowserObservation:
+        """A copy with ``mask`` applied to every text the page could have put something in (not the screenshot)."""
+        texts = ("url", "page_title", "visible_text", "html", "ui_snapshot")
+        lists = ("console_errors", "console_warnings", "page_errors", "network_errors", "interactive_elements", "headings")
+        update: dict[str, object] = {name: mask(getattr(self, name)) for name in texts}
+        update.update({name: [mask(item) for item in getattr(self, name)] for name in lists})
+        update["error"] = mask(self.error) if self.error else self.error
+        return self.model_copy(update=update)
 
     @property
     def has_errors(self) -> bool:

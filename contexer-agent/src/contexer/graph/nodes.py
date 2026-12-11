@@ -31,6 +31,8 @@ from langgraph.types import interrupt
 from contexer.agents.base import AgentTurn
 from contexer.appserver import AppStartError, open_app
 from contexer.appserver.reset import starting_data
+from contexer.checkpoint.outside import changed as changed_outside
+from contexer.checkpoint.outside import fingerprint, outside_line
 from contexer.config.project import ProjectConfigError, dependency_lookup, load_project_config, prove_notes
 from contexer.contract import Contract
 from contexer.contract.coverage import observes_nothing
@@ -123,6 +125,9 @@ MAX_REVIEW_REPAIRS = 1
 
 def make_nodes(ctx: RunContext) -> dict[str, Node]:
     """The nodes, bound to one run's live objects."""
+    # Attempt -> the fingerprint of what no snapshot holds, taken as its turn began (checkpoint/outside.py). Live,
+    # not state: a turn resumed in another process has none, and its changes there are not compared.
+    before_turn: dict[int, dict[str, str]] = {}
 
     # -- intent: what should be true -----------------------------------------------------
 
@@ -349,7 +354,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             path = ctx.run.path / BASELINE_DIR
             path.mkdir(parents=True, exist_ok=True)
             folder = RunDir(run_id=f"{ctx.run.run_id}/{BASELINE_DIR}", path=path)
-            session = VerificationSession(ctx.project, folder, verifier=Verifier(llm_provider=None, runner=ctx.runner))
+            session = VerificationSession(ctx.project, folder, verifier=Verifier(llm_provider=None, runner=ctx.runner), config=ctx.config())
             result = await session.verify(ctx.app, ctx.others, judged_policy=ctx.settings.judged_policy, on_check=_replay_watcher(ctx))
             write_whole(path / "run-result.json", result.model_dump_json())  # what the baseline is read from, kept
             ran = bool(result.contracts)  # none when the page did not load or the sign-in failed
@@ -438,6 +443,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         # How long the session this turn continues had waited: what its first call reads from the cache depends on it.
         ended = state.get("turn_ended")
         idle = None if fresh or ended is None else round(max(0.0, time.time() - ended), 1)
+        before_turn[n] = await asyncio.to_thread(fingerprint, ctx.project)  # what no snapshot holds (#227)
         quiet = asyncio.create_task(told.say_when_quiet())
         try:
             if cut is not None and cut.n == n:
@@ -523,6 +529,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             "changed": changed,
             "reverted_from": None,
             "elapsed": ctx.elapsed(),
+            **await _outside_changes(ctx, state, before_turn.pop(n, None), changed),
         }
         if tampered:
             attempt.note = f"Agent modified what defines done (contracts, intent or contexer.toml): {', '.join(tampered)} (restored)."
@@ -577,7 +584,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             proving = check_count(contracts) - len(carried)
             ctx.event("phase", f"Attempt {n}: proving {proving} checks in Chromium", n=n, proving=proving, actor="chromium")
             log_from = _log_size(ctx.run.server_log)
-            session = VerificationSession(ctx.project, folder, verifier=Verifier(llm_provider=None, runner=ctx.runner))
+            session = VerificationSession(ctx.project, folder, verifier=Verifier(llm_provider=None, runner=ctx.runner), config=ctx.config())
             result = await session.verify(
                 ctx.app, _without(contracts, set(carried)), judged_policy=ctx.settings.judged_policy, on_check=_replay_watcher(ctx)
             )
@@ -592,7 +599,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 await _replay_earlier_alone(ctx, state, folder, result, log_from)
                 _flaky_on_the_same_files(ctx, state, result)
         else:
-            session = VerificationSession(ctx.project, folder)
+            session = VerificationSession(ctx.project, folder, config=ctx.config())
             decision = GateDecision(outcome="error", reasons=[f"App did not start: {error}"])
             result = session.result(ctx.app, [], decision, error=error)
             if not result.server_log_tail and error:
@@ -993,7 +1000,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         answer = (state.get("answer") or "").strip()
         if answer:
             prompt += "\n\nThe person you are working for was asked about these failures and answered:\n" + answer
-        updates.update(prompt=prompt, answer="")
+        # Kept in the graph's state, and so in the checkpoint a workflow uploads: masked as it is when it is sent.
+        updates.update(prompt=masked_for_agent(prompt, ctx.secrets()), answer="")
         return updates
 
     # -- finalize: leave the best state, and say what happened ------------------------------------
@@ -1043,6 +1051,12 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             reason = f"{reason} {unobservable_line(len(not_shown))}".strip()
         # Every check was proven, and nothing more: what the run does not know is said in the same line.
         caveats = _caveats(state, attempts, best, ctx.settings.turn_timeout) if terminal == "succeeded" else []
+        # Files the pull request leaves out changed during a turn: the checks may rest on them (#227).
+        outside = outside_line(state.get("outside_changes", []))
+        if outside and terminal == "succeeded":
+            caveats.append(outside)
+        elif outside:
+            reason = f"{reason} {outside}".strip()
         if caveats:
             reason = f"{reason} {' '.join(caveats)}".strip()
 
@@ -1052,13 +1066,16 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         # review's commands) and could have rewritten what defines done; whatever it changed is put back now.
         late = ctx.guard.restore_if_changed() if ctx.guard is not None else []
         if late:
+            # The same ending as a change found after a turn: what was proven was proven against other rules.
             ctx.event("strategy", f"Files that define done were changed after the agent's turn and were put back: {', '.join(late)}")
-            reason = f"{reason} Files that define done were changed while the app ran and were put back: {', '.join(late)}.".strip()
+            terminal, caveats = "tampered", []
+            reason = f"Files that define done were changed while the app ran and were put back: {', '.join(late)}."
 
         end = snapshots.get(str(best), baseline) if best is not None else ctx.shadow.snapshot()
         outcome = _outcome(ctx, state, attempts)
         outcome.terminal, outcome.reason = terminal, reason  # type: ignore[assignment]
         outcome.caveats = caveats
+        outcome.outside_changes = list(state.get("outside_changes", []))
         outcome.best_attempt = best
         outcome.approved_hash = state.get("approved_hash") or ""
         outcome.unchecked = left_out
@@ -1119,6 +1136,23 @@ def _mirrored(ctx: RunContext, node: Node) -> Node:
 
 
 # -- helpers ----------------------------------------------------------------------------------------------
+
+
+async def _outside_changes(ctx: RunContext, state: LoopState, before: dict[str, str] | None, changed: list[str]) -> dict[str, Any]:
+    """The state's ``outside_changes`` with what the coding turn changed that no snapshot holds (#227).
+
+    A turn that changed a dependency file is expected to reinstall, and a clean install does the same: its
+    changes in ``node_modules`` are not counted. Env files and databases always are.
+    """
+    if before is None:
+        return {}
+    moved = changed_outside(before, await asyncio.to_thread(fingerprint, ctx.project))
+    if DEPENDENCY_FILES & {Path(p).name for p in changed}:
+        moved = [path for path in moved if "node_modules/" not in path]
+    if not moved:
+        return {}
+    ctx.event("strategy", f"Changed in this turn and held by no snapshot, diff or commit: {', '.join(moved[:6])}")
+    return {"outside_changes": sorted({*state.get("outside_changes", []), *moved})}
 
 
 def _start_app(ctx: RunContext, changed: list[str]) -> str | None:
@@ -1217,7 +1251,7 @@ async def _reset_problem(ctx: RunContext) -> str | None:
     if ctx.reset_checked:
         return None
     ctx.reset_checked = True
-    session = VerificationSession(ctx.project, ctx.run)
+    session = VerificationSession(ctx.project, ctx.run, config=ctx.config())
     if not session.reset or _start_app(ctx, []) is not None or ctx.app is None:
         return None
     reset = session.reset_before_each(ctx.app)
@@ -1241,7 +1275,7 @@ async def _sign_in_problem(ctx: RunContext) -> str | None:
     if ctx.signed_in_checked:
         return None
     ctx.signed_in_checked = True
-    session = VerificationSession(ctx.project, ctx.run)
+    session = VerificationSession(ctx.project, ctx.run, config=ctx.config())
     if session.auth is None or _start_app(ctx, []) is not None or ctx.app is None:
         return None
     await session.signed_in_state(ctx.app)
@@ -1265,7 +1299,7 @@ async def _ui_snapshot(ctx: RunContext, goal: str = "") -> str:
     if _start_app(ctx, []) is not None or ctx.app is None:
         ctx.event("app", "Nothing runs yet, so the checks are drafted from the goal alone.")
         return ""
-    session = VerificationSession(ctx.project, ctx.run)
+    session = VerificationSession(ctx.project, ctx.run, config=ctx.config())
     try:
         seen = await session.observe(ctx.app)
     except Exception as exc:  # a page that will not load must not stop the drafting
@@ -1316,13 +1350,13 @@ def _contract(ctx: RunContext) -> Contract:
 
 
 def _job_prompt(ctx: RunContext, contract: Contract, state: LoopState, correction: str) -> str:
-    """The whole job: for a first turn, or restated after a correction changed it in the middle of a run."""
+    """The whole job: for a first turn, or restated after a correction changed it in the middle of a run. Masked."""
     if state.get("n", 0) > 0:
-        return restated_prompt(contract, ctx.others, correction or "The checks changed.")
+        return masked_for_agent(restated_prompt(contract, ctx.others, correction or "The checks changed."), ctx.secrets())
     prompt = implement_prompt(contract, ctx.repo, ctx.others)
     if correction:
         prompt += f"\n\nA correction from the person you are working for:\n{correction.strip()}"
-    return prompt
+    return masked_for_agent(prompt, ctx.secrets())
 
 
 def _contracts(ctx: RunContext) -> list[Contract]:
@@ -1646,7 +1680,7 @@ async def _replay_only(ctx: RunContext, folder: RunDir, labels: set[str], *, sec
         return {}
     runner = copy.copy(ctx.runner) if ctx.runner is not None else CheckRunner()
     runner.replay_failed = second_try
-    session = VerificationSession(ctx.project, folder, verifier=Verifier(llm_provider=None, runner=runner))
+    session = VerificationSession(ctx.project, folder, verifier=Verifier(llm_provider=None, runner=runner), config=ctx.config())
     replayed = await session.verify(ctx.app, picked, require_approval=False, judged_policy=ctx.settings.judged_policy)
     return {label: r for label, r in _verdicts(replayed).items() if label in labels}
 

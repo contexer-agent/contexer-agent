@@ -582,7 +582,22 @@ def load_project_config(project_dir: str | Path) -> ProjectConfig:
     if not path.is_file():
         return ProjectConfig()
     try:
-        data = tomllib.loads(_text(path))
+        content = path.read_bytes()
+    except OSError as exc:
+        raise ProjectConfigError(f"Invalid {path}: {exc}") from exc
+    return parse_project_config(content, path)
+
+
+def parse_project_config(content: bytes | None, path: Path) -> ProjectConfig:
+    """``contexer.toml`` as ``content`` holds it (None: there is no such file); ``path`` names it in an error.
+
+    A run reads it this way from the bytes its guard keeps (``graph/context.py: RunContext.config``), so what
+    the app's own code writes to the file while the run goes on is never what a replay uses.
+    """
+    if content is None:
+        return ProjectConfig()
+    try:
+        data = tomllib.loads(_text(content, path))
         unknown = _unknown_names(data, ProjectConfig, [])
         if unknown:
             more = len(unknown) - 5
@@ -594,7 +609,7 @@ def load_project_config(project_dir: str | Path) -> ProjectConfig:
         raise ProjectConfigError(f"Invalid {path}: {exc}") from exc
 
 
-def _text(path: Path) -> str:
+def _text(content: bytes, path: Path) -> str:
     """The file's text, read as Windows tools save it.
 
     A byte-order mark is read past: with one, a first line that reads ``[app]`` was "Invalid statement
@@ -603,7 +618,7 @@ def _text(path: Path) -> str:
     no mark is valid UTF-8 full of NUL characters, which no TOML file has.
     """
     try:
-        text = path.read_bytes().decode("utf-8-sig")
+        text = content.decode("utf-8-sig")
     except UnicodeDecodeError:
         text = None
     if text is None or "\x00" in text:

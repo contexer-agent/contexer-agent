@@ -64,7 +64,7 @@ The same groups as `contexer --help`:
 | `contexer test --again` | Replays the checks the last run saved, with no model; explores further only when they pass |
 | `contexer test --correct "..."` | Records what you meant ("deleting should ask first") in the intent and tests again |
 | `contexer run "GOAL"` / `--contract ID` | Approve the checklist, drive the coding agent, prove, repair, and keep the best attempt |
-| `contexer run --resume RUN` | Continue a run that was stopped; `--correct "..."` changes what done means first. `--max-usd N` is one budget for the whole run, `--no-review` skips the review of the diff, `--no-plan` skips the brief before the first turn, `--json` prints the run as one event per line for CI, `--plain` prints it without colour, redrawing or symbols (for a log or a screen reader), `--verbose` keeps the agent's tool calls in the output |
+| `contexer run --resume RUN` | Continue a run that was stopped; `--correct "..."` changes what done means first, and with `--pr` the checks are shown and approved again. Refused when what done means changed while it was stopped, or when the run has finished. `--max-usd N` is one budget for the whole run, `--no-review` skips the review of the diff, `--no-plan` skips the brief before the first turn, `--json` prints the run as one event per line for CI, `--plain` prints it without colour, redrawing or symbols (for a log or a screen reader), `--verbose` keeps the agent's tool calls in the output |
 | `contexer run ... --pr` / `--issue N` | End in a pull request with the evidence; with `--issue` the goal comes from the issue and the PR closes it. Add `--screenshots` to also push one screenshot per check to a branch `contexer-evidence/...` and show them in the pull request (off by default: they show your app's data to everyone who can read the repository) |
 | `contexer verify "GOAL"` | Compile a goal into a draft contract grounded in the running UI, then prove it |
 | `contexer verify --contract ID` / `--all` | Prove saved contracts; no LLM calls |
@@ -77,7 +77,7 @@ The same groups as `contexer --help`:
 | `contexer runs prune --keep N` | Remove all but the newest N run folders (20 by default) and their snapshots. Lists them with sizes and asks first; `--dry-run` only lists, `--yes` does not ask. A stopped run that can still be resumed is kept unless `--include-unfinished` is given |
 | `contexer restore RUN --attempt N` / `--stopped` / `--undo` | Put the files back to a snapshot a run took |
 | `contexer mcp` | Serve the approved checks to the coding agent you already work in, over MCP (see below) |
-| `contexer init --agent NAME` | Set up the coding agent you work in: the MCP server, a stop hook and its instructions (see below) |
+| `contexer init --agent NAME` | Set up the coding agent you work in: the MCP server, a stop hook, a deny rule for `.contexer/` and its instructions (see below) |
 | **CI and GitHub** | |
 | `contexer replay [--github]` | `verify --all` for CI. `--github` posts a `contexer/acceptance` commit status |
 | `contexer issue draft N` / `build N --by LOGIN` / `event` | Post an issue's checks for approval; build them once approved; in Actions, act on the triggering event |
@@ -125,6 +125,7 @@ contexer init --agent claude-code   # or: codex, opencode
 | --- | --- | --- | --- |
 | MCP server | `.mcp.json` | `.codex/config.toml` | `opencode.json` |
 | Stop hook | `.claude/settings.json` | `.codex/hooks.json` | a plugin: `.opencode/plugins/contexer.js` |
+| Deny edits to `.contexer/` | `.claude/settings.json` (`permissions.deny`) | no such rule in Codex | `opencode.json` (`permission.edit`) |
 | Instructions | `.claude/skills/contexer/SKILL.md` | `AGENTS.md` | `AGENTS.md` |
 
 What you already have in those files is kept, each thing is added once,
@@ -193,11 +194,21 @@ have there. When the agent says it is done, its own harness runs
   on the command, which wins.
 - **Nothing changed since the checks last passed:** nothing is replayed, so a
   turn that only answered a question costs about two seconds.
-- **No approved contract, or a `contexer run` is working here:** the hook
-  stands aside.
+- **An approved contract was edited, or was approved in the last commit and
+  is now gone or a draft:** the stop is refused, under the same cap, and the
+  contract is named. Only you approve it again (or restore it).
+- **No approved contract, a draft, nothing changed, or a `contexer run` is
+  working here:** nothing is replayed, and the hook says why (the draft, the
+  run and its process, or that no file changed), so standing aside never
+  looks like a pass.
 
 The hook never approves, edits or skips a check, and writes only under
 `.contexer/`. If Contexer itself breaks, the stop goes through and says why.
+`init --agent` also adds a deny rule for `.contexer/` to Claude Code's and
+OpenCode's own permissions, so their edit tools refuse to change a contract.
+The agent can still reach those files with a shell command, which is why the
+CI gate (`contexer init --ci`) replays the contracts the pull request has and
+names one it changed or deleted.
 
 | Agent | Can a stop be refused? |
 | --- | --- |

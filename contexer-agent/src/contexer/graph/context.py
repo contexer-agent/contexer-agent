@@ -22,8 +22,15 @@ from contexer.agents.base import CodingAgentAdapter
 from contexer.appserver import RunningApp
 from contexer.browser.tools import sign_in_secrets
 from contexer.checkpoint import ShadowRepo
-from contexer.config.project import ProjectConfigError, load_project_config
+from contexer.config.project import (
+    CONFIG_FILE,
+    ProjectConfig,
+    ProjectConfigError,
+    load_project_config,
+    parse_project_config,
+)
 from contexer.contract import Contract, ContractStore
+from contexer.contract.runrecord import keep_guard
 from contexer.controller.models import RunOutcome, RunSettings
 from contexer.controller.shared import ContractGuard
 from contexer.crew.budget import Budget
@@ -150,11 +157,22 @@ class RunContext:
         The same list ``contexer test`` gives its agents. A page, a diff or a log can show the test
         account's password, and only this list tells the masker what it is.
         """
-        try:
-            typed = sign_in_secrets(load_project_config(self.project).auth)
-        except ProjectConfigError:
-            typed = []
+        config = self.config()
+        typed = sign_in_secrets(config.auth) if config is not None else []
         return [*typed, *environment_secrets()]
+
+    def config(self) -> ProjectConfig | None:
+        """``contexer.toml`` as the guard keeps it, the one every replay of this run uses; None when it is not valid.
+
+        The app's own code runs between the guard's look after a turn and a replay (its server, an install), and
+        could rewrite the file then: what it writes is never read, and ``finalize`` ends the run for it.
+        """
+        try:
+            if self.guard is None:
+                return load_project_config(self.project)
+            return parse_project_config(self.guard.saved.get(CONFIG_FILE), self.project / CONFIG_FILE)
+        except ProjectConfigError:
+            return None
 
     def sources(self, state: Mapping[str, Any], kinds: Sequence[str] = ("issue", "instructions", "intent")) -> list[ContextSource]:
         """What was written about the task besides its goal (``crew/context_sources.py``), for an agent's task.
@@ -290,9 +308,18 @@ class RunContext:
     # -- what defines done -------------------------------------------------------------------
 
     def recapture_guard(self) -> dict[str, str]:
-        """Accept the files that define done as they are now (Contexer just wrote them); returns their digests."""
+        """Accept the files that define done as they are now (Contexer just wrote them); returns their digests.
+
+        The digests are also kept outside the project (``contract/runrecord.py``), where a resume compares them.
+        """
         self.guard = ContractGuard(self.project)
-        return guard_digest(self.guard)
+        digest = guard_digest(self.guard)
+        try:
+            keep_guard(self.project, self.run.run_id, digest)
+        except (OSError, ValueError) as exc:
+            # The run goes on; a resume finds the record behind the checkpoint and refuses, which is the safe side.
+            self.event("strategy", f"What defines done could not be noted outside the project ({type(exc).__name__}), so this run cannot be resumed.")
+        return digest
 
     def close_app(self) -> None:
         self.stack.close()

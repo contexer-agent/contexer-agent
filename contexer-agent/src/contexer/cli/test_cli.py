@@ -461,8 +461,9 @@ class _Job:
         return self.agent_steps.get(agent) or _OWN_STEPS[agent]
 
     def _runner(self) -> CheckRunner:
-        """A runner for a replay of this project: its files to upload, its `[checks] network_errors`."""
-        return CheckRunner(project_root=self.project, network_errors=self.session.network_errors)
+        """A runner for a replay of this project: its files to upload, `[checks] network_errors`, [auth] values to mask."""
+        session = self.session
+        return CheckRunner(project_root=self.project, network_errors=session.network_errors, secrets=session.verifier.runner.secrets)
 
     async def run(
         self,

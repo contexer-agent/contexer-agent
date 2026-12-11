@@ -15,6 +15,7 @@ from typer.testing import CliRunner
 from contexer.checkpoint import ShadowRepo
 from contexer.checkpoint.lock import run_lock
 from contexer.cli import app
+from contexer.contract import runrecord
 
 OLD, MID, NEW = "20261101-100000-aaaa", "20261102-100000-bbbb", "20261103-100000-cccc"
 
@@ -156,17 +157,23 @@ def test_a_stopped_run_is_kept_until_it_is_asked_for(tmp_path: Path) -> None:
     (stopped / "run.json").write_text(json.dumps({"terminal": "cancelled"}), encoding="utf-8")
     (stopped / "checkpoint.sqlite").write_bytes(b"")
     ShadowRepo(project).snapshot(f"{OLD}/stopped")
+    # What a resume is checked against, kept outside the project (#225): it goes with the run, not before.
+    runrecord.keep_guard(project, OLD, {".contexer/contracts/todo.json": "abc"})
+    record = runrecord.record_path(project, OLD)
+    assert record.is_file()
 
     code, out = _prune(project, "--keep", "1", "--yes")
     assert code == 0, out
     assert _folders(project) == [OLD, NEW]
     assert f"Kept {OLD}" in out and "--resume" in out and "--include-unfinished" in out
     assert ShadowRepo(project).resolve(f"{OLD}/stopped")
+    assert record.is_file()
 
     code, out = _prune(project, "--keep", "1", "--yes", "--include-unfinished")
     assert code == 0, out
     assert _folders(project) == [NEW]
     assert ShadowRepo(project).resolve(f"{OLD}/stopped") is None
+    assert not record.exists()
 
 
 def test_a_run_killed_before_it_wrote_an_outcome_counts_as_unfinished(tmp_path: Path) -> None:

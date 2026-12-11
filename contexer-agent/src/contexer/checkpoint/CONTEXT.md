@@ -7,19 +7,22 @@ Group: Records (`docs/decisions/0004-where-code-lives.md`).
 
 | File | What it holds |
 | --- | --- |
-| `shadow.py` | `ShadowRepo`: snapshots in a private git repository at `.contexer/shadow.git`; `is_secret_file`, `left_out`, `cut_diff` |
+| `shadow.py` | `ShadowRepo`: snapshots in a private git repository at `.contexer/shadow.git`; `left_out`, `ignored_by_git`, `cut_diff` |
 | `lock.py` | `run_lock`, `RunLocked`: one run at a time in a project |
+| `outside.py` | `fingerprint`, `changed`, `outside_line`: what the app loads that no snapshot holds, around each turn |
 
 ## Inputs
 
-- The project folder as the work tree; `procutil.py` for running git. `shadow.py` imports `ensure_contexer_dir`
+- The project folder as the work tree; `procutil.py` for running git; `secretfiles.py` for which files hold
+  secrets (`left_out` asks it). `shadow.py` imports `ensure_contexer_dir`
   from `contract/store.py` when it needs the folder.
 
 ## Outputs
 
 - `graph/`, `cli/`, `crew/`, `agents/`, `github/` and `integrations/` snapshot, diff and restore through it.
-- `appserver/reset.py` and `workflow/inspector.py` import `left_out`, `is_secret_file` and `TOOL_LEFTOVERS`.
+- `appserver/reset.py`, `verification/uploads.py` and `workflow/` import `left_out`, `ignored_by_git` and `TOOL_LEFTOVERS`.
 - The cut diff is what the hand-over, the reviewer and the changed-files list read; the agent's own log is not.
+- `graph/nodes.py` fingerprints with `outside.py` before and after each coding turn (#227).
 
 ## Rules
 

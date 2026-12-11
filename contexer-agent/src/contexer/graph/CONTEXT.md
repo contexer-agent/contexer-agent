@@ -38,12 +38,14 @@ every node. Group: Runs (`docs/decisions/0004-where-code-lives.md`).
 - A node may run again from its start after a resume: it writes to the state only by returning.
 - A resume leaves the files where the next node expects them. Only `coder_turn` brings a cut-off turn's files
   back, and the tamper guard looks at them first; any doubt means the turn starts again, and a line says so.
+- Every replay reads `contexer.toml` as the guard keeps it (`RunContext.config`), never from the disk; a change
+  `finalize` finds ends the run as `tampered`.
 - State is plain data. A live object goes in `RunContext`, never in the state.
 - Past about 600 lines a file is split along the seam its tests use (decision 0004, rule 3).
 
 ## Tests
 
 `tests/test_graph.py`, `tests/test_graph_preflight.py`, `tests/test_graph_regressions.py`,
-`tests/test_graph_resume.py`, `tests/test_resume_cut_off_turn.py`, `tests/test_graph_review.py`,
+`tests/test_graph_resume.py`, `tests/test_resume_cut_off_turn.py`, `tests/test_resume_record.py`, `tests/test_graph_review.py`,
 `tests/test_turn_events.py`, `tests/test_run_stop.py`, `tests/test_repair_session.py`,
-`tests/test_diagnose_replay.py`. Reference: `docs/architecture.md` (the graph), `docs/agentic/architecture.md`.
+`tests/test_diagnose_replay.py`, `tests/test_late_config_change.py`. Reference: `docs/architecture.md` (the graph), `docs/agentic/architecture.md`.

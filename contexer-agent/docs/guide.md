@@ -328,6 +328,7 @@ contexer init --agent claude-code     # or: codex, opencode
 | --- | --- | --- | --- |
 | MCP server registered in | `.mcp.json` | `.codex/config.toml` | `opencode.json` |
 | Stop hook | yes | yes, once you trust it | a plugin, `.opencode/plugins/contexer.js` (see below) |
+| Deny edits to `.contexer/` | `.claude/settings.json` | no such rule | `opencode.json` |
 | Instructions written to | `.claude/skills/contexer/SKILL.md` | `AGENTS.md` | `AGENTS.md` |
 
 For OpenCode, an `opencode.json` you already have is merged into (what is
@@ -373,7 +374,19 @@ When the agent says "done", the hook replays the approved contracts:
   failed; it keeps working;
 - still failing after three tries in a row: the stop goes through, and you
   are told the work is not proven;
-- nothing changed since the checks last passed: nothing is replayed.
+- nothing changed since the checks last passed: nothing is replayed, and
+  you are told so;
+- an approved contract was edited, or was approved in the last commit and is
+  now gone or a draft: the stop is refused under the same cap, and the
+  contract is named; only you approve it again;
+- no approved contract, a draft, or a `contexer run` working here: nothing
+  is replayed, and the hook says which. It never stands aside without a word.
+
+The hook reads files the agent can also write, so the agent can defeat it.
+`init --agent` adds a deny rule for `.contexer/` to Claude Code's
+(`permissions.deny`) and OpenCode's (`permission.edit`) settings, kept
+beside what you already have there; a shell command can still reach the
+folder, so the CI gate (`contexer init --ci`) is the backstop.
 
 Three is the default. To change it, write the number in `contexer.toml`:
 
@@ -400,8 +413,9 @@ when it starts). When a session goes idle, the plugin runs
 - the replay passes: one closing line is shown, and the model is not
   started: `Contexer: all 7 approved checks passed in Chromium 151.0.7922.34
   (headless).`, with the path of the report;
-- nothing changed since they passed, or there is no approved check: nothing
-  is replayed and nothing is sent.
+- nothing changed since they passed, there is no approved check, or a
+  `contexer run` holds the project: nothing is replayed, and one line says
+  why, without starting the model.
 
 The plugin ignores a sub-agent's session and a turn you stopped yourself,
 runs one check per session at a time, and stops a check that has not finished after 11 minutes. If

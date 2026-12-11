@@ -7,7 +7,7 @@ Settings: the project's `contexer.toml`, the person's saved choices and the envi
 
 | File | What it holds |
 | --- | --- |
-| `project.py` | `ProjectConfig` and its sections (`[app]`, `[auth]`, `[checks]`, `[agent]`...), `load_project_config`, `load_env_file` |
+| `project.py` | `ProjectConfig` and its sections (`[app]`, `[auth]`, `[checks]`, `[agent]`...), `load_project_config`, `parse_project_config`, `load_env_file` |
 | `settings.py` | `ContexerConfig`, `load_config`: model provider settings from the environment and `.env` |
 | `user.py` | Per-user settings and keys in `~/.contexer/`: `load_user_settings`, `save_credential`, `apply_user_settings` |
 

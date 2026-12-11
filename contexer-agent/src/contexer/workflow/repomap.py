@@ -64,10 +64,6 @@ _NOT_TEXT = (
     ".exe", ".dll", ".so", ".dylib", ".bin", ".wasm", ".pyc", ".pyo", ".class", ".o", ".a",
     ".min.js", ".min.css", ".map", ".lock", ".snap",
 )  # fmt: skip
-# Files that hold credentials by name. The read tools refuse to open them (``crew/readtools.py``); the map does not name them.
-_SECRET_PREFIXES = (".env", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519")
-_SECRET_SUFFIXES = (".pem", ".key", ".p12", ".pfx")
-_SECRET_NAMES = frozenset({".envrc", ".npmrc", ".netrc", ".pypirc", ".git-credentials", "credentials.toml"})
 # Names an entry point has in any folder near the top, beside the paths the inspector knows.
 _ENTRY_STEMS = frozenset({"index", "main", "app", "server"})
 # Words of a goal or a check that say nothing about where the work is.
@@ -206,7 +202,7 @@ def _shown(path: str) -> bool:
     low = name.lower()
     if any(folder in IGNORED_FOLDERS or folder in _OUTPUT_FOLDERS or folder.endswith(".egg-info") for folder in folders):
         return False
-    if left_out(path) or low in _SECRET_NAMES or low.startswith(_SECRET_PREFIXES) or low.endswith(_SECRET_SUFFIXES):
+    if left_out(path):  # a secret file (secretfiles.py: the read tools refuse to open them too), local data, installed code
         return False
     return not (low in _LOCK_FILES or low.endswith(_NOT_TEXT))
 

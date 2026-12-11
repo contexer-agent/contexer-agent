@@ -33,6 +33,7 @@ from contexer.cli import term
 from contexer.cli.term import escape
 from contexer.cli.test_cli import is_interactive
 from contexer.cli.usage import PARTS, add_up, sum_words, turns_words
+from contexer.contract import runrecord
 from contexer.contract.store import CONTEXER_DIR
 from contexer.crew.transcript import read_transcript
 from contexer.evidence.rundir import RUNS_DIR, TRACE_FILE
@@ -671,6 +672,7 @@ def _prune(console: Console, project: Path, root: Path, keep: int, include_unfin
                 raise OSError("it is no longer a plain folder in the runs folder")
             _remove_tree(path)
             shadow.drop_run(path.name)  # only once the folder is gone: a run that is still listed keeps its snapshots
+            runrecord.forget(project, path.name)  # what a resume of it was checked against (#225): nothing resumes it now
         except (OSError, SnapshotError) as exc:
             failed += 1
             term.note(console, "fail", f"[red]Could not remove {path.name}:[/] {escape(str(exc))}")
