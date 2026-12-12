@@ -156,7 +156,13 @@ The summary also says where the time went, on its `Time` line, and
 `contexer runs show <run>` says it again: `baseline 1m 35s · coding turns
 4m 00s · replays 19m 10s · review 31s · the rest 8m 43s`. The baseline is
 the replay of your earlier contracts before the first turn; the rest is
-waiting for your approval, the app starting and Contexer's own agents.
+waiting for your approval, the app starting and Contexer's own agents. A
+second run on a commit whose files have not changed does not replay the
+earlier checks that passed there, and says so ("2 earlier checks passed on
+this commit ... not replayed before the first turn"); checks that were
+failing are replayed every time. Set `CONTEXER_NO_BASELINE_CACHE=1` to
+replay them all, for instance after changing a local database that git
+ignores.
 `contexer runs row <run>` prints one run as a row (checks proven, attempts,
 and for the coding agent and each of Contexer's agents the model calls,
 input, cached input, output and the largest single call; `run.json` keeps

@@ -17,6 +17,7 @@ every node. Group: Runs (`docs/decisions/0004-where-code-lives.md`).
 | `context.py` | `RunContext`: the live objects (browser, dev server, agent, models) a checkpoint cannot hold |
 | `turn_events.py` | `TurnEvents`: a coding turn as events, and a line when the agent reports nothing |
 | `cut_off.py` | A coding turn that was cut off: `turn.json` (its session, kept while it runs), and continuing it on a resume |
+| `baseline_reuse.py` | An unchanged commit's baseline: only its passes are reused, never a failure |
 | `resume_point.py` | `resume_point()`: where a resume would continue a run from, for `contexer runs show` |
 
 ## Inputs
@@ -48,4 +49,4 @@ every node. Group: Runs (`docs/decisions/0004-where-code-lives.md`).
 `tests/test_graph.py`, `tests/test_graph_preflight.py`, `tests/test_graph_regressions.py`,
 `tests/test_graph_resume.py`, `tests/test_resume_cut_off_turn.py`, `tests/test_resume_record.py`, `tests/test_graph_review.py`,
 `tests/test_turn_events.py`, `tests/test_run_stop.py`, `tests/test_repair_session.py`,
-`tests/test_diagnose_replay.py`, `tests/test_late_config_change.py`. Reference: `docs/architecture.md` (the graph), `docs/agentic/architecture.md`.
+`tests/test_diagnose_replay.py`, `tests/test_late_config_change.py`, `tests/test_baseline_reuse.py`. Reference: `docs/architecture.md` (the graph), `docs/agentic/architecture.md`.

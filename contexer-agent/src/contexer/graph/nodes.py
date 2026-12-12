@@ -33,7 +33,7 @@ from contexer.appserver import AppStartError, open_app
 from contexer.appserver.reset import starting_data
 from contexer.checkpoint.outside import changed as changed_outside
 from contexer.checkpoint.outside import fingerprint, outside_line
-from contexer.config.project import ProjectConfigError, dependency_lookup, load_project_config, prove_notes
+from contexer.config.project import CONFIG_FILE, ProjectConfigError, dependency_lookup, load_project_config, prove_notes
 from contexer.contract import Contract
 from contexer.contract.coverage import observes_nothing
 from contexer.contract.models import Unobservable, cannot_observe, unchecked_line, unobservable_line
@@ -85,6 +85,7 @@ from contexer.evidence.rundir import PROMPT_FILE, RunDir, write_whole
 from contexer.gate.decision import decide
 from contexer.gate.models import ContractOutcome, GateDecision, RunResult
 from contexer.gate.session import VerificationSession
+from contexer.graph.baseline_reuse import baseline_key, find_reusable, keep_for_reuse
 from contexer.graph.context import CutOffTurn, RunContext
 from contexer.graph.cut_off import TurnSession, continue_turn, continued_prompt, forget_turn, say_put_back
 from contexer.graph.endings import _outcome
@@ -340,23 +341,40 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         cannot_start = await _before_spending_problem(ctx)
         if cannot_start:
             return {"terminal": "needs_human", "reason": cannot_start}
-        count = check_count(ctx.others)
-        ctx.event(
-            "phase-quiet",
-            f"Replaying {count} earlier check{'' if count == 1 else 's'} on the project as it is, before the first turn",
-            actor="chromium",
-            proving=count,
-        )
+        # What passed on these very files in an earlier run is not replayed (#261, graph/baseline_reuse.py).
+        key = baseline_key(ctx.project, ctx.others, _config_as_kept(ctx))
+        earlier = find_reusable(ctx.project, key[0], ctx.run.run_id) if key is not None else None
+        ours = {f"{c.id}/{criterion.id}" for c in ctx.others for criterion in c.criteria}
+        reused = sorted(ours & set(earlier.passed)) if earlier is not None else []
+        to_replay = _without(ctx.others, set(reused)) if reused else ctx.others
+        if earlier is not None and reused:
+            one = len(reused) == 1
+            ctx.event(
+                "strategy",
+                f"{len(reused)} earlier check{'' if one else 's'} passed on this commit ({earlier.commit[:8]}) in run {earlier.run}, with the "
+                f"same contracts and contexer.toml: {'it is' if one else 'they are'} not replayed before the first turn. "
+                f"{'It counts' if one else 'They count'} against this change if {'it fails' if one else 'they fail'} after it.",
+                reused=len(reused),
+                reused_from=earlier.run,
+            )
+        count = check_count(to_replay)
+        if count:
+            ctx.event(
+                "phase-quiet",
+                f"Replaying {count} earlier check{'' if count == 1 else 's'} on the project as it is, before the first turn",
+                actor="chromium",
+                proving=count,
+            )
         passed: list[str] = []
         failing: list[str] = []
         warning = ""
-        ran = False
-        if _start_app(ctx, []) is None and ctx.app is not None:
+        ran = not count  # every earlier check was seen to pass on these files: there is nothing to replay
+        if count and _start_app(ctx, []) is None and ctx.app is not None:
             path = ctx.run.path / BASELINE_DIR
             path.mkdir(parents=True, exist_ok=True)
             folder = RunDir(run_id=f"{ctx.run.run_id}/{BASELINE_DIR}", path=path)
             session = VerificationSession(ctx.project, folder, verifier=Verifier(llm_provider=None, runner=ctx.runner), config=ctx.config())
-            result = await session.verify(ctx.app, ctx.others, judged_policy=ctx.settings.judged_policy, on_check=_replay_watcher(ctx))
+            result = await session.verify(ctx.app, to_replay, judged_policy=ctx.settings.judged_policy, on_check=_replay_watcher(ctx))
             write_whole(path / "run-result.json", result.model_dump_json())  # what the baseline is read from, kept
             ran = bool(result.contracts)  # none when the page did not load or the sign-in failed
             passed, failing = baseline_checks(result)
@@ -369,7 +387,13 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             )
         elif failing:
             ctx.event("strategy", warning, stale=len(failing))
-        return {"baseline": {"ran": ran, "passed": passed, "failing": failing}, "elapsed": ctx.elapsed()}
+        found: dict[str, Any] = {"ran": ran, "passed": passed, "failing": failing}
+        if ran and earlier is not None and reused:
+            # Passing then stands for passing now. Had the replay of the rest not run, nothing would be taken from memory.
+            found.update(passed=sorted({*reused, *passed}), reused=len(reused), reused_from=earlier.run)
+        if ran and key is not None:
+            keep_for_reuse(ctx.run.path / BASELINE_DIR, key[0], key[1], found["passed"])
+        return {"baseline": found, "elapsed": ctx.elapsed()}
 
     # -- coder_turn: the coding agent edits files --------------------------------------------
 
@@ -1164,6 +1188,16 @@ async def _outside_changes(ctx: RunContext, state: LoopState, before: dict[str, 
         return {}
     ctx.event("strategy", f"Changed in this turn and held by no snapshot, diff or commit: {', '.join(moved[:6])}")
     return {"outside_changes": sorted({*state.get("outside_changes", []), *moved})}
+
+
+def _config_as_kept(ctx: RunContext) -> bytes | None:
+    """``contexer.toml`` as this run reads it: the guard's copy, or the file when the run has no guard. None: there is none."""
+    if ctx.guard is not None:
+        return ctx.guard.saved.get(CONFIG_FILE)
+    try:
+        return (ctx.project / CONFIG_FILE).read_bytes()
+    except OSError:
+        return None
 
 
 def _start_app(ctx: RunContext, changed: list[str]) -> str | None:

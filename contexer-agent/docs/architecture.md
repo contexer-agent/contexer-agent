@@ -600,6 +600,25 @@ stale at the baseline and is broken again later in the run stays stale; and
 files the app writes during the replay are in the first attempt's changed
 files.
 
+A second run on the same commit does not replay the earlier checks that
+passed there (`graph/baseline_reuse.py`). A baseline that ran leaves
+`baseline/reuse.json` in its run folder: a key and the checks that passed.
+The key is the commit, each earlier contract's id and content hash,
+`contexer.toml` as the run reads it, and Contexer's version. A project has
+a key only when `git status` shows nothing changed and nothing untracked
+outside `.contexer/`; a folder that is no repository has none. The newest
+of the last 30 runs with the same key is used, the run says
+"N earlier checks passed on this commit (sha) in run R ...: they are not
+replayed before the first turn", and `run.json` has `baseline.reused` and
+`baseline.reused_from`. Only passes are reused: a check that passed on
+these files counts against the change if it fails after it, which is the
+strict reading. A check that did not pass then is replayed again, because
+"already failing" takes a failure off the change's account and is never
+said from memory. Limit: what git ignores (a local database, `.env`,
+`node_modules`) is not in the key, so an earlier check that fails now only
+because one of those changed is counted as broken by the change.
+`CONTEXER_NO_BASELINE_CACHE=1` in the environment replays everything.
+
 The run keeps the seconds it spent in four phases, measured around the
 graph's nodes (`graph/facts.py: PHASES`, the state's `phases`): `baseline`
 (the node above), `turns` (`coder_turn`), `replays` (`test`, and the one
