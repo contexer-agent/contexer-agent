@@ -107,6 +107,7 @@ from contexer.graph.facts import (
     baseline_checks,
     escalation_due,
     session_cost,
+    with_phase,
 )
 from contexer.graph.routing import settle
 from contexer.graph.state import CARRIED_SCORE, UNSCORED, LoopState
@@ -1017,6 +1018,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         accepted = state.get("accepted")
         proven = accepted if accepted is not None and accepted == best else (best if best == final_n else None)
         terminal, reason = settle(state.get("terminal") or "", state.get("reason") or "", _gate(ctx, proven, _stale(ctx, state)))
+        last_replay = 0.0  # the seconds of the one replay this node makes itself
 
         # Leave the project in the best state that was reached, and never worse than it was found.
         put_back = terminal != "tampered" and terminal != "succeeded" and best is not None and (
@@ -1034,7 +1036,9 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             ctx.event("revert", "No attempt produced a working app; restored the project as it was.")
         if terminal != "tampered" and best is not None:
             # On the files that are handed over: did the change happen to fix what was failing before it (COST-10)?
+            replay_began = time.monotonic()
             await _replay_stale_once(ctx, state, best, files_put_back=put_back)
+            last_replay = time.monotonic() - replay_began
 
         # A run with an earlier check that was failing before it never reads as fully clean, whatever it ends as.
         left = ctx.result(best) if best is not None else ctx.result(final_n)
@@ -1086,6 +1090,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         outcome.diff = ctx.shadow.diff(baseline, end)
         outcome.changed_files = ctx.shadow.changed_paths(baseline, end)
         outcome.duration_seconds = ctx.elapsed()
+        if last_replay >= 0.05:
+            outcome.phases["replays"] = round(outcome.phases.get("replays", 0.0) + last_replay, 3)
         write_run_evidence(ctx.project, outcome, ctx.run)
         ctx.outcome = outcome
         ctx.detail(
@@ -1098,6 +1104,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             cost_usd=outcome.cost_usd,
             crew_cost_usd=outcome.crew_cost_usd,
             seconds=round(outcome.duration_seconds, 1),
+            phases={name: round(seconds, 1) for name, seconds in outcome.phases.items()},
             review_notes=len(outcome.review),
             caveats=caveats,
         )
@@ -1127,7 +1134,11 @@ def _mirrored(ctx: RunContext, node: Node) -> Node:
 
     async def run(state: LoopState) -> dict[str, Any]:
         ctx.mirror = dict(state)
+        began = time.monotonic()
         updates = await node(state)
+        phases = with_phase(state.get("phases") or {}, node.__name__, time.monotonic() - began)
+        if phases is not None:  # where the run's time went (#261); a node that is no phase adds nothing
+            updates = {**updates, "phases": phases}
         ctx.mirror.update(updates)
         return updates
 

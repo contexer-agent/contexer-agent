@@ -39,6 +39,19 @@ def left_by_a_stop(state: Mapping[str, Any]) -> str:
     return snapshots[str(best)] if best is not None and str(best) in snapshots else snapshots["0"]
 
 
+# The node whose time is each phase of a run's work (#261). The rest of a run (waiting for a person, the app
+# starting, Contexer's own agents) is what is left of its duration.
+PHASES = {"baseline": "baseline", "coder_turn": "turns", "test": "replays", "review": "review"}
+
+
+def with_phase(phases: Mapping[str, float], node: str, seconds: float) -> dict[str, float] | None:
+    """``phases`` with ``seconds`` more in the phase ``node`` is, or None when the node is no phase of the work."""
+    phase = PHASES.get(node)
+    if phase is None:
+        return None
+    return {**phases, phase: round(phases.get(phase, 0.0) + seconds, 3)}
+
+
 def session_cost(state: LoopState, now: float) -> SessionCost | None:
     """What continuing the coding agent's session would carry, for the rule in ``crew/session_cost.py``.
 

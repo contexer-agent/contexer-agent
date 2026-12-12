@@ -32,7 +32,7 @@ from contexer.cli import measure_cli as _measure
 from contexer.cli import term
 from contexer.cli.term import escape
 from contexer.cli.test_cli import is_interactive
-from contexer.cli.usage import PARTS, add_up, sum_words, turns_words
+from contexer.cli.usage import PARTS, add_up, phase_words, sum_words, turns_words
 from contexer.contract import runrecord
 from contexer.contract.store import CONTEXER_DIR
 from contexer.crew.transcript import read_transcript
@@ -465,6 +465,9 @@ def show(
             console.print("  [dim]The run made no attempt.[/]")
         folder = project / CONTEXER_DIR / RUNS_DIR / run
         term.fields(console, [(str(row.get("n", "")), escape(_attempt_line(row, folder))) for row in attempts])
+        where = phase_words(data.get("phases"), float(data.get("duration_seconds") or 0.0))
+        if where:  # where the run's time went (#261)
+            console.print(f"  [dim]Time · {escape(where)}[/]")
         for line in _not_found_lines(folder, attempts):
             console.print(f"  [dim]{escape(line)}[/]")
         if resumes:

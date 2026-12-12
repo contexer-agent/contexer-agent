@@ -124,6 +124,8 @@ class LoopState(_Always, total=False):
     agents: list[dict[str, Any]]
     cost_usd: float
     elapsed: float
+    # Seconds spent so far in each phase of the work: "baseline", "turns", "replays", "review" (facts.py: PHASES).
+    phases: dict[str, float]
 
     # -- the end ----------------------------------------------------------------------------
     terminal: str

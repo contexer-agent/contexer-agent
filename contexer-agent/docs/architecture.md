@@ -600,6 +600,17 @@ stale at the baseline and is broken again later in the run stays stale; and
 files the app writes during the replay are in the first attempt's changed
 files.
 
+The run keeps the seconds it spent in four phases, measured around the
+graph's nodes (`graph/facts.py: PHASES`, the state's `phases`): `baseline`
+(the node above), `turns` (`coder_turn`), `replays` (`test`, and the one
+replay `finalize` makes of the checks that were failing before) and
+`review`. They are in `run.json` (`phases`), in the `end` event, on the
+`Time` line at the end of a run and in `contexer runs show`:
+`baseline 1m 35s · coding turns 4m 00s · replays 19m 10s · review 31s ·
+the rest 8m 43s`. The rest is the run's duration less the four: waiting
+for approval, the app starting, Contexer's own agents. A resumed run goes
+on counting from its checkpoint.
+
 Per attempt *n*:
 
 1. **Agent turn**: implement (attempt 1) or repair, with the remaining budget
