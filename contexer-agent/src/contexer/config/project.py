@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import difflib
 import os
+import re
 import tomllib
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -59,6 +60,99 @@ from contexer.verification.checks import (
 CONFIG_FILE = "contexer.toml"
 
 
+_SERVICE_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,39}")
+_THIS_MACHINE = ("127.0.0.1", "localhost", "::1")
+
+
+def path_inside_project(value: str, what: str) -> str:
+    """``value`` as a path written to stay inside the project, or ValueError: relative, forward slashes, no ``..``.
+
+    Only the words of the path are judged here, where no project folder is known. Where the file or folder is
+    opened, the path is resolved and checked again, so a link out of the project is refused too.
+    """
+    path = value.strip()
+    parts = path.split("/")
+    if not path or path.startswith("/") or "\\" in path or ":" in path or ".." in parts:
+        raise ValueError(
+            f"{what} must be inside the project: a path relative to it, written with forward slashes, with no '..', drive or root"
+        )
+    return path
+
+
+class ServiceSettings(BaseModel):
+    """Another process the app needs while it runs: an API, a worker, a queue.
+
+    ```toml
+    [[app.services]]
+    name = "worker"                          # names it in messages and in its log: service-worker.log
+    start = "npx wrangler dev --local --port {port}"   # {port} is `port` below
+    cwd = "worker"                           # optional: a folder inside the project
+    port = 8787                              # ready when this port takes a connection, or
+    ready_url = "http://127.0.0.1:8787/health"   # ready when this address answers (on this machine)
+    ready_timeout = 60                       # seconds; default 60
+    env = { MODE = "test" }
+    ```
+
+    Services are started in the order written, before the app, and stopped after it. One that does not get
+    ready ends the command, and a run before any coding turn, with its name (``appserver/services.py``).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    start: str
+    cwd: str | None = None
+    port: int | None = Field(default=None, ge=1, le=65535)
+    ready_url: str | None = None
+    ready_timeout: float = Field(default=60.0, gt=0)
+    env: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("name")
+    @classmethod
+    def _names_a_log(cls, value: str) -> str:
+        if not _SERVICE_NAME.fullmatch(value):
+            raise ValueError(
+                "a service's name is 1 to 40 lowercase letters, digits, '-' or '_', starting with a letter or a digit "
+                "(its log is service-<name>.log in the run folder)"
+            )
+        return value
+
+    @field_validator("start")
+    @classmethod
+    def _has_a_command(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("start has no command: give the command that starts this service")
+        return value.strip()
+
+    @field_validator("cwd")
+    @classmethod
+    def _folder_in_the_project(cls, value: str | None) -> str | None:
+        return None if value is None else path_inside_project(value, "a service's cwd")
+
+    @field_validator("ready_url")
+    @classmethod
+    def _on_this_machine(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        from urllib.parse import urlsplit
+
+        address = urlsplit(value.strip())
+        if address.scheme not in ("http", "https") or (address.hostname or "") not in _THIS_MACHINE:
+            raise ValueError(
+                "ready_url must be an http address on this machine (127.0.0.1 or localhost): Contexer waits for the "
+                "service it started, not for one that runs somewhere else"
+            )
+        return value.strip()
+
+    @model_validator(mode="after")
+    def _says_when_it_is_ready(self) -> ServiceSettings:
+        if self.port is None and self.ready_url is None:
+            raise ValueError(
+                "set port or ready_url: without one nothing says when the service is ready, and the app would be started before it"
+            )
+        return self
+
+
 class AppSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -78,6 +172,17 @@ class AppSettings(BaseModel):
     # More starting data, by name: `[app.data] no-reports = "npm run db:empty"`. A check that says
     # `"data": "no-reports"` starts from that command instead of `reset`. {url} and {port} are filled in.
     data: dict[str, str] = Field(default_factory=dict)
+    # `[[app.services]]`: the other processes the app needs, started before it and stopped after it.
+    services: list[ServiceSettings] = Field(default_factory=list)
+
+    @field_validator("services")
+    @classmethod
+    def _one_name_each(cls, value: list[ServiceSettings]) -> list[ServiceSettings]:
+        names = [service.name for service in value]
+        twice = sorted({name for name in names if names.count(name) > 1})
+        if twice:
+            raise ValueError(f"two services are named \"{twice[0]}\": each [[app.services]] needs its own name")
+        return value
 
     @field_validator("data")
     @classmethod

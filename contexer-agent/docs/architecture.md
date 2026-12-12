@@ -427,6 +427,47 @@ always stopped on exit.
 - The run loop restarts with a reinstall when an attempt (or a revert)
   changes `package.json` or a lockfile (`_DEPENDENCY_FILES`).
 
+### Services (`appserver/services.py`)
+
+`[[app.services]]` names the other processes an app needs while it runs (an
+API, a worker, a queue). `open_app` starts them in the order written, before
+the app, and stops them after it in reverse, on every way out: the end of the
+command, an app that did not start, an error, Ctrl+C. Every caller of
+`open_app` gets this (`run`, `verify`, `replay`, `test`, the issue flow, the
+MCP server, the stop hook, the benchmark).
+
+- Each service is a process tree of its own, started and ended as the dev
+  server's is (`procutil.spawn_tree`: a kill-on-close job object on Windows;
+  a session of its own and the watcher on POSIX), with `procutil.child_env`,
+  `PORT` when `port` is set, then the service's `env`. `{port}` in `start` is
+  its `port`. `cwd` is a folder inside the project: the words of the path are
+  checked when the file is read, and the resolved folder when the service
+  starts, so a link out of the project is refused.
+- Ready: `port` takes a connection, or `ready_url` (an address on this
+  machine) answers 200-399 or 400-403, polled every 0.25 s up to
+  `ready_timeout` (60 s). A port that already takes connections before the
+  start is an error: a worker left running by hand would be used by this run
+  and gone for the next.
+- A service that exits, or is not ready in time, raises `ServiceStartError`
+  (an `AppStartError`) with its name and its last log lines. Nothing is
+  started after it and the ones before it are stopped. `contexer run` asks
+  once, before the sign-in and the reset are tried and before the first coding
+  turn is paid for (`graph/nodes.py: _service_problem`), and ends as "needs
+  human" with the service's name: an app that does not start may be one the
+  first turn is to make, a service that does not start is a command the person
+  wrote.
+- Output goes to `service-<name>.log` beside `server.log`, masked line by
+  line as it is recorded (the `[auth]` values, the known keys, key-shaped
+  text), like the server log.
+- `RunningApp.ensure_running` starts a service again when it ended.
+- With `--url` the person runs the app and what it needs: no service is
+  started, and a status line says so.
+
+`contexer doctor` lists the services and says when a `cwd` is not there.
+`contexer doctor --start` starts the services and the app once, loads the
+first page and stops them (`cli/doctor_cli.py: start_findings`); it is opt-in
+because it installs missing dependencies and runs the project's commands.
+
 ### `[app] reset` (`appserver/reset.py`)
 
 A shell command run before every check (120 s limit), with `{url}` and
@@ -2277,6 +2318,7 @@ report.html            self-contained report (inline CSS, screenshots as data UR
 result.json            the RunResult, without the page's HTML, text and base64 screenshot
 run.json               contexer run only: the whole RunOutcome (attempts, agent turns, diff, cost)
 server.log             the dev server's output
+service-<name>.log     what each [[app.services]] process printed, masked the same way
 checks/<contract>/     per-check screenshots (and traces when kept)
 attempt-<n>/           contexer run: the same, per attempt (plus run-result.json, and prompt.md:
                        what the coding agent was sent, secrets masked; it can quote the app's pages)
@@ -2782,6 +2824,9 @@ provider's bare error.
 | `[app] env` | `{}` | Extra environment for the app |
 | `[app] reset` | none | Command run before every check; `{url}`, `{port}` |
 | `[app.data] <name>` | none | Command run instead of the reset before a check that says `"data": "<name>"`; `{url}`, `{port}`. Names: lower case letters, digits, dashes |
+| `[[app.services]] name`, `start` | — | Another process the app needs, started before the app and stopped after it. `name`: lower case letters, digits, `-`, `_` (its log is `service-<name>.log`). `start`: the command; `{port}` is its `port` |
+| `[[app.services]] port`, `ready_url` | one is required | What says the service is ready: the port takes a connection, or the address (on this machine) answers. `port` is also passed as `PORT` |
+| `[[app.services]] cwd`, `env`, `ready_timeout` | the project, `{}`, 60 | A folder inside the project to start it in; extra environment; seconds to wait until it is ready |
 | `[auth] url` | `/` | Where sign-in starts |
 | `[auth] steps`, `expect` | — | Sign-in steps and proof, in the check language |
 | `[compiler] provider`, `model` | from setup / keys | Drafting model; any catalog id |
