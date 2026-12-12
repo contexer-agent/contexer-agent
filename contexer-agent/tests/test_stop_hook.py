@@ -18,7 +18,14 @@ from typer.testing import CliRunner
 from contexer.checkpoint.lock import run_lock
 from contexer.cli import app
 from contexer.contract import ContractStore
-from contexer.integrations.stop_hook import MAX_BLOCKS, STATE_FILE, answer_stop, claude_code_output, opencode_output
+from contexer.integrations.stop_hook import (
+    MAX_BLOCKS,
+    STATE_FILE,
+    answer_stop,
+    claude_code_output,
+    opencode_output,
+    state_path,
+)
 from contexer.verification.runner import CheckRunner
 from tests.loop_helpers import CONTRACT_ID, COUNT_BUG_JS, GOOD_JS, copy_todo, fast_runner
 
@@ -157,8 +164,8 @@ def test_the_hook_never_changes_what_defines_done_or_the_code(project: Path) -> 
 
     assert _defines_done(project) == before
     assert (project / "app.js").read_text(encoding="utf-8") == COUNT_BUG_JS
-    assert (project / STATE_FILE).is_file()
-    assert ".contexer" in Path(STATE_FILE).parts  # its own notes stay in the folder git ignores
+    assert not (project / STATE_FILE).exists()  # its own notes are outside the project, where the agent does not work
+    assert state_path(project).is_file() and project.resolve() not in state_path(project).resolve().parents
 
 
 def test_what_claude_code_is_told() -> None:
