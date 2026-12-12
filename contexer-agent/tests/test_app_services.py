@@ -33,7 +33,7 @@ API_KEY = "sk-or-v1-" + "t3stK3y0" * 5
 
 # The second process: answers one JSON document, and says so in its log (with a key, as real ones do).
 SERVICE = f"""
-import http.server, json, os, sys
+import http.server, json, os, socketserver, sys
 port = int(sys.argv[1])
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "service.pid"), "w") as f:
     f.write(str(os.getpid()))
@@ -50,12 +50,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
     def log_message(self, *args):
         pass
-http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
+# HTTPServer.server_bind looks the machine's own name up, which takes about 30 s on a macOS runner: the port
+# would open after the service's ready_timeout (tests/test_devserver_address.py has the same class).
+class Quick(http.server.ThreadingHTTPServer):
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+Quick(("127.0.0.1", port), Handler).serve_forever()
 """
 
 # The app: one page, and an API route that asks the service, as a proxy to a worker does.
 APP = """
-import http.server, os, sys, urllib.request
+import http.server, os, socketserver, sys, urllib.request
 port = int(sys.argv[1])
 with open("app.pid", "w") as f:
     f.write(str(os.getpid()))
@@ -82,7 +88,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
     def log_message(self, *args):
         pass
-http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
+# HTTPServer.server_bind looks the machine's own name up, which takes about 30 s on a macOS runner: the port
+# would open after the service's ready_timeout (tests/test_devserver_address.py has the same class).
+class Quick(http.server.ThreadingHTTPServer):
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+Quick(("127.0.0.1", port), Handler).serve_forever()
 """
 
 CONTRACT = {

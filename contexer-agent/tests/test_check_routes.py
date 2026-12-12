@@ -378,14 +378,20 @@ def test_a_passed_check_that_was_stubbed_is_a_caveat_and_never_a_reason() -> Non
 # -- a run: the routes are the person's, not the coding agent's -----------------------------------
 
 SERVER = """
-import http.server, pathlib, sys
+import http.server, pathlib, socketserver, sys
 here = pathlib.Path(__file__).parent
 class App(http.server.SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(here), **kwargs)
     def log_message(self, *args):
         pass
-http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), App).serve_forever()
+# HTTPServer.server_bind looks the machine's own name up, which takes about 30 s on a macOS runner: the port
+# would open after the service's ready_timeout (tests/test_devserver_address.py has the same class).
+class Quick(http.server.ThreadingHTTPServer):
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+Quick(("127.0.0.1", int(sys.argv[1])), App).serve_forever()
 """
 
 
