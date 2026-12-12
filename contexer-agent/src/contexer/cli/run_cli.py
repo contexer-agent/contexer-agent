@@ -32,6 +32,7 @@ from contexer.cli.gate_cli import (
     print_checklist,
     print_draft_preview,
     print_drafted_by,
+    print_drafted_from,
     warn_if_weak_draft,
 )
 from contexer.cli.run_approval import (
@@ -39,6 +40,8 @@ from contexer.cli.run_approval import (
     _edit_contract,
     _not_at_a_terminal,
     _numbered,
+    approve_unseen,
+    say_flagged,
 )
 from contexer.cli.run_resources import (
     AgentSettingError,
@@ -76,14 +79,16 @@ from contexer.config.project import (
     load_project_env,
 )
 from contexer.contract import Contract, ContractError, ContractStore
+from contexer.contract.lint import contract_flags, flagged_lines
 from contexer.contract.models import INSTEAD_OF_A_RUN, UNCHECKED_HEADING, UNOBSERVABLE_HEADING, unobservable_parts
-from contexer.contract.store import AUTOMATIC_APPROVAL
+from contexer.contract.store import AUTOMATIC_APPROVAL, AUTOMATIC_APPROVAL_UNSEEN
 from contexer.controller import RunOutcome, RunSettings
 from contexer.crew.budget import Budget, unenforceable
 from contexer.evidence import RunDir
 from contexer.evidence.otel import export_trace
 from contexer.evidence.rundir import TRACE_FILE
 from contexer.gate import RunResult
+from contexer.gate.grounding import read_goal_pages
 from contexer.gate.session import VerificationSession
 from contexer.github.api import GitHubClient, GitHubError, github_token
 from contexer.github.handoff import Handoff, HandoffError, HandoffPlan, hand_off, plan_handoff, write_token_exposed
@@ -334,6 +339,7 @@ def run(
     contract: Contract | None = None
     graph_preview: RunResult | None = None
     graph_analyzer: GoalAnalyzer | None = None
+    grounded_on: list[str] | None = None
     if issue is not None:
         goal, draft_id = issue_goal(console, handoff_plan, issue, store)
     if contract_id:
@@ -345,7 +351,8 @@ def run(
         # No model for the Intent agent: the checks are drafted the 0.4 way, and approved before the run.
         check_free_quota(console, drafting, agent, yes)
         from_issue = ISSUE_ORIGIN.format(number=issue) if issue is not None else ""
-        contract, graph_preview, graph_analyzer = _draft(console, project, store, goal, url, drafting, draft_id, from_issue)
+        grounded_on = []
+        contract, graph_preview, graph_analyzer = _draft(console, project, store, goal, url, drafting, draft_id, from_issue, grounded_on)
         if not contract.nothing_tests_the_goal():
             contract = _from_issue(store, contract, issue)
     if contract is not None and contract.nothing_tests_the_goal():
@@ -358,7 +365,7 @@ def run(
     if contract is not None and contract.status != "approved":
         # These checks are approved before the run's header is printed, so who builds, and on which model, is said here.
         term.fields(console, [("Agent", agent_line(agent, agent_note))])
-        contract = _approve(console, store, contract, yes, graph_preview, graph_analyzer)
+        contract = _approve(console, store, contract, yes, graph_preview, graph_analyzer, grounded_on)
     outcome = execute_graph(
         console,
         project,
@@ -514,6 +521,15 @@ def _asker(
             # A resume that ends in a pull request: the run's folder is in the project, so the approval is asked again.
             title = "Approve these checks again"
         term.section(console, title, "what will count as done")
+        pages = request.get("drafted_from")
+        # No page of the app was read: said first, with why, and a yes is asked about a second time.
+        unseen = isinstance(pages, list) and not pages
+        no_app = str(request.get("no_app") or "")
+        if isinstance(pages, list):  # absent when these checks were not drafted in this run
+            print_drafted_from(console, [str(page) for page in pages])
+        if unseen and no_app:
+            term.note(console, "warn", escape(no_app))
+            console.print()
         _numbered(console, [str(line) for line in request.get("checks", [])])
         assumptions = [str(a) for a in request.get("assumptions", [])]
         if assumptions:
@@ -532,14 +548,14 @@ def _asker(
             console.print()
             console.print(f"  [yellow]{UNOBSERVABLE_HEADING}[/]")
             term.bullets(console, [escape(line) for line in not_checked], indent=4)
-        no_app = str(request.get("no_app") or "")
-        if no_app:
+        if no_app and not unseen:
             console.print()
             term.note(console, "warn", escape(no_app))
         console.print()
+        say_flagged(console, int(request.get("flagged") or 0))
         contract_id = str(request.get("contract_id") or "")
         if yes:
-            return {"approve": True, "by": AUTOMATIC_APPROVAL}
+            return {"approve": True, "by": AUTOMATIC_APPROVAL_UNSEEN if unseen else AUTOMATIC_APPROVAL}
         if not is_interactive():
             why, next_step = _not_at_a_terminal(contract_id)
             term.note(console, "warn", escape(f"Not approved: {why}. Next: {next_step}"))
@@ -554,6 +570,8 @@ def _asker(
                 # The run puts back what defines done when nobody approved the change; said here, as what it is.
                 path.write_bytes(drafted)
                 console.print("  The edit was not approved, so the contract is back as it was drafted.")
+            if kind == "approve" and unseen and not approve_unseen(console):
+                kind = "reject"
             if kind != "edit":
                 return {"approve": kind == "approve"}
             if path is None or store is None or not path.is_file():
@@ -563,7 +581,7 @@ def _asker(
             edited = _edit_contract(console, store, contract_id)
             if edited is not None:
                 term.section(console, "The checks as you edited them", "what will count as done")
-                _numbered(console, edited.describe_lines())
+                _numbered(console, flagged_lines(edited))
                 if edited.unchecked_lines():  # compared again with the checks as they are now
                     console.print()
                     console.print(f"  [yellow]{UNCHECKED_HEADING}[/]")
@@ -573,6 +591,7 @@ def _asker(
                     console.print(f"  [yellow]{UNOBSERVABLE_HEADING}[/]")
                     term.bullets(console, [escape(line) for line in edited.unobservable_lines()], indent=4)
                 console.print()
+                say_flagged(console, len(contract_flags(edited)))
 
     def ask(request: dict[str, Any]) -> dict[str, Any]:
         activity.stop()
@@ -890,7 +909,9 @@ def _draft(
     drafting: Any = None,
     contract_id: str | None = None,
     origin: str = "",
+    grounded_on: list[str] | None = None,
 ) -> tuple[Contract, RunResult | None, GoalAnalyzer]:
+    """Draft the checks the 0.4 way. ``grounded_on``, when given, is filled with the pages the draft was grounded on."""
     analyzer = GoalAnalyzer(llm_provider=drafting)
 
     async def compile_contract() -> tuple[Contract, RunResult | None]:
@@ -900,7 +921,10 @@ def _draft(
         try:
             with open_app(project, url) as app:
                 await session.observe(app)
-                drafted = await session.compile(goal, analyzer, cid, app.repo_context, origin)
+                grounding = await read_goal_pages(session, app, goal)
+                if grounded_on is not None:
+                    grounded_on.extend(grounding.pages)
+                drafted = await session.compile(goal, analyzer, cid, app.repo_context, origin, ui_snapshot=grounding.ui_snapshot)
                 return drafted, await preview_draft(session, app, drafted)
         except AppStartError:
             # nothing runs yet: the checks define the contract
@@ -920,7 +944,11 @@ def _approve(
     yes: bool,
     preview: RunResult | None = None,
     analyzer: GoalAnalyzer | None = None,
+    grounded_on: list[str] | None = None,
 ) -> Contract:
+    unseen = grounded_on is not None and not grounded_on  # drafted just now, and no page of the app was read
+    if grounded_on is not None:  # None: these checks were not drafted just now
+        print_drafted_from(console, grounded_on)
     print_checklist(console, contract)
     print_draft_preview(console, preview)
     if analyzer is not None:
@@ -936,12 +964,15 @@ def _approve(
             code=2,
         )
     console.print()
+    say_flagged(console, len(contract_flags(contract)))
     store.save(contract)
     if not yes and not is_interactive():
         _fail(console, "Not approved", *_not_at_a_terminal(contract.id), code=2)
     while not yes:
         # No Intent agent in this path, so a sentence cannot redraft the checks: the keys are y, n and e.
         kind, _ = _ask_approval(console, can_correct=False)
+        if kind == "approve" and unseen and not approve_unseen(console):
+            kind = "reject"
         if kind == "approve":
             break
         if kind == "reject":
@@ -957,7 +988,8 @@ def _approve(
             contract = edited
             print_checklist(console, contract)
             console.print()
-    approved = store.approve(contract.id, by=AUTOMATIC_APPROVAL if yes else None)
+            say_flagged(console, len(contract_flags(contract)))
+    approved = store.approve(contract.id, by=(AUTOMATIC_APPROVAL_UNSEEN if unseen else AUTOMATIC_APPROVAL) if yes else None)
     console.print(f"{term.mark('pass')} Approved [bold]{escape(approved.id)}[/]")
     return approved
 

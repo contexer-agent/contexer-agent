@@ -36,6 +36,7 @@ from contexer.checkpoint.outside import fingerprint, outside_line
 from contexer.config.project import ProjectConfigError, dependency_lookup, load_project_config, prove_notes
 from contexer.contract import Contract
 from contexer.contract.coverage import observes_nothing
+from contexer.contract.lint import contract_flags, flagged_lines
 from contexer.contract.models import Unobservable, cannot_observe, unchecked_line, unobservable_line
 from contexer.controller.models import Attempt
 from contexer.controller.prompts import (
@@ -83,6 +84,7 @@ from contexer.crew.triage import MOVE_LABELS, AttemptView, Situation, TriageDeci
 from contexer.crew.untrusted import quoted_goal
 from contexer.evidence.rundir import PROMPT_FILE, RunDir, write_whole
 from contexer.gate.decision import decide
+from contexer.gate.grounding import Grounding, read_goal_pages
 from contexer.gate.models import ContractOutcome, GateDecision, RunResult
 from contexer.gate.session import VerificationSession
 from contexer.graph.context import CutOffTurn, RunContext
@@ -151,6 +153,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         known = _saved_checks(existing) if existing is not None else ctx.intents.load_checks(spec.id)
         ctx.event("phase-quiet", "Redrafting the checks for your correction" if correction else "Drafting checks from the goal", **_crew(ctx, "intent"))
         start_data, data_names = _start_data(ctx)
+        grounding = await _grounding(ctx, goal)
         result = await run_intent(
             goal,
             intent_model,
@@ -158,7 +161,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             existing_checks=known,
             correction=correction or None,
             repo_summary=ctx.repo.format_summary() if ctx.repo is not None else "",
-            ui_snapshot=await _ui_snapshot(ctx, goal),
+            ui_snapshot=grounding.ui_snapshot,
             assume=True,  # questions are not asked mid-run; assumptions are shown with the checks, and can be corrected
             run_dir=ctx.run.path,
             budget=ctx.budget,
@@ -175,6 +178,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             "intent_id": result.spec.id,
             "correction": "",
             "agents": _used(state, "intent", result, _cost(ctx, result)),
+            # Said above the checks when they are shown for approval: a grounded draft is told from a blind one.
+            "drafted_from": list(grounding.pages),
         }
         if result.status != "ok":
             ctx.event("strategy", f"The Intent agent did not finish ({result.error or result.status}); the checks are as they were.")
@@ -245,7 +250,9 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 "kind": "approve",
                 "contract_id": contract.id,
                 "goal": contract.goal,
-                "checks": contract.describe_lines(),
+                # Each check that may pass whatever the code does has a `flag:` line under it (contract/lint.py).
+                "checks": flagged_lines(contract),
+                "flagged": len(contract_flags(contract)),
                 "assumptions": list(spec.assumptions) if spec else [],
                 # What the goal states in quotes and no check expects; code compared the two texts.
                 "unchecked": contract.unchecked_lines(),
@@ -253,6 +260,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 "not_checked": contract.unobservable_lines(),
                 # Said when nothing could be started: these checks were drafted from the goal alone.
                 "no_app": _no_app_note(ctx),
+                # The pages the Intent agent was given; [] when it saw none; None when it drafted nothing here.
+                "drafted_from": state.get("drafted_from"),
                 "source": contract.source,
                 # True when checks that were approved before have changed since.
                 "changed": bool(state.get("approved_hash") or state.get("corrections")),
@@ -1222,20 +1231,6 @@ def _no_check_tests_the_goal(ctx: RunContext, parts: list[str], state: LoopState
     return cannot_observe(parts, then)
 
 
-_PAGE_IN_GOAL = re.compile(r"(?<![\w:/.])/[a-z][\w.-]*(?:/[\w.-]+)*", re.IGNORECASE)
-MAX_GOAL_PAGES = 3
-
-
-def pages_in_goal(goal: str) -> list[str]:
-    """The paths a goal names (``/app/symptoms``), in order, at most three. Not ``and/or``, not a full URL."""
-    found: list[str] = []
-    for match in _PAGE_IN_GOAL.finditer(goal):
-        path = match.group(0).rstrip(".")
-        if path not in found:
-            found.append(path)
-    return found[:MAX_GOAL_PAGES]
-
-
 async def _before_spending_problem(ctx: RunContext) -> str | None:
     """Why the run cannot check anything whatever the coding agent does, or None: the sign-in, then the reset."""
     return await _sign_in_problem(ctx) or await _reset_problem(ctx)
@@ -1288,34 +1283,25 @@ async def _sign_in_problem(ctx: RunContext) -> str | None:
     )
 
 
-async def _ui_snapshot(ctx: RunContext, goal: str = "") -> str:
-    """What the app shows now: its roles, labels, placeholders and test ids. Empty when it does not run yet.
+async def _grounding(ctx: RunContext, goal: str = "") -> Grounding:
+    """What the app shows now (its roles, labels, placeholders and test ids) and the pages that was read on.
 
     Checks drafted without it invent names, and a coding agent told to make them pass renames the app to
     fit. With it, the checks use the names that are there. The app is read signed in when ``[auth]`` is
-    configured, and the pages the goal names are read too: a goal about ``/app/symptoms`` is not drafted
-    from the landing page.
+    configured, and the pages the goal names, by path or by the name of a link, are read too
+    (``gate/grounding.py``): a goal about "the opportunities page" is not drafted from the landing page.
+    Nothing was read when the app does not run yet.
     """
     if _start_app(ctx, []) is not None or ctx.app is None:
         ctx.event("app", "Nothing runs yet, so the checks are drafted from the goal alone.")
-        return ""
+        return Grounding()
     session = VerificationSession(ctx.project, ctx.run, config=ctx.config())
     try:
-        seen = await session.observe(ctx.app)
+        await session.observe(ctx.app)
     except Exception as exc:  # a page that will not load must not stop the drafting
         ctx.event("app", f"The app could not be read before drafting: {exc}")
-        return ""
-    parts = [seen.ui_snapshot]
-    state = await session.signed_in_state(ctx.app)
-    for path in pages_in_goal(goal):
-        try:
-            extra: dict[str, Any] = {"storage_state": state} if state is not None else {}
-            page = await session.observer.observe(ctx.app.url.rstrip("/") + path, screenshot=False, **extra)
-        except Exception:  # one page that will not load is not a reason to draft blind on the others
-            continue
-        if page.success and page.ui_snapshot.strip():
-            parts.append(f"The page at {path}:\n{page.ui_snapshot}")
-    return "\n\n".join(part for part in parts if part.strip())
+        return Grounding()
+    return await read_goal_pages(session, ctx.app, goal)
 
 
 def _start_data(ctx: RunContext) -> tuple[str, list[str]]:

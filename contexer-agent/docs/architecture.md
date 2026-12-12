@@ -845,16 +845,37 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
 - **Drafting looks at the app first.** Before the Intent agent is asked,
   the `intent` node starts the app, signs in when `[auth]` is configured,
   and passes it the roles, labels, placeholders and test ids of the page
-  it lands on and of up to three pages the goal names by path
-  (`/app/symptoms`), all marked as untrusted (`ui_snapshot`). Checks
+  it lands on and of up to three pages the goal names, all marked as
+  untrusted (`ui_snapshot`). A goal names a page by its path
+  (`/app/symptoms`) or in words ("the opportunities page"): for words,
+  code looks on the page it landed on for a link whose whole name is in
+  the goal and reads where it leads (`gate/grounding.py`). Such a link is
+  followed with a `GET`, only on the app's own origin, without its query,
+  and never when its name or address says it signs out or deletes. No
+  model picks the page. The pages that were read are said above the
+  checks, in `contexer contract draft` and in the approval of `contexer
+  run`: "Drafted from: /dashboard (after sign-in),
+  /dashboard/opportunities", or that the checks were drafted from the
+  goal alone. Checks
   drafted without it name things the app does not have, and a coding agent
   told to make them pass renames the app to fit; a live run did exactly
   that. When nothing runs yet the checks are drafted from the goal alone.
   The page is read as it loads, so names that only exist after an action
-  (the label a new task's checkbox gets) are still guessed. The approval
-  then says that nothing could be started, and how to tell Contexer to
-  start the app (`[app] start`, or the app's folder): code cannot tell an
-  app the first turn will create from Contexer started in the wrong folder.
+  (the label a new task's checkbox gets, the cards a search brings in)
+  are still guessed. Reading the page again after the goal's first
+  action is not done: which control to press and what to type would be
+  chosen from the goal's words, which in code is a guess that submits
+  forms on a person's app, and by a model is an agent acting before
+  anybody approved a step. When no page was read, the approval
+  says so first, above the checks, with why nothing could be started and
+  how to tell Contexer to start the app (`[app] start`, or the app's
+  folder): code cannot tell an app the first turn will create from
+  Contexer started in the wrong folder. A `y` is then asked about a
+  second time ("These checks were drafted without seeing the app ...
+  Approve them anyway?"), and only a second `y` approves. `--yes` asks
+  nobody and records the approval as `--yes (not reviewed by a person;
+  the checks were drafted without seeing the app)`, which holds a pull
+  request back as a draft like the other `--yes` record does.
 - **A check must observe what it describes.** Code decides which checks
   are hollow (`contract/coverage.py: hollow_checks`), and only a bare
   page load can be: one that expects only `no_errors` under a description
@@ -872,6 +893,19 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   (`Contract.nothing_tests_the_goal`). `contexer test`, `contexer
   contract draft` and a run with no model for its own agents apply the
   same rule in their own words.
+- **A check that cannot fail is flagged.** Code reads every check
+  (`contract/lint.py: check_flags`) for three shapes. It only reads back
+  what its own last `fill` or `select` on that control gave. Its steps
+  put a control back themselves and it reads only that control: pressed
+  an even number of times and asked for `aria-pressed`, `checked` and the
+  like, or typed into, then a control named clear, reset or undo is
+  pressed and the field is expected to be empty. Or it expects only
+  `no_errors`. A check with any other expectation is not flagged; neither
+  is a field the app empties on its own, nor a bare page load whose
+  description says only that it loads without errors. The flag is a
+  `flag:` line under the check in `contexer contract draft`, in the
+  approval prompt of `contexer run` (and counted above its question) and
+  in `contexer contract approve`. It does not block: a person decides.
 - **Routing.** `routing.py` holds every edge as a pure function of the
   state. A state with a terminal outcome goes to `finalize` from every node;
   a move that is not one of the five goes to `finalize`.

@@ -37,7 +37,7 @@ from typing import TYPE_CHECKING
 from contexer.checkpoint.shadow import TOOL_LEFTOVERS
 from contexer.contract import Contract
 from contexer.contract.models import UNCHECKED_HEADING, unchecked_line, unobservable_line
-from contexer.contract.store import AUTOMATIC_APPROVAL, CONTEXER_DIR, CONTRACTS_DIR
+from contexer.contract.store import AUTOMATIC_APPROVAL_UNSEEN, CONTEXER_DIR, CONTRACTS_DIR, approved_automatically
 from contexer.crew.reviewer import found_by, holds_pull_request, prescan
 from contexer.crew.triage import MOVE_LABELS
 from contexer.evidence.screenshots import CheckScreenshot, check_screenshots
@@ -289,7 +289,7 @@ def hand_off(
     refused = list(dict.fromkeys(patch_problems(now_staged + in_history, contract_file)))
     ci_files = runs_in_ci([(path, mode == _DELETED) for mode, path in now_staged], _reader(plan.root, base=plan.start))
     note += _ci_note(ci_files)
-    automatic = contract.approval is not None and contract.approval.by == AUTOMATIC_APPROVAL
+    automatic = contract.approval is not None and approved_automatically(contract.approval.by)
     flaky = flaky_checks(outcome)
     held = holds_pull_request(outcome.review) or automatic or bool(flaky) or bool(outcome.outside_changes)
     succeeded = outcome.terminal == "succeeded" and not held
@@ -590,7 +590,7 @@ def publish_patch(
     who = ("-c", f"user.name={_BOT[0]}", "-c", f"user.email={_BOT[1]}")
     message = _commit_message(outcome, shown)
     commit = _raw_or_fail(plan.root, *who, "commit-tree", "--no-gpg-sign", "-p", "HEAD", "-m", message, tree).decode().strip()
-    automatic = shown.approval is not None and shown.approval.by == AUTOMATIC_APPROVAL
+    automatic = shown.approval is not None and approved_automatically(shown.approval.by)
     drafted = holds_pull_request(outcome.review) or automatic or bool(flaky_checks(outcome)) or bool(outcome.outside_changes)
     succeeded = outcome.terminal == "succeeded" and not drafted
     branch = _free_branch(plan, f"contexer/{contract.id}")
@@ -812,11 +812,13 @@ def pull_request_body(
             ]
     else:
         lines.append(f"⚠️ **Not done yet:** {_md(outcome.reason)}")
-    if contract.approval is not None and contract.approval.by == AUTOMATIC_APPROVAL:
+    if contract.approval is not None and approved_automatically(contract.approval.by):
+        unseen = contract.approval.by == AUTOMATIC_APPROVAL_UNSEEN
         lines += [
             "",
             "⚠️ **The checks were approved automatically (`--yes`).** Nobody read them before the work was built "
-            "against them. Read the definition of done below as carefully as the code: a check can pass for the wrong reason.",
+            "against them. Read the definition of done below as carefully as the code: a check can pass for the wrong reason."
+            + (" They were also drafted without seeing the app: no page of it could be read at the time." if unseen else ""),
         ]
     lines += _ci_lines(ci_files)
     left_out = contract.unchecked_lines()

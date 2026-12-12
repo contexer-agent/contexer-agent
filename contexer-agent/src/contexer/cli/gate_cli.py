@@ -11,7 +11,7 @@ import json
 import os
 import sys
 import webbrowser
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import typer
@@ -22,6 +22,7 @@ from contexer.cli import term
 from contexer.cli.term import escape
 from contexer.contract import Contract, ContractError, ContractStore
 from contexer.contract.history import contracts_at
+from contexer.contract.lint import FLAG_LABEL, check_flags, contract_flags
 from contexer.contract.models import (
     INSTEAD_OF_A_RUN,
     UNCHECKED_HEADING,
@@ -34,9 +35,10 @@ from contexer.evidence.report import result_json
 from contexer.gate import GateDecision, RunResult
 from contexer.gate.decision import goal_not_proven
 from contexer.gate.definition import BaseComparison, compare_with_base, contract_changes, held_for_base
+from contexer.gate.grounding import Grounding, drafted_from, read_goal_pages
 from contexer.gate.session import VerificationSession
 from contexer.integrations.replay import probe as probe_access
-from contexer.llm.base import LLMProvider
+from contexer.llm.base import LLMProvider, same_model
 from contexer.verification.access import AccessReport
 from contexer.verification.runner import CheckRunner
 from contexer.verification.verifier import Verifier
@@ -426,13 +428,21 @@ def print_draft_preview(console: Console, result: RunResult | None) -> None:
         )
 
 
+def print_drafted_from(console: Console, pages: Sequence[str]) -> None:
+    """Above the checks: the pages of the app the draft was grounded on, or that it saw none."""
+    if pages:
+        console.print(f"[dim]{escape(drafted_from(pages))}[/]", highlight=False)
+    else:
+        term.note(console, "warn", escape(drafted_from(pages)))
+
+
 def print_drafted_by(console: Console, analyzer: GoalAnalyzer) -> None:
     """Which model wrote the checks, and say so when it is not the one that was asked."""
     asked = analyzer.llm_provider.model if analyzer.llm_provider else None
     served = analyzer.drafted_by
     if not served:
         return
-    if asked and served != asked:
+    if asked and not same_model(asked, served):
         term.note(
             console,
             "warn",
@@ -612,6 +622,8 @@ def print_checklist(console: Console, contract: Contract, *, steps: bool = True)
         if steps and criterion.check:
             for line in criterion.check.describe_lines():
                 console.print(f"      [dim]{escape(line)}[/]")
+            for flag in check_flags(criterion.check, criterion.description):  # code read the check: it may pass whatever the code does
+                console.print(f"      [yellow]{FLAG_LABEL}{escape(flag)}[/]", highlight=False)
     left_out = contract.unchecked_lines()
     if left_out:  # wherever the checks are read, what they leave out of the goal is read with them
         console.print()
@@ -710,7 +722,9 @@ def contract_approve(
     """Approve a contract at its current content; later edits will need re-approval."""
     console = Console()
     store = ContractStore(project_dir)
-    _load_or_exit(store, contract_id)
+    # Said, not refused: the person approving may know that reading a field back is the point.
+    for criterion, flags in contract_flags(_load_or_exit(store, contract_id)).items():
+        term.note(console, "warn", f"\\[{escape(criterion)}] {FLAG_LABEL}{escape('; '.join(flags))}")
     contract = store.approve(contract_id, by)
     assert contract.approval is not None
     console.print(
@@ -734,13 +748,17 @@ def contract_draft(
 
     analyzer = GoalAnalyzer(llm_provider=compiler_llm(project_dir))
 
+    grounding = Grounding()
+
     async def _draft() -> tuple[Contract, RunResult | None]:
+        nonlocal grounding
         run = RunDir.create(project_dir)
         session = VerificationSession(project_dir, run)
         try:
             with open_app(project_dir, url) as app:
                 await session.observe(app)
-                drafted = await session.compile(goal, analyzer, cid, app.repo_context)
+                grounding = await read_goal_pages(session, app, goal)  # and the pages the goal names
+                drafted = await session.compile(goal, analyzer, cid, app.repo_context, ui_snapshot=grounding.ui_snapshot)
                 return drafted, await preview_draft(session, app, drafted)
         except AppStartError as exc:
             term.note(console, "warn", f"{escape(str(exc))} [dim]Drafting without the live UI.[/]")
@@ -753,6 +771,7 @@ def contract_draft(
         term.error(console, "No contract was saved", unobservable_parts(contract.unobservable_lines()), INSTEAD_OF_A_RUN, 2)
         raise typer.Exit(code=2)
     path = store.save(contract)
+    print_drafted_from(console, grounding.pages)
     print_checklist(console, contract)
     print_draft_preview(console, preview)
     print_drafted_by(console, analyzer)

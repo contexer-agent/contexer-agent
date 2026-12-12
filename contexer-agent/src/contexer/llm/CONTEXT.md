@@ -7,7 +7,7 @@ the agents run on, and discovery. Group: Base (`docs/decisions/0004-where-code-l
 
 | File | What it holds |
 | --- | --- |
-| `base.py` | `LLMProvider`, `LLMResponse`, the `LLMError` family, `sanitize_sensitive_text` |
+| `base.py` | `LLMProvider`, `LLMResponse`, the `LLMError` family, `sanitize_sensitive_text`, `same_model` |
 | `catalog.py` | `ProviderSpec`, `provider_spec`: per provider the endpoint, key variable, default model, OpenCode id |
 | `capabilities.py` | `ModelCapabilities`, `model_capabilities`: what one model can do, each fact with its source |
 | `factory.py` | `create_llm_provider`, `compiler_provider`: which provider drafts the checks |
