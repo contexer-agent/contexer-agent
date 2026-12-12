@@ -55,6 +55,7 @@ def decide(
     counts = {"verified": 0, "refuted": 0, "unverified": 0, "advisory": 0}
     left_out: list[str] = []
     flaky: list[str] = []
+    stubbed: list[str] = []
     caveats: list[str] = []
 
     def escalate(level: GateOutcome, reason: str) -> None:
@@ -114,6 +115,10 @@ def decide(
                 caveats.append(
                     f"[{cid}/{result.criterion_id}] {result.description}: counts as passed, but it is flaky. {check.flaky_line()}"
                 )
+            if verdict == "verified" and check is not None and check.stubbed:
+                # A pass, and weaker proof than one on the live service: said beside it, never as a reason.
+                stubbed.append(f"{cid}/{result.criterion_id}")
+                caveats.append(f"[{cid}/{result.criterion_id}] {result.description}: passed with stubbed responses. {check.stubbed_line()}")
             if verdict == "refuted":
                 escalate("fail", f"[{cid}/{result.criterion_id}] {result.description}: {result.evidence}")
             elif verdict == "unverified":
@@ -134,6 +139,7 @@ def decide(
         advisory=counts["advisory"],
         stale=left_out,
         flaky=flaky,
+        stubbed=stubbed,
     )
 
 

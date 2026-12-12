@@ -439,13 +439,52 @@ class ReviewSettings(BaseModel):
         return value
 
 
+RouteKind = Literal["host", "path", "url"]
+_ROUTE_HOST = re.compile(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::\d{1,5})?", re.IGNORECASE)
+_ROUTE_FORMS = (
+    "a route is a host (api.example.com), a path of the app's own API (/api/search*), "
+    "or an http address with stars (https://api.example.com/v1/**)"
+)
+
+
+def route_kind(pattern: str) -> RouteKind:
+    """Which requests a ``[checks.routes]`` name stands for, or ValueError: a host, a path of the app, or an address."""
+    if any(ch.isspace() for ch in pattern):
+        raise ValueError(f'"{pattern}" is not a host or an address: {_ROUTE_FORMS}')
+    if pattern and not pattern.replace("*", "").replace("/", ""):
+        # `*`, `**`, `/**`: the page itself would be answered from the file.
+        raise ValueError(f'"{pattern}" would answer every request, the app\'s own pages included: {_ROUTE_FORMS}')
+    if pattern.startswith("/"):
+        return "path"
+    if "://" in pattern:
+        scheme, _, rest = pattern.partition("://")
+        host = rest.split("/", 1)[0]
+        if scheme.lower() not in ("http", "https"):
+            raise ValueError(f'"{pattern}" is not an http or https address: {_ROUTE_FORMS}')
+        if not host.replace("*", "").replace(".", ""):
+            raise ValueError(f'"{pattern}" would answer every request to every host: name the host')
+        return "url"
+    if not _ROUTE_HOST.fullmatch(pattern):
+        raise ValueError(f'"{pattern}" is not a host or an address: {_ROUTE_FORMS}')
+    return "host"
+
+
 class ChecksSettings(BaseModel):
-    """How a check judges what the browser saw.
+    """How a check judges what the browser saw, and which of its requests are answered from a file.
 
     ```toml
     [checks]
     network_errors = "own-4xx-5xx"   # default "own-5xx"; "off" counts no request
+
+    [checks.routes]                  # a request of the browser, answered from a fixture file in the project
+    "api.search.example" = "tests/fixtures/search.json"          # every request to that host
+    "/api/geo*" = "tests/fixtures/geo.json"                      # a path of the app's own API
+    "https://maps.example/v2/**" = "tests/fixtures/tiles.json"   # an address; * stays in a segment, ** does not
     ```
+
+    ``routes``: each fixture is JSON, ``{"status": 200, "headers": {...}, "body": ...}``, inside the project and
+    never a file that holds secrets (``verification/routes.py`` reads it and has the rules). Only requests the
+    browser makes are answered. A check that a route answered says so: it is weaker proof.
 
     ``network_errors`` says which requests ``no_errors`` counts. ``own-5xx``: a 5xx answer, or a request that
     failed outright, from the app's own server (its host, on any port), and a 4xx for its own script or
@@ -456,6 +495,19 @@ class ChecksSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     network_errors: NetworkErrors = DEFAULT_NETWORK_ERRORS
+    routes: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("routes")
+    @classmethod
+    def _answers_from_the_project(cls, value: dict[str, str]) -> dict[str, str]:
+        from contexer.secretfiles import is_secret_file
+
+        for pattern, fixture in value.items():
+            route_kind(pattern)
+            path = path_inside_project(fixture, f'the fixture of "{pattern}"')
+            if is_secret_file(path):
+                raise ValueError(f'the fixture of "{pattern}" is a file that holds secrets; a route may not answer with one')
+        return {pattern: fixture.strip() for pattern, fixture in value.items()}
 
 
 class HookSettings(BaseModel):

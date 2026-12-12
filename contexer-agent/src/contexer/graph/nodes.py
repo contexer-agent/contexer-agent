@@ -1207,6 +1207,20 @@ def _service_problem(ctx: RunContext) -> str | None:
     )
 
 
+def _routes_problem(ctx: RunContext) -> str | None:
+    """Why a route of ``[checks.routes]`` cannot be used, or None. No replay runs without it, whatever is built (#265)."""
+    config = ctx.config()
+    if config is None or not config.checks.routes:
+        return None
+    problem = VerificationSession(ctx.project, ctx.run, config=config).routes_error
+    if problem is None:
+        return None
+    return (
+        f"{problem.rstrip('.')}. Nothing was built and nothing was spent on the coding agent. Without the route the "
+        "request would go to the live service, so no check is replayed. Fix the route or its fixture file, then run again."
+    )
+
+
 _HOW_TO_START = "say how to start the app with `[app] start` in contexer.toml, or run Contexer in the app's folder"
 
 
@@ -1261,7 +1275,7 @@ def pages_in_goal(goal: str) -> list[str]:
 
 async def _before_spending_problem(ctx: RunContext) -> str | None:
     """Why the run cannot check anything whatever the coding agent does, or None: a service, the sign-in, then the reset."""
-    return _service_problem(ctx) or await _sign_in_problem(ctx) or await _reset_problem(ctx)
+    return _service_problem(ctx) or _routes_problem(ctx) or await _sign_in_problem(ctx) or await _reset_problem(ctx)
 
 
 async def _reset_problem(ctx: RunContext) -> str | None:

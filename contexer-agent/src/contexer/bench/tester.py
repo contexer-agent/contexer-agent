@@ -128,6 +128,8 @@ class LiveTester:
         self.model_label = describe_model(model)
         run = RunDir.create(project_dir)
         session = VerificationSession(project_dir, run, verifier=Verifier(llm_provider=None, runner=CheckRunner()))
+        if session.routes_error is not None:
+            return Exploration(error=session.routes_error)
         state = await session.signed_in_state(app)
         if session.sign_in_error is not None:
             return Exploration(error=f"could not sign in: {session.sign_in_error}")
@@ -138,6 +140,7 @@ class LiveTester:
             reset=session.reset_before_each(app),
             timeout_scale=DEV_SERVER_TIMEOUT_SCALE if app.kind == "dev" else 1.0,
             network_errors=session.network_errors,
+            routes=session.routes,
         )
         try:
             await browser.start()

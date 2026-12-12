@@ -271,7 +271,7 @@ Save the file as UTF-8; a byte-order mark at its start is fine. Windows
 PowerShell 5.1's `>` writes UTF-16, which is refused with a sentence that says
 so: write the file from an editor, or with `Set-Content -Encoding utf8`.
 
-Six things real projects ran into (all found by running Contexer on a real
+Seven things real projects ran into (all found by running Contexer on a real
 app, [HealthCare.Ai](https://github.com/murtuza777/HealthCare.Ai)):
 
 - **The app accepts sign-in from one address only.** Set `[app] host` and
@@ -295,6 +295,20 @@ app, [HealthCare.Ai](https://github.com/murtuza777/HealthCare.Ai)):
   before a run. With `--url` you run the app yourself, and its services too.
   Point the app at the local service with `[app] env`: if the app's default
   is a deployed backend, `[auth]` would type the test password into it.
+- **Every check calls a live third party.** A search API, a map, a payment
+  widget: the answer changes between replays, and a rate limit fails checks
+  as if the code were wrong. Under `[checks.routes]`, name the host (or a
+  path of the app's own API, or an address with stars) and a fixture file in
+  the project that answers it: `"api.search.example" =
+  "tests/fixtures/search.json"`, where the file is `{"status": 200,
+  "headers": {...}, "body": ...}`. The fixture may not leave the project or
+  be a secret file. A check that was answered from a fixture says "stubbed"
+  wherever its result is shown: it proves the app against the fixture, not
+  against the live service. Only requests the browser makes are answered. If
+  the app's server is the one that calls the third party, point it at a fake
+  with `[app] env` and start the fake with `[[app.services]]`. During a run
+  the routes and their fixtures are the person's: a coding agent that changes
+  either ends the run as tampered.
 - **Commit `contexer.toml`** next to the contracts, or a teammate replays
   signed-in checks signed out. Passwords stay in `.env` or CI secrets.
 - **Use a test account that is past any first-run screen** (consent,

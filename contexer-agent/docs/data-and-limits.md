@@ -189,6 +189,12 @@ service of `[[app.services]]` prints is masked the same way into
 `service-<name>.log` (`appserver/services.py: Service._record`); it is kept in
 the run folder and is not sent to any model.
 
+A fixture file of `[checks.routes]` is read by Contexer and given to the
+browser as the answer to a request; it is inside the project and never a
+secret file (`verification/routes.py: fixture_file`). What the page then
+shows of it is page content like any other, and reaches a model the way page
+content does.
+
 ## Other network destinations
 
 | Destination | When | What is sent | Reference |

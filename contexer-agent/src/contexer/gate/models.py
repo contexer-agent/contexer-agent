@@ -44,6 +44,9 @@ class GateDecision(BaseModel):
     # Checks ("contract/check") that failed once and then passed on the same code. They count as verified and
     # change no outcome; each has a caveat, so the terminal, the report, the job summary and the status name it.
     flaky: list[str] = Field(default_factory=list)
+    # Checks ("contract/check") that passed with a request answered from a fixture file (`[checks.routes]`).
+    # They count as verified, and prove the app against the fixture only; each has a caveat (#265).
+    stubbed: list[str] = Field(default_factory=list)
     # What is true of a decision without having decided it: a flaky pass. Never in `reasons`, which say why the
     # outcome is what it is, and which the MCP server, the stop hook and a repair prompt read as what to fix.
     caveats: list[str] = Field(default_factory=list)
@@ -61,8 +64,9 @@ class GateDecision(BaseModel):
             "needs_action": "NEEDS ACTION",
             "error": "ERROR",
         }[self.outcome]
-        flaky = f" ({len(self.flaky)} flaky)" if self.flaky else ""  # among the verified ones
-        counts = f"{self.verified} verified{flaky}, {self.refuted} refuted, {self.unverified} unverified"
+        among = [f"{len(found)} {what}" for found, what in ((self.flaky, "flaky"), (self.stubbed, "stubbed")) if found]
+        noted = f" ({', '.join(among)})" if among else ""  # among the verified ones
+        counts = f"{self.verified} verified{noted}, {self.refuted} refuted, {self.unverified} unverified"
         if self.advisory:
             counts += f", {self.advisory} advisory"
         if self.stale:

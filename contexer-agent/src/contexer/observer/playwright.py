@@ -6,6 +6,7 @@ import base64
 import logging
 import re
 import time
+from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -15,6 +16,8 @@ from contexer.observer.network import DEFAULT_NETWORK_ERRORS, NetworkErrors, wat
 
 if TYPE_CHECKING:
     from playwright.async_api import ConsoleMessage, Page
+
+    from contexer.verification.routes import Route
 
 logger = logging.getLogger(__name__)
 
@@ -110,8 +113,15 @@ async def _mask_password_values(page: Page, snapshot: str) -> str:
 class PlaywrightObserver:
     """Observes running web applications using headless Playwright."""
 
-    def __init__(self, headless: bool = True, network_errors: NetworkErrors = DEFAULT_NETWORK_ERRORS) -> None:
+    def __init__(
+        self,
+        headless: bool = True,
+        network_errors: NetworkErrors = DEFAULT_NETWORK_ERRORS,
+        routes: Sequence[Route] | None = None,
+    ) -> None:
         self.headless = headless
+        # `[checks.routes]`: the page a draft is made from gets the answers the checks will get.
+        self.routes: list[Route] = list(routes or [])
         # Which requests to the app count as errors: `[checks] network_errors` (observer/network.py).
         self.network_errors: NetworkErrors = network_errors
 
@@ -138,6 +148,10 @@ class PlaywrightObserver:
                     ignore_https_errors=True,
                     storage_state=cast(Any, storage_state),
                 )
+                if self.routes:
+                    from contexer.verification.routes import install_routes  # verification/ imports this module
+
+                    await install_routes(context, self.routes, url, [])
                 page = await context.new_page()
 
                 page.on("console", lambda msg: record_console_error(msg, console_errors))

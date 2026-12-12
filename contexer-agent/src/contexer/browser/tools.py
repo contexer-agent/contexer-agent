@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import re
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 from urllib.parse import urljoin, urlparse
@@ -52,6 +52,7 @@ from contexer.verification.checks import (
     expand_secrets,
     redact,
 )
+from contexer.verification.routes import Route, install_routes
 from contexer.verification.runner import CheckRunner, any_visible, describe_failed_action, locate, short_error
 
 if TYPE_CHECKING:
@@ -139,6 +140,7 @@ class BrowserSession:
         headless: bool = True,
         timeout_scale: float = 1.0,
         network_errors: NetworkErrors = DEFAULT_NETWORK_ERRORS,
+        routes: Sequence[Route] | None = None,
     ) -> None:
         self.url = url
         self._origin = _origin(url)
@@ -152,7 +154,8 @@ class BrowserSession:
         self.secrets: list[str] = []
         self.closed = False
         # The same rule for `no_errors` as the replay of what the agent records (`[checks] network_errors`).
-        self._runner = CheckRunner(headless=headless, network_errors=network_errors)
+        # And the same answers from fixture files (`[checks.routes]`): the agent explores what a replay will see.
+        self._runner = CheckRunner(headless=headless, network_errors=network_errors, routes=list(routes or []))
         self._runner.navigation_timeout *= timeout_scale
         self._runner.action_timeout *= timeout_scale
         self._runner.expect_timeout *= timeout_scale
@@ -216,6 +219,8 @@ class BrowserSession:
             storage_state=cast(Any, self.storage_state) if signed_in else None,
         )
         self._page_errors, self._console_errors, self._network_errors, self._failed_requests = [], [], [], []
+        if self._runner.routes:
+            await install_routes(self._context, self._runner.routes, self.url, [])
         page = await self._context.new_page()
         page.on("pageerror", lambda exc: self._page_errors.append(str(exc)))
         page.on("console", lambda msg: record_console_error(msg, self._console_errors))

@@ -41,6 +41,8 @@ if TYPE_CHECKING:
     from playwright.async_api import Browser, BrowserContext, Page
     from playwright.async_api import Locator as PWLocator
 
+    from contexer.verification.routes import Route
+
 logger = logging.getLogger(__name__)
 
 _MISSING = "<no matching element>"
@@ -185,8 +187,12 @@ class CheckRunner:
         project_root: Path | None = None,
         network_errors: NetworkErrors = DEFAULT_NETWORK_ERRORS,
         secrets: list[str] | None = None,
+        routes: list[Route] | None = None,
     ) -> None:
         self.replay_failed = replay_failed
+        # `[checks.routes]`: the requests answered from a fixture file, in every context a check or the sign-in
+        # runs in (verification/routes.py). A replay of a project's contracts sets it (gate/session.py).
+        self.routes: list[Route] = list(routes or [])
         # Values no result may show besides a check's own ${NAME} values: the [auth] passwords and codes.
         self.secrets: list[str] = list(secrets or [])
         self.network_errors: NetworkErrors = network_errors
@@ -422,6 +428,7 @@ class CheckRunner:
         secret_values: list[str] = []
         dialogs: list[str] = []
         armed: list[str] = []  # how to answer the next dialogs, in order
+        stubbed: list[str] = []  # the routes that answered a request of this check from a fixture
 
         def finish(
             passed: bool,
@@ -446,6 +453,7 @@ class CheckRunner:
                 dialogs=list(dialogs),
                 uploads=list(self._uploads.get(page, [])) if page is not None else [],
                 ambiguous=list(self._ambiguous.get(page, [])) if page is not None else [],
+                stubbed=list(stubbed),
                 duration_seconds=time.monotonic() - started,
             ).redacted(secret_values).masked(self.masker())
 
@@ -473,6 +481,11 @@ class CheckRunner:
         secret_values.extend(known[name] for name in check.secrets())
 
         try:
+            if self.routes:
+                # Before the first page: no request of this context goes out that a route names.
+                from contexer.verification.routes import install_routes  # it reads config/, which reads checks.py
+
+                await install_routes(context, self.routes, url, stubbed)
             page = await context.new_page()
             page.on("pageerror", lambda exc: page_errors.append(str(exc)))
             page.on("console", lambda msg: record_console_error(msg, console_errors))
