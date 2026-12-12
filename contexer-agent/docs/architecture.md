@@ -300,6 +300,24 @@ uncaught exceptions. This text goes to the person and to the repair prompt.
   A missing or hidden target makes the check `blocked` with an ARIA snapshot
   of what the page offered; a target that was there but did not respond is
   a refutation.
+- A target that is not on the page, in a step or in an expectation, is
+  reported with the closest elements the page does have
+  (`verification/near.py`, `CheckResult.missing_target` and `near`):
+  `no field labelled "Search" on the page; closest: a textbox with
+  placeholder "Search role, skill, ..."`, or `nothing on the page is close`.
+  Close means, compared in code with no model: the same role, or a name,
+  label, placeholder, test id or visible text that is the wanted name but
+  for case and spacing, contains it or is contained in it, is spelt nearly
+  like it, or shares a word with it. An element that is there and not shown
+  says `(not visible)`. The line is in the check's evidence (`result.json`,
+  `report.html`, `verify`), under a draft's replay before approval, in
+  `contexer runs show` for the last attempt, and in the repair prompt. It
+  is text from the page: at most three elements, each one line of at most
+  60 characters, no field's value, masked like the rest of the result. A
+  CSS selector is not compared: it names nothing a person reads. Limits:
+  the first 400 elements of the page are looked at, and the role is
+  worked out from the tag and the `role` attribute, not from the full
+  accessibility tree.
 - Page errors (`pageerror`) and console errors (`console` of type `error`,
   ignoring `/favicon.ico`) are collected; `no_errors` is evaluated last so
   late asynchronous exceptions count.
@@ -627,6 +645,7 @@ model adds, and waiting, stopping and resuming, follow under
 | `command_timeout` | 600 s | `[review] command_timeout` (each of the project's own commands in the review) |
 | `wall_clock` | 3600 s | — |
 | `judged_policy` | `advisory` | `[gate] judged` |
+| `flaky_policy` | `pass` | `[gate] flaky` |
 
 ```mermaid
 stateDiagram-v2
@@ -661,6 +680,36 @@ baseline, so a failing approved check fails there. Limits: a check that was
 stale at the baseline and is broken again later in the run stays stale; and
 files the app writes during the replay are in the first attempt's changed
 files.
+
+A second run on the same commit does not replay the earlier checks that
+passed there (`graph/baseline_reuse.py`). A baseline that ran leaves
+`baseline/reuse.json` in its run folder: a key and the checks that passed.
+The key is the commit, each earlier contract's id and content hash,
+`contexer.toml` as the run reads it, and Contexer's version. A project has
+a key only when `git status` shows nothing changed and nothing untracked
+outside `.contexer/`; a folder that is no repository has none. The newest
+of the last 30 runs with the same key is used, the run says
+"N earlier checks passed on this commit (sha) in run R ...: they are not
+replayed before the first turn", and `run.json` has `baseline.reused` and
+`baseline.reused_from`. Only passes are reused: a check that passed on
+these files counts against the change if it fails after it, which is the
+strict reading. A check that did not pass then is replayed again, because
+"already failing" takes a failure off the change's account and is never
+said from memory. Limit: what git ignores (a local database, `.env`,
+`node_modules`) is not in the key, so an earlier check that fails now only
+because one of those changed is counted as broken by the change.
+`CONTEXER_NO_BASELINE_CACHE=1` in the environment replays everything.
+
+The run keeps the seconds it spent in four phases, measured around the
+graph's nodes (`graph/facts.py: PHASES`, the state's `phases`): `baseline`
+(the node above), `turns` (`coder_turn`), `replays` (`test`, and the one
+replay `finalize` makes of the checks that were failing before) and
+`review`. They are in `run.json` (`phases`), in the `end` event, on the
+`Time` line at the end of a run and in `contexer runs show`:
+`baseline 1m 35s · coding turns 4m 00s · replays 19m 10s · review 31s ·
+the rest 8m 43s`. The rest is the run's duration less the four: waiting
+for approval, the app starting, Contexer's own agents. A resumed run goes
+on counting from its checkpoint.
 
 Per attempt *n*:
 
@@ -2913,6 +2962,7 @@ provider's bare error.
 | `[auth] url` | `/` | Where sign-in starts |
 | `[auth] steps`, `expect` | — | Sign-in steps and proof, in the check language |
 | `[compiler] provider`, `model` | from setup / keys | Drafting model; any catalog id |
+| `[gate] flaky` | unset | `pass` or `fail`: what a check that failed once and passed on its second replay does to the gate. Unset: it passes in `run` and on a person's machine, and fails `verify` and `replay` in CI (`GITHUB_ACTIONS=true`, or `CI` set). `fail` in a run is asked once, at the end: the run ends Failed checks and no repair turn is spent (`gate/decision.py: flaky_policy`) |
 | `[gate] judged` | `advisory` | `block`: a criterion with no check stops the gate (needs action) instead of being advice; read by `run`, `verify` and `replay` |
 | `[gate] definition_changes` | `block` | What `verify` and `replay` do in a pull request's CI job (`GITHUB_BASE_REF` is set) when the pull request changed a contract its base approved, or `[checks]`, `[gate]`, `[auth]` or `[app]`: `block` names each change and ends needs action (exit 2); `warn` names them and lets the checks decide. Read from the base branch's `contexer.toml` only, never from the pull request's own copy (`gate/definition.py`) |
 | `[checks] network_errors` | `own-5xx` | Which requests `no_errors` counts. `own-5xx`: a 5xx answer, or a request that failed outright, from the app's own server (its host, on any port), and a 4xx for its own script or stylesheet. `own-4xx-5xx`: every 4xx answer from it too, for an app that never answers 4xx on purpose. `off`: no request. Another origin, and a request the browser cancelled, never count. Read by every replay and by the agents of `contexer test` ([proving checks](#6-proving-checks-in-a-browser)) |

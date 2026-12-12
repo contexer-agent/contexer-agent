@@ -49,6 +49,7 @@ def _outcome(ctx: RunContext, state: LoopState, attempts: list[Attempt]) -> RunO
         crew_cost_usd=_crew_cost(state),
         crew_cost_estimated=bool(ctx.budget is not None and ctx.budget.estimated),
         baseline=state.get("baseline"),
+        phases=dict(state.get("phases") or {}),
     )
 
 

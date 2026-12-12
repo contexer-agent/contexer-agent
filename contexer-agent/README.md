@@ -284,6 +284,7 @@ model = "claude-opus-5-5"
 judged = "advisory"                      # or "block": a criterion with no check then stops the gate instead of being advice
 definition_changes = "block"             # in CI, a pull request that changes an approved contract or [checks], [gate], [auth], [app]
                                          # is named and needs action; "warn" only names it. Read from the base branch, not the pull request
+flaky = "pass"                           # or "fail": a check that failed once and passed on its second replay. Unset: it passes `run`, and fails `verify` and `replay` in CI
 
 [agent]
 name = "claude-code"                     # or "codex", "opencode"
@@ -343,7 +344,8 @@ correct app fails "shows 2 entries" because an earlier check added one.
 - If it fails, its check is blocked as unverified, with the command's output.
   It is never counted as refuted.
 - A check that fails is run once more after the reset. One that passes then
-  counts as passed and is marked flaky; [Flaky checks](docs/usage.md#flaky-checks)
+  is marked flaky: it counts as passed in a run, and fails the merge gate in
+  CI unless `[gate] flaky = "pass"`; [Flaky checks](docs/usage.md#flaky-checks)
   says where that shows.
 - The drafting model is told to give the items a check creates unique names
   and to assert on those names, so drafted checks tolerate leftover data. A

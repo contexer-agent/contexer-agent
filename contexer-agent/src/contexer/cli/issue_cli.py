@@ -57,6 +57,7 @@ from contexer.crew.context_sources import ContextSource, issue_source
 from contexer.crew.intent import IntentResult, Question, run_intent
 from contexer.evidence import RunDir
 from contexer.gate import RunResult
+from contexer.gate.decision import flaky_policy, running_in_ci
 from contexer.gate.session import VerificationSession
 from contexer.github.api import GitHubClient, GitHubError, github_token, repo_of
 from contexer.github.handoff import (
@@ -325,6 +326,7 @@ def build(
             command_timeout=config.review.command_timeout,
             prove_notes=config.review.prove_notes,
             judged_policy=config.gate.judged,
+            flaky_policy=flaky_policy(config.gate.flaky, in_ci=running_in_ci(), run=True),
             agent_steps={name: cap for name in RUN_AGENTS if (cap := config.agents.for_agent(name).max_steps)},
         )
         outcome = execute_graph(

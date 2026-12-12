@@ -33,7 +33,7 @@ from contexer.appserver import AppStartError, ServiceStartError, open_app
 from contexer.appserver.reset import starting_data
 from contexer.checkpoint.outside import changed as changed_outside
 from contexer.checkpoint.outside import fingerprint, outside_line
-from contexer.config.project import ProjectConfigError, dependency_lookup, load_project_config, prove_notes
+from contexer.config.project import CONFIG_FILE, ProjectConfigError, dependency_lookup, load_project_config, prove_notes
 from contexer.contract import Contract
 from contexer.contract.coverage import observes_nothing
 from contexer.contract.lint import contract_flags, flagged_lines
@@ -87,6 +87,7 @@ from contexer.gate.decision import decide
 from contexer.gate.grounding import Grounding, read_goal_pages
 from contexer.gate.models import ContractOutcome, GateDecision, RunResult
 from contexer.gate.session import VerificationSession
+from contexer.graph.baseline_reuse import baseline_key, find_reusable, keep_for_reuse
 from contexer.graph.context import CutOffTurn, RunContext
 from contexer.graph.cut_off import TurnSession, continue_turn, continued_prompt, forget_turn, say_put_back
 from contexer.graph.endings import _outcome
@@ -109,6 +110,7 @@ from contexer.graph.facts import (
     baseline_checks,
     escalation_due,
     session_cost,
+    with_phase,
 )
 from contexer.graph.routing import settle
 from contexer.graph.state import CARRIED_SCORE, UNSCORED, LoopState
@@ -348,23 +350,40 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         cannot_start = await _before_spending_problem(ctx)
         if cannot_start:
             return {"terminal": "needs_human", "reason": cannot_start}
-        count = check_count(ctx.others)
-        ctx.event(
-            "phase-quiet",
-            f"Replaying {count} earlier check{'' if count == 1 else 's'} on the project as it is, before the first turn",
-            actor="chromium",
-            proving=count,
-        )
+        # What passed on these very files in an earlier run is not replayed (#261, graph/baseline_reuse.py).
+        key = baseline_key(ctx.project, ctx.others, _config_as_kept(ctx))
+        earlier = find_reusable(ctx.project, key[0], ctx.run.run_id) if key is not None else None
+        ours = {f"{c.id}/{criterion.id}" for c in ctx.others for criterion in c.criteria}
+        reused = sorted(ours & set(earlier.passed)) if earlier is not None else []
+        to_replay = _without(ctx.others, set(reused)) if reused else ctx.others
+        if earlier is not None and reused:
+            one = len(reused) == 1
+            ctx.event(
+                "strategy",
+                f"{len(reused)} earlier check{'' if one else 's'} passed on this commit ({earlier.commit[:8]}) in run {earlier.run}, with the "
+                f"same contracts and contexer.toml: {'it is' if one else 'they are'} not replayed before the first turn. "
+                f"{'It counts' if one else 'They count'} against this change if {'it fails' if one else 'they fail'} after it.",
+                reused=len(reused),
+                reused_from=earlier.run,
+            )
+        count = check_count(to_replay)
+        if count:
+            ctx.event(
+                "phase-quiet",
+                f"Replaying {count} earlier check{'' if count == 1 else 's'} on the project as it is, before the first turn",
+                actor="chromium",
+                proving=count,
+            )
         passed: list[str] = []
         failing: list[str] = []
         warning = ""
-        ran = False
-        if _start_app(ctx, []) is None and ctx.app is not None:
+        ran = not count  # every earlier check was seen to pass on these files: there is nothing to replay
+        if count and _start_app(ctx, []) is None and ctx.app is not None:
             path = ctx.run.path / BASELINE_DIR
             path.mkdir(parents=True, exist_ok=True)
             folder = RunDir(run_id=f"{ctx.run.run_id}/{BASELINE_DIR}", path=path)
             session = VerificationSession(ctx.project, folder, verifier=Verifier(llm_provider=None, runner=ctx.runner), config=ctx.config())
-            result = await session.verify(ctx.app, ctx.others, judged_policy=ctx.settings.judged_policy, on_check=_replay_watcher(ctx))
+            result = await session.verify(ctx.app, to_replay, judged_policy=ctx.settings.judged_policy, on_check=_replay_watcher(ctx))
             write_whole(path / "run-result.json", result.model_dump_json())  # what the baseline is read from, kept
             ran = bool(result.contracts)  # none when the page did not load or the sign-in failed
             passed, failing = baseline_checks(result)
@@ -377,7 +396,13 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             )
         elif failing:
             ctx.event("strategy", warning, stale=len(failing))
-        return {"baseline": {"ran": ran, "passed": passed, "failing": failing}, "elapsed": ctx.elapsed()}
+        found: dict[str, Any] = {"ran": ran, "passed": passed, "failing": failing}
+        if ran and earlier is not None and reused:
+            # Passing then stands for passing now. Had the replay of the rest not run, nothing would be taken from memory.
+            found.update(passed=sorted({*reused, *passed}), reused=len(reused), reused_from=earlier.run)
+        if ran and key is not None:
+            keep_for_reuse(ctx.run.path / BASELINE_DIR, key[0], key[1], found["passed"])
+        return {"baseline": found, "elapsed": ctx.elapsed()}
 
     # -- coder_turn: the coding agent edits files --------------------------------------------
 
@@ -1025,7 +1050,16 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         # The attempt that must have passed: the last one, or the one that stands after a review's repair was undone.
         accepted = state.get("accepted")
         proven = accepted if accepted is not None and accepted == best else (best if best == final_n else None)
-        terminal, reason = settle(state.get("terminal") or "", state.get("reason") or "", _gate(ctx, proven, _stale(ctx, state)))
+        gate = _gate(ctx, proven, _stale(ctx, state))
+        terminal, reason = settle(state.get("terminal") or "", state.get("reason") or "", gate)
+        flaky_failed = state.get("terminal") == "succeeded" and terminal != "succeeded" and gate is not None and gate.flaky_fails
+        if flaky_failed and gate is not None:
+            one = len(gate.flaky) == 1
+            reason = (
+                f"Every check passed, but {', '.join(gate.flaky)} passed only on a second replay (flaky), and "
+                f'[gate] flaky = "fail" in contexer.toml does not count {"that" if one else "those"} as passed.'
+            )
+        last_replay = 0.0  # the seconds of the one replay this node makes itself
 
         # Leave the project in the best state that was reached, and never worse than it was found.
         put_back = terminal != "tampered" and terminal != "succeeded" and best is not None and (
@@ -1043,10 +1077,15 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             ctx.event("revert", "No attempt produced a working app; restored the project as it was.")
         if terminal != "tampered" and best is not None:
             # On the files that are handed over: did the change happen to fix what was failing before it (COST-10)?
+            replay_began = time.monotonic()
             await _replay_stale_once(ctx, state, best, files_put_back=put_back)
+            last_replay = time.monotonic() - replay_began
 
         # A run with an earlier check that was failing before it never reads as fully clean, whatever it ends as.
         left = ctx.result(best) if best is not None else ctx.result(final_n)
+        if flaky_failed and gate is not None and left is not None:
+            # The report and run.json say what the run says: the decision that ended it.
+            left.decision = gate.model_copy(update={"regressions": left.decision.regressions})
         already_failing = left.decision.stale_line() if left is not None else ""
         if already_failing:
             reason = f"{reason.replace('Every check proven', 'Every other check proven', 1)} {already_failing}".strip()
@@ -1095,6 +1134,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         outcome.diff = ctx.shadow.diff(baseline, end)
         outcome.changed_files = ctx.shadow.changed_paths(baseline, end)
         outcome.duration_seconds = ctx.elapsed()
+        if last_replay >= 0.05:
+            outcome.phases["replays"] = round(outcome.phases.get("replays", 0.0) + last_replay, 3)
         write_run_evidence(ctx.project, outcome, ctx.run)
         ctx.outcome = outcome
         ctx.detail(
@@ -1107,6 +1148,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             cost_usd=outcome.cost_usd,
             crew_cost_usd=outcome.crew_cost_usd,
             seconds=round(outcome.duration_seconds, 1),
+            phases={name: round(seconds, 1) for name, seconds in outcome.phases.items()},
             review_notes=len(outcome.review),
             caveats=caveats,
         )
@@ -1136,7 +1178,11 @@ def _mirrored(ctx: RunContext, node: Node) -> Node:
 
     async def run(state: LoopState) -> dict[str, Any]:
         ctx.mirror = dict(state)
+        began = time.monotonic()
         updates = await node(state)
+        phases = with_phase(state.get("phases") or {}, node.__name__, time.monotonic() - began)
+        if phases is not None:  # where the run's time went (#261); a node that is no phase adds nothing
+            updates = {**updates, "phases": phases}
         ctx.mirror.update(updates)
         return updates
 
@@ -1162,6 +1208,16 @@ async def _outside_changes(ctx: RunContext, state: LoopState, before: dict[str, 
         return {}
     ctx.event("strategy", f"Changed in this turn and held by no snapshot, diff or commit: {', '.join(moved[:6])}")
     return {"outside_changes": sorted({*state.get("outside_changes", []), *moved})}
+
+
+def _config_as_kept(ctx: RunContext) -> bytes | None:
+    """``contexer.toml`` as this run reads it: the guard's copy, or the file when the run has no guard. None: there is none."""
+    if ctx.guard is not None:
+        return ctx.guard.saved.get(CONFIG_FILE)
+    try:
+        return (ctx.project / CONFIG_FILE).read_bytes()
+    except OSError:
+        return None
 
 
 def _start_app(ctx: RunContext, changed: list[str]) -> str | None:
@@ -1543,6 +1599,7 @@ def _gate(ctx: RunContext, n: int | None, stale: set[str] | None = None) -> Gate
         require_approval=result.require_approval,
         judged_policy=ctx.settings.judged_policy,
         stale=stale or (),
+        flaky=ctx.settings.flaky_policy,  # [gate] flaky = "fail" is asked here, once: no turn can repair a pass
     )
     return again if result.decision.outcome == "pass" else result.decision
 

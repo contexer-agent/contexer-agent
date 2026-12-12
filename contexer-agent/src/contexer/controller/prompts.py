@@ -241,6 +241,8 @@ def _bundle(contract_id: str, result: CriterionResult, said: dict[str, str]) -> 
         return "\n".join(lines)
     if check.failed_step:
         lines.append(f"  could not perform {check.failed_step}")
+    if check.near:  # the target was not on the page: what the page has that is close (#257)
+        lines.append(f"  {check.near}")
     for o in check.outcomes:
         if not o.passed:
             lines.append(f"  expected: {o.description}")

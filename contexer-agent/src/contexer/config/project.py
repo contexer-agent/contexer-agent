@@ -20,6 +20,7 @@ Everything is optional; detection fills the gaps. Example::
     [gate]
     judged = "advisory"
     definition_changes = "block"  # a pull request that changes a contract or these settings: block, or warn
+    flaky = "pass"               # or "fail"; unset: a flaky check passes a run and fails the merge gate in CI
 
     [checks]
     network_errors = "own-5xx"   # which requests `no_errors` counts: own-5xx, own-4xx-5xx, off
@@ -204,6 +205,9 @@ class GateSettings(BaseModel):
     # `[app]`: "block" holds it as needs action; "warn" names the changes and lets the checks decide. Read from the
     # pull request's base branch only, never from the pull request's own copy (`gate/definition.py`).
     definition_changes: Literal["block", "warn"] = "block"
+    # A check that failed once and then passed on the same code: "pass" or "fail". Unset: it passes in
+    # `contexer run` and on a person's machine, and fails the merge gate in CI (gate/decision.py: flaky_policy).
+    flaky: Literal["pass", "fail"] | None = None
 
 
 class LimitSettings(BaseModel):

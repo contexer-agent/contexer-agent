@@ -7,7 +7,7 @@ Turns verdicts into the outcome a merge gate acts on: `pass`, `fail`, `needs_act
 
 | File | What it holds |
 | --- | --- |
-| `decision.py` | `decide()`: contract outcomes in, a `GateDecision` out. `goal_not_proven()` for a goal compiled into checks that do not test it |
+| `decision.py` | `decide()`: contract outcomes in, a `GateDecision` out. `goal_not_proven()` for a goal compiled into checks that do not test it. `flaky_policy()`, `running_in_ci()` |
 | `definition.py` | `compare_with_base`, `held_for_base`: a pull request's contracts and `contexer.toml` against its base branch; a weakened definition of done is needs action |
 | `models.py` | The result types: `ContractOutcome`, `GateDecision` (`reasons`, `flaky`, `caveats`), `RunResult` (saved as `result.json`) and the report rows |
 | `grounding.py` | `read_goal_pages`, `links_the_goal_names`, `drafted_from`: the pages a draft is grounded on, and saying which |
@@ -37,6 +37,9 @@ Turns verdicts into the outcome a merge gate acts on: `pass`, `fail`, `needs_act
   request's copy. A base that cannot be read is needs action: not comparing must not look like a pass.
 - Before a draft, a link is followed only when code finds its whole name in the goal: `GET`, the app's own
   origin, never one that signs out or deletes, at most three pages. No model picks a page.
+- A flaky check passes or fails by `[gate] flaky` (`decision.py: flaky_policy`). Unset: it passes a run and a
+  replay on a person's machine, and fails the merge gate in CI. It is named in `flaky` either way: with a
+  caveat where it passes, with a reason where it is what failed the gate (`flaky_fails`).
 - Changing an outcome or an exit code changes every CI that runs the gate: say it in the changelog.
 
 ## Tests

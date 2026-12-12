@@ -25,7 +25,7 @@ from contexer.config.project import (
 from contexer.contract.models import Contract, utc_now
 from contexer.evidence.rundir import RunDir
 from contexer.gate.decision import decide
-from contexer.gate.models import BrowserUsed, ContractOutcome, GateDecision, JudgedPolicy, RunResult
+from contexer.gate.models import BrowserUsed, ContractOutcome, FlakyPolicy, GateDecision, JudgedPolicy, RunResult
 from contexer.llm.chat import clean_error
 from contexer.observer.browser import browser_problem
 from contexer.observer.models import BrowserObservation
@@ -275,6 +275,7 @@ class VerificationSession:
         require_approval: bool = True,
         judged_policy: JudgedPolicy = "advisory",
         on_check: CheckWatcher | None = None,
+        flaky_policy: FlakyPolicy = "pass",
     ) -> RunResult:
         """Replay ``contracts`` on ``app`` and decide.
 
@@ -335,6 +336,7 @@ class VerificationSession:
             require_approval=require_approval,
             judged_policy=judged_policy,
             app_error=app_error,
+            flaky=flaky_policy,
         )
         return self.result(app, outcomes, decision, require_approval=require_approval)
 

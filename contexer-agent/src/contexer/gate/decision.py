@@ -25,14 +25,20 @@ The rules are deliberately fail-safe:
   verified and changes no outcome or exit code, but it is listed and given a
   caveat (never a reason: what reads the reasons takes them for what to fix): a
   pass with no word of it was a green status for a check that had failed on
-  that commit (#216).
+  that commit (#216);
+* that is ``flaky="pass"``. Under ``flaky="fail"`` a flaky check is counted as
+  refuted and fails the gate, with a reason that names it. ``flaky_policy`` says
+  which one holds: what ``[gate] flaky`` in contexer.toml says, and when it says
+  nothing, "fail" for the merge gate in CI and "pass" everywhere else. A merge
+  is where "it passed the second time" is paid for by everyone after.
 """
 
 from __future__ import annotations
 
-from collections.abc import Collection
+import os
+from collections.abc import Collection, Mapping
 
-from contexer.gate.models import ContractOutcome, GateDecision, GateOutcome, JudgedPolicy
+from contexer.gate.models import ContractOutcome, FlakyPolicy, GateDecision, GateOutcome, JudgedPolicy
 
 _SEVERITY: dict[GateOutcome, int] = {"pass": 0, "needs_action": 1, "fail": 2, "error": 3}
 
@@ -44,6 +50,7 @@ def decide(
     judged_policy: JudgedPolicy = "advisory",
     app_error: str | None = None,
     stale: Collection[str] = (),
+    flaky: FlakyPolicy = "pass",
 ) -> GateDecision:
     if app_error:
         return GateDecision(outcome="error", reasons=[app_error])
@@ -54,7 +61,7 @@ def decide(
     reasons: list[str] = []
     counts = {"verified": 0, "refuted": 0, "unverified": 0, "advisory": 0}
     left_out: list[str] = []
-    flaky: list[str] = []
+    flaky_checks: list[str] = []
     stubbed: list[str] = []
     caveats: list[str] = []
 
@@ -108,10 +115,20 @@ def decide(
             if verdict != "verified" and f"{cid}/{result.criterion_id}" in stale:
                 left_out.append(f"{cid}/{result.criterion_id}")
                 continue
-            counts[verdict] += 1
             check = result.check_result
+            if verdict == "verified" and check is not None and check.flaky and flaky == "fail":
+                # It passed, on its second replay. Here that is not a pass: it is why, so it is a reason.
+                counts["refuted"] += 1
+                flaky_checks.append(f"{cid}/{result.criterion_id}")
+                escalate(
+                    "fail",
+                    f"[{cid}/{result.criterion_id}] {result.description}: flaky, which does not pass here. {check.flaky_line()} "
+                    'To let a flaky check pass the gate, set [gate] flaky = "pass" in contexer.toml.',
+                )
+                continue
+            counts[verdict] += 1
             if verdict == "verified" and check is not None and check.flaky:
-                flaky.append(f"{cid}/{result.criterion_id}")
+                flaky_checks.append(f"{cid}/{result.criterion_id}")
                 caveats.append(
                     f"[{cid}/{result.criterion_id}] {result.description}: counts as passed, but it is flaky. {check.flaky_line()}"
                 )
@@ -138,9 +155,27 @@ def decide(
         unverified=counts["unverified"],
         advisory=counts["advisory"],
         stale=left_out,
-        flaky=flaky,
+        flaky=flaky_checks,
+        flaky_fails=flaky == "fail" and bool(flaky_checks),
         stubbed=stubbed,
     )
+
+
+def running_in_ci(env: Mapping[str, str] | None = None) -> bool:
+    """Whether this process is a CI job: GitHub Actions says so, and nearly every other CI sets ``CI``."""
+    env = os.environ if env is None else env
+    return env.get("GITHUB_ACTIONS") == "true" or env.get("CI", "").strip().lower() not in ("", "0", "false", "no")
+
+
+def flaky_policy(setting: FlakyPolicy | None, *, in_ci: bool, run: bool = False) -> FlakyPolicy:
+    """What a flaky check does to the gate: ``[gate] flaky`` when the project set it, else by where the gate runs.
+
+    Unset, a flaky check passes in ``contexer run`` (``run=True``) and on a person's machine, as it always
+    did, and does not pass the merge gate in CI (``verify`` and ``replay`` there).
+    """
+    if setting is not None:
+        return setting
+    return "fail" if in_ci and not run else "pass"
 
 
 def goal_not_proven(decision: GateDecision, reason: str) -> GateDecision:

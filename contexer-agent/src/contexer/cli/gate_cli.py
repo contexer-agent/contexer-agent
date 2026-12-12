@@ -33,9 +33,10 @@ from contexer.contract.models import (
 from contexer.evidence import RunDir, write_evidence
 from contexer.evidence.report import result_json
 from contexer.gate import GateDecision, RunResult
-from contexer.gate.decision import goal_not_proven
+from contexer.gate.decision import flaky_policy, goal_not_proven, running_in_ci
 from contexer.gate.definition import BaseComparison, compare_with_base, contract_changes, held_for_base
 from contexer.gate.grounding import Grounding, drafted_from, read_goal_pages
+from contexer.gate.models import FlakyPolicy
 from contexer.gate.session import VerificationSession
 from contexer.integrations.replay import probe as probe_access
 from contexer.llm.base import LLMProvider, same_model
@@ -124,6 +125,20 @@ def register(app: typer.Typer, only: str | None = None) -> None:
     app.command("update", rich_help_panel=more)(update)
 
 
+def flaky_in_gate(project_dir: Path) -> FlakyPolicy:
+    """Whether a flaky check passes ``verify`` and ``replay``: ``[gate] flaky``, else it fails in CI and passes elsewhere.
+
+    A contexer.toml that cannot be read is said by the command when it opens the app.
+    """
+    from contexer.config.project import ProjectConfigError, load_project_config
+
+    try:
+        setting = load_project_config(project_dir).gate.flaky
+    except ProjectConfigError:
+        setting = None
+    return flaky_policy(setting, in_ci=running_in_ci())
+
+
 # -- verify / replay -----------------------------------------------------------
 
 
@@ -157,6 +172,7 @@ def verify(
     judged = judged_policy(project_dir, judged)
     console = Console(stderr=json_output)
     compared = base_comparison(project_dir)
+    flaky = flaky_in_gate(project_dir)
     result = asyncio.run(
         run_verification(
             project_dir,
@@ -170,6 +186,7 @@ def verify(
             probe=probe,
             headed=headed,
             compared=compared,
+            flaky=flaky,
         )
     )
     _report_to_github(result, console, project_dir, post=github, compared=compared)
@@ -284,10 +301,12 @@ async def run_verification(
     probe: bool = False,
     headed: bool = False,
     compared: BaseComparison | None = None,
+    flaky: FlakyPolicy = "pass",
 ) -> RunResult:
     """Resolve contracts, start the app, verify, and write the evidence. ``headed``: the browser has a window.
 
     ``compared``: what a pull request changed in what defines done; the decision is never a pass while it holds.
+    ``flaky``: whether a check that passed only on its second replay passes (``gate/decision.py: flaky_policy``).
     """
     access: AccessReport | None = None
     console = console or Console()
@@ -332,6 +351,7 @@ async def run_verification(
                         contracts,
                         require_approval=not goal,
                         judged_policy=judged,  # type: ignore[arg-type]
+                        flaky_policy=flaky,
                     )
                 if not_tested:  # the page loading clean is not this goal proven: never a pass, in the text and in --json
                     result.decision = goal_not_proven(result.decision, not_tested)
@@ -413,6 +433,8 @@ def print_draft_preview(console: Console, result: RunResult | None) -> None:
         for r in failing:
             detail = r.check_result.summary() if r.check_result else r.evidence
             console.print(f"      [dim]{escape(r.criterion_id)}: {escape(detail[:160])}[/]")
+            if r.check_result is not None and r.check_result.near:  # what the page has instead of the target (#257)
+                console.print(f"        [dim]{escape(r.check_result.near)}[/]")
     if blocked:
         console.print(
             f"  {term.mark('open')} {len(blocked)} could not run [dim]· the element is not there yet, "
@@ -421,6 +443,8 @@ def print_draft_preview(console: Console, result: RunResult | None) -> None:
         for r in blocked:
             step = r.check_result.failed_step if r.check_result and r.check_result.failed_step else r.evidence
             console.print(f"      [dim]{escape(r.criterion_id)}: {escape(step[:160])}[/]")
+            if r.check_result is not None and r.check_result.near:  # what the page has instead of the target (#257)
+                console.print(f"        [dim]{escape(r.check_result.near)}[/]")
     if passing and not failing and not blocked:
         console.print(
             f"  {term.mark('warn')} Every check already passes. [dim]If the goal asks for new behaviour, "

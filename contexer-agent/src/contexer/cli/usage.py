@@ -110,6 +110,29 @@ def sum_words(parts: dict[str, int], unsplit_turns: int, unsplit_tokens: int, ex
     return words
 
 
+_PHASE_WORDS = (("baseline", "baseline"), ("turns", "coding turns"), ("replays", "replays"), ("review", "review"))
+
+
+def phase_words(phases: Any, total: float) -> str:
+    """``baseline 1m 35s · coding turns 4m 00s · replays 19m 10s · review 31s · the rest 8m 43s``, or '' when no time was kept.
+
+    ``phases`` is what a run's outcome or its ``run.json`` holds, ``total`` the run's whole duration. The rest is
+    what no phase holds: waiting for a person, the app starting, Contexer's own agents. It is said from a second up.
+    """
+    from contexer.cli import term  # the one way a duration is written
+
+    if not isinstance(phases, dict):
+        return ""
+    spent = [(words, float(phases[name])) for name, words in _PHASE_WORDS if isinstance(phases.get(name), (int, float))]
+    if not spent:
+        return ""
+    parts = [f"{words} {term.duration(seconds)}" for words, seconds in spent]
+    rest = float(total or 0.0) - sum(seconds for _, seconds in spent)
+    if rest >= 1.0:
+        parts.append(f"the rest {term.duration(rest)}")
+    return " · ".join(parts)
+
+
 def _whole(value: Any) -> int | None:
     """``value`` when it is a whole number of zero or more; None for anything else (True is not a count)."""
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None

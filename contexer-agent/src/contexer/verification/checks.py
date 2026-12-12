@@ -517,12 +517,18 @@ class CheckResult(BaseModel):
     # did anything there ("from /app to /login"), and what that usually means for this project.
     redirect: str = ""
     redirect_advice: str = ""
+    # A failed check only: the first target a step or an expectation looked for and the page did not have, in
+    # the check's words (`field labelled "Search"`), and one line that says so with the closest elements the
+    # page does have (verification/near.py, #257). `near` is text from the page: short, one line, masked.
+    missing_target: str = ""
+    near: str = ""
 
     def summary(self) -> str:
         """One-line evidence statement."""
+        happened = self._what_happened() if self.passed or not self.near else f"{self._what_happened()}; {self.near}"
         if self.passed or not self.redirect:
-            return self._what_happened()
-        told = f"{self._what_happened()} (the app sent the browser {self.redirect} before the check did anything there"
+            return happened
+        told = f"{happened} (the app sent the browser {self.redirect} before the check did anything there"
         return told + (f"; {self.redirect_advice})" if self.redirect_advice else ")")
 
     def _what_happened(self) -> str:
@@ -574,6 +580,8 @@ class CheckResult(BaseModel):
                 "network_errors": [mask(e) for e in self.network_errors],
                 "dialogs": [mask(d) for d in self.dialogs],
                 "redirect": mask(self.redirect),
+                "missing_target": mask(self.missing_target),
+                "near": mask(self.near),
                 "outcomes": [
                     o.model_copy(update={"actual": mask(o.actual), "description": mask(o.description)}) for o in self.outcomes
                 ],
@@ -586,6 +594,8 @@ class CheckResult(BaseModel):
         lines = [f"[{self.criterion_id}] executable check {status}"]
         if self.failed_step:
             lines.append(f"  could not perform {self.failed_step}")
+        if self.near:
+            lines.append(f"  {self.near}")
         if self.ui_at_failure:
             lines.append("  the page offered instead:")
             lines.extend(f"    {line}" for line in self.ui_at_failure.splitlines()[:20])

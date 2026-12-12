@@ -72,6 +72,7 @@ from contexer.cli.run_resources import (
 from contexer.cli.runview import RunView
 from contexer.cli.term import escape
 from contexer.cli.test_cli import GET_A_MODEL, is_interactive
+from contexer.cli.usage import phase_words
 from contexer.config.project import (
     CREW_AGENTS,
     ProjectConfigError,
@@ -88,6 +89,7 @@ from contexer.evidence import RunDir
 from contexer.evidence.otel import export_trace
 from contexer.evidence.rundir import TRACE_FILE
 from contexer.gate import RunResult
+from contexer.gate.decision import flaky_policy, running_in_ci
 from contexer.gate.grounding import read_goal_pages
 from contexer.gate.session import VerificationSession
 from contexer.github.api import GitHubClient, GitHubError, github_token
@@ -284,6 +286,7 @@ def run(
         command_timeout=config.review.command_timeout,
         prove_notes=config.review.prove_notes,
         judged_policy=config.gate.judged,
+        flaky_policy=flaky_policy(config.gate.flaky, in_ci=running_in_ci(), run=True),
         replay_others=not no_replay,
         review=not no_review,
         plan=not no_plan,
@@ -1140,6 +1143,9 @@ def _render(
     rows.append(("Report", escape(term.path(Path(outcome.run_dir, "report.html")))))
     spend = coding_spend(outcome)
     rows.append(("Took", term.duration(outcome.duration_seconds) + (f" · {spend}" if spend else "")))
+    where = phase_words(outcome.phases, outcome.duration_seconds)
+    if where:  # the baseline, the coding turns, the replays and the review, each with its time (#261)
+        rows.append(("Time", escape(where)))
     used = coding_tokens(outcome)
     if used:  # every coding turn of the run, by what its tokens are paid as (issue 241)
         rows.append(("Coding agent", escape(used)))

@@ -11,7 +11,7 @@ from contexer.agents.base import AgentTurn
 from contexer.crew.reviewer import DEFAULT_COMMAND_TIMEOUT, CommandRun, ReviewNote
 from contexer.crew.triage import TriageDecision
 from contexer.evidence.test_report import AgentUsage
-from contexer.gate.models import JudgedPolicy, RunResult
+from contexer.gate.models import FlakyPolicy, JudgedPolicy, RunResult
 
 TerminalState = Literal[
     "succeeded",
@@ -39,6 +39,8 @@ class RunSettings(BaseModel):
     silence_timeout: float = 240.0
     wall_clock: float = 3600.0
     judged_policy: JudgedPolicy = "advisory"
+    # [gate] flaky: "fail" ends a run whose checks all pass, one of them only on a second replay, as failed.
+    flaky_policy: FlakyPolicy = "pass"
     replay_others: bool = True
     # Read the project before the first coding turn and add a brief to the first instruction (crew/planner.py).
     plan: bool = True
@@ -143,6 +145,10 @@ class RunOutcome(BaseModel):
     # not proven), and earlier checks it broke -> the attempt that broke each.
     stale: list[str] = Field(default_factory=list)
     regressions: dict[str, int] = Field(default_factory=dict)
+    # Seconds of the run spent in each phase of the work: "baseline" (the earlier contracts, before the first
+    # turn), "turns" (the coding agent), "replays" (the checks, in a browser) and "review". A phase that did
+    # not happen is absent; what is left of `duration_seconds` is everything else. Empty in an older run.json.
+    phases: dict[str, float] = Field(default_factory=dict)
 
     @property
     def exit_code(self) -> int:
