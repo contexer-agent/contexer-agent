@@ -55,6 +55,13 @@ class _NotAFolder(ContractError):
 
 # Who approved, when the checks were approved by --yes and no person read them. Shown wherever the approval is.
 AUTOMATIC_APPROVAL = "--yes (not reviewed by a person)"
+# The same, for checks drafted when no page of the app could be read: nobody read them, and they name guesses.
+AUTOMATIC_APPROVAL_UNSEEN = "--yes (not reviewed by a person; the checks were drafted without seeing the app)"
+
+
+def approved_automatically(by: str) -> bool:
+    """Whether an approval's ``by`` is one of the records ``--yes`` leaves: nobody read the checks."""
+    return by in (AUTOMATIC_APPROVAL, AUTOMATIC_APPROVAL_UNSEEN)
 
 
 class ContractStore:

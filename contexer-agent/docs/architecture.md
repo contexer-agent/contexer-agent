@@ -866,10 +866,16 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   action is not done: which control to press and what to type would be
   chosen from the goal's words, which in code is a guess that submits
   forms on a person's app, and by a model is an agent acting before
-  anybody approved a step. The approval
-  then says that nothing could be started, and how to tell Contexer to
-  start the app (`[app] start`, or the app's folder): code cannot tell an
-  app the first turn will create from Contexer started in the wrong folder.
+  anybody approved a step. When no page was read, the approval
+  says so first, above the checks, with why nothing could be started and
+  how to tell Contexer to start the app (`[app] start`, or the app's
+  folder): code cannot tell an app the first turn will create from
+  Contexer started in the wrong folder. A `y` is then asked about a
+  second time ("These checks were drafted without seeing the app ...
+  Approve them anyway?"), and only a second `y` approves. `--yes` asks
+  nobody and records the approval as `--yes (not reviewed by a person;
+  the checks were drafted without seeing the app)`, which holds a pull
+  request back as a draft like the other `--yes` record does.
 - **A check must observe what it describes.** Code decides which checks
   are hollow (`contract/coverage.py: hollow_checks`), and only a bare
   page load can be: one that expects only `no_errors` under a description

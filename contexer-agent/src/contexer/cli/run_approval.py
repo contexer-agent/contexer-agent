@@ -1,7 +1,8 @@
 """Asking a person to approve the checks: the one decision in a run that is theirs alone.
 
 Nothing here approves by accident. Only ``y`` approves; a stray word is asked about again; an edit made in
-the editor is shown and asked about, never taken as approval. Where there is no terminal the callers
+the editor is shown and asked about, never taken as approval. Checks drafted without seeing the app are
+asked about twice, and ``--yes`` records that the app was not seen. Where there is no terminal the callers
 approve nothing (``cli/run_cli.py``), and ``--yes`` is recorded as not reviewed by a person.
 """
 
@@ -20,6 +21,8 @@ from contexer.contract import Contract, ContractError, ContractStore
 from contexer.contract.lint import FLAG_LABEL, flag_summary
 
 APPROVE_QUESTION = "Approve these checks as the definition of done?"
+# Asked after a yes to the first, when no page of the app was read before the checks were drafted.
+UNSEEN_QUESTION = "These checks were drafted without seeing the app, so what they name is a guess. Approve them anyway?"
 
 
 def read_decision(typed: str) -> tuple[str, str]:
@@ -53,6 +56,18 @@ def _ask_approval(console: Console, *, can_correct: bool = True) -> tuple[str, s
             console.print("  No model is set up to redraft the checks from a sentence. `e` opens them in your editor.")
         else:
             return kind, text
+
+
+def approve_unseen(console: Console) -> bool:
+    """The second question, for checks drafted without seeing the app. Only ``y`` approves; anything else does not.
+
+    Seen in a real run: checks drafted for an app that had not started were approved 44 seconds later, and two
+    repair rounds were spent on a button the app never had.
+    """
+    kind, _ = read_decision(typer.prompt(UNSEEN_QUESTION, default="", show_default=False))
+    if kind != "approve":
+        console.print("  Not approved: the second answer was not y.")
+    return kind == "approve"
 
 
 def _not_at_a_terminal(contract_id: str) -> tuple[str, str]:

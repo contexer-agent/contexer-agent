@@ -40,6 +40,7 @@ from contexer.cli.run_approval import (
     _edit_contract,
     _not_at_a_terminal,
     _numbered,
+    approve_unseen,
     say_flagged,
 )
 from contexer.cli.run_resources import (
@@ -80,7 +81,7 @@ from contexer.config.project import (
 from contexer.contract import Contract, ContractError, ContractStore
 from contexer.contract.lint import contract_flags, flagged_lines
 from contexer.contract.models import INSTEAD_OF_A_RUN, UNCHECKED_HEADING, UNOBSERVABLE_HEADING, unobservable_parts
-from contexer.contract.store import AUTOMATIC_APPROVAL
+from contexer.contract.store import AUTOMATIC_APPROVAL, AUTOMATIC_APPROVAL_UNSEEN
 from contexer.controller import RunOutcome, RunSettings
 from contexer.crew.budget import Budget, unenforceable
 from contexer.evidence import RunDir
@@ -521,8 +522,14 @@ def _asker(
             title = "Approve these checks again"
         term.section(console, title, "what will count as done")
         pages = request.get("drafted_from")
+        # No page of the app was read: said first, with why, and a yes is asked about a second time.
+        unseen = isinstance(pages, list) and not pages
+        no_app = str(request.get("no_app") or "")
         if isinstance(pages, list):  # absent when these checks were not drafted in this run
             print_drafted_from(console, [str(page) for page in pages])
+        if unseen and no_app:
+            term.note(console, "warn", escape(no_app))
+            console.print()
         _numbered(console, [str(line) for line in request.get("checks", [])])
         assumptions = [str(a) for a in request.get("assumptions", [])]
         if assumptions:
@@ -541,15 +548,14 @@ def _asker(
             console.print()
             console.print(f"  [yellow]{UNOBSERVABLE_HEADING}[/]")
             term.bullets(console, [escape(line) for line in not_checked], indent=4)
-        no_app = str(request.get("no_app") or "")
-        if no_app:
+        if no_app and not unseen:
             console.print()
             term.note(console, "warn", escape(no_app))
         console.print()
         say_flagged(console, int(request.get("flagged") or 0))
         contract_id = str(request.get("contract_id") or "")
         if yes:
-            return {"approve": True, "by": AUTOMATIC_APPROVAL}
+            return {"approve": True, "by": AUTOMATIC_APPROVAL_UNSEEN if unseen else AUTOMATIC_APPROVAL}
         if not is_interactive():
             why, next_step = _not_at_a_terminal(contract_id)
             term.note(console, "warn", escape(f"Not approved: {why}. Next: {next_step}"))
@@ -564,6 +570,8 @@ def _asker(
                 # The run puts back what defines done when nobody approved the change; said here, as what it is.
                 path.write_bytes(drafted)
                 console.print("  The edit was not approved, so the contract is back as it was drafted.")
+            if kind == "approve" and unseen and not approve_unseen(console):
+                kind = "reject"
             if kind != "edit":
                 return {"approve": kind == "approve"}
             if path is None or store is None or not path.is_file():
@@ -938,6 +946,7 @@ def _approve(
     analyzer: GoalAnalyzer | None = None,
     grounded_on: list[str] | None = None,
 ) -> Contract:
+    unseen = grounded_on is not None and not grounded_on  # drafted just now, and no page of the app was read
     if grounded_on is not None:  # None: these checks were not drafted just now
         print_drafted_from(console, grounded_on)
     print_checklist(console, contract)
@@ -962,6 +971,8 @@ def _approve(
     while not yes:
         # No Intent agent in this path, so a sentence cannot redraft the checks: the keys are y, n and e.
         kind, _ = _ask_approval(console, can_correct=False)
+        if kind == "approve" and unseen and not approve_unseen(console):
+            kind = "reject"
         if kind == "approve":
             break
         if kind == "reject":
@@ -978,7 +989,7 @@ def _approve(
             print_checklist(console, contract)
             console.print()
             say_flagged(console, len(contract_flags(contract)))
-    approved = store.approve(contract.id, by=AUTOMATIC_APPROVAL if yes else None)
+    approved = store.approve(contract.id, by=(AUTOMATIC_APPROVAL_UNSEEN if unseen else AUTOMATIC_APPROVAL) if yes else None)
     console.print(f"{term.mark('pass')} Approved [bold]{escape(approved.id)}[/]")
     return approved
 
