@@ -1,13 +1,15 @@
 """The contracts a git commit holds, to see what a change removed or weakened.
 
 An approval is a hash anyone who edits the file can recompute, and a deleted file leaves nothing to compare.
-So the gate compares the contracts with the pull request's base, and the stop hook with the last commit: a
-contract approved there and gone or no longer approved here is named, never passed over in silence.
+So the gate compares the contracts (and ``contexer.toml``) with the pull request's base, which it fetches when
+the checkout has none (``gate/definition.py``), and the stop hook with the last commit: a contract approved
+there and gone or no longer approved here is named, never passed over in silence.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -24,6 +26,60 @@ def git_root(project_dir: str | Path) -> Path | None:
     except (OSError, subprocess.SubprocessError):
         return None
     return Path(top.stdout.strip()).resolve() if top.returncode == 0 and top.stdout.strip() else None
+
+
+def has_commit(project_dir: str | Path, ref: str) -> bool:
+    """Whether ``ref`` names a commit this checkout holds."""
+    try:
+        found = subprocess.run(
+            ["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], cwd=Path(project_dir), capture_output=True, text=True, timeout=30
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return found.returncode == 0
+
+
+def remote_branch(project_dir: str | Path, branch: str, remote: str = "origin") -> str | None:
+    """``refs/remotes/<remote>/<branch>`` once this checkout holds it, fetching that one ref when it does not; else None.
+
+    A pull request's checkout in CI is one commit deep and has no ref of its base, so a comparison with the
+    base found nothing to read and said nothing. The fetch is of the one branch, one commit deep when the
+    checkout is already shallow (a whole clone is not made shallow), with whatever credentials the checkout's
+    own git has. Nothing git prints is returned or kept: a remote's address can hold a token.
+    """
+    root = git_root(project_dir)
+    if root is None or not branch or branch.startswith("-") or any(c.isspace() or c in ":^~?*[\\" for c in branch):
+        return None
+    ref = f"refs/remotes/{remote}/{branch}"
+    if has_commit(root, ref):
+        return ref
+    try:
+        shallow = subprocess.run(["git", "rev-parse", "--is-shallow-repository"], cwd=root, capture_output=True, text=True, timeout=30)
+        depth = ["--depth=1"] if shallow.stdout.strip() == "true" else []
+        subprocess.run(
+            ["git", "fetch", "--quiet", "--no-tags", *depth, remote, f"+refs/heads/{branch}:{ref}"],
+            cwd=root,
+            capture_output=True,
+            timeout=300,
+            env=dict(os.environ, GIT_TERMINAL_PROMPT="0"),  # never wait on a password prompt nobody sees
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return ref if has_commit(root, ref) else None
+
+
+def file_at(project_dir: str | Path, ref: str, name: str) -> bytes | None:
+    """The bytes of the project's file ``name`` (``contexer.toml``) at ``ref``; None when the commit has no such file."""
+    project = Path(project_dir).resolve()
+    root = git_root(project)
+    if root is None:
+        return None
+    try:
+        path = (project / name).relative_to(root).as_posix()
+        shown = subprocess.run(["git", "show", f"{ref}:{path}"], cwd=root, capture_output=True, timeout=30)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    return shown.stdout if shown.returncode == 0 else None
 
 
 def contracts_at(project_dir: str | Path, ref: str) -> dict[str, Contract]:
@@ -60,8 +116,3 @@ def contracts_at(project_dir: str | Path, ref: str) -> dict[str, Contract]:
             continue
     return found
 
-
-def approved_and_gone(project_dir: str | Path, ref: str) -> list[Contract]:
-    """The contracts approved at ``ref`` whose file the project no longer has."""
-    store = ContractStore(project_dir)
-    return [c for name, c in contracts_at(project_dir, ref).items() if c.status == "approved" and not (store.root / name).exists()]

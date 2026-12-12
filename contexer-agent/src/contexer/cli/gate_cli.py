@@ -21,7 +21,7 @@ from contexer.appserver import AppStartError, RunningApp, open_app
 from contexer.cli import term
 from contexer.cli.term import escape
 from contexer.contract import Contract, ContractError, ContractStore
-from contexer.contract.history import approved_and_gone, contracts_at
+from contexer.contract.history import contracts_at
 from contexer.contract.models import (
     INSTEAD_OF_A_RUN,
     UNCHECKED_HEADING,
@@ -33,6 +33,7 @@ from contexer.evidence import RunDir, write_evidence
 from contexer.evidence.report import result_json
 from contexer.gate import GateDecision, RunResult
 from contexer.gate.decision import goal_not_proven
+from contexer.gate.definition import BaseComparison, compare_with_base, contract_changes, held_for_base
 from contexer.gate.session import VerificationSession
 from contexer.integrations.replay import probe as probe_access
 from contexer.llm.base import LLMProvider
@@ -153,6 +154,7 @@ def verify(
         raise typer.BadParameter(f"{why}. {remedy[0].upper()}{remedy[1:]}")
     judged = judged_policy(project_dir, judged)
     console = Console(stderr=json_output)
+    compared = base_comparison(project_dir)
     result = asyncio.run(
         run_verification(
             project_dir,
@@ -165,9 +167,10 @@ def verify(
             console=console,
             probe=probe,
             headed=headed,
+            compared=compared,
         )
     )
-    _report_to_github(result, console, project_dir, post=github)
+    _report_to_github(result, console, project_dir, post=github, compared=compared)
     _finish(result, console, json_output, open_report)
 
 
@@ -198,46 +201,47 @@ def replay(
     )
 
 
-def changed_since_base(project_dir: Path, contracts: list[Contract], base_ref: str) -> list[str]:
-    """A warning for each contract whose approved content differs from the same file on ``base_ref``.
+def base_comparison(project_dir: Path) -> BaseComparison | None:
+    """What this pull request changed in what defines done, or None when the gate is not running for one.
 
-    An approval is a hash of the goal and the checks, and whoever edits the file can recompute it. So a pull
-    request can drop a check and still show as approved. The gate cannot know whether the change was meant;
-    it can say that it happened, so that the person reviewing reads the contract's diff. A contract the base
-    does not have is not listed: a new contract weakens nothing. One the base approved and the pull request
-    deletes is listed too.
+    Actions names a pull request's base branch in ``GITHUB_BASE_REF``, and leaves it empty for a push. The
+    base is fetched when the checkout does not hold it (``contract/history.py: remote_branch``).
     """
-    base = contracts_at(project_dir, base_ref)  # empty when there is no such base here: nothing to say
-    warnings: list[str] = []
-    for contract in contracts:
-        before = base.get(f"{contract.id}.json")
-        if before is not None and before.content_hash() != contract.content_hash():
-            warnings.append(
-                f"[{contract.id}] changed in this pull request: {len(before.criteria)} check(s) on {base_ref}, "
-                f"{len(contract.criteria)} now. An approval can be recomputed by whoever edits the file, so read the "
-                "contract's diff before relying on this result."
-            )
-    for gone in approved_and_gone(project_dir, base_ref):  # the strongest way to weaken a definition of done
-        warnings.append(
-            f"[{gone.id}] was deleted in this pull request: its {len(gone.criteria)} check(s) are no longer verified. "
-            "Read the pull request's diff before relying on this result."
-        )
-    return warnings
+    branch = os.environ.get("GITHUB_BASE_REF", "").strip()
+    return compare_with_base(project_dir, branch) if branch else None
 
 
-def _report_to_github(result: RunResult, console: Console, project_dir: Path, *, post: bool) -> None:
+def changed_since_base(project_dir: Path, contracts: list[Contract], base_ref: str) -> list[str]:
+    """A line for each of ``contracts`` whose content differs from the one ``base_ref`` approved, and for each deleted one.
+
+    The contracts' part of ``gate/definition.py: compare_with_base``, for a ref this checkout already holds.
+    A contract the base does not have is not listed: a new contract weakens nothing. Nothing is listed when
+    ``base_ref`` cannot be read; the gate itself says that it could not compare (``BaseComparison.readable``).
+    """
+    project = project_dir.resolve()
+    now = {c.id: c for c in contracts}
+    folder = ContractStore(project).root
+    before = {
+        name: c
+        for name, c in contracts_at(project, base_ref).items()
+        if c.status == "approved" and (c.id in now or not (folder / name).exists())
+    }
+    return contract_changes(project, before, base_ref, now)
+
+
+def _report_to_github(result: RunResult, console: Console, project_dir: Path, *, post: bool, compared: BaseComparison | None = None) -> None:
     from contexer.github import GitHubReportError, detect_target, post_status, write_step_summary
 
     summary = write_step_summary(result)
     if summary is not None:
         console.print(f"[dim]Job summary written to {escape(str(summary))}[/]")
-    base = os.environ.get("GITHUB_BASE_REF", "").strip()
-    changed = changed_since_base(project_dir, [o.contract for o in result.contracts], f"origin/{base}") if base else []
-    for warning in changed:
-        term.note(console, "warn", escape(warning))
+    changed = list(compared.changes) if compared is not None else []
+    if compared is not None and not compared.blocks:  # allowed on the base: said, and the outcome is the checks' own
+        for warning in changed:
+            term.note(console, "warn", escape(warning))
     if changed and summary is not None:
         with open(summary, "a", encoding="utf-8") as fh:
-            fh.write("\n### Contracts changed or deleted in this pull request\n\n" + "\n".join(f"- {w}" for w in changed) + "\n")
+            fh.write("\n### What defines done changed in this pull request\n\n" + "\n".join(f"- {w}" for w in changed) + "\n")
     if not post:
         return
     try:
@@ -277,8 +281,12 @@ async def run_verification(
     llm: LLMProvider | None = None,
     probe: bool = False,
     headed: bool = False,
+    compared: BaseComparison | None = None,
 ) -> RunResult:
-    """Resolve contracts, start the app, verify, and write the evidence. ``headed``: the browser has a window."""
+    """Resolve contracts, start the app, verify, and write the evidence. ``headed``: the browser has a window.
+
+    ``compared``: what a pull request changed in what defines done; the decision is never a pass while it holds.
+    """
     access: AccessReport | None = None
     console = console or Console()
     project = project_dir.resolve()
@@ -333,6 +341,7 @@ async def run_verification(
         result = session.result(None, [], decision, require_approval=not goal, error=str(exc))
         result.server_log_tail = exc.log_tail
 
+    result.decision = held_for_base(result.decision, compared)  # before the evidence: it says what the exit code says
     write_evidence(result, run)
     render_result(console, result)
     if access is not None:

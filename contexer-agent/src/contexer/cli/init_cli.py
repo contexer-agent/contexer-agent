@@ -25,6 +25,9 @@ WORKFLOW = """\
 # Contexer acceptance gate: replays every approved contract in .contexer/contracts
 # against the pull request and posts a contexer/acceptance commit status.
 # Make that status a required check to block merges until behaviour is proven.
+# In a pull request the gate also compares the contracts and contexer.toml with the base
+# branch, which it fetches itself: a change to what defines done is named and needs action.
+# (With `persist-credentials: false` in a private repository, add `fetch-depth: 0`.)
 name: Contexer acceptance gate
 
 on:
