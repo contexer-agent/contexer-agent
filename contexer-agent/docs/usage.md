@@ -498,6 +498,16 @@ checks does this: `verify`, `replay` and the CI gate, each attempt of
 when its data could not be put back, or when it needs a sign-in and
 `contexer.toml` has no `[auth]`.
 
+One more case is not run again: when two or more checks of a contract fail,
+every one of them because the page did not have its target, and it is the
+same target (`button "Edit"` that the app does not have yet), each is
+replayed once. Each ran in its own browser context and none found it, so a
+second replay of each would only double the time. A check that fails any
+other way, or a passing check that used the same target, puts every failure
+back on two replays. A check that did not find its target is run again
+after the contract's other checks have run once, not straight away; in an
+app with no `[app] reset` it then starts from the data those checks left.
+
 Where a flaky check is marked:
 
 - **`result.json`, which `verify --json` and `replay --json` print:** the

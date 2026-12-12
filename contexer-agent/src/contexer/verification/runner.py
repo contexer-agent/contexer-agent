@@ -96,6 +96,25 @@ def _tell(watcher: ReplayWatcher | None, progress: ReplayProgress) -> None:
         logger.debug("A replay watcher failed: %s", exc)
 
 
+def same_missing_target(checks: list[tuple[str, Check]], results: list[CheckResult]) -> str:
+    """The one target every failed check of a replay missed first, or '' when their second replay is still owed.
+
+    ``results`` are the checks' results so far, in the order of ``checks``. It is '' unless two or more failed,
+    every failure is a target the page did not have, and it is the same target. It is '' too when a check
+    that passed uses that target: then the page has it some of the time, which is what a second replay is for.
+    """
+    failed = [result for result in results if not result.passed]
+    missed = {result.missing_target for result in failed}
+    if len(failed) < 2 or len(missed) != 1 or "" in missed:
+        return ""
+    [target] = missed
+    for (_, check), result in zip(checks, results, strict=False):
+        looked_for = [part.target.describe() for part in (*check.steps, *check.expect) if part.target is not None]
+        if result.passed and target in looked_for:
+            return ""
+    return target
+
+
 class SignInError(Exception):
     """The configured login flow did not reach a signed-in state."""
 
@@ -164,7 +183,9 @@ class CheckRunner:
     passes is marked ``flaky``: it counts as passed, and is named as flaky
     with its first failure in its row of the terminal and of report.html and
     in the gate's decision (``CheckResult.flaky`` says where else).
-    ``replay_failed=False`` turns that off.
+    ``replay_failed=False`` turns that off. A check whose target the page did not
+    have gets that second replay after every check has run once, and not at all
+    when every failure of the replay missed the same target (``_settle_held``).
 
     ``network_errors`` says which requests to the app ``no_errors`` counts
     (``[checks] network_errors``, ``observer/network.py``).
@@ -247,6 +268,9 @@ class CheckRunner:
                 name, version = _identity(browser)
                 _tell(on_progress, ReplayProgress("browser", total=total, url=url, headless=self.headless, browser=name, version=version))
                 results: list[CheckResult] = []
+                # Checks whose first replay did not find its target: position -> the seconds spent so far. Their
+                # second replay waits until every check has run once (`_settle_held`, #261).
+                held: dict[int, float] = {}
                 for index, (cid, check) in enumerate(checks, start=1):
                     _tell(on_progress, ReplayProgress("check-start", cid, index, total))
                     began = time.monotonic()
@@ -257,10 +281,16 @@ class CheckRunner:
                         result = await self._run_one(browser, url, cid, check, artifacts_dir, storage_state)
                         # A check that could not start for want of a sign-in fails the same way every time.
                         if not result.passed and self.replay_failed and not (check.login is True and storage_state is None):
+                            if result.missing_target:
+                                held[len(results)] = time.monotonic() - began
+                                results.append(result)
+                                continue  # it is said to be done once it is known whether it is replayed again
                             result = await self._replay(browser, url, cid, check, artifacts_dir, storage_state, before_each, result)
                     results.append(result)
                     took = time.monotonic() - began  # the reset and a second replay included: what a person waited
                     _tell(on_progress, ReplayProgress("check-done", cid, index, total, passed=result.passed, seconds=took, flaky=result.flaky))
+                if held:
+                    await self._settle_held(browser, url, checks, results, held, artifacts_dir, storage_state, before_each, on_progress)
                 return results
         except Exception as exc:
             logger.warning("Browser unavailable for check execution: %s", exc)
@@ -268,6 +298,39 @@ class CheckRunner:
                 CheckResult(criterion_id=cid, passed=False, failed_step=f"browser launch ({_short(exc)})")
                 for cid, _ in checks
             ]
+
+    async def _settle_held(
+        self,
+        browser: Browser,
+        url: str,
+        checks: list[tuple[str, Check]],
+        results: list[CheckResult],
+        held: dict[int, float],
+        artifacts_dir: Path | None,
+        storage_state: dict[str, Any] | None,
+        before_each: BeforeEach | None,
+        on_progress: ReplayWatcher | None,
+    ) -> None:
+        """Give the checks in ``held`` their second replay, unless every failure of this replay missed one same target.
+
+        Seen on a real project: 13 checks, each new one failing at the same element the app did not have yet,
+        and each replayed once more to rule out flakiness, for 9 and 10 minutes. A target that two or more
+        checks did not find, each in its own browser context, is not there: replaying them again proves nothing
+        new. A failure stays a failure either way; only a second replay can turn one into a flaky pass.
+        """
+        absent = same_missing_target(checks, results)
+        if absent:
+            logger.debug("%d checks did not find %s: none is replayed a second time", len(held), absent)
+        for position, spent in held.items():
+            cid, check = checks[position]
+            began = time.monotonic()
+            if not absent:
+                results[position] = await self._replay(
+                    browser, url, cid, check, artifacts_dir, storage_state, before_each, results[position]
+                )
+            result = results[position]
+            took = spent + time.monotonic() - began
+            _tell(on_progress, ReplayProgress("check-done", cid, position + 1, len(checks), passed=result.passed, seconds=took, flaky=result.flaky))
 
     async def _replay(
         self,

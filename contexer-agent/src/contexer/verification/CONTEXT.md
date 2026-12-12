@@ -48,5 +48,5 @@ Replays checks in a real browser and holds the check language. Group: Proof
 
 `tests/test_checks.py`, `tests/test_check_runner.py`, `tests/test_verifier.py`, `tests/test_access_probe.py`,
 `tests/test_auth.py`, `tests/test_dialogs.py`, `tests/test_upload_step.py`, `tests/test_runner_evidence.py`,
-`tests/test_check_evidence_masked.py`, `tests/test_near_target.py`.
+`tests/test_check_evidence_masked.py`, `tests/test_near_target.py`, `tests/test_same_missing_target.py`.
 Reference: `docs/architecture.md` (the check language, proving checks in a browser).
