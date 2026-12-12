@@ -251,6 +251,10 @@ refused, and `--resume --pr` asks for the checks to be approved again.
 
 ### Fixed
 
+- **Checks are no longer drafted from an app's loading screen.** A page was read half a second after it began
+  to load; an app that shows a splash until it has fetched the session was read as the splash, so the draft
+  saw no menu, followed no link and guessed every name. A page is now read once it has made no request for
+  half a second, or after 6 seconds if it never goes quiet.
 - **A draft on Azure or OpenAI no longer warns that the model "was unavailable" (#268).** Those providers
   answer with the dated snapshot of the model asked for; that is now read as the same model.
 - **`contexer mcp` and `contexer hook stop` start faster (#236).** Each loaded every other command, and with

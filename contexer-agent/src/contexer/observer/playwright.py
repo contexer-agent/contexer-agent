@@ -110,6 +110,10 @@ async def _mask_password_values(page: Page, snapshot: str) -> str:
     return "\n".join(lines)
 
 
+# The longest a page is waited on to stop asking the app for things, before it is read as it is.
+SETTLE_LIMIT_MS = 6000
+
+
 class PlaywrightObserver:
     """Observes running web applications using headless Playwright."""
 
@@ -172,8 +176,14 @@ class PlaywrightObserver:
                     timeout=int(timeout * 1000),
                     wait_until="domcontentloaded",
                 )
-                # Brief settling wait
-                await page.wait_for_timeout(500)
+                # A client-rendered app shows a loading screen until it has fetched what it needs: read half a
+                # second in, the page was that screen, and checks were drafted from it. Quiet means no request
+                # for half a second; a page that never is quiet (a live feed) is read when the limit is up.
+                try:
+                    await page.wait_for_load_state("networkidle", timeout=SETTLE_LIMIT_MS)
+                except PlaywrightError:
+                    pass
+                await page.wait_for_timeout(250)  # what the last answer made the page draw
 
                 status_code = response.status if response else None
                 page_title = await page.title()
