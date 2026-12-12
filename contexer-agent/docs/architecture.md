@@ -1278,8 +1278,10 @@ listener or without.
 The server is something the agent may call. The stop hook is something it
 cannot forget, but it can defeat it: the hook reads files in the project,
 and the agent can write them. It can delete or edit a contract, write a
-`.contexer/run.lock` that names a live process, or a `hook-state.json` that
-says the checks passed at the current fingerprint (which it can compute).
+`.contexer/run.lock` that names a live process. Until 0.10.0 it could also
+write `.contexer/hook-state.json` saying the checks passed at the current
+fingerprint (which it can compute), and the stop went through with nothing
+replayed: the hook's state is now outside the project (below).
 So the hook never stands aside without a word (#226): a missing
 `.contexer/contracts` folder, a draft ("not checked, so not proven"), a lock
 held by another process (named, with its pid) and a stop with nothing
@@ -1294,14 +1296,22 @@ OpenCode: `.contexer/*` and `*/.contexer/*` set to `deny`, last, in
 `permission.edit` of `opencode.json`; Codex has no such rule), merged into
 what the person has and added once. A shell command can still reach the
 folder, so the CI gate is the backstop: it replays the contracts the pull
-request has, holds a modified one and names one the pull request changed or
-deleted. `contexer init --agent claude-code|codex`
+request has, holds a modified one, and holds a pull request that changed or
+deleted a contract its base approved (§17, `gate/definition.py`).
+`contexer init --agent claude-code|codex`
 (`integrations/agent_setup.py`) adds one Stop hook to the agent's project
 settings; the agent's harness then runs `contexer hook stop`
 (`integrations/stop_hook.py`) each time the agent ends a turn. It takes the
 run lock, replays the approved contracts with `integrations/replay.py` (the
 code `contexer_verify` uses) and prints `{"decision": "block", "reason":
-...}` while one fails. Its state is `.contexer/hook-state.json`: the
+...}` while one fails. Its state is one file outside the project,
+`~/.contexer/hooks/<project hash>.json` (`stop_hook.state_path`; the folder
+is `CONTEXER_HOME`, the hash `contract/runrecord.py: project_key`, as for
+the run records). A `.contexer/hook-state.json` in the project is never
+read, and the hook says once that it ignored it (again when the file
+changes). This is defence in depth, not a sandbox: the agent's code runs as
+the same user and can write the per-user folder too; it has to know to, and
+a project's `.env` cannot move the folder. The state holds the
 session, the blocks in a row (the stop goes through after `--max-blocks`,
 else `[hook] max_blocks` in `contexer.toml`, else three, with a message to
 the person; a `contexer.toml` that cannot be used leaves three, and the
@@ -2786,6 +2796,7 @@ provider's bare error.
 | `[auth] steps`, `expect` | — | Sign-in steps and proof, in the check language |
 | `[compiler] provider`, `model` | from setup / keys | Drafting model; any catalog id |
 | `[gate] judged` | `advisory` | `block`: a criterion with no check stops the gate (needs action) instead of being advice; read by `run`, `verify` and `replay` |
+| `[gate] definition_changes` | `block` | What `verify` and `replay` do in a pull request's CI job (`GITHUB_BASE_REF` is set) when the pull request changed a contract its base approved, or `[checks]`, `[gate]`, `[auth]` or `[app]`: `block` names each change and ends needs action (exit 2); `warn` names them and lets the checks decide. Read from the base branch's `contexer.toml` only, never from the pull request's own copy (`gate/definition.py`) |
 | `[checks] network_errors` | `own-5xx` | Which requests `no_errors` counts. `own-5xx`: a 5xx answer, or a request that failed outright, from the app's own server (its host, on any port), and a 4xx for its own script or stylesheet. `own-4xx-5xx`: every 4xx answer from it too, for an app that never answers 4xx on purpose. `off`: no request. Another origin, and a request the browser cancelled, never count. Read by every replay and by the agents of `contexer test` ([proving checks](#6-proving-checks-in-a-browser)) |
 | `[agent] name` | `claude-code` | `claude-code`, `codex`, `opencode`, `scripted` |
 | `[agent] model` | agent default | Agent model (`provider/model` for OpenCode) |
@@ -2844,7 +2855,8 @@ processes and nothing else, and a name `[auth]` uses is read from there by the s
 | Risk | Protection |
 | --- | --- |
 | The agent moves the goalposts | Contracts are hashed at approval; Claude Code and OpenCode are denied edits to `.contexer/**` (Codex has no per-path rule); the controller compares the contract files after every turn, puts them back and ends the run `tampered`; a modified contract never runs as approved |
-| The agent's claim is taken as proof | Only Contexer's own browser checks decide; changed files come from the shadow diff |
+| A pull request weakens what defines done | The gate replays the contracts and reads the `contexer.toml` the pull request carries, and an approval is a hash whoever edits the file can recompute. In a pull request's job (`GITHUB_BASE_REF`) `verify` and `replay` read both as the base branch holds them (`gate/definition.py: compare_with_base`), fetching that one branch when the checkout has no ref of it (`contract/history.py: remote_branch`; one commit deep in a shallow checkout, nothing git prints is repeated). A contract approved on the base that the pull request changed, deleted, made unreadable or left unapproved, and each changed key of `[checks]`, `[gate]`, `[auth]` and `[app]`, is named in the reasons, and the outcome is needs action (exit 2), never a pass; values are shown for `[checks]` and `[gate]` only. A new contract is not held, and nothing is when the base approved no contract. `[gate] definition_changes = "warn"` on the base makes it a warning; the pull request's own copy is not asked. A base that cannot be read is said and is needs action too. Until 0.10.0 this was a warning that a default checkout never produced: the base ref was missing and the comparison found nothing. Not covered: the pull request also carries the workflow file and the app the checks run against, and a person with the right to merge past a required check still can; outside a pull request (a push, a local `replay`) nothing is compared |
+| The agent writes the stop hook's state | The hook's state is `~/.contexer/hooks/<project hash>.json`, outside the project; a `.contexer/hook-state.json` in the project is never read and is said once to be ignored (`tests/test_stop_hook_never_silent.py` writes a pass at the right fingerprint: the hook still replays). Until 0.10.0 one shell command wrote that file and the stop went through with no replay, also for Codex, which has no deny rule. Defence in depth: code running as the same user can write the per-user folder too |
 | An attempt makes things worse | Every attempt is snapshotted; worse attempts are reverted; the run ends on the best attempt or the baseline |
 | Secrets leak into evidence or prompts | `${NAME}` values and password fields are masked in snapshots, `result.json`, `report.html` and repair prompts; the dev server's log, the task of every agent and what its tools return are masked for the `[auth]` password, the known key variables and three key shapes, and for nothing else (§ Masking: an app's own secrets under other names are not recognised); a trace keeps typed values, every input's value, cookies and request bodies, so signed-in checks and checks that type a `${NAME}` value keep no trace unless `--trace on`, and the two Actions upload no trace unless `upload-traces` is `"true"`; the browser session lives only in memory |
 | Keys leak | Keys live in `~/.contexer/credentials.toml` (0600 on POSIX), never in a project; masked in output; discovery errors never echo the key |

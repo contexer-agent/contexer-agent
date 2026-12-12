@@ -588,6 +588,40 @@ Make `contexer/acceptance` a required check and nothing merges until the
 behaviour is proven. This repository runs the action on its own todo fixture
 ([`acceptance-gate.yml`](../../.github/workflows/acceptance-gate.yml)).
 
+### A pull request that changes what defines done
+
+The gate replays the contracts the pull request carries, so a pull request
+could drop a check, delete a contract or set `[checks] network_errors =
+"off"` and still pass. In a pull request's job the gate therefore compares
+with the base branch:
+
+- a contract approved on the base that the pull request changed, deleted or
+  left unapproved, and
+- a changed key of `[checks]`, `[gate]`, `[auth]` or `[app]` in
+  `contexer.toml`
+
+are each named, and the result is **needs action** (exit 2, a failing
+`contexer/acceptance` status), even when every check passes. A new contract
+and a change to the app's code are not held. A person reads the named
+changes and decides: someone who may merge past the required check merges
+it, or the base branch allows such changes with a warning:
+
+```toml
+# contexer.toml on the base branch; the pull request's own copy is not asked
+[gate]
+definition_changes = "warn"   # default "block"
+```
+
+The gate fetches the base branch itself when the checkout does not have it
+(the default `actions/checkout` is one commit deep), with the credentials
+the checkout left. If you check out with `persist-credentials: false` in a
+private repository, fetch the base before the gate (`fetch-depth: 0`, or
+`git fetch origin <base>`): a gate that cannot read the base says so and
+ends needs action, because it could not compare. The comparison is with the
+tip of the base branch, so a branch that is behind a contract change on the
+base is held until it is updated. Outside a pull request (a push to `main`,
+`contexer replay` on your machine) nothing is compared.
+
 ## Hand it issues
 
 `contexer init --issues` adds a workflow that takes GitHub issues to proven

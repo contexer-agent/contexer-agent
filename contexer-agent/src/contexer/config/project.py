@@ -19,6 +19,7 @@ Everything is optional; detection fills the gaps. Example::
 
     [gate]
     judged = "advisory"
+    definition_changes = "block"  # a pull request that changes a contract or these settings: block, or warn
 
     [checks]
     network_errors = "own-5xx"   # which requests `no_errors` counts: own-5xx, own-4xx-5xx, off
@@ -94,6 +95,10 @@ class GateSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     judged: Literal["advisory", "block"] = "advisory"
+    # What the merge gate does when a pull request changes an approved contract or `[checks]`, `[gate]`, `[auth]`,
+    # `[app]`: "block" holds it as needs action; "warn" names the changes and lets the checks decide. Read from the
+    # pull request's base branch only, never from the pull request's own copy (`gate/definition.py`).
+    definition_changes: Literal["block", "warn"] = "block"
 
 
 class LimitSettings(BaseModel):
