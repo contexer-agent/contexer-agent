@@ -36,6 +36,7 @@ from contexer.checkpoint.outside import fingerprint, outside_line
 from contexer.config.project import ProjectConfigError, dependency_lookup, load_project_config, prove_notes
 from contexer.contract import Contract
 from contexer.contract.coverage import observes_nothing
+from contexer.contract.lint import contract_flags, flagged_lines
 from contexer.contract.models import Unobservable, cannot_observe, unchecked_line, unobservable_line
 from contexer.controller.models import Attempt
 from contexer.controller.prompts import (
@@ -245,7 +246,9 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 "kind": "approve",
                 "contract_id": contract.id,
                 "goal": contract.goal,
-                "checks": contract.describe_lines(),
+                # Each check that may pass whatever the code does has a `flag:` line under it (contract/lint.py).
+                "checks": flagged_lines(contract),
+                "flagged": len(contract_flags(contract)),
                 "assumptions": list(spec.assumptions) if spec else [],
                 # What the goal states in quotes and no check expects; code compared the two texts.
                 "unchecked": contract.unchecked_lines(),

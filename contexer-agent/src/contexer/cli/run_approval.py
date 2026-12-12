@@ -17,6 +17,7 @@ from rich.console import Console
 from contexer.cli import term
 from contexer.cli.term import escape
 from contexer.contract import Contract, ContractError, ContractStore
+from contexer.contract.lint import FLAG_LABEL, flag_summary
 
 APPROVE_QUESTION = "Approve these checks as the definition of done?"
 
@@ -68,10 +69,20 @@ def _numbered(console: Console, lines: list[str]) -> None:
     number = 0
     for line in lines:
         if line.startswith(" "):
-            console.print(f"      [dim]{escape(line.strip())}[/]", highlight=False)
+            # A flag is not dimmed like the steps: it says this check may pass whatever the code does.
+            style = "yellow" if line.strip().startswith(FLAG_LABEL.strip()) else "dim"
+            console.print(f"      [{style}]{escape(line.strip())}[/]", highlight=False)
         else:
             number += 1
             console.print(f"  [dim]{number:>2}[/]  {escape(line)}", highlight=False)
+
+
+def say_flagged(console: Console, count: int) -> None:
+    """Where the decision is made: how many of the checks above are flagged. Nothing for none."""
+    summary = flag_summary(count)
+    if summary:
+        term.note(console, "warn", escape(summary))
+        console.print()
 
 
 def _editor_argv(command: str) -> list[str]:

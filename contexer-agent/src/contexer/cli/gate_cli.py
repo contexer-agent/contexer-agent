@@ -22,6 +22,7 @@ from contexer.cli import term
 from contexer.cli.term import escape
 from contexer.contract import Contract, ContractError, ContractStore
 from contexer.contract.history import approved_and_gone, contracts_at
+from contexer.contract.lint import FLAG_LABEL, check_flags, contract_flags
 from contexer.contract.models import (
     INSTEAD_OF_A_RUN,
     UNCHECKED_HEADING,
@@ -603,6 +604,8 @@ def print_checklist(console: Console, contract: Contract, *, steps: bool = True)
         if steps and criterion.check:
             for line in criterion.check.describe_lines():
                 console.print(f"      [dim]{escape(line)}[/]")
+            for flag in check_flags(criterion.check, criterion.description):  # code read the check: it may pass whatever the code does
+                console.print(f"      [yellow]{FLAG_LABEL}{escape(flag)}[/]", highlight=False)
     left_out = contract.unchecked_lines()
     if left_out:  # wherever the checks are read, what they leave out of the goal is read with them
         console.print()
@@ -701,7 +704,9 @@ def contract_approve(
     """Approve a contract at its current content; later edits will need re-approval."""
     console = Console()
     store = ContractStore(project_dir)
-    _load_or_exit(store, contract_id)
+    # Said, not refused: the person approving may know that reading a field back is the point.
+    for criterion, flags in contract_flags(_load_or_exit(store, contract_id)).items():
+        term.note(console, "warn", f"\\[{escape(criterion)}] {FLAG_LABEL}{escape('; '.join(flags))}")
     contract = store.approve(contract_id, by)
     assert contract.approval is not None
     console.print(

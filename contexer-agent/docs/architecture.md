@@ -872,6 +872,19 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   (`Contract.nothing_tests_the_goal`). `contexer test`, `contexer
   contract draft` and a run with no model for its own agents apply the
   same rule in their own words.
+- **A check that cannot fail is flagged.** Code reads every check
+  (`contract/lint.py: check_flags`) for three shapes. It only reads back
+  what its own last `fill` or `select` on that control gave. Its steps
+  put a control back themselves and it reads only that control: pressed
+  an even number of times and asked for `aria-pressed`, `checked` and the
+  like, or typed into, then a control named clear, reset or undo is
+  pressed and the field is expected to be empty. Or it expects only
+  `no_errors`. A check with any other expectation is not flagged; neither
+  is a field the app empties on its own, nor a bare page load whose
+  description says only that it loads without errors. The flag is a
+  `flag:` line under the check in `contexer contract draft`, in the
+  approval prompt of `contexer run` (and counted above its question) and
+  in `contexer contract approve`. It does not block: a person decides.
 - **Routing.** `routing.py` holds every edge as a pure function of the
   state. A state with a terminal outcome goes to `finalize` from every node;
   a move that is not one of the five goes to `finalize`.

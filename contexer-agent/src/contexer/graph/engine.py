@@ -24,6 +24,7 @@ from langgraph.types import Command
 from contexer.agents.base import CodingAgentAdapter
 from contexer.checkpoint import ShadowRepo, SnapshotError
 from contexer.contract import Contract, ContractError, ContractStore
+from contexer.contract.lint import contract_flags, flagged_lines
 from contexer.contract.models import utc_now
 from contexer.contract.runrecord import RecordError, RunRecord, forget, keep_approval, read_record, record_path
 from contexer.contract.store import CONTEXER_DIR
@@ -438,7 +439,8 @@ class GraphController:
             "again": True,
             "contract_id": contract.id,
             "goal": contract.goal,
-            "checks": contract.describe_lines(),
+            "checks": flagged_lines(contract),
+            "flagged": len(contract_flags(contract)),
             "assumptions": [],
             "unchecked": contract.unchecked_lines(),
             "not_checked": contract.unobservable_lines(),

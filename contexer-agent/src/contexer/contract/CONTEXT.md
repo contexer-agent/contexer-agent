@@ -12,6 +12,7 @@ The acceptance contract: a goal, its criteria and their checks, approved at a co
 | `history.py` | `contracts_at`, `approved_and_gone`: the contracts a git commit holds, for the gate's base and the stop hook's last commit |
 | `keys.py` | `unknown_keys`: the keys a contract file may hold, so a misspelt key is an error |
 | `coverage.py` | `unchecked_sentences`, `hollow_checks`, `repeated_smoke_checks`: code tests whether checks expect what the goal quotes |
+| `lint.py` | `check_flags`, `contract_flags`, `flagged_lines`: checks that pass whatever the code does. A flag is shown, never a refusal |
 | `runrecord.py` | A run's record outside the project (`~/.contexer/runs/`): the hashes a person approved and the guard's digest, which a resume checks |
 
 ## Inputs
@@ -42,5 +43,5 @@ The acceptance contract: a goal, its criteria and their checks, approved at a co
 ## Tests
 
 `tests/test_contract_store.py`, `tests/test_contract_files.py`, `tests/test_resume_record.py`, `tests/test_hollow_checks.py`,
-`tests/test_hollow_false_positives.py`, `tests/test_intent_goal_coverage.py`.
+`tests/test_hollow_false_positives.py`, `tests/test_intent_goal_coverage.py`, `tests/test_check_lint.py`.
 Reference: `docs/architecture.md` (Contract), `docs/decisions/0003-what-defines-done-is-out-of-the-agents-reach.md`.

@@ -39,6 +39,7 @@ from contexer.cli.run_approval import (
     _edit_contract,
     _not_at_a_terminal,
     _numbered,
+    say_flagged,
 )
 from contexer.cli.run_resources import (
     AgentSettingError,
@@ -76,6 +77,7 @@ from contexer.config.project import (
     load_project_env,
 )
 from contexer.contract import Contract, ContractError, ContractStore
+from contexer.contract.lint import contract_flags, flagged_lines
 from contexer.contract.models import INSTEAD_OF_A_RUN, UNCHECKED_HEADING, UNOBSERVABLE_HEADING, unobservable_parts
 from contexer.contract.store import AUTOMATIC_APPROVAL
 from contexer.controller import RunOutcome, RunSettings
@@ -537,6 +539,7 @@ def _asker(
             console.print()
             term.note(console, "warn", escape(no_app))
         console.print()
+        say_flagged(console, int(request.get("flagged") or 0))
         contract_id = str(request.get("contract_id") or "")
         if yes:
             return {"approve": True, "by": AUTOMATIC_APPROVAL}
@@ -563,7 +566,7 @@ def _asker(
             edited = _edit_contract(console, store, contract_id)
             if edited is not None:
                 term.section(console, "The checks as you edited them", "what will count as done")
-                _numbered(console, edited.describe_lines())
+                _numbered(console, flagged_lines(edited))
                 if edited.unchecked_lines():  # compared again with the checks as they are now
                     console.print()
                     console.print(f"  [yellow]{UNCHECKED_HEADING}[/]")
@@ -573,6 +576,7 @@ def _asker(
                     console.print(f"  [yellow]{UNOBSERVABLE_HEADING}[/]")
                     term.bullets(console, [escape(line) for line in edited.unobservable_lines()], indent=4)
                 console.print()
+                say_flagged(console, len(contract_flags(edited)))
 
     def ask(request: dict[str, Any]) -> dict[str, Any]:
         activity.stop()
@@ -936,6 +940,7 @@ def _approve(
             code=2,
         )
     console.print()
+    say_flagged(console, len(contract_flags(contract)))
     store.save(contract)
     if not yes and not is_interactive():
         _fail(console, "Not approved", *_not_at_a_terminal(contract.id), code=2)
@@ -957,6 +962,7 @@ def _approve(
             contract = edited
             print_checklist(console, contract)
             console.print()
+            say_flagged(console, len(contract_flags(contract)))
     approved = store.approve(contract.id, by=AUTOMATIC_APPROVAL if yes else None)
     console.print(f"{term.mark('pass')} Approved [bold]{escape(approved.id)}[/]")
     return approved

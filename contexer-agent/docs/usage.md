@@ -278,6 +278,8 @@ contexer init --ci     # detect how the app starts; add the GitHub merge-gate wo
 contexer contract draft "Users can add a task and complete it, and the count updates"
 
 # 2. Read the checklist and lock it in. Commit .contexer/contracts/.
+#    A `flag:` line under a check means code found it may pass whatever the app does
+#    (it only reads back what it typed, say). It is still yours to approve or edit.
 contexer contract show <id>
 contexer contract approve <id>
 
