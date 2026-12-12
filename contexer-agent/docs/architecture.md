@@ -565,6 +565,7 @@ model adds, and waiting, stopping and resuming, follow under
 | `command_timeout` | 600 s | `[review] command_timeout` (each of the project's own commands in the review) |
 | `wall_clock` | 3600 s | — |
 | `judged_policy` | `advisory` | `[gate] judged` |
+| `flaky_policy` | `pass` | `[gate] flaky` |
 
 ```mermaid
 stateDiagram-v2
@@ -2833,6 +2834,7 @@ provider's bare error.
 | `[auth] url` | `/` | Where sign-in starts |
 | `[auth] steps`, `expect` | — | Sign-in steps and proof, in the check language |
 | `[compiler] provider`, `model` | from setup / keys | Drafting model; any catalog id |
+| `[gate] flaky` | unset | `pass` or `fail`: what a check that failed once and passed on its second replay does to the gate. Unset: it passes in `run` and on a person's machine, and fails `verify` and `replay` in CI (`GITHUB_ACTIONS=true`, or `CI` set). `fail` in a run is asked once, at the end: the run ends Failed checks and no repair turn is spent (`gate/decision.py: flaky_policy`) |
 | `[gate] judged` | `advisory` | `block`: a criterion with no check stops the gate (needs action) instead of being advice; read by `run`, `verify` and `replay` |
 | `[checks] network_errors` | `own-5xx` | Which requests `no_errors` counts. `own-5xx`: a 5xx answer, or a request that failed outright, from the app's own server (its host, on any port), and a 4xx for its own script or stylesheet. `own-4xx-5xx`: every 4xx answer from it too, for an app that never answers 4xx on purpose. `off`: no request. Another origin, and a request the browser cancelled, never count. Read by every replay and by the agents of `contexer test` ([proving checks](#6-proving-checks-in-a-browser)) |
 | `[agent] name` | `claude-code` | `claude-code`, `codex`, `opencode`, `scripted` |

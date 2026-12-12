@@ -503,8 +503,26 @@ on writing a reset.
 
 A check that fails is run once more, in a fresh browser, after `[app] reset`
 (or the check's `[app.data]` command) has put the data back. If it passes
-the second time it is flaky: it counts as passed, so it does not stop the
-gate, and what the first run saw is kept with it. Every replay of approved
+the second time it is flaky, and what the first run saw is kept with it.
+Whether a flaky check passes is `[gate] flaky` in `contexer.toml`:
+
+```toml
+[gate]
+flaky = "pass"   # or "fail"
+```
+
+With nothing set, a flaky check counts as passed in `contexer run` and when
+you run `verify` or `replay` yourself, and it does not pass `verify` or
+`replay` in CI (`GITHUB_ACTIONS=true`, or `CI` set to anything but `0` or
+`false`): the merge gate then ends FAIL with exit code 1, the check is
+counted as refuted (`0 verified, 1 refuted (1 flaky)`), and the reason
+names it, gives its first failure and says how to allow it. Before this
+setting a flaky check passed the gate in CI too; write `flaky = "pass"` to
+keep that. `flaky = "fail"` also holds in `contexer run`: it is asked once,
+at the end, so a run whose checks all pass, one of them only on its second
+replay, ends Failed checks (exit code 1) with the check named, and no
+repair turn is spent on it. The MCP server and the stop hook always count
+a flaky check as passed. Either way the check is named. Every replay of approved
 checks does this: `verify`, `replay` and the CI gate, each attempt of
 `contexer run`, the MCP server and the stop hook. A check is not run again
 when its data could not be put back, or when it needs a sign-in and
@@ -538,10 +556,15 @@ Where a flaky check is marked:
   asked for progress, says `passed on its second replay`.
 - **`contexer verify` and `contexer replay`** (which the CI gate runs): the
   check's row has a `!` mark, the word `flaky` and its first failure, in the
-  terminal and in `report.html`. The verdict stays PASS, with exit code 0,
-  and the decision gives a caveat that names the check, so the job summary
-  (under "Caveats") and the commit status say it too; `--json` lists the
-  flaky checks in `decision.flaky` and the sentences in `decision.caveats`.
+  terminal and in `report.html`. Where a flaky check passes, the verdict
+  stays PASS, with exit code 0, and the decision gives a caveat that names
+  the check, so the job summary (under "Caveats") and the commit status say
+  it too; `--json` lists the flaky checks in `decision.flaky` and the
+  sentences in `decision.caveats`. Where it does not pass (CI with nothing
+  set, or `flaky = "fail"`), the verdict is FAIL, `decision.flaky_fails` is
+  true, the check is in `decision.flaky` and in `decision.reasons`, the job
+  summary has it under "Why", and the commit status ends
+  `1 flaky (contract/check)`.
 
 `contexer run` finds two more kinds. The checks of earlier contracts that
 fail in an attempt (not those that were already failing before the run) are
@@ -609,6 +632,11 @@ The action does four things:
 Make `contexer/acceptance` a required check and nothing merges until the
 behaviour is proven. This repository runs the action on its own todo fixture
 ([`acceptance-gate.yml`](../../.github/workflows/acceptance-gate.yml)).
+
+In CI a check that fails and then passes on its second replay does not pass
+the gate: the job fails and names the check. To let such a check pass, put
+`flaky = "pass"` under `[gate]` in `contexer.toml`
+([Flaky checks](#flaky-checks)).
 
 ## Hand it issues
 

@@ -32,7 +32,8 @@ from contexer.contract.models import (
 from contexer.evidence import RunDir, write_evidence
 from contexer.evidence.report import result_json
 from contexer.gate import GateDecision, RunResult
-from contexer.gate.decision import goal_not_proven
+from contexer.gate.decision import flaky_policy, goal_not_proven, running_in_ci
+from contexer.gate.models import FlakyPolicy
 from contexer.gate.session import VerificationSession
 from contexer.integrations.replay import probe as probe_access
 from contexer.llm.base import LLMProvider
@@ -121,6 +122,20 @@ def register(app: typer.Typer, only: str | None = None) -> None:
     app.command("update", rich_help_panel=more)(update)
 
 
+def flaky_in_gate(project_dir: Path) -> FlakyPolicy:
+    """Whether a flaky check passes ``verify`` and ``replay``: ``[gate] flaky``, else it fails in CI and passes elsewhere.
+
+    A contexer.toml that cannot be read is said by the command when it opens the app.
+    """
+    from contexer.config.project import ProjectConfigError, load_project_config
+
+    try:
+        setting = load_project_config(project_dir).gate.flaky
+    except ProjectConfigError:
+        setting = None
+    return flaky_policy(setting, in_ci=running_in_ci())
+
+
 # -- verify / replay -----------------------------------------------------------
 
 
@@ -153,6 +168,7 @@ def verify(
         raise typer.BadParameter(f"{why}. {remedy[0].upper()}{remedy[1:]}")
     judged = judged_policy(project_dir, judged)
     console = Console(stderr=json_output)
+    flaky = flaky_in_gate(project_dir)
     result = asyncio.run(
         run_verification(
             project_dir,
@@ -165,6 +181,7 @@ def verify(
             console=console,
             probe=probe,
             headed=headed,
+            flaky=flaky,
         )
     )
     _report_to_github(result, console, project_dir, post=github)
@@ -277,8 +294,12 @@ async def run_verification(
     llm: LLMProvider | None = None,
     probe: bool = False,
     headed: bool = False,
+    flaky: FlakyPolicy = "pass",
 ) -> RunResult:
-    """Resolve contracts, start the app, verify, and write the evidence. ``headed``: the browser has a window."""
+    """Resolve contracts, start the app, verify, and write the evidence. ``headed``: the browser has a window.
+
+    ``flaky``: whether a check that passed only on its second replay passes (``gate/decision.py: flaky_policy``).
+    """
     access: AccessReport | None = None
     console = console or Console()
     project = project_dir.resolve()
@@ -322,6 +343,7 @@ async def run_verification(
                         contracts,
                         require_approval=not goal,
                         judged_policy=judged,  # type: ignore[arg-type]
+                        flaky_policy=flaky,
                     )
                 if not_tested:  # the page loading clean is not this goal proven: never a pass, in the text and in --json
                     result.decision = goal_not_proven(result.decision, not_tested)

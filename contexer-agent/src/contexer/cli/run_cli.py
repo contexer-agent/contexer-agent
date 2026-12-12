@@ -85,6 +85,7 @@ from contexer.evidence import RunDir
 from contexer.evidence.otel import export_trace
 from contexer.evidence.rundir import TRACE_FILE
 from contexer.gate import RunResult
+from contexer.gate.decision import flaky_policy, running_in_ci
 from contexer.gate.session import VerificationSession
 from contexer.github.api import GitHubClient, GitHubError, github_token
 from contexer.github.handoff import Handoff, HandoffError, HandoffPlan, hand_off, plan_handoff, write_token_exposed
@@ -280,6 +281,7 @@ def run(
         command_timeout=config.review.command_timeout,
         prove_notes=config.review.prove_notes,
         judged_policy=config.gate.judged,
+        flaky_policy=flaky_policy(config.gate.flaky, in_ci=running_in_ci(), run=True),
         replay_others=not no_replay,
         review=not no_review,
         plan=not no_plan,

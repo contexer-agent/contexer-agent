@@ -11,7 +11,7 @@ from contexer.agents.base import AgentTurn
 from contexer.crew.reviewer import DEFAULT_COMMAND_TIMEOUT, CommandRun, ReviewNote
 from contexer.crew.triage import TriageDecision
 from contexer.evidence.test_report import AgentUsage
-from contexer.gate.models import JudgedPolicy, RunResult
+from contexer.gate.models import FlakyPolicy, JudgedPolicy, RunResult
 
 TerminalState = Literal[
     "succeeded",
@@ -39,6 +39,8 @@ class RunSettings(BaseModel):
     silence_timeout: float = 240.0
     wall_clock: float = 3600.0
     judged_policy: JudgedPolicy = "advisory"
+    # [gate] flaky: "fail" ends a run whose checks all pass, one of them only on a second replay, as failed.
+    flaky_policy: FlakyPolicy = "pass"
     replay_others: bool = True
     # Read the project before the first coding turn and add a brief to the first instruction (crew/planner.py).
     plan: bool = True

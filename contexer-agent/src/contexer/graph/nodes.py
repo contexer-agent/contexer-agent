@@ -1041,7 +1041,15 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         # The attempt that must have passed: the last one, or the one that stands after a review's repair was undone.
         accepted = state.get("accepted")
         proven = accepted if accepted is not None and accepted == best else (best if best == final_n else None)
-        terminal, reason = settle(state.get("terminal") or "", state.get("reason") or "", _gate(ctx, proven, _stale(ctx, state)))
+        gate = _gate(ctx, proven, _stale(ctx, state))
+        terminal, reason = settle(state.get("terminal") or "", state.get("reason") or "", gate)
+        flaky_failed = state.get("terminal") == "succeeded" and terminal != "succeeded" and gate is not None and gate.flaky_fails
+        if flaky_failed and gate is not None:
+            one = len(gate.flaky) == 1
+            reason = (
+                f"Every check passed, but {', '.join(gate.flaky)} passed only on a second replay (flaky), and "
+                f'[gate] flaky = "fail" in contexer.toml does not count {"that" if one else "those"} as passed.'
+            )
         last_replay = 0.0  # the seconds of the one replay this node makes itself
 
         # Leave the project in the best state that was reached, and never worse than it was found.
@@ -1066,6 +1074,9 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
 
         # A run with an earlier check that was failing before it never reads as fully clean, whatever it ends as.
         left = ctx.result(best) if best is not None else ctx.result(final_n)
+        if flaky_failed and gate is not None and left is not None:
+            # The report and run.json say what the run says: the decision that ended it.
+            left.decision = gate.model_copy(update={"regressions": left.decision.regressions})
         already_failing = left.decision.stale_line() if left is not None else ""
         if already_failing:
             reason = f"{reason.replace('Every check proven', 'Every other check proven', 1)} {already_failing}".strip()
@@ -1565,6 +1576,7 @@ def _gate(ctx: RunContext, n: int | None, stale: set[str] | None = None) -> Gate
         require_approval=result.require_approval,
         judged_policy=ctx.settings.judged_policy,
         stale=stale or (),
+        flaky=ctx.settings.flaky_policy,  # [gate] flaky = "fail" is asked here, once: no turn can repair a pass
     )
     return again if result.decision.outcome == "pass" else result.decision
 

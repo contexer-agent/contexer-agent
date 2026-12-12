@@ -19,6 +19,7 @@ Everything is optional; detection fills the gaps. Example::
 
     [gate]
     judged = "advisory"
+    flaky = "pass"               # or "fail"; unset: a flaky check passes a run and fails the merge gate in CI
 
     [checks]
     network_errors = "own-5xx"   # which requests `no_errors` counts: own-5xx, own-4xx-5xx, off
@@ -94,6 +95,9 @@ class GateSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     judged: Literal["advisory", "block"] = "advisory"
+    # A check that failed once and then passed on the same code: "pass" or "fail". Unset: it passes in
+    # `contexer run` and on a person's machine, and fails the merge gate in CI (gate/decision.py: flaky_policy).
+    flaky: Literal["pass", "fail"] | None = None
 
 
 class LimitSettings(BaseModel):

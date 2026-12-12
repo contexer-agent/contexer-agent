@@ -7,7 +7,7 @@ Turns verdicts into the outcome a merge gate acts on: `pass`, `fail`, `needs_act
 
 | File | What it holds |
 | --- | --- |
-| `decision.py` | `decide()`: contract outcomes in, a `GateDecision` out. `goal_not_proven()` for a goal compiled into checks that do not test it |
+| `decision.py` | `decide()`: contract outcomes in, a `GateDecision` out. `goal_not_proven()` for a goal compiled into checks that do not test it. `flaky_policy()`, `running_in_ci()` |
 | `models.py` | The result types: `ContractOutcome`, `GateDecision` (`reasons`, `flaky`, `caveats`), `RunResult` (saved as `result.json`) and the report rows |
 | `session.py` | `VerificationSession`: observe the running app, run each contract, decide. `ResetBeforeEach` puts the data back before each check |
 
@@ -30,6 +30,9 @@ Turns verdicts into the outcome a merge gate acts on: `pass`, `fail`, `needs_act
 - `reasons` are what to fix; the MCP server, the stop hook and repair prompts read them that way. Anything that
   does not set the outcome, such as a flaky pass, goes in `caveats`, never in `reasons`.
 - Model-judged criteria are advisory unless the policy says `block`.
+- A flaky check passes or fails by `[gate] flaky` (`decision.py: flaky_policy`). Unset: it passes a run and a
+  replay on a person's machine, and fails the merge gate in CI. It is named in `flaky` either way: with a
+  caveat where it passes, with a reason where it is what failed the gate (`flaky_fails`).
 - Changing an outcome or an exit code changes every CI that runs the gate: say it in the changelog.
 
 ## Tests

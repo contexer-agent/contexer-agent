@@ -12,6 +12,8 @@ from contexer.verification.models import VerificationResult
 
 GateOutcome = Literal["pass", "fail", "needs_action", "error"]
 JudgedPolicy = Literal["advisory", "block"]
+# What a check that failed once and then passed on the same code does to the gate ([gate] flaky).
+FlakyPolicy = Literal["pass", "fail"]
 
 EXIT_CODES: dict[GateOutcome, int] = {"pass": 0, "fail": 1, "needs_action": 2, "error": 3}
 
@@ -41,9 +43,11 @@ class GateDecision(BaseModel):
     # Checks of earlier contracts ("contract/check") that already failed before the run and fail now. They did
     # not count toward the outcome, and they are not proven. Only a run has a baseline to know this from.
     stale: list[str] = Field(default_factory=list)
-    # Checks ("contract/check") that failed once and then passed on the same code. They count as verified and
-    # change no outcome; each has a caveat, so the terminal, the report, the job summary and the status name it.
+    # Checks ("contract/check") that failed once and then passed on the same code. Under `[gate] flaky = "pass"`
+    # they count as verified and change no outcome; each has a caveat, so the terminal, the report, the job
+    # summary and the status name it. Under "fail" (`flaky_fails`) each counts as refuted and has a reason.
     flaky: list[str] = Field(default_factory=list)
+    flaky_fails: bool = False
     # What is true of a decision without having decided it: a flaky pass. Never in `reasons`, which say why the
     # outcome is what it is, and which the MCP server, the stop hook and a repair prompt read as what to fix.
     caveats: list[str] = Field(default_factory=list)
@@ -61,8 +65,9 @@ class GateDecision(BaseModel):
             "needs_action": "NEEDS ACTION",
             "error": "ERROR",
         }[self.outcome]
-        flaky = f" ({len(self.flaky)} flaky)" if self.flaky else ""  # among the verified ones
-        counts = f"{self.verified} verified{flaky}, {self.refuted} refuted, {self.unverified} unverified"
+        flaky = f" ({len(self.flaky)} flaky)" if self.flaky else ""  # among the verified ones, or the refuted ones
+        passed, failed = ("", flaky) if self.flaky_fails else (flaky, "")
+        counts = f"{self.verified} verified{passed}, {self.refuted} refuted{failed}, {self.unverified} unverified"
         if self.advisory:
             counts += f", {self.advisory} advisory"
         if self.stale:
