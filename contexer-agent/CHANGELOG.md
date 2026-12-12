@@ -7,6 +7,23 @@ refused, and `--resume --pr` asks for the checks to be approved again.
 
 ### Security
 
+- **The merge gate no longer passes a pull request that weakens its own checks.** In a pull request's CI job
+  (`GITHUB_BASE_REF` set), `contexer verify` and `contexer replay` compare the contracts and `contexer.toml`
+  with the base branch, fetching it when the checkout has none. A contract the base approved that the pull
+  request changed, deleted, made unreadable or left unapproved, and a changed key of `[checks]`, `[gate]`,
+  `[auth]` or `[app]`, is named and the result is **needs action (exit 2)** even when every check passes.
+  Before, this was a warning that a default one-commit checkout never produced. A base that cannot be read is
+  needs action too. `[gate] definition_changes = "warn"` relaxes it, and is read from the base branch only. A
+  new contract, and a base with no approved contract, are not held. **This changes an outcome and an exit code
+  in CI.**
+- **The stop hook keeps its state outside the project**, in `~/.contexer/hooks/<project hash>.json`. A
+  coding agent could write a passing `.contexer/hook-state.json` and stop with no replay; that file is now
+  ignored and said once.
+- **Route fixtures cannot leave the project or be a secret file, and a coding agent cannot change them
+  (#265).** A run reads routes from the `contexer.toml` its tamper guard keeps, and the guard keeps the fixture
+  files they name: adding a route or rewriting a fixture ends the run `tampered`. A route that cannot be used
+  stops the replay instead of letting the request reach the live service. The guard no longer writes a kept
+  file through a link that points out of the project.
 - **What a check saw is masked where the check result is made (#223).** Its value, the page's errors and
   outline, and the page as first loaded are masked for the `[auth]` values, the known keys and tokens, and
   key-shaped text. Before, they were masked only in the coding agent's prompt in `contexer run`. Every reader
@@ -49,6 +66,35 @@ refused, and `--resume --pr` asks for the checks to be approved again.
 
 ### Added
 
+- **Drafting reads the page a goal names in words, and says which pages it read (#256).** Beside the first
+  page and the paths a goal names, Contexer reads the page behind a link whose whole name is in the goal ("the
+  opportunities page" follows the link "Opportunities"). Code picks the link, not a model: same origin, a GET,
+  never a link that signs out or deletes, at most three pages. `contexer contract draft` and the approval of
+  `contexer run` print "Drafted from: ..." above the checks, or that they were drafted from the goal alone.
+  Content that only appears after an action (a search) is still not seen.
+- **A check that passes whatever the code does is flagged (#258).** Code reads each check for three shapes: it
+  only reads back what its own step typed or selected; its steps put a control back and only that control is
+  read; it expects only `no_errors`. A `flag:` line is shown in `contexer contract draft`, in the approval of
+  `contexer run` and in `contexer contract approve`. It does not block.
+- **Checks drafted without seeing the app are asked about twice (#267).** The approval says so first, and
+  `--yes` records the approval as not reviewed and drafted without the app; a pull request is held as a draft.
+- **A check that does not find its target names the closest elements the page has (#257)**: same role; a
+  placeholder, label, test id or visible text matching the name; or "nothing on the page is close". It is in
+  the evidence, the draft's replay before approval, `contexer runs show` and the repair prompt, capped and
+  masked like other evidence.
+- **`[[app.services]]`: Contexer starts the other processes an app needs (#264).** Each has a `name`, a `start`
+  command, an optional `cwd`, `env`, and a `port` or `ready_url` with a `ready_timeout`. Services start before
+  the app and stop after it on every way out, each as its own process tree, with a masked
+  `service-<name>.log` in the run folder. One that does not get ready ends `contexer run` before any coding
+  turn. `contexer doctor` lists them; `contexer doctor --start` starts everything once and loads the first page.
+- **`[checks.routes]`: requests the browser makes are answered from fixture files (#265).** A route is a host,
+  a path of the app's own API, or an address with stars; its fixture is a JSON file with `status`, `headers`
+  and `body`. A check a route answered is marked stubbed wherever the result is shown: it proves the app
+  against the fixture, not the live service. Calls the app's own server makes are not stubbed. There is no
+  `contexer record` yet.
+- **A `Time` line at the end of a run and in `contexer runs show`**, and `phases` in `run.json`: baseline,
+  coding turns, replays, review (#261).
+- **`[gate] flaky = "pass" | "fail"`** says whether a check that failed once and then passed counts.
 - **The live view of `contexer run` says who is working (#233).** There is one lane for each of the three that
   take part, always in the same place: `contexer` (guides and checks, never edits your code; when one of its
   own agents works, its name, its model and "reads only"), the coding agent by its own name and model (its
@@ -139,6 +185,12 @@ refused, and `--resume --pr` asks for the checks to be approved again.
 
 ### Changed
 
+- **In CI (`GITHUB_ACTIONS=true` or `CI` set), `contexer verify` and `contexer replay` fail on a flaky check
+  unless the project sets `[gate] flaky = "pass"`.** Outside CI and in `contexer run` a flaky check passes as
+  before unless `flaky = "fail"`. Flaky checks are named in every summary. **This changes an outcome in CI.**
+- Checks that all fail at the same missing target are replayed once each, not twice (#261).
+- A second run on an unchanged commit (clean working tree, same contracts and `contexer.toml`) does not replay
+  the earlier checks that passed there, and says so. `CONTEXER_NO_BASELINE_CACHE=1` turns this off (#261).
 - Contexer's own agents are told more of what code does with their answers (#247). A step the caller would
   discard (a move Triage may not take now) is sent back with the reason while a step is left, instead of
   reading "Accepted." An agent with tools and 8 steps or more is told when three steps are left, without
@@ -199,6 +251,8 @@ refused, and `--resume --pr` asks for the checks to be approved again.
 
 ### Fixed
 
+- **A draft on Azure or OpenAI no longer warns that the model "was unavailable" (#268).** Those providers
+  answer with the dated snapshot of the model asked for; that is now read as the same model.
 - **`contexer mcp` and `contexer hook stop` start faster (#236).** Each loaded every other command, and with
   them LangChain and LangGraph, before it could answer. Started by a coding agent, each now registers only
   itself, and the modules behind them import no model package. Measured on a laptop with 8 GB: `hook stop` in
