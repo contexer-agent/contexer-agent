@@ -319,6 +319,45 @@ uncaught exceptions. This text goes to the person and to the repair prompt.
   `GET /api/boom 500`, kept in `CheckResult.network_errors`. The agents'
   browser (`browser/tools.py`) and the first look at the app
   (`observer/playwright.py`) use the same rule.
+- Routes (`verification/routes.py`): `[checks.routes]` names requests and
+  the fixture file that answers each, through Playwright's `context.route`:
+  a host (`"api.search.example"`, any port unless one is written), a path of
+  the app's own address (`"/api/geo*"`), or an http address with stars
+  (`"https://maps.example/v2/**"`; `*` stays inside a path segment, `**` does
+  not). A name that would answer every request is refused. The first route
+  written that matches answers. A fixture is JSON, `{"status": 200,
+  "headers": {...}, "body": ...}`: `status` and `headers` may be left out, a
+  text `body` is sent as it is and any other JSON value as JSON. The routes
+  are installed in every context a check runs in, in the sign-in's, in the
+  first load a draft is made from (`observer/playwright.py`) and in the
+  agents' browser (`browser/tools.py`), before the first page opens.
+  - A fixture is a file inside the project (no `..`, no root, no drive; the
+    resolved file too, so a link out is refused), at most 5 MB, and never a
+    file that holds secrets (`secretfiles.is_secret_file`, asked of the path
+    as written and of the file it resolves to). It is read once, when the
+    replay is set up, and its content is never quoted in an error.
+  - A route that cannot be used stops the replay with an error decision
+    before any page opens (`VerificationSession.routes_error`), and
+    `contexer run` before the first coding turn: replaying without it would
+    send the request to the live service.
+  - A check that a route answered carries `CheckResult.stubbed`
+    (`api.search.example answered from tests/fixtures/search.json`; never the
+    request's query). It counts as verified and is weaker proof: the decision
+    lists it (`GateDecision.stubbed`) with a caveat, the headline counts it
+    (`3 verified (1 stubbed)`), and its row in `report.html`, the terminal,
+    the job summary, the MCP verdict and the end of a run's reason say it.
+  - Only the browser's requests are answered. A call the app's own server
+    makes to a third party never passes through the browser and is not
+    stubbed: point the server at a fake with `[app] env`, and start the fake
+    with `[[app.services]]`.
+  - A stub does not test the third party's CORS rules: unless the fixture
+    sets `access-control-allow-origin`, the answer allows the page that
+    asked, and a preflight is answered for it.
+  - In a run the routes come from the `contexer.toml` the guard keeps, and
+    the guard keeps the fixture files those routes name: a coding agent that
+    adds a route or rewrites a fixture ends the run `tampered`, and the file
+    is put back. `contexer record` (saving one replay's answers as fixtures)
+    is not built; fixtures are written by hand.
 - Evidence: a JPEG screenshot per check (quality 70); a trace only when
   `trace != "off"`, and never for a signed-in check or a check that names a
   `${NAME}` value unless `trace == "on"`. A trace records each action's
@@ -426,6 +465,47 @@ always stopped on exit.
   used.
 - The run loop restarts with a reinstall when an attempt (or a revert)
   changes `package.json` or a lockfile (`_DEPENDENCY_FILES`).
+
+### Services (`appserver/services.py`)
+
+`[[app.services]]` names the other processes an app needs while it runs (an
+API, a worker, a queue). `open_app` starts them in the order written, before
+the app, and stops them after it in reverse, on every way out: the end of the
+command, an app that did not start, an error, Ctrl+C. Every caller of
+`open_app` gets this (`run`, `verify`, `replay`, `test`, the issue flow, the
+MCP server, the stop hook, the benchmark).
+
+- Each service is a process tree of its own, started and ended as the dev
+  server's is (`procutil.spawn_tree`: a kill-on-close job object on Windows;
+  a session of its own and the watcher on POSIX), with `procutil.child_env`,
+  `PORT` when `port` is set, then the service's `env`. `{port}` in `start` is
+  its `port`. `cwd` is a folder inside the project: the words of the path are
+  checked when the file is read, and the resolved folder when the service
+  starts, so a link out of the project is refused.
+- Ready: `port` takes a connection, or `ready_url` (an address on this
+  machine) answers 200-399 or 400-403, polled every 0.25 s up to
+  `ready_timeout` (60 s). A port that already takes connections before the
+  start is an error: a worker left running by hand would be used by this run
+  and gone for the next.
+- A service that exits, or is not ready in time, raises `ServiceStartError`
+  (an `AppStartError`) with its name and its last log lines. Nothing is
+  started after it and the ones before it are stopped. `contexer run` asks
+  once, before the sign-in and the reset are tried and before the first coding
+  turn is paid for (`graph/nodes.py: _service_problem`), and ends as "needs
+  human" with the service's name: an app that does not start may be one the
+  first turn is to make, a service that does not start is a command the person
+  wrote.
+- Output goes to `service-<name>.log` beside `server.log`, masked line by
+  line as it is recorded (the `[auth]` values, the known keys, key-shaped
+  text), like the server log.
+- `RunningApp.ensure_running` starts a service again when it ended.
+- With `--url` the person runs the app and what it needs: no service is
+  started, and a status line says so.
+
+`contexer doctor` lists the services and says when a `cwd` is not there.
+`contexer doctor --start` starts the services and the app once, loads the
+first page and stops them (`cli/doctor_cli.py: start_findings`); it is opt-in
+because it installs missing dependencies and runs the project's commands.
 
 ### `[app] reset` (`appserver/reset.py`)
 
@@ -2189,7 +2269,7 @@ wants (`tests/test_guardrails.py`). The plan is in
 | Read secrets or Contexer's files | `read_file` and `grep` refuse paths outside the project, `.contexer/`, `.git/`, dependencies and `.env` files; the secrets the masker knows (see Masking above: the `[auth]` password, the known key variables, three key shapes) are masked in the task, in tool results and in transcripts |
 | Steer the coding agent through the fix prompt | `validated_brief`: files must exist inside the project, the cause and instruction are capped, and the prompt tells the coding agent what a model-written section may not ask for |
 | Plant instructions for later runs | Skills are capped (160 and 800 characters, 30 in the store) and `--no-skills` ignores them; the Intent agent cannot change the goal, writes at most 25 behaviours, and what it adds or rewrites is printed |
-| Redefine "done" or the command Contexer runs | The tamper guard covers `contracts/`, `intent/` and `contexer.toml`, after every turn and once more in `finalize`, after the app's own code ran; a change found either time ends the run `tampered`, with no hand-over. Every replay reads `contexer.toml` from the bytes the guard keeps (`graph/context.py: RunContext.config`), so the app's code cannot rewrite what a replay uses (`[checks] network_errors`, `[app] reset`, `[auth]`) between two checks. A resumed run compares those files with the hashes in its checkpoint and in the run's record outside the project (`~/.contexer/runs/`), and refuses to continue if one changed while it was stopped |
+| Redefine "done" or the command Contexer runs | The tamper guard covers `contracts/`, `intent/`, `contexer.toml` and the fixture files its `[checks.routes]` names, after every turn and once more in `finalize`, after the app's own code ran; a change found either time ends the run `tampered`, with no hand-over. Every replay reads `contexer.toml` from the bytes the guard keeps (`graph/context.py: RunContext.config`), so the app's code cannot rewrite what a replay uses (`[checks] network_errors`, `[app] reset`, `[auth]`) between two checks. A resumed run compares those files with the hashes in its checkpoint and in the run's record outside the project (`~/.contexer/runs/`), and refuses to continue if one changed while it was stopped |
 | Declare the work done | `graph/routing.py: settle`: a run ends `succeeded` only when the gate's decision, computed again from the replayed checks, is `pass`. Triage's moves do not include one that passes a run, and a move outside the legal list is replaced by the rules |
 
 Text from the app (page snapshots, project summaries, diffs, server logs,
@@ -2321,6 +2401,7 @@ report.html            self-contained report (inline CSS, screenshots as data UR
 result.json            the RunResult, without the page's HTML, text and base64 screenshot
 run.json               contexer run only: the whole RunOutcome (attempts, agent turns, diff, cost)
 server.log             the dev server's output
+service-<name>.log     what each [[app.services]] process printed, masked the same way
 checks/<contract>/     per-check screenshots (and traces when kept)
 attempt-<n>/           contexer run: the same, per attempt (plus run-result.json, and prompt.md:
                        what the coding agent was sent, secrets masked; it can quote the app's pages)
@@ -2826,12 +2907,16 @@ provider's bare error.
 | `[app] env` | `{}` | Extra environment for the app |
 | `[app] reset` | none | Command run before every check; `{url}`, `{port}` |
 | `[app.data] <name>` | none | Command run instead of the reset before a check that says `"data": "<name>"`; `{url}`, `{port}`. Names: lower case letters, digits, dashes |
+| `[[app.services]] name`, `start` | — | Another process the app needs, started before the app and stopped after it. `name`: lower case letters, digits, `-`, `_` (its log is `service-<name>.log`). `start`: the command; `{port}` is its `port` |
+| `[[app.services]] port`, `ready_url` | one is required | What says the service is ready: the port takes a connection, or the address (on this machine) answers. `port` is also passed as `PORT` |
+| `[[app.services]] cwd`, `env`, `ready_timeout` | the project, `{}`, 60 | A folder inside the project to start it in; extra environment; seconds to wait until it is ready |
 | `[auth] url` | `/` | Where sign-in starts |
 | `[auth] steps`, `expect` | — | Sign-in steps and proof, in the check language |
 | `[compiler] provider`, `model` | from setup / keys | Drafting model; any catalog id |
 | `[gate] judged` | `advisory` | `block`: a criterion with no check stops the gate (needs action) instead of being advice; read by `run`, `verify` and `replay` |
 | `[gate] definition_changes` | `block` | What `verify` and `replay` do in a pull request's CI job (`GITHUB_BASE_REF` is set) when the pull request changed a contract its base approved, or `[checks]`, `[gate]`, `[auth]` or `[app]`: `block` names each change and ends needs action (exit 2); `warn` names them and lets the checks decide. Read from the base branch's `contexer.toml` only, never from the pull request's own copy (`gate/definition.py`) |
 | `[checks] network_errors` | `own-5xx` | Which requests `no_errors` counts. `own-5xx`: a 5xx answer, or a request that failed outright, from the app's own server (its host, on any port), and a 4xx for its own script or stylesheet. `own-4xx-5xx`: every 4xx answer from it too, for an app that never answers 4xx on purpose. `off`: no request. Another origin, and a request the browser cancelled, never count. Read by every replay and by the agents of `contexer test` ([proving checks](#6-proving-checks-in-a-browser)) |
+| `[checks.routes] "<host, path or address>"` | none | The fixture file, inside the project, that answers the browser's requests to it: JSON with `status`, `headers` and `body`. A check that was answered this way says so and is weaker proof. Requests the app's server makes are not answered ([proving checks](#6-proving-checks-in-a-browser)) |
 | `[agent] name` | `claude-code` | `claude-code`, `codex`, `opencode`, `scripted` |
 | `[agent] model` | agent default | Agent model (`provider/model` for OpenCode) |
 | `[agent] max_attempts` | 3 | Attempts the coding agent gets: the first build and each repair after it |

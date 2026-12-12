@@ -413,8 +413,11 @@ async def run_test(
             on_app_started(app)
             result.app_url = app.url
             term.fields(console, [("App", f"{escape(app.url)} [dim]({app.kind})[/]")])
-            state = await session.signed_in_state(app)
-            if session.sign_in_error is not None:
+            # A route that cannot be used: nothing is opened without it, or the request would go to the live service.
+            state = await session.signed_in_state(app) if session.routes_error is None else None
+            if session.routes_error is not None:
+                result.error = session.routes_error
+            elif session.sign_in_error is not None:
                 result.error = f"Could not sign in with the [auth] flow in contexer.toml: {session.sign_in_error}"
             else:
                 job = _Job(project, run, session, app, state, console, result, budget or Budget(DEFAULT_MAX_TOKENS), use_skills)
@@ -463,7 +466,12 @@ class _Job:
     def _runner(self) -> CheckRunner:
         """A runner for a replay of this project: its files to upload, `[checks] network_errors`, [auth] values to mask."""
         session = self.session
-        return CheckRunner(project_root=self.project, network_errors=session.network_errors, secrets=session.verifier.runner.secrets)
+        return CheckRunner(
+            project_root=self.project,
+            network_errors=session.network_errors,
+            secrets=session.verifier.runner.secrets,
+            routes=session.routes,
+        )
 
     async def run(
         self,
@@ -511,6 +519,7 @@ class _Job:
             reset=self.reset,
             timeout_scale=self.scale,
             network_errors=self.session.network_errors,
+            routes=self.session.routes,
         )
         try:
             await browser.start()

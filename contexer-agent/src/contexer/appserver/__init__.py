@@ -4,6 +4,6 @@
 a static site (served by Contexer), or a dev server Contexer starts itself.
 """
 
-from contexer.appserver.app import AppStartError, RunningApp, open_app
+from contexer.appserver.app import AppStartError, RunningApp, ServiceStartError, open_app
 
-__all__ = ["AppStartError", "RunningApp", "open_app"]
+__all__ = ["AppStartError", "RunningApp", "ServiceStartError", "open_app"]

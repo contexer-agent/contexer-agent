@@ -12,6 +12,7 @@ Replays checks in a real browser and holds the check language. Group: Proof
 | `runner.py` | `CheckRunner`: runs a check in a fresh Chromium context against the live app, with sign-in, dialogs and uploads |
 | `verifier.py` | `Verifier`: runs the criteria of one goal and judges the ones no check covers |
 | `access.py` | The signed-out access probe: `GET` reads the signed-in pages make, asked again with no session |
+| `routes.py` | `[checks.routes]`: `load_routes`, `install_routes` answer the browser's requests from fixture files |
 | `uploads.py` | The file an `upload` step may set: a small file inside the project, read once |
 
 ## Inputs
@@ -37,6 +38,8 @@ Replays checks in a real browser and holds the check language. Group: Proof
   value is traced only with `--trace on`.
 - An `upload` value is a path inside the project and nothing else, whoever wrote the check: never a secret
   file (`secretfiles.py`), local data or a file git ignores (`checkpoint/shadow.py: left_out`, `ignored_by_git`).
+- A route's fixture is inside the project and never a secret file; a route that cannot be used refuses the
+  replay; a check a route answered says so (`CheckResult.stubbed`): weaker proof.
 - The access probe sends `GET` only, only to the app's own address, and keeps no answer body. It is advice and
   never changes a verdict.
 - Every browser start and close has a time limit (`browser/launch.py`): no wait without one.
@@ -45,5 +48,5 @@ Replays checks in a real browser and holds the check language. Group: Proof
 
 `tests/test_checks.py`, `tests/test_check_runner.py`, `tests/test_verifier.py`, `tests/test_access_probe.py`,
 `tests/test_auth.py`, `tests/test_dialogs.py`, `tests/test_upload_step.py`, `tests/test_runner_evidence.py`,
-`tests/test_check_evidence_masked.py`.
+`tests/test_check_evidence_masked.py`, `tests/test_check_routes.py`.
 Reference: `docs/architecture.md` (the check language, proving checks in a browser).

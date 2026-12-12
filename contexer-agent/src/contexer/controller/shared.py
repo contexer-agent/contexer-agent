@@ -7,7 +7,7 @@ from pathlib import Path
 
 from contexer import __version__
 from contexer.agents.base import AgentTurn
-from contexer.config.project import CONFIG_FILE
+from contexer.config.project import CONFIG_FILE, ProjectConfigError, parse_project_config
 from contexer.contract import Contract
 from contexer.contract.store import CONTEXER_DIR, CONTRACTS_DIR
 from contexer.controller.models import RunOutcome
@@ -26,6 +26,7 @@ from contexer.gate.models import (
 )
 from contexer.intent.store import INTENT_DIR
 from contexer.skills.store import SKILLS_DIR
+from contexer.verification.routes import RouteRefused, fixture_file, fixture_paths
 
 DEPENDENCY_FILES = {"package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb"}
 
@@ -105,6 +106,11 @@ class ContractGuard:
     ``contexer.toml``. An agent that could rewrite the first two could make any work pass; one that
     could write ``contexer.toml`` could choose the command Contexer runs to start or reset the app.
 
+    The fixture files ``[checks.routes]`` answers requests from are kept with them (#265): a check that
+    expects what a service answers passes when the answer is rewritten to fit. Which files those are is read
+    from the ``contexer.toml`` that was kept, never from the one on disk, so a route an agent adds cannot
+    name a file for the guard to put back or remove.
+
     The project's skills (advice the Tester reads on a later run) are put back the same way, so an agent
     cannot leave instructions there. They are kept apart from ``saved``: ``saved`` is what a resume compares
     with the checkpoint, and ``contexer test`` may save a skill while a run is stopped.
@@ -121,21 +127,48 @@ class ContractGuard:
             return {}
         return {f"{CONTEXER_DIR}/{folder}/{p.name}": p.read_bytes() for p in sorted(root.glob(pattern)) if p.is_file()}
 
-    def _read(self) -> dict[str, bytes]:
+    def _read(self, kept_config: bytes | None = None) -> dict[str, bytes]:
+        """The files as they are now. ``kept_config``: the ``contexer.toml`` whose routes say which fixtures to read."""
         files: dict[str, bytes] = {}
         for folder, pattern in ((CONTRACTS_DIR, "*.json"), (INTENT_DIR, "*")):
             files.update(self._folder(folder, pattern))
         config = self.base / CONFIG_FILE
         if config.is_file():
             files[CONFIG_FILE] = config.read_bytes()
+        files.update(self._fixtures(files.get(CONFIG_FILE) if kept_config is None else kept_config))
         return files
 
+    def _fixtures(self, config: bytes | None) -> dict[str, bytes]:
+        """The fixture files the routes of ``config`` name, by their path in the project; one that may not be read is left out."""
+        try:
+            routes = parse_project_config(config, self.base / CONFIG_FILE).checks.routes
+        except ProjectConfigError:
+            return {}
+        found: dict[str, bytes] = {}
+        for path in fixture_paths(routes):
+            try:
+                found[path] = fixture_file(self.base, path).read_bytes()
+            except (RouteRefused, OSError):
+                continue  # the replay refuses it and says why (verification/routes.py)
+        return found
+
     def restore_if_changed(self) -> list[str]:
-        current = {**self._read(), **self._folder(SKILLS_DIR, "*.md")}
+        # The fixtures of the routes that were kept: when the file on disk names others, those are not this guard's.
+        kept = self.saved.get(CONFIG_FILE)
+        current = {**self._read(kept if kept is not None else b""), **self._folder(SKILLS_DIR, "*.md")}
         saved = {**self.saved, **self.skills}
         touched = sorted(name for name in set(current) | set(saved) if current.get(name) != saved.get(name))
+        root = self.base.resolve()
         for name in touched:
             path = self.base / name
+            try:
+                inside = path.parent.resolve().is_relative_to(root)
+            except OSError:
+                inside = False
+            if not inside:
+                continue  # its folder is now a link out of the project: reported, and never written through
+            if path.is_symlink():
+                path.unlink()  # put the file back, not what a link in its place points at
             if name in saved:
                 path.parent.mkdir(parents=True, exist_ok=True)  # the whole folder may have been deleted
                 path.write_bytes(saved[name])

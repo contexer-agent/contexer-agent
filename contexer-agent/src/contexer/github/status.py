@@ -136,6 +136,8 @@ def step_summary(result: RunResult) -> str:
             how = "proven" if r.proven else ("LLM-judged" if r.method == "judgment" else "heuristic")
             if r.passed and r.check_result is not None and r.check_result.flaky:
                 mark, how = "⚠️", "proven, flaky"
+            if r.passed and r.check_result is not None and r.check_result.stubbed:
+                how += ", stubbed"  # answered from a fixture file, not by the live service
             lines.append(f"| {mark} | `{r.criterion_id}` {_md(r.description)} | {how} | {_md(r.evidence)[:160]} |")
         lines.append("")
     lines.append("Full evidence (screenshots, traces, expected vs actual) is in the `contexer-report` artifact.")

@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import difflib
 import os
+import re
 import tomllib
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -60,6 +61,99 @@ from contexer.verification.checks import (
 CONFIG_FILE = "contexer.toml"
 
 
+_SERVICE_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,39}")
+_THIS_MACHINE = ("127.0.0.1", "localhost", "::1")
+
+
+def path_inside_project(value: str, what: str) -> str:
+    """``value`` as a path written to stay inside the project, or ValueError: relative, forward slashes, no ``..``.
+
+    Only the words of the path are judged here, where no project folder is known. Where the file or folder is
+    opened, the path is resolved and checked again, so a link out of the project is refused too.
+    """
+    path = value.strip()
+    parts = path.split("/")
+    if not path or path.startswith("/") or "\\" in path or ":" in path or ".." in parts:
+        raise ValueError(
+            f"{what} must be inside the project: a path relative to it, written with forward slashes, with no '..', drive or root"
+        )
+    return path
+
+
+class ServiceSettings(BaseModel):
+    """Another process the app needs while it runs: an API, a worker, a queue.
+
+    ```toml
+    [[app.services]]
+    name = "worker"                          # names it in messages and in its log: service-worker.log
+    start = "npx wrangler dev --local --port {port}"   # {port} is `port` below
+    cwd = "worker"                           # optional: a folder inside the project
+    port = 8787                              # ready when this port takes a connection, or
+    ready_url = "http://127.0.0.1:8787/health"   # ready when this address answers (on this machine)
+    ready_timeout = 60                       # seconds; default 60
+    env = { MODE = "test" }
+    ```
+
+    Services are started in the order written, before the app, and stopped after it. One that does not get
+    ready ends the command, and a run before any coding turn, with its name (``appserver/services.py``).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    start: str
+    cwd: str | None = None
+    port: int | None = Field(default=None, ge=1, le=65535)
+    ready_url: str | None = None
+    ready_timeout: float = Field(default=60.0, gt=0)
+    env: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("name")
+    @classmethod
+    def _names_a_log(cls, value: str) -> str:
+        if not _SERVICE_NAME.fullmatch(value):
+            raise ValueError(
+                "a service's name is 1 to 40 lowercase letters, digits, '-' or '_', starting with a letter or a digit "
+                "(its log is service-<name>.log in the run folder)"
+            )
+        return value
+
+    @field_validator("start")
+    @classmethod
+    def _has_a_command(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("start has no command: give the command that starts this service")
+        return value.strip()
+
+    @field_validator("cwd")
+    @classmethod
+    def _folder_in_the_project(cls, value: str | None) -> str | None:
+        return None if value is None else path_inside_project(value, "a service's cwd")
+
+    @field_validator("ready_url")
+    @classmethod
+    def _on_this_machine(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        from urllib.parse import urlsplit
+
+        address = urlsplit(value.strip())
+        if address.scheme not in ("http", "https") or (address.hostname or "") not in _THIS_MACHINE:
+            raise ValueError(
+                "ready_url must be an http address on this machine (127.0.0.1 or localhost): Contexer waits for the "
+                "service it started, not for one that runs somewhere else"
+            )
+        return value.strip()
+
+    @model_validator(mode="after")
+    def _says_when_it_is_ready(self) -> ServiceSettings:
+        if self.port is None and self.ready_url is None:
+            raise ValueError(
+                "set port or ready_url: without one nothing says when the service is ready, and the app would be started before it"
+            )
+        return self
+
+
 class AppSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -79,6 +173,17 @@ class AppSettings(BaseModel):
     # More starting data, by name: `[app.data] no-reports = "npm run db:empty"`. A check that says
     # `"data": "no-reports"` starts from that command instead of `reset`. {url} and {port} are filled in.
     data: dict[str, str] = Field(default_factory=dict)
+    # `[[app.services]]`: the other processes the app needs, started before it and stopped after it.
+    services: list[ServiceSettings] = Field(default_factory=list)
+
+    @field_validator("services")
+    @classmethod
+    def _one_name_each(cls, value: list[ServiceSettings]) -> list[ServiceSettings]:
+        names = [service.name for service in value]
+        twice = sorted({name for name in names if names.count(name) > 1})
+        if twice:
+            raise ValueError(f"two services are named \"{twice[0]}\": each [[app.services]] needs its own name")
+        return value
 
     @field_validator("data")
     @classmethod
@@ -339,13 +444,52 @@ class ReviewSettings(BaseModel):
         return value
 
 
+RouteKind = Literal["host", "path", "url"]
+_ROUTE_HOST = re.compile(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::\d{1,5})?", re.IGNORECASE)
+_ROUTE_FORMS = (
+    "a route is a host (api.example.com), a path of the app's own API (/api/search*), "
+    "or an http address with stars (https://api.example.com/v1/**)"
+)
+
+
+def route_kind(pattern: str) -> RouteKind:
+    """Which requests a ``[checks.routes]`` name stands for, or ValueError: a host, a path of the app, or an address."""
+    if any(ch.isspace() for ch in pattern):
+        raise ValueError(f'"{pattern}" is not a host or an address: {_ROUTE_FORMS}')
+    if pattern and not pattern.replace("*", "").replace("/", ""):
+        # `*`, `**`, `/**`: the page itself would be answered from the file.
+        raise ValueError(f'"{pattern}" would answer every request, the app\'s own pages included: {_ROUTE_FORMS}')
+    if pattern.startswith("/"):
+        return "path"
+    if "://" in pattern:
+        scheme, _, rest = pattern.partition("://")
+        host = rest.split("/", 1)[0]
+        if scheme.lower() not in ("http", "https"):
+            raise ValueError(f'"{pattern}" is not an http or https address: {_ROUTE_FORMS}')
+        if not host.replace("*", "").replace(".", ""):
+            raise ValueError(f'"{pattern}" would answer every request to every host: name the host')
+        return "url"
+    if not _ROUTE_HOST.fullmatch(pattern):
+        raise ValueError(f'"{pattern}" is not a host or an address: {_ROUTE_FORMS}')
+    return "host"
+
+
 class ChecksSettings(BaseModel):
-    """How a check judges what the browser saw.
+    """How a check judges what the browser saw, and which of its requests are answered from a file.
 
     ```toml
     [checks]
     network_errors = "own-4xx-5xx"   # default "own-5xx"; "off" counts no request
+
+    [checks.routes]                  # a request of the browser, answered from a fixture file in the project
+    "api.search.example" = "tests/fixtures/search.json"          # every request to that host
+    "/api/geo*" = "tests/fixtures/geo.json"                      # a path of the app's own API
+    "https://maps.example/v2/**" = "tests/fixtures/tiles.json"   # an address; * stays in a segment, ** does not
     ```
+
+    ``routes``: each fixture is JSON, ``{"status": 200, "headers": {...}, "body": ...}``, inside the project and
+    never a file that holds secrets (``verification/routes.py`` reads it and has the rules). Only requests the
+    browser makes are answered. A check that a route answered says so: it is weaker proof.
 
     ``network_errors`` says which requests ``no_errors`` counts. ``own-5xx``: a 5xx answer, or a request that
     failed outright, from the app's own server (its host, on any port), and a 4xx for its own script or
@@ -356,6 +500,19 @@ class ChecksSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     network_errors: NetworkErrors = DEFAULT_NETWORK_ERRORS
+    routes: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("routes")
+    @classmethod
+    def _answers_from_the_project(cls, value: dict[str, str]) -> dict[str, str]:
+        from contexer.secretfiles import is_secret_file
+
+        for pattern, fixture in value.items():
+            route_kind(pattern)
+            path = path_inside_project(fixture, f'the fixture of "{pattern}"')
+            if is_secret_file(path):
+                raise ValueError(f'the fixture of "{pattern}" is a file that holds secrets; a route may not answer with one')
+        return {pattern: fixture.strip() for pattern, fixture in value.items()}
 
 
 class HookSettings(BaseModel):

@@ -87,7 +87,8 @@ def _caveats(state: LoopState, attempts: list[Attempt], best: int | None, turn_t
       stopped turn whose checks failed, and that a later repair turn completed, is not held against the
       run: the agent ended a turn on that work by its own account;
     * a project command the review could not finish, or could not run (``crew/reviewer.py: command_caveats``);
-    * a check that counts as passed in the attempt that stands but failed once on the same files (flaky, REL-20).
+    * a check that counts as passed in the attempt that stands but failed once on the same files (flaky, REL-20);
+    * a check that passed in the attempt that stands with a request answered from a fixture (``[checks.routes]``, #265).
     """
     handed = {best, state.get("review_passed")}
     said = [
@@ -97,7 +98,30 @@ def _caveats(state: LoopState, attempts: list[Attempt], best: int | None, turn_t
         for a in attempts
         if a.n in handed and (a.agent.status == "timeout" or a.agent.stopped_early)
     ]
-    return said + command_caveats([CommandRun.model_validate(ran) for ran in state.get("review_commands", [])]) + _flaky_caveats(attempts, best)
+    return said + command_caveats([CommandRun.model_validate(ran) for ran in state.get("review_commands", [])]) + _flaky_caveats(attempts, best) + _stubbed_caveats(attempts, best)
+
+
+def _stubbed_caveats(attempts: list[Attempt], best: int | None) -> list[str]:
+    """A sentence naming the checks of the attempt that stands that passed with a request answered from a fixture."""
+    kept = next((a for a in attempts if a.n == best), None)
+    if kept is None or not kept.result_dir:
+        return []
+    try:
+        result = RunResult.model_validate_json((Path(kept.result_dir) / "run-result.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    stubbed: dict[str, list[str]] = {}
+    for outcome in result.contracts:
+        for r in outcome.verification.criteria_results if outcome.verification else []:
+            if r.passed and r.check_result is not None and r.check_result.stubbed:
+                stubbed[f"{outcome.contract.id}/{r.criterion_id}"] = r.check_result.stubbed
+    if not stubbed:
+        return []
+    routes = ", ".join(dict.fromkeys(said for found in stubbed.values() for said in found))
+    return [
+        f"{', '.join(sorted(stubbed))} passed with stubbed responses ({routes}), so {'it proves' if len(stubbed) == 1 else 'they prove'} "
+        "the app against the fixture and not against the live service."
+    ]
 
 
 def _flaky_caveats(attempts: list[Attempt], best: int | None) -> list[str]:

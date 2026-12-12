@@ -497,6 +497,10 @@ class CheckResult(BaseModel):
     uploads: list[str] = Field(default_factory=list)
     # Every step whose target matched more than one element the person can see, and which one was used.
     ambiguous: list[str] = Field(default_factory=list)
+    # Every route of `[checks.routes]` that answered a request of this check from a fixture file, as
+    # "api.example.com answered from tests/fixtures/search.json". A check with one is weaker proof: it shows the
+    # app against the fixture, not against the live service, and every reader of the result is told (#265).
+    stubbed: list[str] = Field(default_factory=list)
     duration_seconds: float = 0.0
     # Evidence files, when the runner was given an artifacts directory.
     screenshot: str | None = None
@@ -528,11 +532,22 @@ class CheckResult(BaseModel):
             proven = "Executed in browser: " + "; ".join(o.description for o in self.outcomes)
             if self.uploads:
                 proven += f"; uploaded {', '.join(self.uploads)}"
+            if self.stubbed:
+                proven += f" (with stubbed responses, not the live service: {', '.join(self.stubbed)})"
             if self.flaky:
                 return f"{proven} (flaky: the first replay failed, the second passed. First: {self.first_failure})"
             return proven
         failed = [o for o in self.outcomes if not o.passed]
         return "; ".join(f"expected {o.description}, got {o.actual}" for o in failed)
+
+    def stubbed_line(self) -> str:
+        """For a check a route answered, one line that says so and what that proves; '' for any other check."""
+        if not self.stubbed:
+            return ""
+        return (
+            f"Ran with stubbed responses ({', '.join(self.stubbed)}): it proves the app against the fixture, "
+            "not against the live service."
+        )
 
     def flaky_line(self) -> str:
         """For a flaky check, one line that says so and what it saw when it failed; '' for any other check."""
@@ -585,6 +600,8 @@ class CheckResult(BaseModel):
         for said in self.ambiguous[:3]:
             # A check that failed after acting on one of several look-alikes may have acted on the wrong one.
             lines.append(f"  {said}")
+        if self.stubbed:
+            lines.append(f"  answered from a fixture, not by the live service: {', '.join(self.stubbed)}")
         if self.redirect:
             # The one-line summary said this and the report did not, so the agent was never told.
             moved = f"  the app sent the browser {self.redirect} before the check did anything there"

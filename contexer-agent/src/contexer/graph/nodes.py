@@ -29,7 +29,7 @@ from typing import Any
 from langgraph.types import interrupt
 
 from contexer.agents.base import AgentTurn
-from contexer.appserver import AppStartError, open_app
+from contexer.appserver import AppStartError, ServiceStartError, open_app
 from contexer.appserver.reset import starting_data
 from contexer.checkpoint.outside import changed as changed_outside
 from contexer.checkpoint.outside import fingerprint, outside_line
@@ -1185,12 +1185,49 @@ def _start_app(ctx: RunContext, changed: list[str]) -> str | None:
     except AppStartError as exc:
         ctx.event("app", f"The app did not start: {exc}")
         ctx.app_error = str(exc)
+        ctx.service_error = str(exc) if isinstance(exc, ServiceStartError) else ""
         return f"{exc}\n{exc.log_tail}".strip()
     except Exception as exc:  # restart failures (DevServerError) carry the install/server log
         ctx.event("app", f"The app did not restart: {exc}")
         return f"{exc}\n{getattr(exc, 'log_tail', '')}".strip()
-    ctx.app_error = ""
+    ctx.app_error = ctx.service_error = ""
     return None
+
+
+def _service_problem(ctx: RunContext) -> str | None:
+    """Why a service the app needs (``[[app.services]]``) is not running, or None. Asked before anything is spent.
+
+    An app that does not start may be one the first coding turn is to make, so a run goes on without it. A
+    service that does not get ready is not that: it is a command the person wrote, no coding turn is asked to
+    repair it, and every check would fail for want of it with errors that look like bugs in the app (#264).
+    The start is tried once: a service that was not ready is not waited for again.
+    """
+    config = ctx.config()
+    if ctx.url or config is None or not config.app.services:
+        return None
+    if ctx.app is None and not ctx.service_error:
+        _start_app(ctx, [])
+    if not ctx.service_error:
+        return None
+    return (
+        f"{ctx.service_error.rstrip('.')}. Nothing was built and nothing was spent on the coding agent. What the service "
+        "printed is in its service-<name>.log in the run folder. Fix its start command, or its port, ready_url or "
+        "ready_timeout, in contexer.toml, then run again."
+    )
+
+
+def _routes_problem(ctx: RunContext) -> str | None:
+    """Why a route of ``[checks.routes]`` cannot be used, or None. No replay runs without it, whatever is built (#265)."""
+    config = ctx.config()
+    if config is None or not config.checks.routes:
+        return None
+    problem = VerificationSession(ctx.project, ctx.run, config=config).routes_error
+    if problem is None:
+        return None
+    return (
+        f"{problem.rstrip('.')}. Nothing was built and nothing was spent on the coding agent. Without the route the "
+        "request would go to the live service, so no check is replayed. Fix the route or its fixture file, then run again."
+    )
 
 
 _HOW_TO_START = "say how to start the app with `[app] start` in contexer.toml, or run Contexer in the app's folder"
@@ -1232,8 +1269,8 @@ def _no_check_tests_the_goal(ctx: RunContext, parts: list[str], state: LoopState
 
 
 async def _before_spending_problem(ctx: RunContext) -> str | None:
-    """Why the run cannot check anything whatever the coding agent does, or None: the sign-in, then the reset."""
-    return await _sign_in_problem(ctx) or await _reset_problem(ctx)
+    """Why the run cannot check anything whatever the coding agent does, or None: a service, the sign-in, then the reset."""
+    return _service_problem(ctx) or _routes_problem(ctx) or await _sign_in_problem(ctx) or await _reset_problem(ctx)
 
 
 async def _reset_problem(ctx: RunContext) -> str | None:

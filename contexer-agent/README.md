@@ -257,6 +257,16 @@ reset = "npm run db:reset"               # before every check (see below); {url}
 [app.data]                               # other starting data, by name, for a check that says "data": "no-reports"
 no-reports = "npm run db:empty"
 
+[[app.services]]                         # another process the app needs: started before it, stopped after it
+name = "worker"
+start = "npx wrangler dev --local --port {port}"
+cwd = "worker"                           # optional: a folder inside the project
+port = 8787                              # ready when the port takes a connection, or: ready_url = "http://127.0.0.1:8787/health"
+ready_timeout = 60
+
+[checks.routes]                          # a request the browser makes, answered from a fixture file in the project
+"api.search.example" = "tests/fixtures/search.json"   # a host; or a path of the app ("/api/geo*"), or an address with stars
+
 [auth]                                   # sign in before checks (see below)
 url = "/login"
 steps = [
