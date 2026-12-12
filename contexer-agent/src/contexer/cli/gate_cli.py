@@ -35,7 +35,7 @@ from contexer.gate import GateDecision, RunResult
 from contexer.gate.decision import goal_not_proven
 from contexer.gate.session import VerificationSession
 from contexer.integrations.replay import probe as probe_access
-from contexer.llm.base import LLMProvider
+from contexer.llm.base import LLMProvider, same_model
 from contexer.verification.access import AccessReport
 from contexer.verification.runner import CheckRunner
 from contexer.verification.verifier import Verifier
@@ -423,7 +423,7 @@ def print_drafted_by(console: Console, analyzer: GoalAnalyzer) -> None:
     served = analyzer.drafted_by
     if not served:
         return
-    if asked and served != asked:
+    if asked and not same_model(asked, served):
         term.note(
             console,
             "warn",
