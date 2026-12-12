@@ -402,6 +402,8 @@ def print_draft_preview(console: Console, result: RunResult | None) -> None:
         for r in failing:
             detail = r.check_result.summary() if r.check_result else r.evidence
             console.print(f"      [dim]{escape(r.criterion_id)}: {escape(detail[:160])}[/]")
+            if r.check_result is not None and r.check_result.near:  # what the page has instead of the target (#257)
+                console.print(f"        [dim]{escape(r.check_result.near)}[/]")
     if blocked:
         console.print(
             f"  {term.mark('open')} {len(blocked)} could not run [dim]· the element is not there yet, "
@@ -410,6 +412,8 @@ def print_draft_preview(console: Console, result: RunResult | None) -> None:
         for r in blocked:
             step = r.check_result.failed_step if r.check_result and r.check_result.failed_step else r.evidence
             console.print(f"      [dim]{escape(r.criterion_id)}: {escape(step[:160])}[/]")
+            if r.check_result is not None and r.check_result.near:  # what the page has instead of the target (#257)
+                console.print(f"        [dim]{escape(r.check_result.near)}[/]")
     if passing and not failing and not blocked:
         console.print(
             f"  {term.mark('warn')} Every check already passes. [dim]If the goal asks for new behaviour, "

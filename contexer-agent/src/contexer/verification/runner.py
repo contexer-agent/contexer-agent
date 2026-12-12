@@ -35,6 +35,7 @@ from contexer.verification.checks import (
     request_parts,
     secret_allowed,
 )
+from contexer.verification.near import describe_missing
 from contexer.verification.uploads import Upload, UploadRefused, read_upload, upload_file
 
 if TYPE_CHECKING:
@@ -429,6 +430,7 @@ class CheckRunner:
             failed_step: str | None = None,
             ui_at_failure: str | None = None,
             blocked: bool | None = None,
+            missing: tuple[str, str] = ("", ""),
         ) -> CheckResult:
             moved = ("", "") if passed or page is None or acted else _redirect(opened, page.url, url, check, signed_in)
             return CheckResult(
@@ -440,6 +442,8 @@ class CheckRunner:
                 ui_at_failure=ui_at_failure or "",
                 redirect=moved[0],
                 redirect_advice=moved[1],
+                missing_target=missing[0],
+                near=missing[1],
                 page_errors=list(page_errors),
                 console_errors=list(console_errors),
                 network_errors=list(network_errors),
@@ -531,7 +535,9 @@ class CheckRunner:
                     if not await _any_visible(target, await target.count()):
                         # The target is not on the page: either the feature is
                         # missing or the check named it differently. Inconclusive.
-                        return finish(False, failed_step=failed, ui_at_failure=ui), page
+                        # What it has instead, found in code: the closest elements by role and by name (#257).
+                        absent = (step.target.describe(), await describe_missing(page, step.target))
+                        return finish(False, failed_step=failed, ui_at_failure=ui, missing=absent), page
                     # The target was there and the action did not take effect
                     # (state did not change, element disabled or covered): that
                     # is observed behaviour, not a lookup problem.
@@ -567,7 +573,7 @@ class CheckRunner:
                     )
 
             ordered = [outcomes[i] for i in range(len(check.expect))]
-            return finish(all(o.passed for o in ordered), ordered), page
+            return finish(all(o.passed for o in ordered), ordered, missing=await _first_missing(page, check, ordered)), page
         except Exception as exc:
             logger.debug("Check %s aborted: %s", criterion_id, exc)
             return finish(False, failed_step=f"check execution ({_short(exc)})"), page
@@ -845,6 +851,14 @@ async def _set_files(page: Page, loc: PWLocator, found: Upload, timeout: float) 
     except Exception as exc:
         raise NoFileInput("the target is not a file input, and clicking it opened no file chooser") from exc
     await chooser.set_files(payload, timeout=timeout)
+
+
+async def _first_missing(page: Page, check: Check, outcomes: list[ExpectationOutcome]) -> tuple[str, str]:
+    """The first expectation that failed because its target is not on the page: the target, and what the page has instead."""
+    for exp, outcome in zip(check.expect, outcomes, strict=True):
+        if not outcome.passed and outcome.actual == _MISSING and exp.target is not None:
+            return exp.target.describe(), await describe_missing(page, exp.target)
+    return "", ""
 
 
 async def _any_visible(loc: PWLocator, count: int) -> bool:

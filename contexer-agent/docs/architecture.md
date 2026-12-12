@@ -300,6 +300,24 @@ uncaught exceptions. This text goes to the person and to the repair prompt.
   A missing or hidden target makes the check `blocked` with an ARIA snapshot
   of what the page offered; a target that was there but did not respond is
   a refutation.
+- A target that is not on the page, in a step or in an expectation, is
+  reported with the closest elements the page does have
+  (`verification/near.py`, `CheckResult.missing_target` and `near`):
+  `no field labelled "Search" on the page; closest: a textbox with
+  placeholder "Search role, skill, ..."`, or `nothing on the page is close`.
+  Close means, compared in code with no model: the same role, or a name,
+  label, placeholder, test id or visible text that is the wanted name but
+  for case and spacing, contains it or is contained in it, is spelt nearly
+  like it, or shares a word with it. An element that is there and not shown
+  says `(not visible)`. The line is in the check's evidence (`result.json`,
+  `report.html`, `verify`), under a draft's replay before approval, in
+  `contexer runs show` for the last attempt, and in the repair prompt. It
+  is text from the page: at most three elements, each one line of at most
+  60 characters, no field's value, masked like the rest of the result. A
+  CSS selector is not compared: it names nothing a person reads. Limits:
+  the first 400 elements of the page are looked at, and the role is
+  worked out from the tag and the `role` attribute, not from the full
+  accessibility tree.
 - Page errors (`pageerror`) and console errors (`console` of type `error`,
   ignoring `/favicon.ico`) are collected; `no_errors` is evaluated last so
   late asynchronous exceptions count.

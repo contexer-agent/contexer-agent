@@ -465,6 +465,8 @@ def show(
             console.print("  [dim]The run made no attempt.[/]")
         folder = project / CONTEXER_DIR / RUNS_DIR / run
         term.fields(console, [(str(row.get("n", "")), escape(_attempt_line(row, folder))) for row in attempts])
+        for line in _not_found_lines(folder, attempts):
+            console.print(f"  [dim]{escape(line)}[/]")
         if resumes:
             term.note(console, "info", escape(resumes if data else f"If it is not running: {resumes}"))
         if attempts:
@@ -513,6 +515,25 @@ def _attempt_line(row: dict[str, Any], folder: Path | None = None) -> str:
         parts.append(f"undone, back to {'attempt ' + str(back) if back else 'the files as they were found'}")
     parts.append(turns_words([_turn_used(row)]))  # what its coding turn used; nothing for a turn that did not say
     return " · ".join(part for part in parts if part)
+
+
+def _not_found_lines(folder: Path, attempts: list[dict[str, Any]]) -> list[str]:
+    """For the last attempt that was replayed: the targets its checks did not find, with the closest things the page had (#257).
+
+    Checks that missed the same target are one line. The text was masked and cut where the replay made it.
+    """
+    for row in reversed(attempts):
+        replayed = _load(folder / f"attempt-{row.get('n')}" / "run-result.json")
+        if replayed is None:
+            continue
+        missed: dict[str, list[str]] = {}
+        for outcome in replayed.get("contracts") or []:
+            for result in ((outcome or {}).get("verification") or {}).get("criteria_results") or []:
+                near = str(((result or {}).get("check_result") or {}).get("near") or "")
+                if near and not result.get("passed"):
+                    missed.setdefault(" ".join(near.split()), []).append(str(result.get("criterion_id") or ""))
+        return [f"attempt {row.get('n')} · {', '.join(ids[:6])}{' and ' + str(len(ids) - 6) + ' more' if len(ids) > 6 else ''}: {near}" for near, ids in missed.items()]
+    return []
 
 
 def _attempt_diff(console: Console, project: Path, run: str, attempts: list[dict[str, Any]], n: int) -> str:

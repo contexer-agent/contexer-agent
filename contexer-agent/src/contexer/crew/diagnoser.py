@@ -503,6 +503,8 @@ def fix_prompt(
         seen: list[str] = []
         if result.failed_step:
             seen += [f"- Could not perform: {result.failed_step}"]
+        if result.near:
+            seen += [f"- {result.near}"]
         for outcome in result.outcomes:
             if not outcome.passed:
                 seen += [f"- Expected: {outcome.description}", f"- Actual: {outcome.actual}"]

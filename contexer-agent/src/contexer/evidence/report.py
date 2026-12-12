@@ -255,6 +255,8 @@ def _criterion_row(
             details.append(f"<p class='warn'>{_e(check.flaky_line())}</p>")
         if check.failed_step:
             details.append(f"<p class='warn'>Could not perform {_e(check.failed_step)}</p>")
+        if check.near:  # the target was not on the page: the closest things it has (#257)
+            details.append(f"<p class='warn'>{_e(check.near)}</p>")
         failed = [o for o in check.outcomes if not o.passed]
         if failed:
             table = "".join(
