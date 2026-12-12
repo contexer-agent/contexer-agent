@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 
 from contexer.appserver.detect import StartPlanError, plan_start
 from contexer.appserver.devserver import DevServer, DevServerError
+from contexer.appserver.services import ServiceError, Services, running_services
 from contexer.browser.tools import sign_in_secrets
 from contexer.config.project import AppSettings, ProjectConfigError, load_project_config
 from contexer.workflow.app_server import StaticAppServer
@@ -27,6 +28,14 @@ class AppStartError(Exception):
         self.log_tail = log_tail
 
 
+class ServiceStartError(AppStartError):
+    """A service the app needs (``[[app.services]]``) did not start or did not get ready; ``service`` is its name."""
+
+    def __init__(self, message: str, log_tail: str = "", service: str = "") -> None:
+        super().__init__(message, log_tail)
+        self.service = service
+
+
 @dataclass
 class RunningApp:
     url: str
@@ -35,9 +44,16 @@ class RunningApp:
     log_tail: Callable[[], str] = field(default=lambda: "")
     command: str = ""
     server: DevServer | None = None
+    # The `[[app.services]]` Contexer started for this app; None when it started none.
+    services: Services | None = None
 
     def ensure_running(self) -> str:
-        """Bring a crashed dev server back; other kinds are left to their owner."""
+        """Bring a crashed dev server back, and a service that ended; other kinds are left to their owner."""
+        if self.services is not None:
+            try:
+                self.services.ensure_running()
+            except ServiceError as exc:
+                raise ServiceStartError(str(exc), exc.log_tail, exc.service) from exc
         if self.server is not None:
             self.url = self.server.ensure_running()
         return self.url
@@ -72,35 +88,58 @@ def open_app(
         address = urlsplit(url.strip())
         if address.scheme not in ("http", "https") or not address.netloc:
             raise AppStartError(f"--url must be the address of a running app, such as http://localhost:3000; it is {url!r}.")
+        if app_settings.services and on_status is not None:
+            names = ", ".join(service.name for service in app_settings.services)
+            on_status(f"With --url the app is yours to run, and so is what it needs: [[app.services]] ({names}) is not started")
         yield RunningApp(url=url.strip(), kind="external", repo_context=context)
         return
 
-    if context.is_static_site and not app_settings.start:
-        with StaticAppServer(project) as static:
-            yield RunningApp(url=static.url, kind="static", repo_context=context, command="static file server")
-        return
+    with ExitStack() as stack:
+        services: Services | None = None
+        if app_settings.services:
+            # Before the app, and stopped after it on every way out of this block (appserver/services.py).
+            try:
+                services = stack.enter_context(
+                    running_services(
+                        project,
+                        app_settings.services,
+                        log_dir=log_path.parent if log_path is not None else None,
+                        on_status=on_status,
+                        secrets=_sign_in_secrets(project),
+                    )
+                )
+            except ServiceError as exc:
+                raise ServiceStartError(str(exc), exc.log_tail, exc.service) from exc
 
-    try:
-        plan = plan_start(project, app_settings)
-    except StartPlanError as exc:
-        raise AppStartError(str(exc)) from exc
+        if context.is_static_site and not app_settings.start:
+            with StaticAppServer(project) as static:
+                yield RunningApp(
+                    url=static.url, kind="static", repo_context=context, command="static file server", services=services
+                )
+            return
 
-    server = DevServer(plan, log_path=log_path, on_status=on_status, secrets=_sign_in_secrets(project))
-    try:
         try:
-            ready_url = server.start()
-        except DevServerError as exc:
-            raise AppStartError(str(exc), exc.log_tail) from exc
-        yield RunningApp(
-            url=ready_url,
-            kind="dev",
-            repo_context=context,
-            log_tail=server.log_tail,
-            command=plan.display,
-            server=server,
-        )
-    finally:
-        server.stop()
+            plan = plan_start(project, app_settings)
+        except StartPlanError as exc:
+            raise AppStartError(str(exc)) from exc
+
+        server = DevServer(plan, log_path=log_path, on_status=on_status, secrets=_sign_in_secrets(project))
+        try:
+            try:
+                ready_url = server.start()
+            except DevServerError as exc:
+                raise AppStartError(str(exc), exc.log_tail) from exc
+            yield RunningApp(
+                url=ready_url,
+                kind="dev",
+                repo_context=context,
+                log_tail=server.log_tail,
+                command=plan.display,
+                server=server,
+                services=services,
+            )
+        finally:
+            server.stop()
 
 
 def _sign_in_secrets(project: Path) -> list[str]:

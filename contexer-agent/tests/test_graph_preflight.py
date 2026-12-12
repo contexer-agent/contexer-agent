@@ -16,8 +16,8 @@ from langchain_core.messages import HumanMessage
 
 from contexer.contract import ContractStore
 from contexer.controller import RunSettings
+from contexer.gate.grounding import pages_in_goal
 from contexer.graph import GraphController
-from contexer.graph.nodes import pages_in_goal
 from tests.fakes import AgentScript, submit
 from tests.loop_helpers import RecordingAgent, fast_runner
 

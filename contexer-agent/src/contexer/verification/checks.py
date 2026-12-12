@@ -497,6 +497,10 @@ class CheckResult(BaseModel):
     uploads: list[str] = Field(default_factory=list)
     # Every step whose target matched more than one element the person can see, and which one was used.
     ambiguous: list[str] = Field(default_factory=list)
+    # Every route of `[checks.routes]` that answered a request of this check from a fixture file, as
+    # "api.example.com answered from tests/fixtures/search.json". A check with one is weaker proof: it shows the
+    # app against the fixture, not against the live service, and every reader of the result is told (#265).
+    stubbed: list[str] = Field(default_factory=list)
     duration_seconds: float = 0.0
     # Evidence files, when the runner was given an artifacts directory.
     screenshot: str | None = None
@@ -513,12 +517,18 @@ class CheckResult(BaseModel):
     # did anything there ("from /app to /login"), and what that usually means for this project.
     redirect: str = ""
     redirect_advice: str = ""
+    # A failed check only: the first target a step or an expectation looked for and the page did not have, in
+    # the check's words (`field labelled "Search"`), and one line that says so with the closest elements the
+    # page does have (verification/near.py, #257). `near` is text from the page: short, one line, masked.
+    missing_target: str = ""
+    near: str = ""
 
     def summary(self) -> str:
         """One-line evidence statement."""
+        happened = self._what_happened() if self.passed or not self.near else f"{self._what_happened()}; {self.near}"
         if self.passed or not self.redirect:
-            return self._what_happened()
-        told = f"{self._what_happened()} (the app sent the browser {self.redirect} before the check did anything there"
+            return happened
+        told = f"{happened} (the app sent the browser {self.redirect} before the check did anything there"
         return told + (f"; {self.redirect_advice})" if self.redirect_advice else ")")
 
     def _what_happened(self) -> str:
@@ -528,11 +538,22 @@ class CheckResult(BaseModel):
             proven = "Executed in browser: " + "; ".join(o.description for o in self.outcomes)
             if self.uploads:
                 proven += f"; uploaded {', '.join(self.uploads)}"
+            if self.stubbed:
+                proven += f" (with stubbed responses, not the live service: {', '.join(self.stubbed)})"
             if self.flaky:
                 return f"{proven} (flaky: the first replay failed, the second passed. First: {self.first_failure})"
             return proven
         failed = [o for o in self.outcomes if not o.passed]
         return "; ".join(f"expected {o.description}, got {o.actual}" for o in failed)
+
+    def stubbed_line(self) -> str:
+        """For a check a route answered, one line that says so and what that proves; '' for any other check."""
+        if not self.stubbed:
+            return ""
+        return (
+            f"Ran with stubbed responses ({', '.join(self.stubbed)}): it proves the app against the fixture, "
+            "not against the live service."
+        )
 
     def flaky_line(self) -> str:
         """For a flaky check, one line that says so and what it saw when it failed; '' for any other check."""
@@ -559,6 +580,8 @@ class CheckResult(BaseModel):
                 "network_errors": [mask(e) for e in self.network_errors],
                 "dialogs": [mask(d) for d in self.dialogs],
                 "redirect": mask(self.redirect),
+                "missing_target": mask(self.missing_target),
+                "near": mask(self.near),
                 "outcomes": [
                     o.model_copy(update={"actual": mask(o.actual), "description": mask(o.description)}) for o in self.outcomes
                 ],
@@ -571,6 +594,8 @@ class CheckResult(BaseModel):
         lines = [f"[{self.criterion_id}] executable check {status}"]
         if self.failed_step:
             lines.append(f"  could not perform {self.failed_step}")
+        if self.near:
+            lines.append(f"  {self.near}")
         if self.ui_at_failure:
             lines.append("  the page offered instead:")
             lines.extend(f"    {line}" for line in self.ui_at_failure.splitlines()[:20])
@@ -585,6 +610,8 @@ class CheckResult(BaseModel):
         for said in self.ambiguous[:3]:
             # A check that failed after acting on one of several look-alikes may have acted on the wrong one.
             lines.append(f"  {said}")
+        if self.stubbed:
+            lines.append(f"  answered from a fixture, not by the live service: {', '.join(self.stubbed)}")
         if self.redirect:
             # The one-line summary said this and the report did not, so the agent was never told.
             moved = f"  the app sent the browser {self.redirect} before the check did anything there"

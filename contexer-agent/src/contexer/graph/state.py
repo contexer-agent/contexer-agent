@@ -45,6 +45,9 @@ class LoopState(_Always, total=False):
     guard: dict[str, str]
     # A correction from the person, waiting for the Intent agent.
     correction: str
+    # The pages of the app the latest draft was grounded on, as they are said to a person (gate/grounding.py).
+    # Empty: drafted from the goal alone. Absent: the Intent agent drafted nothing in this run.
+    drafted_from: list[str]
     # Corrections that were applied.
     corrections: list[str]
     # Set when a correction arrived after work began: the next prompt restates the whole job.
@@ -124,6 +127,8 @@ class LoopState(_Always, total=False):
     agents: list[dict[str, Any]]
     cost_usd: float
     elapsed: float
+    # Seconds spent so far in each phase of the work: "baseline", "turns", "replays", "review" (facts.py: PHASES).
+    phases: dict[str, float]
 
     # -- the end ----------------------------------------------------------------------------
     terminal: str

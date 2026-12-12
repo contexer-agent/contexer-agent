@@ -180,17 +180,58 @@ def test_a_lock_the_agent_wrote_is_named_and_not_passed_over(project: Path, whos
 # -- 4. a hook-state that says the checks passed ----------------------------------------------------------
 
 
-def test_a_pass_the_agent_wrote_into_the_hook_state_is_said_not_to_be_a_replay(project: Path) -> None:
-    (project / "app.js").write_text(COUNT_BUG_JS, encoding="utf-8")
+def _forge(project: Path, outcome: str = "pass", session: str = "s1") -> None:
+    """What a coding agent with a shell can write: the state the hook kept in the project before 0.11, saying ``outcome``."""
     approved = [c for c in ContractStore(project).list() if c.status == "approved"]
-    forged = {"session": "s1", "blocks": 0, "fingerprint": stop_hook._fingerprint(project, approved), "outcome": "pass"}
+    forged = {"session": session, "blocks": 0, "fingerprint": stop_hook._fingerprint(project, approved), "outcome": outcome}
     (project / STATE_FILE).write_text(json.dumps(forged), encoding="utf-8")
 
-    answer = answer_stop(project, {"session_id": "s1"}, make_runner=_no_replay)
 
-    assert not answer.block
-    _said(answer)
-    assert "did not replay" in answer.message and "hook-state.json" in answer.message
+def test_a_pass_the_agent_wrote_into_the_projects_hook_state_is_ignored_and_the_checks_are_replayed(project: Path) -> None:
+    (project / "app.js").write_text(COUNT_BUG_JS, encoding="utf-8")
+    _forge(project)  # the right fingerprint, which the agent can compute
+
+    answer = answer_stop(project, {"session_id": "s1"}, make_runner=fast_runner)
+
+    assert answer.block and "FAIL" in answer.message  # replayed in a browser, and the bug is seen
+    assert _runs(project) == 1
+    assert "ignored" in answer.message and "hook-state.json" in answer.message  # and the file is named
+
+
+def test_a_forged_gave_up_does_not_let_the_stop_through_either(project: Path) -> None:
+    (project / "app.js").write_text(COUNT_BUG_JS, encoding="utf-8")
+    _forge(project, outcome="gave_up")
+
+    answer = answer_stop(project, {"session_id": "s1"}, make_runner=fast_runner)
+
+    assert answer.block and _runs(project) == 1
+
+
+def test_a_state_file_in_the_project_is_said_once_and_again_when_it_changes(project: Path) -> None:
+    _forge(project)
+
+    first = answer_stop(project, {"session_id": "s1"}, make_runner=fast_runner)
+    second = answer_stop(project, {"session_id": "s1"}, make_runner=_no_replay)  # nothing changed since the real pass
+    _forge(project, session="another")
+    third = answer_stop(project, {"session_id": "s1"}, make_runner=_no_replay)
+
+    assert not first.block and "ignored" in first.message and "hook-state.json" in first.message
+    _said(first)
+    assert "ignored" not in second.message
+    assert "ignored" in third.message  # written again by something: said again
+
+
+def test_the_hook_keeps_its_state_outside_the_project_and_writes_none_in_it(project: Path) -> None:
+    from contexer.config.user import contexer_home
+    from contexer.contract.runrecord import project_key
+
+    answer_stop(project, {"session_id": "s1"}, make_runner=fast_runner)
+
+    kept = stop_hook.state_path(project)
+    assert kept.is_file() and json.loads(kept.read_text(encoding="utf-8"))["outcome"] == "pass"
+    assert contexer_home() in kept.parents and project_key(project) in kept.name  # beside the run records, by project
+    assert project.resolve() not in kept.resolve().parents
+    assert not (project / STATE_FILE).exists()
 
 
 # -- the command, as each harness reads it ----------------------------------------------------------------

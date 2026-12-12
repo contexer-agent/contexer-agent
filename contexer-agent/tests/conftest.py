@@ -140,8 +140,10 @@ def _not_in_actions(monkeypatch: pytest.MonkeyPatch) -> None:
 
     Actions sets ``GITHUB_ACTIONS`` for the step that runs the suite. Without this, an issue build refuses
     there (its token can push) and a push is sealed to https, while the same test passes on a laptop.
+    ``GITHUB_BASE_REF`` is set in a pull request's job, where `verify` and `replay` compare with the base branch.
     """
-    for name in ("GITHUB_ACTIONS", "GITHUB_STEP_SUMMARY"):
+    # `CI` too: the merge gate decides a flaky check by it ([gate] flaky), and every CI sets it.
+    for name in ("GITHUB_ACTIONS", "GITHUB_STEP_SUMMARY", "GITHUB_BASE_REF", "CI"):
         monkeypatch.delenv(name, raising=False)
 
 

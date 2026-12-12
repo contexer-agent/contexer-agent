@@ -21,6 +21,7 @@ import threading
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 
 import pytest
 from rich.console import Console
@@ -28,11 +29,19 @@ from typer.testing import CliRunner
 
 from contexer.cli import app, term
 from contexer.cli.gate_cli import render_result
+from contexer.config.project import ProjectConfigError, parse_project_config
 from contexer.contract import Contract, ContractStore
+from contexer.controller import RunSettings
 from contexer.evidence.report import render_report
 from contexer.gate import ContractOutcome, RunResult, decide
+from contexer.gate.decision import flaky_policy, running_in_ci
+from contexer.github.status import status_description, step_summary
+from contexer.graph import GraphController
 from contexer.verification.checks import Check, CheckResult, ExpectationOutcome
 from contexer.verification.models import AcceptanceCriterion, CriterionResult, VerificationResult
+from contexer.verification.runner import CheckRunner
+from tests.loop_helpers import CONTRACT_ID, GOOD_JS, RecordingAgent, copy_todo
+from tests.loop_helpers import contract as todo_contract
 
 READY = Check.model_validate(
     {
@@ -239,3 +248,149 @@ def test_the_report_of_a_run_with_no_flaky_check_says_nothing_of_it() -> None:
     assert "crit-flaky\"" not in report and "tag-flaky\"" not in report
     assert "It failed once" not in report and '<span class="lbl">Flaky</span>' not in report
     assert '<li class="crit crit-verified">' in report and '<span class="tag tag-proven">proven</span>' in report
+
+
+# -- [gate] flaky: whether a flaky check passes the gate ------------------------------------------------
+#
+# In `contexer run` a flaky check counts as passed unless the project says otherwise. In the merge gate in CI
+# it does not, unless the project says `[gate] flaky = "pass"`: a merge is where "it passed the second time"
+# is paid for by everyone after. Either way the check is named.
+
+
+def _status_project(tmp_path: Path, toml: str = "") -> Path:
+    project = tmp_path / "status-app"
+    project.mkdir()
+    contract = Contract(
+        id="status",
+        goal="The status page says the app is ready",
+        criteria=[AcceptanceCriterion(id="ready", description="The status page says Ready", check=READY)],
+    )
+    ContractStore(project).save(contract.approved_by("tester"))
+    if toml:
+        (project / "contexer.toml").write_text(toml, encoding="utf-8")
+    return project
+
+
+def _verify(project: Path, url: str, *, in_ci: bool, command: str = "verify") -> tuple[int, str, dict]:
+    args = [command, "--dir", str(project), "--url", url, "--json"]
+    if command == "verify":
+        args[1:1] = ["--contract", "status"]
+    env = {"COLUMNS": "200", **({"GITHUB_ACTIONS": "true", "CI": "true"} if in_ci else {})}
+    result = CliRunner().invoke(app, args, env=env)
+    return result.exit_code, _flat(result.stderr), json.loads(result.stdout)["decision"]
+
+
+def test_decide_counts_a_flaky_check_as_failed_when_told_to() -> None:
+    outcome = _run([_greets(flaky=True), _tidy()]).contracts[0]
+    strict = decide([outcome], flaky="fail")
+    assert strict.outcome == "fail" and strict.exit_code == 1
+    assert strict.flaky == ["home/greets"] and strict.flaky_fails  # still named, and said to be what failed it
+    assert (strict.verified, strict.refuted, strict.unverified) == (0, 1, 0)
+    assert strict.headline() == "FAIL: 0 verified, 1 refuted (1 flaky), 0 unverified, 1 advisory"
+    [reason] = strict.reasons
+    assert reason.startswith("[home/greets] Shows a greeting: flaky, which does not pass here")
+    assert "First failure:" in reason and '[gate] flaky = "pass"' in reason
+    assert strict.caveats == []  # it is why, so it is a reason and not a caveat beside one
+    lenient = decide([outcome], flaky="pass")
+    assert lenient == decide([outcome]) and lenient.outcome == "pass" and lenient.flaky == ["home/greets"] and not lenient.flaky_fails
+
+
+def test_a_check_that_is_not_flaky_is_decided_the_same_under_both_settings() -> None:
+    outcome = _run([_greets(flaky=False), _counts(), _tidy()]).contracts[0]
+    assert decide([outcome], flaky="fail") == decide([outcome], flaky="pass")
+
+
+def test_the_setting_is_pass_or_fail_and_unset_until_the_project_says() -> None:
+    assert parse_project_config(b"", Path("contexer.toml")).gate.flaky is None
+    assert parse_project_config(b'[gate]\nflaky = "fail"\n', Path("contexer.toml")).gate.flaky == "fail"
+    assert parse_project_config(b'[gate]\nflaky = "pass"\n', Path("contexer.toml")).gate.flaky == "pass"
+    with pytest.raises(ProjectConfigError):
+        parse_project_config(b'[gate]\nflaky = "warn"\n', Path("contexer.toml"))
+
+
+def test_what_unset_means_depends_on_where_the_gate_runs() -> None:
+    assert flaky_policy(None, in_ci=False) == "pass"
+    assert flaky_policy(None, in_ci=True) == "fail"
+    assert flaky_policy("pass", in_ci=True) == "pass"  # the project said so in so many words
+    assert flaky_policy("fail", in_ci=False) == "fail"
+    assert running_in_ci({"GITHUB_ACTIONS": "true"}) and running_in_ci({"CI": "1"})
+    assert not running_in_ci({}) and not running_in_ci({"CI": "false"}) and not running_in_ci({"CI": ""})
+
+
+def test_in_ci_the_gate_fails_on_a_flaky_check_and_names_it(tmp_path: Path, flaky_app: tuple[str, dict[str, int]]) -> None:
+    url, loads = flaky_app
+    code, terminal, decision = _verify(_status_project(tmp_path), url, in_ci=True)
+    assert loads["status"] == 2  # it did pass on its second replay
+    assert code == 1 and decision["outcome"] == "fail"
+    assert decision["flaky"] == ["status/ready"] and decision["flaky_fails"] is True
+    assert "The status page says Ready · ready · flaky" in terminal  # the row still says what it is
+    assert "FAIL: 0 verified, 1 refuted (1 flaky), 0 unverified" in terminal
+    assert "[status/ready] The status page says Ready: flaky, which does not pass here" in terminal
+
+
+def test_replay_in_ci_fails_on_a_flaky_check_too(tmp_path: Path, flaky_app: tuple[str, dict[str, int]]) -> None:
+    url, _loads = flaky_app
+    code, _terminal, decision = _verify(_status_project(tmp_path), url, in_ci=True, command="replay")
+    assert code == 1 and decision["flaky"] == ["status/ready"]
+
+
+def test_in_ci_a_project_that_says_pass_keeps_the_pass_and_the_name(tmp_path: Path, flaky_app: tuple[str, dict[str, int]]) -> None:
+    url, _loads = flaky_app
+    code, terminal, decision = _verify(_status_project(tmp_path, '[gate]\nflaky = "pass"\n'), url, in_ci=True)
+    assert code == 0 and decision["outcome"] == "pass" and decision["flaky"] == ["status/ready"]
+    assert "PASS: 1 verified (1 flaky), 0 refuted, 0 unverified" in terminal
+    assert "[status/ready] The status page says Ready: counts as passed, but it is flaky." in terminal
+
+
+def test_on_a_persons_machine_fail_is_followed_when_the_project_says_it(tmp_path: Path, flaky_app: tuple[str, dict[str, int]]) -> None:
+    url, _loads = flaky_app
+    code, _terminal, decision = _verify(_status_project(tmp_path, '[gate]\nflaky = "fail"\n'), url, in_ci=False)
+    assert code == 1 and decision["flaky"] == ["status/ready"]
+
+
+def test_a_run_passes_a_flaky_check_unless_the_project_says_fail() -> None:
+    assert RunSettings().flaky_policy == "pass"
+    assert flaky_policy(None, in_ci=True, run=True) == "pass"  # `contexer run` in CI (the issue workflow) is a run
+    assert flaky_policy("fail", in_ci=False, run=True) == "fail"
+
+
+def test_the_status_and_the_summary_name_a_flaky_check_that_failed_the_gate() -> None:
+    result = _run([_greets(flaky=True), _tidy()])
+    result.decision = decide(result.contracts, flaky="fail")
+    assert status_description(result.decision) == "Behaviour refuted in a browser: 0 verified, 1 refuted, 0 unverified, 1 flaky (home/greets)"
+    summary = step_summary(result)
+    assert "FAIL: 0 verified, 1 refuted (1 flaky)" in summary and "[home/greets] Shows a greeting: flaky, which does not pass here" in summary
+    assert "| ⚠️ | `greets` Shows a greeting | proven, flaky |" in summary
+    report = render_report(result)
+    assert '<li class="crit crit-verified crit-flaky">' in report and "flaky, which does not pass here" in report
+
+
+class _FlakyOnce(CheckRunner):
+    """A runner that reports the page-load check, when it passes, as one that failed on its first replay."""
+
+    async def run(self, *args: Any, **kwargs: Any) -> list[CheckResult]:
+        results = await super().run(*args, **kwargs)
+        for result in results:
+            if result.passed and result.criterion_id == "loads-clean":
+                result.flaky, result.first_failure = True, "expected no uncaught exceptions, got one"
+        return results
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("policy", "terminal"), [("pass", "succeeded"), ("fail", "failed_checks")])
+async def test_a_run_with_a_flaky_check_ends_as_the_setting_says(tmp_path: Path, policy: str, terminal: str) -> None:
+    project = copy_todo(tmp_path)
+    controller = GraphController(
+        project,
+        RecordingAgent([{"app.js": GOOD_JS + "\n// built\n"}]),
+        RunSettings(max_repair_rounds=1, flaky_policy=policy),  # type: ignore[arg-type]
+        runner=_FlakyOnce(action_timeout=1.5, expect_timeout=1.0),
+    )
+    outcome = await controller.run(todo_contract(project), [])
+    assert outcome.terminal == terminal, outcome.reason
+    assert "loads-clean" in outcome.reason and "flaky" in outcome.reason  # named in the run's last line either way
+    assert len(outcome.attempts) == 1  # a pass on a second replay is nothing a coding turn can repair
+    assert outcome.final is not None and outcome.final.decision.flaky == [f"{CONTRACT_ID}/loads-clean"]
+    if policy == "fail":
+        assert outcome.exit_code == 1 and '[gate] flaky = "fail"' in outcome.reason
+        assert outcome.final.decision.outcome == "fail" and outcome.final.decision.flaky_fails

@@ -79,7 +79,7 @@ The same groups as `contexer --help`:
 | `contexer mcp` | Serve the approved checks to the coding agent you already work in, over MCP (see below) |
 | `contexer init --agent NAME` | Set up the coding agent you work in: the MCP server, a stop hook, a deny rule for `.contexer/` and its instructions (see below) |
 | **CI and GitHub** | |
-| `contexer replay [--github]` | `verify --all` for CI. `--github` posts a `contexer/acceptance` commit status |
+| `contexer replay [--github]` | `verify --all` for CI. `--github` posts a `contexer/acceptance` commit status. In a pull request's job it also compares the contracts and `contexer.toml` with the base branch: a change to what defines done is named and needs action (exit 2) |
 | `contexer issue draft N` / `build N --by LOGIN` / `event` | Post an issue's checks for approval; build them once approved; in Actions, act on the triggering event |
 | `contexer issue event --hand-over DIR` / `issue publish DIR` | The issue workflow in two jobs: the first builds with a token that cannot write and leaves the change as a patch in DIR; the second checks the patch, pushes it and opens the pull request, and runs nothing of the project |
 | **More** | |
@@ -202,8 +202,12 @@ have there. When the agent says it is done, its own harness runs
   run and its process, or that no file changed), so standing aside never
   looks like a pass.
 
-The hook never approves, edits or skips a check, and writes only under
-`.contexer/`. If Contexer itself breaks, the stop goes through and says why.
+The hook never approves, edits or skips a check. In the project it writes
+only a replay's evidence under `.contexer/`; what it remembers between stops
+is in `~/.contexer/hooks/`, outside the project, and a
+`.contexer/hook-state.json` in the project is ignored (the agent could write
+one that says the checks passed). If Contexer itself breaks, the stop goes
+through and says why.
 `init --agent` also adds a deny rule for `.contexer/` to Claude Code's and
 OpenCode's own permissions, so their edit tools refuse to change a contract.
 The agent can still reach those files with a shell command, which is why the
@@ -253,6 +257,16 @@ reset = "npm run db:reset"               # before every check (see below); {url}
 [app.data]                               # other starting data, by name, for a check that says "data": "no-reports"
 no-reports = "npm run db:empty"
 
+[[app.services]]                         # another process the app needs: started before it, stopped after it
+name = "worker"
+start = "npx wrangler dev --local --port {port}"
+cwd = "worker"                           # optional: a folder inside the project
+port = 8787                              # ready when the port takes a connection, or: ready_url = "http://127.0.0.1:8787/health"
+ready_timeout = 60
+
+[checks.routes]                          # a request the browser makes, answered from a fixture file in the project
+"api.search.example" = "tests/fixtures/search.json"   # a host; or a path of the app ("/api/geo*"), or an address with stars
+
 [auth]                                   # sign in before checks (see below)
 url = "/login"
 steps = [
@@ -268,6 +282,9 @@ model = "claude-opus-5-5"
 
 [gate]
 judged = "advisory"                      # or "block": a criterion with no check then stops the gate instead of being advice
+definition_changes = "block"             # in CI, a pull request that changes an approved contract or [checks], [gate], [auth], [app]
+                                         # is named and needs action; "warn" only names it. Read from the base branch, not the pull request
+flaky = "pass"                           # or "fail": a check that failed once and passed on its second replay. Unset: it passes `run`, and fails `verify` and `replay` in CI
 
 [agent]
 name = "claude-code"                     # or "codex", "opencode"
@@ -327,7 +344,8 @@ correct app fails "shows 2 entries" because an earlier check added one.
 - If it fails, its check is blocked as unverified, with the command's output.
   It is never counted as refuted.
 - A check that fails is run once more after the reset. One that passes then
-  counts as passed and is marked flaky; [Flaky checks](docs/usage.md#flaky-checks)
+  is marked flaky: it counts as passed in a run, and fails the merge gate in
+  CI unless `[gate] flaky = "pass"`; [Flaky checks](docs/usage.md#flaky-checks)
   says where that shows.
 - The drafting model is told to give the items a check creates unique names
   and to assert on those names, so drafted checks tolerate leftover data. A

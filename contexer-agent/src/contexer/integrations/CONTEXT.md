@@ -8,7 +8,7 @@ Commands (`docs/decisions/0004-where-code-lives.md`).
 | File | What it holds |
 | --- | --- |
 | `mcp_server.py` | The MCP server over stdio: `contexer_checks`, `contexer_probe`, `contexer_verify`, `contexer_brief`, `contexer_status` |
-| `stop_hook.py` | `answer_stop()`: replay the approved checks when the agent says it is done, let it stop or keep it working. Capped, skips an unchanged tree, holds an edited or deleted approved contract, never stands aside without a word |
+| `stop_hook.py` | `answer_stop()`: replay the approved checks when the agent says it is done, let it stop or keep it working. Capped, skips an unchanged tree, holds an edited or deleted approved contract, never stands aside without a word. Its state is outside the project (`state_path`) |
 | `replay.py` | Replays approved contracts for an agent and says what the browser saw; `on_note` hears it as it runs (`ReplayNote`). Shared by the server and the hook |
 | `agent_setup.py` | `set_up()` for `contexer init --agent`: writes the agent's MCP entry, stop hook, deny rule for `.contexer/` and instructions |
 | `opencode_plugin.js` | The OpenCode plugin `init` writes: on idle it runs `contexer hook stop --agent opencode`, shows that a replay begins and that it passed, and sends a failure back as the next prompt |
@@ -23,8 +23,8 @@ Commands (`docs/decisions/0004-where-code-lives.md`).
 
 - `cli/mcp_cli.py` serves `mcp_server.py`; `cli/hook_cli.py` runs `stop_hook.py`; `cli/init_cli.py` calls
   `agent_setup.py`.
-- The server answers over the protocol; the hook answers in the JSON its agent expects. Both write only under
-  `.contexer/`.
+- The server answers over the protocol; the hook answers in the JSON its agent expects. In the project both
+  write only under `.contexer/`; the hook's state is in the per-user folder (`~/.contexer/hooks/`).
 
 ## Rules
 
@@ -38,12 +38,13 @@ Commands (`docs/decisions/0004-where-code-lives.md`).
   Who was told that a replay began is told that it passed; nobody else is told anything on a pass. A stop
   that replays nothing always says why: standing aside in silence looks like a pass (#226).
 - The hook reads files the agent can write. It is a check in the session, not the guard: the deny rules
-  `init` writes and the CI gate are.
+  `init` writes and the CI gate are. What it trusts from an earlier stop is never read from the project: a
+  `hook-state.json` under `.contexer/` there is ignored and said once. A test points `CONTEXER_HOME` at its `tmp_path`.
 - `agent_setup.py` keeps what a person already has in a file, adds each thing once and leaves an unreadable
   file alone. `opencode_plugin.js` only carries Python's decision and is not overwritten if Contexer did not
   write it.
 
 ## Tests
 
-`tests/test_mcp_server.py`, `tests/test_stop_hook.py`, `tests/test_agent_setup.py`, `tests/test_opencode_plugin.py`.
+`tests/test_mcp_server.py`, `tests/test_stop_hook.py`, `tests/test_stop_hook_never_silent.py`, `tests/test_agent_setup.py`, `tests/test_opencode_plugin.py`.
 Reference: `docs/architecture.md`.

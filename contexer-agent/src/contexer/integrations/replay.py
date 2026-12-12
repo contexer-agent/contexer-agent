@@ -184,6 +184,8 @@ def verdict(result: RunResult, *, then: str) -> str:
             line = f"- [{item.criterion_id}] {item.verdict}: {item.description}"
             if item.check_result is not None and item.check_result.flaky:
                 line += " (flaky: it failed on the first replay and passed on the second)"
+            if item.passed and item.check_result is not None and item.check_result.stubbed:
+                line += f" (stubbed, not the live service: {', '.join(item.check_result.stubbed)})"
             lines.append(line)
             if not item.passed:
                 failures.append(item.check_result.failure_report() if item.check_result is not None else f"[{item.criterion_id}] {item.evidence}")

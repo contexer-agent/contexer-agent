@@ -109,8 +109,9 @@ def status_description(decision: GateDecision) -> str:
         counts += f", {decision.advisory} advisory"
     if decision.outcome == "pass" and decision.stale:
         counts += f", {len(decision.stale)} already failing before"
-    if decision.outcome == "pass" and decision.flaky:
-        # Still a success, and the checks that failed once on this commit are named: last, as the names may be cut.
+    if decision.flaky and (decision.outcome == "pass" or decision.flaky_fails):
+        # A success still, or a failure because of them ([gate] flaky): the checks that failed once on this commit
+        # are named either way, last, as the names may be cut.
         counts += f", {len(decision.flaky)} flaky ({', '.join(decision.flaky)})"
     text = f"{head}: {counts}"
     if decision.outcome in ("needs_action", "error") and decision.reasons:
@@ -136,6 +137,8 @@ def step_summary(result: RunResult) -> str:
             how = "proven" if r.proven else ("LLM-judged" if r.method == "judgment" else "heuristic")
             if r.passed and r.check_result is not None and r.check_result.flaky:
                 mark, how = "⚠️", "proven, flaky"
+            if r.passed and r.check_result is not None and r.check_result.stubbed:
+                how += ", stubbed"  # answered from a fixture file, not by the live service
             lines.append(f"| {mark} | `{r.criterion_id}` {_md(r.description)} | {how} | {_md(r.evidence)[:160]} |")
         lines.append("")
     lines.append("Full evidence (screenshots, traces, expected vs actual) is in the `contexer-report` artifact.")

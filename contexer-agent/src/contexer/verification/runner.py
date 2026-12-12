@@ -35,11 +35,14 @@ from contexer.verification.checks import (
     request_parts,
     secret_allowed,
 )
+from contexer.verification.near import describe_missing
 from contexer.verification.uploads import Upload, UploadRefused, read_upload, upload_file
 
 if TYPE_CHECKING:
     from playwright.async_api import Browser, BrowserContext, Page
     from playwright.async_api import Locator as PWLocator
+
+    from contexer.verification.routes import Route
 
 logger = logging.getLogger(__name__)
 
@@ -93,6 +96,25 @@ def _tell(watcher: ReplayWatcher | None, progress: ReplayProgress) -> None:
         watcher(progress)
     except Exception as exc:  # noqa: BLE001 - what watches a replay must never change its result
         logger.debug("A replay watcher failed: %s", exc)
+
+
+def same_missing_target(checks: list[tuple[str, Check]], results: list[CheckResult]) -> str:
+    """The one target every failed check of a replay missed first, or '' when their second replay is still owed.
+
+    ``results`` are the checks' results so far, in the order of ``checks``. It is '' unless two or more failed,
+    every failure is a target the page did not have, and it is the same target. It is '' too when a check
+    that passed uses that target: then the page has it some of the time, which is what a second replay is for.
+    """
+    failed = [result for result in results if not result.passed]
+    missed = {result.missing_target for result in failed}
+    if len(failed) < 2 or len(missed) != 1 or "" in missed:
+        return ""
+    [target] = missed
+    for (_, check), result in zip(checks, results, strict=False):
+        looked_for = [part.target.describe() for part in (*check.steps, *check.expect) if part.target is not None]
+        if result.passed and target in looked_for:
+            return ""
+    return target
 
 
 class SignInError(Exception):
@@ -163,7 +185,9 @@ class CheckRunner:
     passes is marked ``flaky``: it counts as passed, and is named as flaky
     with its first failure in its row of the terminal and of report.html and
     in the gate's decision (``CheckResult.flaky`` says where else).
-    ``replay_failed=False`` turns that off.
+    ``replay_failed=False`` turns that off. A check whose target the page did not
+    have gets that second replay after every check has run once, and not at all
+    when every failure of the replay missed the same target (``_settle_held``).
 
     ``network_errors`` says which requests to the app ``no_errors`` counts
     (``[checks] network_errors``, ``observer/network.py``).
@@ -185,8 +209,12 @@ class CheckRunner:
         project_root: Path | None = None,
         network_errors: NetworkErrors = DEFAULT_NETWORK_ERRORS,
         secrets: list[str] | None = None,
+        routes: list[Route] | None = None,
     ) -> None:
         self.replay_failed = replay_failed
+        # `[checks.routes]`: the requests answered from a fixture file, in every context a check or the sign-in
+        # runs in (verification/routes.py). A replay of a project's contracts sets it (gate/session.py).
+        self.routes: list[Route] = list(routes or [])
         # Values no result may show besides a check's own ${NAME} values: the [auth] passwords and codes.
         self.secrets: list[str] = list(secrets or [])
         self.network_errors: NetworkErrors = network_errors
@@ -246,6 +274,9 @@ class CheckRunner:
                 name, version = _identity(browser)
                 _tell(on_progress, ReplayProgress("browser", total=total, url=url, headless=self.headless, browser=name, version=version))
                 results: list[CheckResult] = []
+                # Checks whose first replay did not find its target: position -> the seconds spent so far. Their
+                # second replay waits until every check has run once (`_settle_held`, #261).
+                held: dict[int, float] = {}
                 for index, (cid, check) in enumerate(checks, start=1):
                     _tell(on_progress, ReplayProgress("check-start", cid, index, total))
                     began = time.monotonic()
@@ -256,10 +287,16 @@ class CheckRunner:
                         result = await self._run_one(browser, url, cid, check, artifacts_dir, storage_state)
                         # A check that could not start for want of a sign-in fails the same way every time.
                         if not result.passed and self.replay_failed and not (check.login is True and storage_state is None):
+                            if result.missing_target:
+                                held[len(results)] = time.monotonic() - began
+                                results.append(result)
+                                continue  # it is said to be done once it is known whether it is replayed again
                             result = await self._replay(browser, url, cid, check, artifacts_dir, storage_state, before_each, result)
                     results.append(result)
                     took = time.monotonic() - began  # the reset and a second replay included: what a person waited
                     _tell(on_progress, ReplayProgress("check-done", cid, index, total, passed=result.passed, seconds=took, flaky=result.flaky))
+                if held:
+                    await self._settle_held(browser, url, checks, results, held, artifacts_dir, storage_state, before_each, on_progress)
                 return results
         except Exception as exc:
             logger.warning("Browser unavailable for check execution: %s", exc)
@@ -267,6 +304,39 @@ class CheckRunner:
                 CheckResult(criterion_id=cid, passed=False, failed_step=f"browser launch ({_short(exc)})")
                 for cid, _ in checks
             ]
+
+    async def _settle_held(
+        self,
+        browser: Browser,
+        url: str,
+        checks: list[tuple[str, Check]],
+        results: list[CheckResult],
+        held: dict[int, float],
+        artifacts_dir: Path | None,
+        storage_state: dict[str, Any] | None,
+        before_each: BeforeEach | None,
+        on_progress: ReplayWatcher | None,
+    ) -> None:
+        """Give the checks in ``held`` their second replay, unless every failure of this replay missed one same target.
+
+        Seen on a real project: 13 checks, each new one failing at the same element the app did not have yet,
+        and each replayed once more to rule out flakiness, for 9 and 10 minutes. A target that two or more
+        checks did not find, each in its own browser context, is not there: replaying them again proves nothing
+        new. A failure stays a failure either way; only a second replay can turn one into a flaky pass.
+        """
+        absent = same_missing_target(checks, results)
+        if absent:
+            logger.debug("%d checks did not find %s: none is replayed a second time", len(held), absent)
+        for position, spent in held.items():
+            cid, check = checks[position]
+            began = time.monotonic()
+            if not absent:
+                results[position] = await self._replay(
+                    browser, url, cid, check, artifacts_dir, storage_state, before_each, results[position]
+                )
+            result = results[position]
+            took = spent + time.monotonic() - began
+            _tell(on_progress, ReplayProgress("check-done", cid, position + 1, len(checks), passed=result.passed, seconds=took, flaky=result.flaky))
 
     async def _replay(
         self,
@@ -422,6 +492,7 @@ class CheckRunner:
         secret_values: list[str] = []
         dialogs: list[str] = []
         armed: list[str] = []  # how to answer the next dialogs, in order
+        stubbed: list[str] = []  # the routes that answered a request of this check from a fixture
 
         def finish(
             passed: bool,
@@ -429,6 +500,7 @@ class CheckRunner:
             failed_step: str | None = None,
             ui_at_failure: str | None = None,
             blocked: bool | None = None,
+            missing: tuple[str, str] = ("", ""),
         ) -> CheckResult:
             moved = ("", "") if passed or page is None or acted else _redirect(opened, page.url, url, check, signed_in)
             return CheckResult(
@@ -440,12 +512,15 @@ class CheckRunner:
                 ui_at_failure=ui_at_failure or "",
                 redirect=moved[0],
                 redirect_advice=moved[1],
+                missing_target=missing[0],
+                near=missing[1],
                 page_errors=list(page_errors),
                 console_errors=list(console_errors),
                 network_errors=list(network_errors),
                 dialogs=list(dialogs),
                 uploads=list(self._uploads.get(page, [])) if page is not None else [],
                 ambiguous=list(self._ambiguous.get(page, [])) if page is not None else [],
+                stubbed=list(stubbed),
                 duration_seconds=time.monotonic() - started,
             ).redacted(secret_values).masked(self.masker())
 
@@ -473,6 +548,11 @@ class CheckRunner:
         secret_values.extend(known[name] for name in check.secrets())
 
         try:
+            if self.routes:
+                # Before the first page: no request of this context goes out that a route names.
+                from contexer.verification.routes import install_routes  # it reads config/, which reads checks.py
+
+                await install_routes(context, self.routes, url, stubbed)
             page = await context.new_page()
             page.on("pageerror", lambda exc: page_errors.append(str(exc)))
             page.on("console", lambda msg: record_console_error(msg, console_errors))
@@ -531,7 +611,9 @@ class CheckRunner:
                     if not await _any_visible(target, await target.count()):
                         # The target is not on the page: either the feature is
                         # missing or the check named it differently. Inconclusive.
-                        return finish(False, failed_step=failed, ui_at_failure=ui), page
+                        # What it has instead, found in code: the closest elements by role and by name (#257).
+                        absent = (step.target.describe(), await describe_missing(page, step.target))
+                        return finish(False, failed_step=failed, ui_at_failure=ui, missing=absent), page
                     # The target was there and the action did not take effect
                     # (state did not change, element disabled or covered): that
                     # is observed behaviour, not a lookup problem.
@@ -567,7 +649,7 @@ class CheckRunner:
                     )
 
             ordered = [outcomes[i] for i in range(len(check.expect))]
-            return finish(all(o.passed for o in ordered), ordered), page
+            return finish(all(o.passed for o in ordered), ordered, missing=await _first_missing(page, check, ordered)), page
         except Exception as exc:
             logger.debug("Check %s aborted: %s", criterion_id, exc)
             return finish(False, failed_step=f"check execution ({_short(exc)})"), page
@@ -845,6 +927,14 @@ async def _set_files(page: Page, loc: PWLocator, found: Upload, timeout: float) 
     except Exception as exc:
         raise NoFileInput("the target is not a file input, and clicking it opened no file chooser") from exc
     await chooser.set_files(payload, timeout=timeout)
+
+
+async def _first_missing(page: Page, check: Check, outcomes: list[ExpectationOutcome]) -> tuple[str, str]:
+    """The first expectation that failed because its target is not on the page: the target, and what the page has instead."""
+    for exp, outcome in zip(check.expect, outcomes, strict=True):
+        if not outcome.passed and outcome.actual == _MISSING and exp.target is not None:
+            return exp.target.describe(), await describe_missing(page, exp.target)
+    return "", ""
 
 
 async def _any_visible(loc: PWLocator, count: int) -> bool:

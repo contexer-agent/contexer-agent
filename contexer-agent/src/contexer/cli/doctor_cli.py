@@ -27,7 +27,7 @@ from contexer.llm.capabilities import ModelCapabilities, model_capabilities
 if TYPE_CHECKING:
     import httpx
 
-    from contexer.config.project import AuthSettings, ProjectConfig
+    from contexer.config.project import AuthSettings, ProjectConfig, ServiceSettings
     from contexer.llm.chat import ModelChoice
 
 Status = Literal["ok", "warn", "fail"]
@@ -46,12 +46,17 @@ class Finding:
 
 def doctor(
     project_dir: Path = typer.Option(Path("."), "--dir", "-d", help="Project to check as well.", file_okay=False),
+    start: bool = typer.Option(
+        False, "--start", help="Also start the app and its [[app.services]] once, load the first page, and stop them."
+    ),
 ) -> None:
     """Check Python, Chromium, git, Node, a drafting model, coding agents and the project setup."""
     console = Console()
     term.header(console, "doctor", f"version {__version__}")
     with console.status("[dim]Checking the browser, tools, models and the project...[/]"):
         findings = environment_findings() + project_findings(project_dir.resolve())
+        if start and not any(f.status == "fail" and f.area in ("Project", "contexer.toml", "App", "Services") for f in findings):
+            findings += start_findings(project_dir.resolve())
     table = Table.grid(padding=(0, 2))
     table.add_column(no_wrap=True)
     table.add_column(no_wrap=True)
@@ -196,6 +201,8 @@ def project_findings(project: Path) -> list[Finding]:
             findings.append(
                 Finding("App", "fail", str(exc), 'Add [app] start = "<command with {port}>" to contexer.toml')
             )
+    if settings.app.services:
+        findings.append(_services_finding(project, settings.app.services))
     if settings.auth is not None:
         findings.append(_sign_in_finding(project, settings.auth))
     findings += _agent_findings(project, settings)
@@ -247,6 +254,45 @@ def project_findings(project: Path) -> list[Finding]:
         )
     )
     return findings
+
+
+def _services_finding(project: Path, services: list[ServiceSettings]) -> Finding:
+    """The `[[app.services]]` a run starts before the app, each in a line. Nothing is started here."""
+    from contexer.appserver.services import ServiceError, describe_service, service_folder
+
+    for service in services:
+        try:
+            service_folder(project, service)
+        except ServiceError as exc:
+            return Finding("Services", "fail", str(exc), "Fix cwd under [[app.services]] in contexer.toml")
+    listed = "; ".join(describe_service(service) for service in services)
+    return Finding("Services", "ok", f"started before the app, stopped after it: {listed}")
+
+
+def start_findings(project: Path) -> list[Finding]:
+    """`doctor --start`: start the services and the app as a run would, load the first page once, and stop them.
+
+    Only when asked: it installs dependencies when they are missing and runs the project's own commands. A
+    setup that reads well and does not start (a worker nobody started, a port in use) is found here, before
+    a run is paid for.
+    """
+    import asyncio
+
+    from contexer.appserver import AppStartError, open_app
+    from contexer.observer.playwright import PlaywrightObserver
+
+    try:
+        with open_app(project) as running:
+            seen = asyncio.run(PlaywrightObserver().observe(running.url, screenshot=False))
+            started = [service.name for service in running.services.services] if running.services is not None else []
+    except AppStartError as exc:
+        return [Finding("Starts", "fail", str(exc), "Fix what did not start, then run `contexer doctor --start` again")]
+    with_services = f" with {', '.join(started)}" if started else ""
+    if not seen.success:
+        why = " ".join(str(seen.error or "the page did not load").split("Call log")[0].split())
+        return [Finding("Starts", "fail", f"the app started{with_services}, and its first page did not load: {why}")]
+    title = f' ("{seen.page_title}")' if seen.page_title else ""
+    return [Finding("Starts", "ok", f"the app started{with_services} and its first page loaded{title}; everything was stopped again")]
 
 
 def _settings_finding() -> Finding:

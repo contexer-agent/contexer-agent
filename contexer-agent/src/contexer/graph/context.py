@@ -134,6 +134,8 @@ class RunContext:
     app: RunningApp | None = None
     # Why the app did not start when that was last tried; '' when it started, or when nothing was tried yet.
     app_error: str = ""
+    # Why a service of `[[app.services]]` did not get ready when the app was last started; '' when all did.
+    service_error: str = ""
     outcome: RunOutcome | None = None
     # The state as the last finished node left it; what a stopped run is reported from.
     mirror: dict[str, Any] = field(default_factory=dict)

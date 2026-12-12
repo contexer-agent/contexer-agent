@@ -86,6 +86,20 @@ class LLMModelUnavailableError(LLMError):
     """Raised when the requested model is unknown, deprecated, or unavailable."""
 
 
+# A provider's dated snapshot of a model: "-2026-03-05" or "-20260305" at the end of its name.
+_SNAPSHOT_DATE = re.compile(r"-(?:19|20)\d{2}-?(?:0[1-9]|1[0-2])-?(?:0[1-9]|[12]\d|3[01])$")
+
+
+def same_model(asked: str, served: str) -> bool:
+    """Whether the model that answered is the one that was asked for.
+
+    Azure and OpenAI answer with the dated snapshot of the name asked (``gpt-5.4`` as ``gpt-5.4-2026-03-05``).
+    That is the same model. Two different snapshots are not, and neither is ``gpt-5.4-mini``.
+    """
+    a, s = asked.strip().lower(), served.strip().lower()
+    return a == s or _SNAPSHOT_DATE.sub("", s) == a or _SNAPSHOT_DATE.sub("", a) == s
+
+
 # ---------------------------------------------------------------------------
 # Data Models
 # ---------------------------------------------------------------------------

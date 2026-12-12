@@ -94,6 +94,8 @@ def _header(result: RunResult, project: str) -> str:
         stats.append(("Already failing before", len(d.stale), "warn"))
     if d.flaky:  # counted among the verified ones, and failed once on this code
         stats.append(("Flaky", len(d.flaky), "warn"))
+    if d.stubbed:  # counted among the verified ones, and answered from a fixture, not by the live service
+        stats.append(("Stubbed", len(d.stubbed), "warn"))
     stat_html = "".join(
         f'<div class="stat stat-{cls}"><span class="num">{n}</span><span class="lbl">{label}</span></div>'
         for label, n, cls in stats
@@ -253,8 +255,12 @@ def _criterion_row(
     if check is not None:
         if flaky:
             details.append(f"<p class='warn'>{_e(check.flaky_line())}</p>")
+        if check.stubbed:
+            details.append(f"<p class='warn'>{_e(check.stubbed_line())}</p>")
         if check.failed_step:
             details.append(f"<p class='warn'>Could not perform {_e(check.failed_step)}</p>")
+        if check.near:  # the target was not on the page: the closest things it has (#257)
+            details.append(f"<p class='warn'>{_e(check.near)}</p>")
         failed = [o for o in check.outcomes if not o.passed]
         if failed:
             table = "".join(

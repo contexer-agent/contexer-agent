@@ -11,6 +11,7 @@ Gets the target app running for a verification, and puts its data back. Group: P
 | `detect.py` | `plan_start`, `StartPlan`: how to start the project (`[app].start`, then `package.json`), `free_port` |
 | `devserver.py` | `DevServer`: starts it, waits until ready, masks its log, stops its tree |
 | `listener.py` | `listener_in_tree`: whether a process the dev server started owns a port |
+| `services.py` | `[[app.services]]`: `running_services` starts the other processes an app needs before it, waits, masks their logs, stops them |
 | `reset.py` | `[app] reset` and `[app.data]`: `run_reset`, `starting_data` put server data back before a check |
 | `winjob.py` | `KillOnCloseJob`: a Windows job object that ends the whole dev server tree |
 
@@ -33,9 +34,11 @@ Gets the target app running for a verification, and puts its data back. Group: P
   for the port only if it can be the app's, and the operating system says who listens there.
 - What the app prints is masked line by line as it is recorded (`devserver.py`, with the masker from `crew/`).
 - The whole tree is stopped, not the first process.
+- A service is started before the app and stopped after it on every way out. One that is not ready is an error
+  that names it (`ServiceStartError`), never an app started without it. Its folder is inside the project.
 - A reset must leave the `[auth]` account in place.
 
 ## Tests
 
 `tests/test_devserver.py`, `tests/test_devserver_address.py`, `tests/test_reset.py`, `tests/test_named_data.py`,
-`tests/test_posix_orphans.py`. Reference: `docs/architecture.md` (starting the app).
+`tests/test_posix_orphans.py`, `tests/test_app_services.py`. Reference: `docs/architecture.md` (starting the app).

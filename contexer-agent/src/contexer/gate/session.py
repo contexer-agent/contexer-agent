@@ -25,7 +25,7 @@ from contexer.config.project import (
 from contexer.contract.models import Contract, utc_now
 from contexer.evidence.rundir import RunDir
 from contexer.gate.decision import decide
-from contexer.gate.models import BrowserUsed, ContractOutcome, GateDecision, JudgedPolicy, RunResult
+from contexer.gate.models import BrowserUsed, ContractOutcome, FlakyPolicy, GateDecision, JudgedPolicy, RunResult
 from contexer.llm.chat import clean_error
 from contexer.observer.browser import browser_problem
 from contexer.observer.models import BrowserObservation
@@ -33,6 +33,7 @@ from contexer.observer.network import DEFAULT_NETWORK_ERRORS, NetworkErrors
 from contexer.observer.playwright import PlaywrightObserver
 from contexer.procutil import ProcessTree
 from contexer.verification.checks import allow_secret_names
+from contexer.verification.routes import Route, RouteRefused, load_routes
 from contexer.verification.runner import ReplayProgress, SignInError
 from contexer.verification.verifier import Verifier
 from contexer.workflow.criteria import GoalAnalyzer
@@ -96,6 +97,16 @@ class VerificationSession:
         self.network_errors: NetworkErrors = config.checks.network_errors if config else DEFAULT_NETWORK_ERRORS
         self.verifier.runner.network_errors = self.network_errors
         self.observer.network_errors = self.network_errors
+        # [checks.routes]: requests answered from fixture files, in every check context and for the first load.
+        # A route that cannot be used stops the replay (`routes_error`): without it the request would go out.
+        self.routes: list[Route] = []
+        self.routes_error: str | None = None
+        try:
+            self.routes = load_routes(self.project_dir, config.checks.routes) if config else []
+        except RouteRefused as exc:
+            self.routes_error = str(exc)
+        self.verifier.runner.routes = self.routes
+        self.observer.routes = self.routes
         self.auth: AuthSettings | None = (config.auth if config else None) if isinstance(auth, _FromProject) else auth
         # [app] reset: run before every check so checks don't see each other's server-side data.
         self.reset: str | None = config.app.reset if config else None
@@ -142,6 +153,8 @@ class VerificationSession:
 
     async def observe(self, app: RunningApp) -> BrowserObservation:
         """Load the app once (signed in, if configured): reachability, page errors, UI vocabulary."""
+        if self.routes_error is not None:
+            return BrowserObservation(url=app.url, success=False, error=self.routes_error)  # no page is opened
         state = await self.signed_in_state(app)
         kwargs: dict[str, Any] = {"screenshot": True, "screenshot_dir": self.run.path}
         if state is not None:
@@ -243,12 +256,14 @@ class VerificationSession:
         contract_id: str,
         repo_context: RepositoryContext | None = None,
         origin: str = "",
+        ui_snapshot: str | None = None,
     ) -> Contract:
         """Compile a goal into a draft contract grounded in the app's current UI.
 
         ``origin`` is where a goal nobody typed came from (a GitHub issue); the drafting prompt quotes it as data.
+        ``ui_snapshot`` is what was read of the app when more than the first page was (``gate/grounding.py``).
         """
-        ui = self.load.ui_snapshot if self.load and self.load.success else ""
+        ui = ui_snapshot if ui_snapshot is not None else (self.load.ui_snapshot if self.load and self.load.success else "")
         analysis = await analyzer.analyze(goal, repo_context, ui, secrets=sign_in_secrets(self.auth), origin=origin)
         return Contract.from_analysis(analysis, contract_id)
 
@@ -260,6 +275,7 @@ class VerificationSession:
         require_approval: bool = True,
         judged_policy: JudgedPolicy = "advisory",
         on_check: CheckWatcher | None = None,
+        flaky_policy: FlakyPolicy = "pass",
     ) -> RunResult:
         """Replay ``contracts`` on ``app`` and decide.
 
@@ -271,6 +287,8 @@ class VerificationSession:
         undefined = self.undefined_data(contracts)
         if undefined is not None:
             return self.result(app, [], decide([], app_error=undefined), require_approval=require_approval)
+        if self.routes_error is not None:
+            return self.result(app, [], decide([], app_error=self.routes_error), require_approval=require_approval)
         load = self.load or await self.observe(app)
         outcomes: list[ContractOutcome] = []
         app_error: str | None = None
@@ -318,6 +336,7 @@ class VerificationSession:
             require_approval=require_approval,
             judged_policy=judged_policy,
             app_error=app_error,
+            flaky=flaky_policy,
         )
         return self.result(app, outcomes, decision, require_approval=require_approval)
 

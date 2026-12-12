@@ -19,7 +19,15 @@ says why (no contracts folder, a draft, a run's lock and its process, nothing ch
 contract that was edited, or approved in the last commit and is now gone or a draft, keeps the agent working
 under the same cap, as the gate holds it. The deny rules ``init --agent`` writes and the CI gate are the guard.
 
-It never approves, edits or skips a check, and it writes only under ``.contexer/``.
+What it remembers between stops (the session, the blocks in a row, the fingerprint that passed) is kept
+outside the project, in the per-user folder beside the run records (``state_path``). It used to be
+``.contexer/hook-state.json``: one shell command of the agent wrote "pass" at the current fingerprint there,
+and the stop went through with nothing replayed. A file of that name in the project is never read, and the
+hook says once that it ignored it. Defence in depth, not a sandbox: the agent's code runs as the same user
+and could write the per-user folder too; it has to know to, and a project's ``.env`` cannot move it.
+
+It never approves, edits or skips a check. In the project it writes only the evidence of a replay, under
+``.contexer/``.
 """
 
 from __future__ import annotations
@@ -34,8 +42,10 @@ from typing import Any
 
 from contexer.checkpoint.lock import LOCK_FILE, RunLocked, run_lock
 from contexer.checkpoint.shadow import ShadowRepo, SnapshotError
+from contexer.config.user import contexer_home, home_dir
 from contexer.contract import Contract, ContractError, ContractStore
 from contexer.contract.history import contracts_at
+from contexer.contract.runrecord import project_key
 from contexer.contract.store import CONTEXER_DIR
 from contexer.evidence.rundir import write_whole
 from contexer.gate import RunResult
@@ -43,8 +53,14 @@ from contexer.integrations.replay import ReplayNote, checks_said, replay, verdic
 from contexer.verification.runner import CheckRunner
 
 MAX_BLOCKS = 3
+# Where the hook kept its state before 0.11, in the project. Never read now: the agent can write it.
 STATE_FILE = str(Path(CONTEXER_DIR) / "hook-state.json")
 STATE_FILE_SHOWN = f"{CONTEXER_DIR}/hook-state.json"  # as a person reads it, on every system
+STATE_DIR = "hooks"  # under the per-user folder, beside `runs/` (`contract/runrecord.py`)
+IGNORED = (
+    f"Contexer ignored {STATE_FILE_SHOWN}: the stop hook keeps its state outside the project and never reads a file "
+    "there. A version before 0.11 left it, or something in the project wrote it; it can be deleted."
+)
 HOOK_COMMAND = "contexer hook stop"
 # A replay starts the app and a browser. Both Claude Code and Codex count this in seconds.
 HOOK_TIMEOUT_SECONDS = 600
@@ -103,6 +119,8 @@ def answer_stop(
     try:
         with run_lock(project, "contexer hook (stop)"):
             answer = _decide(project, approved, held, session, max(0, max_blocks), make_runner or _default_runner, on_replay)
+            if _newly_ignored(project):
+                answer = StopAnswer(block=answer.block, message=f"{answer.message}\n{IGNORED}".strip(), gave_up=answer.gave_up)
     except RunLocked as exc:
         # A Contexer run is working here and has its own verdict. A lock file is only a file, so it is named.
         answer = StopAnswer(
@@ -295,16 +313,15 @@ def _decide(
     blocks = int(state.get("blocks") or 0) if same_session else 0
     seen = _fingerprint(project, approved, list(held.values()))
     if seen and state.get("fingerprint") == seen:
-        # Nothing changed since Contexer last answered. Said, not passed over: the state file is only a file.
+        # Nothing changed since Contexer last answered. Said, not passed over: the state is only a file, though
+        # one outside the project.
         if same_session and state.get("outcome") == "gave_up":
             return StopAnswer(
                 block=False,
-                message=f"Contexer did not replay the approved checks: nothing changed since it gave up on them, so the work is NOT proven ({STATE_FILE_SHOWN}).",
+                message="Contexer did not replay the approved checks: nothing changed since it gave up on them, so the work is NOT proven.",
             )
         if state.get("outcome") == "pass" and not held:  # a pass is never recorded while a contract is held
-            return StopAnswer(
-                block=False, message=f"Contexer did not replay the approved checks: no file changed since they passed ({STATE_FILE_SHOWN})."
-            )
+            return StopAnswer(block=False, message="Contexer did not replay the approved checks: no file changed since they passed.")
     if held:
         return _hold(project, held, session, blocks, max_blocks, seen)
 
@@ -381,14 +398,48 @@ def _fingerprint(project: Path, approved: list[Contract], held: list[str] | None
     return digest.hexdigest()
 
 
+def state_path(project: Path) -> Path:
+    """The hook's state for ``project``: one file in the per-user folder, named by the project's hash."""
+    return contexer_home() / STATE_DIR / f"{project_key(project)}.json"
+
+
 def _read_state(project: Path) -> dict[str, Any]:
     try:
-        data = json.loads((project / STATE_FILE).read_text(encoding="utf-8"))
+        data = json.loads(state_path(project).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
 
 
-def _write_state(project: Path, session: str, blocks: int, fingerprint: str, outcome: str) -> None:
-    state = {"session": session, "blocks": blocks, "fingerprint": fingerprint, "outcome": outcome}
-    write_whole(project / STATE_FILE, json.dumps(state, indent=2) + "\n")
+def _write_state(project: Path, session: str, blocks: int, fingerprint: str, outcome: str, *, ignored: str | None = None) -> None:
+    state = {"project": str(project), "session": session, "blocks": blocks, "fingerprint": fingerprint, "outcome": outcome}
+    ignored = ignored if ignored is not None else str(_read_state(project).get("ignored") or "")
+    if ignored:
+        state["ignored"] = ignored  # the project's own state file that was already said to be ignored
+    path = state_path(project)
+    home_dir()  # the per-user folder, owner-only when this creates it
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_whole(path, json.dumps(state, indent=2) + "\n")
+
+
+def _newly_ignored(project: Path) -> bool:
+    """Whether the project holds a state file that has not been said to be ignored yet; noted, so it is said once.
+
+    A file that changes is said again: something wrote it again.
+    """
+    try:
+        found = hashlib.sha256((project / STATE_FILE).read_bytes()).hexdigest()
+    except OSError:
+        return False
+    state = _read_state(project)
+    if state.get("ignored") == found:
+        return False
+    _write_state(
+        project,
+        str(state.get("session") or ""),
+        int(state.get("blocks") or 0),
+        str(state.get("fingerprint") or ""),
+        str(state.get("outcome") or ""),
+        ignored=found,
+    )
+    return True
