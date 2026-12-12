@@ -9,6 +9,7 @@ Turns verdicts into the outcome a merge gate acts on: `pass`, `fail`, `needs_act
 | --- | --- |
 | `decision.py` | `decide()`: contract outcomes in, a `GateDecision` out. `goal_not_proven()` for a goal compiled into checks that do not test it |
 | `models.py` | The result types: `ContractOutcome`, `GateDecision` (`reasons`, `flaky`, `caveats`), `RunResult` (saved as `result.json`) and the report rows |
+| `grounding.py` | `read_goal_pages`, `links_the_goal_names`, `drafted_from`: the pages a draft is grounded on, and saying which |
 | `session.py` | `VerificationSession`: observe the running app, run each contract, decide. `ResetBeforeEach` puts the data back before each check |
 
 ## Inputs
@@ -30,9 +31,11 @@ Turns verdicts into the outcome a merge gate acts on: `pass`, `fail`, `needs_act
 - `reasons` are what to fix; the MCP server, the stop hook and repair prompts read them that way. Anything that
   does not set the outcome, such as a flaky pass, goes in `caveats`, never in `reasons`.
 - Model-judged criteria are advisory unless the policy says `block`.
+- Before a draft, a link is followed only when code finds its whole name in the goal: `GET`, the app's own
+  origin, never one that signs out or deletes, at most three pages. No model picks a page.
 - Changing an outcome or an exit code changes every CI that runs the gate: say it in the changelog.
 
 ## Tests
 
 `tests/test_gate_decision.py`, `tests/test_flaky_in_gate.py`, `tests/test_earlier_flaky.py`,
-`tests/test_github_status.py`. Reference: `docs/architecture.md` (the gate).
+`tests/test_github_status.py`, `tests/test_draft_grounding.py`. Reference: `docs/architecture.md` (the gate).

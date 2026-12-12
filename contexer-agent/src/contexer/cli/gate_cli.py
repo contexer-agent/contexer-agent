@@ -11,7 +11,7 @@ import json
 import os
 import sys
 import webbrowser
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import typer
@@ -34,6 +34,7 @@ from contexer.evidence import RunDir, write_evidence
 from contexer.evidence.report import result_json
 from contexer.gate import GateDecision, RunResult
 from contexer.gate.decision import goal_not_proven
+from contexer.gate.grounding import Grounding, drafted_from, read_goal_pages
 from contexer.gate.session import VerificationSession
 from contexer.integrations.replay import probe as probe_access
 from contexer.llm.base import LLMProvider, same_model
@@ -418,6 +419,14 @@ def print_draft_preview(console: Console, result: RunResult | None) -> None:
         )
 
 
+def print_drafted_from(console: Console, pages: Sequence[str]) -> None:
+    """Above the checks: the pages of the app the draft was grounded on, or that it saw none."""
+    if pages:
+        console.print(f"[dim]{escape(drafted_from(pages))}[/]", highlight=False)
+    else:
+        term.note(console, "warn", escape(drafted_from(pages)))
+
+
 def print_drafted_by(console: Console, analyzer: GoalAnalyzer) -> None:
     """Which model wrote the checks, and say so when it is not the one that was asked."""
     asked = analyzer.llm_provider.model if analyzer.llm_provider else None
@@ -730,13 +739,17 @@ def contract_draft(
 
     analyzer = GoalAnalyzer(llm_provider=compiler_llm(project_dir))
 
+    grounding = Grounding()
+
     async def _draft() -> tuple[Contract, RunResult | None]:
+        nonlocal grounding
         run = RunDir.create(project_dir)
         session = VerificationSession(project_dir, run)
         try:
             with open_app(project_dir, url) as app:
                 await session.observe(app)
-                drafted = await session.compile(goal, analyzer, cid, app.repo_context)
+                grounding = await read_goal_pages(session, app, goal)  # and the pages the goal names
+                drafted = await session.compile(goal, analyzer, cid, app.repo_context, ui_snapshot=grounding.ui_snapshot)
                 return drafted, await preview_draft(session, app, drafted)
         except AppStartError as exc:
             term.note(console, "warn", f"{escape(str(exc))} [dim]Drafting without the live UI.[/]")
@@ -749,6 +762,7 @@ def contract_draft(
         term.error(console, "No contract was saved", unobservable_parts(contract.unobservable_lines()), INSTEAD_OF_A_RUN, 2)
         raise typer.Exit(code=2)
     path = store.save(contract)
+    print_drafted_from(console, grounding.pages)
     print_checklist(console, contract)
     print_draft_preview(console, preview)
     print_drafted_by(console, analyzer)

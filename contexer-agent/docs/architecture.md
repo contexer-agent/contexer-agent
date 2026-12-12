@@ -845,13 +845,28 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
 - **Drafting looks at the app first.** Before the Intent agent is asked,
   the `intent` node starts the app, signs in when `[auth]` is configured,
   and passes it the roles, labels, placeholders and test ids of the page
-  it lands on and of up to three pages the goal names by path
-  (`/app/symptoms`), all marked as untrusted (`ui_snapshot`). Checks
+  it lands on and of up to three pages the goal names, all marked as
+  untrusted (`ui_snapshot`). A goal names a page by its path
+  (`/app/symptoms`) or in words ("the opportunities page"): for words,
+  code looks on the page it landed on for a link whose whole name is in
+  the goal and reads where it leads (`gate/grounding.py`). Such a link is
+  followed with a `GET`, only on the app's own origin, without its query,
+  and never when its name or address says it signs out or deletes. No
+  model picks the page. The pages that were read are said above the
+  checks, in `contexer contract draft` and in the approval of `contexer
+  run`: "Drafted from: /dashboard (after sign-in),
+  /dashboard/opportunities", or that the checks were drafted from the
+  goal alone. Checks
   drafted without it name things the app does not have, and a coding agent
   told to make them pass renames the app to fit; a live run did exactly
   that. When nothing runs yet the checks are drafted from the goal alone.
   The page is read as it loads, so names that only exist after an action
-  (the label a new task's checkbox gets) are still guessed. The approval
+  (the label a new task's checkbox gets, the cards a search brings in)
+  are still guessed. Reading the page again after the goal's first
+  action is not done: which control to press and what to type would be
+  chosen from the goal's words, which in code is a guess that submits
+  forms on a person's app, and by a model is an agent acting before
+  anybody approved a step. The approval
   then says that nothing could be started, and how to tell Contexer to
   start the app (`[app] start`, or the app's folder): code cannot tell an
   app the first turn will create from Contexer started in the wrong folder.

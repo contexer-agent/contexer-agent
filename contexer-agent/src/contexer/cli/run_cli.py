@@ -32,6 +32,7 @@ from contexer.cli.gate_cli import (
     print_checklist,
     print_draft_preview,
     print_drafted_by,
+    print_drafted_from,
     warn_if_weak_draft,
 )
 from contexer.cli.run_approval import (
@@ -86,6 +87,7 @@ from contexer.evidence import RunDir
 from contexer.evidence.otel import export_trace
 from contexer.evidence.rundir import TRACE_FILE
 from contexer.gate import RunResult
+from contexer.gate.grounding import read_goal_pages
 from contexer.gate.session import VerificationSession
 from contexer.github.api import GitHubClient, GitHubError, github_token
 from contexer.github.handoff import Handoff, HandoffError, HandoffPlan, hand_off, plan_handoff, write_token_exposed
@@ -336,6 +338,7 @@ def run(
     contract: Contract | None = None
     graph_preview: RunResult | None = None
     graph_analyzer: GoalAnalyzer | None = None
+    grounded_on: list[str] | None = None
     if issue is not None:
         goal, draft_id = issue_goal(console, handoff_plan, issue, store)
     if contract_id:
@@ -347,7 +350,8 @@ def run(
         # No model for the Intent agent: the checks are drafted the 0.4 way, and approved before the run.
         check_free_quota(console, drafting, agent, yes)
         from_issue = ISSUE_ORIGIN.format(number=issue) if issue is not None else ""
-        contract, graph_preview, graph_analyzer = _draft(console, project, store, goal, url, drafting, draft_id, from_issue)
+        grounded_on = []
+        contract, graph_preview, graph_analyzer = _draft(console, project, store, goal, url, drafting, draft_id, from_issue, grounded_on)
         if not contract.nothing_tests_the_goal():
             contract = _from_issue(store, contract, issue)
     if contract is not None and contract.nothing_tests_the_goal():
@@ -360,7 +364,7 @@ def run(
     if contract is not None and contract.status != "approved":
         # These checks are approved before the run's header is printed, so who builds, and on which model, is said here.
         term.fields(console, [("Agent", agent_line(agent, agent_note))])
-        contract = _approve(console, store, contract, yes, graph_preview, graph_analyzer)
+        contract = _approve(console, store, contract, yes, graph_preview, graph_analyzer, grounded_on)
     outcome = execute_graph(
         console,
         project,
@@ -516,6 +520,9 @@ def _asker(
             # A resume that ends in a pull request: the run's folder is in the project, so the approval is asked again.
             title = "Approve these checks again"
         term.section(console, title, "what will count as done")
+        pages = request.get("drafted_from")
+        if isinstance(pages, list):  # absent when these checks were not drafted in this run
+            print_drafted_from(console, [str(page) for page in pages])
         _numbered(console, [str(line) for line in request.get("checks", [])])
         assumptions = [str(a) for a in request.get("assumptions", [])]
         if assumptions:
@@ -894,7 +901,9 @@ def _draft(
     drafting: Any = None,
     contract_id: str | None = None,
     origin: str = "",
+    grounded_on: list[str] | None = None,
 ) -> tuple[Contract, RunResult | None, GoalAnalyzer]:
+    """Draft the checks the 0.4 way. ``grounded_on``, when given, is filled with the pages the draft was grounded on."""
     analyzer = GoalAnalyzer(llm_provider=drafting)
 
     async def compile_contract() -> tuple[Contract, RunResult | None]:
@@ -904,7 +913,10 @@ def _draft(
         try:
             with open_app(project, url) as app:
                 await session.observe(app)
-                drafted = await session.compile(goal, analyzer, cid, app.repo_context, origin)
+                grounding = await read_goal_pages(session, app, goal)
+                if grounded_on is not None:
+                    grounded_on.extend(grounding.pages)
+                drafted = await session.compile(goal, analyzer, cid, app.repo_context, origin, ui_snapshot=grounding.ui_snapshot)
                 return drafted, await preview_draft(session, app, drafted)
         except AppStartError:
             # nothing runs yet: the checks define the contract
@@ -924,7 +936,10 @@ def _approve(
     yes: bool,
     preview: RunResult | None = None,
     analyzer: GoalAnalyzer | None = None,
+    grounded_on: list[str] | None = None,
 ) -> Contract:
+    if grounded_on is not None:  # None: these checks were not drafted just now
+        print_drafted_from(console, grounded_on)
     print_checklist(console, contract)
     print_draft_preview(console, preview)
     if analyzer is not None:

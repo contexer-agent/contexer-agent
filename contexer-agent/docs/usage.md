@@ -275,6 +275,8 @@ contexer init --ci     # detect how the app starts; add the GitHub merge-gate wo
 #    compiles the goal into checks grounded in the live UI, and tries each check on the
 #    app as it is: which already pass, which fail, which can't run yet.
 #    Uses the model from `contexer setup` (or any provider key in the environment).
+#    "Drafted from: /, /reports" above the checks names the pages it read: the first page,
+#    pages the goal names by path, and pages behind a link whose name is in the goal.
 contexer contract draft "Users can add a task and complete it, and the count updates"
 
 # 2. Read the checklist and lock it in. Commit .contexer/contracts/.
