@@ -32,5 +32,6 @@ Watches a page in headless Chromium and reports what it showed. Group: Proof
 
 ## Tests
 
-`tests/test_playwright_observer.py`, `tests/test_network_errors.py`, `tests/test_verifier.py`,
+`tests/test_playwright_observer.py`, `tests/test_observe_after_loading.py`, `tests/test_network_errors.py`,
+`tests/test_verifier.py`,
 `tests/test_doctor.py`. Reference: `docs/architecture.md` (Observation).
