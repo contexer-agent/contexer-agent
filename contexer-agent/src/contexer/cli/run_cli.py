@@ -343,6 +343,7 @@ def run(
     graph_preview: RunResult | None = None
     graph_analyzer: GoalAnalyzer | None = None
     grounded_on: list[str] | None = None
+    seen: list[str] = []  # what was read of the pages a draft made here was grounded on
     if issue is not None:
         goal, draft_id = issue_goal(console, handoff_plan, issue, store)
     if contract_id:
@@ -355,7 +356,7 @@ def run(
         check_free_quota(console, drafting, agent, yes)
         from_issue = ISSUE_ORIGIN.format(number=issue) if issue is not None else ""
         grounded_on = []
-        contract, graph_preview, graph_analyzer = _draft(console, project, store, goal, url, drafting, draft_id, from_issue, grounded_on)
+        contract, graph_preview, graph_analyzer = _draft(console, project, store, goal, url, drafting, draft_id, from_issue, grounded_on, seen)
         if not contract.nothing_tests_the_goal():
             contract = _from_issue(store, contract, issue)
     if contract is not None and contract.nothing_tests_the_goal():
@@ -368,7 +369,7 @@ def run(
     if contract is not None and contract.status != "approved":
         # These checks are approved before the run's header is printed, so who builds, and on which model, is said here.
         term.fields(console, [("Agent", agent_line(agent, agent_note))])
-        contract = _approve(console, store, contract, yes, graph_preview, graph_analyzer, grounded_on)
+        contract = _approve(console, store, contract, yes, graph_preview, graph_analyzer, grounded_on, "\n\n".join(seen) or None)
     outcome = execute_graph(
         console,
         project,
@@ -913,8 +914,12 @@ def _draft(
     contract_id: str | None = None,
     origin: str = "",
     grounded_on: list[str] | None = None,
+    seen: list[str] | None = None,
 ) -> tuple[Contract, RunResult | None, GoalAnalyzer]:
-    """Draft the checks the 0.4 way. ``grounded_on``, when given, is filled with the pages the draft was grounded on."""
+    """Draft the checks the 0.4 way. ``grounded_on``, when given, is filled with the pages the draft was grounded on.
+
+    ``seen``, when given, is filled with what was read of those pages, for the flags on the draft (``contract/lint.py``).
+    """
     analyzer = GoalAnalyzer(llm_provider=drafting)
 
     async def compile_contract() -> tuple[Contract, RunResult | None]:
@@ -927,6 +932,8 @@ def _draft(
                 grounding = await read_goal_pages(session, app, goal)
                 if grounded_on is not None:
                     grounded_on.extend(grounding.pages)
+                if seen is not None and grounding.ui_snapshot.strip():
+                    seen.append(grounding.ui_snapshot)
                 drafted = await session.compile(goal, analyzer, cid, app.repo_context, origin, ui_snapshot=grounding.ui_snapshot)
                 return drafted, await preview_draft(session, app, drafted)
         except AppStartError:
@@ -948,11 +955,12 @@ def _approve(
     preview: RunResult | None = None,
     analyzer: GoalAnalyzer | None = None,
     grounded_on: list[str] | None = None,
+    seen: str | None = None,
 ) -> Contract:
     unseen = grounded_on is not None and not grounded_on  # drafted just now, and no page of the app was read
     if grounded_on is not None:  # None: these checks were not drafted just now
         print_drafted_from(console, grounded_on)
-    print_checklist(console, contract)
+    print_checklist(console, contract, seen=seen)
     print_draft_preview(console, preview)
     if analyzer is not None:
         print_drafted_by(console, analyzer)
@@ -967,7 +975,7 @@ def _approve(
             code=2,
         )
     console.print()
-    say_flagged(console, len(contract_flags(contract)))
+    say_flagged(console, len(contract_flags(contract, seen)))
     store.save(contract)
     if not yes and not is_interactive():
         _fail(console, "Not approved", *_not_at_a_terminal(contract.id), code=2)
@@ -989,9 +997,9 @@ def _approve(
         edited = _edit_contract(console, store, contract.id)
         if edited is not None:
             contract = edited
-            print_checklist(console, contract)
+            print_checklist(console, contract, seen=seen)
             console.print()
-            say_flagged(console, len(contract_flags(contract)))
+            say_flagged(console, len(contract_flags(contract, seen)))
     approved = store.approve(contract.id, by=(AUTOMATIC_APPROVAL_UNSEEN if unseen else AUTOMATIC_APPROVAL) if yes else None)
     console.print(f"{term.mark('pass')} Approved [bold]{escape(approved.id)}[/]")
     return approved

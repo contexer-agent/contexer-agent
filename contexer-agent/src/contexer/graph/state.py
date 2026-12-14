@@ -48,6 +48,8 @@ class LoopState(_Always, total=False):
     # The pages of the app the latest draft was grounded on, as they are said to a person (gate/grounding.py).
     # Empty: drafted from the goal alone. Absent: the Intent agent drafted nothing in this run.
     drafted_from: list[str]
+    # What was read of those pages, for the flags on the draft (contract/lint.py). "" when no page was read.
+    drafted_seen: str
     # Corrections that were applied.
     corrections: list[str]
     # Set when a correction arrived after work began: the next prompt restates the whole job.

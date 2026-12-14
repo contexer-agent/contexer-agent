@@ -182,6 +182,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             "agents": _used(state, "intent", result, _cost(ctx, result)),
             # Said above the checks when they are shown for approval: a grounded draft is told from a blind one.
             "drafted_from": list(grounding.pages),
+            "drafted_seen": grounding.ui_snapshot,
         }
         if result.status != "ok":
             ctx.event("strategy", f"The Intent agent did not finish ({result.error or result.status}); the checks are as they were.")
@@ -253,8 +254,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 "contract_id": contract.id,
                 "goal": contract.goal,
                 # Each check that may pass whatever the code does has a `flag:` line under it (contract/lint.py).
-                "checks": flagged_lines(contract),
-                "flagged": len(contract_flags(contract)),
+                "checks": flagged_lines(contract, state.get("drafted_seen")),
+                "flagged": len(contract_flags(contract, state.get("drafted_seen"))),
                 "assumptions": list(spec.assumptions) if spec else [],
                 # What the goal states in quotes and no check expects; code compared the two texts.
                 "unchecked": contract.unchecked_lines(),

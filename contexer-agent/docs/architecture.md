@@ -1029,9 +1029,25 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   an even number of times and asked for `aria-pressed`, `checked` and the
   like, or typed into, then a control named clear, reset or undo is
   pressed and the field is expected to be empty. Or it expects only
-  `no_errors`. A check with any other expectation is not flagged; neither
-  is a field the app empties on its own, nor a bare page load whose
-  description says only that it loads without errors. The flag is a
+  `no_errors`. A check with any other expectation is not flagged as a
+  whole; neither is a field the app empties on its own, nor a bare page
+  load whose description says only that it loads without errors.
+  Two flags are about one expectation and name it. A read-back beside
+  expectations that read something else: the check can fail, that
+  expectation cannot. And an `attribute` expectation on a `data-*`
+  attribute whose expected value is a verdict (`true`, `false`, `valid`,
+  `sorted`, `ascending`, `ok`, `yes` and the like, or a compound with such
+  a word: `company-asc`), when neither the goal nor any page the draft
+  read has the attribute, or has the test id it is read from: a coding
+  agent passes it by writing the attribute. The text of the pages a draft
+  read (`Grounding.ui_snapshot`, which lists the page's test ids and the
+  names of its `data-*` attributes) is given to the lint as data where a
+  draft is shown. Where it is not known (`contexer contract approve`, a
+  contract drafted earlier, a draft from the goal alone, a page cut at
+  its size limit) the verdict shape is still flagged, in words that say
+  "unless the app already sets it". `aria-*` and other attributes a
+  browser defines are never flagged by this rule. The drafting prompts
+  say not to write such checks; that is help, the flag is the rule. The flag is a
   `flag:` line under the check in `contexer contract draft`, in the
   approval prompt of `contexer run` (and counted above its question) and
   in `contexer contract approve`. It does not block: a person decides.
