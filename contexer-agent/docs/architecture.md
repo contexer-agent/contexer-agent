@@ -253,13 +253,43 @@ it cannot leave the app under test, and no `${NAME}`. No body or header can
 be set. A redirect is reported as the status it is, and not followed.
 
 **Expectations**: `visible`, `hidden`, `checked`, `unchecked`, `count`
-(`min`/`max`), `text`, `value`, `attribute`, `css` (`property`), `url`,
+(`min`/`max`, and `within`), `order` (`by`, `direction`), `text`, `value`,
+`attribute`, `css` (`property`), `url`,
 `title`, `no_errors`, and for the answer to the last `request` step
 `status` and `body` (the first 100,000 characters; `equals`, `contains` or
 `matches` only). Comparators, ANDed: `equals` (exact after whitespace
 normalisation), `contains` (case-insensitive), `matches` (regex), `changed`
 (differs from the value read before the steps ran). `attribute "checked"` is
 rewritten to `checked`/`unchecked`.
+
+`order` says a list is sorted: `{"kind": "order", "target": {"test_id":
+"company"}, "by": "text", "direction": "ascending"}`. The text of every
+element the target matches and a person can see (a hidden copy is left out)
+is read in page order, or one attribute of each with `"attribute":
+"datetime"`. `by` is `text` (the default: no case, spaces normalised,
+compared character by character and not by a language's alphabet), `number`
+(the first number in each item: `$1,200.50`, `3 left`) or `date`
+(`2026-12-01` with or without a time, `1 Dec 2026`, `December 1, 2026`;
+never `01/12/2026`, which reads two ways, and no time zone). `direction` is
+`ascending` (the default) or `descending`; `asc` and `desc` are read as
+those. Neighbours that are equal are in order. It fails on fewer than two
+items (`only 1 matching: an order needs at least 2`), because an order of
+one item holds for any app, on an item with no number or date in it, and on
+the first pair out of order, which the evidence names: `out of order at item
+3 of 4: "Zeta Ltd" then "Beta Labs"`. It takes no comparator, `min` or `max`.
+
+`within` on a `count` counts inside each item: `{"kind": "count", "target":
+{"test_id": "posted"}, "within": {"role": "article"}, "min": 1, "max": 1}`
+holds when every element `within` matches has between `min` and `max` of
+the target inside it. As a plain `count` does, it counts elements in the
+page whether or not they can be seen. It fails when `within` matches
+nothing, and when it matches more than 200 elements (`MAX_WITHIN`: each is
+one question to the browser). The evidence names up to three items that
+broke it, by position and with the first 80 characters of their text:
+`item 2 of 3 has 2 ("Backend Developer ...")`. `by` and `direction` on
+another kind than `order`, and `within` on another kind than `count`, fail
+validation. Both retry like every other expectation, and what they saw is
+masked with the rest of the result.
 
 **Sign-in**: `login` unset follows the project (signed in when `[auth]`
 exists), `false` runs signed out, `true` requires a signed-in session.

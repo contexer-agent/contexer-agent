@@ -485,10 +485,23 @@ A check is data, not code. It has **steps** and **expectations**:
 
 The language is closed: a fixed list of actions (`goto`, `fill`, `click`,
 `check`, `select`, `press`, `request`, `upload` and a few more) and expectation kinds
-(`visible`, `text`, `url`, `count`, `status`, `body`, `no_errors` and a few
-more). A model can write a check but cannot make it run arbitrary code.
+(`visible`, `text`, `url`, `count`, `order`, `status`, `body`, `no_errors` and
+a few more). A model can write a check but cannot make it run arbitrary code.
 Targets are named the way a user sees them (role and name, label, text,
 test id), not by CSS paths that break.
+
+Two forms are about lists. "Sorted by company name" is an `order`, and
+"each card shows its date once" is a `count` with `within`:
+
+```json
+{ "kind": "order", "target": { "test_id": "company" }, "by": "text", "direction": "ascending" }
+{ "kind": "count", "target": { "test_id": "posted" }, "within": { "role": "article" }, "min": 1, "max": 1 }
+```
+
+`by` is `text`, `number` or `date`. An order of fewer than two items fails,
+and so does a count inside items the page does not have: neither would
+prove anything. A failure names the first pair out of order, or the items
+with the wrong count.
 
 `no_errors` fails on an uncaught exception, on an error the page's own script
 logs, and on a 5xx answer (or a request that failed outright) from the app's
