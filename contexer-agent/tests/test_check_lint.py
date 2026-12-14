@@ -23,7 +23,19 @@ from contexer.cli import app as cli
 from contexer.cli import run_cli
 from contexer.cli.gate_cli import print_checklist
 from contexer.contract import Contract, ContractStore
-from contexer.contract.lint import ONLY_NO_ERRORS, READS_BACK, UNDONE, check_flags, contract_flags, flagged_lines
+from contexer.contract.lint import (
+    MAY_BE_WRITTEN,
+    NO_PAGE_HAS,
+    ONLY_NO_ERRORS,
+    READS_BACK,
+    READS_BACK_ONE,
+    UNDONE,
+    WRITES_IT,
+    check_flags,
+    contract_flags,
+    flagged_lines,
+    is_verdict,
+)
 from contexer.verification.checks import Check
 from tests.fakes import AgentScript, submit
 from tests.loop_helpers import CONTRACT_ID, GOAL, GOOD_JS, contract_checks, copy_todo
@@ -93,8 +105,6 @@ def test_a_check_that_only_expects_no_errors_is_flagged() -> None:
 @pytest.mark.parametrize(
     "check",
     [
-        _with(TYPED_THEN_CLEARED, {"kind": "count", "target": CARDS, "min": 3}),
-        _with(LAST_SORT_SELECTED, {"kind": "text", "target": {"test_id": "first-card"}, "contains": "Acme"}),
         _with(PRESSED_TWICE, {"kind": "count", "target": CARDS, "min": 3}),
         _with(CLEARED_BY_A_BUTTON, {"kind": "visible", "target": {"text": "No opportunities match"}}),
         # One press, and the state it should have: a chip that does nothing fails this.
@@ -115,7 +125,7 @@ def test_a_check_that_only_expects_no_errors_is_flagged() -> None:
             "expect": [{"kind": "value", "target": BOX, "equals": ""}],
         },
     ],
-    ids=["cards-counted", "first-card-read", "cards-counted-after-chip", "empty-state-read", "one-press", "read-elsewhere", "changed-by-the-app", "next-twice", "heading", "emptied-by-the-app"],
+    ids=["cards-counted-after-chip", "empty-state-read", "one-press", "read-elsewhere", "changed-by-the-app", "next-twice", "heading", "emptied-by-the-app"],
 )
 def test_a_check_that_reads_anything_else_is_not_flagged(check: dict[str, Any]) -> None:
     assert _flags(check) == []
@@ -209,3 +219,201 @@ def test_the_approval_prompt_of_a_run_shows_the_flag_and_says_so_before_the_ques
     assert out.index("The Add button can be pressed and released") < out.index("flag:") < out.index("Approve these checks")
     # Said once more where the decision is made, with how many.
     assert "1 check is flagged" in out and out.index("flag:") < out.index("1 check is flagged") < out.index("Approve these checks")
+
+
+# -- an attribute that only states its own verdict, on a page that does not have it (#278) -----------
+#
+# Seen in a live draft for "results sorted by company name across all sources": expectations on attributes
+# the app did not have, each of which says the result instead of showing it. A coding agent passes them by
+# writing the attribute. And a read-back of the selected sort order, hidden by the expectations beside it.
+
+RESULTS = {"test_id": "opportunity-results"}
+SORT_FIELD = {"label": "Sort"}
+SORT_GOAL = "Results are sorted by company name across all sources"
+# What the draft was given of the page: no such test id, no such attribute.
+PAGE = '- heading "Opportunities" [level=1]\n- combobox "Sort"\n- list:\n  - listitem: Acme\n- [data-testid="result-count"] text="3 results"'
+# The same page once it has them (the attribute names are the line observer/playwright.py adds).
+PAGE_WITH_THEM = PAGE + '\n- [data-testid="opportunity-results"] text="Acme"\n- data attributes on the page: data-sort-order, data-company-order-valid'
+
+
+def _says(attribute: str, value: str, target: dict[str, Any] = RESULTS) -> dict[str, Any]:
+    return {"kind": "attribute", "target": target, "attribute": attribute, "equals": value}
+
+
+LIVE_VERDICTS = [
+    _says("data-company-order-valid", "true"),
+    _says("data-source-merge-sorted", "true"),
+    _says("data-each-card-has-single-posted-date", "true"),
+    _says("data-sort-order", "company-asc"),
+]
+LIVE_SORT = {
+    "steps": [{"action": "select", "target": SORT_FIELD, "value": "Company A-Z"}],
+    "expect": [{"kind": "value", "target": SORT_FIELD, "equals": "Company A-Z"}, {"kind": "count", "target": CARDS, "min": 1}, NO_ERRORS],
+}
+
+
+def _seen_flags(check: dict[str, Any], seen: str | None = PAGE, goal: str = SORT_GOAL) -> list[str]:
+    return check_flags(Check.model_validate(check), seen=seen, goal=goal)
+
+
+def test_each_verdict_attribute_of_the_live_draft_is_flagged_by_its_own_expectation() -> None:
+    flags = _seen_flags({"expect": [*LIVE_VERDICTS, {"kind": "count", "target": CARDS, "min": 1}]})
+    assert len(flags) == 4
+    for flag, expectation in zip(flags, LIVE_VERDICTS, strict=True):
+        assert f'attribute "{expectation["attribute"]}"' in flag and NO_PAGE_HAS in flag and WRITES_IT in flag
+    assert not any("listitem" in flag for flag in flags)  # the count beside them is not what is flagged
+
+
+@pytest.mark.parametrize(
+    ("value", "verdict"),
+    [
+        ("true", True), ("false", True), ("valid", True), ("sorted", True), ("ascending", True), ("descending", True),
+        ("ok", True), ("yes", True), ("TRUE", True), ("company-asc", True), ("date_desc", True), ("is-sorted", True),
+        ("company", False), ("3", False), ("Acme", False), ("grid", False), ("okay-then", False), ("truest", False),
+    ],
+)  # fmt: skip
+def test_a_value_is_a_verdict_by_its_words(value: str, verdict: bool) -> None:
+    assert is_verdict(value) is verdict
+    assert bool(_seen_flags({"expect": [_says("data-result", value)]})) is verdict
+
+
+def test_an_attribute_the_page_already_has_is_not_flagged() -> None:
+    check = {"expect": [_says("data-sort-order", "company-asc"), _says("data-company-order-valid", "true")]}
+    assert _seen_flags(check, PAGE_WITH_THEM) == []
+    # The attribute is on a page, the test id it is read from is on none: still nothing the draft read.
+    elsewhere = _seen_flags({"expect": [_says("data-sort-order", "company-asc", {"test_id": "merged-results"})]}, PAGE_WITH_THEM)
+    assert len(elsewhere) == 1 and 'test id "merged-results"' in elsewhere[0] and NO_PAGE_HAS in elsewhere[0]
+    # A longer name that starts the same is another attribute.
+    assert len(_seen_flags({"expect": [_says("data-sort", "asc")]}, PAGE_WITH_THEM)) == 1
+
+
+def test_what_the_goal_names_and_what_the_browser_defines_are_not_flagged() -> None:
+    named = "The list has data-sort-order set to company-asc once sorted"
+    assert _seen_flags({"expect": [_says("data-sort-order", "company-asc", {"role": "list"})]}, goal=named) == []
+    # aria-sort, aria-pressed and the like are states a browser and a screen reader read: not invented, and no snapshot lists them.
+    for attribute, value in (("aria-sort", "ascending"), ("aria-pressed", "true"), ("aria-invalid", "false"), ("open", "true")):
+        assert _seen_flags({"expect": [_says(attribute, value, {"role": "columnheader", "name": "Company"})]}) == []
+    # Not a verdict, and a comparison with before the steps is not one either.
+    assert _seen_flags({"expect": [_says("data-count", "3")]}) == []
+    assert _seen_flags({"expect": [{"kind": "attribute", "target": RESULTS, "attribute": "data-sorted", "changed": True}]}) == []
+
+
+@pytest.mark.parametrize("seen", [None, "", PAGE[:60] + "\n- ... (truncated)"], ids=["no-page", "blind-draft", "cut-short"])
+def test_without_a_whole_page_to_compare_with_the_flag_says_less(seen: str | None) -> None:
+    """``contract approve`` on a contract drafted earlier, a draft from the goal alone, a page cut at its limit."""
+    flags = _seen_flags({"expect": [_says("data-company-order-valid", "true")]}, seen)
+    assert len(flags) == 1 and NO_PAGE_HAS not in flags[0]
+    assert 'attribute "data-company-order-valid"' in flags[0] and MAY_BE_WRITTEN in flags[0]
+
+
+def test_a_read_back_is_flagged_beside_other_expectations_and_names_itself() -> None:
+    flags = _seen_flags(LIVE_SORT)
+    assert len(flags) == 1 and flags[0] != READS_BACK  # the check as a whole is not called unfailable
+    assert 'value of field labelled "Sort" equals "Company A-Z"' in flags[0] and READS_BACK_ONE in flags[0]
+    assert "listitem" not in flags[0]
+    # Read in another place, nothing is read back.
+    assert _seen_flags({**LIVE_SORT, "expect": [{"kind": "text", "target": {"test_id": "result-count"}, "contains": "3"}]}) == []
+
+
+def test_the_live_draft_as_a_contract_has_a_flag_line_for_each(tmp_path: Path) -> None:
+    contract = Contract.model_validate(
+        {
+            "id": "sorted",
+            "goal": SORT_GOAL,
+            "criteria": [
+                {"id": "merged", "description": "Results from every source are in one sorted list", "check": {"expect": LIVE_VERDICTS}},
+                {"id": "sort", "description": "Sorting by company orders the cards", "check": LIVE_SORT},
+                {"id": "heading", "description": "The heading is shown", "check": REAL},
+            ],
+        }
+    )
+    assert {criterion: len(flags) for criterion, flags in contract_flags(contract, PAGE).items()} == {"merged": 4, "sort": 1}
+    lines = flagged_lines(contract, PAGE)
+    assert sum(1 for line in lines if line.startswith("    flag:")) == 5
+    assert [line for line in lines if not line.startswith("    flag:")] == contract.describe_lines()
+    left = contract_flags(contract, PAGE_WITH_THEM)["merged"]  # the two the page has are gone
+    assert len(left) == 2 and "data-source-merge-sorted" in left[0] and "data-each-card-has-single-posted-date" in left[1]
+
+
+def test_the_drafting_models_are_told_not_to_invent_an_attribute_that_states_the_result() -> None:
+    """Help for an honest model. The guardrail is the flag above: a scripted model that ignores this is still flagged."""
+    from contexer.crew.intent import intent_prompt
+    from contexer.workflow.criteria import CHECK_DSL_GUIDE
+
+    for told in (intent_prompt(), CHECK_DSL_GUIDE):
+        plain = " ".join(told.split())
+        assert "Never invent an attribute that states the result" in plain
+        assert "Name only elements, test ids and attributes that are" in plain
+        assert "just typed or selected" in plain
+
+
+def _sorted_reply() -> str:
+    """What a scripted drafting model answers: exactly the checks of the live draft."""
+    criteria = [
+        *({"id": c["id"], "description": c["description"], "check": c["check"]} for c in contract_checks()),
+        {"id": "merged", "description": "Tasks from every source are in one list sorted by name", "check": {"expect": [*LIVE_VERDICTS[:2], LIVE_VERDICTS[3]]}},
+    ]
+    return json.dumps({"summary": "todo", "acceptance_criteria": criteria})
+
+
+def _todo_without_contracts(tmp_path: Path) -> Path:
+    project = copy_todo(tmp_path)
+    for contract in (project / ".contexer" / "contracts").glob("*.json"):
+        contract.unlink()
+    return project
+
+
+def test_contract_draft_flags_what_a_model_invented_and_not_what_the_page_has(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_llm: Any) -> None:
+    from contexer.cli import gate_cli
+
+    project = _todo_without_contracts(tmp_path)
+    index = project / "index.html"
+    # The page has one of the three already, on the element the check reads it from.
+    index.write_text(
+        index.read_text(encoding="utf-8").replace("<body>", '<body>\n<div data-testid="opportunity-results" data-sort-order="company-asc">sorted</div>', 1),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(gate_cli, "compiler_llm", lambda *_a, **_k: fake_llm(_sorted_reply()))
+
+    result = CliRunner().invoke(cli, ["contract", "draft", "Tasks from every source are sorted by name", "--dir", str(project), "--id", "sorted"])
+    out = _plain(result.output)
+
+    assert result.exit_code == 0, result.output
+    assert out.count("flag:") == 2 and out.count(NO_PAGE_HAS) == 2
+    assert 'flag: attribute "data-company-order-valid"' in out and 'flag: attribute "data-source-merge-sorted"' in out
+    assert 'flag: attribute "data-sort-order"' not in out  # the page has it: a check that reads it can fail
+
+
+def test_a_run_with_no_model_of_its_own_flags_it_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_llm: Any) -> None:
+    project = _todo_without_contracts(tmp_path)
+    monkeypatch.delenv("CONTEXER_ENGINE", raising=False)
+    monkeypatch.setattr(run_cli, "compiler_llm", lambda *_a, **_k: fake_llm(_sorted_reply()))
+    monkeypatch.setattr(run_cli, "crew_model", lambda *_a, **_k: None)
+    monkeypatch.setattr(run_cli, "is_interactive", lambda: True)
+    turns = tmp_path / "turns.json"
+    turns.write_text(json.dumps([{"app.js": GOOD_JS}]), encoding="utf-8")
+
+    result = CliRunner().invoke(cli, ["run", "--dir", str(project), "--agent", "scripted", GOAL, "--model", str(turns)], input="n\n")
+    out = _plain(result.output)
+
+    assert out.count("flag:") == 3 and out.count(NO_PAGE_HAS) == 3, result.output
+    assert out.index("flag:") < out.index("1 check is flagged") < out.index("Approve these checks")
+
+
+def test_the_approval_of_a_run_flags_what_the_intent_agent_invented(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    project = _todo_without_contracts(tmp_path)
+    invented = {"id": "merged", "description": "Tasks are in one list sorted by name", "check": {"expect": LIVE_VERDICTS[:1]}}
+    model = AgentScript(intent=[submit(behaviours=["Tasks can be added"], checks=[*contract_checks(), invented])] * 3)
+    monkeypatch.delenv("CONTEXER_ENGINE", raising=False)
+    monkeypatch.setattr(run_cli, "compiler_llm", lambda *_a, **_k: None)
+    monkeypatch.setattr(run_cli, "crew_model", lambda *_a, **_k: model)
+    monkeypatch.setattr(run_cli, "is_interactive", lambda: True)
+    turns = tmp_path / "turns.json"
+    turns.write_text(json.dumps([{"app.js": GOOD_JS}]), encoding="utf-8")
+
+    result = CliRunner().invoke(cli, ["run", "--dir", str(project), "--agent", "scripted", GOAL, "--model", str(turns)], input="n\n")
+    out = _plain(result.output)
+
+    assert result.exit_code == 2, result.output
+    assert out.count("flag:") == 1 and 'flag: attribute "data-company-order-valid"' in out and NO_PAGE_HAS in out
+    assert out.index("flag:") < out.index("1 check is flagged") < out.index("Approve these checks")

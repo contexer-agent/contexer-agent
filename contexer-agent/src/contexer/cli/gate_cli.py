@@ -636,8 +636,11 @@ def render_decision(console: Console, result: RunResult) -> None:
     term.fields(console, rows, indent=0)
 
 
-def print_checklist(console: Console, contract: Contract, *, steps: bool = True) -> None:
-    """A contract as a numbered checklist, each check's steps beneath it."""
+def print_checklist(console: Console, contract: Contract, *, steps: bool = True, seen: str | None = None) -> None:
+    """A contract as a numbered checklist, each check's steps beneath it.
+
+    ``seen``: the text of the pages the contract was just drafted from, for the flags (``contract/lint.py``).
+    """
     executable = sum(1 for c in contract.criteria if c.check)
     term.section(console, "Definition of done", f"{contract.id} · {executable} of {len(contract.criteria)} checks run in a browser")
     for n, criterion in enumerate(contract.criteria, 1):
@@ -646,7 +649,7 @@ def print_checklist(console: Console, contract: Contract, *, steps: bool = True)
         if steps and criterion.check:
             for line in criterion.check.describe_lines():
                 console.print(f"      [dim]{escape(line)}[/]")
-            for flag in check_flags(criterion.check, criterion.description):  # code read the check: it may pass whatever the code does
+            for flag in check_flags(criterion.check, criterion.description, seen=seen, goal=contract.goal):  # code read the check: it may pass whatever the code does
                 console.print(f"      [yellow]{FLAG_LABEL}{escape(flag)}[/]", highlight=False)
     left_out = contract.unchecked_lines()
     if left_out:  # wherever the checks are read, what they leave out of the goal is read with them
@@ -796,7 +799,7 @@ def contract_draft(
         raise typer.Exit(code=2)
     path = store.save(contract)
     print_drafted_from(console, grounding.pages)
-    print_checklist(console, contract)
+    print_checklist(console, contract, seen=grounding.ui_snapshot)
     print_draft_preview(console, preview)
     print_drafted_by(console, analyzer)
     warn_if_weak_draft(console, contract, analyzer.last_error)
