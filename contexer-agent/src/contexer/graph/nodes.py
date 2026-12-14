@@ -66,10 +66,14 @@ from contexer.crew.proofs import PROOF_TIMEOUT
 from contexer.crew.proofs import write as write_proof
 from contexer.crew.reviewer import (
     DEFAULT_REVIEW_STEPS,
+    CommandRun,
+    ProjectCommand,
     ReviewNote,
     check_kept_tests,
     command_caveats,
+    commands_before,
     contradicted,
+    failing_before_line,
     holding_notes,
     name_agents_files,
     proven_notes,
@@ -346,6 +350,13 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
     # -- baseline: which earlier checks hold on the project as it was found -------------------
 
     async def baseline(state: LoopState) -> dict[str, Any]:
+        updates = await earlier_checks(state)
+        if not updates.get("terminal") and state.get("baseline_commands") is None:
+            # The project's own commands, on the same files: what fails here is not the change's to fix (#281).
+            updates.update(baseline_commands=_commands_before(ctx, state), elapsed=ctx.elapsed())
+        return updates
+
+    async def earlier_checks(state: LoopState) -> dict[str, Any]:
         if state.get("baseline") is not None or not ctx.others:
             return {}  # taken once in a run; with no earlier contract there is nothing to replay
         cannot_start = await _before_spending_problem(ctx)
@@ -514,6 +525,9 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         tampered = ctx.guard.restore_if_changed()
         snapshot = ctx.shadow.snapshot(f"{ctx.run.run_id}/{n}", f"attempt {n}")
         changed = ctx.shadow.changed_paths(state["current"], snapshot)
+        # The pass a review set aside to ask for this turn, when the turn did not end as a turn should (#281).
+        accepted = state.get("review_passed")
+        unfinished_repair = accepted is not None and (not turn.ok or bool(turn.stopped_early))
         attempt = Attempt(
             n=n,
             kind="implement" if n == 1 else "repair",
@@ -545,7 +559,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             first_call=turn.first_call.model_dump() if turn.first_call is not None else None,
             idle_seconds=attempt.idle_seconds,
         )
-        if (turn.status == "timeout" or turn.stopped_early) and changed:
+        if (turn.status == "timeout" or turn.stopped_early) and changed and not unfinished_repair:
             # The adapter says so (AgentTurn.status, or stopped_early for a turn ended for another reason). The
             # files are checked as they are; a pass on them is still a pass, and the end of the run says the
             # agent never said it was done (facts.py: _caveats).
@@ -569,11 +583,38 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         if tampered:
             attempt.note = f"Agent modified what defines done (contracts, intent or contexer.toml): {', '.join(tampered)} (restored)."
             updates.update(terminal="tampered", reason=attempt.note)
-        elif not changed and state.get("review_passed") is not None:
+        elif unfinished_repair and changed:
+            # The turn a review asked for was stopped at its time limit, or failed, with files half changed. The
+            # work it was asked on had passed, and the turn was for notes, not for a check: whatever it left is
+            # not handed over, even where the checks would pass on it (#281: a turn stopped after 16 minutes
+            # had rewritten the lock file, and was the attempt kept). The files go back to the attempt that passed.
+            assert accepted is not None
+            passed = state["snapshots"][str(accepted)]
+            ctx.shadow.restore(passed)
+            attempt.reverted_to = accepted
+            why = (
+                f"it was stopped at its time limit ({ctx.settings.turn_timeout:g} s)" if turn.status == "timeout"
+                else Masker(ctx.secrets()).text(turn.stopped_early or turn.error or turn.status)
+            )  # fmt: skip
+            attempt.note = (
+                f"The repair the review asked for did not complete ({why}); went back to attempt {accepted}, which passed. "
+                "Its review's notes stay open."
+            )
+            ctx.event("revert", attempt.note)
+            _restart_if_dependencies_changed(ctx, snapshot, passed)
+            updates.update(
+                current=passed,
+                reverted_from=accepted,
+                best=accepted,
+                accepted=accepted,
+                reviewed=n,  # what the review found on that attempt still stands; it is not read again
+                terminal="succeeded",
+                reason=f"Every check proven in the browser (attempt {accepted}). A repair the review asked for was undone.",
+            )
+        elif not changed and accepted is not None:
             # The turn a review asked for did not happen, or changed nothing. The work it was asked on had passed and
             # still stands, proven as it was: the same files are not replayed and the commands are not run again
             # (REL-19: 412 s were spent on that once), and the first review's notes stay what the run reports.
-            accepted = state.get("review_passed")
             attempt.note = (
                 f"The repair the review asked for changed no file; attempt {accepted} stands as it was proven, and its "
                 "review's notes stay open."
@@ -773,6 +814,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             max_steps=_steps(ctx, "reviewer", DEFAULT_REVIEW_STEPS),
             secrets=ctx.secrets(),
             on_command=ctx.command_event,
+            commands_before=[CommandRun.model_validate(ran) for ran in state.get("baseline_commands") or []],
         )
         if found.prover is not None and (spent := found.prover.describe()):
             ctx.event("strategy", spent)  # what was spent on proving the notes, and whether anything was handed in
@@ -1182,6 +1224,8 @@ def _mirrored(ctx: RunContext, node: Node) -> Node:
         began = time.monotonic()
         updates = await node(state)
         phases = with_phase(state.get("phases") or {}, node.__name__, time.monotonic() - began)
+        if node.__name__ == "baseline" and not _baseline_worked(updates):
+            phases = None  # no earlier check to replay and no command to run: a phase that did not happen is absent
         if phases is not None:  # where the run's time went (#261); a node that is no phase adds nothing
             updates = {**updates, "phases": phases}
         ctx.mirror.update(updates)
@@ -1189,6 +1233,11 @@ def _mirrored(ctx: RunContext, node: Node) -> Node:
 
     run.__name__ = node.__name__
     return run
+
+
+def _baseline_worked(updates: dict[str, Any]) -> bool:
+    """Whether the baseline node replayed an earlier check or ran a project command, by what it returned."""
+    return bool(updates.get("baseline")) or any(ran.get("status") != "not_run" for ran in updates.get("baseline_commands") or [])
 
 
 # -- helpers ----------------------------------------------------------------------------------------------
@@ -1603,6 +1652,34 @@ def _gate(ctx: RunContext, n: int | None, stale: set[str] | None = None) -> Gate
         flaky=ctx.settings.flaky_policy,  # [gate] flaky = "fail" is asked here, once: no turn can repair a pass
     )
     return again if result.decision.outcome == "pass" else result.decision
+
+
+def _commands_before(ctx: RunContext, state: LoopState) -> list[dict[str, Any]]:
+    """The project's own commands as they end on the project as it was found, as the state keeps them (#281).
+
+    The review runs the same commands after a pass. Without this, one that was failing all along (a lint whose
+    linter is not installed) reads as the change's fault and costs a coding turn. Nothing is run when the
+    review is off. A command may write files (a formatter): the project is put back as it was found.
+    """
+    if not ctx.settings.review:
+        return []
+    said = False
+
+    def on_command(command: ProjectCommand, ran: CommandRun | None) -> None:
+        nonlocal said
+        if not said:
+            said = True
+            ctx.event("phase-quiet", "Running the project's own commands on the project as it is, before the first turn", actor="contexer")
+        ctx.command_event(command, ran)
+
+    runs = commands_before(ctx.project, ctx.settings.command_timeout, on_command)
+    found = state["snapshots"]["0"]
+    if said and ctx.shadow.changed_paths(found, ctx.shadow.snapshot()):
+        ctx.shadow.restore(found)
+    failing = failing_before_line(runs)
+    if failing:
+        ctx.event("strategy", failing)
+    return [ran.model_dump(mode="json", exclude=set() if ran.status == "not_run" else {"output_tail"}) for ran in runs]
 
 
 def _restart_if_dependencies_changed(ctx: RunContext, a: str, b: str) -> None:

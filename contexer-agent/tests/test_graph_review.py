@@ -91,6 +91,44 @@ async def test_a_review_repair_that_breaks_the_checks_is_undone_and_the_pass_sta
     assert len(agent.prompts) == 2  # and no third turn was spent on it
 
 
+class _EndsBadly(RecordingAgent):
+    """Its second turn writes its files and then ends as ``status`` says: stopped at the time limit, or failed."""
+
+    def __init__(self, turns: list[dict[str, str | None]], status: str) -> None:
+        super().__init__(turns)
+        self.status = status
+
+    async def run_turn(self, workdir: Path, prompt: str, **kwargs: Any) -> Any:
+        turn = await super().run_turn(workdir, prompt, **kwargs)
+        if len(self.prompts) == 2:
+            return turn.model_copy(update={"status": self.status, "error": "" if self.status == "timeout" else "the model stopped answering"})
+        return turn
+
+
+@pytest.mark.parametrize("status", ["timeout", "failed"])
+async def test_a_review_repair_that_does_not_complete_is_undone_and_the_pass_stands(project: Path, status: str) -> None:
+    """#281: a repair for a review's note was stopped after 16 minutes, had rewritten the lock file, and was the attempt kept."""
+    # The repair's files would pass every check: they are still not what is handed over.
+    agent = _EndsBadly([{"app.js": LEAKY_JS}, {"app.js": GOOD_JS, "package-lock.json": '{"rewritten": true}\n'}], status)
+    events: list[tuple[str, str]] = []
+    outcome = await _graph(project, agent, on_event=lambda kind, message: events.append((kind, message))).run(contract(project))
+
+    assert outcome.terminal == "succeeded", outcome.reason
+    assert outcome.best_attempt == 1 and len(outcome.attempts) == 2 and len(agent.prompts) == 2
+    assert outcome.attempts[1].reverted_to == 1
+    assert "did not complete" in (outcome.attempts[1].note or "") and "attempt 1" in (outcome.attempts[1].note or "")
+    assert (project / "app.js").read_text(encoding="utf-8") == LEAKY_JS  # the files of the attempt that passed
+    assert not (project / "package-lock.json").exists()
+    assert "package-lock.json" not in outcome.changed_files and "package-lock.json" not in outcome.diff
+    # The unfinished turn's files were not proven: they were not kept, so nothing was replayed on them.
+    assert not (Path(outcome.run_dir) / "attempt-2" / "run-result.json").exists()
+    assert not any("replayed on the files as it left them" in message for _kind, message in events)
+    assert "attempt 1" in outcome.reason and "may be unfinished" not in outcome.reason
+    assert any(kind == "revert" and "attempt 1" in message for kind, message in events)
+    # The note the repair was asked for is still open, and the person is told.
+    assert [(n.severity, n.category) for n in outcome.review] == [("high", "security")]
+
+
 async def test_a_review_asks_for_a_repair_only_once(project: Path) -> None:
     agent = RecordingAgent([{"app.js": LEAKY_JS}, {"app.js": LEAKY_JS + "// tidied\n"}])
     outcome = await _graph(project, agent).run(contract(project))

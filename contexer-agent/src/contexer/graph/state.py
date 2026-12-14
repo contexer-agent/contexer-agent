@@ -65,6 +65,10 @@ class LoopState(_Always, total=False):
     # checks ("contract/check") that passed and that failed then. Absent until it was taken; taken once.
     # A check that passed here and fails after an attempt is a regression; one that failed here is stale.
     baseline: dict[str, Any]
+    # The project's own commands (test, lint, typecheck) as they ended on the project as it was found (#281).
+    # Absent until they were run; run once, and [] when the review is off or the project has none. One that
+    # failed here and fails in the review is a note for the person, never a repair turn.
+    baseline_commands: list[dict[str, Any]]
 
     # -- the attempts ---------------------------------------------------------------------
     attempts: list[dict[str, Any]]

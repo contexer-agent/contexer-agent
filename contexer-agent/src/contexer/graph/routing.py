@@ -58,8 +58,10 @@ def after_approve(state: LoopState) -> str:
 def after_plan(state: LoopState) -> str:
     if _ended(state):
         return "finalize"
-    # The earlier contracts are replayed once, before the first turn. With none there is no such step.
-    return "baseline" if state.get("other_ids") and state.get("baseline") is None else "coder_turn"
+    # Once, before the first turn: the earlier contracts are replayed (with none there is nothing to replay),
+    # and the project's own commands are run, so that a failure after the change is known to be the change's.
+    checks_due = bool(state.get("other_ids")) and state.get("baseline") is None
+    return "baseline" if checks_due or state.get("baseline_commands") is None else "coder_turn"
 
 
 def after_baseline(state: LoopState) -> str:

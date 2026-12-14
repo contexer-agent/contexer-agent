@@ -83,7 +83,8 @@ def test_the_graph_has_the_nodes_the_design_names() -> None:
         ("approve", {}, "plan"),  # before the first turn
         ("approve", {"n": 1}, "coder_turn"),  # checks approved again after work began: no second brief
         ("approve", {"correction": "Deleting must ask first"}, "intent"),
-        ("plan", {}, "coder_turn"),
+        ("plan", {}, "baseline"),  # once: the project's own commands are run before the first turn (#281)
+        ("plan", {"baseline_commands": []}, "coder_turn"),
         ("coder_turn", {}, "guard_snapshot"),
         ("coder_turn", {"correction": "Deleting must ask first"}, "intent"),
         ("guard_snapshot", {}, "ensure_app"),
@@ -606,11 +607,14 @@ async def test_the_review_says_each_project_command_with_its_seconds(project: Pa
 
     assert outcome.terminal == "succeeded", outcome.reason
     said = [(e.kind, e.data.get("command"), e.data.get("seconds")) for e in events if e.kind.startswith("command")]
-    assert said == [
+    once = [
         ("command-start", "npm run test", None),
         ("command", "npm run test", 2.5),
         ("command-start", "npm run lint", None),
         ("command", "npm run lint", 2.5),
     ]
+    assert said == once + once  # before the first turn, on the project as it was found (#281), and in the review
+    quiet = [e.message for e in events if e.kind == "phase-quiet" and "own commands" in e.message]
+    assert quiet == ["Running the project's own commands on the project as it is, before the first turn"]
     # A project command is run by Contexer, not by the coding agent, and its events say so (issue 233).
     assert {e.data.get("actor") for e in events if e.kind.startswith("command")} == {"contexer"}

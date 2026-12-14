@@ -125,7 +125,8 @@ def _graph(project: Path, agent: Any, events: list[tuple[str, str]]) -> tuple[Gr
 
 
 async def test_a_run_whose_tests_fail_once_spends_no_turn_and_reports_both_runs(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    ran = _scripted(monkeypatch, {"test": [_ended("failed", seconds=41.0, tail=TIMEOUTS), _ended("passed", seconds=38.0)]})
+    # The first ending is the run before the first turn (#281): the tests passed on the project as it was found.
+    ran = _scripted(monkeypatch, {"test": [_ended("passed"), _ended("failed", seconds=41.0, tail=TIMEOUTS), _ended("passed", seconds=38.0)]})
     events: list[tuple[str, str]] = []
     agent = RecordingAgent([{"app.js": GOOD_JS + "// tidied\n"}])
     controller, _runner = _graph(project, agent, events)
@@ -133,7 +134,7 @@ async def test_a_run_whose_tests_fail_once_spends_no_turn_and_reports_both_runs(
 
     unstable = "`npm run test` failed once and passed when it was run again with no change, so the project's tests are unstable."
     assert outcome.terminal == "succeeded" and len(agent.prompts) == 1 and len(outcome.attempts) == 1  # no repair turn
-    assert ran == {"test": 2}
+    assert ran == {"test": 3}  # once before the first turn, twice in the review
     assert unstable in outcome.reason and outcome.caveats == [unstable]  # the last line says so
     assert ("strategy", unstable) in events  # and it is said when it happens
     [note] = outcome.review
@@ -147,14 +148,15 @@ async def test_a_run_whose_tests_fail_once_spends_no_turn_and_reports_both_runs(
 
 
 async def test_a_repair_turn_that_changes_no_file_replays_nothing_and_runs_no_command_again(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    ran = _scripted(monkeypatch, {"test": [_ended("failed", tail=TIMEOUTS)]})
+    # They passed before the first turn (#281), so the failure after it is the change's and asks for the repair.
+    ran = _scripted(monkeypatch, {"test": [_ended("passed"), _ended("failed", tail=TIMEOUTS)]})
     events: list[tuple[str, str]] = []
     agent = RecordingAgent([{"app.js": GOOD_JS + "// tidied\n"}, {}])  # the repair changes nothing
     controller, runner = _graph(project, agent, events)
     outcome = await controller.run(contract(project))
 
     assert len(agent.prompts) == 2  # failing twice asked for the repair
-    assert ran == {"test": 2}  # both runs in the first review; none after a turn that changed nothing
+    assert ran == {"test": 3}  # one before the first turn, both runs in the first review; none after a turn that changed nothing
     assert runner.replays == 1  # the checks were replayed for attempt 1 only
     assert not (Path(outcome.run_dir) / "attempt-2" / "run-result.json").exists()
     assert outcome.terminal == "succeeded" and outcome.best_attempt == 1, outcome.reason

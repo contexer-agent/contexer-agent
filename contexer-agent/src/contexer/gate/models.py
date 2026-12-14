@@ -193,6 +193,9 @@ class CommandRow(BaseModel):
     retried: bool = False
     first_exit_code: int | None = None
     first_seconds: float = 0.0
+    # How it ended on the project as it was found, before the first turn: passed, failed, unstable, timed_out
+    # or not_run. '' when it was not run then, and in an older run.json.
+    before: str = ""
 
 
 class AgentRow(BaseModel):

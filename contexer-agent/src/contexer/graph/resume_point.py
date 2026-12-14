@@ -24,7 +24,7 @@ _STEPS = {
     "intent": "drafting the checks from the goal",
     "approve": "the approval of the checks",
     "plan": "planning the first turn",
-    "baseline": "replaying the earlier checks, before the first turn",
+    "baseline": "replaying the earlier checks and running the project's own commands, before the first turn",
     "guard_snapshot": "recording what attempt {n}'s turn changed; it is proven next, not run again",
     "ensure_app": "starting the app to prove attempt {n}",
     "test": "proving attempt {n} in the browser",
