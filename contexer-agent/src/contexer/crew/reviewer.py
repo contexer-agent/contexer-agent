@@ -302,8 +302,21 @@ _VALIDATION = re.compile(
 # Where a removed `required` is code or markup, and not a sentence in a document.
 _CODE_PATH = re.compile(r"\.(?:[cm]?[jt]sx?|vue|svelte|astro|html?|ejs|hbs|erb|py|rb|php|go|java|cs)$")
 _LOCK_FILES = frozenset(
-    {"package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lockb", "poetry.lock", "uv.lock", "Pipfile.lock", "Cargo.lock", "go.sum"}
+    {
+        "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lockb", "bun.lock", "poetry.lock", "uv.lock",
+        "pdm.lock", "Pipfile.lock", "Cargo.lock", "go.sum", "Gemfile.lock", "composer.lock",
+    }  # fmt: skip
 )
+# The lock files a manifest's change rewrites, in the same folder.
+_MANIFEST_LOCKS = {
+    "package.json": ("package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lockb", "bun.lock"),
+    "pyproject.toml": ("poetry.lock", "uv.lock", "pdm.lock"),
+    "Pipfile": ("Pipfile.lock",),
+    "Cargo.toml": ("Cargo.lock",),
+    "go.mod": ("go.sum",),
+    "Gemfile": ("Gemfile.lock",),
+    "composer.json": ("composer.lock",),
+}
 _MAX_SHOWN_LINES = 3
 _MAX_SHOWN_CHARS = 100
 _MAX_SHOWN_FILES = 8
@@ -496,7 +509,9 @@ def scope_notes(diff: str, project_dir: Path, goal: str, checks: Sequence[str], 
     A file is named when its path, or its name, appears in the goal, the checks or the plan. Scope is
     only known when the plan names a file that is in the project; without one, every file would be
     listed and the note would say nothing. A file the change created could not have been named (the
-    Planner lists existing files), and a lock file follows its manifest: neither is listed.
+    Planner lists existing files) and is not listed. A lock file follows its manifest: it is listed right
+    after a manifest nothing named (#281: 6,573 rewritten lines of `package-lock.json` went unsaid beside
+    `package.json`), and not at all when its manifest was named, or did not change.
 
     The plan is written by a model, so this is advice at low severity: it starts no repair and holds
     no pull request.
@@ -515,6 +530,7 @@ def scope_notes(diff: str, project_dir: Path, goal: str, checks: Sequence[str], 
     ]
     if not outside:
         return []
+    outside = _with_lock_files(outside, files, text)
     shown = [f"`{f.path}` ({'deleted' if f.deleted else f'+{len(f.added)} -{len(f.removed)}'})" for f in outside[:_MAX_SHOWN_FILES]]
     more = len(outside) - _MAX_SHOWN_FILES
     return [
@@ -529,6 +545,21 @@ def scope_notes(diff: str, project_dir: Path, goal: str, checks: Sequence[str], 
             backed=True,
         )
     ]
+
+
+def _with_lock_files(outside: Sequence[_FileDiff], files: Sequence[_FileDiff], text: str) -> list[_FileDiff]:
+    """``outside`` with, after each manifest in it, the lock files in its folder that the change rewrote."""
+    listed: list[_FileDiff] = []
+    for f in outside:
+        listed.append(f)
+        folder, _, name = f.path.rpartition("/")
+        locks = _MANIFEST_LOCKS.get(name, ())
+        listed += [
+            lock
+            for lock in files
+            if lock.path.rpartition("/")[0] == folder and lock.path.rpartition("/")[2] in locks and not _named(lock.path, text)
+        ]
+    return listed
 
 
 def _named(path: str, text: str) -> bool:

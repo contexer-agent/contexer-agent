@@ -1063,8 +1063,11 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
     edited or deleted whose path or name appears nowhere in the goal, the
     checks, the Planner's brief or the Diagnoser's leads. It is made only
     when the brief or a lead names a file that is in the project; a run
-    without a Planner has no such note. Files the change created and lock
-    files are not listed. The brief is written by a model, so the note
+    without a Planner has no such note. Files the change created are not
+    listed. A lock file follows its manifest: one the change rewrote
+    (`package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `poetry.lock`,
+    `uv.lock`, `Cargo.lock` and the like) is listed right after a manifest
+    in the same folder that nothing named, and not otherwise. The brief is written by a model, so the note
     stays low: it starts no repair and holds no pull request.
   - `dependency_notes` (`crew/dependencies.py`), code only: each package
     the change adds to `package.json`, a `requirements*.txt` or
