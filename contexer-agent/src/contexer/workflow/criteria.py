@@ -88,6 +88,12 @@ Rules:
 - Expect exact values ("equals") when the goal implies one, so an off-by-one or a stale value fails.
 - Assert only what the goal states or the current UI already shows. Do not invent behaviour the goal leaves open
   (for example the order of items, or wording that appears nowhere in the UI or source).
+- Name only elements, test ids and attributes that are in the current UI or that the goal names. Never invent an
+  attribute that states the result (data-sorted="true", data-order-valid="true", data-sort-order="company-asc"): the
+  implementer passes that check by writing the attribute, whatever the page shows. Expect what a person would see
+  instead: the text of the first and last items, a count, a sentence on the page. Such an expectation is flagged to
+  the person who approves the checks.
+- Do not expect a field to hold what the check itself just typed or selected in it; expect what the app did with it.
 - Cover the cases a careless implementation gets wrong, not only the happy path:
     counts and totals: act more than once (two different items, and the same item twice) and expect the exact result;
     filters, tabs and toggles: switch to a state and back again, and expect the original state to return;
