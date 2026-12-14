@@ -305,6 +305,15 @@ BLOCKED|FAILED`, what could not be performed, up to 20 lines of what the page
 offered instead, expected/actual for each failed expectation, and the first 3
 uncaught exceptions. This text goes to the person and to the repair prompt.
 
+An actual value is shown on one line, up to 120 characters. A `text`
+expectation that failed shows up to 320 (`MAX_TEXT_SHOWN`), cut at a word,
+and then says how long the whole text is: `"... Frontend Developer Globex…"
+(of 1,240 characters)`. A card's text starts with its badges, and at 120
+characters the part the check compared was cut off. The longer line still
+fits the 400 characters a repair prompt carries of one value, and it is
+masked like every other. An expectation with `changed` shows the value
+before and after at 120 characters each.
+
 ## 6. Proving checks in a browser
 
 ### CheckRunner (`verification/runner.py`)

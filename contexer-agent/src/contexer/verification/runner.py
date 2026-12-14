@@ -802,7 +802,8 @@ class CheckRunner:
             if exp.target is not None and await _locate(page, exp.target).count() == 0:
                 return exp.compare(None, before), _MISSING
             value = await self._read(page, exp)
-            return exp.compare(value, before), _show(value, before, exp)
+            passed = exp.compare(value, before)
+            return passed, _show(value, before, exp, whole=exp.kind == "text" and not passed)
         except Exception as exc:
             return False, f"error: {_short(exc)}"
 
@@ -1057,11 +1058,29 @@ async def _alert_text(page: Page) -> str:
     return " / ".join(t.strip() for t in texts if t.strip())[:200]
 
 
-def _show(value: str | None, before: str | None, exp: Expectation) -> str:
-    now = _quote(value)
+# How much of an element's text a failed `text` expectation shows. A card's text starts with its badges, and at
+# 120 characters the part the check compared (the company's name) was cut off (#280). With the quotes and
+# "(of 1,240 characters)" the line stays under the 400 characters a repair prompt carries of one value.
+MAX_TEXT_SHOWN = 320
+
+
+def _show(value: str | None, before: str | None, exp: Expectation, *, whole: bool = False) -> str:
+    """What an expectation saw. ``whole``: a failed ``text``, shown up to ``MAX_TEXT_SHOWN`` characters."""
     if exp.changed is not None:
-        return f"{_quote(before)} → {now}"
-    return now
+        return f"{_quote(before)} → {_quote(value)}"
+    return _quote_text(value) if whole else _quote(value)
+
+
+def _quote_text(value: str | None) -> str:
+    """``value`` on one line, cut at a word when it is long, saying then how long all of it is."""
+    if value is None:
+        return "<absent>"
+    flat = " ".join(value.split())
+    if len(flat) <= MAX_TEXT_SHOWN:
+        return f'"{flat}"'
+    shown = flat[: MAX_TEXT_SHOWN + 1]  # one more, so a word that ends at the limit is kept
+    shown = shown[: shown.rfind(" ")] if " " in shown[MAX_TEXT_SHOWN // 2 :] else shown[:MAX_TEXT_SHOWN]
+    return f'"{shown}…" (of {len(flat):,} characters)'
 
 
 def _quote(value: str | None) -> str:
