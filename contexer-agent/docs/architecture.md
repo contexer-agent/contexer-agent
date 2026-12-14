@@ -1180,7 +1180,10 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   (`MAX_REVIEW_REPAIRS`), in the session that did the work, with only the
   backed notes in the prompt. If that turn passes, it is reviewed again
   and the run ends. If it breaks a check, or the agent does not complete
-  it, the files go back to the attempt that passed, the run ends
+  it (it fails, or is stopped at its time limit, whatever files it had
+  changed by then and whether or not the checks would pass on them:
+  `guard_snapshot` undoes it without a replay), the files go back to the
+  attempt that passed, the run ends
   `succeeded` on that attempt, and the notes stay in the report. So a
   review can ask for more, and it cannot take a pass away: `finalize`
   still recomputes the gate's decision on the attempt that stands.
