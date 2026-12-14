@@ -366,3 +366,23 @@ async def test_a_failed_expect_says_when_the_browser_itself_refused_the_form(tmp
             assert failed.startswith("e1 FAIL")
             [message] = session.recorder.observations[0].messages
             assert message.startswith('the browser did not submit the form: "Systolic" says "') and message in failed
+
+
+async def test_expect_can_say_a_list_is_in_order_and_count_inside_each_item(todo: BrowserSession) -> None:
+    """The two list forms of the check language (#279) reach the agent's `expect`, and are recorded as written."""
+    for task in ("Buy milk", "Walk dog"):
+        await call(todo, "fill", target={"placeholder": "What needs doing?"}, value=task)
+        await call(todo, "click", target={"role": "button", "name": "Add"})
+
+    in_order = await call(todo, "expect", kind="order", target={"role": "listitem"}, by="text")
+    reversed_ = await call(todo, "expect", kind="order", target={"role": "listitem"}, direction="descending")
+    one_each = await call(todo, "expect", kind="count", target={"role": "checkbox"}, within={"role": "listitem"}, min=1, max=1)
+    as_text = await call(todo, "expect", kind="count", target={"role": "checkbox"}, within="listitem", min=1)
+
+    assert in_order.startswith("e1 PASS") and "2 in order" in in_order
+    assert reversed_.startswith("e2 FAIL") and "out of order at item 2 of 2" in reversed_
+    assert one_each.startswith("e3 PASS") and "1 in each of 2" in one_each
+    assert as_text.startswith("Error:")
+    assert todo.recorder.observations[2].expectation == Expectation.model_validate(
+        {"kind": "count", "target": {"role": "checkbox"}, "within": {"role": "listitem"}, "min": 1, "max": 1}
+    )

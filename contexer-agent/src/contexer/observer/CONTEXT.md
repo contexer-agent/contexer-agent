@@ -7,7 +7,7 @@ Watches a page in headless Chromium and reports what it showed. Group: Proof
 
 | File | What it holds |
 | --- | --- |
-| `playwright.py` | `PlaywrightObserver`, `record_console_error`, and the page snapshot used as evidence |
+| `playwright.py` | `PlaywrightObserver`, `record_console_error`, and the page snapshot used as evidence (it lists test ids and `data-*` attribute names) |
 | `network.py` | Which requests count against `no_errors`: the app's own server failing (`watch_requests`) |
 | `models.py` | `BrowserObservation`: what one visit saw |
 | `browser.py` | `browser_problem`: recognises a missing or broken Chromium so the fix is shown |

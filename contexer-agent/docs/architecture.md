@@ -253,13 +253,43 @@ it cannot leave the app under test, and no `${NAME}`. No body or header can
 be set. A redirect is reported as the status it is, and not followed.
 
 **Expectations**: `visible`, `hidden`, `checked`, `unchecked`, `count`
-(`min`/`max`), `text`, `value`, `attribute`, `css` (`property`), `url`,
+(`min`/`max`, and `within`), `order` (`by`, `direction`), `text`, `value`,
+`attribute`, `css` (`property`), `url`,
 `title`, `no_errors`, and for the answer to the last `request` step
 `status` and `body` (the first 100,000 characters; `equals`, `contains` or
 `matches` only). Comparators, ANDed: `equals` (exact after whitespace
 normalisation), `contains` (case-insensitive), `matches` (regex), `changed`
 (differs from the value read before the steps ran). `attribute "checked"` is
 rewritten to `checked`/`unchecked`.
+
+`order` says a list is sorted: `{"kind": "order", "target": {"test_id":
+"company"}, "by": "text", "direction": "ascending"}`. The text of every
+element the target matches and a person can see (a hidden copy is left out)
+is read in page order, or one attribute of each with `"attribute":
+"datetime"`. `by` is `text` (the default: no case, spaces normalised,
+compared character by character and not by a language's alphabet), `number`
+(the first number in each item: `$1,200.50`, `3 left`) or `date`
+(`2026-12-01` with or without a time, `1 Dec 2026`, `December 1, 2026`;
+never `01/12/2026`, which reads two ways, and no time zone). `direction` is
+`ascending` (the default) or `descending`; `asc` and `desc` are read as
+those. Neighbours that are equal are in order. It fails on fewer than two
+items (`only 1 matching: an order needs at least 2`), because an order of
+one item holds for any app, on an item with no number or date in it, and on
+the first pair out of order, which the evidence names: `out of order at item
+3 of 4: "Zeta Ltd" then "Beta Labs"`. It takes no comparator, `min` or `max`.
+
+`within` on a `count` counts inside each item: `{"kind": "count", "target":
+{"test_id": "posted"}, "within": {"role": "article"}, "min": 1, "max": 1}`
+holds when every element `within` matches has between `min` and `max` of
+the target inside it. As a plain `count` does, it counts elements in the
+page whether or not they can be seen. It fails when `within` matches
+nothing, and when it matches more than 200 elements (`MAX_WITHIN`: each is
+one question to the browser). The evidence names up to three items that
+broke it, by position and with the first 80 characters of their text:
+`item 2 of 3 has 2 ("Backend Developer ...")`. `by` and `direction` on
+another kind than `order`, and `within` on another kind than `count`, fail
+validation. Both retry like every other expectation, and what they saw is
+masked with the rest of the result.
 
 **Sign-in**: `login` unset follows the project (signed in when `[auth]`
 exists), `false` runs signed out, `true` requires a signed-in session.
@@ -274,6 +304,15 @@ snapshot, page and console errors and each outcome.
 BLOCKED|FAILED`, what could not be performed, up to 20 lines of what the page
 offered instead, expected/actual for each failed expectation, and the first 3
 uncaught exceptions. This text goes to the person and to the repair prompt.
+
+An actual value is shown on one line, up to 120 characters. A `text`
+expectation that failed shows up to 320 (`MAX_TEXT_SHOWN`), cut at a word,
+and then says how long the whole text is: `"... Frontend Developer Globex…"
+(of 1,240 characters)`. A card's text starts with its badges, and at 120
+characters the part the check compared was cut off. The longer line still
+fits the 400 characters a repair prompt carries of one value, and it is
+masked like every other. An expectation with `changed` shows the value
+before and after at 120 characters each.
 
 ## 6. Proving checks in a browser
 
@@ -702,7 +741,7 @@ because one of those changed is counted as broken by the change.
 
 The run keeps the seconds it spent in four phases, measured around the
 graph's nodes (`graph/facts.py: PHASES`, the state's `phases`): `baseline`
-(the node above), `turns` (`coder_turn`), `replays` (`test`, and the one
+(the node above, with the project's own commands it runs), `turns` (`coder_turn`), `replays` (`test`, and the one
 replay `finalize` makes of the checks that were failing before) and
 `review`. They are in `run.json` (`phases`), in the `end` event, on the
 `Time` line at the end of a run and in `contexer runs show`:
@@ -941,9 +980,10 @@ intent → approve → coder_turn → guard_snapshot → ensure_app → test →
                         └────────────── diagnose ◄──────────────────────┘
 ```
 
-Before the first turn, `approve` leads to `plan` and `plan` to `coder_turn`;
-when there are other approved contracts and no baseline yet, `plan` leads to
-`baseline` first. Checks approved again after work began go from `approve` straight to
+Before the first turn, `approve` leads to `plan` and `plan` to `baseline`,
+once: while the earlier contracts have not been replayed, or the project's
+own commands have not been run (`baseline_commands` is not in the state).
+After that `plan` leads to `coder_turn`. Checks approved again after work began go from `approve` straight to
 `coder_turn`. `diagnose` leads to `score` and not to `coder_turn` when the failing checks
 passed on the replay it makes for a cause that is not in the code (`replay_passed` in the state).
 
@@ -952,7 +992,7 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
 | `intent` | Starts the app and reads what the page shows, then drafts checks from the goal, or redrafts them for a correction; saves the intent and an unapproved contract | The Intent agent, when a model is configured |
 | `approve` | Waits for a person (`interrupt`) unless the contract is approved at the hash the state holds | No |
 | `plan` | Before the first turn only: reads the project and adds a brief after the first instruction. Does nothing with no model, a spent budget or `--no-plan` | The Planner, when a model is configured |
-| `baseline` | Once, before the first turn, when there are other approved contracts: replays their checks on the project as found and keeps which passed and which failed. A run resumed after it does not replay them again | No |
+| `baseline` | Once, before the first turn. When there are other approved contracts: replays their checks on the project as found and keeps which passed and which failed. Unless the review is off: runs the project's own commands and keeps how each ended (`baseline_commands`). A run resumed after it does neither again | No |
 | `coder_turn` | One turn of the coding agent; before it, the wall-clock and budget limits. After a resume into a turn that was cut off, it continues that turn (see Resuming) | No |
 | `guard_snapshot` | Restores the files that define done if the agent touched them (`tampered`), snapshots the work | No |
 | `ensure_app` | Starts or refreshes the app | No |
@@ -1029,9 +1069,25 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   an even number of times and asked for `aria-pressed`, `checked` and the
   like, or typed into, then a control named clear, reset or undo is
   pressed and the field is expected to be empty. Or it expects only
-  `no_errors`. A check with any other expectation is not flagged; neither
-  is a field the app empties on its own, nor a bare page load whose
-  description says only that it loads without errors. The flag is a
+  `no_errors`. A check with any other expectation is not flagged as a
+  whole; neither is a field the app empties on its own, nor a bare page
+  load whose description says only that it loads without errors.
+  Two flags are about one expectation and name it. A read-back beside
+  expectations that read something else: the check can fail, that
+  expectation cannot. And an `attribute` expectation on a `data-*`
+  attribute whose expected value is a verdict (`true`, `false`, `valid`,
+  `sorted`, `ascending`, `ok`, `yes` and the like, or a compound with such
+  a word: `company-asc`), when neither the goal nor any page the draft
+  read has the attribute, or has the test id it is read from: a coding
+  agent passes it by writing the attribute. The text of the pages a draft
+  read (`Grounding.ui_snapshot`, which lists the page's test ids and the
+  names of its `data-*` attributes) is given to the lint as data where a
+  draft is shown. Where it is not known (`contexer contract approve`, a
+  contract drafted earlier, a draft from the goal alone, a page cut at
+  its size limit) the verdict shape is still flagged, in words that say
+  "unless the app already sets it". `aria-*` and other attributes a
+  browser defines are never flagged by this rule. The drafting prompts
+  say not to write such checks; that is help, the flag is the rule. The flag is a
   `flag:` line under the check in `contexer contract draft`, in the
   approval prompt of `contexer run` (and counted above its question) and
   in `contexer contract approve`. It does not block: a person decides.
@@ -1063,8 +1119,11 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
     edited or deleted whose path or name appears nowhere in the goal, the
     checks, the Planner's brief or the Diagnoser's leads. It is made only
     when the brief or a lead names a file that is in the project; a run
-    without a Planner has no such note. Files the change created and lock
-    files are not listed. The brief is written by a model, so the note
+    without a Planner has no such note. Files the change created are not
+    listed. A lock file follows its manifest: one the change rewrote
+    (`package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `poetry.lock`,
+    `uv.lock`, `Cargo.lock` and the like) is listed right after a manifest
+    in the same folder that nothing named, and not otherwise. The brief is written by a model, so the note
     stays low: it starts no repair and holds no pull request.
   - `dependency_notes` (`crew/dependencies.py`), code only: each package
     the change adds to `package.json`, a `requirements*.txt` or
@@ -1094,7 +1153,18 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
     credential. Nothing else is ever run. npm's placeholder test script is
     skipped, and when npm is missing or dependencies are declared but not
     installed the commands are not run. A command that fails is a medium
-    note. One that does not finish in its time is stopped and proves
+    note, unless it failed before the change too. The same commands are
+    run once before the first turn (`commands_before`, in the `baseline`
+    node), on the project as it was found, and how each ended is kept in
+    the state and in `run.json` (`commands_before`); each command of the
+    review says it (`before`). One that failed then, or failed once and
+    passed when run again, and fails in the review is a low note that
+    says so: it starts no repair turn, because the change did not break
+    it. One that passed then and fails now is the change's, and asks for
+    the repair. Where nothing is known (it did not finish then, or could
+    not be run) the note says so and a repair is asked for as before. It
+    is not asked later, on the files put back: what a coding turn
+    installed (`node_modules`) stays installed. One that does not finish in its time is stopped and proves
     nothing: it is a high note (`unfinished`), so a pull request stays a
     draft, and it starts no repair turn, because a slow suite is not the
     coding agent's to fix. Commands that could not be run are one low
@@ -1177,13 +1247,17 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   (`MAX_REVIEW_REPAIRS`), in the session that did the work, with only the
   backed notes in the prompt. If that turn passes, it is reviewed again
   and the run ends. If it breaks a check, or the agent does not complete
-  it, the files go back to the attempt that passed, the run ends
+  it (it fails, or is stopped at its time limit, whatever files it had
+  changed by then and whether or not the checks would pass on them:
+  `guard_snapshot` undoes it without a replay), the files go back to the
+  attempt that passed, the run ends
   `succeeded` on that attempt, and the notes stay in the report. So a
   review can ask for more, and it cannot take a pass away: `finalize`
   still recomputes the gate's decision on the attempt that stands.
   `RunSettings.review` (`contexer run --no-review`) turns the node off.
-  Limits: a failing command is not run on the baseline, so the note says
-  it may have failed before the change; only npm scripts are known.
+  Limits: the commands run twice in a run, once before the first turn
+  and once in the review, so a slow test suite is paid for twice; only
+  npm scripts are known.
 
   A high note keeps a pull request a draft (`holding_notes`), with one
   exception: a model's note whose own test ran and did not support it.

@@ -66,6 +66,17 @@ refused, and `--resume --pr` asks for the checks to be approved again.
 
 ### Added
 
+- **A check can say a list is in order, and that something appears a number of times in each item (#279).**
+  `{"kind": "order", "target": ..., "by": "text" | "number" | "date", "direction": "ascending" | "descending"}`
+  compares the text (or, with `attribute`, one attribute) of every visible element the target matches.
+  `"within"` on a `count` takes the count inside every element it matches. Neither passes on nothing: an order
+  of fewer than two items fails, and so does a count inside items the page does not have. A failure names the
+  first pair out of order, or the items with the wrong count.
+- **A drafted expectation that a coding agent passes by writing an attribute is flagged (#278).** A `data-*`
+  attribute whose expected value only states a verdict (`data-company-order-valid="true"`) is flagged when
+  neither the goal nor any page the draft read has it. A read-back of what a check's own step typed or
+  selected is flagged even beside other expectations. The page a draft is given now lists the names of its
+  `data-*` attributes, and the drafting prompts say not to invent one that states the result.
 - **Drafting reads the page a goal names in words, and says which pages it read (#256).** Beside the first
   page and the paths a goal names, Contexer reads the page behind a link whose whole name is in the goal ("the
   opportunities page" follows the link "Opportunities"). Code picks the link, not a model: same origin, a GET,
@@ -185,6 +196,8 @@ refused, and `--resume --pr` asks for the checks to be approved again.
 
 ### Changed
 
+- **Every run with the review on runs the project's own commands (`test`, `lint`, `typecheck`) once before
+  the first turn**, so a slow test suite runs twice in a run. `--no-review` runs none (#281).
 - **In CI (`GITHUB_ACTIONS=true` or `CI` set), `contexer verify` and `contexer replay` fail on a flaky check
   unless the project sets `[gate] flaky = "pass"`.** Outside CI and in `contexer run` a flaky check passes as
   before unless `flaky = "fail"`. Flaky checks are named in every summary. **This changes an outcome in CI.**
@@ -251,6 +264,15 @@ refused, and `--resume --pr` asks for the checks to be approved again.
 
 ### Fixed
 
+- **A project command that was already failing before the change no longer costs a repair turn (#281).** Seen
+  live: every check passed on the first attempt, then a second turn spent 16 minutes on a lint that had never
+  worked. A command that failed before and fails in the review is a low note; one that passed before and
+  fails after still asks for the repair. `run.json` keeps `commands_before`.
+- **A repair turn the review asked for that fails or times out is undone (#281)**: the project goes back to
+  the attempt that passed, and the run ends on it.
+- The review's "files nobody named" note names a rewritten lock file beside its manifest (#281).
+- **A failed text expectation shows the part of the text it compared (#280).** It was cut at 120 characters;
+  it is now shown up to 320, cut at a word, with the whole length.
 - **Checks are no longer drafted from an app's loading screen.** A page was read half a second after it began
   to load; an app that shows a splash until it has fetched the session was read as the splash, so the draft
   saw no menu, followed no link and guessed every name. A page is now read once it has made no request for

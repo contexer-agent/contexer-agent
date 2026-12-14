@@ -116,6 +116,9 @@ class RunOutcome(BaseModel):
     review: list[ReviewNote] = Field(default_factory=list)
     # The project's own commands as that review ran them: each with how it ended, its seconds and its time limit.
     commands: list[CommandRun] = Field(default_factory=list)
+    # The same commands as they ended on the project as it was found, before the first turn (#281). One that
+    # failed then is not the change's to fix. Empty: the review was off, the project has none, or an older run.json.
+    commands_before: list[CommandRun] = Field(default_factory=list)
     # What a run that succeeded does not know, in plain sentences that are also the end of `reason`: a project
     # command that did not finish or could not be run, a coding turn that was stopped at its time limit.
     # Every check was still proven; these say what was not.

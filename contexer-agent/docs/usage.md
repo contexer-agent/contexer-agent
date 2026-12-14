@@ -293,7 +293,8 @@ contexer contract draft "Users can add a task and complete it, and the count upd
 
 # 2. Read the checklist and lock it in. Commit .contexer/contracts/.
 #    A `flag:` line under a check means code found it may pass whatever the app does
-#    (it only reads back what it typed, say). It is still yours to approve or edit.
+#    (it only reads back what it typed, say), or that one expectation does: an attribute
+#    no page has yet that just says "true" or "sorted". It is still yours to approve or edit.
 contexer contract show <id>
 contexer contract approve <id>
 
@@ -582,6 +583,13 @@ next, after a coding turn that changed no file, is flaky, not fixed.
 The review treats the project's own commands the same way: a command such as
 `npm run test` that fails once and passes when it is run again is called
 unstable, in the review and in the last line, and asks for no repair.
+
+The same commands are run once before the first coding turn, on the project
+as it was found. One that was failing then (a lint whose linter is not
+installed) is said in the review as "failing before this change too" and
+asks for no repair; one that passed then and fails after the change still
+does. If the repair the review asks for is stopped at its time limit or
+fails, its files are dropped and the attempt that passed is handed over.
 
 ## Ask the API as a visitor
 

@@ -57,12 +57,22 @@ _LOCATOR_EXTRAS_JS = """() => {
     document.querySelectorAll('input[placeholder], textarea[placeholder]').forEach(el => {
         out.push(`placeholder="${el.getAttribute('placeholder')}"`);
     });
-    return out.slice(0, 60);
+    // The names of the attributes the page makes up for itself, so a check on one of them can be told from
+    // a check on one nobody has written yet (contract/lint.py). Names only, never values.
+    const made = new Set();
+    document.querySelectorAll('*').forEach(el => {
+        for (const name of el.getAttributeNames()) {
+            if (name.startsWith('data-') && name !== 'data-testid' && name.length <= 60) made.add(name);
+        }
+    });
+    const shown = out.slice(0, 60);
+    if (made.size) shown.push(`data attributes on the page: ${Array.from(made).sort().slice(0, 40).join(', ')}`);
+    return shown;
 }"""
 
 
 async def capture_ui_snapshot(page: Page) -> str:
-    """Locator vocabulary of the rendered page: ARIA tree plus test ids and placeholders.
+    """Locator vocabulary of the rendered page: ARIA tree plus test ids, placeholders and ``data-*`` attribute names.
 
     The ARIA tree comes from the same accessible-name computation that
     ``get_by_role`` matches against, so names copied from it resolve.

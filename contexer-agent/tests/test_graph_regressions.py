@@ -312,8 +312,10 @@ async def test_a_run_stopped_after_the_baseline_keeps_it_and_does_not_replay_it_
 
 def test_the_baseline_is_taken_once_and_only_when_there_are_earlier_contracts() -> None:
     assert EDGES["plan"]({"other_ids": ["earlier"]}) == "baseline"  # type: ignore[typeddict-item]
-    assert EDGES["plan"]({"other_ids": ["earlier"], "baseline": {"ran": True}}) == "coder_turn"  # type: ignore[typeddict-item]
-    assert EDGES["plan"]({"other_ids": []}) == "coder_turn"  # type: ignore[typeddict-item]
+    # The project's own commands are run in the same node, once (#281): here they have been.
+    assert EDGES["plan"]({"other_ids": ["earlier"], "baseline_commands": []}) == "baseline"  # type: ignore[typeddict-item]
+    assert EDGES["plan"]({"other_ids": ["earlier"], "baseline": {"ran": True}, "baseline_commands": []}) == "coder_turn"  # type: ignore[typeddict-item]
+    assert EDGES["plan"]({"other_ids": [], "baseline_commands": []}) == "coder_turn"  # type: ignore[typeddict-item]
     assert EDGES["baseline"]({}) == "coder_turn"  # type: ignore[typeddict-item]
     assert set(TARGETS["baseline"]) == {"coder_turn", "finalize"}
 

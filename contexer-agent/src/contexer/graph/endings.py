@@ -46,6 +46,7 @@ def _outcome(ctx: RunContext, state: LoopState, attempts: list[Attempt]) -> RunO
         corrections=list(state.get("corrections", [])),
         review=[ReviewNote.model_validate(note) for note in state.get("review", [])],
         commands=[CommandRun.model_validate(ran) for ran in state.get("review_commands", [])],
+        commands_before=[CommandRun.model_validate(ran) for ran in state.get("baseline_commands") or []],
         crew_cost_usd=_crew_cost(state),
         crew_cost_estimated=bool(ctx.budget is not None and ctx.budget.estimated),
         baseline=state.get("baseline"),

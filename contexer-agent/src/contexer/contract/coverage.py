@@ -61,6 +61,7 @@ def required_texts(check: Check) -> list[str]:
     for expectation in check.expect:
         if _needs_its_target(expectation):
             texts += _named(expectation.target)
+        texts += _named(expectation.within)  # a count inside items the page does not have fails
         if expectation.kind in _TEXT_KINDS:
             texts += [value for value in (expectation.equals, expectation.contains) if value]
     return [normalised(text) for text in texts]

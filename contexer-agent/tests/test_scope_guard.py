@@ -161,6 +161,29 @@ def test_a_deleted_file_is_listed_and_a_long_list_is_cut(tmp_path: Path) -> None
     assert "12 files" in note.explanation and "extra07.js" in note.explanation and "extra08.js" not in note.explanation and "and 4 more" in note.explanation
 
 
+def test_a_rewritten_lock_file_is_named_beside_its_manifest(tmp_path: Path) -> None:
+    """#281: the review named `package.json` and not the 6,573 lines of `package-lock.json` rewritten with it."""
+    project = _project(tmp_path)
+    for name in ("package.json", "api/pyproject.toml", "api/uv.lock"):
+        (project / name).parent.mkdir(parents=True, exist_ok=True)
+        (project / name).write_text("{}\n", encoding="utf-8")
+    cart = _diff("src/cart.js", ["  return sum;"])
+    lock = _diff("package-lock.json", ['"eslint": {', '"version": "9.0.0"', "}"], removed=['"x": 1'])
+    diff = cart + lock + _diff("package.json", ['"eslint": "^9.0.0"']) + _diff("api/uv.lock", ["x"]) + _diff("api/pyproject.toml", ["y"])
+    [note] = scope_notes(diff, project, "The cart shows its total", [], PLAN)
+
+    assert "4 files" in note.explanation
+    assert "`package.json` (+1 -0), `package-lock.json` (+3 -1)" in note.explanation  # beside it, whatever the diff's order
+    assert "`api/pyproject.toml` (+1 -0), `api/uv.lock` (+1 -0)" in note.explanation
+    assert note.severity == "low" and note.backed
+
+    # A manifest the goal names was expected to change, and its lock file follows it: neither is listed.
+    assert scope_notes(cart + lock + _diff("package.json", ['"eslint": "^9.0.0"']), project, "Add eslint to package.json", [], PLAN) == []
+    # A lock file in another folder is not this manifest's.
+    [other] = scope_notes(cart + _diff("package.json", ["x"]) + _diff("api/uv.lock", ["x"]), project, "", [], PLAN)
+    assert "1 file" in other.explanation and "uv.lock" not in other.explanation
+
+
 async def test_the_review_adds_the_scope_note_and_it_starts_no_repair_and_holds_nothing(tmp_path: Path) -> None:
     project = _project(tmp_path)
     diff = _diff("src/cart.js", ["  return sum;"]) + _diff("src/auth.js", ["  return true;"])

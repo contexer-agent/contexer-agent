@@ -62,6 +62,14 @@ Expectations (all must hold):
   {"kind": "visible", "target": L}     {"kind": "hidden", "target": L}
   {"kind": "checked", "target": L}     {"kind": "unchecked", "target": L}   checkbox / radio / switch state
   {"kind": "count", "target": L, "min": 3}               ("max" also allowed)
+  {"kind": "count", "target": L, "within": L2, "min": 1, "max": 1}
+                                             the count inside EVERY element L2 matches ("each card shows its date
+                                             once": L2 is the card, L the date). It fails when L2 matches nothing.
+  {"kind": "order", "target": L, "by": "text" | "number" | "date", "direction": "ascending" | "descending"}
+                                             every visible element L matches is in that order, top to bottom ("sorted by
+                                             company name": L is the company name in each row, not the whole row). Add
+                                             "attribute": "datetime" to compare an attribute instead of the text. It
+                                             fails on fewer than two elements. Use it when the goal states an order.
   {"kind": "text", "target": L, "contains": "1"}
   {"kind": "value", "target": L, "equals": ""}           value of an input
   {"kind": "attribute", "target": L, "attribute": "aria-pressed", "equals": "true"}
@@ -88,6 +96,12 @@ Rules:
 - Expect exact values ("equals") when the goal implies one, so an off-by-one or a stale value fails.
 - Assert only what the goal states or the current UI already shows. Do not invent behaviour the goal leaves open
   (for example the order of items, or wording that appears nowhere in the UI or source).
+- Name only elements, test ids and attributes that are in the current UI or that the goal names. Never invent an
+  attribute that states the result (data-sorted="true", data-order-valid="true", data-sort-order="company-asc"): the
+  implementer passes that check by writing the attribute, whatever the page shows. Expect what a person would see
+  instead: the text of the first and last items, a count, a sentence on the page. Such an expectation is flagged to
+  the person who approves the checks.
+- Do not expect a field to hold what the check itself just typed or selected in it; expect what the app did with it.
 - Cover the cases a careless implementation gets wrong, not only the happy path:
     counts and totals: act more than once (two different items, and the same item twice) and expect the exact result;
     filters, tabs and toggles: switch to a state and back again, and expect the original state to return;
