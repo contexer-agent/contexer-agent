@@ -106,17 +106,25 @@ class _Goto(BaseModel):
 
 class _Expect(BaseModel):
     kind: Literal[
-        "visible", "hidden", "checked", "unchecked", "count", "text", "value", "attribute", "css", "url", "title", "no_errors"
+        "visible", "hidden", "checked", "unchecked", "count", "text", "value", "attribute", "css", "url", "title", "no_errors",
+        "order",
     ] = Field(description="What to check.")  # fmt: skip
     target: TargetArg | None = Field(None, description="The element; not needed for url, title, no_errors.")
     equals: str | None = Field(None, description="Exact value, after whitespace is normalised.")
     contains: str | None = Field(None, description="Substring, case-insensitive.")
     matches: str | None = Field(None, description="Regular expression.")
     changed: bool | None = None
-    attribute: str | None = Field(None, description="Attribute name, for kind=attribute.")
+    attribute: str | None = Field(None, description="Attribute name, for kind=attribute; for kind=order, the attribute to compare.")
     property: str | None = Field(None, description="CSS property, for kind=css.")
     min: int | None = Field(None, description="For kind=count.")
     max: int | None = Field(None, description="For kind=count.")
+    within: TargetArg | None = Field(
+        None, description="For kind=count: count the target inside every element this matches; each must be within min and max."
+    )
+    by: Literal["text", "number", "date"] | None = Field(
+        None, description="For kind=order: what every element the target matches is compared by. Default text."
+    )
+    direction: Literal["ascending", "descending"] | None = Field(None, description="For kind=order. Default ascending.")
 
 
 class _Reset(BaseModel):
@@ -287,10 +295,11 @@ class BrowserSession:
             return await self._brought_back(page)
         if fields.get("changed") is not None:
             return "Error: `changed` compares with a value from before the steps, which a live check does not have. Use equals, contains or matches."
-        if isinstance(fields.get("target"), str):
+        if isinstance(fields.get("target"), str) or isinstance(fields.get("within"), str):
             return _TARGET_HELP
-        if isinstance(fields.get("target"), (dict, BaseModel)):
-            fields["target"] = _plain(fields["target"])
+        for named in ("target", "within"):
+            if isinstance(fields.get(named), (dict, BaseModel)):
+                fields[named] = _plain(fields[named])
         if fields.get("kind") == "count" and fields.get("equals") is not None and fields.get("min") is None and fields.get("max") is None:
             # "count equals 2" is what models write; the check language says min and max.
             try:

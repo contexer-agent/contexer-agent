@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Iterable
+from datetime import datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -195,10 +196,15 @@ class Step(BaseModel):
 
 ExpectKind = Literal[
     "visible", "hidden", "checked", "unchecked", "count", "text", "value", "attribute", "css", "url", "title",
-    "no_errors", "status", "body",
+    "no_errors", "status", "body", "order",
 ]
+# An `order` expectation: what the items are compared by, and which way they run. Neighbours that are equal
+# are in order either way.
+OrderBy = Literal["text", "number", "date"]
+OrderDirection = Literal["ascending", "descending"]
+_DIRECTION_ALIASES = {"asc": "ascending", "desc": "descending"}
 
-_NEEDS_TARGET = {"visible", "hidden", "checked", "unchecked", "count", "text", "value", "attribute", "css"}
+_NEEDS_TARGET = {"visible", "hidden", "checked", "unchecked", "count", "text", "value", "attribute", "css", "order"}
 _TRUTHY = {"", "true", "checked", "on", "1", "yes"}
 _NEEDS_COMPARATOR = {"text", "value", "attribute", "css", "url", "title", "status", "body"}
 # What the last `request` step was answered with. There is no "before" to compare it with.
@@ -226,6 +232,21 @@ class Expectation(BaseModel):
     changed: bool | None = None
     min: int | None = None
     max: int | None = None
+    # `order` only: what every element the target matches is compared by, and which way the list runs. With
+    # `attribute`, that attribute of each element is read in place of its text.
+    by: OrderBy | None = None
+    direction: OrderDirection | None = None
+    # `count` only: the count is taken inside every element this matches, and must hold in each of them.
+    within: Locator | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _short_directions(cls, data: Any) -> Any:
+        """``asc`` and ``desc`` are what models write; the language says the whole word."""
+        if isinstance(data, dict) and isinstance(data.get("direction"), str):
+            said = data["direction"].strip().lower()
+            return {**data, "direction": _DIRECTION_ALIASES.get(said, said)}
+        return data
 
     @model_validator(mode="before")
     @classmethod
@@ -263,6 +284,17 @@ class Expectation(BaseModel):
                 raise ValueError("'count' expectation needs min or max")
             if self.min is not None and self.max is not None and self.min > self.max:
                 raise ValueError("'count' min is greater than max")
+        elif self.within is not None:
+            raise ValueError(f"'within' belongs to 'count': a '{self.kind}' expectation has no use for it")
+        if self.kind == "order":
+            if self.has_comparator:
+                raise ValueError("'order' takes no equals, contains, matches or changed: it compares the items with each other")
+            if self.min is not None or self.max is not None:
+                raise ValueError("min and max belong to 'count', not to 'order'")
+            self.by = self.by or "text"
+            self.direction = self.direction or "ascending"
+        elif self.by is not None or self.direction is not None:
+            raise ValueError(f"'by' and 'direction' belong to 'order': a '{self.kind}' expectation has no use for them")
         if self.matches is not None:
             try:
                 re.compile(self.matches)
@@ -311,7 +343,12 @@ class Expectation(BaseModel):
                 bound = f"at least {self.min}"
             else:
                 bound = f"at most {self.max}"
+            if self.within is not None:
+                return f"{bound} × {target} in each {self.within.describe().removeprefix('any ')}"
             return f"{bound} × {target}"
+        if self.kind == "order":
+            read = f'attribute "{self.attribute}" of {target}' if self.attribute else target
+            return f"{read} in {self.direction} order by {self.by}"
         subject = {
             "text": f"text of {target}",
             "value": f"value of {target}",
@@ -335,6 +372,86 @@ class Expectation(BaseModel):
         if self.changed is not None:
             parts.append("changes" if self.changed else "stays the same")
         return " and ".join(parts)
+
+
+# How much of one item's text an `order` or a `count` with `within` shows in what it saw.
+MAX_ITEM_SHOWN = 80
+_NUMBER = re.compile(r"[-\u2212]?\d[\d,]*(?:\.\d+)?|[-\u2212]?\.\d+")
+_ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)?")
+_MONTHS = {
+    name: number
+    for number, names in enumerate(
+        ("january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"), 1
+    )
+    for name in (names, names[:3])
+}
+_DAY_MONTH = re.compile(r"\b(\d{1,2})(?:st|nd|rd|th)?\s+([A-Za-z]{3,9})\.?,?\s+(\d{4})\b")
+_MONTH_DAY = re.compile(r"\b([A-Za-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})\b")
+
+
+def show_item(text: str) -> str:
+    """One item's text as evidence shows it: on one line, in quotes, cut at ``MAX_ITEM_SHOWN`` characters."""
+    flat = " ".join(text.split())
+    return f'"{flat[:MAX_ITEM_SHOWN].rstrip()}…"' if len(flat) > MAX_ITEM_SHOWN else f'"{flat}"'
+
+
+def _number_in(text: str) -> float | None:
+    """The first number in ``text``: "$1,200.50" is 1200.5 and "3 left" is 3."""
+    found = _NUMBER.search(text)
+    if found is None:
+        return None
+    try:
+        return float(found.group().replace(",", "").replace("\u2212", "-"))
+    except ValueError:
+        return None
+
+
+def _date_in(text: str) -> datetime | None:
+    """The first date in ``text``, when it is written one of the ways that can be read only one way.
+
+    ``2026-12-01`` with or without a time, ``1 Dec 2026`` and ``December 1, 2026`` (English month names).
+    ``01/12/2026`` is not read: it is the first of December to one reader and the twelfth of January to another.
+    A time zone is not read either: the times of one list are taken to be in one zone.
+    """
+    try:
+        iso = _ISO_DATE.search(text)
+        if iso is not None:
+            return datetime.fromisoformat(iso.group().replace(" ", "T"))
+        for pattern, day, month in ((_DAY_MONTH, 1, 2), (_MONTH_DAY, 2, 1)):
+            found = pattern.search(text)
+            if found is not None and found.group(month).lower() in _MONTHS:
+                return datetime(int(found.group(3)), _MONTHS[found.group(month).lower()], int(found.group(day)))
+    except ValueError:  # the thirtieth of February
+        return None
+    return None
+
+
+def order_problem(values: list[str], by: str, direction: str) -> str:
+    """Why ``values`` are not in order, naming the first item that breaks it; '' when they are in order.
+
+    ``text`` compares without case and with spaces normalised, character by character (not by a language's
+    alphabet). ``number`` and ``date`` read the first number or date in each item, and an item with none is
+    a problem: it has no place in the order. Neighbours that are equal are in order.
+    """
+    total = len(values)
+    keys: list[Any] = []
+    for position, value in enumerate(values, 1):
+        key: Any
+        if by == "number":
+            key = _number_in(value)
+        elif by == "date":
+            key = _date_in(value)
+        else:
+            key = " ".join(value.split()).casefold()
+        if key is None:
+            what = "a number" if by == "number" else "a date this can read"
+            return f"item {position} of {total} {show_item(value)} is not {what}"
+        keys.append(key)
+    for position in range(1, total):
+        earlier, later = keys[position - 1], keys[position]
+        if (earlier > later) if direction == "ascending" else (earlier < later):
+            return f"out of order at item {position + 1} of {total}: {show_item(values[position - 1])} then {show_item(values[position])}"
+    return ""
 
 
 _DATA_NAME = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")

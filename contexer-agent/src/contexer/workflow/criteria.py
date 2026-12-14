@@ -62,6 +62,14 @@ Expectations (all must hold):
   {"kind": "visible", "target": L}     {"kind": "hidden", "target": L}
   {"kind": "checked", "target": L}     {"kind": "unchecked", "target": L}   checkbox / radio / switch state
   {"kind": "count", "target": L, "min": 3}               ("max" also allowed)
+  {"kind": "count", "target": L, "within": L2, "min": 1, "max": 1}
+                                             the count inside EVERY element L2 matches ("each card shows its date
+                                             once": L2 is the card, L the date). It fails when L2 matches nothing.
+  {"kind": "order", "target": L, "by": "text" | "number" | "date", "direction": "ascending" | "descending"}
+                                             every visible element L matches is in that order, top to bottom ("sorted by
+                                             company name": L is the company name in each row, not the whole row). Add
+                                             "attribute": "datetime" to compare an attribute instead of the text. It
+                                             fails on fewer than two elements. Use it when the goal states an order.
   {"kind": "text", "target": L, "contains": "1"}
   {"kind": "value", "target": L, "equals": ""}           value of an input
   {"kind": "attribute", "target": L, "attribute": "aria-pressed", "equals": "true"}

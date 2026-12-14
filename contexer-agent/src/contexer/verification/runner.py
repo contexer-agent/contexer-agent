@@ -31,9 +31,11 @@ from contexer.verification.checks import (
     Step,
     allow_secret_names,
     expand_secrets,
+    order_problem,
     redact,
     request_parts,
     secret_allowed,
+    show_item,
 )
 from contexer.verification.near import describe_missing
 from contexer.verification.uploads import Upload, UploadRefused, read_upload, upload_file
@@ -52,6 +54,22 @@ _COMPARATOR_KINDS = {"text", "value", "attribute", "css", "url", "title"}
 MAX_RESPONSE_CHARS = 100_000
 _NO_REQUEST = "<no request was made>"
 _VISIBILITY_SCAN_LIMIT = 20
+# A `count` with `within` asks the browser once for each element `within` matches. More than this many are
+# not counted in, and the expectation fails saying so: it never passes on the part it looked at.
+MAX_WITHIN = 200
+# How many items a failed `count` with `within` names.
+_WITHIN_SHOWN = 3
+# How much of each item an `order` reads from the page.
+_ORDER_ITEM_CHARS = 400
+# What an `order` compares: the text, or one attribute, of each element a person can see, in page order.
+_ORDER_SCRIPT = """
+(els, [attribute, limit]) => els
+  .filter((el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden")
+  .map((el) => {
+    const value = attribute ? el.getAttribute(attribute) : (el.innerText ?? el.textContent ?? "");
+    return value === null ? null : String(value).slice(0, limit);
+  })
+"""
 # How long the sign-in's expectations may take to hold, at least. An ordinary expectation waits 2 s; the
 # first sign-in on a dev server waits for the server to compile the page it lands on. Seen on a real
 # project: the sign-in was judged failed on /login, and the screenshot saved a moment later showed the app.
@@ -759,6 +777,10 @@ class CheckRunner:
                 checked = await (await _first_visible(loc)).is_checked(timeout=500)
                 return checked == (exp.kind == "checked"), "checked" if checked else "not checked"
 
+            if exp.kind == "order":
+                return await _order(page, exp)
+            if exp.kind == "count" and exp.within is not None:
+                return await _count_within(page, exp)
             if exp.kind in ("visible", "hidden", "count"):
                 assert exp.target is not None
                 loc = _locate(page, exp.target)
@@ -780,7 +802,8 @@ class CheckRunner:
             if exp.target is not None and await _locate(page, exp.target).count() == 0:
                 return exp.compare(None, before), _MISSING
             value = await self._read(page, exp)
-            return exp.compare(value, before), _show(value, before, exp)
+            passed = exp.compare(value, before)
+            return passed, _show(value, before, exp, whole=exp.kind == "text" and not passed)
         except Exception as exc:
             return False, f"error: {_short(exc)}"
 
@@ -814,7 +837,53 @@ class CheckRunner:
             return None
 
 
-def _locate(page: Page, loc: Locator) -> PWLocator:
+async def _order(page: Page, exp: Expectation) -> tuple[bool, str]:
+    """Whether the elements the target matches are in order, and what was seen.
+
+    Only what a person can see is compared: a list often keeps a hidden copy for another screen width.
+    Fewer than two items fail, because an order of one item holds for any app.
+    """
+    assert exp.target is not None and exp.by is not None and exp.direction is not None
+    loc = _locate(page, exp.target)
+    if await loc.count() == 0:
+        return False, _MISSING
+    values: list[str | None] = await loc.evaluate_all(_ORDER_SCRIPT, [exp.attribute, _ORDER_ITEM_CHARS])
+    if len(values) < 2:
+        return False, f"only {len(values)} matching: an order needs at least 2"
+    for position, value in enumerate(values, 1):
+        if value is None:
+            return False, f'item {position} of {len(values)} has no attribute "{exp.attribute}"'
+    problem = order_problem([v for v in values if v is not None], exp.by, exp.direction)
+    return not problem, problem or f"{len(values)} in order"
+
+
+async def _count_within(page: Page, exp: Expectation) -> tuple[bool, str]:
+    """Whether the count of the target holds inside every element ``within`` matches, and which items it fails in."""
+    assert exp.target is not None and exp.within is not None
+    items = _locate(page, exp.within)
+    total = await items.count()
+    if total == 0:
+        return False, f"{_MISSING} to count in"  # nothing to look in proves nothing
+    if total > MAX_WITHIN:
+        return False, f"{total} items to count in, and at most {MAX_WITHIN} are looked at: name fewer with `within`"
+    counts = [await _locate(items.nth(i), exp.target).count() for i in range(total)]
+    wrong = [i for i, n in enumerate(counts) if (exp.min is not None and n < exp.min) or (exp.max is not None and n > exp.max)]
+    if not wrong:
+        low, high = min(counts), max(counts)
+        return True, f"{low if low == high else f'{low} to {high}'} in each of {total}"
+    said: list[str] = []
+    for i in wrong[:_WITHIN_SHOWN]:
+        try:
+            text = show_item(await items.nth(i).inner_text(timeout=500))
+        except Exception:  # noqa: BLE001 - the item went away: its position still says which it was
+            text = '""'
+        said.append(f"item {i + 1} of {total} has {counts[i]} ({text})")
+    more = len(wrong) - len(said)
+    return False, "; ".join(said) + (f"; and {more} more" if more else "")
+
+
+def _locate(page: Page | PWLocator, loc: Locator) -> PWLocator:
+    """The elements ``loc`` names on ``page``, or inside an element when ``page`` is one."""
     if loc.role:
         role = cast(Any, loc.role)
         if not loc.name:
@@ -989,11 +1058,29 @@ async def _alert_text(page: Page) -> str:
     return " / ".join(t.strip() for t in texts if t.strip())[:200]
 
 
-def _show(value: str | None, before: str | None, exp: Expectation) -> str:
-    now = _quote(value)
+# How much of an element's text a failed `text` expectation shows. A card's text starts with its badges, and at
+# 120 characters the part the check compared (the company's name) was cut off (#280). With the quotes and
+# "(of 1,240 characters)" the line stays under the 400 characters a repair prompt carries of one value.
+MAX_TEXT_SHOWN = 320
+
+
+def _show(value: str | None, before: str | None, exp: Expectation, *, whole: bool = False) -> str:
+    """What an expectation saw. ``whole``: a failed ``text``, shown up to ``MAX_TEXT_SHOWN`` characters."""
     if exp.changed is not None:
-        return f"{_quote(before)} → {now}"
-    return now
+        return f"{_quote(before)} → {_quote(value)}"
+    return _quote_text(value) if whole else _quote(value)
+
+
+def _quote_text(value: str | None) -> str:
+    """``value`` on one line, cut at a word when it is long, saying then how long all of it is."""
+    if value is None:
+        return "<absent>"
+    flat = " ".join(value.split())
+    if len(flat) <= MAX_TEXT_SHOWN:
+        return f'"{flat}"'
+    shown = flat[: MAX_TEXT_SHOWN + 1]  # one more, so a word that ends at the limit is kept
+    shown = shown[: shown.rfind(" ")] if " " in shown[MAX_TEXT_SHOWN // 2 :] else shown[:MAX_TEXT_SHOWN]
+    return f'"{shown}…" (of {len(flat):,} characters)'
 
 
 def _quote(value: str | None) -> str:
