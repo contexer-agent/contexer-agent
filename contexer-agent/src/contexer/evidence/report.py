@@ -427,7 +427,8 @@ def _command_ending(command: CommandRow) -> str:
         why = f": {_e(command.output_tail)}" if command.output_tail.strip() else ""
         return f"<span class='warn'>not run</span>{why}"
     if command.status == "failed":
-        return f"<span class='bad'>failed</span> (exit {_e(str(command.exit_code))}) in {command.seconds:.0f} s"
+        before = {"failed": "; it was failing before this change too", "unstable": "; it failed once before this change too", "passed": "; it passed before this change"}
+        return f"<span class='bad'>failed</span> (exit {_e(str(command.exit_code))}) in {command.seconds:.0f} s{before.get(command.before, '')}"
     return f"{_e(command.status)} in {command.seconds:.0f} s"
 
 
@@ -474,8 +475,9 @@ def _loop_details(run: AgentRunSummary) -> str:
         rows = "".join(f"<tr><td><code>{_e(c.command)}</code></td><td>{_command_ending(c)}</td></tr>" for c in run.commands)
         parts.append(
             "<h3>The project's own commands</h3><p class='muted'>Run after every check passed, each with a time "
-            "limit; one that failed was run once more before a repair was asked for. A command that did not finish, "
-            "or was not run, says nothing about the change.</p>"
+            "limit; one that failed was run once more before a repair was asked for. They were run before the first "
+            "turn too: one that was failing then is not this change's to fix, and no repair was asked for it. A command "
+            "that did not finish, or was not run, says nothing about the change.</p>"
             f"<table class='diff attempts'><tr><th>Command</th><th>How it ended</th></tr>{rows}</table>"
         )
     if run.agents:

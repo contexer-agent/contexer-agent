@@ -146,11 +146,24 @@ class CommandRun(BaseModel):
     retried: bool = False
     first_exit_code: int | None = None
     first_seconds: float = 0.0
+    # How the same command ended on the project as it was found, before the first turn (#281): "passed",
+    # "failed", "unstable", "timed_out" or "not_run". '': it was not run then, or a run.json older than this field.
+    before: str = ""
 
     @property
     def unstable(self) -> bool:
         """It failed once and passed when it was run again on the same files."""
         return self.retried and self.status == "passed"
+
+    @property
+    def ending(self) -> str:
+        """Its status, with ``unstable`` for a failure that passed when it was run again."""
+        return "unstable" if self.unstable else self.status
+
+    @property
+    def failed_before(self) -> bool:
+        """It failed on the project as it was found, so a failure now is not known to be the change's."""
+        return self.before in ("failed", "unstable")
 
 
 # Told of a project command as it starts (None) and as it ends (how it ended).
@@ -697,6 +710,46 @@ def run_commands(
     return runs
 
 
+def commands_before(project_dir: Path, timeout: float = DEFAULT_COMMAND_TIMEOUT, on_command: OnCommand | None = None) -> list[CommandRun]:
+    """The project's own commands, run on the project as it was found, before the first coding turn (#281).
+
+    On a real app a lint that could not run (eslint was not installed) was read as the change's fault: a
+    16 minute turn installed eslint and rewrote the lock file for it. What a command does before the change
+    is the only thing that says whose failure it is, and it cannot be asked later: what a coding turn installs
+    stays installed when the files are put back.
+    """
+    return run_commands(project_dir, project_commands(project_dir), timeout, on_command)
+
+
+def _since(runs: Sequence[CommandRun], before: Sequence[CommandRun]) -> list[CommandRun]:
+    """``runs``, each saying how its command ended on the project as it was found (``CommandRun.before``)."""
+    then = {ran.name: ran.ending for ran in before}
+    return [ran.model_copy(update={"before": then.get(ran.name, ran.before)}) for ran in runs]
+
+
+def _told_since(on_command: OnCommand | None, before: Sequence[CommandRun]) -> OnCommand | None:
+    """``on_command``, told of each command's end with how it ended before the change."""
+    if on_command is None or not before:
+        return on_command
+
+    def told(command: ProjectCommand, ran: CommandRun | None) -> None:
+        on_command(command, _since([ran], before)[0] if ran is not None else None)
+
+    return told
+
+
+def failing_before_line(runs: Sequence[CommandRun]) -> str:
+    """One sentence naming the commands that failed before the change, or '' when none did."""
+    failing = [f"`{run.command}`" for run in runs if run.status == "failed" or run.unstable]
+    if not failing:
+        return ""
+    one = len(failing) == 1
+    return (
+        f"{' and '.join(failing)} {'fails' if one else 'fail'} before this change (the project as it was found). "
+        f"If {'it fails' if one else 'they fail'} after it too, that is said in the review and no repair turn is spent on {'it' if one else 'them'}."
+    )
+
+
 def _run(project_dir: Path, name: str, shown: str, argv: Sequence[str], timeout: float, tail: int = _MAX_OUTPUT_TAIL) -> CommandRun:
     started = time.monotonic()
     tree = spawn_tree(list(argv), project_dir, command_env())
@@ -1092,10 +1145,23 @@ def command_caveats(runs: Sequence[CommandRun]) -> list[str]:
     return said
 
 
+# What a failing command's note says about the project as it was found, by how the command ended then.
+_BEFORE = {
+    "": "It was not run before the change, so it may have failed then too.",
+    "passed": "It passed before this change.",
+    "failed": "It was failing before this change too, so no repair was asked for it: fixing it is not part of this change.",
+    "unstable": "It failed once before this change too (it was unstable then), so no repair was asked for it.",
+    "timed_out": "It did not finish before the change, so it may have failed then too.",
+    "not_run": "It could not be run before the change, so it may have failed then too.",
+}
+
+
 def _command_notes(runs: Sequence[CommandRun]) -> list[ReviewNote]:
     """What each command's ending is as a note. Code ran them, so every note is ``backed``.
 
-    * failed (twice: ``run_commands`` runs a failure again): medium, and a repair is asked for.
+    * failed (twice: ``run_commands`` runs a failure again): medium, and a repair is asked for. Unless it
+      failed before the change too (``CommandRun.failed_before``, #281): then it is low, said to the person,
+      and costs no turn: the change did not break it, and fixing it is not what was asked for.
     * failed once and passed when it was run again: low, ``unstable``. It is said, and costs no turn: nothing
       in the change is known to have caused it.
     * did not finish: high, so a pull request stays a draft until a person has run it, and ``unfinished``,
@@ -1124,12 +1190,9 @@ def _command_notes(runs: Sequence[CommandRun]) -> list[ReviewNote]:
             twice = ", twice in a row" if run.retried else ""
             notes.append(
                 ReviewNote(
-                    severity="medium",
+                    severity="low" if run.failed_before else "medium",
                     category=category,
-                    explanation=(
-                        f"`{run.command}` fails (exit {run.exit_code}){twice}. It was not run before the change, so it may "
-                        "have failed then too."
-                    ),
+                    explanation=f"`{run.command}` fails (exit {run.exit_code}){twice}. {_BEFORE[run.before]}",
                     source="command",
                     backed=True,
                     evidence=run.output_tail,
@@ -1254,6 +1317,7 @@ async def review(
     secrets: Sequence[str] = (),
     max_steps: int = DEFAULT_REVIEW_STEPS,
     on_command: OnCommand | None = None,
+    commands_before: Sequence[CommandRun] = (),
 ) -> ReviewResult:
     """Review ``diff`` (the change from the baseline to the project as it is now in ``project_dir``).
 
@@ -1265,6 +1329,8 @@ async def review(
     ``dependency_lookup`` is the project's ``[review] dependency_lookup``: False makes no request and no note.
     ``prove`` is the project's ``[review] prove_notes``: False asks no model for a test and runs none.
     ``on_command`` is told of each project command as it starts and ends (``run_commands``).
+    ``commands_before`` is how the project's commands ended before the first turn: one that failed then
+    and fails now is a low note, and asks for no repair (#281).
     """
     result = ReviewResult()
     if not diff.strip():
@@ -1273,7 +1339,8 @@ async def review(
     if lookup is not None and dependency_lookup:
         result.notes += dependency_notes(diff, project_dir, lookup)
     if run_project_commands:
-        result.commands = run_commands(project_dir, project_commands(project_dir), command_timeout, on_command)
+        ran = run_commands(project_dir, project_commands(project_dir), command_timeout, _told_since(on_command, commands_before))
+        result.commands = _since(ran, commands_before)
         result.notes += _command_notes(result.commands)
     if model is None or (budget is not None and budget.exhausted()):
         result.notes = _ordered(result.notes)

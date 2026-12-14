@@ -583,6 +583,13 @@ The review treats the project's own commands the same way: a command such as
 `npm run test` that fails once and passes when it is run again is called
 unstable, in the review and in the last line, and asks for no repair.
 
+The same commands are run once before the first coding turn, on the project
+as it was found. One that was failing then (a lint whose linter is not
+installed) is said in the review as "failing before this change too" and
+asks for no repair; one that passed then and fails after the change still
+does. If the repair the review asks for is stopped at its time limit or
+fails, its files are dropped and the attempt that passed is handed over.
+
 ## Ask the API as a visitor
 
 ```bash

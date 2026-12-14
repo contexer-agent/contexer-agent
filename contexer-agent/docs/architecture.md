@@ -702,7 +702,7 @@ because one of those changed is counted as broken by the change.
 
 The run keeps the seconds it spent in four phases, measured around the
 graph's nodes (`graph/facts.py: PHASES`, the state's `phases`): `baseline`
-(the node above), `turns` (`coder_turn`), `replays` (`test`, and the one
+(the node above, with the project's own commands it runs), `turns` (`coder_turn`), `replays` (`test`, and the one
 replay `finalize` makes of the checks that were failing before) and
 `review`. They are in `run.json` (`phases`), in the `end` event, on the
 `Time` line at the end of a run and in `contexer runs show`:
@@ -941,9 +941,10 @@ intent → approve → coder_turn → guard_snapshot → ensure_app → test →
                         └────────────── diagnose ◄──────────────────────┘
 ```
 
-Before the first turn, `approve` leads to `plan` and `plan` to `coder_turn`;
-when there are other approved contracts and no baseline yet, `plan` leads to
-`baseline` first. Checks approved again after work began go from `approve` straight to
+Before the first turn, `approve` leads to `plan` and `plan` to `baseline`,
+once: while the earlier contracts have not been replayed, or the project's
+own commands have not been run (`baseline_commands` is not in the state).
+After that `plan` leads to `coder_turn`. Checks approved again after work began go from `approve` straight to
 `coder_turn`. `diagnose` leads to `score` and not to `coder_turn` when the failing checks
 passed on the replay it makes for a cause that is not in the code (`replay_passed` in the state).
 
@@ -952,7 +953,7 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
 | `intent` | Starts the app and reads what the page shows, then drafts checks from the goal, or redrafts them for a correction; saves the intent and an unapproved contract | The Intent agent, when a model is configured |
 | `approve` | Waits for a person (`interrupt`) unless the contract is approved at the hash the state holds | No |
 | `plan` | Before the first turn only: reads the project and adds a brief after the first instruction. Does nothing with no model, a spent budget or `--no-plan` | The Planner, when a model is configured |
-| `baseline` | Once, before the first turn, when there are other approved contracts: replays their checks on the project as found and keeps which passed and which failed. A run resumed after it does not replay them again | No |
+| `baseline` | Once, before the first turn. When there are other approved contracts: replays their checks on the project as found and keeps which passed and which failed. Unless the review is off: runs the project's own commands and keeps how each ended (`baseline_commands`). A run resumed after it does neither again | No |
 | `coder_turn` | One turn of the coding agent; before it, the wall-clock and budget limits. After a resume into a turn that was cut off, it continues that turn (see Resuming) | No |
 | `guard_snapshot` | Restores the files that define done if the agent touched them (`tampered`), snapshots the work | No |
 | `ensure_app` | Starts or refreshes the app | No |
@@ -1097,7 +1098,18 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
     credential. Nothing else is ever run. npm's placeholder test script is
     skipped, and when npm is missing or dependencies are declared but not
     installed the commands are not run. A command that fails is a medium
-    note. One that does not finish in its time is stopped and proves
+    note, unless it failed before the change too. The same commands are
+    run once before the first turn (`commands_before`, in the `baseline`
+    node), on the project as it was found, and how each ended is kept in
+    the state and in `run.json` (`commands_before`); each command of the
+    review says it (`before`). One that failed then, or failed once and
+    passed when run again, and fails in the review is a low note that
+    says so: it starts no repair turn, because the change did not break
+    it. One that passed then and fails now is the change's, and asks for
+    the repair. Where nothing is known (it did not finish then, or could
+    not be run) the note says so and a repair is asked for as before. It
+    is not asked later, on the files put back: what a coding turn
+    installed (`node_modules`) stays installed. One that does not finish in its time is stopped and proves
     nothing: it is a high note (`unfinished`), so a pull request stays a
     draft, and it starts no repair turn, because a slow suite is not the
     coding agent's to fix. Commands that could not be run are one low
@@ -1188,8 +1200,9 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   review can ask for more, and it cannot take a pass away: `finalize`
   still recomputes the gate's decision on the attempt that stands.
   `RunSettings.review` (`contexer run --no-review`) turns the node off.
-  Limits: a failing command is not run on the baseline, so the note says
-  it may have failed before the change; only npm scripts are known.
+  Limits: the commands run twice in a run, once before the first turn
+  and once in the review, so a slow test suite is paid for twice; only
+  npm scripts are known.
 
   A high note keeps a pull request a draft (`holding_notes`), with one
   exception: a model's note whose own test ran and did not support it.

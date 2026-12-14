@@ -177,7 +177,7 @@ async def test_a_run_whose_test_command_timed_out_keeps_it_and_does_not_end_on_a
     outcome = await graph.run(contract(project))
 
     said = "The project's tests did not finish: `npm run test` was stopped after 30 s, so they are not known to pass."
-    assert limits == [30]  # the run's own setting reaches the commands
+    assert limits == [30, 30]  # the run's own setting reaches the commands, before the first turn (#281) and in the review
     assert outcome.terminal == "succeeded" and outcome.exit_code == 0  # every check was proven: that did not change
     assert outcome.reason != BARE and outcome.reason == f"{BARE} {said}"
     assert outcome.caveats == [said]
@@ -309,7 +309,7 @@ def test_the_command_line_run_ends_on_what_did_not_finish_and_reads_its_limit_fr
         cli, ["run", "--dir", str(project), "--agent", "scripted", "--model", str(turns), "--contract", CONTRACT_ID, "--plain"]
     )
     assert result.exit_code == 0, result.output
-    assert limits == [7]
+    assert limits == [7, 7]  # before the first turn (#281) and in the review
     lines = result.output.splitlines()
     said = "The project's tests did not finish: `npm run test` was stopped after 7 s, so they are not known to pass."
     assert f"  warning: {said}" in lines

@@ -245,6 +245,8 @@ class RunContext:
         if ran.retried:  # run twice on the same files (REL-19): both ends are said
             said = f"{command.shown} failed in {ran.first_seconds:g}s, then {ran.status.replace('_', ' ')} in {ran.seconds:g}s"
             said += " with no change: unstable" if ran.unstable else ""
+        if ran.status == "failed" and ran.failed_before:
+            said += "; it was failing before this change too"
         self.event(
             "command",
             said,
@@ -255,6 +257,7 @@ class RunContext:
             exit_code=ran.exit_code,
             seconds=ran.seconds,
             retried=ran.retried,
+            before=ran.before,
         )
 
     def detail(self, kind: str, **data: Any) -> None:

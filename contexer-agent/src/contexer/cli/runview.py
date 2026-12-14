@@ -577,6 +577,7 @@ def _command_line(data: dict[str, Any]) -> str:
         code = data.get("exit_code")
         failed = f"failed with exit code {code}" if code is not None else "failed"
         failed += " twice in a row" if data.get("retried") else ""
+        failed += ", as before this change" if data.get("before") in ("failed", "unstable") else ""
         return f"{term.mark('warn')} {command} {failed} [dim]·[/] {took}"
     return f"{term.mark('warn')} {command} did not finish [dim]·[/] stopped after {took}"
 
