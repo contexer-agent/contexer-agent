@@ -66,6 +66,8 @@ refused, and `--resume --pr` asks for the checks to be approved again.
 
 ### Added
 
+- **`[checks] pause`**: seconds to wait between checks (0 to 60, default 0), for an app that limits requests
+  per user. Messages about a rate-limited check name it (#283).
 - **A check can say a list is in order, and that something appears a number of times in each item (#279).**
   `{"kind": "order", "target": ..., "by": "text" | "number" | "date", "direction": "ascending" | "descending"}`
   compares the text (or, with `attribute`, one attribute) of every visible element the target matches.
@@ -196,6 +198,9 @@ refused, and `--resume --pr` asks for the checks to be approved again.
 
 ### Changed
 
+- **`contexer verify` and `contexer replay`: a check that failed while the app's own server answered 429, and
+  was limited again when replayed alone, is unverified (needs action, exit 2).** It was a fail (exit 1) when
+  an expectation had failed. **This changes an outcome in CI** (#283).
 - **Every run with the review on runs the project's own commands (`test`, `lint`, `typecheck`) once before
   the first turn**, so a slow test suite runs twice in a run. `--no-review` runs none (#281).
 - **In CI (`GITHUB_ACTIONS=true` or `CI` set), `contexer verify` and `contexer replay` fail on a flaky check
@@ -264,6 +269,19 @@ refused, and `--resume --pr` asks for the checks to be approved again.
 
 ### Fixed
 
+- **A check the app's own rate limit stopped is no longer blamed on the change (#283).** Seen live: 25
+  signed-in checks made the app answer `429`, it sent the browser to its sign-in page, and two repair turns
+  were spent on a login flow nobody touched. The 429 is recorded with its path and `Retry-After`, and the
+  check is replayed once more, alone, after that wait (2 s when none was given; at most 30 s per check and
+  120 s per replay). If it is limited again it "could not be checked: the app limited the replay's requests":
+  never a regression, no repair turn. A change that breaks sign-in with no 429 fails as before.
+- **A check that expects an option of a select to be visible is explained, flagged, and costs no third turn
+  (#284).** An option of a closed select is never visible, so such a check could not pass whatever the code
+  did. A `visible` expectation that finds its element and cannot see it now says why (an option of a select,
+  a closed `<details>`, `hidden`, `display: none`, no size). To say a select offers an option, count it:
+  `{"kind": "count", "target": {"role": "option", "name": "Company Z-A"}, "min": 1}`. The draft is told so,
+  a `flag:` line says so before approval, and a run whose only failures are "present but not visible", the
+  same twice though the code changed, ends and says the check may be what is wrong.
 - **A project command that was already failing before the change no longer costs a repair turn (#281).** Seen
   live: every check passed on the first attempt, then a second turn spent 16 minutes on a lint that had never
   worked. A command that failed before and fails in the review is a low note; one that passed before and
