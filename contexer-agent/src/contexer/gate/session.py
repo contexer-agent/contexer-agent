@@ -96,6 +96,8 @@ class VerificationSession:
         # [checks] network_errors: which requests to the app `no_errors` counts, in every replay and on load.
         self.network_errors: NetworkErrors = config.checks.network_errors if config else DEFAULT_NETWORK_ERRORS
         self.verifier.runner.network_errors = self.network_errors
+        # [checks] pause: seconds between checks, for an app that limits requests per user (#283).
+        self.verifier.runner.pause = config.checks.pause if config else 0.0
         self.observer.network_errors = self.network_errors
         # [checks.routes]: requests answered from fixture files, in every check context and for the first load.
         # A route that cannot be used stops the replay (`routes_error`): without it the request would go out.

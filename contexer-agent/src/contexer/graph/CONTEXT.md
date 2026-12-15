@@ -9,14 +9,14 @@ every node. Group: Runs (`docs/decisions/0004-where-code-lives.md`).
 | --- | --- |
 | `engine.py` | `GraphController`: `run`, `run_goal` and `resume`; the budget, the transcripts, the stop file |
 | `build.py` | `build_graph()`: the nodes, the edges from `routing.py` and the checkpointer; `step_limit` |
-| `nodes.py` | `make_nodes()`: the nodes. Each does one thing and returns the part of the state it changed |
+| `nodes.py` | `make_nodes()`: the nodes. Each does one thing and returns what it changed |
 | `routing.py` | Every edge, as a pure function of the state, and `settle` |
 | `facts.py` | Read-only questions about the state and results (`escalation_due`, `baseline_checks`) |
 | `endings.py` | How a run ends when it does not reach its own end: `stopped_outcome`, `crashed_outcome` |
 | `state.py` | `LoopState`: plain data, written to the checkpoint |
 | `context.py` | `RunContext`: the live objects (browser, dev server, agent, models) a checkpoint cannot hold |
 | `turn_events.py` | `TurnEvents`: a coding turn as events, and a line when the agent reports nothing |
-| `cut_off.py` | A coding turn that was cut off: `turn.json` (its session, kept while it runs), and continuing it on a resume |
+| `cut_off.py` | A coding turn that was cut off: `turn.json` (its session), and continuing it on a resume |
 | `baseline_reuse.py` | An unchanged commit's baseline: only its passes are reused, never a failure |
 | `resume_point.py` | `resume_point()`: where a resume would continue a run from, for `contexer runs show` |
 
@@ -41,6 +41,7 @@ every node. Group: Runs (`docs/decisions/0004-where-code-lives.md`).
   back, and the tamper guard looks at them first; any doubt means the turn starts again, and a line says so.
 - Every replay reads `contexer.toml` as the guard keeps it (`RunContext.config`), never from the disk; a change
   `finalize` finds ends the run as `tampered`.
+- A check the app's rate limit stopped is no regression and gets no repair (`facts.py: only_rate_limited`).
 - State is plain data. A live object goes in `RunContext`, never in the state.
 - Past about 600 lines a file is split along the seam its tests use (decision 0004, rule 3).
 

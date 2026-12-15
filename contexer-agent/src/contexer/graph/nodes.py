@@ -114,6 +114,7 @@ from contexer.graph.facts import (
     baseline_checks,
     escalation_due,
     never_seen,
+    only_rate_limited,
     session_cost,
     with_phase,
 )
@@ -777,7 +778,12 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             last_signatures=sorted(sigs),
             stalled=stalled,
         )
-        if n > ctx.settings.max_repair_rounds:
+        limited = only_rate_limited(result)
+        if limited:
+            # All that is left is what the app's rate limit stopped: a repair turn has nothing to repair (#283).
+            ctx.event("strategy", limited)
+            updates.update(terminal="needs_human", reason=limited)
+        elif n > ctx.settings.max_repair_rounds:
             only_unverified = result.decision.refuted == 0 and result.decision.outcome == "needs_action"
             updates.update(
                 terminal="needs_human" if only_unverified or state.get("app_error") else "failed_checks",

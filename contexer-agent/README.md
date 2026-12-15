@@ -264,6 +264,11 @@ cwd = "worker"                           # optional: a folder inside the project
 port = 8787                              # ready when the port takes a connection, or: ready_url = "http://127.0.0.1:8787/health"
 ready_timeout = 60
 
+[checks]
+network_errors = "own-5xx"               # which requests `no_errors` counts: own-5xx, own-4xx-5xx, off
+pause = 0                                # seconds between checks (0 to 60), for an app that limits requests per user:
+                                         # see "An app that limits requests" in docs/usage.md
+
 [checks.routes]                          # a request the browser makes, answered from a fixture file in the project
 "api.search.example" = "tests/fixtures/search.json"   # a host; or a path of the app ("/api/geo*"), or an address with stars
 
@@ -347,6 +352,11 @@ correct app fails "shows 2 entries" because an earlier check added one.
   is marked flaky: it counts as passed in a run, and fails the merge gate in
   CI unless `[gate] flaky = "pass"`; [Flaky checks](docs/usage.md#flaky-checks)
   says where that shows.
+- A check that fails while the app answers 429 to the replay's own requests
+  is replayed alone after the `Retry-After` the app gave. Still limited, it
+  "could not be checked": never a failure of the change, never a pass.
+  `[checks] pause` keeps a replay under the limit;
+  [An app that limits requests](docs/usage.md#an-app-that-limits-requests).
 - The drafting model is told to give the items a check creates unique names
   and to assert on those names, so drafted checks tolerate leftover data. A
   reset is still the reliable fix.

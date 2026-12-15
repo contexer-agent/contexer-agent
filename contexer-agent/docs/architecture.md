@@ -400,6 +400,24 @@ before and after at 120 characters each.
   `GET /api/boom 500`, kept in `CheckResult.network_errors`. The agents'
   browser (`browser/tools.py`) and the first look at the app
   (`observer/playwright.py`) use the same rule.
+- The app's own rate limit (`observer/network.py: watch_rate_limits`): a 429
+  from the app's own server is noted under every `network_errors` mode, as
+  the request without its query and the largest `Retry-After`
+  (`CheckResult.rate_limited`, `retry_after`; at most 5 requests a check). A
+  check that fails with one is `limited`. `CheckRunner._replay_limited`
+  replays it once, alone, after `Retry-After` (`RATE_LIMIT_WAIT_DEFAULT` 2 s
+  with none, `RATE_LIMIT_WAIT_MAX` 30 s a check, `RATE_LIMIT_WAIT_TOTAL`
+  120 s for one call of `run`). The second replay is the result: a pass is a
+  pass with `waited` set and is not flaky; limited again is `unverified`
+  (`CriterionResult.verdict`) with `limit_line()` as its evidence; a failure
+  with no 429 is an ordinary failure. A limited check has no signature
+  (`controller/shared.py: signatures`), so it is never a regression, costs
+  no score, is left out of the Diagnoser's failures and is named apart in
+  the repair prompt and in Triage's findings (`controller/prompts.py:
+  rate_limited_note`), in Contexer's words and never the page's. When it is
+  all that keeps an attempt from a pass, `score` ends the run as
+  `needs_human` with no repair turn (`graph/facts.py: only_rate_limited`).
+  `[checks] pause` waits between checks so the limit is not reached.
 - Routes (`verification/routes.py`): `[checks.routes]` names requests and
   the fixture file that answers each, through Playwright's `context.route`:
   a host (`"api.search.example"`, any port unless one is written), a path of
@@ -3090,6 +3108,7 @@ provider's bare error.
 | `[gate] judged` | `advisory` | `block`: a criterion with no check stops the gate (needs action) instead of being advice; read by `run`, `verify` and `replay` |
 | `[gate] definition_changes` | `block` | What `verify` and `replay` do in a pull request's CI job (`GITHUB_BASE_REF` is set) when the pull request changed a contract its base approved, or `[checks]`, `[gate]`, `[auth]` or `[app]`: `block` names each change and ends needs action (exit 2); `warn` names them and lets the checks decide. Read from the base branch's `contexer.toml` only, never from the pull request's own copy (`gate/definition.py`) |
 | `[checks] network_errors` | `own-5xx` | Which requests `no_errors` counts. `own-5xx`: a 5xx answer, or a request that failed outright, from the app's own server (its host, on any port), and a 4xx for its own script or stylesheet. `own-4xx-5xx`: every 4xx answer from it too, for an app that never answers 4xx on purpose. `off`: no request. Another origin, and a request the browser cancelled, never count. Read by every replay and by the agents of `contexer test` ([proving checks](#6-proving-checks-in-a-browser)) |
+| `[checks] pause` | 0 | Seconds to wait before each check after the first, 0 to 60, for an app that limits requests per user. A check that fails while the app's own server answers 429 is replayed alone after the app's `Retry-After` (2 s with none; at most 30 s a check and 120 s a replay) and, limited again, is unverified: "could not be checked: the app limited the replay's requests (429 on /auth/me)". Never a regression, and no repair turn is sent for it ([usage](usage.md#an-app-that-limits-requests)) |
 | `[checks.routes] "<host, path or address>"` | none | The fixture file, inside the project, that answers the browser's requests to it: JSON with `status`, `headers` and `body`. A check that was answered this way says so and is weaker proof. Requests the app's server makes are not answered ([proving checks](#6-proving-checks-in-a-browser)) |
 | `[agent] name` | `claude-code` | `claude-code`, `codex`, `opencode`, `scripted` |
 | `[agent] model` | agent default | Agent model (`provider/model` for OpenCode) |

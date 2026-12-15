@@ -594,6 +594,17 @@ def redact(text: str, values: list[str]) -> str:
     return text
 
 
+# What every message about a rate-limited replay ends with (#283).
+PAUSE_ADVICE = (
+    "A pause between checks keeps a replay under the app's limit: set [checks] pause in contexer.toml (seconds), "
+    "or raise the limit for the test account."
+)
+
+
+def _and(names: list[str]) -> str:
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+
+
 class ExpectationOutcome(BaseModel):
     """What the browser observed for one expectation."""
 
@@ -649,9 +660,47 @@ class CheckResult(BaseModel):
     # page does have (verification/near.py, #257). `near` is text from the page: short, one line, masked.
     missing_target: str = ""
     near: str = ""
+    # The requests of this replay that the app's own server answered 429, as "GET /auth/me" (at most
+    # observer/network.py: MAX_RATE_LIMITED), and the longest Retry-After it gave, in seconds (#283). A check
+    # that failed with one is `limited`: the app's rate limit stopped the replay, and nothing was proven.
+    rate_limited: list[str] = Field(default_factory=list)
+    retry_after: float = 0.0
+    # How long the runner waited before it replayed this check again, alone, after a replay the app limited;
+    # `first_failure` then says what limited that one. A check that passed after the wait is proven, not flaky.
+    waited: float = 0.0
+
+    @property
+    def limited(self) -> bool:
+        """The check did not pass and the app answered 429 while it ran: it could not be checked."""
+        return not self.passed and bool(self.rate_limited)
+
+    def limit_reason(self) -> str:
+        """``the app limited the replay's requests (429 on /auth/me)``, or '' when no request was answered 429."""
+        if not self.rate_limited:
+            return ""
+        return f"the app limited the replay's requests (429 on {_and([r.removeprefix('GET ') for r in self.rate_limited])})"
+
+    def limit_line(self) -> str:
+        """For a check the app's rate limit touched, what happened and what to set; '' for any other check."""
+        if self.limited:
+            asked = f" The app asked for {self.retry_after:g} s." if self.retry_after > self.waited else ""
+            again = (
+                f"it was replayed again, alone, after a wait of {self.waited:g} s, and was limited again.{asked}"
+                if self.waited
+                else f"this replay had no wait left to give it before another try.{asked}"
+            )
+            return f"{self.limit_reason()}: {again} This is the app's rate limit, not the change under test. {PAUSE_ADVICE}"
+        if self.passed and not self.flaky and self.first_failure:  # a flaky pass says its own first failure
+            after = f" after a wait of {self.waited:g} s" if self.waited else ""
+            return f"On its first replay {self.first_failure}; it passed when replayed alone{after}. {PAUSE_ADVICE}"
+        return ""
 
     def summary(self) -> str:
         """One-line evidence statement."""
+        if self.limited:
+            return self.limit_line()
+        if self.passed and self.limit_line():
+            return f"{self._what_happened()} ({self.limit_line()})"
         happened = self._what_happened() if self.passed or not self.near else f"{self._what_happened()}; {self.near}"
         if self.passed or not self.redirect:
             return happened
@@ -708,6 +757,7 @@ class CheckResult(BaseModel):
                 "dialogs": [mask(d) for d in self.dialogs],
                 "redirect": mask(self.redirect),
                 "missing_target": mask(self.missing_target),
+                "rate_limited": [mask(r) for r in self.rate_limited],
                 "near": mask(self.near),
                 "outcomes": [
                     o.model_copy(update={"actual": mask(o.actual), "description": mask(o.description)}) for o in self.outcomes
@@ -717,6 +767,9 @@ class CheckResult(BaseModel):
 
     def failure_report(self) -> str:
         """Multi-line expected-vs-actual report used in repair prompts."""
+        if self.limited:
+            # Nothing below would be true of the app: the page it was judged on is what the rate limit left.
+            return f"[{self.criterion_id}] executable check COULD NOT BE CHECKED\n  {self.limit_line()}"
         status = "BLOCKED" if self.blocked else "FAILED"
         lines = [f"[{self.criterion_id}] executable check {status}"]
         if self.failed_step:

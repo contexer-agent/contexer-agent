@@ -591,6 +591,44 @@ asks for no repair; one that passed then and fails after the change still
 does. If the repair the review asks for is stopped at its time limit or
 fails, its files are dropped and the attempt that passed is handed over.
 
+## An app that limits requests
+
+An app that limits requests per user can refuse the replay itself: many
+signed-in checks in a row reach the limit, the API answers `429`, and a
+front end that takes any refusal of its session request for "signed out"
+shows the sign-in page. The check then fails on a page it never asked for,
+and nothing in the change did that.
+
+Contexer notes every `429` the app's own server (its host, on any port)
+answers during a check, with the request's path and the `Retry-After` it
+gave. A check that fails with one is not judged on that replay:
+
+- It is replayed once more, alone, after the wait the app asked for: the
+  `Retry-After`, 2 seconds when there was none, at most 30 seconds for one
+  check and 120 seconds for all the checks of one replay together. Past
+  that, a check is replayed again with no wait.
+- If it passes then, it passed. It is not called flaky; the result says it
+  was replayed after a `429` and how long it waited.
+- If the app limits it again, the result is `could not be checked: the app
+  limited the replay's requests (429 on /auth/me)`. That is unverified:
+  `contexer verify` and `contexer replay` end as needs action (exit 2), not
+  as a pass, since nothing was proven, and not as a failure of the code. In
+  `contexer run` it is never a regression, costs no score, and no repair
+  turn is sent for it; the coding agent, Triage and the Diagnoser are told
+  the app limited the replay and are not shown the sign-in page it ended
+  on. A run where that is all that is left ends as needs human and says so.
+- If it fails again and the app did not answer `429`, it is an ordinary
+  failure. A change that breaks sign-in (a `401`, a redirect to the sign-in
+  page, no `429`) is a failure and a regression, as it always was.
+
+To keep a replay under the limit, give it a pause between checks, or raise
+the limit for the test account:
+
+```toml
+[checks]
+pause = 0.5   # seconds before each check after the first; 0 to 60, default 0
+```
+
 ## Ask the API as a visitor
 
 ```bash
