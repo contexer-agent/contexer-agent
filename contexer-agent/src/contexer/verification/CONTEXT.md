@@ -7,13 +7,13 @@ Replays checks in a real browser and holds the check language. Group: Proof
 
 | File | What it holds |
 | --- | --- |
-| `checks.py` | The closed check language: `Locator`, `Step`, `Expectation`, `Check`, `CheckResult`, `${NAME}` secrets |
+| `checks.py` | The closed check language: `Locator`, `Step`, `Expectation`, `Check`, `CheckResult`, `${NAME}` |
 | `models.py` | `AcceptanceCriterion`, `GoalAnalysis`, `CriterionResult`, `VerificationResult`, `format_contract` |
-| `runner.py` | `CheckRunner`: runs a check in a fresh Chromium context against the live app |
-| `verifier.py` | `Verifier`: runs the criteria of one goal and judges the ones no check covers |
-| `near.py` | `describe_missing`: the closest elements the page has to a target a check did not find |
-| `access.py` | The signed-out access probe: the signed-in pages' `GET` reads, asked again with no session |
-| `routes.py` | `[checks.routes]`: `load_routes`, `install_routes` answer browser requests from fixture files |
+| `runner.py` | `CheckRunner`: runs a check in a fresh Chromium context on the live app |
+| `verifier.py` | `Verifier`: runs the criteria of one goal and judges those no check covers |
+| `near.py` | `describe_missing`: the closest elements to a target not found; `why_not_visible`: what hides one that is |
+| `access.py` | The signed-out access probe: signed-in pages' `GET` reads, asked again with no session |
+| `routes.py` | `[checks.routes]`: `load_routes`, `install_routes` answer requests from fixture files |
 | `uploads.py` | The file an `upload` step may set: small, in the project, read once |
 
 ## Inputs
@@ -35,7 +35,7 @@ Replays checks in a real browser and holds the check language. Group: Proof
   allowed (`allow_secret_names`) before a check may use it.
 - A result is masked where it is made (`CheckRunner.masker`): the `[auth]` values in `secrets`, the known keys,
   key-shaped text. Every reader (MCP, stop hook, pull request, summary, `result.json`) gets it masked.
-- What `near.py` reads from a page is data: at most three short lines, no field's value, masked with the result.
+- What `near.py` reads from a page is data: short lines, no field's value, masked with the result.
 - A trace keeps typed values, cookies and request bodies, so a signed-in check or one that types a `${NAME}`
   value is traced only with `--trace on`.
 - An `upload` value is a path inside the project and nothing else, whoever wrote the check: never a secret
@@ -44,12 +44,12 @@ Replays checks in a real browser and holds the check language. Group: Proof
   a route answered says so (`CheckResult.stubbed`).
 - The access probe sends `GET` only, only to the app's own address, and keeps no answer body. It is advice and
   never changes a verdict.
-- Every browser start and close has a time limit (`browser/launch.py`).
+- Every browser start and close is time-limited (`browser/launch.py`).
 
 ## Tests
 
 `tests/test_checks.py`, `tests/test_check_runner.py`, `tests/test_verifier.py`, `tests/test_access_probe.py`,
 `tests/test_auth.py`, `tests/test_dialogs.py`, `tests/test_upload_step.py`, `tests/test_runner_evidence.py`,
 `tests/test_check_evidence_masked.py`, `tests/test_check_routes.py`, `tests/test_near_target.py`,
-`tests/test_same_missing_target.py`.
+`tests/test_same_missing_target.py`, `tests/test_not_visible_reason.py`.
 Reference: `docs/architecture.md` (the check language, proving checks in a browser).

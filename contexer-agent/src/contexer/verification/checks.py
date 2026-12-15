@@ -13,6 +13,7 @@ than being half-executed.
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Callable, Iterable
 from datetime import datetime
@@ -387,6 +388,15 @@ _MONTHS = {
 }
 _DAY_MONTH = re.compile(r"\b(\d{1,2})(?:st|nd|rd|th)?\s+([A-Za-z]{3,9})\.?,?\s+(\d{4})\b")
 _MONTH_DAY = re.compile(r"\b([A-Za-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})\b")
+
+
+def count_option(name: str) -> str:
+    """The expectation that says a select offers the option ``name``, as it is written in a check (#284).
+
+    An option of a select is never ``visible`` (the browser draws the open list outside the page), so "the select
+    has this option" is said by counting it: a count needs nothing to be seen, and no step to open the list.
+    """
+    return json.dumps({"kind": "count", "target": {"role": "option", "name": name}, "min": 1}, ensure_ascii=False)
 
 
 def show_item(text: str) -> str:

@@ -37,7 +37,7 @@ from contexer.verification.checks import (
     secret_allowed,
     show_item,
 )
-from contexer.verification.near import describe_missing
+from contexer.verification.near import NOT_VISIBLE, describe_missing, why_not_visible
 from contexer.verification.uploads import Upload, UploadRefused, read_upload, upload_file
 
 if TYPE_CHECKING:
@@ -764,6 +764,9 @@ class CheckRunner:
         while True:
             passed, actual = await self._probe(page, exp, before)
             if passed or time.monotonic() >= deadline:
+                if not passed and actual == NOT_VISIBLE and exp.target is not None:  # what the element is says why (#284)
+                    why = await why_not_visible(_locate(page, exp.target), exp.target)
+                    actual = f"{actual}: {why}" if why else actual
                 return ExpectationOutcome(description=exp.describe(), passed=passed, actual=actual)
             await asyncio.sleep(0.1)
 
@@ -790,7 +793,7 @@ class CheckRunner:
                     return ok, f"{count} matching"
                 visible = await _any_visible(loc, count)
                 if exp.kind == "visible":
-                    return visible, "visible" if visible else (_MISSING if count == 0 else "present but not visible")
+                    return visible, "visible" if visible else (_MISSING if count == 0 else NOT_VISIBLE)
                 return not visible, "hidden" if not visible else "visible"
 
             if exp.kind in RESPONSE_KINDS:
