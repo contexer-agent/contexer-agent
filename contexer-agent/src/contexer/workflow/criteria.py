@@ -102,6 +102,10 @@ Rules:
   instead: the text of the first and last items, a count, a sentence on the page. Such an expectation is flagged to
   the person who approves the checks.
 - Do not expect a field to hold what the check itself just typed or selected in it; expect what the app did with it.
+- An option of a select is never visible: the list is closed, and the browser draws an open one outside the page. To
+  say a select offers an option, count it: {"kind": "count", "target": {"role": "option", "name": "Company Z-A"}, "min": 1}.
+  To say what choosing it does, select it by its label and expect what the page then shows. A "visible" expectation
+  on an option is flagged to the person who approves the checks.
 - Cover the cases a careless implementation gets wrong, not only the happy path:
     counts and totals: act more than once (two different items, and the same item twice) and expect the exact result;
     filters, tabs and toggles: switch to a state and back again, and expect the original state to return;

@@ -30,6 +30,7 @@ Turns verdicts into the outcome a merge gate acts on: `pass`, `fail`, `needs_act
 
 - Fail-safe: only a check that ran in a browser (`proven`) passes or fails. Anything undecided is
   `needs_action`, never a quiet pass. A draft or an edited contract is not trusted until approved.
+- A check the app's rate limit stopped (429 during its replay) is unverified: needs action, never fail or pass.
 - `reasons` are what to fix; the MCP server, the stop hook and repair prompts read them that way. Anything that
   does not set the outcome, such as a flaky pass, goes in `caveats`, never in `reasons`.
 - Model-judged criteria are advisory unless the policy says `block`.

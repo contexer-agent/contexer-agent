@@ -22,10 +22,16 @@ its answer.
 
 What counts is said as the request: method, path and status (``GET /api/boom 500``). Never the query, which can
 carry a token.
+
+A 429 from the app's own server is noted apart, under every mode (``watch_rate_limits``, at the end of this
+file): it is the app limiting the replay, and what a check does about it is in ``verification/runner.py``.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import TYPE_CHECKING, Any, Literal, get_args
 from urllib.parse import urlsplit
 
@@ -119,3 +125,70 @@ def watch_requests(page: Page, app_url: str, mode: NetworkErrors, sink: list[str
 
     page.on("response", on_response)
     page.on("requestfailed", on_failed)
+
+
+# -- the app's own rate limit (#283) -----------------------------------------------------------------
+#
+# Seen on a real app: it limits requests per user, 25 signed-in checks made its API answer `GET /auth/me` with
+# 429, its front end took that for signed out and went to `/login`, and the checks were blamed on the change.
+# A 429 from the app's own server is the replay's rate, whatever `[checks] network_errors` says, so it is
+# recorded apart from the requests that count against `no_errors`.
+
+RATE_LIMITED_STATUS = 429
+# How many different requests answered 429 one check keeps.
+MAX_RATE_LIMITED = 5
+# How much of one such request is kept: its path is the app's text.
+_MAX_REQUEST_CHARS = 120
+# A Retry-After past this is not a wait anyone meant for a browser: it is not read as one.
+_RETRY_AFTER_LIMIT = 86_400.0
+
+
+def retry_after_seconds(value: str | None, now: datetime | None = None) -> float | None:
+    """A ``Retry-After`` header as seconds from ``now``: whole seconds or an HTTP date. None when it says neither."""
+    said = (value or "").strip()
+    if not said:
+        return None
+    if said.isascii() and said.isdigit():
+        seconds = float(said)
+        return seconds if seconds <= _RETRY_AFTER_LIMIT else None
+    try:
+        when = parsedate_to_datetime(said)
+    except (TypeError, ValueError):
+        return None
+    when = when if when.tzinfo is not None else when.replace(tzinfo=UTC)
+    seconds = (when - (now or datetime.now(UTC))).total_seconds()
+    return max(0.0, seconds) if seconds <= _RETRY_AFTER_LIMIT else None
+
+
+@dataclass
+class RateLimits:
+    """The requests of one check that the app's own server answered 429, and the longest wait it asked for."""
+
+    # Method and path, each once: "GET /auth/me". Never the query, which can carry a token.
+    requests: list[str] = field(default_factory=list)
+    # The largest ``Retry-After`` among them, in seconds; 0 when none said one.
+    retry_after: float = 0.0
+
+    def saw(self, method: str, url: str, status: int, retry_after: str | None, app_url: str) -> None:
+        """Note one response. Only a 429 from the app's own server (its host, on any port) is kept."""
+        if status != RATE_LIMITED_STATUS or not _own(url, app_url):
+            return
+        said = _request(method, url)[:_MAX_REQUEST_CHARS]
+        if said not in self.requests and len(self.requests) < MAX_RATE_LIMITED:
+            self.requests.append(said)
+        self.retry_after = max(self.retry_after, retry_after_seconds(retry_after) or 0.0)
+
+
+def watch_rate_limits(page: Page, app_url: str, seen: RateLimits) -> None:
+    """Note in ``seen`` every request of ``page`` that the app's own server answered 429."""
+
+    def on_response(response: Any) -> None:
+        if response.status != RATE_LIMITED_STATUS:
+            return
+        try:
+            asked = response.headers.get("retry-after")
+        except Exception:  # noqa: BLE001 - a response with no readable headers still says 429
+            asked = None
+        seen.saw(response.request.method, response.url, response.status, asked, app_url)
+
+    page.on("response", on_response)

@@ -17,7 +17,7 @@ VerdictMethod = Literal["assertion", "judgment", "heuristic"]
 # What the evidence says about a criterion:
 #   verified   — every expectation held
 #   refuted    — an expectation was observed to fail
-#   unverified — nothing could decide (a step could not act on its target)
+#   unverified — nothing could decide (a step could not act on its target, or the app's rate limit stopped the replay)
 Verdict = Literal["verified", "refuted", "unverified"]
 
 
@@ -78,7 +78,15 @@ class CriterionResult(BaseModel):
         # navigation or the browser failed) observed nothing to refute.
         if self.check_result is not None and (self.check_result.blocked or self.check_result.failed_step):
             return "unverified"
+        # The app answered 429 while the check ran: what it saw is the rate limit, not the behaviour (#283).
+        if self.check_result is not None and self.check_result.limited:
+            return "unverified"
         return "refuted"
+
+    @property
+    def limited(self) -> bool:
+        """The check did not pass and the app answered 429 while it ran: it could not be checked (#283)."""
+        return self.check_result is not None and self.check_result.limited
 
     @property
     def proven(self) -> bool:

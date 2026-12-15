@@ -262,6 +262,16 @@ normalisation), `contains` (case-insensitive), `matches` (regex), `changed`
 (differs from the value read before the steps ran). `attribute "checked"` is
 rewritten to `checked`/`unchecked`.
 
+An option of a select is never `visible`: while the list is closed the
+browser draws no option, and it draws an open list outside the page. To
+say a select offers an option, count it: `{"kind": "count", "target":
+{"role": "option", "name": "Company Z-A"}, "min": 1}`. A count needs
+nothing to be seen and no step that opens the list, and it is 0 until the
+option exists (`tests/test_not_visible_reason.py` runs it on a closed
+select). The name is matched as a part of the option's text, like every
+`role`+`name` target. To say what choosing the option does, `select` it by
+its label and expect what the page then shows.
+
 `order` says a list is sorted: `{"kind": "order", "target": {"test_id":
 "company"}, "by": "text", "direction": "ascending"}`. The text of every
 element the target matches and a person can see (a hidden copy is left out)
@@ -357,6 +367,20 @@ before and after at 120 characters each.
   the first 400 elements of the page are looked at, and the role is
   worked out from the tag and the `role` attribute, not from the full
   accessibility tree.
+- A `visible` expectation whose target is on the page and is not seen
+  says why after `present but not visible`, read in code from the element
+  (`verification/near.py: why_not_visible`, #284): `it is an option of the
+  select "Sort by"; an option is not visible until the list is open. To
+  check the select has it, count it: {"kind": "count", ...}`; `it is
+  inside a closed <details> "More filters"`; `it is inside <div
+  id="drawer">, which has the hidden attribute` (or `is not displayed
+  (display: none)`); `it is hidden by its style (visibility: hidden)`; or
+  that it takes up no space. The count names the option in the check's
+  own words when it has any. The name of a select or of a `<details>`, an
+  id and a test id are text from the page: one line, at most 60
+  characters, masked with the result. `aria-hidden` is not a reason: it
+  hides nothing from the eye, and a `role` target does not find such an
+  element at all.
 - Page errors (`pageerror`) and console errors (`console` of type `error`,
   ignoring `/favicon.ico`) are collected; `no_errors` is evaluated last so
   late asynchronous exceptions count.
@@ -376,6 +400,24 @@ before and after at 120 characters each.
   `GET /api/boom 500`, kept in `CheckResult.network_errors`. The agents'
   browser (`browser/tools.py`) and the first look at the app
   (`observer/playwright.py`) use the same rule.
+- The app's own rate limit (`observer/network.py: watch_rate_limits`): a 429
+  from the app's own server is noted under every `network_errors` mode, as
+  the request without its query and the largest `Retry-After`
+  (`CheckResult.rate_limited`, `retry_after`; at most 5 requests a check). A
+  check that fails with one is `limited`. `CheckRunner._replay_limited`
+  replays it once, alone, after `Retry-After` (`RATE_LIMIT_WAIT_DEFAULT` 2 s
+  with none, `RATE_LIMIT_WAIT_MAX` 30 s a check, `RATE_LIMIT_WAIT_TOTAL`
+  120 s for one call of `run`). The second replay is the result: a pass is a
+  pass with `waited` set and is not flaky; limited again is `unverified`
+  (`CriterionResult.verdict`) with `limit_line()` as its evidence; a failure
+  with no 429 is an ordinary failure. A limited check has no signature
+  (`controller/shared.py: signatures`), so it is never a regression, costs
+  no score, is left out of the Diagnoser's failures and is named apart in
+  the repair prompt and in Triage's findings (`controller/prompts.py:
+  rate_limited_note`), in Contexer's words and never the page's. When it is
+  all that keeps an attempt from a pass, `score` ends the run as
+  `needs_human` with no repair turn (`graph/facts.py: only_rate_limited`).
+  `[checks] pause` waits between checks so the limit is not reached.
 - Routes (`verification/routes.py`): `[checks.routes]` names requests and
   the fixture file that answers each, through Playwright's `context.route`:
   a host (`"api.search.example"`, any port unless one is written), a path of
@@ -840,6 +882,20 @@ kept as written and refused when it is not below the repair rounds; a run
 with fewer than 2 rounds is refused whatever the count, since the second
 model would never get a turn.
 
+**A check that may be what is wrong** (#284). `score` ends a run as
+`needs_human` before its rounds are used up when every failing check of
+an attempt failed in exactly the same way as in the attempt before
+(`repeats`), each of its failed expectations is `present but not visible`,
+and the turn between the two changed files that were kept
+(`facts.py: never_seen`). The element is on the page, so the code has
+what the check asks for and a further coding turn would be paid for
+nothing: the reason names the check, what it expected, what it got and
+why, and says the check may be what is wrong. Code decides it and no model
+is asked. Any other failure beside these (another check, a judged
+criterion, a step that could not run), a failure that changed between
+the attempts, or a repair turn that changed no file, and the repairs go
+on as before.
+
 **Terminal states**: `succeeded`, `failed_checks`, `needs_human` (only
 unverified checks, or the app did not start, after the last round),
 `budget_exhausted`, `timed_out`, `tampered`, `agent_error`, `app_error`,
@@ -1087,7 +1143,19 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   its size limit) the verdict shape is still flagged, in words that say
   "unless the app already sets it". `aria-*` and other attributes a
   browser defines are never flagged by this rule. The drafting prompts
-  say not to write such checks; that is help, the flag is the rule. The flag is a
+  say not to write such checks; that is help, the flag is the rule.
+  One flag is for an expectation that cannot pass (#284): `visible` on an
+  option of a select. It is said as certain (`so this cannot pass`) when
+  the page the draft read lists the text as an option under a combobox
+  and shows it nowhere else. An option the goal asks for is not on that
+  page yet, so it is also said, as `if this is an option of a select`,
+  when the goal calls the text an option ("a Company Z-A option", `the
+  option "Company Z-A"`) and the page has a select or was not read whole,
+  and for a `role: option` target when the page has a select or no step
+  of the check clicks anything. A page read whole with no select on it, a
+  text the page also shows elsewhere, and an option of a list the page
+  draws itself (`listbox`) get no flag. The flag ends with the count that
+  does say it. The flag is a
   `flag:` line under the check in `contexer contract draft`, in the
   approval prompt of `contexer run` (and counted above its question) and
   in `contexer contract approve`. It does not block: a person decides.
@@ -3040,6 +3108,7 @@ provider's bare error.
 | `[gate] judged` | `advisory` | `block`: a criterion with no check stops the gate (needs action) instead of being advice; read by `run`, `verify` and `replay` |
 | `[gate] definition_changes` | `block` | What `verify` and `replay` do in a pull request's CI job (`GITHUB_BASE_REF` is set) when the pull request changed a contract its base approved, or `[checks]`, `[gate]`, `[auth]` or `[app]`: `block` names each change and ends needs action (exit 2); `warn` names them and lets the checks decide. Read from the base branch's `contexer.toml` only, never from the pull request's own copy (`gate/definition.py`) |
 | `[checks] network_errors` | `own-5xx` | Which requests `no_errors` counts. `own-5xx`: a 5xx answer, or a request that failed outright, from the app's own server (its host, on any port), and a 4xx for its own script or stylesheet. `own-4xx-5xx`: every 4xx answer from it too, for an app that never answers 4xx on purpose. `off`: no request. Another origin, and a request the browser cancelled, never count. Read by every replay and by the agents of `contexer test` ([proving checks](#6-proving-checks-in-a-browser)) |
+| `[checks] pause` | 0 | Seconds to wait before each check after the first, 0 to 60, for an app that limits requests per user. A check that fails while the app's own server answers 429 is replayed alone after the app's `Retry-After` (2 s with none; at most 30 s a check and 120 s a replay) and, limited again, is unverified: "could not be checked: the app limited the replay's requests (429 on /auth/me)". Never a regression, and no repair turn is sent for it ([usage](usage.md#an-app-that-limits-requests)) |
 | `[checks.routes] "<host, path or address>"` | none | The fixture file, inside the project, that answers the browser's requests to it: JSON with `status`, `headers` and `body`. A check that was answered this way says so and is weaker proof. Requests the app's server makes are not answered ([proving checks](#6-proving-checks-in-a-browser)) |
 | `[agent] name` | `claude-code` | `claude-code`, `codex`, `opencode`, `scripted` |
 | `[agent] model` | agent default | Agent model (`provider/model` for OpenCode) |

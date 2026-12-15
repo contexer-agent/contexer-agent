@@ -113,6 +113,8 @@ from contexer.graph.facts import (
     already_failing_line,
     baseline_checks,
     escalation_due,
+    never_seen,
+    only_rate_limited,
     session_cost,
     with_phase,
 )
@@ -776,12 +778,25 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             last_signatures=sorted(sigs),
             stalled=stalled,
         )
-        if n > ctx.settings.max_repair_rounds:
+        limited = only_rate_limited(result)
+        if limited:
+            # All that is left is what the app's rate limit stopped: a repair turn has nothing to repair (#283).
+            ctx.event("strategy", limited)
+            updates.update(terminal="needs_human", reason=limited)
+        elif n > ctx.settings.max_repair_rounds:
             only_unverified = result.decision.refuted == 0 and result.decision.outcome == "needs_action"
             updates.update(
                 terminal="needs_human" if only_unverified or state.get("app_error") else "failed_checks",
                 reason=f"Not all checks passed after {ctx.settings.max_repair_rounds} repair round(s). "
                 + "; ".join(result.decision.reasons[:3]),
+            )
+        elif n > 1 and attempt.changed_files and reverted_from is None and (unseen := never_seen(result, repeated)):
+            # The element is on the page and the turn changed files: no third turn is spent on it (#284).
+            updates.update(
+                terminal="needs_human",
+                reason=f"Stopped after attempt {n}, with no further coding turn: {unseen}. That is the same as in attempt {n - 1}, though "
+                "the code changed in between and the element is on the page, so the check may be what is wrong, not the code. "
+                "Correct the check and approve it again.",
             )
         return updates
 
