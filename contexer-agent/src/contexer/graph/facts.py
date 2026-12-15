@@ -6,7 +6,7 @@ result) and answers from it, so the nodes stay about what happens next and these
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +22,7 @@ from contexer.graph.context import RunContext
 from contexer.graph.state import LoopState
 from contexer.intent.store import SavedCheck
 from contexer.verification.models import AcceptanceCriterion, CriterionResult
+from contexer.verification.near import NOT_VISIBLE
 
 
 def _attempts(state: LoopState) -> list[Attempt]:
@@ -339,6 +340,28 @@ def _failures(result: RunResult) -> list[Failure]:
                 Failure(title=criterion.description, check=criterion.check, result=r.check_result, label=label, broken_in=regressions.get(label))
             )
     return failures
+
+
+def never_seen(result: RunResult, repeated: Sequence[str]) -> str:
+    """What to say when no further coding turn is worth it: every failure is an element that is there and not seen, twice.
+
+    ``repeated`` are the checks that failed in exactly the same way as in the attempt before. '' unless every
+    failing check is among them and each of its failed expectations found its element and could not see it
+    (``present but not visible``): the code has what the check asks for, so the check may be what is wrong. Seen
+    on a live run: an option of a closed select expected to be ``visible`` cost two repair turns (#284). Any
+    other failure beside these, or a judged criterion that failed, and the repairs go on as before.
+    """
+    failing = _failures(result)
+    if not failing or {f.label for f in failing} != {sig_label(s) for s in signatures(result)} or not {f.label for f in failing} <= set(repeated):
+        return ""
+    said: list[str] = []
+    for failure in failing:
+        missed = [o for o in failure.result.outcomes if not o.passed]
+        if failure.result.blocked or failure.result.failed_step or not missed or not all(o.actual.startswith(NOT_VISIBLE) for o in missed):
+            return ""
+        said.append(f"{failure.label} expected {missed[0].description} and got: {missed[0].actual}")
+    more = f" (and {len(said) - 2} more)" if len(said) > 2 else ""
+    return "; ".join(said[:2]) + more
 
 
 def _passing(result: RunResult) -> list[str]:

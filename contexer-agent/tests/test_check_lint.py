@@ -27,6 +27,8 @@ from contexer.contract.lint import (
     MAY_BE_WRITTEN,
     NO_PAGE_HAS,
     ONLY_NO_ERRORS,
+    OPTION_CANNOT_PASS,
+    OPTION_MAY_NOT_PASS,
     READS_BACK,
     READS_BACK_ONE,
     UNDONE,
@@ -35,6 +37,7 @@ from contexer.contract.lint import (
     contract_flags,
     flagged_lines,
     is_verdict,
+    select_options,
 )
 from contexer.verification.checks import Check
 from tests.fakes import AgentScript, submit
@@ -417,3 +420,106 @@ def test_the_approval_of_a_run_flags_what_the_intent_agent_invented(tmp_path: Pa
     assert result.exit_code == 2, result.output
     assert out.count("flag:") == 1 and 'flag: attribute "data-company-order-valid"' in out and NO_PAGE_HAS in out
     assert out.index("flag:") < out.index("1 check is flagged") < out.index("Approve these checks")
+
+
+# -- a check that cannot pass: an option of a select expected to be visible (#284) -----------------------------
+#
+# Seen in a live draft for "the sort control has a Company Z-A option": `text "Company Z-A" is visible`. An
+# option of a closed select is never visible to the browser, so no change to the code could pass it, and two
+# repair turns were spent finding that out.
+
+OPTION_GOAL = "The sort control has a Company Z-A option"
+# What the draft was given of the page (the ARIA tree lists a select as a combobox with its options).
+SELECT_PAGE = '- text: Sort by\n- combobox "Sort by":\n  - option "Newest" [selected]\n  - option "Company A-Z"\n- heading "Company A-Z guide" [level=2]'
+LISTBOX_PAGE = '- listbox "Pick":\n  - option "Alpha"\n  - option "Beta"'
+COUNT_Z_A = '{"kind": "count", "target": {"role": "option", "name": "Company Z-A"}, "min": 1}'
+
+
+def _visible(target: dict[str, Any], *steps: dict[str, Any]) -> dict[str, Any]:
+    return {"steps": list(steps), "expect": [{"kind": "visible", "target": target}]}
+
+
+def test_the_live_draft_is_flagged_and_told_the_form_that_can_pass() -> None:
+    """The option is not on the page yet: the goal calls it an option, and the page has a select."""
+    [flag] = _seen_flags(_visible({"text": "Company Z-A"}), SELECT_PAGE, OPTION_GOAL)
+    assert flag == f'"text "Company Z-A" is visible": {OPTION_MAY_NOT_PASS}: {COUNT_Z_A}'
+    assert "is not visible until the list is open" in flag and "count the option instead" in flag
+
+
+def test_the_form_the_flag_names_is_not_flagged() -> None:
+    counted = {"expect": [{"kind": "count", "target": {"role": "option", "name": "Company Z-A"}, "min": 1}]}
+    assert _seen_flags(counted, SELECT_PAGE, OPTION_GOAL) == []
+    assert Check.model_validate(counted).expect[0].model_dump(mode="json", exclude_none=True) == json.loads(COUNT_Z_A)
+
+
+def test_the_text_of_an_option_the_page_lists_cannot_be_visible() -> None:
+    [flag] = _seen_flags(_visible({"text": "Newest"}), SELECT_PAGE)
+    assert OPTION_CANNOT_PASS in flag and '"name": "Newest"' in flag
+    # The same text is also shown somewhere a person sees it: the expectation can pass on that.
+    assert _seen_flags(_visible({"text": "Company A-Z"}), SELECT_PAGE) == []
+    # Nothing the page lists and nothing the goal calls an option.
+    assert _seen_flags(_visible({"text": "Sort by"}), SELECT_PAGE) == []
+    assert _seen_flags(_visible({"text": "Company Z-A"}), SELECT_PAGE, "The page says Company Z-A at the top") == []
+
+
+def test_an_option_found_by_its_role_is_flagged_unless_a_step_may_open_a_list() -> None:
+    by_role = {"role": "option", "name": "Newest"}
+    assert OPTION_CANNOT_PASS in _seen_flags(_visible(by_role), SELECT_PAGE)[0]
+    # A select in the page stays closed whatever a step clicks: still flagged.
+    opened = {"action": "click", "target": {"role": "combobox", "name": "Sort by"}}
+    assert OPTION_CANNOT_PASS in _seen_flags(_visible(by_role, opened), SELECT_PAGE)[0]
+    # With no page to compare with, the role alone says it, in words that claim less.
+    for seen in (None, ""):
+        assert OPTION_MAY_NOT_PASS in _seen_flags(_visible({"role": "option", "name": "Beta"}), seen)[0]
+    # A list the page draws itself has options a person sees, and a click may open one.
+    assert _seen_flags(_visible({"role": "option", "name": "Beta"}), LISTBOX_PAGE) == []
+    assert _seen_flags(_visible({"role": "option", "name": "Beta"}, {"action": "click", "target": {"role": "button", "name": "Pick"}}), None) == []
+
+
+def test_a_goal_that_calls_it_an_option_is_not_enough_on_a_page_with_no_select() -> None:
+    assert _seen_flags(_visible({"text": "Company Z-A"}), PAGE, OPTION_GOAL) == []
+    # Where the page is not known the flag is said, in the words that claim less.
+    assert OPTION_MAY_NOT_PASS in _seen_flags(_visible({"text": "Company Z-A"}), None, OPTION_GOAL)[0]
+    assert OPTION_MAY_NOT_PASS in _seen_flags(_visible({"text": "Company Z-A"}), None, 'Add the option "Company Z-A" to the sort control')[0]
+
+
+def test_the_other_flags_and_the_other_kinds_are_as_they_were() -> None:
+    hidden = {"expect": [{"kind": "hidden", "target": {"text": "Newest"}}]}
+    assert _seen_flags(hidden, SELECT_PAGE) == []
+    both = {"expect": [{"kind": "visible", "target": {"text": "Newest"}}, _says("data-sort-order", "company-asc")]}
+    flags = _seen_flags(both, SELECT_PAGE)
+    assert len(flags) == 2 and NO_PAGE_HAS in flags[0] and OPTION_CANNOT_PASS in flags[1]
+
+
+def test_the_page_a_draft_reads_lists_a_select_with_its_options() -> None:
+    """What the lint reads is what the observer writes: checked against a real page, not a string made up here."""
+    import asyncio
+
+    from playwright.async_api import async_playwright
+
+    from contexer.observer.playwright import capture_ui_snapshot
+
+    async def read() -> str:
+        async with async_playwright() as started:
+            browser = await started.chromium.launch()
+            try:
+                page = await browser.new_page()
+                await page.set_content('<label for="s">Sort by</label><select id="s"><option>Newest</option><option>Company A-Z</option></select>')
+                return await capture_ui_snapshot(page)
+            finally:
+                await browser.close()
+
+    seen = asyncio.run(read())
+    assert select_options(seen) == ["Newest", "Company A-Z"]
+    assert OPTION_CANNOT_PASS in _seen_flags(_visible({"text": "Company A-Z"}), seen)[0]
+
+
+def test_the_drafting_models_are_told_how_to_say_a_select_has_an_option() -> None:
+    """Help for an honest model. The guardrail is the flag above."""
+    from contexer.crew.intent import intent_prompt
+    from contexer.workflow.criteria import CHECK_DSL_GUIDE
+
+    for told in (intent_prompt(), CHECK_DSL_GUIDE):
+        plain = " ".join(told.split())
+        assert "An option of a select is never visible" in plain
+        assert '{"kind": "count", "target": {"role": "option", "name": "Company Z-A"}, "min": 1}' in plain

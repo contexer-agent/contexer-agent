@@ -19,9 +19,10 @@ from collections.abc import Mapping, Sequence
 from difflib import SequenceMatcher
 from typing import TYPE_CHECKING, Any
 
-from contexer.verification.checks import Locator
+from contexer.verification.checks import Locator, count_option
 
 if TYPE_CHECKING:
+    from playwright.async_api import Locator as PWLocator
     from playwright.async_api import Page
 
 logger = logging.getLogger(__name__)
@@ -106,6 +107,83 @@ async def describe_missing(page: Page, target: Locator) -> str:
     if not isinstance(found, list):
         return ""
     return not_found(target, [item for item in found if isinstance(item, dict)])
+
+
+# What a `visible` expectation says when its target is on the page and cannot be seen, and why an option never
+# can be (#284). Seen on a live run: `text "Company Z-A" is visible` on an option of a closed select failed three
+# times, and no change to the code could pass it. ``contract/lint.py`` flags the same shape before approval.
+NOT_VISIBLE = "present but not visible"
+OPTION_NOT_VISIBLE = "an option is not visible until the list is open"
+
+# What hides one element, looked up from the element outwards. Names and ids only, never a field's value.
+_HIDDEN_BY_JS = """(el) => {
+  const cut = (s) => (s || "").replace(/\\s+/g, " ").trim().slice(0, 200);
+  const called = (n) => {
+    const tag = n.tagName.toLowerCase();
+    if (n.getAttribute("data-testid")) return { tag, attribute: "data-testid", value: cut(n.getAttribute("data-testid")) };
+    return n.id ? { tag, attribute: "id", value: cut(n.id) } : { tag, attribute: "", value: "" };
+  };
+  const tag = el.tagName.toLowerCase();
+  const select = tag === "option" || tag === "optgroup" ? el.closest("select") : null;
+  // A select shown as a list (multiple, or a size) draws its options; one shown as a box never does.
+  if (select && !select.multiple && select.size <= 1 && select.getClientRects().length > 0) {
+    const by = (select.getAttribute("aria-labelledby") || "").split(/\\s+/).filter(Boolean)
+      .map((id) => document.getElementById(id)).filter(Boolean).map((n) => n.innerText).join(" ");
+    const label = select.labels && select.labels.length ? select.labels[0].innerText : "";
+    return { kind: "option", name: cut(select.getAttribute("aria-label") || by || label || select.getAttribute("title")),
+             text: cut(el.label || el.textContent) };
+  }
+  for (let n = el; n && n.nodeType === 1; n = n.parentElement) {
+    const parent = n.parentElement;
+    if (parent && parent.tagName === "DETAILS" && !parent.open && n.tagName !== "SUMMARY") {
+      const summary = parent.querySelector(":scope > summary");
+      return { kind: "details", name: cut(summary ? summary.innerText : "") };
+    }
+    const hidden = n.hasAttribute("hidden");
+    if (hidden || getComputedStyle(n).display === "none") return { kind: hidden ? "hidden" : "display", self: n === el, ...called(n) };
+  }
+  if (getComputedStyle(el).visibility !== "visible") return { kind: "visibility" };
+  const box = el.getBoundingClientRect();
+  return box.width === 0 || box.height === 0 ? { kind: "size" } : null;
+}"""
+
+
+async def why_not_visible(found: PWLocator, target: Locator) -> str:
+    """Why the first element ``found`` holds cannot be seen, as one short sentence; '' when code cannot tell.
+
+    ``target`` is how the check named it. Read in code, with no model. What comes from the page (the name of a
+    select, of a ``<details>``, an id) is data: one line, cut to ``MAX_NAME_CHARS``, masked with the result.
+    """
+    try:
+        seen = await found.first.evaluate(_HIDDEN_BY_JS, timeout=500)
+    except Exception as exc:  # noqa: BLE001 - the page closed or navigated: the failure is reported without the reason
+        logger.debug("What hides the element could not be read: %s", exc)
+        return ""
+    return hidden_by(target, seen) if isinstance(seen, dict) else ""
+
+
+def hidden_by(target: Locator, seen: Mapping[str, Any]) -> str:
+    """The sentence for what ``_HIDDEN_BY_JS`` saw of an element; '' for a kind it does not know."""
+    kind, name = _text(seen.get("kind")), _one_line(_text(seen.get("name")), MAX_NAME_CHARS)
+    if kind == "option":
+        # The check's own words when it has any: they found the option, and they are not text from the page.
+        wanted = _one_line(target.name or target.text or "", 2 * MAX_NAME_CHARS) or _one_line(_text(seen.get("text")), MAX_NAME_CHARS)
+        select = f'the select "{name}"' if name else "a select"
+        return f"it is an option of {select}; {OPTION_NOT_VISIBLE}. To check the select has it, count it: {count_option(wanted)}"
+    if kind == "details":
+        called = f' "{name}"' if name else ""
+        return f"it is inside a closed <details>{called}; it is not visible until a step opens that"
+    if kind in ("hidden", "display"):
+        how = "has the hidden attribute" if kind == "hidden" else "is not displayed (display: none)"
+        if seen.get("self") is True:
+            return f"it {how}"
+        attribute, value = _text(seen.get("attribute")), _one_line(_text(seen.get("value")), 40)
+        marked = f' {attribute}="{value}"' if attribute in ("id", "data-testid") and value else ""
+        return f"it is inside <{_one_line(_text(seen.get('tag')), 30)}{marked}>, which {how}"
+    if kind == "visibility":
+        return "it is hidden by its style (visibility: hidden)"
+    return "it takes up no space on the page (its width or height is 0)" if kind == "size" else ""
+
 
 
 def not_found(target: Locator, elements: Sequence[Mapping[str, Any]]) -> str:
