@@ -178,6 +178,8 @@ def _earlier_section(result: RunResult) -> str:
 def _why_not_proven(result: CriterionResult) -> str:
     """Why a check did not pass, as its replay recorded it, with the advice the terminal gave (graph/facts.py)."""
     held = result.check_result
+    if held is not None and held.limited:
+        return held.limit_line()  # the app's rate limit moved the browser: that is the reason, not the sign-in
     if held is not None and held.redirect:
         moved = f"The app sent the browser {held.redirect} before the check did anything there"
         return moved + (f"; {held.redirect_advice}" if held.redirect_advice else "") + "."

@@ -24,6 +24,7 @@ Everything is optional; detection fills the gaps. Example::
 
     [checks]
     network_errors = "own-5xx"   # which requests `no_errors` counts: own-5xx, own-4xx-5xx, off
+    pause = 0                    # seconds between checks, for an app that limits requests (0 to 60)
 
     [agent]
     name = "claude-code"
@@ -484,6 +485,7 @@ class ChecksSettings(BaseModel):
     ```toml
     [checks]
     network_errors = "own-4xx-5xx"   # default "own-5xx"; "off" counts no request
+    pause = 0.5                      # seconds between checks, 0 to 60; default 0
 
     [checks.routes]                  # a request of the browser, answered from a fixture file in the project
     "api.search.example" = "tests/fixtures/search.json"          # every request to that host
@@ -499,12 +501,19 @@ class ChecksSettings(BaseModel):
     failed outright, from the app's own server (its host, on any port), and a 4xx for its own script or
     stylesheet. ``own-4xx-5xx``: every 4xx answer from it too. Another host and a request the browser cancelled
     never count (``observer/network.py``).
+
+    ``pause`` is for an app that limits requests per user: a replay of many signed-in checks can reach the
+    limit, and the app then answers 429 and may show its sign-in page. A check that happens to is replayed
+    after the wait the app asked for and, if it is limited again, is "could not be checked", never a failure
+    of the change (``verification/runner.py``). The pause keeps the replay under the limit to begin with.
     """
 
     model_config = ConfigDict(extra="forbid")
 
     network_errors: NetworkErrors = DEFAULT_NETWORK_ERRORS
     routes: dict[str, str] = Field(default_factory=dict)
+    # Seconds to wait before each check after the first. Strict: TOML's `true` is not one second.
+    pause: float = Field(default=0.0, ge=0, le=60, strict=True)
 
     @field_validator("routes")
     @classmethod

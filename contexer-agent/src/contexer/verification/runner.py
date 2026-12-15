@@ -15,7 +15,13 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 from urllib.parse import urljoin, urlsplit
 
 from contexer.browser.launch import chromium, close_browser
-from contexer.observer.network import DEFAULT_NETWORK_ERRORS, NetworkErrors, watch_requests
+from contexer.observer.network import (
+    DEFAULT_NETWORK_ERRORS,
+    NetworkErrors,
+    RateLimits,
+    watch_rate_limits,
+    watch_requests,
+)
 from contexer.observer.playwright import capture_ui_snapshot, record_console_error
 from contexer.verification.checks import (
     DIALOG_ACTIONS,
@@ -74,6 +80,13 @@ _ORDER_SCRIPT = """
 # first sign-in on a dev server waits for the server to compile the page it lands on. Seen on a real
 # project: the sign-in was judged failed on /login, and the screenshot saved a moment later showed the app.
 SIGN_IN_EXPECT_SECONDS = 20.0
+# A check that failed while the app answered 429 is replayed once more, alone, after the Retry-After the app
+# gave (#283). With no Retry-After it waits the default. No check waits longer than the maximum, and all the
+# checks of one replay round (one call of `CheckRunner.run`) wait no longer than the total together: past it
+# a check gets its replay with no wait. Seconds.
+RATE_LIMIT_WAIT_DEFAULT = 2.0
+RATE_LIMIT_WAIT_MAX = 30.0
+RATE_LIMIT_WAIT_TOTAL = 120.0
 
 TraceMode = Literal["off", "on", "on-failure"]
 
@@ -123,7 +136,7 @@ def same_missing_target(checks: list[tuple[str, Check]], results: list[CheckResu
     every failure is a target the page did not have, and it is the same target. It is '' too when a check
     that passed uses that target: then the page has it some of the time, which is what a second replay is for.
     """
-    failed = [result for result in results if not result.passed]
+    failed = [result for result in results if not result.passed and not result.limited]  # a rate limit hid the page
     missed = {result.missing_target for result in failed}
     if len(failed) < 2 or len(missed) != 1 or "" in missed:
         return ""
@@ -228,8 +241,11 @@ class CheckRunner:
         network_errors: NetworkErrors = DEFAULT_NETWORK_ERRORS,
         secrets: list[str] | None = None,
         routes: list[Route] | None = None,
+        pause: float = 0.0,
     ) -> None:
         self.replay_failed = replay_failed
+        # `[checks] pause`: seconds to wait before each check after the first, for an app that limits requests.
+        self.pause = pause
         # `[checks.routes]`: the requests answered from a fixture file, in every context a check or the sign-in
         # runs in (verification/routes.py). A replay of a project's contracts sets it (gate/session.py).
         self.routes: list[Route] = list(routes or [])
@@ -295,7 +311,10 @@ class CheckRunner:
                 # Checks whose first replay did not find its target: position -> the seconds spent so far. Their
                 # second replay waits until every check has run once (`_settle_held`, #261).
                 held: dict[int, float] = {}
+                wait_left = [RATE_LIMIT_WAIT_TOTAL]  # what this round may still wait on the app's rate limit
                 for index, (cid, check) in enumerate(checks, start=1):
+                    if index > 1 and self.pause > 0:
+                        await asyncio.sleep(self.pause)  # `[checks] pause`
                     _tell(on_progress, ReplayProgress("check-start", cid, index, total))
                     began = time.monotonic()
                     problem = await _put_data_back(before_each, check)
@@ -303,8 +322,11 @@ class CheckRunner:
                         result = CheckResult(criterion_id=cid, passed=False, failed_step=problem)
                     else:
                         result = await self._run_one(browser, url, cid, check, artifacts_dir, storage_state)
+                        if result.limited:
+                            # The app's rate limit, not the check: it is replayed after a wait, and never held.
+                            result = await self._replay_limited(browser, url, cid, check, artifacts_dir, storage_state, before_each, result, wait_left)
                         # A check that could not start for want of a sign-in fails the same way every time.
-                        if not result.passed and self.replay_failed and not (check.login is True and storage_state is None):
+                        elif not result.passed and self.replay_failed and not (check.login is True and storage_state is None):
                             if result.missing_target:
                                 held[len(results)] = time.monotonic() - began
                                 results.append(result)
@@ -368,6 +390,8 @@ class CheckRunner:
         first: CheckResult,
     ) -> CheckResult:
         """Run a failed check once more, from a reset app. Passing now makes it flaky, not failed."""
+        if self.pause > 0:
+            await asyncio.sleep(self.pause)
         if await _put_data_back(before_each, check):
             return first  # the app could not be reset, so a second replay would prove nothing
         second = await self._run_one(browser, url, criterion_id, check, artifacts_dir, storage_state)
@@ -376,6 +400,44 @@ class CheckRunner:
             second.flaky = True
             second.first_failure = first.summary()
             second.trace = second.trace or first.trace  # the trace of the replay that failed
+        return second
+
+    async def _replay_limited(
+        self,
+        browser: Browser,
+        url: str,
+        criterion_id: str,
+        check: Check,
+        artifacts_dir: Path | None,
+        storage_state: dict[str, Any] | None,
+        before_each: BeforeEach | None,
+        first: CheckResult,
+        wait_left: list[float],
+    ) -> CheckResult:
+        """Replay a check the app's rate limit stopped once more, alone, after the wait the app asked for (#283).
+
+        Seen on a real app: 25 signed-in checks made its API answer ``GET /auth/me`` with 429, the front end
+        took that for signed out, and every check after that ended on the sign-in page and was blamed on the
+        change. The wait is the app's ``Retry-After`` (``RATE_LIMIT_WAIT_DEFAULT`` when it gave none), at most
+        ``RATE_LIMIT_WAIT_MAX`` and at most what the round has left of ``RATE_LIMIT_WAIT_TOTAL`` (``wait_left``).
+
+        The second replay is the result. Passed: the check is proven, and not flaky (what stopped its first
+        replay was the app's rate limit, not the behaviour it checks). Limited again: it could not be checked.
+        Failed with no 429: an ordinary failure, which has had its second replay.
+        """
+        wait = max(0.0, min(first.retry_after or RATE_LIMIT_WAIT_DEFAULT, RATE_LIMIT_WAIT_MAX, wait_left[0]))
+        if wait <= 0 and not self.replay_failed:
+            return first  # no wait is left, and this replay gives no second try
+        wait_left[0] -= wait
+        await asyncio.sleep(max(wait, self.pause))
+        if await _put_data_back(before_each, check):
+            return first
+        second = await self._run_one(browser, url, criterion_id, check, artifacts_dir, storage_state)
+        second.duration_seconds += first.duration_seconds + wait
+        second.waited = wait
+        second.first_failure = first.limit_reason()
+        second.retry_after = max(second.retry_after, first.retry_after) if second.limited else second.retry_after
+        second.trace = second.trace or first.trace
         return second
 
     async def sign_in(
@@ -511,6 +573,7 @@ class CheckRunner:
         dialogs: list[str] = []
         armed: list[str] = []  # how to answer the next dialogs, in order
         stubbed: list[str] = []  # the routes that answered a request of this check from a fixture
+        limits = RateLimits()  # the requests the app's own server answered 429
 
         def finish(
             passed: bool,
@@ -521,6 +584,8 @@ class CheckRunner:
             missing: tuple[str, str] = ("", ""),
         ) -> CheckResult:
             moved = ("", "") if passed or page is None or acted else _redirect(opened, page.url, url, check, signed_in)
+            if limits.requests:
+                moved = (moved[0], "")  # the app's rate limit moved it: nothing here says how the check signs in
             return CheckResult(
                 criterion_id=criterion_id,
                 passed=passed,
@@ -539,6 +604,8 @@ class CheckRunner:
                 uploads=list(self._uploads.get(page, [])) if page is not None else [],
                 ambiguous=list(self._ambiguous.get(page, [])) if page is not None else [],
                 stubbed=list(stubbed),
+                rate_limited=list(limits.requests),
+                retry_after=limits.retry_after,
                 duration_seconds=time.monotonic() - started,
             ).redacted(secret_values).masked(self.masker())
 
@@ -576,6 +643,7 @@ class CheckRunner:
             page.on("console", lambda msg: record_console_error(msg, console_errors))
             # The app's own origin is where the check starts: the address the app is served at for this run.
             watch_requests(page, url, self.network_errors, network_errors)
+            watch_rate_limits(page, url, limits)
 
             async def answer(dialog: Any) -> None:
                 # A confirm, alert or prompt. A step of the check may have said how to answer the next one;

@@ -26,6 +26,9 @@ The rules are deliberately fail-safe:
   caveat (never a reason: what reads the reasons takes them for what to fix): a
   pass with no word of it was a green status for a check that had failed on
   that commit (#216);
+* a check that failed while the app answered 429 to the replay's own requests is unverified, with what the
+  app limited as its reason: ``needs_action``, never a failure of the code and never a pass (#283). One that
+  passed when replayed alone after the wait the app asked for is verified, not flaky, with a caveat;
 * that is ``flaky="pass"``. Under ``flaky="fail"`` a flaky check is counted as
   refuted and fails the gate, with a reason that names it. ``flaky_policy`` says
   which one holds: what ``[gate] flaky`` in contexer.toml says, and when it says
@@ -132,6 +135,9 @@ def decide(
                 caveats.append(
                     f"[{cid}/{result.criterion_id}] {result.description}: counts as passed, but it is flaky. {check.flaky_line()}"
                 )
+            if verdict == "verified" and check is not None and check.limit_line():
+                # It ran and passed once the app's rate limit let it: a pass, and a word about the limit (#283).
+                caveats.append(f"[{cid}/{result.criterion_id}] {result.description}: passed. {check.limit_line()}")
             if verdict == "verified" and check is not None and check.stubbed:
                 # A pass, and weaker proof than one on the live service: said beside it, never as a reason.
                 stubbed.append(f"{cid}/{result.criterion_id}")

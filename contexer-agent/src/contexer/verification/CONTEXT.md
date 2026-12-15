@@ -12,7 +12,7 @@ Replays checks in a real browser and holds the check language. Group: Proof
 | `runner.py` | `CheckRunner`: runs a check in a fresh Chromium context against the live app |
 | `verifier.py` | `Verifier`: runs the criteria of one goal and judges the ones no check covers |
 | `near.py` | `describe_missing`: the closest elements the page has to a target a check did not find |
-| `access.py` | The signed-out access probe: the signed-in pages' `GET` reads, asked again with no session |
+| `access.py` | The signed-out access probe: signed-in `GET` reads asked again with no session |
 | `routes.py` | `[checks.routes]`: `load_routes`, `install_routes` answer browser requests from fixture files |
 | `uploads.py` | The file an `upload` step may set: small, in the project, read once |
 
@@ -31,11 +31,12 @@ Replays checks in a real browser and holds the check language. Group: Proof
 
 - The vocabulary is small and closed. A step or expectation outside it fails validation; it is never half-run.
 - A verdict comes from the running app. A step that could not run says "not found", never "broken".
+- A check failing on the app's own 429s is replayed after `Retry-After`, then unverified, never refuted.
 - Secrets are `${NAME}` values, expanded only when a step runs and redacted from every result. A name must be
   allowed (`allow_secret_names`) before a check may use it.
 - A result is masked where it is made (`CheckRunner.masker`): the `[auth]` values in `secrets`, the known keys,
-  key-shaped text. Every reader (MCP, stop hook, pull request, summary, `result.json`) gets it masked.
-- What `near.py` reads from a page is data: at most three short lines, no field's value, masked with the result.
+  key-shaped text. Every reader gets it masked.
+- What `near.py` reads from a page is data: three short lines at most, no field's value, masked.
 - A trace keeps typed values, cookies and request bodies, so a signed-in check or one that types a `${NAME}`
   value is traced only with `--trace on`.
 - An `upload` value is a path inside the project and nothing else, whoever wrote the check: never a secret
@@ -52,4 +53,4 @@ Replays checks in a real browser and holds the check language. Group: Proof
 `tests/test_auth.py`, `tests/test_dialogs.py`, `tests/test_upload_step.py`, `tests/test_runner_evidence.py`,
 `tests/test_check_evidence_masked.py`, `tests/test_check_routes.py`, `tests/test_near_target.py`,
 `tests/test_same_missing_target.py`.
-Reference: `docs/architecture.md` (the check language, proving checks in a browser).
+Reference: `docs/architecture.md` (proving checks in a browser).

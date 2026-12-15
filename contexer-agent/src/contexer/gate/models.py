@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 
 from contexer.contract.models import Contract, ContractStatus
 from contexer.observer.models import BrowserObservation
-from contexer.verification.models import VerificationResult
+from contexer.verification.models import CriterionResult, VerificationResult
 
 GateOutcome = Literal["pass", "fail", "needs_action", "error"]
 JudgedPolicy = Literal["advisory", "block"]
@@ -268,3 +268,17 @@ class RunResult(BaseModel):
     # The browser the checks were replayed in. None: no check was replayed (the app did not start), or the
     # result was written before 0.11.
     browser: BrowserUsed | None = None
+
+    def rate_limited(self) -> list[tuple[str, CriterionResult]]:
+        """The checks the app's rate limit stopped (HTTP 429 during the replay), as ``contract/check`` (#283).
+
+        They could not be checked: never a regression, never refuted, and no repair is asked for them. One
+        that was already failing before a run (``decision.stale``) is left out, as everywhere else.
+        """
+        stale = set(self.decision.stale)
+        return [
+            (label, r)
+            for outcome in self.contracts
+            for r in (outcome.verification.criteria_results if outcome.verification else [])
+            if r.proven and r.limited and (label := f"{outcome.contract.id}/{r.criterion_id}") not in stale
+        ]
