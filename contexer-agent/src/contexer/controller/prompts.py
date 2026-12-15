@@ -157,6 +157,9 @@ def repair_prompt(
     if failing:
         observed = "\n\n".join(_bundle(cid, r, said) for cid, r in failing)
         parts.append(f"{len(failing)} check(s) did not pass:\n\n" + untrusted("browser", observed))
+    limited = rate_limited_note(result)
+    if limited:
+        parts.append(limited)
     passing = [r.criterion_id for o in result.contracts for r in _results(o.verification) if r.verdict == "verified"]
     if passing:
         parts.append("Already passing (keep them passing): " + ", ".join(passing))
@@ -182,7 +185,8 @@ def repair_prompt(
 def failure_report(result: RunResult) -> str:
     """The checks that did not pass, with what the browser saw. It quotes the app, so callers treat it as untrusted."""
     said: dict[str, str] = {}
-    return "\n\n".join(_bundle(cid, r, said) for cid, r in _failing(result))
+    limited = rate_limited_note(result, quote=False)
+    return "\n\n".join([*(_bundle(cid, r, said) for cid, r in _failing(result)), *([limited] if limited else [])])
 
 
 def restated_prompt(contract: Contract, others: list[Contract], correction: str) -> str:
@@ -222,9 +226,28 @@ def _failing(result: RunResult) -> list[tuple[str, CriterionResult]]:
     stale = set(result.decision.stale)  # already failing before the run: not this change's to repair
     for outcome in result.contracts:
         for r in _results(outcome.verification):
-            if r.proven and r.verdict != "verified" and f"{outcome.contract.id}/{r.criterion_id}" not in stale:
+            if r.proven and r.verdict != "verified" and f"{outcome.contract.id}/{r.criterion_id}" not in stale and not r.limited:
                 out.append((outcome.contract.id, r))
     return out
+
+
+def rate_limited_note(result: RunResult, *, quote: bool = True) -> str:
+    """What a coding agent and Triage are told about the checks the app's rate limit stopped; '' with none.
+
+    Written here, from what the runner recorded: the page such a check ended on is the app's sign-in page,
+    and showing it sent a coding agent to repair a login flow nobody broke (#283). The paths of the requests
+    are the app's own text, so they are quoted as data (``quote``; off where the caller quotes the whole).
+    """
+    limited = result.rate_limited()
+    if not limited:
+        return ""
+    seen = "\n".join(f"[{label}] {r.check_result.limit_reason() if r.check_result is not None else ''}" for label, r in limited)
+    return (
+        f"{len(limited)} check(s) could not be checked: the app answered HTTP 429 (too many requests) to the "
+        "replay's own requests. That is the app's rate limit on the replay. It says nothing about your changes: "
+        "these are not failures and not regressions. Do not change the sign-in, the session handling, the rate "
+        "limit or anything else for them:\n" + (untrusted("browser", seen) if quote else seen)
+    )
 
 
 def _bundle(contract_id: str, result: CriterionResult, said: dict[str, str]) -> str:

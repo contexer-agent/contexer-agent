@@ -189,7 +189,7 @@ def score(result: RunResult, target_id: str) -> int:
     for outcome in result.contracts:
         is_target = outcome.contract.id == target_id
         for r in outcome.verification.criteria_results if outcome.verification else []:
-            if not r.proven or f"{outcome.contract.id}/{r.criterion_id}" in stale:
+            if not r.proven or f"{outcome.contract.id}/{r.criterion_id}" in stale or r.limited:
                 continue
             if r.verdict == "verified":
                 total += 1 if is_target else 0
@@ -199,12 +199,16 @@ def score(result: RunResult, target_id: str) -> int:
 
 
 def signatures(result: RunResult) -> set[str]:
-    """One signature per check that failed and counts against the change; a stale check is not among them."""
+    """One signature per check that failed and counts against the change; a stale check is not among them.
+
+    Neither is a check the app's rate limit stopped (#283): it could not be checked, so it is no regression,
+    no failure that repeats, and nothing a repair is asked for.
+    """
     sigs: set[str] = set()
     stale = set(result.decision.stale)
     for outcome in result.contracts:
         for r in outcome.verification.criteria_results if outcome.verification else []:
-            if not r.proven or r.verdict == "verified" or f"{outcome.contract.id}/{r.criterion_id}" in stale:
+            if not r.proven or r.verdict == "verified" or f"{outcome.contract.id}/{r.criterion_id}" in stale or r.limited:
                 continue
             check = r.check_result
             evidence = ""
