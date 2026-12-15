@@ -23,6 +23,14 @@ drafted; the text of those pages is passed in as ``seen``. Without it (``contrac
 drafted earlier, a draft from the goal alone, a page cut at its size limit) the verdict shape is still
 flagged, in words that claim less: the flag is shown and never refuses, so saying it costs a line, and not
 saying it would leave the one place a contract is approved by hand without it.
+
+One flag is the other way round: an expectation that cannot pass (#284). Seen in a live draft for "the sort
+control has a Company Z-A option": ``text "Company Z-A" is visible``. An option of a select is never visible to
+the browser while the list is closed, and the browser draws an open list outside the page, so no change to
+the code passes it; two repair turns were spent finding that out. It is flagged when the page the draft read
+lists the text as an option of a select and shows it nowhere else, and, in words that claim less, when the
+goal calls the text an option or the target is ``role: option`` with no step that could open a list. The
+flag names the form that does say it: a count of the option.
 """
 
 from __future__ import annotations
@@ -31,7 +39,7 @@ import re
 
 from contexer.contract.coverage import about_loading_or_errors, smoke_check
 from contexer.contract.models import Contract
-from contexer.verification.checks import Check, Expectation, Step
+from contexer.verification.checks import Check, Expectation, Step, count_option
 
 READS_BACK = "it only reads back what its own steps typed or selected, so it passes whatever the app does with that"
 UNDONE = "its steps put the control back as it began and it reads only that control, so nothing the steps did in between is looked at"
@@ -41,6 +49,8 @@ READS_BACK_ONE = "only reads back what a step of this check typed or selected, s
 NO_PAGE_HAS = "on no page the draft read"
 WRITES_IT = "and the value is a verdict, so a coding agent passes this by writing the attribute, whatever the page shows"
 MAY_BE_WRITTEN = "the value is a verdict, so unless the app already sets it from what it shows, a coding agent passes this by writing the attribute"
+OPTION_CANNOT_PASS = "an option of a select is not visible until the list is open, so this cannot pass; count the option instead"
+OPTION_MAY_NOT_PASS = "if this is an option of a select it is not visible until the list is open, and then this cannot pass; count the option instead"
 
 # A value that says how it went instead of what is there. A compound is one when any of its words is:
 # "company-asc", "is-sorted", "date_desc".
@@ -49,6 +59,9 @@ _VALUE_WORD = re.compile(r"[a-z0-9]+")
 _TEST_ID_IN_CSS = re.compile(r"""data-testid\s*=\s*["']?([^"'\]\s]+)""")
 # Where a page's text was cut at its size limit (observer/playwright.py): what is not in it may be on the page.
 _CUT_SHORT = "(truncated)"
+# One line of the ARIA tree a page is read as (observer/playwright.py): its indent, its role and its name.
+_TREE_LINE = re.compile(r'^(\s*)- (\w+)(?: "((?:[^"\\]|\\.)*)")?')
+_QUOTE = r"""["'`“”‘’]?"""
 
 # The states a press switches on and a second press switches off.
 _TOGGLE_ATTRIBUTES = {"aria-pressed", "aria-checked", "aria-expanded", "aria-selected", "data-state"}
@@ -83,7 +96,70 @@ def check_flags(check: Check, description: str = "", *, seen: str | None = None,
     else:  # the check reads something else as well: only these expectations cannot fail
         flags = [f'"{e.describe()}" {READS_BACK_ONE}' for e in back]
     flags += [flag for flag in (_states_its_verdict(e, seen, goal) for e in reads) if flag]
+    flags += [flag for flag in (_option_not_seen(check.steps, e, seen, goal) for e in reads) if flag]
     return list(dict.fromkeys(flags))
+
+
+def select_options(seen: str) -> list[str]:
+    """The options of the selects in ``seen``, the text of a page: the ARIA tree lists them under a combobox."""
+    return _options(seen)[0]
+
+
+def _options(seen: str) -> tuple[list[str], list[str]]:
+    """The names of the options under a combobox (a select), and of every other option (a list the page draws)."""
+    of_select: list[str] = []
+    others: list[str] = []
+    above: list[tuple[int, str]] = []  # the lines this one is under: indent and role
+    for line in seen.splitlines():
+        found = _TREE_LINE.match(line)
+        if found is None:
+            continue
+        indent, role = len(found[1]), found[2]
+        while above and above[-1][0] >= indent:
+            above.pop()
+        if role == "option":
+            (of_select if above and above[-1][1] == "combobox" else others).append((found[3] or "").replace('\\"', '"'))
+        above.append((indent, role))
+    return of_select, others
+
+
+def _folded(text: str) -> str:
+    return " ".join(text.lower().split())
+
+
+def _option_not_seen(steps: list[Step], expectation: Expectation, seen: str | None, goal: str) -> str:
+    """The flag for a ``visible`` expectation on an option of a select, which cannot pass; '' for any other.
+
+    A target is matched as a part of a name, so ``text "Company"`` is every option that contains it. Said as
+    certain only when the page the draft read lists it as an option of a select and shows the text nowhere
+    else. An option the goal asks for is not on that page yet: then the goal's own word for it ("a Company Z-A
+    option") on a page with a select, or ``role: option`` with no click that could open a list the page
+    draws itself, is flagged in words that claim less. A page that was read whole and has no select: no flag.
+    """
+    target = expectation.target
+    if expectation.kind != "visible" or target is None:
+        return ""
+    by_role = target.role == "option"
+    wanted = _folded((target.name if by_role else target.text) or "")
+    if len(wanted) < 2:
+        return ""
+    pages = (seen or "").strip()
+    of_select, others = _options(pages)
+    listed = sum(1 for name in of_select if wanted in _folded(name))
+    drawn = any(wanted in _folded(name) for name in others)
+    shown = sum(1 for line in pages.splitlines() if wanted in _folded(line)) > listed  # also where a person sees it
+    said = (target.name if by_role else target.text) or ""
+    certain = f'"{expectation.describe()}": {OPTION_CANNOT_PASS}: {count_option(" ".join(said.split()))}'
+    if listed:
+        return "" if (drawn if by_role else shown) else certain
+    if drawn or shown or (pages and _CUT_SHORT not in pages and not of_select):
+        return ""
+    likely = certain.replace(OPTION_CANNOT_PASS, OPTION_MAY_NOT_PASS, 1)
+    if by_role:
+        return likely if of_select or not any(s.action == "click" for s in steps) else ""
+    name = re.escape(wanted).replace(r"\ ", r"\s+")
+    called = rf"{_QUOTE}{name}{_QUOTE}\s+option\b|\boptions?\s+(?:(?:called|named|labelled|labeled)\s+)?{_QUOTE}{name}"
+    return likely if re.search(called, goal, re.IGNORECASE) else ""
 
 
 def is_verdict(value: str) -> bool:
