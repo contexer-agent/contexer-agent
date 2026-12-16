@@ -446,7 +446,9 @@ def print_draft_preview(console: Console, result: RunResult | None, redrafted: s
         return
     passing = [r for r in executed if r.verdict == "verified"]
     failing = [r for r in executed if r.verdict == "refuted"]
-    blocked = [r for r in executed if r.verdict == "unverified"]
+    # What the app stopped (its rate limit, or a session it ended) says nothing about the check's own words (#290).
+    stopped = [r for r in executed if r.verdict == "unverified" and r.limited]
+    blocked = [r for r in executed if r.verdict == "unverified" and not r.limited]
     term.section(console, "Tried on the app as it is now", "before any change")
     if redrafted:  # said first: the counts below are of the draft that was kept
         console.print(f"  {term.mark('info')} {escape(redrafted)}", highlight=False)
@@ -455,6 +457,9 @@ def print_draft_preview(console: Console, result: RunResult | None, redrafted: s
             f"  {term.mark('pass')} {len(passing)} already pass [dim]· they will guard that behaviour from now on: "
             f"{escape(', '.join(r.criterion_id for r in passing))}[/]"
         )
+        for r in passing:
+            if r.check_result is not None and r.check_result.limit_line():  # it passed on a replay the app allowed
+                console.print(f"      [dim]{escape(r.criterion_id)}: {escape(r.check_result.limit_line())}[/]", highlight=False)
     if failing:
         console.print(f"  {term.mark('fail')} {len(failing)} fail [dim]· the change must make them pass, or the check is wrong[/]")
         for r in failing:
@@ -472,7 +477,15 @@ def print_draft_preview(console: Console, result: RunResult | None, redrafted: s
             console.print(f"      [dim]{escape(r.criterion_id)}: {escape(step[:160])}[/]")
             if r.check_result is not None and r.check_result.near:  # what the page has instead of the target (#257)
                 console.print(f"        [dim]{escape(r.check_result.near)}[/]")
-    if passing and not failing and not blocked:
+    if stopped:
+        console.print(
+            f"  {term.mark('open')} {len(stopped)} could not be checked [dim]· the app stopped the replay; "
+            "this says nothing about the check or the app's behaviour[/]"
+        )
+        for r in stopped:
+            why = r.check_result.limit_line() if r.check_result is not None else r.evidence
+            console.print(f"      [dim]{escape(r.criterion_id)}: {escape(why)}[/]", highlight=False)
+    if passing and not failing and not blocked and not stopped:
         console.print(
             f"  {term.mark('warn')} Every check already passes. [dim]If the goal asks for new behaviour, "
             "these checks do not test it yet.[/]"

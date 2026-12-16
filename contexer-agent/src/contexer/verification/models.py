@@ -78,14 +78,15 @@ class CriterionResult(BaseModel):
         # navigation or the browser failed) observed nothing to refute.
         if self.check_result is not None and (self.check_result.blocked or self.check_result.failed_step):
             return "unverified"
-        # The app answered 429 while the check ran: what it saw is the rate limit, not the behaviour (#283).
+        # The app answered 429 while the check ran, or had ended the session: what the check saw is the rate
+        # limit or the sign-in page, not the behaviour (#283, #290).
         if self.check_result is not None and self.check_result.limited:
             return "unverified"
         return "refuted"
 
     @property
     def limited(self) -> bool:
-        """The check did not pass and the app answered 429 while it ran: it could not be checked (#283)."""
+        """The check did not pass and the app stopped it (a 429, or signed out): it could not be checked (#283, #290)."""
         return self.check_result is not None and self.check_result.limited
 
     @property

@@ -269,6 +269,22 @@ refused, and `--resume --pr` asks for the checks to be approved again.
 
 ### Fixed
 
+- **A check that ends on the app's sign-in page in the middle of a replay was signed out, and is not said to
+  name things wrongly (#290).** Seen live, in the trial replay of a draft on an app with a request limit: a
+  check could not find the search field other checks had just filled, was offered "closest: a textbox with
+  placeholder Email address", and was listed under "could not run · the element is not there yet, or the
+  check names it differently". The browser was on the sign-in page: the app had ended the session. Now a
+  check that ran signed in, failed with no 429 and ended at the `[auth]` `url` says "the replay was signed
+  out: the browser was on /login" and offers nothing from that page. Contexer signs in again and replays it
+  once, alone; a pass is a pass (not flaky) and says its first replay was signed out. Signed out again, it
+  "could not be checked", exactly as a rate-limited check is (#283): needs action in `verify` and `replay`,
+  and in a run no regression, no redraft of its steps and no repair turn. A new sign-in is made once for a
+  check, at most twice in a replay and never after one that failed, and nothing it types is shown. Limits:
+  the sign-in page is known by its address only, so an app that shows sign-in at the guarded page's own
+  address or under a fragment is not seen; a check with a `goto` to the sign-in page, a `url` expectation
+  naming it or `"login": false` is left alone; `contexer test` does not have the rule. **This changes an
+  outcome:** a change that breaks how a session is kept, while the sign-in itself still works, used to fail
+  such a check and now ends "could not be checked" (needs action, exit 2; a run ends needs human).
 - **Contexer's own sign-in failing after a coding turn is not handed to the coding agent (#286).** Seen
   live: the `[auth]` sign-in timed out twice on a dev server that had just restarted, two repair turns were
   spent, and the coding agent rewrote the app's sign-in button so the click would land. In `contexer run`,

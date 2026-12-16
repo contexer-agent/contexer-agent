@@ -362,6 +362,10 @@ correct app fails "shows 2 entries" because an earlier check added one.
   "could not be checked": never a failure of the change, never a pass.
   `[checks] pause` keeps a replay under the limit;
   [An app that limits requests](docs/usage.md#an-app-that-limits-requests).
+- A signed-in check that fails on the `[auth]` sign-in page was signed out by
+  the app. Contexer signs in again and replays it once, alone. Signed out
+  again, it "could not be checked", like a rate-limited check;
+  [A replay the app signs out](docs/usage.md#a-replay-the-app-signs-out).
 - The drafting model is told to give the items a check creates unique names
   and to assert on those names, so drafted checks tolerate leftover data. A
   reset is still the reliable fix.

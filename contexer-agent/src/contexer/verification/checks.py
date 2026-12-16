@@ -601,6 +601,13 @@ PAUSE_ADVICE = (
 )
 
 
+# What every message about a check that ended signed out, also after a new sign-in, ends with (#290).
+SIGNED_OUT_ADVICE = (
+    "If the app limits requests, set [checks] pause in contexer.toml (seconds); if the change touches sign-in or "
+    "how a session is kept, look there."
+)
+
+
 def _and(names: list[str]) -> str:
     return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
 
@@ -668,20 +675,43 @@ class CheckResult(BaseModel):
     # How long the runner waited before it replayed this check again, alone, after a replay the app limited;
     # `first_failure` then says what limited that one. A check that passed after the wait is proven, not flaky.
     waited: float = 0.0
+    # A failed check of a signed-in replay only, with no 429: the path of the `[auth]` sign-in page the browser
+    # was on when the check ended, as contexer.toml gives it ("/login"). The app had ended the session, so the
+    # page the check was judged on is the sign-in page: nothing was proven, and `missing_target`, `near`, `ui_at_failure` and
+    # `redirect` are left empty, because they would describe that page (#290). Never set for a check whose own
+    # steps open the sign-in page (verification/runner.py: on_sign_in_page).
+    signed_out: str = ""
+    # The runner signed in again and replayed this check once more, alone; `first_failure` then says the first
+    # replay was signed out. A check that passed after it is proven, not flaky.
+    signed_in_again: bool = False
 
     @property
     def limited(self) -> bool:
-        """The check did not pass and the app answered 429 while it ran: it could not be checked."""
-        return not self.passed and bool(self.rate_limited)
+        """The check did not pass and could not be checked: the app answered 429 while it ran, or had signed the replay out."""
+        return not self.passed and bool(self.rate_limited or self.signed_out)
 
     def limit_reason(self) -> str:
-        """``the app limited the replay's requests (429 on /auth/me)``, or '' when no request was answered 429."""
-        if not self.rate_limited:
-            return ""
-        return f"the app limited the replay's requests (429 on {_and([r.removeprefix('GET ') for r in self.rate_limited])})"
+        """``the app limited the replay's requests (429 on /auth/me)`` or ``the replay was signed out: ...``; '' for neither."""
+        if self.rate_limited:
+            return f"the app limited the replay's requests (429 on {_and([r.removeprefix('GET ') for r in self.rate_limited])})"
+        return f"the replay was signed out: the browser was on {self.signed_out}" if self.signed_out else ""
+
+    def _signed_out_line(self) -> str:
+        again = (
+            "Contexer signed in again and replayed it alone, and it ended on the sign-in page again."
+            if self.signed_in_again
+            else "Contexer made no new sign-in for it: one is made once for a check, a few times in a replay, and never after one that failed."
+        )
+        return f"{self.limit_reason()}. {again} Nothing was seen of what the check is about. {SIGNED_OUT_ADVICE}"
 
     def limit_line(self) -> str:
-        """For a check the app's rate limit touched, what happened and what to set; '' for any other check."""
+        """For a check the app's rate limit or a lost session touched, what happened and what to do; '' for any other check."""
+        if self.limited and not self.rate_limited:
+            return self._signed_out_line()
+        if self.limited and self.signed_in_again:
+            return f"{self.limit_reason()}, in the replay after a new sign-in (before it, {self.first_failure}). {PAUSE_ADVICE}"
+        if self.passed and not self.flaky and self.signed_in_again:
+            return f"On its first replay {self.first_failure}; it passed when replayed alone after a new sign-in."
         if self.limited:
             asked = f" The app asked for {self.retry_after:g} s." if self.retry_after > self.waited else ""
             again = (
@@ -758,6 +788,7 @@ class CheckResult(BaseModel):
                 "redirect": mask(self.redirect),
                 "missing_target": mask(self.missing_target),
                 "rate_limited": [mask(r) for r in self.rate_limited],
+                "signed_out": mask(self.signed_out),
                 "near": mask(self.near),
                 "outcomes": [
                     o.model_copy(update={"actual": mask(o.actual), "description": mask(o.description)}) for o in self.outcomes
@@ -768,7 +799,8 @@ class CheckResult(BaseModel):
     def failure_report(self) -> str:
         """Multi-line expected-vs-actual report used in repair prompts."""
         if self.limited:
-            # Nothing below would be true of the app: the page it was judged on is what the rate limit left.
+            # Nothing below would be true of the app: the page it was judged on is what the rate limit, or the
+            # app ending the session, left.
             return f"[{self.criterion_id}] executable check COULD NOT BE CHECKED\n  {self.limit_line()}"
         status = "BLOCKED" if self.blocked else "FAILED"
         lines = [f"[{self.criterion_id}] executable check {status}"]

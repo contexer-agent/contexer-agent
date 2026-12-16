@@ -92,6 +92,10 @@ RATE_LIMIT_WAIT_MAX = 30.0
 RATE_LIMIT_WAIT_TOTAL = 120.0
 
 TraceMode = Literal["off", "on", "on-failure"]
+# What signs a replay in again (#290): given the signed-in state a check just ran with, it answers the state to
+# replay that check with, or None when no new sign-in is made. Whoever signed the replay in sets it
+# (gate/session.py: VerificationSession.sign_in_again) and keeps count; the runner asks once for a check.
+SignInAgain = Callable[[dict[str, Any]], Awaitable[dict[str, Any] | None]]
 
 
 @dataclass(frozen=True)
@@ -263,6 +267,10 @@ class CheckRunner:
         # The steps of the check on each page whose target matched several elements, as the evidence says it.
         self._ambiguous: weakref.WeakKeyDictionary[Any, list[str]] = weakref.WeakKeyDictionary()
         self.signed_in_url = ""
+        # The `[auth]` address, and what signs the replay in again: set by the session that signed in. With no
+        # address no check is ever "signed out"; with no `sign_in_again` one that is gets no second replay (#290).
+        self.sign_in_page = ""
+        self.sign_in_again: SignInAgain | None = None
         self.headless = headless
         self.navigation_timeout = navigation_timeout
         self.action_timeout = action_timeout
@@ -324,12 +332,24 @@ class CheckRunner:
                     if problem:
                         result = CheckResult(criterion_id=cid, passed=False, failed_step=problem)
                     else:
-                        result = await self._run_one(browser, url, cid, check, artifacts_dir, storage_state)
-                        if result.limited:
+                        first = result = await self._run_one(browser, url, cid, check, artifacts_dir, storage_state)
+                        if result.limited and not result.signed_out:
                             # The app's rate limit, not the check: it is replayed after a wait, and never held.
                             result = await self._replay_limited(browser, url, cid, check, artifacts_dir, storage_state, before_each, result, wait_left)
+                        if result.signed_out:
+                            # The app ended the session: the check is replayed after a new sign-in, and the checks
+                            # after it start from that sign-in (#290).
+                            result, storage_state = await self._replay_signed_out(
+                                browser, url, cid, check, artifacts_dir, storage_state, before_each, result
+                            )
                         # A check that could not start for want of a sign-in fails the same way every time.
-                        elif not result.passed and self.replay_failed and not (check.login is True and storage_state is None):
+                        elif (
+                            result is first
+                            and not result.limited
+                            and not result.passed
+                            and self.replay_failed
+                            and not (check.login is True and storage_state is None)
+                        ):
                             if result.missing_target:
                                 held[len(results)] = time.monotonic() - began
                                 results.append(result)
@@ -442,6 +462,50 @@ class CheckRunner:
         second.retry_after = max(second.retry_after, first.retry_after) if second.limited else second.retry_after
         second.trace = second.trace or first.trace
         return second
+
+    async def _replay_signed_out(
+        self,
+        browser: Browser,
+        url: str,
+        criterion_id: str,
+        check: Check,
+        artifacts_dir: Path | None,
+        storage_state: dict[str, Any] | None,
+        before_each: BeforeEach | None,
+        first: CheckResult,
+    ) -> tuple[CheckResult, dict[str, Any] | None]:
+        """Replay a check that ended on the sign-in page once more, alone, after a new sign-in (#290).
+
+        Seen on a real app: it ended the session in the middle of a replay, the next check ended on the sign-in
+        page, and its author was told the search field it names is not there. Answers the result and the
+        signed-in state the checks after this one start from.
+
+        ``sign_in_again`` decides whether a new sign-in is made (it keeps count, and stops after one that
+        failed). With none, ``first`` stands: signed out, and so "could not be checked". Otherwise the second
+        replay is the result. Passed: the check is proven, and not flaky. Signed out again, or stopped by the
+        app's rate limit: it could not be checked. Failed another way: an ordinary failure, which has had its
+        second replay. The check is not replayed a third time, whatever it ends on.
+        """
+        if self.sign_in_again is None or storage_state is None:
+            return first, storage_state
+        try:
+            fresh = await self.sign_in_again(storage_state)
+        except Exception as exc:  # noqa: BLE001 - only its kind is kept: a sign-in's own words can hold what it typed
+            logger.debug("Signing in again failed: %s", type(exc).__name__)
+            fresh = None
+        if fresh is None:
+            return first, storage_state
+        if self.pause > 0:
+            await asyncio.sleep(self.pause)
+        if await _put_data_back(before_each, check):
+            return first, fresh
+        second = await self._run_one(browser, url, criterion_id, check, artifacts_dir, fresh)
+        second.duration_seconds += first.duration_seconds
+        second.waited = first.waited
+        second.signed_in_again = True
+        second.first_failure = first.limit_reason()
+        second.trace = second.trace or first.trace
+        return second, fresh
 
     async def sign_in(
         self,
@@ -600,12 +664,20 @@ class CheckRunner:
             moved = ("", "") if passed or page is None or acted else _redirect(opened, page.url, url, check, signed_in)
             if limits.requests:
                 moved = (moved[0], "")  # the app's rate limit moved it: nothing here says how the check signs in
+            # A signed-in check that failed on the sign-in page, with no 429 to explain it: the app ended the
+            # session. What the page has is the sign-in form, so nothing of it is offered as a near match (#290).
+            out = ""
+            if not passed and page is not None and signed_in and not limits.requests:
+                out = on_sign_in_page(page.url, url, self.sign_in_page, check, signed_in_url=self.signed_in_url)
+            stuck = ui_at_failure is not None if blocked is None else blocked
+            if out:
+                moved, missing, ui_at_failure = ("", ""), ("", ""), None  # each would describe the sign-in page
             return CheckResult(
                 criterion_id=criterion_id,
                 passed=passed,
                 outcomes=outcomes or [],
                 failed_step=failed_step,
-                blocked=ui_at_failure is not None if blocked is None else blocked,
+                blocked=stuck,
                 ui_at_failure=ui_at_failure or "",
                 redirect=moved[0],
                 redirect_advice=moved[1],
@@ -620,6 +692,7 @@ class CheckRunner:
                 stubbed=list(stubbed),
                 rate_limited=list(limits.requests),
                 retry_after=limits.retry_after,
+                signed_out=out,
                 duration_seconds=time.monotonic() - started,
             ).redacted(secret_values).masked(self.masker())
 
@@ -1245,6 +1318,41 @@ def _redirect(opened: str, now: str, base_url: str, check: Check, signed_in: boo
             'give it "login": false and approve it again'
         )
     return f"from {asked.path or '/'} to {landed.path or '/'}", advice
+
+
+def _path(address: str) -> str:
+    return urlsplit(address).path.rstrip("/") or "/"
+
+
+def on_sign_in_page(now: str, base_url: str, sign_in: str, check: Check, *, signed_in_url: str = "") -> str:
+    """The path of the ``[auth]`` sign-in page when a check's browser is on it at ``now``, else '' (#290).
+
+    The rule is the address and nothing the page says: ``now`` is on the same site as ``sign_in`` (the
+    ``[auth]`` url, read against the app's ``base_url``) and has the same path; a query and a fragment are
+    not compared. It is '' for a check that is itself about sign-in: one with a ``goto`` to that path, or a
+    ``url`` expectation that names it.
+
+    Its limits. An app that shows its sign-in form at the address of the page it guards (no redirect), or
+    under a fragment (``/#/login``), is not seen: such a check fails as it did before. Where the sign-in
+    itself ended on the sign-in page's path (``signed_in_url``), the address cannot tell the two apart and
+    the answer is ''. A check that leaves by clicking "Sign out" and then fails on the sign-in page is taken
+    for signed out, unless it has a ``url`` expectation that names the page.
+    """
+    if not sign_in or not now.startswith(("http://", "https://")):
+        return ""
+    there = urljoin(base_url, sign_in)
+    if _site(now) != _site(there) or _path(now) != _path(there):
+        return ""
+    if signed_in_url and _site(signed_in_url) == _site(there) and _path(signed_in_url) == _path(there):
+        return ""
+    for step in check.steps:
+        if step.action == "goto" and step.value and _path(urljoin(base_url, step.value)) == _path(there):
+            return ""
+    path = urlsplit(there).path or "/"
+    for exp in check.expect:
+        if exp.kind == "url" and any(path.strip("/") and path.strip("/") in (said or "") for said in (exp.equals, exp.contains, exp.matches)):
+            return ""
+    return path
 
 
 def _left_app(page_url: str, base_url: str) -> str:

@@ -124,7 +124,7 @@ from contexer.graph.facts import (
     escalation_due,
     never_seen,
     no_check_ran,
-    only_rate_limited,
+    only_not_checked,
     session_cost,
     sign_in_files,
     with_phase,
@@ -804,10 +804,10 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             last_signatures=sorted(sigs),
             stalled=stalled,
         )
-        limited = only_rate_limited(result)
+        limited = only_not_checked(result)
         no_sign_in = could_not_sign_in(result, signed_in_before=bool(state.get("signed_in_before")))
         if limited:
-            # All that is left is what the app's rate limit stopped: a repair turn has nothing to repair (#283).
+            # All that is left is what the app's rate limit, or a lost session, stopped: nothing to repair (#283, #290).
             ctx.event("strategy", limited)
             updates.update(terminal="needs_human", reason=limited)
         elif no_sign_in:

@@ -277,7 +277,11 @@ class RunResult(BaseModel):
     browser: BrowserUsed | None = None
 
     def rate_limited(self) -> list[tuple[str, CriterionResult]]:
-        """The checks the app's rate limit stopped (HTTP 429 during the replay), as ``contract/check`` (#283).
+        """The checks of :meth:`not_checked` that the app's rate limit stopped (HTTP 429 during the replay) (#283)."""
+        return [(label, r) for label, r in self.not_checked() if r.check_result is not None and r.check_result.rate_limited]
+
+    def not_checked(self) -> list[tuple[str, CriterionResult]]:
+        """The checks the app stopped, as ``contract/check``: by its rate limit (#283) or by ending the session (#290).
 
         They could not be checked: never a regression, never refuted, and no repair is asked for them. One
         that was already failing before a run (``decision.stale``) is left out, as everywhere else.
