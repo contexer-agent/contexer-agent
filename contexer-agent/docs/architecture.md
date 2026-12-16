@@ -417,10 +417,30 @@ before and after at 120 characters each.
   (`controller/shared.py: signatures`), so it is never a regression, costs
   no score, is left out of the Diagnoser's failures and is named apart in
   the repair prompt and in Triage's findings (`controller/prompts.py:
-  rate_limited_note`), in Contexer's words and never the page's. When it is
+  not_checked_note`), in Contexer's words and never the page's. When it is
   all that keeps an attempt from a pass, `score` ends the run as
-  `needs_human` with no repair turn (`graph/facts.py: only_rate_limited`).
+  `needs_human` with no repair turn (`graph/facts.py: only_not_checked`).
   `[checks] pause` waits between checks so the limit is not reached.
+- A replay the app signs out (#290, `verification/runner.py:
+  on_sign_in_page`): a check that ran signed in, failed with no 429 and
+  ended at the `[auth]` url (same site and path, by the address alone) has
+  `CheckResult.signed_out` set to that path, and no `missing_target`, `near`,
+  `ui_at_failure` or `redirect`: each would describe the sign-in page. It is
+  `limited`, as a rate-limited check is, so everything above holds for it
+  with no second code path: `unverified`, no signature, not a step for
+  `gate/redraft.py: missed_steps`, named apart in the repair prompt
+  (`not_checked_note`), no repair turn when it is all that is left.
+  `CheckRunner._replay_signed_out` asks `sign_in_again` (set by the session
+  that signed in: `gate/session.py: VerificationSession.sign_in_again`) for
+  a new state and replays the check once, alone; the checks after it use
+  that state. The session makes a new sign-in at most `SIGN_IN_AGAIN_MAX`
+  (2) times, never after one that failed, and keeps nothing a failed one
+  said. A pass is a pass with `signed_in_again` set and is not flaky. A
+  check with a `goto` to the sign-in page or a `url` expectation naming it,
+  and one with `"login": false`, is never `signed_out`. An app that shows
+  sign-in at the guarded page's own address is not seen. Every replay that
+  goes through `VerificationSession.verify` has this; the replays of
+  `contexer test` (`cli/test_cli.py`, a runner of its own) do not.
 - Routes (`verification/routes.py`): `[checks.routes]` names requests and
   the fixture file that answers each, through Playwright's `context.route`:
   a host (`"api.search.example"`, any port unless one is written), a path of
@@ -971,7 +991,7 @@ prompts; `tests/test_controller.py` pins what those produce.
   in `docs/usage.md`). None: the decision becomes needs action, "Could not
   be checked: Contexer could not sign in", and `score` ends the run
   `needs_human` with no repair turn (`facts.py: could_not_sign_in`, beside
-  `only_rate_limited`). Some: the result stays the error the coding agent is
+  `only_not_checked`). Some: the result stays the error the coding agent is
   shown, with the files named, and what the repair turn after it changed is a
   medium note for the person (`crew/reviewer.py: sign_in_repair_notes`,
   `for_person`: no repair turn, no hold on the pull request). The `verdict`

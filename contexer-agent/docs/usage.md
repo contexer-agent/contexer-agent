@@ -657,7 +657,9 @@ gave. A check that fails with one is not judged on that replay:
   on. A run where that is all that is left ends as needs human and says so.
 - If it fails again and the app did not answer `429`, it is an ordinary
   failure. A change that breaks sign-in (a `401`, a redirect to the sign-in
-  page, no `429`) is a failure and a regression, as it always was.
+  page, no `429`) is a failure and a regression, as it always was, with one
+  exception: a check of a replay signed in through `[auth]` that ends on the
+  `[auth]` sign-in page ([A replay the app signs out](#a-replay-the-app-signs-out)).
 
 To keep a replay under the limit, give it a pause between checks, or raise
 the limit for the test account:
@@ -666,6 +668,54 @@ the limit for the test account:
 [checks]
 pause = 0.5   # seconds before each check after the first; 0 to 60, default 0
 ```
+
+### A replay the app signs out
+
+An app can also end the replay's session with no `429` in the check that
+suffers it: the limit was reached in an earlier check, or the server ends a
+session after so many requests. The check then runs on the sign-in page,
+and looks as if it named a field that is not there.
+
+Contexer knows the sign-in page by its address. A check that runs signed in
+and fails while the browser is on the `[auth]` `url` (same site, same path;
+the query is not compared) says `the replay was signed out: the browser was
+on /login`. It names no "closest" elements, since those would be the
+sign-in form's. Then:
+
+- Contexer signs in again with the `[auth]` steps and replays that check
+  once, alone. The checks after it start from the new sign-in.
+- If it passes then, it passed, and is not called flaky. The result says
+  its first replay was signed out.
+- If it ends on the sign-in page again, the result is `could not be
+  checked: the replay was signed out: the browser was on /login`. It is
+  treated as a rate-limited check is: needs action (exit 2) in `contexer
+  verify` and `contexer replay`; in `contexer run` never a regression, no
+  repair turn for it, and a run where that is all that is left ends as needs
+  human. When a draft is tried on the app, it is listed under "could not be
+  checked" and is not sent back to the model to rename its targets.
+- A new sign-in is made once for a check and at most twice in one replay,
+  and never after one that failed: a sign-in that stopped working is not
+  typed again, so a test account is not locked. A check left without one
+  is "could not be checked" too. Nothing a sign-in types is shown anywhere.
+
+What this rule does not see, and what it gets wrong:
+
+- An app that shows its sign-in form at the address of the page it guards
+  (no redirect), or under a fragment such as `/#/login`, is not recognised.
+  Nor is one whose sign-in ends on the sign-in page's own path. Such a check
+  fails as before.
+- A check that is about sign-in is left alone: one with a `goto` to the
+  sign-in page, one with a `url` expectation that names it, and one with
+  `"login": false`. A check that clicks "Sign out" and then fails on the
+  sign-in page, with no `url` expectation, is taken for signed out.
+- A change that breaks how the session is kept, so that every signed-in
+  page goes to the sign-in page while the sign-in itself still works, ends
+  as "could not be checked" with no repair turn, where it used to be a
+  failure and a regression. It is never a pass: the run ends as needs human
+  and names the checks. A change that breaks the sign-in itself is reported
+  as it was ([Apps behind a login](#apps-behind-a-login)).
+- `contexer test` replays what its agents found with a runner of its own
+  and does not have this rule yet.
 
 ## Ask the API as a visitor
 
