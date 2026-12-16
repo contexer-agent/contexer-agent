@@ -37,7 +37,7 @@ import shutil
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Literal
 
@@ -121,6 +121,8 @@ class ReviewNote(BaseModel):
     case: str = ""
     # Why code gave the note a lower severity than the model handed it in with; '' when it did not.
     lowered: str = ""
+    # A note that asks a person to read something, and the coding agent for nothing: it never starts a repair.
+    for_person: bool = False
 
 
 class ProjectCommand(BaseModel):
@@ -203,7 +205,7 @@ def blocking_notes(notes: Sequence[ReviewNote]) -> list[ReviewNote]:
     A project command that did not finish is none of that last kind (``unfinished``): it is said, it can
     hold a pull request, and it costs no turn.
     """
-    return [n for n in notes if n.backed and n.severity != "low" and not n.unfinished]
+    return [n for n in notes if n.backed and n.severity != "low" and not n.unfinished and not n.for_person]
 
 
 _UNCHECKED = "no program checked it: a person reads it before merging"
@@ -558,6 +560,40 @@ def scope_notes(diff: str, project_dir: Path, goal: str, checks: Sequence[str], 
             backed=True,
         )
     ]
+
+
+def sign_in_repair_notes(repairs: Mapping[int, Sequence[str]], handed_over: Sequence[str]) -> list[ReviewNote]:
+    """A medium note for each repair turn that was sent because Contexer could not sign in, naming what it changed.
+
+    ``repairs`` is that turn's attempt -> the files it changed; only the ones still in ``handed_over`` (the
+    files of the final change) are named. Seen on a live run (#286): the coding agent rewrote the app's
+    sign-in card so that Contexer's click would land, and the hand-over named it as "a file nobody named", at
+    low. It is for a person (``for_person``): whether the sign-in page should have changed is theirs to say,
+    so it starts no repair, and at medium it holds no pull request.
+    """
+    notes: list[ReviewNote] = []
+    for n, files in sorted(repairs.items()):
+        kept = [path for path in files if path in set(handed_over)]
+        if not kept:
+            continue
+        shown = ", ".join(f"`{path}`" for path in kept[:_MAX_SHOWN_FILES])
+        more = f" and {len(kept) - _MAX_SHOWN_FILES} more" if len(kept) > _MAX_SHOWN_FILES else ""
+        notes.append(
+            ReviewNote(
+                file=kept[0],
+                severity="medium",
+                category="other",
+                explanation=(
+                    f"{_counted(len(kept), 'file')} changed in attempt {n}, a repair turn that was sent because Contexer could not sign in "
+                    f"after attempt {n - 1}: {shown}{more}. The coding agent may have changed the app's sign-in so that Contexer's own "
+                    "sign-in steps work, which the goal did not ask for; read the change before merging."
+                ),
+                source="scan",
+                backed=True,
+                for_person=True,
+            )
+        )
+    return notes
 
 
 def _with_lock_files(outside: Sequence[_FileDiff], files: Sequence[_FileDiff], text: str) -> list[_FileDiff]:

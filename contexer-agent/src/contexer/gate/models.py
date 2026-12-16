@@ -265,6 +265,13 @@ class RunResult(BaseModel):
     # Seconds of the replay spent putting the app's data back ([app] reset and [app.data]) and signing in.
     reset_seconds: float = 0.0
     sign_in_seconds: float = 0.0
+    # How often the [auth] sign-in was tried for this replay (0: there is none, or the app did not load), and
+    # what its last try said when it is why no check ran ('' otherwise; what the steps typed is not in it).
+    sign_in_tries: int = 0
+    sign_in_failed: str = ""
+    # For a run's attempt whose sign-in failed: the files of the change that name the sign-in (#286,
+    # graph/facts.py: sign_in_files). Empty: the change touched none, so the failure is not held against it.
+    sign_in_touched: list[str] = Field(default_factory=list)
     # The browser the checks were replayed in. None: no check was replayed (the app did not start), or the
     # result was written before 0.11.
     browser: BrowserUsed | None = None

@@ -467,6 +467,39 @@ Three things real projects ran into:
   ```
 
   A sign-in that fails says where the app was opened and what the page said.
+- **When the sign-in fails after a coding turn.** `contexer run` signs in once
+  before the first turn; if that fails the run ends there, with nothing built.
+  When the same steps fail after a coding turn, the sign-in is tried again
+  before anything else: at most 3 tries in all, 2 seconds apart, each later
+  try after the page has gone quiet (no request under way, at most 10 s) and
+  with 2.5 times as long for every step, because a dev server that just
+  restarted is still compiling the page. A line says when a later try worked.
+  If all 3 fail, what the change touched decides:
+  - It touched no file that names the sign-in: the attempt reads `0 of 0
+    checks proven · no check ran: Contexer could not sign in (3 tries): ...`,
+    and the run ends needs human with "Could not be checked: Contexer could
+    not sign in". No repair turn is sent: the coding agent is not asked to
+    make your sign-in page fit Contexer's steps. The work of the attempt is
+    kept and nothing in it is proven; look at `sign-in.jpg` in the attempt's
+    folder and run again.
+  - It touched such a file: a failure the coding agent is shown, with the
+    files named. What the repair turn that follows changes, and is still in
+    the hand-over, is a medium note in the review for you to read (it starts
+    no further turn and holds no pull request).
+
+  "Names the sign-in" is a rule on names, since Contexer has no map from a
+  page to the files it loads. A changed file counts when its path, without
+  case, hyphens and underscores, contains `signin`, `login`, `logon`, `auth`
+  or `session`; when a folder or the file's name is a segment of `[auth] url`
+  (`/members/enter`: `members` or `enter`); or when a line the change added
+  or removed has a name your `[auth]` steps find an element by (a role name,
+  text, label, placeholder or test id of 4 characters or more). The change is
+  everything since the project as it was found. Its limits: a change that
+  breaks sign-in from a file none of this names (a shared layout, a database
+  helper) ends "could not be checked" where a repair could have fixed it; and
+  a change that only mentions such a name elsewhere (an "Email" column) is
+  shown a sign-in failure that may not be its own. `contexer verify` and
+  `contexer replay` sign in once, as before.
 - **Commit `contexer.toml`.** The contracts are in git; without the file next
   to them, a teammate or the CI gate replays signed-in checks signed out. The
   test account's email and password stay in `.env` or in CI secrets.

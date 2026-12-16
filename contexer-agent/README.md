@@ -333,6 +333,11 @@ in memory only). Use a dedicated test account:
 - If sign-in fails, the run is an error (exit 3) that says what did not hold,
   where the browser ended up and what the page said, with a `sign-in.jpg`
   screenshot. `contexer doctor` reports unset secrets before you run.
+- In `contexer run`, a sign-in that worked before the first turn and fails
+  after a coding turn is tried up to 3 times. If it still fails and the change
+  touched no file that names the sign-in, the attempt "could not be checked"
+  and the run ends needs human with no repair turn (see
+  [docs/usage.md](docs/usage.md), "When the sign-in fails after a coding turn").
 - Sessions kept only in `sessionStorage` are not carried over; cookie and
   local-storage sessions are.
 

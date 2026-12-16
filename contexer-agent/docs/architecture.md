@@ -475,6 +475,16 @@ failure it raises `SignInError` with what did not hold, the final URL, any
 `role=alert` text and a `sign-in.jpg`, with every typed value redacted; the
 verification ends as an error. `sessionStorage` is not carried over.
 
+The sign-in is tried once, except in a run's replay after a coding turn when
+the same steps signed in before the first turn (`LoopState.signed_in_before`):
+there `VerificationSession.sign_in_tries` is `SIGN_IN_TRIES` (3,
+`gate/session.py`). A later try comes `SIGN_IN_RETRY_PAUSE` (2 s) after the
+one before, waits for the page to go quiet first (`networkidle`, at most
+`SIGN_IN_QUIET_SECONDS`, 10 s) and gives every wait `SIGN_IN_RETRY_SCALE`
+(2.5) times as long. Everywhere else one try stands: a wrong password typed
+three times can lock a test account. `RunResult` keeps `sign_in_tries`, and
+`sign_in_failed` when the sign-in is why no check ran (#286).
+
 ### Observation (`observer/playwright.py`)
 
 Before drafting, Contexer loads the app (`domcontentloaded`, 15 s, then
@@ -947,6 +957,23 @@ prompts; `tests/test_controller.py` pins what those produce.
   built: a coding agent cannot repair the person's test account. The
   first run behind a sign-in on a real app paid for three turns before
   this existed.
+- **A sign-in that fails after a turn (#286).** Seen on a live run: the click
+  on "Sign In" timed out on a dev server that had just restarted, two repair
+  turns carried that error, and in the third the coding agent rewrote the
+  app's sign-in card so that the click would land. Now the sign-in is tried
+  up to 3 times (see "Sign-in"). If it still fails, `test` asks which files
+  of the change (everything since snapshot 0) name the sign-in
+  (`facts.py: sign_in_files`, a rule on paths, the `[auth] url` segments and
+  the names the steps find elements by, in the changed lines; its limits are
+  in `docs/usage.md`). None: the decision becomes needs action, "Could not
+  be checked: Contexer could not sign in", and `score` ends the run
+  `needs_human` with no repair turn (`facts.py: could_not_sign_in`, beside
+  `only_rate_limited`). Some: the result stays the error the coding agent is
+  shown, with the files named, and what the repair turn after it changed is a
+  medium note for the person (`crew/reviewer.py: sign_in_repair_notes`,
+  `for_person`: no repair turn, no hold on the pull request). The `verdict`
+  event carries `no_check_ran`, which the terminal prints beside "0 of 0
+  checks proven".
 - **One budget.** `Budget.max_total_usd` (`[agents] max_usd`, `--max-usd`)
   covers the coding agent and Contexer's agents together. The engine tells
   the budget what the coding agent has spent; each turn is told what is

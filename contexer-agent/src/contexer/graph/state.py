@@ -102,6 +102,10 @@ class LoopState(_Always, total=False):
     # Files no snapshot holds that changed during a coding turn, over the whole run (checkpoint/outside.py).
     outside_changes: list[str]
     app_error: str | None
+    # The [auth] sign-in worked on the project as it was found, before the first turn. Absent: there is no
+    # [auth], the app did not start then, or the run began before this was kept. A sign-in that fails after
+    # a turn is tried again, and may be "could not be checked", only when this is set (#286).
+    signed_in_before: bool
 
     # -- deciding what is next ------------------------------------------------------------
     move: str

@@ -80,6 +80,9 @@ _ORDER_SCRIPT = """
 # first sign-in on a dev server waits for the server to compile the page it lands on. Seen on a real
 # project: the sign-in was judged failed on /login, and the screenshot saved a moment later showed the app.
 SIGN_IN_EXPECT_SECONDS = 20.0
+# A sign-in that is tried again (gate/session.py: SIGN_IN_TRIES) first waits this long, at most, for the page
+# to go quiet: no request under way, as after a dev server has compiled the page it just restarted for (#286).
+SIGN_IN_QUIET_SECONDS = 10.0
 # A check that failed while the app answered 429 is replayed once more, alone, after the Retry-After the app
 # gave (#283). With no Retry-After it waits the default. No check waits longer than the maximum, and all the
 # checks of one replay round (one call of `CheckRunner.run`) wait no longer than the total together: past it
@@ -446,6 +449,8 @@ class CheckRunner:
         path: str,
         flow: Check,
         screenshot: Path | None = None,
+        timeout_scale: float = 1.0,
+        quiet_first: bool = False,
     ) -> dict[str, Any]:
         """Run the login flow once and return the signed-in browser state.
 
@@ -453,6 +458,9 @@ class CheckRunner:
         check's fresh context; it is never written to disk. Raises
         :class:`SignInError` with the failure report when the flow's
         expectations do not hold.
+
+        ``timeout_scale`` stretches every wait, and ``quiet_first`` waits for the page to go quiet before the
+        first step (at most ``SIGN_IN_QUIET_SECONDS``): for a sign-in that is tried again (#286).
         """
         allow_secret_names(flow.secrets())  # the sign-in steps come from contexer.toml, which the person wrote
 
@@ -462,7 +470,12 @@ class CheckRunner:
                 # A copy with more patience: the checks that follow wait as they always did.
                 patient = copy.copy(self)
                 patient.expect_timeout = max(self.expect_timeout, SIGN_IN_EXPECT_SECONDS)
-                result, page = await patient._exercise(context, urljoin(base_url, path), "sign-in", flow, stay_on_app=False)
+                patient.navigation_timeout *= timeout_scale
+                patient.action_timeout *= timeout_scale
+                patient.expect_timeout *= timeout_scale
+                result, page = await patient._exercise(
+                    context, urljoin(base_url, path), "sign-in", flow, stay_on_app=False, quiet_first=quiet_first
+                )
                 if not result.passed:
                     problem = [result.summary()]
                     if page is not None:
@@ -560,6 +573,7 @@ class CheckRunner:
         check: Check,
         stay_on_app: bool = True,
         signed_in: bool | None = None,
+        quiet_first: bool = False,
     ) -> tuple[CheckResult, Page | None]:
         started = time.monotonic()
         page: Page | None = None
@@ -665,6 +679,11 @@ class CheckRunner:
                 await page.goto(url, wait_until="load", timeout=self.navigation_timeout * 1000)
             except Exception as exc:
                 return finish(False, failed_step=f"navigation to {url} ({_short(exc)})"), page
+            if quiet_first:
+                try:
+                    await page.wait_for_load_state("networkidle", timeout=SIGN_IN_QUIET_SECONDS * 1000)
+                except Exception:  # noqa: BLE001 - a page that never goes quiet (a poller) is not an error: the wait ends
+                    pass
 
             baselines: dict[int, str | None] = {}
             for i, exp in enumerate(check.expect):
