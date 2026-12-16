@@ -357,7 +357,10 @@ before and after at 120 characters each.
   Close means, compared in code with no model: the same role, or a name,
   label, placeholder, test id or visible text that is the wanted name but
   for case and spacing, contains it or is contained in it, is spelt nearly
-  like it, or shares a word with it. An element that is there and not shown
+  like it, or shares a word with it. For a missing placeholder or label
+  the page's fields (textbox, searchbox, combobox, spinbutton) are named
+  first, also one called nothing like it, because a field is what such a
+  step acts on (#287). An element that is there and not shown
   says `(not visible)`. The line is in the check's evidence (`result.json`,
   `report.html`, `verify`), under a draft's replay before approval, in
   `contexer runs show` for the last attempt, and in the repair prompt. It
