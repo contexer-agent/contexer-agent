@@ -33,6 +33,8 @@ from contexer.contract.lint import (
     ORDER_OVER_ONE_TEXT,
     READS_BACK,
     READS_BACK_ONE,
+    STEP_MAY_NOT_BE_THERE,
+    STEP_NOT_ON_PAGE,
     UNDONE,
     WRITES_IT,
     check_flags,
@@ -576,3 +578,91 @@ def test_the_drafting_models_are_told_what_an_order_is_read_from() -> None:
         plain = " ".join(told.split())
         assert "matches every item of the list" in plain and "never the text of one item" in plain
 
+
+# -- a step on something no page the draft read has (#287) -----------------------------------------------------
+#
+# Seen in a live draft: `fill field with placeholder "Search opportunities"` on a page whose one field has the
+# placeholder "Search role, skill, internship, company, or hiring phrase". Four of five checks could not run.
+
+SEARCH_GOAL = "Searching the opportunities shows the matching roles"
+SEARCH_PAGE = (
+    '- heading "Opportunities" [level=1]\n- textbox "Search role, skill, internship, company, or hiring phrase"\n'
+    '- button "Search listings"\n- text: Sort by\n- combobox "Sort by"\n'
+    '- [data-testid="result-count"] text="3 results"\n- placeholder="Search role, skill, internship, company, or hiring phrase"'
+)
+
+
+def _fills(target: dict[str, Any], *before: dict[str, Any]) -> dict[str, Any]:
+    return {"steps": [*before, {"action": "fill", "target": target, "value": "react"}], "expect": [{"kind": "count", "target": CARDS, "min": 1}]}
+
+
+def test_a_step_on_a_placeholder_a_label_or_a_test_id_no_page_has_is_flagged() -> None:
+    [flag] = _seen_flags(_fills({"placeholder": "Search opportunities"}), SEARCH_PAGE, SEARCH_GOAL)
+    assert flag == f'"fill field with placeholder "Search opportunities" with "react"": the placeholder is {STEP_NOT_ON_PAGE}'
+    assert NO_PAGE_HAS in flag and "cannot run" in flag
+    assert "the label" in _seen_flags(_fills({"label": "Keywords"}), SEARCH_PAGE, SEARCH_GOAL)[0]
+    assert "the test id" in _seen_flags(_fills({"test_id": "search-box"}), SEARCH_PAGE, SEARCH_GOAL)[0]
+
+
+def test_a_step_on_what_the_page_has_or_the_goal_names_is_not_flagged() -> None:
+    assert _seen_flags(_fills({"placeholder": "Search role, skill"}), SEARCH_PAGE, SEARCH_GOAL) == []  # a part of it, as the browser matches
+    assert _seen_flags(_fills({"placeholder": "search ROLE,  skill"}), SEARCH_PAGE, SEARCH_GOAL) == []
+    assert _seen_flags(_fills({"label": "Sort by"}), SEARCH_PAGE, SEARCH_GOAL) == []
+    assert _seen_flags(_fills({"test_id": "result-count"}), SEARCH_PAGE, SEARCH_GOAL) == []
+    # What the goal names is the goal's to add: it is not on the page yet, and that is the point.
+    adds = 'Add a field with the placeholder "Search opportunities" above the list'
+    assert _seen_flags(_fills({"placeholder": "Search opportunities"}), SEARCH_PAGE, adds) == []
+    assert _seen_flags(_fills({"test_id": "search-box"}), SEARCH_PAGE, "The field has the test id search-box") == []
+    # A role or a text is looked for by a name the page computes; this flag does not guess at those.
+    assert _seen_flags(_fills({"role": "textbox", "name": "Search opportunities"}), SEARCH_PAGE, SEARCH_GOAL) == []
+
+
+def test_without_a_whole_page_nothing_is_said_about_a_step() -> None:
+    for seen in (None, "", SEARCH_PAGE + "\n- ... (truncated)"):
+        assert _seen_flags(_fills({"placeholder": "Search opportunities"}), seen, SEARCH_GOAL) == []
+
+
+def test_after_a_step_that_may_open_something_the_flag_says_less() -> None:
+    opens = {"action": "click", "target": {"role": "button", "name": "Search listings"}}
+    [flag] = _seen_flags(_fills({"placeholder": "Search opportunities"}, opens), SEARCH_PAGE, SEARCH_GOAL)
+    assert STEP_MAY_NOT_BE_THERE in flag and STEP_NOT_ON_PAGE not in flag
+    # An expectation on such a target is what the goal may add: only steps are looked at here.
+    expects = {"expect": [{"kind": "visible", "target": {"placeholder": "Search opportunities"}}]}
+    assert _seen_flags(expects, SEARCH_PAGE, SEARCH_GOAL) == []
+
+
+def test_the_same_missing_target_is_flagged_once_a_check() -> None:
+    target = {"placeholder": "Search opportunities"}
+    twice = _fills(target, {"action": "fill", "target": target, "value": "vue"})
+    twice["steps"].append({"action": "press", "target": target, "value": "Enter"})
+    assert len(_seen_flags(twice, SEARCH_PAGE, SEARCH_GOAL)) == 1
+
+
+def test_the_page_a_draft_reads_lists_its_placeholders_labels_and_test_ids() -> None:
+    """What the flag reads is what the observer writes: checked against a real page."""
+    import asyncio
+
+    from playwright.async_api import async_playwright
+
+    from contexer.observer.playwright import capture_ui_snapshot
+
+    html = (
+        '<label for="k">Keywords</label><input id="k" placeholder="Search role, skill, or company">'
+        '<button data-testid="go">Search listings</button>'
+    )
+
+    async def read() -> str:
+        async with async_playwright() as started:
+            browser = await started.chromium.launch()
+            try:
+                page = await browser.new_page()
+                await page.set_content(html)
+                return await capture_ui_snapshot(page)
+            finally:
+                await browser.close()
+
+    seen = asyncio.run(read())
+    for there in ({"placeholder": "Search role, skill"}, {"label": "Keywords"}, {"test_id": "go"}):
+        assert _seen_flags(_fills(there), seen, SEARCH_GOAL) == [], there
+    for absent in ({"placeholder": "Search opportunities"}, {"label": "Query"}, {"test_id": "search"}):
+        assert STEP_NOT_ON_PAGE in _seen_flags(_fills(absent), seen, SEARCH_GOAL)[0], absent

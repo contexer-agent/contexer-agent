@@ -1162,7 +1162,15 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   is said as `unless the change makes it one for each item`. The flag
   names what to target: a test id or a role that each item has. An
   `order` over a role, or over a test id the page has several times or
-  not yet, gets no flag. The flag is a
+  not yet, gets no flag. And one flag is for a step that cannot run
+  (#287): its target is a placeholder, a label or a test id that is on
+  no page the draft read and that the goal does not name. A placeholder
+  or a label is looked for anywhere in what was read, as a part of a
+  line and whatever its case, the way the browser matches it. It is said
+  only where the pages were read whole, once for each target, and as
+  `unless an earlier step of this check opens it` after a step that
+  clicks, presses, selects or opens an address. A role or a text target
+  is left to the replay. The flag is a
   `flag:` line under the check in `contexer contract draft`, in the
   approval prompt of `contexer run` (and counted above its question) and
   in `contexer contract approve`. It does not block: a person decides.

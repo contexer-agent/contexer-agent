@@ -294,8 +294,8 @@ contexer contract draft "Users can add a task and complete it, and the count upd
 # 2. Read the checklist and lock it in. Commit .contexer/contracts/.
 #    A `flag:` line under a check means code found it may pass whatever the app does
 #    (it only reads back what it typed, say), or that one expectation does: an attribute
-#    no page has yet that just says "true" or "sorted". Or that it cannot pass: an order
-#    read from one item's text.
+#    no page has yet that just says "true" or "sorted". Or that it cannot pass or run: an
+#    order read from one item's text, a step on a placeholder no page the draft read has.
 #    It is still yours to approve or edit.
 contexer contract show <id>
 contexer contract approve <id>
