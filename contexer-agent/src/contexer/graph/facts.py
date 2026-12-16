@@ -23,7 +23,7 @@ from contexer.gate.models import RunResult
 from contexer.graph.context import RunContext
 from contexer.graph.state import LoopState
 from contexer.intent.store import SavedCheck
-from contexer.verification.checks import PAUSE_ADVICE
+from contexer.verification.checks import PAUSE_ADVICE, SIGNED_OUT_ADVICE
 from contexer.verification.models import AcceptanceCriterion, CriterionResult
 from contexer.verification.near import NOT_VISIBLE
 
@@ -215,7 +215,7 @@ def _why_failed(r: CriterionResult) -> str:
     """
     held = r.check_result
     if held is not None and held.limited:
-        return held.limit_reason()  # what moved the browser was the app's rate limit, and that is the reason
+        return held.limit_reason()  # the app's rate limit, or the app ending the session, moved the browser: that is the reason
     if held is not None and held.redirect:
         moved = f"the app sent the browser {held.redirect} before the check did anything there"
         return moved + (f"; {held.redirect_advice}" if held.redirect_advice else "")
@@ -339,7 +339,7 @@ def _failures(result: RunResult) -> list[Failure]:
             if not r.proven or r.verdict == "verified" or r.check_result is None or criterion is None or criterion.check is None:
                 continue
             label = f"{outcome.contract.id}/{r.criterion_id}"
-            if label in stale or r.check_result.limited:  # the app's rate limit: there is no cause in the code to look for
+            if label in stale or r.check_result.limited:  # the app's rate limit, or signed out: no cause in the code to look for
                 continue
             failures.append(
                 Failure(title=criterion.description, check=criterion.check, result=r.check_result, label=label, broken_in=regressions.get(label))
@@ -374,21 +374,28 @@ def rate_limited_checks(result: RunResult) -> list[str]:
     return [label for label, _r in result.rate_limited()]
 
 
-def only_rate_limited(result: RunResult) -> str:
-    """Why no repair is asked, when all that keeps ``result`` from a pass is the app's rate limit; else ''.
+def only_not_checked(result: RunResult) -> str:
+    """Why no repair is asked, when all that keeps ``result`` from a pass is what the app stopped; else ''.
 
     Seen on a real app (#283): 25 signed-in checks made its API answer 429, the checks after that ended on
-    the sign-in page, and two repair turns were spent on a login flow the change never touched. A repair can
-    do nothing about a check that could not be checked. The gate still says needs action: nothing is proven.
+    the sign-in page, and two repair turns were spent on a login flow the change never touched. The same
+    holds for a check the app signed out, also after a new sign-in (#290). A repair can do nothing about a
+    check that could not be checked. The gate still says needs action: nothing is proven.
     """
-    limited = result.rate_limited()
+    limited = result.not_checked()
     if not limited or result.decision.outcome != "needs_action" or signatures(result):
         return ""
-    why = list(dict.fromkeys(r.check_result.limit_reason() for _label, r in limited if r.check_result is not None))
+    held = [r.check_result for _label, r in limited if r.check_result is not None]
+    why = list(dict.fromkeys(check.limit_reason() for check in held))
     one = len(limited) == 1
+    because: list[str] = []
+    if any(check.rate_limited for check in held):
+        because.append(f"that is the app's rate limit on the replay, not the change. {PAUSE_ADVICE}")
+    if any(check.signed_out for check in held):
+        because.append(f"the app ended the replay's session, and nothing was seen of what the check is about. {SIGNED_OUT_ADVICE}")
     return (
         f"{len(limited)} check{'' if one else 's'} could not be checked: {'; '.join(why)} ({', '.join(label for label, _r in limited)}). "
-        f"No repair turn was sent for {'it' if one else 'them'}: that is the app's rate limit on the replay, not the change. {PAUSE_ADVICE}"
+        f"No repair turn was sent for {'it' if one else 'them'}: {' Also: '.join(because)}"
     )
 
 

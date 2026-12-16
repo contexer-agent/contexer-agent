@@ -157,7 +157,7 @@ def repair_prompt(
     if failing:
         observed = "\n\n".join(_bundle(cid, r, said) for cid, r in failing)
         parts.append(f"{len(failing)} check(s) did not pass:\n\n" + untrusted("browser", observed))
-    limited = rate_limited_note(result)
+    limited = not_checked_note(result)
     if limited:
         parts.append(limited)
     passing = [r.criterion_id for o in result.contracts for r in _results(o.verification) if r.verdict == "verified"]
@@ -185,7 +185,7 @@ def repair_prompt(
 def failure_report(result: RunResult) -> str:
     """The checks that did not pass, with what the browser saw. It quotes the app, so callers treat it as untrusted."""
     said: dict[str, str] = {}
-    limited = rate_limited_note(result, quote=False)
+    limited = not_checked_note(result, quote=False)
     return "\n\n".join([*(_bundle(cid, r, said) for cid, r in _failing(result)), *([limited] if limited else [])])
 
 
@@ -231,23 +231,36 @@ def _failing(result: RunResult) -> list[tuple[str, CriterionResult]]:
     return out
 
 
-def rate_limited_note(result: RunResult, *, quote: bool = True) -> str:
-    """What a coding agent and Triage are told about the checks the app's rate limit stopped; '' with none.
+def not_checked_note(result: RunResult, *, quote: bool = True) -> str:
+    """What a coding agent and Triage are told about the checks the app stopped; '' with none.
 
     Written here, from what the runner recorded: the page such a check ended on is the app's sign-in page,
     and showing it sent a coding agent to repair a login flow nobody broke (#283). The paths of the requests
     are the app's own text, so they are quoted as data (``quote``; off where the caller quotes the whole).
+    A check the app signed out with no 429, also after a new sign-in, is named apart (#290).
     """
+
+    def seen(rows: list[tuple[str, CriterionResult]]) -> str:
+        said = "\n".join(f"[{label}] {r.check_result.limit_reason() if r.check_result is not None else ''}" for label, r in rows)
+        return untrusted("browser", said) if quote else said
+
     limited = result.rate_limited()
-    if not limited:
-        return ""
-    seen = "\n".join(f"[{label}] {r.check_result.limit_reason() if r.check_result is not None else ''}" for label, r in limited)
-    return (
-        f"{len(limited)} check(s) could not be checked: the app answered HTTP 429 (too many requests) to the "
-        "replay's own requests. That is the app's rate limit on the replay. It says nothing about your changes: "
-        "these are not failures and not regressions. Do not change the sign-in, the session handling, the rate "
-        "limit or anything else for them:\n" + (untrusted("browser", seen) if quote else seen)
-    )
+    signed_out = [(label, r) for label, r in result.not_checked() if label not in {name for name, _r in limited}]
+    parts: list[str] = []
+    if limited:
+        parts.append(
+            f"{len(limited)} check(s) could not be checked: the app answered HTTP 429 (too many requests) to the "
+            "replay's own requests. That is the app's rate limit on the replay. It says nothing about your changes: "
+            "these are not failures and not regressions. Do not change the sign-in, the session handling, the rate "
+            "limit or anything else for them:\n" + seen(limited)
+        )
+    if signed_out:
+        parts.append(
+            f"{len(signed_out)} check(s) could not be checked: the app had signed the replay out, and each ended on "
+            "the app's sign-in page. Nothing was seen of what they check, so these are not failures and not regressions. "
+            "Change nothing for them, unless your changes touch sign-in or how a session is kept:\n" + seen(signed_out)
+        )
+    return "\n\n".join(parts)
 
 
 def _bundle(contract_id: str, result: CriterionResult, said: dict[str, str]) -> str:

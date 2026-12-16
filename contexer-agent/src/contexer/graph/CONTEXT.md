@@ -41,7 +41,7 @@ every node. Group: Runs (`docs/decisions/0004-where-code-lives.md`).
   back, and the tamper guard looks at them first; any doubt means the turn starts again, and a line says so.
 - Every replay reads `contexer.toml` as the guard keeps it (`RunContext.config`), never from the disk; a change
   `finalize` finds ends the run as `tampered`.
-- A check the app's rate limit stopped is no regression and gets no repair (`facts.py: only_rate_limited`).
+- A check the app stopped (429, signed out) is no regression and gets no repair (`facts.py: only_not_checked`).
 - State is plain data. A live object goes in `RunContext`, never in the state.
 - Past about 600 lines a file is split along the seam its tests use (decision 0004, rule 3).
 

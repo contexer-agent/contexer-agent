@@ -31,7 +31,7 @@ Replays checks in a real browser and holds the check language. Group: Proof
 
 - The vocabulary is small and closed. A step or expectation outside it fails validation; it is never half-run.
 - A verdict comes from the running app. A step that could not run says "not found", never "broken".
-- A check failing on the app's own 429s is replayed after `Retry-After`, then unverified, never refuted.
+- A check the app's 429s or a lost session stopped is replayed once (a wait, a new sign-in), then unverified.
 - Secrets are `${NAME}` values, expanded only when a step runs and redacted from every result. A name must be
   allowed (`allow_secret_names`) before a check may use it.
 - A result is masked where it is made (`CheckRunner.masker`): the `[auth]` values in `secrets`, the known keys,

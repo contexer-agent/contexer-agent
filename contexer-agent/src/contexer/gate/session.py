@@ -50,6 +50,10 @@ SIGN_IN_TRIES = 3
 SIGN_IN_RETRY_SCALE = DEV_SERVER_TIMEOUT_SCALE
 # Seconds between two tries.
 SIGN_IN_RETRY_PAUSE = 2.0
+# How often one replay (one session) signs in again after the app ended its session in the middle of the
+# checks (#290). The first sign-in of the session worked with these steps, so a new one is not a guess at a
+# password; still, one that fails is the last, and a check asks for one once.
+SIGN_IN_AGAIN_MAX = 2
 DEV_SERVER_LOAD_TIMEOUT = 60.0
 
 # Who watches a replay: told the contract's id with each thing the runner reports.
@@ -137,6 +141,12 @@ class VerificationSession:
         self.sign_in_tries = 1
         self.sign_in_tried = 0
         self._signed_in_state: dict[str, Any] | None = None
+        # How often this replay signed in again because the app had ended the session, and whether one of
+        # those failed (then none is made after it). The runner is told how once the first sign-in worked.
+        self.signed_in_again = 0
+        self._sign_in_again_failed = False
+        self.verifier.runner.sign_in_page = ""
+        self.verifier.runner.sign_in_again = None
         # Where the replay's time went besides the checks, kept with its result (DX-11).
         self.reset_seconds = 0.0
         self.sign_in_seconds = 0.0
@@ -169,6 +179,10 @@ class VerificationSession:
                             timeout_scale=SIGN_IN_RETRY_SCALE if again else 1.0,
                             quiet_first=again,
                         )
+                        # From here a check that ends on this address was signed out, and may be replayed after
+                        # a new sign-in (verification/runner.py: on_sign_in_page, _replay_signed_out).
+                        self.verifier.runner.sign_in_page = self.auth.url
+                        self.verifier.runner.sign_in_again = partial(self.sign_in_again, app)
                         return self._signed_in_state
                     except SignInError as exc:
                         problem = str(exc)
@@ -180,6 +194,32 @@ class VerificationSession:
                 return None
             finally:
                 self.sign_in_seconds += time.monotonic() - started
+        return self._signed_in_state
+
+    async def sign_in_again(self, app: RunningApp, used: dict[str, Any]) -> dict[str, Any] | None:
+        """A new signed-in state for a check that ended on the sign-in page with ``used``; None when none is made (#290).
+
+        A caller still holding an older state than this session's is given the newer one, with no sign-in.
+        Otherwise the ``[auth]`` steps are run once more, at most ``SIGN_IN_AGAIN_MAX`` times in this session
+        and never after one of those failed: a sign-in that stopped working is not typed again. What a failed
+        one said is not kept, here or in a log. The session's first sign-in stands either way
+        (``sign_in_error`` stays unset), and the checks go on with what they have.
+        """
+        if self.auth is None or self._signed_in_state is None:
+            return None
+        if used is not self._signed_in_state:
+            return self._signed_in_state
+        if self._sign_in_again_failed or self.signed_in_again >= SIGN_IN_AGAIN_MAX:
+            return None
+        self.signed_in_again += 1
+        started = time.monotonic()
+        try:
+            self._signed_in_state = await self.verifier.runner.sign_in(app.url, self.auth.url, self.auth.as_check())
+        except Exception:  # noqa: BLE001 - a SignInError, a browser that closed: either way no new sign-in
+            self._sign_in_again_failed = True
+            return None
+        finally:
+            self.sign_in_seconds += time.monotonic() - started
         return self._signed_in_state
 
     async def observe(self, app: RunningApp) -> BrowserObservation:
@@ -350,7 +390,8 @@ class VerificationSession:
             for contract in contracts:
                 extra: dict[str, Any] = {"artifacts_dir": self.run.checks_dir(contract.id)}
                 if state is not None:
-                    extra["storage_state"] = state
+                    # The newest sign-in: a check of an earlier contract may have had to sign in again (#290).
+                    extra["storage_state"] = self._signed_in_state or state
                 if before_each is not None:
                     extra["before_each"] = before_each
                 if app.kind == "dev":
