@@ -357,7 +357,10 @@ before and after at 120 characters each.
   Close means, compared in code with no model: the same role, or a name,
   label, placeholder, test id or visible text that is the wanted name but
   for case and spacing, contains it or is contained in it, is spelt nearly
-  like it, or shares a word with it. An element that is there and not shown
+  like it, or shares a word with it. For a missing placeholder or label
+  the page's fields (textbox, searchbox, combobox, spinbutton) are named
+  first, also one called nothing like it, because a field is what such a
+  step acts on (#287). An element that is there and not shown
   says `(not visible)`. The line is in the check's evidence (`result.json`,
   `report.html`, `verify`), under a draft's replay before approval, in
   `contexer runs show` for the last attempt, and in the repair prompt. It
@@ -1145,6 +1148,28 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   (`Contract.nothing_tests_the_goal`). `contexer test`, `contexer
   contract draft` and a run with no model for its own agents apply the
   same rule in their own words.
+- **A draft that names what the page does not have is drafted once
+  more** (#287, `gate/redraft.py`). `contexer contract draft`, and
+  `contexer run` when it has no model for its own agents, try a draft on
+  the app before anybody approves it. A step of that replay that could
+  not find its target goes back to the drafting model, once
+  (`MAX_REDRAFTS`), with the step in the check's words and the line of
+  near matches as data from the page. An expectation that found nothing
+  does not go back, nor a step on something the goal names: both may be
+  what the goal adds. Code decides the rest. A correction is used only
+  when it is the same check with other targets (`renames_only`): the
+  same steps with the same values, the same expectations, an
+  expectation's target changed only where a step's was. The redraft is
+  replayed, and kept only when fewer of its steps could not find their
+  target; otherwise the first draft and its replay stand. One line above
+  the replay says which: `Redrafted once: 4 steps named what the page
+  does not have. The redraft is kept: every step found its target.` or
+  `The redraft did not help (...), so the first draft is kept and shown
+  as it was tried.` No model is asked whether anything passed. Not
+  redrafted: a goal from an issue (its steps are not replayed again
+  before a person approved them), and the Intent agent's draft in
+  `contexer run` and `contexer issue draft`, which is not replayed
+  before approval; there the `flag:` below says it.
 - **A check that cannot fail is flagged.** Code reads every check
   (`contract/lint.py: check_flags`) for three shapes. It only reads back
   what its own last `fill` or `select` on that control gave. Its steps
@@ -1182,7 +1207,22 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   of the check clicks anything. A page read whole with no select on it, a
   text the page also shows elsewhere, and an option of a list the page
   draws itself (`listbox`) get no flag. The flag ends with the count that
-  does say it. The flag is a
+  does say it. An `order` read from one element cannot pass either
+  (#288), because an order of fewer than two items fails by rule: a
+  `text` target names one item of the list and is said as certain, with
+  or without a page; a test id the page the draft read has exactly once
+  is said as `unless the change makes it one for each item`. The flag
+  names what to target: a test id or a role that each item has. An
+  `order` over a role, or over a test id the page has several times or
+  not yet, gets no flag. And one flag is for a step that cannot run
+  (#287): its target is a placeholder, a label or a test id that is on
+  no page the draft read and that the goal does not name. A placeholder
+  or a label is looked for anywhere in what was read, as a part of a
+  line and whatever its case, the way the browser matches it. It is said
+  only where the pages were read whole, once for each target, and as
+  `unless an earlier step of this check opens it` after a step that
+  clicks, presses, selects or opens an address. A role or a text target
+  is left to the replay. The flag is a
   `flag:` line under the check in `contexer contract draft`, in the
   approval prompt of `contexer run` (and counted above its question) and
   in `contexer contract approve`. It does not block: a person decides.

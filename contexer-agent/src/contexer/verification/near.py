@@ -6,7 +6,10 @@ page was there to be read; the person had to open its source to find the field.
 
 The closest elements are found in code, with no model: the same role, or a name, label, placeholder, test id
 or visible text that is the wanted name but for case and spacing, contains it, is contained in it, is nearly
-spelt like it, or shares a word with it. What comes back is text from the page, so it is data: one line
+spelt like it, or shares a word with it. For a missing placeholder or label the page's fields (textbox, searchbox,
+combobox, spinbutton) come first, also one called nothing like it: seen live, three elements that shared a
+word with ``placeholder "Search opportunities"`` were named and the page's one search field was not (#287).
+What comes back is text from the page, so it is data: one line
 each, cut to ``MAX_NAME_CHARS``, at most ``MAX_CANDIDATES``, and masked with the rest of the result
 (``CheckResult.masked``).
 """
@@ -36,6 +39,8 @@ MAX_ELEMENTS = 400
 _COMPARED_CHARS = 200
 
 _SAME_ROLE = 20  # the same role and an unrelated name: the weakest thing that still counts as close
+# What a step on a placeholder or a label acts on. Such a target that is missing is compared with these first (#287).
+_FIELD_ROLES = frozenset({"textbox", "searchbox", "combobox", "spinbutton"})
 _KINDS = ("name", "label", "placeholder", "testid", "text")
 _PHRASE = {"name": '"{}"', "label": 'labelled "{}"', "placeholder": 'with placeholder "{}"', "testid": 'with test id "{}"', "text": 'with text "{}"'}
 
@@ -198,7 +203,8 @@ def not_found(target: Locator, elements: Sequence[Mapping[str, Any]]) -> str:
 def closest(target: Locator, elements: Sequence[Mapping[str, Any]]) -> list[str]:
     """The elements closest to ``target``, best first, each as one short phrase; at most ``MAX_CANDIDATES``."""
     wanted = target.name or target.text or target.label or target.placeholder or target.test_id or ""
-    ranked: list[tuple[int, int, str]] = []
+    a_field = bool(target.placeholder or target.label)  # then the page's fields come first, whatever they are called
+    ranked: list[tuple[bool, int, int, str]] = []
     for position, element in enumerate(elements[:MAX_ELEMENTS]):
         role = _text(element.get("role"))
         best_kind, best = "", 0
@@ -206,8 +212,8 @@ def closest(target: Locator, elements: Sequence[Mapping[str, Any]]) -> list[str]
             score = _likeness(wanted, _text(element.get(kind)))
             if score > best:
                 best_kind, best = kind, score
-        same_role = bool(target.role) and role == target.role
-        if same_role:
+        field = a_field and role in _FIELD_ROLES
+        if field or (bool(target.role) and role == target.role):
             best = best + 15 if best else _SAME_ROLE
         if best < _SAME_ROLE:
             continue
@@ -219,9 +225,9 @@ def closest(target: Locator, elements: Sequence[Mapping[str, Any]]) -> list[str]
         said = f"{_article(what)} {_one_line(what, 30)} {_PHRASE[best_kind].format(_one_line(_text(element.get(best_kind)), MAX_NAME_CHARS))}"
         if element.get("visible") is False:
             said += " (not visible)"
-        ranked.append((-best, position, said))
+        ranked.append((not field, -best, position, said))
     out: list[str] = []
-    for _, _, said in sorted(ranked):
+    for _, _, _, said in sorted(ranked):
         if said not in out:
             out.append(said)
     return out[:MAX_CANDIDATES]

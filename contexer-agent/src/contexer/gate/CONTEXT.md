@@ -11,6 +11,7 @@ Turns verdicts into the outcome a merge gate acts on: `pass`, `fail`, `needs_act
 | `definition.py` | `compare_with_base`, `held_for_base`: a pull request's contracts and `contexer.toml` against its base branch; a weakened definition of done is needs action |
 | `models.py` | The result types: `ContractOutcome`, `GateDecision` (`reasons`, `flaky`, `caveats`), `RunResult` (saved as `result.json`) and the report rows |
 | `grounding.py` | `read_goal_pages`, `links_the_goal_names`, `drafted_from`: the pages a draft is grounded on, and saying which |
+| `redraft.py` | `redraft_once`: steps a replay did not find go back to the model once, to rename targets; code keeps the better draft |
 | `session.py` | `VerificationSession`: observe the running app, run each contract, decide. `ResetBeforeEach` puts the data back before each check |
 
 ## Inputs
@@ -24,7 +25,7 @@ Turns verdicts into the outcome a merge gate acts on: `pass`, `fail`, `needs_act
 
 - `cli/gate_cli.py` (`verify`, `replay`) prints the decision and sets the exit code; `github/status.py` posts it.
 - `graph/` decides each attempt of a run with `decide()`; `integrations/` (MCP server, stop hook) read its reasons.
-- `models.py` is a shared data type: `evidence/`, `controller/` and `github/` import it from below (allowed).
+- `models.py` is a shared data type: `evidence/`, `controller/`, `github/` import it from below (allowed).
 
 ## Rules
 
@@ -41,10 +42,10 @@ Turns verdicts into the outcome a merge gate acts on: `pass`, `fail`, `needs_act
 - A flaky check passes or fails by `[gate] flaky` (`decision.py: flaky_policy`). Unset: it passes a run and a
   replay on a person's machine, and fails the merge gate in CI. It is named in `flaky` either way: with a
   caveat where it passes, with a reason where it is what failed the gate (`flaky_fails`).
-- Changing an outcome or an exit code changes every CI that runs the gate: say it in the changelog.
+- Changing an outcome or an exit code changes every CI that runs the gate: a changelog entry.
 
 ## Tests
 
 `tests/test_gate_decision.py`, `tests/test_flaky_in_gate.py`, `tests/test_earlier_flaky.py`,
-`tests/test_github_status.py`, `tests/test_gate_definition.py`, `tests/test_draft_grounding.py`. Reference:
-`docs/architecture.md` (the gate).
+`tests/test_github_status.py`, `tests/test_gate_definition.py`, `tests/test_draft_grounding.py`, `tests/test_redraft.py`.
+Reference: `docs/architecture.md`.

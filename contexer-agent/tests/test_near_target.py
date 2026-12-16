@@ -188,3 +188,51 @@ def test_runs_show_names_the_closest_elements_of_the_last_attempt(tmp_path: Path
     said = " ".join(shown.output.split())
     assert NEAR in said and said.count(NEAR) == 1  # two checks that miss the same target are one line
     assert "add-shows-task" in said and "empty-not-added" in said
+
+
+# -- a missing field is compared with the page's fields first (#287) ---------------------------------------
+#
+# Seen live: `fill field with placeholder "Search opportunities"` said "closest: a p with text "Opportunities"
+# (not visible), a button "Search", a link "Opportunities"". The page's one search field was not among them.
+
+LIVE_PAGE = [
+    {"role": "", "tag": "p", "text": "Opportunities", "visible": False},
+    {"role": "button", "tag": "button", "name": "Search", "visible": True},
+    {"role": "link", "tag": "a", "name": "Opportunities", "visible": True},
+    {"role": "heading", "tag": "h2", "name": "Search opportunities near you", "visible": True},
+    {"role": "textbox", "tag": "input", "placeholder": PLACEHOLDER, "visible": True},
+    {"role": "combobox", "tag": "select", "name": "Sort by", "label": "Sort by", "visible": True},
+]
+SEARCH_FIELD = f'a textbox with placeholder "{PLACEHOLDER}"'
+
+
+def test_a_missing_placeholder_or_label_names_the_fields_of_the_page_first() -> None:
+    for target in (Locator(placeholder="Search opportunities"), Locator(label="Search opportunities")):
+        found = closest(target, LIVE_PAGE)
+        assert found[0] == SEARCH_FIELD, found
+        assert found[1] == 'a combobox "Sort by"'  # a field too, and nothing like the name: after the one that is
+        assert found[2:] == ['a p with text "Opportunities" (not visible)']  # then the rest, ranked as they were
+    # A field with no likeness at all is still what a fill could have meant.
+    assert closest(Locator(placeholder="Keywords"), LIVE_PAGE)[:2] == [SEARCH_FIELD, 'a combobox "Sort by"']
+
+
+def test_any_other_target_is_ranked_as_it_was() -> None:
+    live = ['a p with text "Opportunities" (not visible)', 'a button "Search"', 'a link "Opportunities"']
+    assert closest(Locator(text="Search opportunities"), LIVE_PAGE) == live  # what the live run printed, for a text
+    assert closest(Locator(role="button", name="Search opportunities"), LIVE_PAGE)[0] == 'a button "Search"'
+    assert not any("textbox" in said for said in closest(Locator(test_id="search-opportunities"), LIVE_PAGE))
+
+
+async def test_the_live_case_names_the_search_field(runner: CheckRunner, tmp_path: Path) -> None:
+    page = f"""<!doctype html>
+<html><head><meta charset="utf-8"><title>Opportunities</title><link rel="icon" href="data:,"></head>
+<body>
+  <p hidden>Opportunities</p><button>Search</button><a href="#o">Opportunities</a>
+  <input type="search" placeholder="{PLACEHOLDER}"><button>Search listings</button>
+</body></html>
+"""
+    fill = {"steps": [{"action": "fill", "target": {"placeholder": "Search opportunities"}, "value": "react"}], "expect": [{"kind": "no_errors"}]}
+    with _serve(tmp_path, page) as server:
+        [result] = await runner.run(server.url, [("crit-1", check(fill))])
+    assert result.blocked and result.missing_target == 'field with placeholder "Search opportunities"'
+    assert result.near.startswith('no field with placeholder "Search opportunities" on the page; closest: a searchbox with placeholder "Search role, skill')

@@ -31,6 +31,11 @@ the code passes it; two repair turns were spent finding that out. It is flagged 
 lists the text as an option of a select and shows it nowhere else, and, in words that claim less, when the
 goal calls the text an option or the target is ``role: option`` with no step that could open a list. The
 flag names the form that does say it: a count of the option.
+
+An ``order`` read from one element cannot pass either (#288): seen live, ``text "Zeta Labs" in descending order
+by text``. And a step on a placeholder, a label or a test id that no page the draft read has cannot run
+(#287): seen live, ``fill field with placeholder "Search opportunities"`` on a page whose one field has
+another placeholder, in four of five checks. Both are read from the check and the pages, before any model.
 """
 
 from __future__ import annotations
@@ -50,6 +55,10 @@ NO_PAGE_HAS = "on no page the draft read"
 WRITES_IT = "and the value is a verdict, so a coding agent passes this by writing the attribute, whatever the page shows"
 MAY_BE_WRITTEN = "the value is a verdict, so unless the app already sets it from what it shows, a coding agent passes this by writing the attribute"
 OPTION_CANNOT_PASS = "an option of a select is not visible until the list is open, so this cannot pass; count the option instead"
+ORDER_OVER_ONE_TEXT = "a text names one item and an order of fewer than two items fails, so this cannot pass; target every item of the list instead: a test id or a role that each item has"
+ORDER_OVER_ONE_SEEN = "the draft read one such element, and an order of fewer than two fails; unless the change makes it one for each item, target every item of the list: a test id or a role that each item has"
+STEP_NOT_ON_PAGE = "on no page the draft read and the goal does not name it, so this step cannot run"
+STEP_MAY_NOT_BE_THERE = "on no page the draft read and the goal does not name it; unless an earlier step of this check opens it, this step cannot run"
 OPTION_MAY_NOT_PASS = "if this is an option of a select it is not visible until the list is open, and then this cannot pass; count the option instead"
 
 # A value that says how it went instead of what is there. A compound is one when any of its words is:
@@ -85,9 +94,10 @@ def check_flags(check: Check, description: str = "", *, seen: str | None = None,
     attribute or a test id found in either is not called invented. ``seen`` of None or nothing: not known.
     """
     reads = [e for e in check.expect if e.kind != "no_errors"]
+    absent = _steps_not_seen(check.steps, seen, goal)
     if not reads:
         honest = smoke_check(check) and bool(description.strip()) and about_loading_or_errors(description)
-        return [] if honest else [ONLY_NO_ERRORS]
+        return ([] if honest else [ONLY_NO_ERRORS]) + absent
     back = [e for e in reads if _reads_back(check.steps, e)]
     if len(back) == len(reads):
         flags = [READS_BACK]
@@ -97,7 +107,65 @@ def check_flags(check: Check, description: str = "", *, seen: str | None = None,
         flags = [f'"{e.describe()}" {READS_BACK_ONE}' for e in back]
     flags += [flag for flag in (_states_its_verdict(e, seen, goal) for e in reads) if flag]
     flags += [flag for flag in (_option_not_seen(check.steps, e, seen, goal) for e in reads) if flag]
-    return list(dict.fromkeys(flags))
+    flags += [flag for flag in (_order_over_one(e, seen) for e in reads) if flag]
+    return list(dict.fromkeys(flags + absent))
+
+
+def _order_over_one(expectation: Expectation, seen: str | None) -> str:
+    """The flag for an ``order`` read from one element, which fails by rule; '' for any other.
+
+    A ``text`` target names one item of the list, whatever the page holds: said as certain, with or without a
+    page. A test id the page the draft read has exactly once (the list itself, not its items) is said in
+    words that claim less: the change may make it one for each item. A test id no page has is the goal's to add.
+    """
+    target = expectation.target
+    if expectation.kind != "order" or target is None:
+        return ""
+    if target.text:
+        return f'"{expectation.describe()}": {ORDER_OVER_ONE_TEXT}'
+    pages = (seen or "").strip().lower()
+    if not target.test_id or not pages or _CUT_SHORT in pages:
+        return ""
+    once = pages.count(f'data-testid="{target.test_id}"'.lower()) == 1
+    return f'"{expectation.describe()}": {ORDER_OVER_ONE_SEEN}' if once else ""
+
+
+# A step after which the page may hold what it did not hold when it was read.
+_MAY_OPEN = {"click", "goto", "press", "select", "check", "uncheck", "hover", "upload"}
+
+
+def _steps_not_seen(steps: list[Step], seen: str | None, goal: str) -> list[str]:
+    """A flag for each step target whose placeholder, label or test id is on no page the draft read (#287).
+
+    Only where the pages were read whole: with none, or one cut at its size limit, nothing is said. What the
+    goal names is the goal's to add. A placeholder or a label is looked for anywhere in what was read, as a
+    part of a line and whatever its case, the way the browser matches it; a test id as the page writes it. A
+    role or a text target is found by a name the browser computes, and is left to the replay.
+    Each target once: three steps on one missing field are one flag.
+    """
+    pages = _folded((seen or "").strip())
+    if not pages or _CUT_SHORT in pages:
+        return []
+    said = _folded(goal)
+    flags: list[str] = []
+    told: list[object] = []
+    for position, step in enumerate(steps):
+        target = step.target
+        if target is None or target in told:
+            continue
+        if target.test_id:
+            what, there = "test id", f'data-testid="{target.test_id}"'.lower() in pages or _named(target.test_id, goal)
+        elif target.placeholder or target.label:
+            name = _folded(target.placeholder or target.label or "")
+            what, there = ("placeholder" if target.placeholder else "label"), name in pages or name in said
+        else:
+            continue
+        if there:
+            continue
+        told.append(target)
+        opened = any(earlier.action in _MAY_OPEN for earlier in steps[:position])
+        flags.append(f'"{step.describe()}": the {what} is {STEP_MAY_NOT_BE_THERE if opened else STEP_NOT_ON_PAGE}')
+    return flags
 
 
 def select_options(seen: str) -> list[str]:
