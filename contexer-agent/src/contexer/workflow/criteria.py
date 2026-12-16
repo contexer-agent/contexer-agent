@@ -70,6 +70,9 @@ Expectations (all must hold):
                                              company name": L is the company name in each row, not the whole row). Add
                                              "attribute": "datetime" to compare an attribute instead of the text. It
                                              fails on fewer than two elements. Use it when the goal states an order.
+                                             L matches every item of the list (a test id or a role that each item
+                                             has), never the text of one item: {"text": "Zeta Labs"} is one element,
+                                             so that order cannot pass, and it is flagged to the person who approves.
   {"kind": "text", "target": L, "contains": "1"}
   {"kind": "value", "target": L, "equals": ""}           value of an input
   {"kind": "attribute", "target": L, "attribute": "aria-pressed", "equals": "true"}

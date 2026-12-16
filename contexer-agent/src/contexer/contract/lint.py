@@ -31,6 +31,9 @@ the code passes it; two repair turns were spent finding that out. It is flagged 
 lists the text as an option of a select and shows it nowhere else, and, in words that claim less, when the
 goal calls the text an option or the target is ``role: option`` with no step that could open a list. The
 flag names the form that does say it: a count of the option.
+
+An ``order`` read from one element cannot pass either (#288): seen live, ``text "Zeta Labs" in descending order
+by text``.
 """
 
 from __future__ import annotations
@@ -50,6 +53,8 @@ NO_PAGE_HAS = "on no page the draft read"
 WRITES_IT = "and the value is a verdict, so a coding agent passes this by writing the attribute, whatever the page shows"
 MAY_BE_WRITTEN = "the value is a verdict, so unless the app already sets it from what it shows, a coding agent passes this by writing the attribute"
 OPTION_CANNOT_PASS = "an option of a select is not visible until the list is open, so this cannot pass; count the option instead"
+ORDER_OVER_ONE_TEXT = "a text names one item and an order of fewer than two items fails, so this cannot pass; target every item of the list instead: a test id or a role that each item has"
+ORDER_OVER_ONE_SEEN = "the draft read one such element, and an order of fewer than two fails; unless the change makes it one for each item, target every item of the list: a test id or a role that each item has"
 OPTION_MAY_NOT_PASS = "if this is an option of a select it is not visible until the list is open, and then this cannot pass; count the option instead"
 
 # A value that says how it went instead of what is there. A compound is one when any of its words is:
@@ -97,7 +102,27 @@ def check_flags(check: Check, description: str = "", *, seen: str | None = None,
         flags = [f'"{e.describe()}" {READS_BACK_ONE}' for e in back]
     flags += [flag for flag in (_states_its_verdict(e, seen, goal) for e in reads) if flag]
     flags += [flag for flag in (_option_not_seen(check.steps, e, seen, goal) for e in reads) if flag]
+    flags += [flag for flag in (_order_over_one(e, seen) for e in reads) if flag]
     return list(dict.fromkeys(flags))
+
+
+def _order_over_one(expectation: Expectation, seen: str | None) -> str:
+    """The flag for an ``order`` read from one element, which fails by rule; '' for any other.
+
+    A ``text`` target names one item of the list, whatever the page holds: said as certain, with or without a
+    page. A test id the page the draft read has exactly once (the list itself, not its items) is said in
+    words that claim less: the change may make it one for each item. A test id no page has is the goal's to add.
+    """
+    target = expectation.target
+    if expectation.kind != "order" or target is None:
+        return ""
+    if target.text:
+        return f'"{expectation.describe()}": {ORDER_OVER_ONE_TEXT}'
+    pages = (seen or "").strip().lower()
+    if not target.test_id or not pages or _CUT_SHORT in pages:
+        return ""
+    once = pages.count(f'data-testid="{target.test_id}"'.lower()) == 1
+    return f'"{expectation.describe()}": {ORDER_OVER_ONE_SEEN}' if once else ""
 
 
 def select_options(seen: str) -> list[str]:

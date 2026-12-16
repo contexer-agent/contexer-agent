@@ -1155,7 +1155,14 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   of the check clicks anything. A page read whole with no select on it, a
   text the page also shows elsewhere, and an option of a list the page
   draws itself (`listbox`) get no flag. The flag ends with the count that
-  does say it. The flag is a
+  does say it. An `order` read from one element cannot pass either
+  (#288), because an order of fewer than two items fails by rule: a
+  `text` target names one item of the list and is said as certain, with
+  or without a page; a test id the page the draft read has exactly once
+  is said as `unless the change makes it one for each item`. The flag
+  names what to target: a test id or a role that each item has. An
+  `order` over a role, or over a test id the page has several times or
+  not yet, gets no flag. The flag is a
   `flag:` line under the check in `contexer contract draft`, in the
   approval prompt of `contexer run` (and counted above its question) and
   in `contexer contract approve`. It does not block: a person decides.

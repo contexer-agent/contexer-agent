@@ -29,6 +29,8 @@ from contexer.contract.lint import (
     ONLY_NO_ERRORS,
     OPTION_CANNOT_PASS,
     OPTION_MAY_NOT_PASS,
+    ORDER_OVER_ONE_SEEN,
+    ORDER_OVER_ONE_TEXT,
     READS_BACK,
     READS_BACK_ONE,
     UNDONE,
@@ -523,3 +525,54 @@ def test_the_drafting_models_are_told_how_to_say_a_select_has_an_option() -> Non
         plain = " ".join(told.split())
         assert "An option of a select is never visible" in plain
         assert '{"kind": "count", "target": {"role": "option", "name": "Company Z-A"}, "min": 1}' in plain
+
+
+# -- a check that cannot pass: an order over one item (#288) ----------------------------------------------------
+#
+# Seen in a live draft for "companies sorted Z to A": `text "Zeta Labs" in descending order by text`. A text
+# names one item, and an order of fewer than two items fails by rule, so no change to the code passes it.
+
+ORDER_GOAL = "The company list can be sorted Z to A"
+COMPANY_PAGE = '- list:\n  - listitem: Zeta Labs\n  - listitem: Acme\n- [data-testid="company-list"] text="Zeta Labs Acme"\n- [data-testid="company-name"] text="Zeta Labs"\n- [data-testid="company-name"] text="Acme"'
+
+
+def _order(target: dict[str, Any], **more: Any) -> dict[str, Any]:
+    return {"expect": [{"kind": "order", "target": target, "by": "text", "direction": "descending", **more}]}
+
+
+def test_an_order_over_one_literal_text_is_flagged_and_told_what_to_target() -> None:
+    for seen in (COMPANY_PAGE, None, ""):  # the shape alone says it: no page is needed
+        [flag] = _seen_flags(_order({"text": "Zeta Labs"}), seen, ORDER_GOAL)
+        assert flag.startswith('"text "Zeta Labs" in descending order by text": ')
+        assert ORDER_OVER_ONE_TEXT in flag
+        assert "cannot pass" in flag and "a test id or a role" in flag
+
+
+def test_an_order_over_a_test_id_or_a_role_is_not_flagged() -> None:
+    assert _seen_flags(_order({"test_id": "company-name"}), COMPANY_PAGE, ORDER_GOAL) == []
+    assert _seen_flags(_order({"role": "listitem"}), COMPANY_PAGE, ORDER_GOAL) == []
+    # A test id the page does not have yet is the goal's to add, and one read with no page is not known.
+    assert _seen_flags(_order({"test_id": "company-row"}), COMPANY_PAGE, ORDER_GOAL) == []
+    for seen in (None, ""):
+        assert _seen_flags(_order({"test_id": "company-list"}), seen, ORDER_GOAL) == []
+    # Only an order is about a list: the same text counted or seen is as it was.
+    assert _seen_flags({"expect": [{"kind": "visible", "target": {"text": "Zeta Labs"}}]}, COMPANY_PAGE, ORDER_GOAL) == []
+
+
+def test_an_order_over_a_test_id_the_page_has_once_says_so_in_words_that_claim_less() -> None:
+    [flag] = _seen_flags(_order({"test_id": "company-list"}), COMPANY_PAGE, ORDER_GOAL)
+    assert ORDER_OVER_ONE_SEEN in flag and "cannot pass" not in flag.replace(ORDER_OVER_ONE_SEEN, "")
+    assert '[data-testid="company-list"]' in flag
+    # A page cut at its size limit may hold more of them than were read.
+    assert _seen_flags(_order({"test_id": "company-list"}), COMPANY_PAGE + "\n- ... (truncated)", ORDER_GOAL) == []
+
+
+def test_the_drafting_models_are_told_what_an_order_is_read_from() -> None:
+    """Help for an honest model. The guardrail is the flag above."""
+    from contexer.crew.intent import intent_prompt
+    from contexer.workflow.criteria import CHECK_DSL_GUIDE
+
+    for told in (intent_prompt(), CHECK_DSL_GUIDE):
+        plain = " ".join(told.split())
+        assert "matches every item of the list" in plain and "never the text of one item" in plain
+
