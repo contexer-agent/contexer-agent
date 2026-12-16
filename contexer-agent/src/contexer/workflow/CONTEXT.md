@@ -7,7 +7,7 @@ Turns a goal into acceptance criteria with checks, and describes the project the
 
 | File | What it holds |
 | --- | --- |
-| `criteria.py` | `GoalAnalyzer`: a goal in, criteria with executable checks out, validated against the check language |
+| `criteria.py` | `GoalAnalyzer`: a goal in, criteria with executable checks out, validated against the check language; `correct_targets`, the one turn `gate/redraft.py` asks for |
 | `inspector.py` | `RepositoryInspector`, `RepositoryContext`: files, framework and scripts of the target project |
 | `repomap.py` | `repository_map`: the project's files ranked for a task, with top-level names, in about 1,000 tokens |
 | `app_server.py` | `StaticAppServer`: serves a static project over HTTP, not `file://` |

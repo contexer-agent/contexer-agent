@@ -28,11 +28,11 @@ from contexer.cli import term
 from contexer.cli.gate_cli import (
     compiler_llm,
     headed_refusal,
-    preview_draft,
     print_checklist,
     print_draft_preview,
     print_drafted_by,
     print_drafted_from,
+    try_draft,
     warn_if_weak_draft,
 )
 from contexer.cli.run_approval import (
@@ -935,7 +935,7 @@ def _draft(
                 if seen is not None and grounding.ui_snapshot.strip():
                     seen.append(grounding.ui_snapshot)
                 drafted = await session.compile(goal, analyzer, cid, app.repo_context, origin, ui_snapshot=grounding.ui_snapshot)
-                return drafted, await preview_draft(session, app, drafted)
+                return await try_draft(session, app, analyzer, drafted, grounding.ui_snapshot, origin)
         except AppStartError:
             # nothing runs yet: the checks define the contract
             return await session.compile(goal, analyzer, cid, origin=origin), None
@@ -961,7 +961,7 @@ def _approve(
     if grounded_on is not None:  # None: these checks were not drafted just now
         print_drafted_from(console, grounded_on)
     print_checklist(console, contract, seen=seen)
-    print_draft_preview(console, preview)
+    print_draft_preview(console, preview, analyzer.redraft_line if analyzer else "")
     if analyzer is not None:
         print_drafted_by(console, analyzer)
     warn_if_weak_draft(console, contract, analyzer.last_error if analyzer else None)

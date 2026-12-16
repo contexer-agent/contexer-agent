@@ -1121,6 +1121,28 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   (`Contract.nothing_tests_the_goal`). `contexer test`, `contexer
   contract draft` and a run with no model for its own agents apply the
   same rule in their own words.
+- **A draft that names what the page does not have is drafted once
+  more** (#287, `gate/redraft.py`). `contexer contract draft`, and
+  `contexer run` when it has no model for its own agents, try a draft on
+  the app before anybody approves it. A step of that replay that could
+  not find its target goes back to the drafting model, once
+  (`MAX_REDRAFTS`), with the step in the check's words and the line of
+  near matches as data from the page. An expectation that found nothing
+  does not go back, nor a step on something the goal names: both may be
+  what the goal adds. Code decides the rest. A correction is used only
+  when it is the same check with other targets (`renames_only`): the
+  same steps with the same values, the same expectations, an
+  expectation's target changed only where a step's was. The redraft is
+  replayed, and kept only when fewer of its steps could not find their
+  target; otherwise the first draft and its replay stand. One line above
+  the replay says which: `Redrafted once: 4 steps named what the page
+  does not have. The redraft is kept: every step found its target.` or
+  `The redraft did not help (...), so the first draft is kept and shown
+  as it was tried.` No model is asked whether anything passed. Not
+  redrafted: a goal from an issue (its steps are not replayed again
+  before a person approved them), and the Intent agent's draft in
+  `contexer run` and `contexer issue draft`, which is not replayed
+  before approval; there the `flag:` below says it.
 - **A check that cannot fail is flagged.** Code reads every check
   (`contract/lint.py: check_flags`) for three shapes. It only reads back
   what its own last `fill` or `select` on that control gave. Its steps
