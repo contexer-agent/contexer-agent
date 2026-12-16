@@ -269,6 +269,29 @@ refused, and `--resume --pr` asks for the checks to be approved again.
 
 ### Fixed
 
+- **Contexer's own sign-in failing after a coding turn is not handed to the coding agent (#286).** Seen
+  live: the `[auth]` sign-in timed out twice on a dev server that had just restarted, two repair turns were
+  spent, and the coding agent rewrote the app's sign-in button so the click would land. In `contexer run`,
+  when the baseline signed in with the same steps, a sign-in that fails after a turn is tried up to 3 times,
+  the later tries after the page goes quiet and with longer limits. If it still fails and no changed file
+  names the sign-in (its path, the `[auth]` route, or a name the `[auth]` steps find an element by), the
+  attempt "could not be checked: Contexer could not sign in" and the run ends needs human with no repair
+  turn; when a changed file does, it is a failure the coding agent is shown, as before. The line that read
+  `0 of 0 checks proven` now says why no check ran. A file changed in a repair turn that followed a sign-in
+  failure is a medium note for the person. The rule is on names, so a change that breaks sign-in from a file
+  none of this names ends needs human where a repair could have fixed it.
+- **A draft whose steps name what the page does not have is drafted once more (#287).** Seen live: the same
+  goal drafted twice gave one draft that filled a placeholder the page never had, and it was saved with 4 of
+  5 checks unable to run. `contexer contract draft`, and `contexer run` with no crew model, now give the
+  drafting model one more turn with the steps that found nothing and their near matches, replay the
+  redraft, and keep it only if fewer steps are missed; a "Redrafted once: ..." line says which was kept.
+  The redraft may only rename targets: steps, values and expectations stay. Before any model, a step on a
+  placeholder, label or test id that no page read has gets a `flag:`. Near matches for a missing
+  placeholder or label name the page's fields first. A run with the Intent agent gets the flag, not the
+  redraft.
+- **An `order` over one item is flagged (#288).** `text "Zeta Labs" in descending order` matches one element
+  and an order of fewer than two fails by rule, so it could never pass; it now gets a `flag:` that says so
+  and what to target instead.
 - **A check the app's own rate limit stopped is no longer blamed on the change (#283).** Seen live: 25
   signed-in checks made the app answer `429`, it sent the browser to its sign-in page, and two repair turns
   were spent on a login flow nobody touched. The 429 is recorded with its path and `Retry-After`, and the

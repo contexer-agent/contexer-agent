@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 from collections.abc import Sequence
@@ -70,6 +71,9 @@ Expectations (all must hold):
                                              company name": L is the company name in each row, not the whole row). Add
                                              "attribute": "datetime" to compare an attribute instead of the text. It
                                              fails on fewer than two elements. Use it when the goal states an order.
+                                             L matches every item of the list (a test id or a role that each item
+                                             has), never the text of one item: {"text": "Zeta Labs"} is one element,
+                                             so that order cannot pass, and it is flagged to the person who approves.
   {"kind": "text", "target": L, "contains": "1"}
   {"kind": "value", "target": L, "equals": ""}           value of an input
   {"kind": "attribute", "target": L, "attribute": "aria-pressed", "equals": "true"}
@@ -133,6 +137,8 @@ class GoalAnalyzer:
         self.last_error: str | None = None
         # The model that actually answered: a router or fallback may differ from the one asked for.
         self.drafted_by: str | None = None
+        # What a person is told when the draft was drafted once more after its replay (``gate/redraft.py``); '' when not.
+        self.redraft_line: str = ""
 
     async def analyze(
         self,
@@ -269,6 +275,77 @@ class GoalAnalyzer:
             acceptance_criteria=criteria,
             generated_by="llm",
         )
+
+    async def correct_targets(
+        self,
+        goal: str,
+        missed: Sequence[tuple[str, Check, str, str]],
+        ui_snapshot: str = "",
+        secrets: Sequence[str] = (),
+        origin: str = "",
+    ) -> dict[str, Check]:
+        """One more turn for checks whose step found nothing on the app: criterion id -> the check as the model corrected it.
+
+        ``missed`` is, for each check: its id, the check, the step that found nothing in the check's own words,
+        and the closest elements the page has (``verification/near.py``). That last line is text from the page
+        and goes in as data, like the page itself. What comes back is validated against the check language and
+        is a proposal: whether it is used, and whether it is any better, is decided by the caller in code
+        (``gate/redraft.py``). Raises what the provider raises; a reply that is not the JSON asked for is ``{}``.
+        """
+        assert self.llm_provider is not None
+        page = untrusted("page", ui_snapshot)
+        ui_section = f"Current UI of the running application (ARIA roles and accessible names, test ids, placeholders):\n{page}\n\n" if page else ""
+        listed: list[str] = []
+        for criterion_id, check, step, near in missed:
+            listed += [
+                f"- id: {json.dumps(criterion_id)}",
+                f"  check: {json.dumps(check.model_dump(mode='json', exclude_none=True))}",
+                f"  the step that found nothing: {step}",
+                "  what the page has instead:",
+                untrusted("page", near) or "  (nothing close was found)",
+            ]
+        prompt = (
+            "You are a Senior QA Architect. You drafted browser checks for the goal below. They were tried on the "
+            "running app, and in the checks listed here a step could not find its target: the check names "
+            "something the page does not have.\n\n"
+            f"{UNTRUSTED_RULE}\n\n"
+            f"User Goal: {quoted_goal(goal, origin)}\n\n"
+            f"{ui_section}"
+            "Checks to correct:\n" + "\n".join(listed) + "\n\n"
+            "Return each of these checks with the same id, the same steps and the same expectations, in the same "
+            "order, with the same values. Change only locators: give every step a target that is in the Current UI "
+            "(same role, name, placeholder or test id as listed there), and where an expectation reads the same "
+            "element, the same new locator. Something the goal adds, which is not on the page yet, keeps its name. "
+            "If nothing on the page is what a step means, leave that check out. A program compares what you return "
+            "with the check it replaces, runs it on the app, and keeps it only if more of its steps find their target.\n\n"
+            "Locators (exactly one key; \"name\" only together with \"role\"):\n"
+            '  {"role": "button", "name": "Add to cart"}   {"text": "Free shipping"}   {"label": "Email"}\n'
+            '  {"placeholder": "Search"}   {"test_id": "cart-count"}\n\n'
+            "Respond ONLY with a JSON object:\n"
+            '{"checks": [{"id": "<the same id>", "check": {"steps": [...], "expect": [...]}}, ...]}'
+        )
+        prompt = Masker(secrets).text(prompt)
+        try:
+            response = await asyncio.wait_for(
+                self.llm_provider.generate(prompt=prompt, system_instruction="You are a QA architect. Return ONLY valid JSON."),
+                timeout=self.timeout,
+            )
+        except TimeoutError as exc:
+            raise TimeoutError(f"the model did not answer within {self.timeout:.0f}s") from exc
+        try:
+            data = parse_json_object(response.text, expect_key="checks")
+        except ValueError:
+            return {}
+        asked = {criterion_id for criterion_id, _check, _step, _near in missed}
+        corrected: dict[str, Check] = {}
+        found = data.get("checks")
+        for item in found if isinstance(found, list) else []:
+            if not isinstance(item, dict) or str(item.get("id")) not in asked:
+                continue
+            check = _parse_check(str(item["id"]), item.get("check"))
+            if check is not None:
+                corrected.setdefault(str(item["id"]), check)
+        return corrected
 
     def _dynamic_rule_analysis(self, goal: str) -> GoalAnalysis:
         """Rule-based criteria for when no LLM is available.

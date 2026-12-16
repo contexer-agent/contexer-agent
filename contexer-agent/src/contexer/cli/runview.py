@@ -434,6 +434,10 @@ class RunView:
             parts.append(f"{failed} failed")
         if unchecked:
             parts.append(f"{unchecked} could not be checked")
+        if data.get("no_check_ran"):
+            # "0 of 0 checks proven" with nothing beside it said nothing: the app did not start, or Contexer
+            # could not sign in (#286). The reason is the run's own words, cut to one line where it is made.
+            parts.append(f"[yellow]{escape(str(data['no_check_ran']))}[/]")
         broke = int(data.get("others_failing") or 0)
         # Earlier checks that failed before the run began: not counted, and said on every verdict, a pass too.
         stale = int(data.get("stale") or 0)

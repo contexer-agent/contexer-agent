@@ -18,6 +18,7 @@ import typer
 from rich.console import Console
 
 from contexer.appserver import AppStartError, RunningApp, open_app
+from contexer.browser.tools import sign_in_secrets
 from contexer.cli import term
 from contexer.cli.term import escape
 from contexer.contract import Contract, ContractError, ContractStore
@@ -37,6 +38,7 @@ from contexer.gate.decision import flaky_policy, goal_not_proven, running_in_ci
 from contexer.gate.definition import BaseComparison, compare_with_base, contract_changes, held_for_base
 from contexer.gate.grounding import Grounding, drafted_from, read_goal_pages
 from contexer.gate.models import FlakyPolicy
+from contexer.gate.redraft import redraft_once
 from contexer.gate.session import VerificationSession
 from contexer.integrations.replay import probe as probe_access
 from contexer.llm.base import LLMProvider, same_model
@@ -407,8 +409,31 @@ async def preview_draft(session: VerificationSession, app: RunningApp, contract:
         return None
 
 
-def print_draft_preview(console: Console, result: RunResult | None) -> None:
-    """Facts for the person approving a draft: which checks already pass, fail, or cannot run yet."""
+async def try_draft(
+    session: VerificationSession, app: RunningApp, analyzer: GoalAnalyzer, drafted: Contract, ui_snapshot: str, origin: str = ""
+) -> tuple[Contract, RunResult | None]:
+    """A draft tried on the app as it is, and drafted once more when its steps name what the page does not have (#287).
+
+    The draft that is kept and its replay; which one is kept is decided in ``gate/redraft.py``, by code. What
+    a person is told about it is left on ``analyzer.redraft_line`` for ``print_draft_preview``.
+    """
+    preview = await preview_draft(session, app, drafted)
+
+    async def trial(again: Contract) -> RunResult | None:
+        return await preview_draft(session, app, again)
+
+    tried = await redraft_once(
+        analyzer, drafted, preview, trial, ui_snapshot=ui_snapshot, secrets=sign_in_secrets(session.auth), origin=origin
+    )  # fmt: skip
+    analyzer.redraft_line = tried.line
+    return tried.contract, tried.preview
+
+
+def print_draft_preview(console: Console, result: RunResult | None, redrafted: str = "") -> None:
+    """Facts for the person approving a draft: which checks already pass, fail, or cannot run yet.
+
+    ``redrafted``: the one line that says the draft was drafted once more after its replay, and which was kept.
+    """
     if result is None or result.decision.outcome == "error":
         return
     executed = [
@@ -423,6 +448,8 @@ def print_draft_preview(console: Console, result: RunResult | None) -> None:
     failing = [r for r in executed if r.verdict == "refuted"]
     blocked = [r for r in executed if r.verdict == "unverified"]
     term.section(console, "Tried on the app as it is now", "before any change")
+    if redrafted:  # said first: the counts below are of the draft that was kept
+        console.print(f"  {term.mark('info')} {escape(redrafted)}", highlight=False)
     if passing:
         console.print(
             f"  {term.mark('pass')} {len(passing)} already pass [dim]· they will guard that behaviour from now on: "
@@ -786,7 +813,7 @@ def contract_draft(
                 await session.observe(app)
                 grounding = await read_goal_pages(session, app, goal)  # and the pages the goal names
                 drafted = await session.compile(goal, analyzer, cid, app.repo_context, ui_snapshot=grounding.ui_snapshot)
-                return drafted, await preview_draft(session, app, drafted)
+                return await try_draft(session, app, analyzer, drafted, grounding.ui_snapshot)
         except AppStartError as exc:
             term.note(console, "warn", f"{escape(str(exc))} [dim]Drafting without the live UI.[/]")
             return await session.compile(goal, analyzer, cid), None
@@ -800,7 +827,7 @@ def contract_draft(
     path = store.save(contract)
     print_drafted_from(console, grounding.pages)
     print_checklist(console, contract, seen=grounding.ui_snapshot)
-    print_draft_preview(console, preview)
+    print_draft_preview(console, preview, analyzer.redraft_line)
     print_drafted_by(console, analyzer)
     warn_if_weak_draft(console, contract, analyzer.last_error)
     console.print()

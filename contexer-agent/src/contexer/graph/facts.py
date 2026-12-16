@@ -6,10 +6,12 @@ result) and answers from it, so the nodes stay about what happens next and these
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from contexer.config.project import AuthSettings
 from contexer.contract import Contract
 from contexer.controller.models import Attempt
 from contexer.controller.shared import sig_label, signatures
@@ -388,6 +390,105 @@ def only_rate_limited(result: RunResult) -> str:
         f"{len(limited)} check{'' if one else 's'} could not be checked: {'; '.join(why)} ({', '.join(label for label, _r in limited)}). "
         f"No repair turn was sent for {'it' if one else 'them'}: that is the app's rate limit on the replay, not the change. {PAUSE_ADVICE}"
     )
+
+
+# -- the [auth] sign-in failing after a coding turn (#286) --------------------------------------------------
+
+# In a path with its case, hyphens, underscores and spaces taken out: `sign-in-card.tsx`, `SignInForm.vue`,
+# `app/(auth)/page.tsx`, `lib/session.ts`.
+_SIGN_IN_WORDS = ("signin", "login", "logon", "auth", "session")
+# A name the sign-in steps use is looked for in the changed lines only from this length: "Go" is in every file.
+_MIN_SIGN_IN_NAME = 4
+
+
+def _squashed(text: str) -> str:
+    return re.sub(r"[-_\s]", "", text.lower())
+
+
+def _changed_lines(diff: str) -> dict[str, list[str]]:
+    """The lines a unified diff adds and removes, by file."""
+    lines: dict[str, list[str]] = {}
+    path = ""
+    for line in diff.splitlines():
+        if line.startswith("diff --git "):
+            path = line.split(" b/", 1)[-1] if " b/" in line else ""
+        elif line.startswith(("+++", "---")):
+            continue
+        elif path and line[:1] in ("+", "-"):
+            lines.setdefault(path, []).append(line[1:])
+    return lines
+
+
+def sign_in_files(changed: Sequence[str], diff: str, auth: AuthSettings) -> list[str]:
+    """The files of ``changed`` that name the sign-in, in their order: the rule for "the change touched sign-in".
+
+    Nothing in Contexer maps a route to the files it loads, so this is a rule on names, and it is all of it:
+
+    * the path, without case, hyphens, underscores and spaces, has one of ``_SIGN_IN_WORDS`` in it;
+    * a folder or the file's own name is a segment of the ``[auth] url`` path (``/members/enter``: ``members``
+      or ``enter``), three characters or longer;
+    * a line the change added or removed in the file (``diff``) has a name the sign-in steps or expectations
+      find an element by (role name, text, label, placeholder, test id), four characters or longer, any case.
+
+    What the steps type is never looked for. A change that breaks the sign-in from a file none of these names
+    (a shared layout, a database helper) is not found: the attempt then could not be checked, and a person is told.
+    """
+    segments = {_squashed(part.rsplit(".", 1)[0]) for part in auth.url.split("?")[0].split("/")}
+    segments = {part for part in segments if len(part) >= 3}
+    targets = [step.target for step in auth.steps] + [exp.target for exp in auth.expect]
+    names = {
+        value.strip().lower()
+        for target in targets
+        if target is not None
+        for value in (target.name, target.text, target.label, target.placeholder, target.test_id)
+        if value and len(value.strip()) >= _MIN_SIGN_IN_NAME
+    }
+    lines = _changed_lines(diff)
+    found: list[str] = []
+    for path in changed:
+        squashed = _squashed(path)
+        parts = {part.rsplit(".", 1)[0] for part in squashed.split("/")} | set(squashed.split("/"))
+        touched = "\n".join(lines.get(path, [])).lower()
+        if any(word in squashed for word in _SIGN_IN_WORDS) or parts & segments or any(name in touched for name in names):
+            found.append(path)
+    return found
+
+
+def could_not_sign_in(result: RunResult, *, signed_in_before: bool) -> str:
+    """Why no repair is asked, when Contexer's own sign-in is all that kept ``result`` from being checked; else ''.
+
+    Seen on a live run (#286): the click on "Sign In" timed out on a dev server that had just restarted, two
+    repair turns carried that error, and in the third the coding agent rewrote the app's sign-in card for the
+    harness's sake. ``signed_in_before``: the same steps signed in before the first turn. When they did, and
+    the change touched no file that names the sign-in (``sign_in_files``), nothing says the change broke it:
+    the attempt could not be checked. Otherwise it is a failure the coding agent is shown, as before.
+    """
+    if not result.sign_in_failed or not signed_in_before or result.sign_in_touched:
+        return ""
+    tries = f"{result.sign_in_tries} tries" if result.sign_in_tries > 1 else "1 try"
+    return (
+        f"Could not be checked: Contexer could not sign in with the [auth] flow in contexer.toml ({tries}): {result.sign_in_failed}. "
+        "The same steps signed in before the first turn, and the change touched no file that names the sign-in, so this is "
+        "not held against the change. No repair turn was sent for it. Look at sign-in.jpg in the attempt's folder, then run "
+        "again; if the change did break the sign-in, it did so from a file whose path and changed lines do not name it."
+    )
+
+
+_NO_CHECK_CHARS = 200
+
+
+def no_check_ran(result: RunResult) -> str:
+    """What the terminal says beside "0 of 0 checks proven": why no check ran, on one line; '' when one did."""
+    if result.decision.total or result.decision.outcome == "pass":
+        return ""
+    if result.sign_in_failed:
+        tries = f" ({result.sign_in_tries} tries)" if result.sign_in_tries > 1 else ""
+        why = f"Contexer could not sign in{tries}: {result.sign_in_failed}"
+    else:
+        why = result.decision.reasons[0] if result.decision.reasons else ""
+    flat = " ".join(why.split())
+    return f"no check ran: {flat[:_NO_CHECK_CHARS].rstrip()}{'...' if len(flat) > _NO_CHECK_CHARS else ''}" if flat else ""
+
 
 
 def _passing(result: RunResult) -> list[str]:

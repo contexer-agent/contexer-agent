@@ -33,7 +33,14 @@ from contexer.appserver import AppStartError, ServiceStartError, open_app
 from contexer.appserver.reset import starting_data
 from contexer.checkpoint.outside import changed as changed_outside
 from contexer.checkpoint.outside import fingerprint, outside_line
-from contexer.config.project import CONFIG_FILE, ProjectConfigError, dependency_lookup, load_project_config, prove_notes
+from contexer.config.project import (
+    CONFIG_FILE,
+    AuthSettings,
+    ProjectConfigError,
+    dependency_lookup,
+    load_project_config,
+    prove_notes,
+)
 from contexer.contract import Contract
 from contexer.contract.coverage import observes_nothing
 from contexer.contract.lint import contract_flags, flagged_lines
@@ -80,6 +87,7 @@ from contexer.crew.reviewer import (
     review,
     review_repair_prompt,
     settle_proofs,
+    sign_in_repair_notes,
 )
 from contexer.crew.session_cost import session_choice
 from contexer.crew.transcript import Masker
@@ -90,7 +98,7 @@ from contexer.evidence.rundir import PROMPT_FILE, RunDir, write_whole
 from contexer.gate.decision import decide
 from contexer.gate.grounding import Grounding, read_goal_pages
 from contexer.gate.models import ContractOutcome, GateDecision, RunResult
-from contexer.gate.session import VerificationSession
+from contexer.gate.session import SIGN_IN_TRIES, VerificationSession
 from contexer.graph.baseline_reuse import baseline_key, find_reusable, keep_for_reuse
 from contexer.graph.context import CutOffTurn, RunContext
 from contexer.graph.cut_off import TurnSession, continue_turn, continued_prompt, forget_turn, say_put_back
@@ -112,10 +120,13 @@ from contexer.graph.facts import (
     _used,
     already_failing_line,
     baseline_checks,
+    could_not_sign_in,
     escalation_due,
     never_seen,
+    no_check_ran,
     only_rate_limited,
     session_cost,
+    sign_in_files,
     with_phase,
 )
 from contexer.graph.routing import settle
@@ -507,7 +518,9 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         turn = turn.model_copy(update={"first_call": turn.first_call or told.calls.first, "last_call": turn.last_call or told.calls.last})
         cost += lost + (turn.cost_usd or 0.0)
         ctx.spent(cost)  # so the agents that run next see it
-        kept = {"session_totals": {**(state.get("session_totals") or {}), **totals.saved()}} if totals is not None else {}
+        kept: dict[str, Any] = {"session_totals": {**(state.get("session_totals") or {}), **totals.saved()}} if totals is not None else {}
+        if ctx.signed_in_before:
+            kept["signed_in_before"] = True  # asked before the first turn, in this process (`_sign_in_problem`)
         return {
             "n": n,
             "turn": turn.model_dump(mode="json"),
@@ -663,9 +676,20 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             ctx.event("phase", f"Attempt {n}: proving {proving} checks in Chromium", n=n, proving=proving, actor="chromium")
             log_from = _log_size(ctx.run.server_log)
             session = VerificationSession(ctx.project, folder, verifier=Verifier(llm_provider=None, runner=ctx.runner), config=ctx.config())
+            # The same steps signed in before the first turn: a sign-in that fails now is tried again first (#286).
+            signed_in_before = bool(state.get("signed_in_before"))
+            session.sign_in_tries = SIGN_IN_TRIES if signed_in_before else 1
             result = await session.verify(
                 ctx.app, _without(contracts, set(carried)), judged_policy=ctx.settings.judged_policy, on_check=_replay_watcher(ctx)
             )
+            if result.sign_in_tries > 1 and not result.sign_in_failed:
+                ctx.event(
+                    "strategy",
+                    f"Attempt {n}: signed in on try {result.sign_in_tries} (at most {SIGN_IN_TRIES} are made). The sign-in page "
+                    "was not ready at first; later tries wait for it to go quiet and give each step longer.",
+                )
+            if result.sign_in_failed and signed_in_before and session.auth is not None:
+                _judge_sign_in(ctx, state, result, session.auth)
             if result.contracts:
                 _put_back(result, contracts, carried)
             if stale and result.contracts:
@@ -703,6 +727,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             result.decision.unverified,
         )
         attempt.score = score(result, contract.id)
+        attempt.could_not_sign_in = bool(result.sign_in_failed)
         sigs = signatures(result)
         attempt.signatures = sorted(sigs)
         ctx.event(
@@ -721,6 +746,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             reset_seconds=result.reset_seconds,
             sign_in_seconds=result.sign_in_seconds,
             total=result.decision.total,  # what `verified` is out of, as the report and `runs show` count it
+            no_check_ran=no_check_ran(result),  # why, beside "0 of 0 checks proven" (#286)
         )
         updates: dict[str, Any] = {"elapsed": ctx.elapsed()}
 
@@ -779,10 +805,15 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             stalled=stalled,
         )
         limited = only_rate_limited(result)
+        no_sign_in = could_not_sign_in(result, signed_in_before=bool(state.get("signed_in_before")))
         if limited:
             # All that is left is what the app's rate limit stopped: a repair turn has nothing to repair (#283).
             ctx.event("strategy", limited)
             updates.update(terminal="needs_human", reason=limited)
+        elif no_sign_in:
+            # Contexer's own sign-in failed on a change that did not touch it: nothing for a coding agent to fix (#286).
+            ctx.event("strategy", no_sign_in)
+            updates.update(terminal="needs_human", reason=no_sign_in)
         elif n > ctx.settings.max_repair_rounds:
             only_unverified = result.decision.refuted == 0 and result.decision.outcome == "needs_action"
             updates.update(
@@ -876,6 +907,15 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             updates["agents"] = _used(state, "reviewer", found, _cost(ctx, found))
             if found.status != "ok":
                 ctx.event("strategy", f"The Reviewer did not finish ({found.error or found.status}); the notes are what a program found.")
+        # What a repair turn changed that was sent because Contexer could not sign in: for a person to read (#286).
+        attempts_so_far = _attempts(state)
+        sign_in_repairs = {
+            after.n: after.changed_files
+            for before, after in zip(attempts_so_far, attempts_so_far[1:], strict=False)
+            if before.could_not_sign_in and after.reverted_to is None
+        }
+        if sign_in_repairs:
+            found.notes = [*found.notes, *sign_in_repair_notes(sign_in_repairs, ctx.shadow.changed_paths(snapshots["0"], passed))]
         updates["review"] = [note.model_dump(mode="json") for note in found.notes]
         # Kept, not only shown to the Reviewer: how each of the project's commands ended. What it printed stays
         # out (a failing or unfinished command's last lines are in its note); for one that was not run it is why.
@@ -1433,12 +1473,38 @@ async def _sign_in_problem(ctx: RunContext) -> str | None:
         return None
     await session.signed_in_state(ctx.app)
     if session.sign_in_error is None:
+        ctx.signed_in_before = True
         return None
     return (
         f"Could not sign in with the [auth] flow in contexer.toml: {session.sign_in_error}. Nothing was built and "
         "nothing was spent on the coding agent. Fix the [auth] steps or the test account, then run again "
         "(what the browser showed: sign-in.jpg in the run folder)."
     )
+
+
+def _judge_sign_in(ctx: RunContext, state: LoopState, result: RunResult, auth: AuthSettings) -> None:
+    """Say on ``result`` whether its failed sign-in is held against the change: by the files the change touched.
+
+    The change is everything since the project as it was found, where the same steps signed in. When it
+    touched a file that names the sign-in (``facts.py: sign_in_files``) the result stays the error the coding
+    agent is shown, with those files named. When it touched none, the attempt could not be checked: the
+    decision says so as needs action, and ``score`` ends the run with no repair turn.
+    """
+    snapshots = state.get("snapshots", {})
+    before, now = snapshots.get("0"), snapshots.get(str(state["n"]))
+    if before is None or now is None:
+        return  # nothing to compare: it stays a failure, as before
+    changed = ctx.shadow.changed_paths(before, now)
+    result.sign_in_touched = sign_in_files(changed, ctx.shadow.diff(before, now), auth)
+    reason = could_not_sign_in(result, signed_in_before=True)
+    if reason:
+        result.decision = GateDecision(outcome="needs_action", reasons=[reason])
+    elif result.decision.reasons:
+        shown = ", ".join(result.sign_in_touched[:5]) + (f" and {len(result.sign_in_touched) - 5} more" if len(result.sign_in_touched) > 5 else "")
+        result.decision.reasons[0] += (
+            f" The same steps signed in before the first turn, and the change touched what names the sign-in ({shown}), "
+            "so this counts against the change."
+        )
 
 
 async def _grounding(ctx: RunContext, goal: str = "") -> Grounding:
