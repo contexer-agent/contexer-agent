@@ -42,6 +42,14 @@ from contexer.workflow.inspector import RepositoryContext
 # A dev server compiles each page and API route the first time it is hit, which
 # on a cold start or a busy machine takes seconds; static files answer at once.
 DEV_SERVER_TIMEOUT_SCALE = 2.5
+# How often the [auth] sign-in is tried, at most, where the same steps are known to have worked on this app:
+# a run's replay after a coding turn (#286). Every other sign-in is tried once: a wrong password typed three
+# times can lock the test account. A later try waits for the page to go quiet first and gives every step
+# SIGN_IN_RETRY_SCALE times as long: a dev server that just restarted is still compiling the page.
+SIGN_IN_TRIES = 3
+SIGN_IN_RETRY_SCALE = DEV_SERVER_TIMEOUT_SCALE
+# Seconds between two tries.
+SIGN_IN_RETRY_PAUSE = 2.0
 DEV_SERVER_LOAD_TIMEOUT = 60.0
 
 # Who watches a replay: told the contract's id with each thing the runner reports.
@@ -124,6 +132,10 @@ class VerificationSession:
         self._started_at = utc_now()
         self.load: BrowserObservation | None = None
         self.sign_in_error: str | None = None
+        # How often the sign-in may be tried (1, or SIGN_IN_TRIES where the caller knows the steps worked
+        # before), and how often it was.
+        self.sign_in_tries = 1
+        self.sign_in_tried = 0
         self._signed_in_state: dict[str, Any] | None = None
         # Where the replay's time went besides the checks, kept with its result (DX-11).
         self.reset_seconds = 0.0
@@ -132,22 +144,39 @@ class VerificationSession:
         self.browser: BrowserUsed | None = None
 
     async def signed_in_state(self, app: RunningApp) -> dict[str, Any] | None:
-        """Sign in once per session; None when there is no [auth] or it failed."""
+        """Sign in once per session; None when there is no [auth] or it failed.
+
+        A sign-in that fails is tried again while ``sign_in_tries`` allows (``SIGN_IN_TRIES``): after a pause,
+        with the page gone quiet and longer limits. ``sign_in_error`` is what the last try said.
+        """
         if self.auth is None or self.sign_in_error is not None:
             return None
         if self._signed_in_state is None:
             started = time.monotonic()
+            problem = ""
             try:
-                self._signed_in_state = await self.verifier.runner.sign_in(
-                    app.url, self.auth.url, self.auth.as_check(), screenshot=self.run.path / "sign-in.jpg"
-                )
-            except SignInError as exc:
-                self.sign_in_error = str(exc)
-                return None
-            except Exception as exc:
-                # The browser closing, a timeout outside a step, a page that will not load: to the run they
-                # are all "could not sign in", and it goes on to say so instead of ending in a traceback.
-                self.sign_in_error = f"{type(exc).__name__}: {clean_error(exc)}"
+                for attempt in range(1, max(1, self.sign_in_tries) + 1):
+                    again = attempt > 1
+                    if again:
+                        await asyncio.sleep(SIGN_IN_RETRY_PAUSE)
+                    self.sign_in_tried = attempt
+                    try:
+                        self._signed_in_state = await self.verifier.runner.sign_in(
+                            app.url,
+                            self.auth.url,
+                            self.auth.as_check(),
+                            screenshot=self.run.path / "sign-in.jpg",
+                            timeout_scale=SIGN_IN_RETRY_SCALE if again else 1.0,
+                            quiet_first=again,
+                        )
+                        return self._signed_in_state
+                    except SignInError as exc:
+                        problem = str(exc)
+                    except Exception as exc:
+                        # The browser closing, a timeout outside a step, a page that will not load: to the run they
+                        # are all "could not sign in", and it goes on to say so instead of ending in a traceback.
+                        problem = f"{type(exc).__name__}: {clean_error(exc)}"
+                self.sign_in_error = problem
                 return None
             finally:
                 self.sign_in_seconds += time.monotonic() - started
@@ -294,15 +323,18 @@ class VerificationSession:
         load = self.load or await self.observe(app)
         outcomes: list[ContractOutcome] = []
         app_error: str | None = None
+        sign_in_failed = ""
         if not load.success:
             # The browser's own call log ("navigating to ..., waiting until ...") says nothing a person can act on.
             why = " ".join(str(load.error or "").split("Call log")[0].split())
             app_error = browser_problem(load.error) or f"Application unreachable at {app.url}: {why}"
         elif self.sign_in_error is not None:
+            tried = f" ({self.sign_in_tried} tries)" if self.sign_in_tried > 1 else ""
             app_error = (
-                f"Could not sign in with the [auth] flow in contexer.toml: {self.sign_in_error}. "
+                f"Could not sign in with the [auth] flow in contexer.toml{tried}: {self.sign_in_error}. "
                 "Check the test credentials and the [auth] steps"
             )
+            sign_in_failed = self.sign_in_error
             if app.kind == "dev":
                 # Seen on a real app: it refused the sign-in because of the address, not the password.
                 app_error += (
@@ -340,7 +372,9 @@ class VerificationSession:
             app_error=app_error,
             flaky=flaky_policy,
         )
-        return self.result(app, outcomes, decision, require_approval=require_approval)
+        result = self.result(app, outcomes, decision, require_approval=require_approval)
+        result.sign_in_failed = sign_in_failed
+        return result
 
     def _replayed(self, contract_id: str, on_check: CheckWatcher | None, progress: ReplayProgress) -> None:
         """Keep which browser replayed the checks, for the result, and pass ``progress`` on with its contract."""
@@ -374,6 +408,7 @@ class VerificationSession:
             error=error,
             reset_seconds=round(self.reset_seconds, 2),
             sign_in_seconds=round(self.sign_in_seconds, 2),
+            sign_in_tries=self.sign_in_tried,
             browser=self.browser,
         )
 
