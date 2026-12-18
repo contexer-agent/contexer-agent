@@ -642,9 +642,21 @@ answers during a check, with the request's path and the `Retry-After` it
 gave. A check that fails with one is not judged on that replay:
 
 - It is replayed once more, alone, after the wait the app asked for: the
-  `Retry-After`, 2 seconds when there was none, at most 30 seconds for one
-  check and 120 seconds for all the checks of one replay together. Past
-  that, a check is replayed again with no wait.
+  `Retry-After`, or 2 seconds when there was none. The wait is the whole of
+  what the app asked for, or none at all: one check waits at most
+  `[checks] rate_limit_wait` (60 seconds unless you set it), and all the
+  checks of one replay wait at most twice that together (120 seconds).
+- If the app asks for longer than that, Contexer does not wait a shorter
+  time and try again, because that replay would be limited too. The check
+  is not replayed, and the result says so at once: `could not be checked:
+  the app limited the replay's requests (429 on /auth/me): the app asked
+  for a wait of 90 s, longer than Contexer waits for one check (60 s)`,
+  with the setting to raise.
+- A limit counts for the account or the address, not for one check. When a
+  check is still limited after its replay, the next check is held for the
+  wait the app then asked for, once, if the replay has that much left; its
+  result says it was held and for how long. The checks after it run as
+  usual.
 - If it passes then, it passed. It is not called flaky; the result says it
   was replayed after a `429` and how long it waited.
 - If the app limits it again, the result is `could not be checked: the app
@@ -662,12 +674,21 @@ gave. A check that fails with one is not judged on that replay:
   `[auth]` sign-in page ([A replay the app signs out](#a-replay-the-app-signs-out)).
 
 To keep a replay under the limit, give it a pause between checks, or raise
-the limit for the test account:
+the limit for the test account. For an app that asks for a long wait, let a
+check wait longer:
 
 ```toml
 [checks]
-pause = 0.5   # seconds before each check after the first; 0 to 60, default 0
+pause = 0.5            # seconds before each check after the first; 0 to 60, default 0
+rate_limit_wait = 90   # seconds one check waits on the app's Retry-After; 0 to 300, default 60
 ```
+
+`rate_limit_wait` is the most one check waits; one replay (all the checks
+of one contract, replayed in one browser) waits at most twice it, so 120
+seconds by default and 600 seconds at the most. `0` means no wait: a
+limited check is said to be so at once. Nothing an app sends makes a replay
+wait longer than that: a `Retry-After` that is not whole seconds or a date
+within a day is read as none, and one above the setting is not waited for.
 
 ### A replay the app signs out
 

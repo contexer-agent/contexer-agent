@@ -25,6 +25,7 @@ Everything is optional; detection fills the gaps. Example::
     [checks]
     network_errors = "own-5xx"   # which requests `no_errors` counts: own-5xx, own-4xx-5xx, off
     pause = 0                    # seconds between checks, for an app that limits requests (0 to 60)
+    rate_limit_wait = 60         # seconds one check waits when the app answers 429 and asks for it (0 to 300)
 
     [agent]
     name = "claude-code"
@@ -53,6 +54,8 @@ from contexer.observer.network import DEFAULT_NETWORK_ERRORS, NetworkErrors
 from contexer.verification.checks import (
     _LOCATOR_KEY_ALIASES,
     DATA_NAME_RULE,
+    RATE_LIMIT_WAIT,
+    RATE_LIMIT_WAIT_LIMIT,
     Check,
     Expectation,
     Locator,
@@ -486,6 +489,7 @@ class ChecksSettings(BaseModel):
     [checks]
     network_errors = "own-4xx-5xx"   # default "own-5xx"; "off" counts no request
     pause = 0.5                      # seconds between checks, 0 to 60; default 0
+    rate_limit_wait = 90             # seconds one check waits on the app's Retry-After, 0 to 300; default 60
 
     [checks.routes]                  # a request of the browser, answered from a fixture file in the project
     "api.search.example" = "tests/fixtures/search.json"          # every request to that host
@@ -506,6 +510,9 @@ class ChecksSettings(BaseModel):
     limit, and the app then answers 429 and may show its sign-in page. A check that happens to is replayed
     after the wait the app asked for and, if it is limited again, is "could not be checked", never a failure
     of the change (``verification/runner.py``). The pause keeps the replay under the limit to begin with.
+
+    ``rate_limit_wait`` is how long one check waits for that, at most; all the checks of one replay wait twice
+    it together. An app that asks for longer is not waited on at all, and the check says what it asked for.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -514,6 +521,8 @@ class ChecksSettings(BaseModel):
     routes: dict[str, str] = Field(default_factory=dict)
     # Seconds to wait before each check after the first. Strict: TOML's `true` is not one second.
     pause: float = Field(default=0.0, ge=0, le=60, strict=True)
+    # Seconds one check waits, at most, on the app's rate limit. The upper bound is the one the runner keeps.
+    rate_limit_wait: float = Field(default=RATE_LIMIT_WAIT, ge=0, le=RATE_LIMIT_WAIT_LIMIT, strict=True, allow_inf_nan=False)
 
     @field_validator("routes")
     @classmethod
