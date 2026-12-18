@@ -409,8 +409,15 @@ before and after at 120 characters each.
   (`CheckResult.rate_limited`, `retry_after`; at most 5 requests a check). A
   check that fails with one is `limited`. `CheckRunner._replay_limited`
   replays it once, alone, after `Retry-After` (`RATE_LIMIT_WAIT_DEFAULT` 2 s
-  with none, `RATE_LIMIT_WAIT_MAX` 30 s a check, `RATE_LIMIT_WAIT_TOTAL`
-  120 s for one call of `run`). The second replay is the result: a pass is a
+  with none). The wait is whole or not given (`runner.py: limit_wait`,
+  #293): it must fit in what one check waits (`[checks] rate_limit_wait`,
+  `RATE_LIMIT_WAIT` 60 s, never above `RATE_LIMIT_WAIT_LIMIT` 300 s) and in
+  what the call of `run` has left (`rate_limit_total`: twice that). When it
+  does not, the first replay stands with `wait_refused`, `wait_limit` and
+  `wait_left` set and there is no second replay: a shorter wait would be
+  limited again. After a check that ends limited, the next one is held for
+  the stated wait, once, from the same total (`CheckResult.held`), so N
+  limited checks never wait more than the total together. The second replay is the result: a pass is a
   pass with `waited` set and is not flaky; limited again is `unverified`
   (`CriterionResult.verdict`) with `limit_line()` as its evidence; a failure
   with no 429 is an ordinary failure. A limited check has no signature
@@ -418,8 +425,16 @@ before and after at 120 characters each.
   no score, is left out of the Diagnoser's failures and is named apart in
   the repair prompt and in Triage's findings (`controller/prompts.py:
   not_checked_note`), in Contexer's words and never the page's. When it is
-  all that keeps an attempt from a pass, `score` ends the run as
-  `needs_human` with no repair turn (`graph/facts.py: only_not_checked`).
+  all that keeps an attempt from a pass, `score` first replays those checks
+  once more on that attempt's files (`graph/nodes.py: _replay_not_checked`,
+  `NOT_CHECKED_REPLAYS` 1 a run), after the app's `Retry-After` when it gave
+  one that `[checks] rate_limit_wait` allows (the whole wait or none). The verdicts of that replay
+  replace the old ones and the gate decides again: a pass there is a check
+  that ran, and the attempt is scored as any other. Still stopped, `score`
+  ends the run as `needs_human` with no repair turn (`graph/facts.py:
+  only_not_checked`); the reason names those checks, says that replay, and
+  says "It passed on attempt N" when the recorded results show it
+  (`passed_before`), as a fact about other files and never as proof.
   `[checks] pause` waits between checks so the limit is not reached.
 - A replay the app signs out (#290, `verification/runner.py:
   on_sign_in_page`): a check that ran signed in, failed with no 429 and
@@ -846,9 +861,19 @@ Per attempt *n*:
 6. **Score** (`_score`): +1 per proven verified check of the target contract,
    −2 per proven refuted check of another contract (a regression costs double),
    −1,000,000 for an attempt where the app did not run.
-7. **Keep the best**: a better-scoring usable attempt becomes the best; a
-   worse one is reverted to the best (`shadow.restore`), reinstalling if the
-   revert changes dependencies.
+7. **Keep the best** (`controller/shared.py: kept_over`, the one place the
+   order is): the attempt with less held against it (`not_passed`; a check
+   of another contract counts double, as in the score) is kept, then the
+   one with the higher score; on a full tie the earlier one stays (a repair
+   that proved nothing more is what `rollback_and_retry` goes back from). A check
+   that failed is held against an attempt, a regression among them, and so
+   is a check with no verdict (the sign-in failed, a step
+   could not act). A check the app stopped (a 429, signed out:
+   `RunResult.not_checked`) is not, and neither is one that was failing
+   before the run: a repair that fixes the failing check and has another
+   check rate limited is kept over the attempt it repaired (#292). A worse
+   attempt is reverted to the kept one (`shadow.restore`), reinstalling if
+   the revert changes dependencies. An app that did not run is never kept.
 8. **Signatures** (`_signatures`): for each proven, not-verified check,
    SHA-1 (10 hex) of the verdict, the failed expectations with their actual
    values, the failed step and the first page error. If a signature survives
@@ -3195,7 +3220,8 @@ provider's bare error.
 | `[gate] judged` | `advisory` | `block`: a criterion with no check stops the gate (needs action) instead of being advice; read by `run`, `verify` and `replay` |
 | `[gate] definition_changes` | `block` | What `verify` and `replay` do in a pull request's CI job (`GITHUB_BASE_REF` is set) when the pull request changed a contract its base approved, or `[checks]`, `[gate]`, `[auth]` or `[app]`: `block` names each change and ends needs action (exit 2); `warn` names them and lets the checks decide. Read from the base branch's `contexer.toml` only, never from the pull request's own copy (`gate/definition.py`) |
 | `[checks] network_errors` | `own-5xx` | Which requests `no_errors` counts. `own-5xx`: a 5xx answer, or a request that failed outright, from the app's own server (its host, on any port), and a 4xx for its own script or stylesheet. `own-4xx-5xx`: every 4xx answer from it too, for an app that never answers 4xx on purpose. `off`: no request. Another origin, and a request the browser cancelled, never count. Read by every replay and by the agents of `contexer test` ([proving checks](#6-proving-checks-in-a-browser)) |
-| `[checks] pause` | 0 | Seconds to wait before each check after the first, 0 to 60, for an app that limits requests per user. A check that fails while the app's own server answers 429 is replayed alone after the app's `Retry-After` (2 s with none; at most 30 s a check and 120 s a replay) and, limited again, is unverified: "could not be checked: the app limited the replay's requests (429 on /auth/me)". Never a regression, and no repair turn is sent for it ([usage](usage.md#an-app-that-limits-requests)) |
+| `[checks] pause` | 0 | Seconds to wait before each check after the first, 0 to 60, for an app that limits requests per user. A check that fails while the app's own server answers 429 is replayed alone after the app's `Retry-After` (2 s with none; see `[checks] rate_limit_wait`) and, limited again, is unverified: "could not be checked: the app limited the replay's requests (429 on /auth/me)". Never a regression, and no repair turn is sent for it ([usage](usage.md#an-app-that-limits-requests)) |
+| `[checks] rate_limit_wait` | 60 | Seconds one check waits, at most, on the `Retry-After` of the app's 429 before it is replayed alone, 0 to 300. All the checks of one replay wait twice that together (120 s; 600 s at the most). An app that asks for longer is not waited on and the check is not replayed: "could not be checked", with what the app asked for and this setting. The check after one that stays limited is held for the stated wait, once, from the same total |
 | `[checks.routes] "<host, path or address>"` | none | The fixture file, inside the project, that answers the browser's requests to it: JSON with `status`, `headers` and `body`. A check that was answered this way says so and is weaker proof. Requests the app's server makes are not answered ([proving checks](#6-proving-checks-in-a-browser)) |
 | `[agent] name` | `claude-code` | `claude-code`, `codex`, `opencode`, `scripted` |
 | `[agent] model` | agent default | Agent model (`provider/model` for OpenCode) |

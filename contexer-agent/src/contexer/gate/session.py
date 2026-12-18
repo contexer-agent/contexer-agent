@@ -32,7 +32,7 @@ from contexer.observer.models import BrowserObservation
 from contexer.observer.network import DEFAULT_NETWORK_ERRORS, NetworkErrors
 from contexer.observer.playwright import PlaywrightObserver
 from contexer.procutil import ProcessTree
-from contexer.verification.checks import allow_secret_names
+from contexer.verification.checks import RATE_LIMIT_WAIT, allow_secret_names
 from contexer.verification.routes import Route, RouteRefused, load_routes
 from contexer.verification.runner import ReplayProgress, SignInError
 from contexer.verification.verifier import Verifier
@@ -110,6 +110,8 @@ class VerificationSession:
         self.verifier.runner.network_errors = self.network_errors
         # [checks] pause: seconds between checks, for an app that limits requests per user (#283).
         self.verifier.runner.pause = config.checks.pause if config else 0.0
+        # [checks] rate_limit_wait: what one check waits on the app's Retry-After before its second replay (#293).
+        self.verifier.runner.rate_limit_wait = config.checks.rate_limit_wait if config else RATE_LIMIT_WAIT
         self.observer.network_errors = self.network_errors
         # [checks.routes]: requests answered from fixture files, in every check context and for the first load.
         # A route that cannot be used stops the replay (`routes_error`): without it the request would go out.

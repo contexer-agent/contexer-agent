@@ -57,6 +57,7 @@ from contexer.controller.prompts import (
 from contexer.controller.shared import (
     DEPENDENCY_FILES,
     check_count,
+    kept_over,
     score,
     sig_label,
     signatures,
@@ -125,6 +126,7 @@ from contexer.graph.facts import (
     never_seen,
     no_check_ran,
     only_not_checked,
+    retry_after,
     session_cost,
     sign_in_files,
     with_phase,
@@ -134,6 +136,7 @@ from contexer.graph.state import CARRIED_SCORE, UNSCORED, LoopState
 from contexer.graph.turn_events import TurnEvents
 from contexer.intent.store import IntentSpec
 from contexer.llm.chat import model_failed
+from contexer.verification.checks import RATE_LIMIT_WAIT
 from contexer.verification.models import CriterionResult, VerificationResult
 from contexer.verification.runner import CheckRunner, ReplayProgress
 from contexer.verification.verifier import Verifier
@@ -142,6 +145,9 @@ Node = Callable[[LoopState], Awaitable[dict[str, Any]]]
 _REVIEW_DIFF_CHARS = 200_000
 # A review may ask the coding agent for one more turn on work that passed, and no more.
 MAX_REVIEW_REPAIRS = 1
+# How often a run replays the checks the app stopped (a 429, signed out) once more before it ends as needs
+# human on them (#292). It waits what the app asked for first, when [checks] rate_limit_wait allows it (#293).
+NOT_CHECKED_REPLAYS = 1
 
 
 def make_nodes(ctx: RunContext) -> dict[str, Node]:
@@ -718,6 +724,12 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         contract = _contract(ctx)
         result = ctx.result(n)
         assert result is not None
+        # All that keeps this attempt from a pass is what the app stopped: before the run ends on that, those
+        # checks are replayed once more. What that replay shows is what is scored below (#292).
+        replayed, replays = "", state.get("not_checked_replays", 0)
+        replay_began = time.monotonic()
+        if replays < NOT_CHECKED_REPLAYS and only_not_checked(result):
+            replayed = await _replay_not_checked(ctx, state, result)
         attempts = _attempts(state)
         attempt = attempts[-1]
         attempt.outcome = result.decision.outcome
@@ -749,6 +761,9 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             no_check_ran=no_check_ran(result),  # why, beside "0 of 0 checks proven" (#286)
         )
         updates: dict[str, Any] = {"elapsed": ctx.elapsed()}
+        if replayed:
+            updates["not_checked_replays"] = replays + 1
+            updates["phases"] = with_phase(state.get("phases") or {}, "test", time.monotonic() - replay_began)
 
         if result.decision.outcome == "pass":
             updates.update(attempts=_dump(attempts), best=n, terminal="succeeded", reason="Every check proven in the browser.")
@@ -781,14 +796,22 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         usable = result.decision.outcome != "error"  # an app that does not start is never kept
         # Repairs in a row that did not raise the best score: what the switch to a second model is decided on.
         stalled = state.get("stalled", 0) + 1 if n > 1 else 0
-        if usable and attempt.score > best_score:
+        # Which attempt is kept is decided in one place (`controller/shared.py: kept_over`): less held against
+        # it, then the higher score; on a tie the earlier one stays. An attempt carried over a change of the
+        # checks has no result under these checks: any usable attempt beats it, as before.
+        kept = ctx.result(best) if best is not None and best != n and best_score > CARRIED_SCORE else None
+        if kept is not None:
+            order = kept_over(result, kept, contract.id, {f"{c.id}/{k.id}" for c in _contracts(ctx) for k in c.criteria if k.check})
+        else:
+            order = "better" if attempt.score > best_score else "worse" if attempt.score < best_score else "neither"
+        if usable and order == "better":
             best, best_score = n, attempt.score
             stalled = 0
-        elif best is not None and attempt.score < best_score:
+        elif best is not None and best != n and order == "worse":
             ctx.shadow.restore(snapshots[str(best)])
             attempt.reverted_to = best
             reverted_from = best
-            attempt.note = f"Scored lower than attempt {best}; reverted to it."
+            attempt.note = f"Worse than attempt {best}; reverted to it."
             ctx.event("revert", attempt.note)
             _restart_if_dependencies_changed(ctx, snapshots[str(n)], snapshots[str(best)])
             current = snapshots[str(best)]
@@ -804,7 +827,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             last_signatures=sorted(sigs),
             stalled=stalled,
         )
-        limited = only_not_checked(result)
+        limited = only_not_checked(result, {a.n: r for a in attempts[:-1] if (r := ctx.result(a.n)) is not None}, replayed=replayed)
         no_sign_in = could_not_sign_in(result, signed_in_before=bool(state.get("signed_in_before")))
         if limited:
             # All that is left is what the app's rate limit, or a lost session, stopped: nothing to repair (#283, #290).
@@ -2119,6 +2142,57 @@ def _put_back(result: RunResult, contracts: list[Contract], carried: dict[str, C
             outcome.verification.passed = False
         outcomes.append(outcome)
     result.contracts = outcomes
+
+
+async def _replay_not_checked(ctx: RunContext, state: LoopState, result: RunResult) -> str:
+    """Replay the checks of this attempt the app stopped once more, alone; what came of it as a sentence, '' when nothing ran.
+
+    Seen on a real app (#292): the repair fixed the failing check, another check was rate limited in its
+    replay, and the run ended needs human though a minute later the app would have answered. The files
+    are this attempt's, which was just replayed on them. The app's rate limit is waited for first: what
+    it asked for (``Retry-After``) when that is within ``[checks] rate_limit_wait``, the whole of it or none
+    (#293: a shorter wait only meets the limit again); no wait when it named none.
+
+    The verdicts go into ``result``, which the gate decides again: a check that passes now was run and is
+    proven, one the app stopped again stays "could not be checked", and one that fails now is a failure
+    like any other. Nothing is taken from an earlier attempt.
+    """
+    n = state["n"]
+    labels = [label for label, _r in result.not_checked()]
+    if not labels or ctx.app is None:
+        return ""
+    one = len(labels) == 1
+    config = ctx.config()
+    limit = config.checks.rate_limit_wait if config is not None else RATE_LIMIT_WAIT
+    asked = retry_after(result)
+    wait = asked if 0 < asked <= limit else 0.0
+    after = f" after a wait of {wait:g} s" if wait > 0 else ""
+    ctx.event("phase-quiet", f"Replaying the {'check' if one else f'{len(labels)} checks'} that could not be checked once more{after}", actor="chromium")
+    if wait > 0:
+        await asyncio.sleep(wait)
+    again = await _replay_only(ctx, ctx.attempt_dir(n), set(labels), second_try=False)
+    if not again:
+        return ""
+    for outcome in result.contracts:
+        rows = outcome.verification.criteria_results if outcome.verification else []
+        for i, r in enumerate(rows):
+            label = f"{outcome.contract.id}/{r.criterion_id}"
+            if label in again:
+                rows[i] = again[label]
+    _decide_again(ctx, result, _stale(ctx, state))
+    result.decision.regressions = _regressions(state, result)
+    ctx.save_result(n, result)
+    passing = [label for label in labels if label in again and again[label].verdict == "verified"]
+    stopped = [label for label in labels if label in again and again[label].limited]
+    failing = [label for label in labels if label in again and label not in passing and label not in stopped]
+    parts = [
+        f"now passing: {', '.join(passing)}" if passing else "",
+        f"could not be checked again: {', '.join(stopped)}" if stopped else "",
+        f"failing: {', '.join(failing)}" if failing else "",
+    ]
+    said = f"replayed once more{after}, alone, on attempt {n}; " + "; ".join(part for part in parts if part) + "."
+    ctx.event("strategy", f"The check{'' if one else 's'} that could not be checked {'was' if one else 'were'} {said}")
+    return f"{'It was' if one else 'They were'} {said}"
 
 
 async def _replay_stale_once(ctx: RunContext, state: LoopState, n: int, *, files_put_back: bool = False) -> None:
