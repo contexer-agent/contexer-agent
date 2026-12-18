@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Collection
 from pathlib import Path
+from typing import Literal
 
 from contexer import __version__
 from contexer.agents.base import AgentTurn
@@ -196,6 +198,54 @@ def score(result: RunResult, target_id: str) -> int:
             elif not is_target:
                 total -= 2
     return total
+
+
+def not_passed(result: RunResult, checks: Collection[str]) -> set[str]:
+    """The checks (``contract/check``) held against an attempt: each of ``checks`` that did not pass in ``result``.
+
+    Two kinds are not held against it. A check that was already failing before the run (``decision.stale``):
+    the change did not break it. And a check the app stopped, by its rate limit or by ending the session
+    (``RunResult.not_checked``): it could not be checked, which says nothing about the code (#292).
+
+    Everything else is: a check that ran and failed, a regression among them, and a check with no verdict
+    at all (the sign-in failed, the app did not start, a step could not act). Nothing was seen of those
+    either, but not because the app refused the replay, so an attempt is never kept for what did not run.
+    """
+    passed: set[str] = set()
+    stopped = {label for label, _r in result.not_checked()}
+    for outcome in result.contracts:
+        for r in outcome.verification.criteria_results if outcome.verification else []:
+            if r.proven and r.verdict == "verified":
+                passed.add(f"{outcome.contract.id}/{r.criterion_id}")
+    return set(checks) - set(result.decision.stale) - passed - stopped
+
+
+Kept = Literal["better", "neither", "worse"]
+
+
+def kept_over(result: RunResult, kept: RunResult, target_id: str, checks: Collection[str]) -> Kept:
+    """Whether a later attempt (``result``) is kept instead of the one kept so far (``kept``): the one order there is.
+
+    1. Less held against it wins (:func:`not_passed`; a check of another contract counts double, as a
+       regression does in :func:`score`): a check that failed counts worse than one that could not be
+       checked. Seen on a real app (#292): a repair fixed the one failing check, another check was rate
+       limited in its replay, both attempts scored 19, and the run put the first one back.
+    2. With as much, the higher :func:`score` wins (the number proven, less regressions).
+    3. On a full tie neither is better, and the earlier one stays (``neither``): a repair that proved
+       nothing more is what Triage may go back from (``rollback_and_retry`` is offered only while the kept
+       attempt is not the latest), and an attempt that fails another check instead is not preferred.
+
+    ``checks`` is every check of the run, as ``contract/check``.
+    """
+    mine, theirs = not_passed(result, checks), not_passed(kept, checks)
+    own = f"{target_id}/"
+    held, held_before = (sum(1 if label.startswith(own) else 2 for label in labels) for labels in (mine, theirs))
+    if held != held_before:
+        return "better" if held < held_before else "worse"
+    new, old = score(result, target_id), score(kept, target_id)
+    if new != old:
+        return "better" if new > old else "worse"
+    return "neither"
 
 
 def signatures(result: RunResult) -> set[str]:

@@ -374,13 +374,46 @@ def rate_limited_checks(result: RunResult) -> list[str]:
     return [label for label, _r in result.rate_limited()]
 
 
-def only_not_checked(result: RunResult) -> str:
+def passed_before(result: RunResult, earlier: Mapping[int, RunResult]) -> dict[str, int]:
+    """The checks ``result`` could not check that passed on an earlier attempt -> the latest attempt where each did.
+
+    Read from the recorded results. It is a fact about other files, never proof of these (#292).
+    """
+    found: dict[str, int] = {}
+    for label, _r in result.not_checked():
+        for n in sorted(earlier, reverse=True):
+            if earlier[n] is not result and label in _passed(earlier[n]):
+                found[label] = n
+                break
+    return found
+
+
+def _passed(result: RunResult) -> set[str]:
+    """The checks a browser ran in ``result`` that passed, as ``contract/check``."""
+    return {
+        f"{outcome.contract.id}/{r.criterion_id}"
+        for outcome in result.contracts
+        for r in (outcome.verification.criteria_results if outcome.verification else [])
+        if r.proven and r.verdict == "verified"
+    }
+
+
+def retry_after(result: RunResult) -> float:
+    """The longest wait the app asked for, in seconds, when it limited checks of ``result``; 0 when it named none."""
+    return max((r.check_result.retry_after for _label, r in result.rate_limited() if r.check_result is not None), default=0.0)
+
+
+def only_not_checked(result: RunResult, earlier: Mapping[int, RunResult] | None = None, *, replayed: str = "") -> str:
     """Why no repair is asked, when all that keeps ``result`` from a pass is what the app stopped; else ''.
 
     Seen on a real app (#283): 25 signed-in checks made its API answer 429, the checks after that ended on
     the sign-in page, and two repair turns were spent on a login flow the change never touched. The same
     holds for a check the app signed out, also after a new sign-in (#290). A repair can do nothing about a
     check that could not be checked. The gate still says needs action: nothing is proven.
+
+    ``earlier`` is the results of the attempts before this one, by number: a check that passed on one of
+    them is said to have, as a fact and not as proof (#292). ``replayed`` says how the checks were replayed
+    once more before the run ended, when they were.
     """
     limited = result.not_checked()
     if not limited or result.decision.outcome != "needs_action" or signatures(result):
@@ -393,9 +426,15 @@ def only_not_checked(result: RunResult) -> str:
         because.append(f"that is the app's rate limit on the replay, not the change. {PAUSE_ADVICE}")
     if any(check.signed_out for check in held):
         because.append(f"the app ended the replay's session, and nothing was seen of what the check is about. {SIGNED_OUT_ADVICE}")
+    before = passed_before(result, earlier or {})
+    if before and len(before) == len(limited) and len(set(before.values())) == 1:
+        on = f"{'It' if one else 'They'} passed on attempt {next(iter(before.values()))}"
+    else:
+        on = "; ".join(f"{label} passed on attempt {n}" for label, n in before.items())
+    passed = f" {on}, on other files: {'it is' if one else 'they are'} not proven on this attempt." if before else ""
     return (
-        f"{len(limited)} check{'' if one else 's'} could not be checked: {'; '.join(why)} ({', '.join(label for label, _r in limited)}). "
-        f"No repair turn was sent for {'it' if one else 'them'}: {' Also: '.join(because)}"
+        f"{len(limited)} check{'' if one else 's'} could not be checked: {'; '.join(why)} ({', '.join(label for label, _r in limited)}).{passed} "
+        f"{replayed + ' ' if replayed else ''}No repair turn was sent for {'it' if one else 'them'}: {' Also: '.join(because)}"
     )
 
 
