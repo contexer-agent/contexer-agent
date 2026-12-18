@@ -7,6 +7,14 @@ refused, and `--resume --pr` asks for the checks to be approved again.
 
 ### Security
 
+- **Checks drafted from an issue with no crew model are no longer run before anyone approves them
+  (GHSA-cvq9-cfw4-2637).** `contexer issue draft` with no model for the Intent agent, and
+  `contexer run --issue N` with no crew model, tried the draft on the app once before approval: the
+  contract did not yet say it came from an issue, so the guard that keeps such a draft unrun did not see
+  it. Steps a model wrote from text anyone can put in an issue were carried out in the browser, signed in
+  with the `[auth]` test account when one is set. The draft is now marked with its origin where it is
+  made, and trying a draft refuses on the origin it is given too. With a crew model the draft was never
+  tried. Such a draft now shows no "Tried on the app as it is now" block, as on the Intent path.
 - **The merge gate no longer passes a pull request that weakens its own checks.** In a pull request's CI job
   (`GITHUB_BASE_REF` set), `contexer verify` and `contexer replay` compare the contracts and `contexer.toml`
   with the base branch, fetching it when the checkout has none. A contract the base approved that the pull

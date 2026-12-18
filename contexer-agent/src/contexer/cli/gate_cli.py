@@ -409,6 +409,13 @@ async def preview_draft(session: VerificationSession, app: RunningApp, contract:
         return None
 
 
+def from_origin(contract: Contract, origin: str) -> Contract:
+    """``contract`` saying where its goal came from, when that is not a person at this terminal; else as it is."""
+    if not origin.strip() or contract.origin.strip():
+        return contract
+    return contract.model_copy(update={"origin": origin})
+
+
 async def try_draft(
     session: VerificationSession, app: RunningApp, analyzer: GoalAnalyzer, drafted: Contract, ui_snapshot: str, origin: str = ""
 ) -> tuple[Contract, RunResult | None]:
@@ -416,7 +423,12 @@ async def try_draft(
 
     The draft that is kept and its replay; which one is kept is decided in ``gate/redraft.py``, by code. What
     a person is told about it is left on ``analyzer.redraft_line`` for ``print_draft_preview``.
+
+    A draft with an ``origin`` came from text anyone could write (an issue), and its steps are what a model
+    made of that text: it is marked with the origin here, before anything can replay it, so neither replay
+    below runs. The contract a drafting model returns does not say where its goal came from.
     """
+    drafted = from_origin(drafted, origin)
     preview = await preview_draft(session, app, drafted)
 
     async def trial(again: Contract) -> RunResult | None:

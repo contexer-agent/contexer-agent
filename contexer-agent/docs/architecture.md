@@ -2619,6 +2619,13 @@ not the goal. `contexer issue build` sets `origin` itself, so editing the
 JSON in the draft comment cannot remove it. The approval by someone with
 write access is still what makes the checks count.
 
+A draft with an `origin` is not tried on the app before that approval: its
+steps are what a model made of the issue's text, and `preview_draft`
+returns nothing for it. The draft is marked where it is made, before
+anything can replay it (`cli/gate_cli.py: from_origin`, called by
+`try_draft` and by `run_cli._draft`), on the path with no crew model as on
+the Intent agent's (`tests/test_issue_draft_not_tried.py`).
+
 An issue is read in one place, `github/issues.py: issue_goal`, by the
 Actions path (`contexer issue`) and by `contexer run --issue N` alike. It
 removes what GitHub does not show before the text becomes a goal: HTML
