@@ -387,6 +387,79 @@ async def test_a_runner_with_nothing_to_sign_in_again_says_signed_out_and_replay
     assert _sign_ins(project) == 1 and _kept(project, "me.txt") == 1
 
 
+# -- a check that failed, and whose second replay was signed out (#295) -----------------------------------------
+
+# Each fails on the app as it is: the page greets sam, and its field is "Search role, skill".
+GREETS_ALEX = Check.model_validate({"steps": [{"action": "goto", "value": "/jobs"}], "expect": [{"kind": "visible", "target": {"text": "Jobs for alex"}}]})
+WRONG_FIELD = Check.model_validate(
+    {
+        "steps": [{"action": "goto", "value": "/jobs"}, {"action": "fill", "target": {"placeholder": "Search jobs"}, "value": "nurse"}],
+        "expect": [{"kind": "visible", "target": {"text": "Jobs for sam"}}],
+    }
+)
+ONCE = "the replay that tells flaky from failed could not be made"
+
+
+@pytest.mark.anyio
+async def test_a_failed_check_signed_out_on_its_second_replay_is_replayed_after_a_new_sign_in_and_fails(tmp_path: Path) -> None:
+    project = _project(tmp_path, "lambda seen: seen == 2")  # the first replay fails; the second is signed out
+    result, session = await _verify(project, _contract("jobs", ("greets", GREETS_ALEX)))
+
+    [greets] = _checks(result).values()
+    assert _sign_ins(project) == 2 and session.signed_in_again == 1
+    assert _kept(project, "me.txt") == 3  # first, second, and one more: never a fourth
+    assert not greets.passed and not greets.limited and not greets.flaky and greets.signed_out == ""
+    assert greets.second_replay_stopped == "" and "Jobs for alex" in greets.summary()  # the third replay ran to the end
+    assert result.decision.outcome == "fail" and (result.decision.refuted, result.decision.unverified) == (1, 0)
+    assert PASSWORD not in _everything_kept(result, session)
+
+
+@pytest.mark.anyio
+async def test_a_failed_check_whose_later_replays_are_all_signed_out_is_the_failure_it_was(tmp_path: Path) -> None:
+    project = _project(tmp_path, "lambda seen: seen >= 2")
+    contract = _contract("jobs", ("finds", WRONG_FIELD))
+    result, session = await _verify(project, contract)
+
+    [finds] = _checks(result).values()
+    assert _sign_ins(project) == 2 and _kept(project, "me.txt") == 3
+    # It ran and could not act once: that is what it is. It is not "could not be checked".
+    assert not finds.passed and not finds.limited and not finds.flaky and finds.signed_out == "" and not finds.signed_in_again
+    # What it saw is the first replay's page, not the sign-in page the later ones ended on.
+    assert finds.missing_target == 'field with placeholder "Search jobs"' and "Search role, skill" in finds.near
+    said = finds.summary()
+    assert ONCE in said and SIGNED_OUT in said and "after a new sign-in" in said
+    report = finds.failure_report()
+    assert "COULD NOT BE CHECKED" not in report and ONCE in report
+    for text in (said, report):
+        assert "Email address" not in text
+    # Its step goes back for a redraft, it is no check the app stopped, and a run is not ended for it.
+    [missed] = missed_steps(contract, result)
+    assert (missed.criterion_id, missed.step) == ("finds", 2)
+    assert result.not_checked() == [] and facts.only_not_checked(result) == ""
+    assert [failure.label for failure in facts._failures(result)] == ["jobs/finds"]
+    assert PASSWORD not in _everything_kept(result, session)
+
+    out = io.StringIO()
+    print_draft_preview(Console(file=out, width=200, force_terminal=False), result)
+    shown = " ".join(out.getvalue().split())
+    assert "could not be checked" not in shown and "1 could not run" in shown
+    assert ONCE in shown and SIGNED_OUT in shown and "Email address" not in shown
+
+
+@pytest.mark.anyio
+async def test_a_failed_check_signed_out_on_its_second_replay_with_no_sign_in_to_make_is_the_failure_it_was(tmp_path: Path) -> None:
+    project = _project(tmp_path, "lambda seen: seen >= 2")
+    session = VerificationSession(project, RunDir.create(project), verifier=Verifier(llm_provider=None, runner=_runner()))
+    with open_app(project, None) as app:
+        state = await session.signed_in_state(app)
+        bare = _runner()
+        bare.sign_in_page = "/login"
+        [result] = await bare.run(app.url, [("greets", GREETS_ALEX)], storage_state=state)
+    assert _sign_ins(project) == 1 and _kept(project, "me.txt") == 2  # no third replay
+    assert not result.passed and not result.limited and result.signed_out == ""
+    assert ONCE in result.summary() and "no new sign-in was made" in result.summary()
+
+
 # -- what a run makes of it: no regression, no repair for it ----------------------------------------------------
 
 

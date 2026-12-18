@@ -30,7 +30,7 @@ from contexer.config.project import ProjectConfigError, load_project_config
 from contexer.contract import Contract, ContractStore
 from contexer.controller import RunSettings
 from contexer.controller.prompts import failure_report, repair_prompt
-from contexer.controller.shared import score, sig_label, signatures
+from contexer.controller.shared import not_passed, score, sig_label, signatures
 from contexer.evidence.report import render_report
 from contexer.evidence.rundir import RunDir
 from contexer.gate import ContractOutcome, RunResult, decide
@@ -87,7 +87,9 @@ class _Limiting(http.server.ThreadingHTTPServer):
         self.served = 0
         self.refused_at: float | None = None
         self.hits: list[tuple[float, int]] = []
+        self.name = "sam"
         self.skipped = 0.0  # seconds a test's clock has gone ahead of the real one
+        self.names: list[str] = []  # who the next answers of 200 name, in order; "sam" after them
 
     def answer(self) -> int:
         with self.lock:
@@ -97,6 +99,7 @@ class _Limiting(http.server.ThreadingHTTPServer):
             if self.refused_at is None and self.served < self.allowed:
                 self.served += 1
                 status = 200
+                self.name = self.names.pop(0) if self.names else "sam"
             else:
                 self.refused_at = now if self.refused_at is None else self.refused_at
                 status = self.status
@@ -111,7 +114,7 @@ class _App(http.server.BaseHTTPRequestHandler):
         status, kind, headers = 200, "text/html", {}
         if self.path == "/auth/me":
             status, kind = self.server.answer(), "application/json"
-            body = b'{"name": "sam"}' if status == 200 else b'{"error": "refused"}'
+            body = json.dumps({"name": self.server.name}).encode() if status == 200 else b'{"error": "refused"}'
             if status == 429 and self.server.retry_after is not None:
                 headers["Retry-After"] = self.server.retry_after
         else:
@@ -464,6 +467,151 @@ async def test_a_wait_of_nothing_can_be_set(server: _Limiting) -> None:
     assert slept == [] and _statuses(server) == [429, 429] and a.limited and b.limited
     assert "[checks] rate_limit_wait" in a.summary()
 
+
+# -- a check that failed, and whose second replay the app limited (#295) -----------------------------------
+#
+# Seen on a real app, in the trial replay of a draft: two checks selected an option the app did not have yet
+# and failed. The replay that tells flaky from failed was answered 429, its result replaced the failure, and
+# both were shown as "could not be checked ... this replay had no wait left", with no wait made.
+
+# The page greets sam: each of these fails on the app as it is, with no 429.
+NOT_THERE = Check.model_validate(
+    {"steps": [{"action": "goto", "value": "/dashboard"}], "expect": [{"kind": "visible", "target": {"text": "Opportunities for alex"}}]}
+)
+READS_WRONG = Check.model_validate(
+    {"steps": [{"action": "goto", "value": "/dashboard"}], "expect": [{"kind": "text", "target": {"css": "#who"}, "equals": "Opportunities for alex"}]}
+)
+READS = Check.model_validate(
+    {"steps": [{"action": "goto", "value": "/dashboard"}], "expect": [{"kind": "text", "target": {"css": "#who"}, "equals": "Opportunities for sam"}]}
+)
+ONCE = "the replay that tells flaky from failed could not be made"
+BOTH = pytest.mark.parametrize("check", [READS_WRONG, NOT_THERE], ids=["replayed at once", "replayed after the others"])
+
+
+@BOTH
+@pytest.mark.anyio
+async def test_a_failed_check_whose_second_replay_is_limited_waits_what_the_app_asked_and_fails_on_the_third(server: _Limiting, check: Check) -> None:
+    server.allowed, server.hold, server.retry_after = 1, 5.0, "6"
+    slept, runner = _waiting(server)
+    [result] = await runner.run(_url(server), [("shows", check)])
+
+    assert slept == [6.0]  # one wait, of what the app asked for
+    assert _statuses(server) == [200, 429, 200]  # first, second, and one more: never a fourth
+    assert not result.passed and not result.limited and not result.flaky
+    assert result.rate_limited == [] and result.second_replay_stopped == ""  # the third replay ran to the end
+    assert "alex" in result.summary() and "429" not in result.summary()
+    report = result.failure_report()
+    assert "FAILED" in report and "COULD NOT BE CHECKED" not in report
+    assert _verdict(result).verdict == "refuted"
+    decision = _decided(_contract("dash", check), result)
+    assert decision.outcome == "fail" and (decision.refuted, decision.unverified) == (1, 0)
+
+
+@BOTH
+@pytest.mark.anyio
+async def test_a_failed_check_whose_second_replay_stays_limited_is_failed_and_says_it_was_seen_once(server: _Limiting, check: Check) -> None:
+    server.allowed, server.retry_after = 1, "6"  # one answer, then limited for ever
+    slept, runner = _waiting(server)
+    [result] = await runner.run(_url(server), [("shows", check)])
+
+    assert slept == [6.0] and _statuses(server) == [200, 429, 429]
+    # It ran and failed once: that is a failure. It is not "could not be checked", and it is not flaky.
+    assert not result.passed and not result.limited and not result.flaky
+    assert result.rate_limited == [] and result.signed_out == "" and result.redirect == ""  # what the first replay saw
+    said = result.summary()
+    assert "alex" in said and ONCE in said and "429 on /auth/me" in said and "after a wait of 6 s" in said
+    assert "no wait left" not in said
+    report = result.failure_report()
+    assert "FAILED" in report and "COULD NOT BE CHECKED" not in report
+    assert "expected:" in report and "alex" in report and ONCE in report
+    assert _verdict(result).verdict == "refuted"
+    for flaky in ("pass", "fail"):
+        decision = _decided(_contract("dash", check), result, flaky=flaky)
+        assert decision.outcome == "fail" and (decision.refuted, decision.unverified) == (1, 0) and decision.flaky == []
+    # Held against the attempt, a failure to diagnose, and nothing the app is said to have stopped.
+    run = RunResult(
+        run_id="r", project_dir="p", started_at="now", decision=_decided(_contract("dash", check), result),
+        contracts=[ContractOutcome(contract=_contract("dash", check), verification=VerificationResult(passed=False, criteria_results=[_verdict(result)]))],
+    )  # fmt: skip
+    assert {sig_label(s) for s in signatures(run)} == {"dash/shows"} and not_passed(run, ["dash/shows"]) == {"dash/shows"}
+    assert [failure.label for failure in facts._failures(run)] == ["dash/shows"]
+    assert run.not_checked() == [] and facts.only_not_checked(run) == ""  # so a repair turn is sent
+
+
+@pytest.mark.anyio
+async def test_a_check_that_passes_on_the_replay_after_the_wait_is_flaky(server: _Limiting) -> None:
+    server.allowed, server.hold, server.retry_after, server.names = 1, 5.0, "6", ["pat"]  # it greets pat once
+    slept, runner = _waiting(server)
+    [result] = await runner.run(_url(server), [("shows", READS)])
+
+    assert slept == [6.0] and _statuses(server) == [200, 429, 200]
+    assert result.passed and result.flaky and not result.limited and result.second_replay_stopped == ""
+    assert "Opportunities for pat" in result.first_failure and "429" not in result.first_failure  # what the first replay saw
+    assert "flaky" in result.summary()
+    decision = _decided(_contract("dash", READS), result, flaky="fail")
+    assert decision.flaky == ["dash/shows"] and decision.outcome == "fail"
+
+
+@pytest.mark.anyio
+async def test_a_wait_that_does_not_fit_leaves_the_failure_and_names_what_the_app_asked_for(server: _Limiting) -> None:
+    server.allowed, server.retry_after = 1, "500"
+    slept, runner = _waiting(server)
+    [result] = await runner.run(_url(server), [("shows", READS_WRONG)])
+
+    assert slept == [] and _statuses(server) == [200, 429]  # no shorter wait, and no third replay
+    assert not result.passed and not result.limited
+    said = result.summary()
+    assert ONCE in said and "asked for a wait of 500 s" in said and "60 s" in said and "no wait left" not in said
+    assert "FAILED" in result.failure_report()
+
+
+@pytest.mark.anyio
+async def test_the_evidence_of_a_failure_seen_once_is_the_first_replays(server: _Limiting, tmp_path: Path) -> None:
+    server.allowed, server.retry_after = 1, "6"
+    _slept, runner = _waiting(server, trace="on")
+    shots: list[bytes] = []
+    traces: list[bytes] = []
+    real = runner._run_one
+
+    async def noting(*args: Any, **kwargs: Any) -> CheckResult:
+        made = await real(*args, **kwargs)
+        shots.append(Path(made.screenshot or "").read_bytes())
+        traces.append(Path(made.trace or "").read_bytes())
+        return made
+
+    runner._run_one = noting  # type: ignore[method-assign]
+    [result] = await runner.run(_url(server), [("shows", READS_WRONG)], artifacts_dir=tmp_path)
+
+    assert len(shots) == 3 and shots[0] != shots[2]  # the dashboard, and the sign-in page the 429 left
+    assert not result.limited and result.screenshot and result.trace
+    assert Path(result.screenshot).read_bytes() == shots[0] and Path(result.trace).read_bytes() == traces[0]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["shows.jpg", "shows.trace.zip"]  # nothing set aside is left
+
+
+@pytest.mark.anyio
+async def test_the_check_after_a_failure_whose_second_replay_stayed_limited_is_held(server: _Limiting) -> None:
+    server.allowed, server.hold, server.retry_after = 1, 11.0, "6"
+    slept, runner = _waiting(server)
+    a, b = await runner.run(_url(server), [("a", READS_WRONG), ("b", SHOWS)])
+
+    assert slept == [6.0, 6.0] and _statuses(server) == [200, 429, 429, 200]
+    assert not a.passed and not a.limited and ONCE in a.summary()
+    assert b.passed and b.held == 6.0
+
+
+def test_a_limited_check_is_said_to_have_no_wait_left_only_when_the_replay_had_none() -> None:
+    bare = CheckResult(criterion_id="shows", passed=False, rate_limited=["GET /auth/me"], retry_after=6.0)
+    assert "no wait left" not in bare.limit_line() and "was not replayed again" in bare.limit_line()
+    spent = bare.model_copy(update={"wait_refused": 6.0, "wait_limit": 60.0, "wait_left": 2.0})
+    assert "had 2 s left of the 120 s" in spent.limit_line()
+
+
+def test_a_failure_seen_once_masks_what_the_app_named() -> None:
+    """The note carries a request path, which is the app's text."""
+    seen = CheckResult(criterion_id="shows", passed=False, failed_step="step 1", second_replay_stopped="429 on /api/sk-secret-value-123456")
+    assert "sk-secret" not in seen.masked(lambda text: text.replace("sk-secret-value-123456", "***")).summary()
+
+
 @pytest.mark.anyio
 async def test_a_pause_between_checks_is_kept(server: _Limiting) -> None:
     server.allowed = 99
@@ -699,3 +847,99 @@ async def test_a_run_whose_change_breaks_sign_in_with_no_429_still_names_the_reg
     assert len(agent.prompts) == 2
     repair = agent.prompts[1]
     assert "regression" in repair.lower() and "dash/shows" in repair and "429" not in repair
+
+
+# -- a run: a failure whose second replay the app limited is shown to the coding agent (#295) ---------------
+
+# `/auth/me` answers 200 until the coding agent's first turn has written `on.txt`. From then its calls are
+# counted (outside the project) and LIMITED says which of them are answered 429, asking for 6 s.
+SEEN_ONCE_SERVER = """
+import http.server, pathlib, socketserver, sys
+here = pathlib.Path(__file__).parent
+count = here.parent / "auth-me-count.txt"
+LIMITED = __LIMITED__
+DASHBOARD = '''<!doctype html><title>Dashboard</title><h1 id="who">Loading</h1>
+<script>
+fetch("/auth/me").then((r) => {
+  if (!r.ok) { location.href = "/login"; return; }
+  return r.json().then((u) => { document.getElementById("who").textContent = "Opportunities for " + u.name; });
+});
+</script>'''
+PAGES = {"/dashboard": DASHBOARD, "/login": "<!doctype html><title>Sign in</title><h1>Sign in</h1>"}
+class App(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        status, kind, body = 200, "text/html", PAGES.get(self.path, "<!doctype html><title>Home</title><h1>Home</h1>")
+        if self.path == "/auth/me":
+            kind, body = "application/json", '{"name": "sam"}'
+            if (here / "on.txt").exists():
+                seen = (int(count.read_text()) if count.exists() else 0) + 1
+                count.write_text(str(seen))
+                if LIMITED(seen):
+                    status, body = 429, '{"error": "refused"}'
+        self.send_response(status)
+        self.send_header("content-type", kind)
+        if status == 429:
+            self.send_header("Retry-After", "6")
+        self.send_header("content-length", str(len(body.encode())))
+        self.end_headers()
+        self.wfile.write(body.encode())
+    def log_message(self, *args):
+        pass
+# HTTPServer.server_bind looks the machine's own name up, which takes about 30 s on a macOS runner.
+class Quick(http.server.ThreadingHTTPServer):
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+Quick(("127.0.0.1", int(sys.argv[1])), App).serve_forever()
+"""
+
+
+async def _run_seen_once(root: Path, limited: str) -> tuple[Any, ScriptedAgent, list[float]]:
+    """A run whose one check fails on the app, whatever the coding agent writes, with ``limited`` saying which calls get a 429."""
+    project = root / "app"
+    project.mkdir(parents=True)
+    (project / "server.py").write_text(SEEN_ONCE_SERVER.replace("__LIMITED__", limited), encoding="utf-8")
+    (project / "contexer.toml").write_text(
+        f"[app]\nstart = '\"{Path(sys.executable).as_posix()}\" server.py {{port}}'\ninstall = false\nready_timeout = 30\n", encoding="utf-8"
+    )
+    new = _contract("dash", READS_WRONG)
+    ContractStore(project).save(new)
+    agent = ScriptedAgent([{"on.txt": "1\n"}, {"notes.md": "two\n"}])
+    runner, slept = _runner(), []
+
+    async def sleep(seconds: float) -> None:  # no test waits for real
+        slept.append(seconds)
+
+    runner.sleep = sleep
+    controller = GraphController(project, agent, RunSettings(max_repair_rounds=1, review=False), runner=runner)
+    return await controller.run(new, []), agent, slept
+
+
+@pytest.mark.anyio
+async def test_a_run_shows_the_coding_agent_a_failure_whose_second_replay_was_limited_once(tmp_path: Path) -> None:
+    outcome, agent, slept = await _run_seen_once(tmp_path, "lambda seen: seen == 2")
+
+    assert slept == [6.0]  # one wait in the whole run, of what the app asked for
+    first = _attempt(outcome)
+    assert first.decision.outcome == "fail" and (first.decision.refuted, first.decision.unverified) == (1, 0)
+    assert first.not_checked() == []
+    assert len(agent.prompts) == 2, outcome.reason  # the repair turn
+    repair = agent.prompts[1]
+    assert "dash/shows" in repair and "Opportunities for alex" in repair and "could not be checked" not in repair
+    assert outcome.terminal == "failed_checks", outcome.reason
+
+
+@pytest.mark.anyio
+async def test_a_run_sends_a_repair_turn_for_a_failure_whose_second_replay_stayed_limited(tmp_path: Path) -> None:
+    outcome, agent, slept = await _run_seen_once(tmp_path, "lambda seen: seen >= 2")
+
+    first = _attempt(outcome)
+    assert first.decision.outcome == "fail" and (first.decision.refuted, first.decision.unverified) == (1, 0)
+    assert first.not_checked() == []
+    [row] = first.contracts[0].verification.criteria_results  # type: ignore[union-attr]
+    assert row.check_result is not None and not row.check_result.limited and ONCE in row.check_result.summary()
+    assert len(agent.prompts) == 2, outcome.reason  # before, the run ended needs human with no repair turn
+    repair = agent.prompts[1]
+    assert "dash/shows" in repair and "REFUTED" in repair and "Opportunities for alex" in repair
+    assert ONCE in repair and "429 on /auth/me" in repair and "COULD NOT BE CHECKED" not in repair
+    assert slept and slept[0] == 6.0 and all(wait <= RATE_LIMIT_WAIT for wait in slept)

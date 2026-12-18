@@ -269,6 +269,18 @@ refused, and `--resume --pr` asks for the checks to be approved again.
 
 ### Fixed
 
+- **A failure stays a failure when the app limits its second replay (#295).** Seen live, in the trial replay
+  of a draft: two checks failed, the second replay every failed check gets (to tell flaky from failed) was
+  answered 429, and both were shown as "could not be checked ... this replay had no wait left", with no wait
+  made. In a run such a check got no repair turn and the run ended needs human. That second replay now gets
+  what a stopped first replay gets, once: the wait the app asked for when it fits `[checks] rate_limit_wait`,
+  or a new sign-in when the session had ended, and a third and last replay. A pass there is flaky and a
+  failure is failed. Stopped again, the check is **failed** with the first replay's evidence and a line that
+  says the replay that tells flaky from failed could not be made, and why. One check is replayed at most
+  three times. A limited check is no longer said to have "no wait left" unless the replay's total was spent.
+  **This changes an outcome:** such a check was "could not be checked" (needs action, exit 2) and is now
+  what its first replay made it: a failure (exit 1), or "could not run" when a step found no target. In
+  `contexer run` it gets a repair turn.
 - **A repair is kept when its only unproven check could not be checked (#292).** Seen live: attempt 1 had
   one real failure; the repair fixed it and another check was rate limited; both scored 19 of 20, the tie
   went to the earlier attempt, and the run restored the code with the known failure. An attempt is now

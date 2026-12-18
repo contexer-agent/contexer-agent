@@ -33,12 +33,16 @@ CHECKS = ("home/greets", "home/shows", "home/lists")
 
 
 def _row(criterion_id: str, how: str) -> CriterionResult:
-    """A check's verdict: ``passed``, ``failed`` (it ran and saw something else) or ``limited`` (the app answered 429)."""
+    """A check's verdict: ``passed``, ``failed`` (it ran and saw something else), ``limited`` (the app answered 429) or
+    ``seen once`` (it failed, and the app stopped the replay that tells flaky from failed, #295)."""
     missed = [ExpectationOutcome(description='"Welcome" is visible', passed=False, actual="not visible")]
     if how == "passed":
         check = CheckResult(criterion_id=criterion_id, passed=True)
     elif how == "failed":
         check = CheckResult(criterion_id=criterion_id, passed=False, outcomes=missed)
+    elif how == "seen once":
+        stopped = "the app limited the replay's requests (429 on /auth/me), also in the replay after a wait of 6 s"
+        check = CheckResult(criterion_id=criterion_id, passed=False, outcomes=missed, second_replay_stopped=stopped)
     else:
         check = CheckResult(criterion_id=criterion_id, passed=False, outcomes=missed, rate_limited=["GET /auth/me"], retry_after=1.0, waited=1.0)
     return CriterionResult(
@@ -74,6 +78,16 @@ def test_the_repair_whose_only_unproven_check_could_not_be_checked_is_kept_over_
     repair = _result(greets="passed", shows="limited", lists="passed")
     assert kept_over(repair, first, "home", CHECKS) == "better"
     assert kept_over(first, repair, "home", CHECKS) == "worse"
+
+
+def test_a_failure_whose_second_replay_the_app_stopped_is_held_against_an_attempt_as_any_failure_is() -> None:
+    """#295: it ran and failed once. It is not one of the checks that could not be checked."""
+    seen_once = _result(greets="seen once", shows="passed", lists="passed")
+    assert not_passed(seen_once, CHECKS) == {"home/greets"} and seen_once.not_checked() == []
+    assert seen_once.decision.outcome == "fail" and facts.only_not_checked(seen_once) == ""
+    repair = _result(greets="passed", shows="limited", lists="passed")
+    assert kept_over(repair, seen_once, "home", CHECKS) == "better"
+    assert kept_over(seen_once, _result(greets="failed", shows="passed", lists="passed"), "home", CHECKS) == "neither"
 
 
 def test_fewer_failures_win_before_the_number_proven() -> None:
