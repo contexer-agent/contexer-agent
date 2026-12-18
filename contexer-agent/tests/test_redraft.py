@@ -123,6 +123,10 @@ def test_an_expectation_that_found_nothing_is_not_a_step() -> None:
     limited = _missed("finds", _search(REAL)).model_copy(update={"rate_limited": ["GET /api/roles"]})
     assert missed_steps(contract, _tried(contract, {"finds": broke})) == []
     assert missed_steps(contract, _tried(contract, {"finds": limited})) == []
+    # A step that failed once, and whose second replay the app stopped, is a missed step as any other (#295).
+    once = _missed("finds", _search(WRONG)).model_copy(update={"second_replay_stopped": "the app limited the replay's requests (429 on /api/roles)"})
+    wrong = _contract(finds=_search(WRONG))
+    assert [m.criterion_id for m in missed_steps(wrong, _tried(wrong, {"finds": once}))] == ["finds"]
 
 
 def test_a_step_on_what_the_goal_names_is_the_goals_to_add() -> None:

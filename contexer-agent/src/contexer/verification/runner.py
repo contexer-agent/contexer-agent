@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import logging
+import os
 import re
 import time
 import weakref
@@ -257,6 +258,10 @@ class CheckRunner:
     ``replay_failed=False`` turns that off. A check whose target the page did not
     have gets that second replay after every check has run once, and not at all
     when every failure of the replay missed the same target (``_settle_held``).
+    When the app stops that second replay (a 429, or signed out), it gets the wait
+    or the new sign-in a stopped first replay gets and the check is replayed once
+    more: first, second and at most a third. Stopped again, the first replay's
+    failure stands and says it was seen once (``_replay``, #295).
 
     ``network_errors`` says which requests to the app ``no_errors`` counts
     (``[checks] network_errors``, ``observer/network.py``).
@@ -362,6 +367,7 @@ class CheckRunner:
                 waits = _LimitWaits(bounded_wait(self.rate_limit_wait), rate_limit_total(self.rate_limit_wait))
                 for index, (cid, check) in enumerate(checks, start=1):
                     held_for, waits.hold = waits.hold, 0.0
+                    stopped: CheckResult | None = None  # the replay the app stopped, when the result is not it
                     if held_for > 0:
                         # The app limited the check before this one: this one would meet the same limit.
                         await self.sleep(max(held_for, self.pause))
@@ -396,16 +402,19 @@ class CheckRunner:
                                 held[len(results)] = time.monotonic() - began
                                 results.append(result)
                                 continue  # it is said to be done once it is known whether it is replayed again
-                            result = await self._replay(browser, url, cid, check, artifacts_dir, storage_state, before_each, result)
-                    if result.limited and result.rate_limited and index < total:
+                            result, storage_state, stopped = await self._replay(
+                                browser, url, cid, check, artifacts_dir, storage_state, before_each, result, waits
+                            )
+                    ended = stopped or result
+                    if ended.limited and ended.rate_limited and index < total:
                         # Still limited, with no replay left: the checks after it are not sent into the limit one
                         # by one. The next is held for the wait the app stated, once, if the replay has it left.
-                        waits.hold = waits.take(result.retry_after) or 0.0
+                        waits.hold = waits.take(ended.retry_after) or 0.0
                     results.append(result)
                     took = time.monotonic() - began  # the reset and a second replay included: what a person waited
                     _tell(on_progress, ReplayProgress("check-done", cid, index, total, passed=result.passed, seconds=took, flaky=result.flaky))
                 if held:
-                    await self._settle_held(browser, url, checks, results, held, artifacts_dir, storage_state, before_each, on_progress)
+                    await self._settle_held(browser, url, checks, results, held, artifacts_dir, storage_state, before_each, on_progress, waits)
                 return results
         except Exception as exc:
             logger.warning("Browser unavailable for check execution: %s", exc)
@@ -425,6 +434,7 @@ class CheckRunner:
         storage_state: dict[str, Any] | None,
         before_each: BeforeEach | None,
         on_progress: ReplayWatcher | None,
+        waits: _LimitWaits,
     ) -> None:
         """Give the checks in ``held`` their second replay, unless every failure of this replay missed one same target.
 
@@ -440,8 +450,8 @@ class CheckRunner:
             cid, check = checks[position]
             began = time.monotonic()
             if not absent:
-                results[position] = await self._replay(
-                    browser, url, cid, check, artifacts_dir, storage_state, before_each, results[position]
+                results[position], storage_state, _stopped = await self._replay(
+                    browser, url, cid, check, artifacts_dir, storage_state, before_each, results[position], waits
                 )
             result = results[position]
             took = spent + time.monotonic() - began
@@ -457,20 +467,51 @@ class CheckRunner:
         storage_state: dict[str, Any] | None,
         before_each: BeforeEach | None,
         first: CheckResult,
-    ) -> CheckResult:
-        """Run a failed check once more, from a reset app. Passing now makes it flaky, not failed."""
+        waits: _LimitWaits,
+    ) -> tuple[CheckResult, dict[str, Any] | None, CheckResult | None]:
+        """Run a failed check once more, from a reset app. Passing now makes it flaky, not failed.
+
+        Answers the result, the signed-in state the checks after this one start from, and the replay the app
+        stopped when the result is not that replay.
+
+        The app can stop this second replay: a 429, or the session ended (#295). Seen on a real app: two checks
+        failed, their second replay was answered 429, that result replaced the failure, and both were shown as
+        "could not be checked". The second replay then gets what a stopped first replay gets, once: the wait the
+        app asked for when it fits (``_replay_limited``), or a new sign-in (``_replay_signed_out``), and a third
+        replay. That is the most: first, second, third. The third decides as a second does: passed is flaky,
+        failed is failed. When the app stops that one too, or the wait does not fit, or no sign-in is made,
+        ``first`` is the result: the check ran and failed once, so it is failed, and ``second_replay_stopped``
+        says the replay that tells flaky from failed could not be made, and why. Its screenshot and trace are
+        the first replay's: a later replay writes the same files, so they are set aside and put back.
+        """
         if self.pause > 0:
             await asyncio.sleep(self.pause)
         if await _put_data_back(before_each, check):
-            return first  # the app could not be reset, so a second replay would prove nothing
-        second = await self._run_one(browser, url, criterion_id, check, artifacts_dir, storage_state)
-        second.duration_seconds += first.duration_seconds
-        second.held = first.held
-        if second.passed:
-            second.flaky = True
-            second.first_failure = first.summary()
-            second.trace = second.trace or first.trace  # the trace of the replay that failed
-        return second
+            return first, storage_state, None  # the app could not be reset, so a second replay would prove nothing
+        aside = _set_aside(first)
+        mine: set[str] = set()  # the evidence files the result owns; the first replay's are put back for the others
+        try:
+            last = await self._run_one(browser, url, criterion_id, check, artifacts_dir, storage_state)
+            last.duration_seconds += first.duration_seconds
+            last.held = first.held
+            if last.signed_out:
+                last, storage_state = await self._replay_signed_out(
+                    browser, url, criterion_id, check, artifacts_dir, storage_state, before_each, last
+                )
+            elif last.limited:
+                last = await self._replay_limited(browser, url, criterion_id, check, artifacts_dir, storage_state, before_each, last, waits)
+            if last.limited:
+                first.second_replay_stopped = last.stopped_how()
+                first.duration_seconds = last.duration_seconds
+                return first, storage_state, last
+            mine = {name for name in (last.screenshot, last.trace) if name}
+            if last.passed:
+                last.flaky = True
+                last.first_failure = first.summary()
+                last.trace = last.trace or first.trace  # the trace of the replay that failed
+            return last, storage_state, None
+        finally:
+            _put_back(aside, mine)
 
     async def _replay_limited(
         self,
@@ -496,6 +537,9 @@ class CheckRunner:
         The second replay is the result. Passed: the check is proven, and not flaky (what stopped its first
         replay was the app's rate limit, not the behaviour it checks). Limited again: it could not be checked.
         Failed with no 429: an ordinary failure, which has had its second replay.
+
+        ``_replay`` calls it too, for the second replay of a check that failed (#295): ``first`` is then that
+        second replay, and the caller decides what a result that is still limited means.
         """
         left = waits.left
         wait = waits.take(first.retry_after)
@@ -536,7 +580,10 @@ class CheckRunner:
         failed). With none, ``first`` stands: signed out, and so "could not be checked". Otherwise the second
         replay is the result. Passed: the check is proven, and not flaky. Signed out again, or stopped by the
         app's rate limit: it could not be checked. Failed another way: an ordinary failure, which has had its
-        second replay. The check is not replayed a third time, whatever it ends on.
+        second replay. The check is not replayed again after that, whatever it ends on.
+
+        ``_replay`` calls it too, for the second replay of a check that failed (#295): ``first`` is then that
+        second replay, and the caller decides what a result that is still signed out means.
         """
         if self.sign_in_again is None or storage_state is None:
             return first, storage_state
@@ -1251,6 +1298,35 @@ async def _describe_failed_action(target: PWLocator, step: Step, exc: BaseExcept
 locate = _locate
 any_visible = _any_visible
 describe_failed_action = _describe_failed_action
+
+
+def _set_aside(first: CheckResult) -> list[tuple[Path, Path]]:
+    """Move the evidence files of ``first`` out of the way of the replay after it, which writes the same names."""
+    kept: list[tuple[Path, Path]] = []
+    for name in (first.screenshot, first.trace):
+        if not name:
+            continue
+        path = Path(name)
+        aside = path.with_name(f"{path.name}.first")
+        try:
+            os.replace(path, aside)
+        except OSError as exc:
+            logger.debug("Evidence of the first replay not set aside: %s", type(exc).__name__)
+            continue
+        kept.append((path, aside))
+    return kept
+
+
+def _put_back(kept: list[tuple[Path, Path]], owned: set[str]) -> None:
+    """Undo ``_set_aside``: a file the result owns (``owned``) stays; any other is the first replay's again."""
+    for path, aside in kept:
+        try:
+            if str(path) in owned:
+                aside.unlink()
+            else:
+                os.replace(aside, path)
+        except OSError as exc:
+            logger.debug("Evidence of the first replay not put back: %s", type(exc).__name__)
 
 
 def _typed_values(flow: Check) -> list[str]:

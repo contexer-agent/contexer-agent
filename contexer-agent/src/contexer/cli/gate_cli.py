@@ -467,6 +467,8 @@ def print_draft_preview(console: Console, result: RunResult | None, redrafted: s
             console.print(f"      [dim]{escape(r.criterion_id)}: {escape(detail[:160])}[/]")
             if r.check_result is not None and r.check_result.near:  # what the page has instead of the target (#257)
                 console.print(f"        [dim]{escape(r.check_result.near)}[/]")
+            if r.check_result is not None and r.check_result.once_line():  # its second replay was stopped (#295)
+                console.print(f"        [dim]{escape(r.check_result.once_line())}[/]", highlight=False)
     if blocked:
         console.print(
             f"  {term.mark('open')} {len(blocked)} could not run [dim]· the element is not there yet, "
@@ -477,6 +479,8 @@ def print_draft_preview(console: Console, result: RunResult | None, redrafted: s
             console.print(f"      [dim]{escape(r.criterion_id)}: {escape(step[:160])}[/]")
             if r.check_result is not None and r.check_result.near:  # what the page has instead of the target (#257)
                 console.print(f"        [dim]{escape(r.check_result.near)}[/]")
+            if r.check_result is not None and r.check_result.once_line():  # its second replay was stopped (#295)
+                console.print(f"        [dim]{escape(r.check_result.once_line())}[/]", highlight=False)
     if stopped:
         console.print(
             f"  {term.mark('open')} {len(stopped)} could not be checked [dim]· the app stopped the replay; "

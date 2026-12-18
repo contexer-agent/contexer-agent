@@ -711,6 +711,11 @@ class CheckResult(BaseModel):
     # The runner signed in again and replayed this check once more, alone; `first_failure` then says the first
     # replay was signed out. A check that passed after it is proven, not flaky.
     signed_in_again: bool = False
+    # A failed check only: it failed on its first replay, and the replay that tells flaky from failed was
+    # stopped by the app (a 429, or signed out), also after the wait or the new sign-in it was given. This says
+    # how, in the words of `stopped_how`. Everything else here is the first replay's: the check ran and failed
+    # once, so it is failed, never "could not be checked" and never flaky (#295).
+    second_replay_stopped: str = ""
 
     @property
     def limited(self) -> bool:
@@ -749,6 +754,28 @@ class CheckResult(BaseModel):
         )
         return f"{due}, longer than Contexer waits for one check ({limit:g} s), so it was not replayed again. {raised}"
 
+    def stopped_how(self) -> str:
+        """For a limited check, what stopped it and what it had been given before, as one clause; '' for any other."""
+        reason = self.limit_reason()
+        if not self.limited:
+            return ""
+        if self.signed_in_again:
+            return f"{reason}, also in the replay after a new sign-in"
+        if self.wait_refused:
+            return f"{reason}: {self._not_waited()}".rstrip(".")
+        if self.waited:
+            return f"{reason}, also in the replay after a wait of {self.waited:g} s"
+        return f"{reason}, and no new sign-in was made for it" if self.signed_out else reason
+
+    def once_line(self) -> str:
+        """For a failure whose second replay the app stopped, one line that says so; '' for any other check."""
+        if self.passed or not self.second_replay_stopped:
+            return ""
+        return (
+            "It failed on its first replay and was seen once: the replay that tells flaky from failed could not be made, "
+            f"because {self.second_replay_stopped}."
+        )
+
     def limit_line(self) -> str:
         """For a check the app's rate limit or a lost session touched, what happened and what to do; '' for any other check."""
         if self.limited and not self.rate_limited:
@@ -766,7 +793,7 @@ class CheckResult(BaseModel):
             again = (
                 f"it was replayed again, alone, after a wait of {self.waited:g} s, and was limited again.{asked}"
                 if self.waited
-                else f"this replay had no wait left to give it before another try.{asked}"
+                else f"it was not replayed again.{asked}"
             )
             return f"{self.limit_reason()}: {again} {mine}"
         if self.passed and not self.flaky and self.first_failure:  # a flaky pass says its own first failure
@@ -786,10 +813,11 @@ class CheckResult(BaseModel):
         if self.passed and self.limit_line():
             return f"{self._what_happened()} ({self.limit_line()})"
         happened = self._what_happened() if self.passed or not self.near else f"{self._what_happened()}; {self.near}"
+        once = f". {self.once_line()}" if self.once_line() else ""
         if self.passed or not self.redirect:
-            return happened
+            return happened + once
         told = f"{happened} (the app sent the browser {self.redirect} before the check did anything there"
-        return told + (f"; {self.redirect_advice})" if self.redirect_advice else ")")
+        return told + (f"; {self.redirect_advice})" if self.redirect_advice else ")") + once
 
     def _what_happened(self) -> str:
         if self.failed_step:
@@ -843,6 +871,7 @@ class CheckResult(BaseModel):
                 "missing_target": mask(self.missing_target),
                 "rate_limited": [mask(r) for r in self.rate_limited],
                 "signed_out": mask(self.signed_out),
+                "second_replay_stopped": mask(self.second_replay_stopped),
                 "near": mask(self.near),
                 "outcomes": [
                     o.model_copy(update={"actual": mask(o.actual), "description": mask(o.description)}) for o in self.outcomes
@@ -882,6 +911,8 @@ class CheckResult(BaseModel):
             # The one-line summary said this and the report did not, so the agent was never told.
             moved = f"  the app sent the browser {self.redirect} before the check did anything there"
             lines.append(moved + (f": {self.redirect_advice}" if self.redirect_advice else ""))
+        if self.once_line():
+            lines.append(f"  {self.once_line()}")
         lines.extend(self.dialog_lines())
         return "\n".join(lines)
 
