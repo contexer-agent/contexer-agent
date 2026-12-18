@@ -666,7 +666,18 @@ gave. A check that fails with one is not judged on that replay:
   `contexer run` it is never a regression, costs no score, and no repair
   turn is sent for it; the coding agent, Triage and the Diagnoser are told
   the app limited the replay and are not shown the sign-in page it ended
-  on. A run where that is all that is left ends as needs human and says so.
+  on. When that is all that is left, the run replays those checks once
+  more on the same files, after the wait the app asked for (at most 30
+  seconds), and says so. A check that passes in that replay is proven by
+  it. One the app stops again leaves the run as needs human: the reason
+  names only those checks, and says "It passed on attempt 1" when it did,
+  which is a fact about that attempt's files and proves nothing of these.
+- A check that could not be checked is not held against an attempt when
+  the run chooses which one to keep; a check that failed is. A repair that
+  fixes the failing check and has another check rate limited is kept, and
+  the attempt with the known failure is not put back. With as many failed
+  checks, the attempt with more checks proven is kept, and on a full tie
+  the earlier one.
 - If it fails again and the app did not answer `429`, it is an ordinary
   failure. A change that breaks sign-in (a `401`, a redirect to the sign-in
   page, no `429`) is a failure and a regression, as it always was, with one

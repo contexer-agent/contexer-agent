@@ -70,7 +70,7 @@ class AttemptView(BaseModel):
     failing: list[str] = Field(default_factory=list)
     # Of those, the ones that failed in exactly the same way as in the attempt before.
     repeated: list[str] = Field(default_factory=list)
-    # Set when this attempt scored lower than an earlier one and the files were put back to that one.
+    # Set when this attempt was worse than an earlier one and the files were put back to that one.
     reverted_to: int | None = None
 
 
@@ -241,7 +241,7 @@ def _task(situation: Situation, legal: list[Move]) -> str:
         if attempt.repeated:
             line += f"; failed in exactly the same way as the attempt before: {', '.join(attempt.repeated)}"
         if attempt.reverted_to is not None:
-            line += f"; scored lower than attempt {attempt.reverted_to}, so the files were put back to attempt {attempt.reverted_to}"
+            line += f"; was worse than attempt {attempt.reverted_to}, so the files were put back to attempt {attempt.reverted_to}"
         lines.append(line)
     best = situation.best_attempt
     lines += ["", f"Best attempt so far: {best if best is not None else 'none'}.", f"Limits: {'; '.join(limits)}."]
