@@ -25,6 +25,7 @@ from contexer.observer.network import (
 from contexer.observer.playwright import capture_ui_snapshot, record_console_error
 from contexer.verification.checks import (
     DIALOG_ACTIONS,
+    RATE_LIMIT_WAIT,
     RESPONSE_KINDS,
     TEST_SECRET_PREFIX,
     UNANSWERED_DIALOG,
@@ -36,8 +37,10 @@ from contexer.verification.checks import (
     MissingSecretError,
     Step,
     allow_secret_names,
+    bounded_wait,
     expand_secrets,
     order_problem,
+    rate_limit_total,
     redact,
     request_parts,
     secret_allowed,
@@ -84,12 +87,40 @@ SIGN_IN_EXPECT_SECONDS = 20.0
 # to go quiet: no request under way, as after a dev server has compiled the page it just restarted for (#286).
 SIGN_IN_QUIET_SECONDS = 10.0
 # A check that failed while the app answered 429 is replayed once more, alone, after the Retry-After the app
-# gave (#283). With no Retry-After it waits the default. No check waits longer than the maximum, and all the
-# checks of one replay round (one call of `CheckRunner.run`) wait no longer than the total together: past it
-# a check gets its replay with no wait. Seconds.
+# gave (#283). With no Retry-After it waits this default, in seconds. The wait is what the app asked for or
+# none at all (#293): `limit_wait`, and verification/checks.py for what one check and one replay wait at most.
 RATE_LIMIT_WAIT_DEFAULT = 2.0
-RATE_LIMIT_WAIT_MAX = 30.0
-RATE_LIMIT_WAIT_TOTAL = 120.0
+
+
+def limit_wait(asked: float, limit: float, left: float) -> float | None:
+    """The seconds to wait on a 429 that asked for ``asked``, or None when that does not fit and no wait is given.
+
+    ``asked`` is the app's ``Retry-After`` (0, or anything that is no wait, for none: the default is due then).
+    ``limit`` is what one check waits (``[checks] rate_limit_wait``) and ``left`` what the replay may still
+    wait. A wait that does not fit is not cut short: the replay after a shorter one would be limited again.
+    Whatever is passed, the answer is never more than ``RATE_LIMIT_WAIT_LIMIT``: the app's header is data,
+    and no value of it makes a replay hang.
+    """
+    need = asked if asked > 0 else RATE_LIMIT_WAIT_DEFAULT  # NaN is not above 0
+    return need if need <= bounded_wait(limit) and need <= left else None
+
+
+@dataclass
+class _LimitWaits:
+    """What one replay (one call of ``CheckRunner.run``) waits on the app's rate limit: every wait is taken from ``left``."""
+
+    limit: float  # what one check waits at most
+    left: float  # what the replay may still wait altogether
+    # The wait the next check is held for: the app limited the last one, which has no replay left (#293).
+    hold: float = 0.0
+
+    def take(self, asked: float) -> float | None:
+        """The wait for a 429 that asked for ``asked``, taken from what is left; None when it does not fit."""
+        wait = limit_wait(asked, self.limit, self.left)
+        if wait is not None:
+            self.left -= wait
+        return wait
+
 
 TraceMode = Literal["off", "on", "on-failure"]
 # What signs a replay in again (#290): given the signed-in state a check just ran with, it answers the state to
@@ -249,10 +280,16 @@ class CheckRunner:
         secrets: list[str] | None = None,
         routes: list[Route] | None = None,
         pause: float = 0.0,
+        rate_limit_wait: float = RATE_LIMIT_WAIT,
     ) -> None:
         self.replay_failed = replay_failed
         # `[checks] pause`: seconds to wait before each check after the first, for an app that limits requests.
         self.pause = pause
+        # `[checks] rate_limit_wait`: what one check waits, at most, on the app's rate limit. All the checks of
+        # one replay wait twice that together (verification/checks.py: rate_limit_total). `sleep` is how the
+        # runner waits on a rate limit: a test passes one that takes no time.
+        self.rate_limit_wait = rate_limit_wait
+        self.sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
         # `[checks.routes]`: the requests answered from a fixture file, in every context a check or the sign-in
         # runs in (verification/routes.py). A replay of a project's contracts sets it (gate/session.py).
         self.routes: list[Route] = list(routes or [])
@@ -322,9 +359,13 @@ class CheckRunner:
                 # Checks whose first replay did not find its target: position -> the seconds spent so far. Their
                 # second replay waits until every check has run once (`_settle_held`, #261).
                 held: dict[int, float] = {}
-                wait_left = [RATE_LIMIT_WAIT_TOTAL]  # what this round may still wait on the app's rate limit
+                waits = _LimitWaits(bounded_wait(self.rate_limit_wait), rate_limit_total(self.rate_limit_wait))
                 for index, (cid, check) in enumerate(checks, start=1):
-                    if index > 1 and self.pause > 0:
+                    held_for, waits.hold = waits.hold, 0.0
+                    if held_for > 0:
+                        # The app limited the check before this one: this one would meet the same limit.
+                        await self.sleep(max(held_for, self.pause))
+                    elif index > 1 and self.pause > 0:
                         await asyncio.sleep(self.pause)  # `[checks] pause`
                     _tell(on_progress, ReplayProgress("check-start", cid, index, total))
                     began = time.monotonic()
@@ -333,9 +374,10 @@ class CheckRunner:
                         result = CheckResult(criterion_id=cid, passed=False, failed_step=problem)
                     else:
                         first = result = await self._run_one(browser, url, cid, check, artifacts_dir, storage_state)
+                        first.held = held_for
                         if result.limited and not result.signed_out:
                             # The app's rate limit, not the check: it is replayed after a wait, and never held.
-                            result = await self._replay_limited(browser, url, cid, check, artifacts_dir, storage_state, before_each, result, wait_left)
+                            result = await self._replay_limited(browser, url, cid, check, artifacts_dir, storage_state, before_each, result, waits)
                         if result.signed_out:
                             # The app ended the session: the check is replayed after a new sign-in, and the checks
                             # after it start from that sign-in (#290).
@@ -355,6 +397,10 @@ class CheckRunner:
                                 results.append(result)
                                 continue  # it is said to be done once it is known whether it is replayed again
                             result = await self._replay(browser, url, cid, check, artifacts_dir, storage_state, before_each, result)
+                    if result.limited and result.rate_limited and index < total:
+                        # Still limited, with no replay left: the checks after it are not sent into the limit one
+                        # by one. The next is held for the wait the app stated, once, if the replay has it left.
+                        waits.hold = waits.take(result.retry_after) or 0.0
                     results.append(result)
                     took = time.monotonic() - began  # the reset and a second replay included: what a person waited
                     _tell(on_progress, ReplayProgress("check-done", cid, index, total, passed=result.passed, seconds=took, flaky=result.flaky))
@@ -419,6 +465,7 @@ class CheckRunner:
             return first  # the app could not be reset, so a second replay would prove nothing
         second = await self._run_one(browser, url, criterion_id, check, artifacts_dir, storage_state)
         second.duration_seconds += first.duration_seconds
+        second.held = first.held
         if second.passed:
             second.flaky = True
             second.first_failure = first.summary()
@@ -435,29 +482,34 @@ class CheckRunner:
         storage_state: dict[str, Any] | None,
         before_each: BeforeEach | None,
         first: CheckResult,
-        wait_left: list[float],
+        waits: _LimitWaits,
     ) -> CheckResult:
         """Replay a check the app's rate limit stopped once more, alone, after the wait the app asked for (#283).
 
         Seen on a real app: 25 signed-in checks made its API answer ``GET /auth/me`` with 429, the front end
         took that for signed out, and every check after that ended on the sign-in page and was blamed on the
-        change. The wait is the app's ``Retry-After`` (``RATE_LIMIT_WAIT_DEFAULT`` when it gave none), at most
-        ``RATE_LIMIT_WAIT_MAX`` and at most what the round has left of ``RATE_LIMIT_WAIT_TOTAL`` (``wait_left``).
+        change. The wait is the app's ``Retry-After`` (``RATE_LIMIT_WAIT_DEFAULT`` when it gave none), whole or
+        not at all (#293): when it is longer than one check waits (``[checks] rate_limit_wait``) or than the
+        replay has left (``waits``), ``first`` stands and says so, with no wait and no second replay. Seen on
+        the same app: it asked for 44 s, the wait was cut at 30 s, and the second replay was limited too.
 
         The second replay is the result. Passed: the check is proven, and not flaky (what stopped its first
         replay was the app's rate limit, not the behaviour it checks). Limited again: it could not be checked.
         Failed with no 429: an ordinary failure, which has had its second replay.
         """
-        wait = max(0.0, min(first.retry_after or RATE_LIMIT_WAIT_DEFAULT, RATE_LIMIT_WAIT_MAX, wait_left[0]))
-        if wait <= 0 and not self.replay_failed:
-            return first  # no wait is left, and this replay gives no second try
-        wait_left[0] -= wait
-        await asyncio.sleep(max(wait, self.pause))
+        left = waits.left
+        wait = waits.take(first.retry_after)
+        if wait is None:
+            first.wait_refused = first.retry_after if first.retry_after > 0 else RATE_LIMIT_WAIT_DEFAULT
+            first.wait_limit, first.wait_left = waits.limit, left
+            return first
+        await self.sleep(max(wait, self.pause))
         if await _put_data_back(before_each, check):
             return first
         second = await self._run_one(browser, url, criterion_id, check, artifacts_dir, storage_state)
         second.duration_seconds += first.duration_seconds + wait
         second.waited = wait
+        second.held = first.held
         second.first_failure = first.limit_reason()
         second.retry_after = max(second.retry_after, first.retry_after) if second.limited else second.retry_after
         second.trace = second.trace or first.trace
@@ -502,6 +554,7 @@ class CheckRunner:
         second = await self._run_one(browser, url, criterion_id, check, artifacts_dir, fresh)
         second.duration_seconds += first.duration_seconds
         second.waited = first.waited
+        second.held = first.held
         second.signed_in_again = True
         second.first_failure = first.limit_reason()
         second.trace = second.trace or first.trace

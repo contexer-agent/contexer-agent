@@ -14,6 +14,7 @@ than being half-executed.
 from __future__ import annotations
 
 import json
+import math
 import re
 from collections.abc import Callable, Iterable
 from datetime import datetime
@@ -594,6 +595,22 @@ def redact(text: str, values: list[str]) -> str:
     return text
 
 
+# How long one check waits, at most, on the app's rate limit before it is replayed again: `[checks]
+# rate_limit_wait`, seconds (#293). The default covers a limit counted by the minute; the setting takes no
+# more than the limit, and no replay waits longer than it whatever a `Retry-After` says.
+RATE_LIMIT_WAIT = 60.0
+RATE_LIMIT_WAIT_LIMIT = 300.0
+
+
+def bounded_wait(limit: float) -> float:
+    """``limit`` as the seconds one check may wait: 0 to ``RATE_LIMIT_WAIT_LIMIT``, and 0 for what is no number."""
+    return 0.0 if math.isnan(limit) else min(max(limit, 0.0), RATE_LIMIT_WAIT_LIMIT)
+
+
+def rate_limit_total(limit: float) -> float:
+    """What all the checks of one replay wait on the app's rate limit together: twice what one check waits."""
+    return 2 * bounded_wait(limit)
+
 # What every message about a rate-limited replay ends with (#283).
 PAUSE_ADVICE = (
     "A pause between checks keeps a replay under the app's limit: set [checks] pause in contexer.toml (seconds), "
@@ -675,6 +692,16 @@ class CheckResult(BaseModel):
     # How long the runner waited before it replayed this check again, alone, after a replay the app limited;
     # `first_failure` then says what limited that one. A check that passed after the wait is proven, not flaky.
     waited: float = 0.0
+    # A check the app limited and the runner did not replay again: the wait that was due (the app's
+    # Retry-After, or the default with none) did not fit in what one check waits (`wait_limit`, `[checks]
+    # rate_limit_wait`) or in what the replay had left to wait (`wait_left`). A shorter wait is not given:
+    # the replay after it would be limited too (#293).
+    wait_refused: float = 0.0
+    wait_limit: float = 0.0
+    wait_left: float = 0.0
+    # How long this check was held before it ran, because the app limited the check before it and that one
+    # had no replay left: the limit is on the account or the address, so this check would have met it too.
+    held: float = 0.0
     # A failed check of a signed-in replay only, with no 429: the path of the `[auth]` sign-in page the browser
     # was on when the check ended, as contexer.toml gives it ("/login"). The app had ended the session, so the
     # page the check was judged on is the sign-in page: nothing was proven, and `missing_target`, `near`, `ui_at_failure` and
@@ -704,6 +731,24 @@ class CheckResult(BaseModel):
         )
         return f"{self.limit_reason()}. {again} Nothing was seen of what the check is about. {SIGNED_OUT_ADVICE}"
 
+    def _not_waited(self) -> str:
+        """Why a limited check got no wait and no second replay, and the setting that would give it one."""
+        need, limit = self.wait_refused, self.wait_limit
+        due = f"the app asked for a wait of {need:g} s" if self.retry_after > 0 else f"the app named no wait, so {need:g} s was due"
+        setting = "[checks] rate_limit_wait in contexer.toml"
+        if need <= limit:
+            return (
+                f"{due}, and this replay had {self.wait_left:g} s left of the {rate_limit_total(limit):g} s it waits on the "
+                f"app's rate limit altogether, so it was not replayed again. A replay waits twice {setting} altogether "
+                f"(seconds, at most {RATE_LIMIT_WAIT_LIMIT:g})."
+            )
+        raised = (
+            f"To wait that long, set {setting} to {math.ceil(need)} or more (seconds, at most {RATE_LIMIT_WAIT_LIMIT:g})."
+            if need <= RATE_LIMIT_WAIT_LIMIT
+            else f"{setting} takes at most {RATE_LIMIT_WAIT_LIMIT:g} s, which is less."
+        )
+        return f"{due}, longer than Contexer waits for one check ({limit:g} s), so it was not replayed again. {raised}"
+
     def limit_line(self) -> str:
         """For a check the app's rate limit or a lost session touched, what happened and what to do; '' for any other check."""
         if self.limited and not self.rate_limited:
@@ -713,16 +758,25 @@ class CheckResult(BaseModel):
         if self.passed and not self.flaky and self.signed_in_again:
             return f"On its first replay {self.first_failure}; it passed when replayed alone after a new sign-in."
         if self.limited:
+            first = f" It had been held for {self.held:g} s before it ran, for the limit the check before it met." if self.held else ""
+            mine = f"This is the app's rate limit, not the change under test.{first} {PAUSE_ADVICE}"
+            if self.wait_refused:
+                return f"{self.limit_reason()}: {self._not_waited()} {mine}"
             asked = f" The app asked for {self.retry_after:g} s." if self.retry_after > self.waited else ""
             again = (
                 f"it was replayed again, alone, after a wait of {self.waited:g} s, and was limited again.{asked}"
                 if self.waited
                 else f"this replay had no wait left to give it before another try.{asked}"
             )
-            return f"{self.limit_reason()}: {again} This is the app's rate limit, not the change under test. {PAUSE_ADVICE}"
+            return f"{self.limit_reason()}: {again} {mine}"
         if self.passed and not self.flaky and self.first_failure:  # a flaky pass says its own first failure
             after = f" after a wait of {self.waited:g} s" if self.waited else ""
             return f"On its first replay {self.first_failure}; it passed when replayed alone{after}. {PAUSE_ADVICE}"
+        if self.passed and not self.flaky and self.held:
+            return (
+                f"It was held for {self.held:g} s before it ran: the app had limited the check before it (429) and asked for "
+                f"that wait. {PAUSE_ADVICE}"
+            )
         return ""
 
     def summary(self) -> str:

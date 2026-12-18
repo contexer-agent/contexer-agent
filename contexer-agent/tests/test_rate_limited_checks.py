@@ -38,13 +38,13 @@ from contexer.gate.session import VerificationSession
 from contexer.graph import GraphController, facts
 from contexer.observer.network import MAX_RATE_LIMITED, RateLimits, retry_after_seconds
 from contexer.verification import runner as runner_module
-from contexer.verification.checks import Check, CheckResult, ExpectationOutcome
+from contexer.verification.checks import RATE_LIMIT_WAIT, RATE_LIMIT_WAIT_LIMIT, Check, CheckResult, ExpectationOutcome
 from contexer.verification.models import CriterionResult, VerificationResult
 from contexer.verification.runner import (
     RATE_LIMIT_WAIT_DEFAULT,
-    RATE_LIMIT_WAIT_MAX,
-    RATE_LIMIT_WAIT_TOTAL,
     CheckRunner,
+    limit_wait,
+    rate_limit_total,
 )
 
 LIMITED = "the app limited the replay's requests (429 on /auth/me)"
@@ -87,10 +87,11 @@ class _Limiting(http.server.ThreadingHTTPServer):
         self.served = 0
         self.refused_at: float | None = None
         self.hits: list[tuple[float, int]] = []
+        self.skipped = 0.0  # seconds a test's clock has gone ahead of the real one
 
     def answer(self) -> int:
         with self.lock:
-            now = time.monotonic()
+            now = time.monotonic() + self.skipped
             if self.refused_at is not None and self.hold is not None and now - self.refused_at >= self.hold:
                 self.refused_at, self.served = None, 0
             if self.refused_at is None and self.served < self.allowed:
@@ -184,7 +185,9 @@ def _decided(contract: Contract, result: CheckResult, **kwargs: Any) -> Any:
 
 
 def test_the_waits_are_bounded_and_written_down() -> None:
-    assert (RATE_LIMIT_WAIT_DEFAULT, RATE_LIMIT_WAIT_MAX, RATE_LIMIT_WAIT_TOTAL) == (2.0, 30.0, 120.0)
+    assert (RATE_LIMIT_WAIT_DEFAULT, RATE_LIMIT_WAIT, RATE_LIMIT_WAIT_LIMIT) == (2.0, 60.0, 300.0)
+    # All the checks of one replay wait twice the limit of one check together, whatever it is set to.
+    assert (rate_limit_total(RATE_LIMIT_WAIT), rate_limit_total(0), rate_limit_total(300), rate_limit_total(1e9)) == (120.0, 0.0, 600.0, 600.0)
     assert MAX_RATE_LIMITED == 5
 
 
@@ -303,20 +306,163 @@ async def test_a_429_with_no_retry_after_waits_the_default(server: _Limiting, mo
     assert result.limited and result.retry_after == 0 and result.waited == 0.3
 
 
+def _clock(server: _Limiting) -> tuple[list[float], Any]:
+    """A sleep that takes no time: it notes the seconds and moves the app's clock ahead by them."""
+    slept: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        slept.append(seconds)
+        server.skipped += seconds
+
+    return slept, sleep
+
+
+def _waiting(server: _Limiting, **kwargs: Any) -> tuple[list[float], CheckRunner]:
+    slept, sleep = _clock(server)
+    made = _runner(**kwargs)
+    made.sleep = sleep
+    return slept, made
+
+
 @pytest.mark.anyio
-async def test_the_wait_is_capped_for_a_check_and_for_a_replay_round(server: _Limiting, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(runner_module, "RATE_LIMIT_WAIT_MAX", 0.3)
-    monkeypatch.setattr(runner_module, "RATE_LIMIT_WAIT_TOTAL", 0.4)
-    server.allowed, server.retry_after = 0, "3600"
-    began = time.monotonic()
-    results = await _runner().run(_url(server), [("a", SHOWS), ("b", SHOWS), ("c", SHOWS)])
+async def test_an_app_that_asks_for_44_s_is_waited_on_for_44_s_once_and_the_check_passes(server: _Limiting) -> None:
+    """#293. Seen on a real app: it asked for 44 s, the wait was cut at 30 s, and the second replay was limited too."""
+    server.allowed, server.hold, server.retry_after = 1, 43.0, "44"
+    slept, runner = _waiting(server)
+    first, second = await runner.run(_url(server), [("a", SHOWS), ("b", SHOWS)])
 
-    assert time.monotonic() - began < 60
-    assert [round(r.waited, 2) for r in results] == [0.3, 0.1, 0.0]
-    assert all(r.limited and r.retry_after == 3600.0 for r in results)
-    assert "asked for 3600 s" in results[0].summary()
-    assert len(server.hits) == 6  # every check got its one replay, the last with no wait left
+    assert slept == [44.0]  # one wait, of what the app asked for
+    assert first.passed and second.passed, second.summary()
+    assert _statuses(server) == [200, 429, 200]
+    assert second.waited == 44.0 and not second.flaky and not second.limited
+    assert "after a wait of 44 s" in second.summary()
 
+
+@pytest.mark.anyio
+async def test_an_app_that_asks_for_longer_than_one_check_waits_is_not_waited_on_and_not_replayed(server: _Limiting) -> None:
+    server.allowed, server.retry_after = 0, "500"
+    slept, runner = _waiting(server)
+    [result] = await runner.run(_url(server), [("shows", SHOWS)])
+
+    assert slept == []  # not a shorter wait either: a replay after it is certain to be limited
+    assert _statuses(server) == [429]
+    assert result.limited and result.waited == 0 and result.retry_after == 500.0
+    said = result.summary()
+    assert said.startswith(LIMITED), said
+    assert "asked for a wait of 500 s" in said and "60 s" in said and "it was not replayed again" in said
+    # 500 s is more than the setting takes: it is not offered as the way out.
+    assert "at most 300" in said and "[checks] pause" in said
+    assert _verdict(result).verdict == "unverified"
+    decision = _decided(_contract("dash", SHOWS), result)
+    assert decision.outcome == "needs_action" and (decision.refuted, decision.unverified) == (0, 1)
+    assert decision.reasons[0].startswith(f"[dash/shows] could not be checked: {LIMITED}")
+
+
+@pytest.mark.anyio
+async def test_the_setting_to_raise_is_named_when_raising_it_would_do(server: _Limiting) -> None:
+    server.allowed, server.retry_after = 0, "90"
+    slept, runner = _waiting(server)
+    [result] = await runner.run(_url(server), [("shows", SHOWS)])
+
+    assert slept == [] and _statuses(server) == [429]
+    said = result.summary()
+    assert "asked for a wait of 90 s" in said and "set [checks] rate_limit_wait in contexer.toml to 90 or more" in said
+
+
+@pytest.mark.anyio
+async def test_a_longer_wait_can_be_set_and_is_then_given(server: _Limiting) -> None:
+    server.allowed, server.hold, server.retry_after, server.refused_at = 99, 89.0, "90", time.monotonic()
+    slept, runner = _waiting(server, rate_limit_wait=90.0)
+    [result] = await runner.run(_url(server), [("shows", SHOWS)])
+    assert slept == [90.0] and result.passed and result.waited == 90.0
+
+
+@pytest.mark.parametrize("setting", [1e9, float("inf"), float("nan"), -5.0])
+@pytest.mark.anyio
+async def test_no_setting_makes_a_replay_wait_longer_than_the_bound_in_code(server: _Limiting, setting: float) -> None:
+    server.allowed, server.retry_after = 0, "301"
+    slept, runner = _waiting(server, rate_limit_wait=setting)
+    [result] = await runner.run(_url(server), [("shows", SHOWS)])
+    assert slept == [] and result.limited and "asked for a wait of 301 s" in result.summary()
+
+
+@pytest.mark.parametrize("said", ["99999999999999999999", "-44", "1e3", "44; DROP", "Fri, 31 Dec 9999 23:59:59 GMT", "9" * 400, "0x2C", "44.5"])
+@pytest.mark.anyio
+async def test_a_retry_after_that_is_not_a_wait_is_not_waited_for(server: _Limiting, said: str) -> None:
+    """The header is the app's text. One that is no number of seconds or date within a day is read as none given."""
+    server.allowed, server.retry_after = 0, said
+    slept, runner = _waiting(server)
+    [result] = await runner.run(_url(server), [("shows", SHOWS)])
+    assert slept == [RATE_LIMIT_WAIT_DEFAULT] and result.retry_after == 0 and result.limited
+    assert _statuses(server) == [429, 429]
+
+
+@pytest.mark.parametrize(
+    ("asked", "limit", "left", "wait"),
+    [
+        (44.0, 60.0, 120.0, 44.0),
+        (60.0, 60.0, 60.0, 60.0),
+        (0.0, 60.0, 120.0, RATE_LIMIT_WAIT_DEFAULT),  # the app gave none
+        (-3.0, 60.0, 120.0, RATE_LIMIT_WAIT_DEFAULT),
+        (float("nan"), 60.0, 120.0, RATE_LIMIT_WAIT_DEFAULT),
+        (500.0, 60.0, 120.0, None),  # longer than a check waits
+        (44.0, 60.0, 43.9, None),  # longer than the replay has left
+        (float("inf"), 60.0, 120.0, None),
+        (301.0, 1e9, 1e9, None),  # the bound in code, whatever the caller says
+        (301.0, float("inf"), float("inf"), None),
+        (10.0, float("nan"), 120.0, None),
+        (10.0, 60.0, float("nan"), None),
+        (10.0, -1.0, 120.0, None),
+        (0.0, 0.0, 0.0, None),  # rate_limit_wait = 0: no wait at all
+    ],
+)
+def test_the_wait_is_what_the_app_asked_for_or_none(asked: float, limit: float, left: float, wait: float | None) -> None:
+    assert limit_wait(asked, limit, left) == wait
+    assert wait is None or 0 < wait <= RATE_LIMIT_WAIT_LIMIT
+
+
+@pytest.mark.anyio
+async def test_the_checks_after_a_limited_one_are_held_for_the_wait_the_app_stated_once(server: _Limiting) -> None:
+    """The limit is on the account or the address: the checks after a limited one would meet it one by one."""
+    server.allowed, server.hold, server.retry_after, server.refused_at = 99, 80.0, "44", time.monotonic()  # limiting for 80 s
+    slept, runner = _waiting(server)
+    a, b, c = await runner.run(_url(server), [("a", SHOWS), ("b", SHOWS), ("c", SHOWS)])
+
+    # a: limited, waited 44 s, limited again. b was held the 44 s the app then asked for, and c was not held.
+    assert slept == [44.0, 44.0]
+    assert _statuses(server) == [429, 429, 200, 200]
+    assert a.limited and a.waited == 44.0 and a.held == 0
+    assert b.passed and b.held == 44.0 and not b.flaky and c.passed and c.held == 0
+    assert "held for 44 s" in b.summary() and "429" in b.summary() and "[checks] pause" in b.summary()
+    assert "held" not in c.summary()
+    decision = _decided(_contract("dash", SHOWS), b.model_copy(update={"criterion_id": "shows"}), flaky="fail")
+    assert decision.outcome == "pass" and "held for 44 s" in decision.caveats[0]
+
+
+@pytest.mark.anyio
+async def test_many_limited_checks_never_wait_longer_together_than_the_replay_allows(server: _Limiting) -> None:
+    server.allowed, server.retry_after = 0, "44"  # limited for ever, and asking for 44 s every time
+    slept, runner = _waiting(server)
+    results = await runner.run(_url(server), [(name, SHOWS) for name in "abcdefgh"])
+
+    total = rate_limit_total(RATE_LIMIT_WAIT)
+    assert slept == [44.0, 44.0] and sum(slept) <= total  # a's wait, and b held: a third 44 s does not fit in 120 s
+    assert all(r.limited for r in results)
+    assert _statuses(server) == [429] * 9  # a twice, every other check once: none is sent into the limit twice
+    assert [r.waited for r in results] == [44.0] + [0.0] * 7 and [r.held for r in results] == [0.0, 44.0] + [0.0] * 6
+    said = results[1].summary()
+    assert "asked for a wait of 44 s" in said and "32 s left of the 120 s" in said and "it was not replayed again" in said
+    assert "[checks] rate_limit_wait" in said and "held for 44 s before it ran" in said
+    assert "held" not in results[2].summary()
+
+
+@pytest.mark.anyio
+async def test_a_wait_of_nothing_can_be_set(server: _Limiting) -> None:
+    server.allowed, server.retry_after = 0, "1"
+    slept, runner = _waiting(server, rate_limit_wait=0.0)
+    a, b = await runner.run(_url(server), [("a", SHOWS), ("b", SHOWS)])
+    assert slept == [] and _statuses(server) == [429, 429] and a.limited and b.limited
+    assert "[checks] rate_limit_wait" in a.summary()
 
 @pytest.mark.anyio
 async def test_a_pause_between_checks_is_kept(server: _Limiting) -> None:
@@ -351,6 +497,30 @@ def test_a_verification_session_replays_with_the_projects_pause(tmp_path: Path) 
     assert VerificationSession(tmp_path, RunDir.create(tmp_path)).verifier.runner.pause == 0
     (tmp_path / "contexer.toml").write_text("[checks]\npause = 0.5\n", encoding="utf-8")
     assert VerificationSession(tmp_path, RunDir.create(tmp_path)).verifier.runner.pause == 0.5
+
+
+# -- [checks] rate_limit_wait ----------------------------------------------------------------------------
+
+
+def test_rate_limit_wait_is_60_s_unless_contexer_toml_says_otherwise(tmp_path: Path) -> None:
+    assert load_project_config(tmp_path).checks.rate_limit_wait == RATE_LIMIT_WAIT == 60.0
+    for said, seconds in (("90", 90.0), ("0", 0.0), ("300", 300.0), ("44.5", 44.5)):
+        (tmp_path / "contexer.toml").write_text(f"[checks]\nrate_limit_wait = {said}\n", encoding="utf-8")
+        assert load_project_config(tmp_path).checks.rate_limit_wait == seconds
+
+
+@pytest.mark.parametrize("value", ["-1", '"90"', "true", "301", "[1]", "inf", "nan", "1e9"])
+def test_a_rate_limit_wait_that_is_not_seconds_from_0_to_300_is_refused(tmp_path: Path, value: str) -> None:
+    (tmp_path / "contexer.toml").write_text(f"[checks]\nrate_limit_wait = {value}\n", encoding="utf-8")
+    with pytest.raises(ProjectConfigError) as refused:
+        load_project_config(tmp_path)
+    assert "[checks] rate_limit_wait" in str(refused.value)
+
+
+def test_a_verification_session_replays_with_the_projects_rate_limit_wait(tmp_path: Path) -> None:
+    assert VerificationSession(tmp_path, RunDir.create(tmp_path)).verifier.runner.rate_limit_wait == RATE_LIMIT_WAIT
+    (tmp_path / "contexer.toml").write_text("[checks]\nrate_limit_wait = 90\n", encoding="utf-8")
+    assert VerificationSession(tmp_path, RunDir.create(tmp_path)).verifier.runner.rate_limit_wait == 90.0
 
 
 # -- what a run makes of it: no regression, no repair for it, nobody told to fix sign-in -----------------
