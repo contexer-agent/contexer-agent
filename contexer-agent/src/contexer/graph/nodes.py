@@ -136,6 +136,7 @@ from contexer.graph.state import CARRIED_SCORE, UNSCORED, LoopState
 from contexer.graph.turn_events import TurnEvents
 from contexer.intent.store import IntentSpec
 from contexer.llm.chat import model_failed
+from contexer.verification.checks import RATE_LIMIT_WAIT
 from contexer.verification.models import CriterionResult, VerificationResult
 from contexer.verification.runner import CheckRunner, ReplayProgress
 from contexer.verification.verifier import Verifier
@@ -145,9 +146,8 @@ _REVIEW_DIFF_CHARS = 200_000
 # A review may ask the coding agent for one more turn on work that passed, and no more.
 MAX_REVIEW_REPAIRS = 1
 # How often a run replays the checks the app stopped (a 429, signed out) once more before it ends as needs
-# human on them, and the longest it waits for the app's rate limit before that replay, in seconds (#292).
+# human on them (#292). It waits what the app asked for first, when [checks] rate_limit_wait allows it (#293).
 NOT_CHECKED_REPLAYS = 1
-NOT_CHECKED_WAIT_MAX = 30.0
 
 
 def make_nodes(ctx: RunContext) -> dict[str, Node]:
@@ -2150,7 +2150,8 @@ async def _replay_not_checked(ctx: RunContext, state: LoopState, result: RunResu
     Seen on a real app (#292): the repair fixed the failing check, another check was rate limited in its
     replay, and the run ended needs human though a minute later the app would have answered. The files
     are this attempt's, which was just replayed on them. The app's rate limit is waited for first: what
-    it asked for (``Retry-After``), at most ``NOT_CHECKED_WAIT_MAX``; no wait when it named none.
+    it asked for (``Retry-After``) when that is within ``[checks] rate_limit_wait``, the whole of it or none
+    (#293: a shorter wait only meets the limit again); no wait when it named none.
 
     The verdicts go into ``result``, which the gate decides again: a check that passes now was run and is
     proven, one the app stopped again stays "could not be checked", and one that fails now is a failure
@@ -2161,7 +2162,10 @@ async def _replay_not_checked(ctx: RunContext, state: LoopState, result: RunResu
     if not labels or ctx.app is None:
         return ""
     one = len(labels) == 1
-    wait = min(retry_after(result), NOT_CHECKED_WAIT_MAX)
+    config = ctx.config()
+    limit = config.checks.rate_limit_wait if config is not None else RATE_LIMIT_WAIT
+    asked = retry_after(result)
+    wait = asked if 0 < asked <= limit else 0.0
     after = f" after a wait of {wait:g} s" if wait > 0 else ""
     ctx.event("phase-quiet", f"Replaying the {'check' if one else f'{len(labels)} checks'} that could not be checked once more{after}", actor="chromium")
     if wait > 0:

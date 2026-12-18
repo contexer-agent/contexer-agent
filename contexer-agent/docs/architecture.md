@@ -428,7 +428,7 @@ before and after at 120 characters each.
   all that keeps an attempt from a pass, `score` first replays those checks
   once more on that attempt's files (`graph/nodes.py: _replay_not_checked`,
   `NOT_CHECKED_REPLAYS` 1 a run), after the app's `Retry-After` when it gave
-  one (at most `NOT_CHECKED_WAIT_MAX`, 30 s). The verdicts of that replay
+  one that `[checks] rate_limit_wait` allows (the whole wait or none). The verdicts of that replay
   replace the old ones and the gate decides again: a pass there is a check
   that ran, and the attempt is scored as any other. Still stopped, `score`
   ends the run as `needs_human` with no repair turn (`graph/facts.py:

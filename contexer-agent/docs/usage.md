@@ -667,8 +667,8 @@ gave. A check that fails with one is not judged on that replay:
   turn is sent for it; the coding agent, Triage and the Diagnoser are told
   the app limited the replay and are not shown the sign-in page it ended
   on. When that is all that is left, the run replays those checks once
-  more on the same files, after the wait the app asked for (at most 30
-  seconds), and says so. A check that passes in that replay is proven by
+  more on the same files, after the wait the app asked for when `rate_limit_wait` allows
+  it, and says so. A check that passes in that replay is proven by
   it. One the app stops again leaves the run as needs human: the reason
   names only those checks, and says "It passed on attempt 1" when it did,
   which is a fact about that attempt's files and proves nothing of these.

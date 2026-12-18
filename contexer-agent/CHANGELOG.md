@@ -269,6 +269,22 @@ refused, and `--resume --pr` asks for the checks to be approved again.
 
 ### Fixed
 
+- **A repair is kept when its only unproven check could not be checked (#292).** Seen live: attempt 1 had
+  one real failure; the repair fixed it and another check was rate limited; both scored 19 of 20, the tie
+  went to the earlier attempt, and the run restored the code with the known failure. An attempt is now
+  compared first on what is held against it: every check that did not pass, except one the app stopped (a
+  429, signed out); a check of another contract counts double, as a regression does. Then on score; on a
+  full tie the earlier attempt stays. Before a run ends needs human on such checks alone it replays them
+  once more on that attempt's files, after the wait the app asked for when `rate_limit_wait` allows it. A
+  pass there is proven and the run can succeed (exit 0) where it ended needs human; the reason also says
+  when the check had passed on an earlier attempt, which proves nothing about this one.
+- **A rate-limited check waits what the app asked for, or not at all (#293).** Seen live: the app asked for
+  44 s, the check was replayed after 30 s and was limited again. The wait is now the whole `Retry-After`
+  when it fits `[checks] rate_limit_wait` (new; 0 to 300 s, default 60) and what is left of the replay's
+  total (twice that); when it does not fit there is no wait and no second replay, and the reason names the
+  app's figure and the setting to raise. After a check that stays limited, the next check is held for that
+  wait, once, from the same total. One check can now wait 60 s where it waited 30; the default total stays
+  120 s per replay.
 - **A check that ends on the app's sign-in page in the middle of a replay was signed out, and is not said to
   name things wrongly (#290).** Seen live, in the trial replay of a draft on an app with a request limit: a
   check could not find the search field other checks had just filled, was offered "closest: a textbox with
