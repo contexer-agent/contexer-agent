@@ -678,6 +678,24 @@ gave. A check that fails with one is not judged on that replay:
   the attempt with the known failure is not put back. With as many failed
   checks, the attempt with more checks proven is kept, and on a full tie
   the earlier one.
+- A check that failed with no `429` gets the second replay every failed
+  check gets, to tell flaky from failed. When the app answers that replay
+  with `429`, or has ended the session by then, the replay is given what a
+  stopped first replay is given, once: the wait the app asked for when it
+  fits, or a new sign-in, and the check is replayed a third and last time.
+  That replay decides as a second one does: a pass is flaky, a failure is
+  failed. When the app stops that one too, or asks for a longer wait than
+  is given, or no new sign-in is made, the check is what its first replay
+  made it: failed (or "could not run", when a step found no target). It
+  ran and failed once, so it is not "could not be checked" and not flaky. What it
+  shows (the step, the near matches, the screenshot, the trace) is the
+  first replay's, and it says: `It failed on its first replay and was seen
+  once: the replay that tells flaky from failed could not be made, because
+  the app limited the replay's requests (429 on /auth/me), also in the
+  replay after a wait of 6 s.` In `contexer run` it is a failure like any
+  other: the coding agent is shown it with that line and a repair turn is
+  sent. One check is replayed at most three times and waits at most
+  `rate_limit_wait` once, besides being held once for the check before it.
 - If it fails again and the app did not answer `429`, it is an ordinary
   failure. A change that breaks sign-in (a `401`, a redirect to the sign-in
   page, no `429`) is a failure and a regression, as it always was, with one

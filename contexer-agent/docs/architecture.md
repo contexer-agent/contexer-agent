@@ -436,6 +436,24 @@ before and after at 120 characters each.
   says "It passed on attempt N" when the recorded results show it
   (`passed_before`), as a fact about other files and never as proof.
   `[checks] pause` waits between checks so the limit is not reached.
+- A failure whose second replay the app stops (#295, `CheckRunner._replay`):
+  a check that failed with no limit of its own gets its ordinary second
+  replay, and that one can be `limited` (a 429, or signed out). It is then
+  handed to the same `_replay_limited` (the same `_LimitWaits` total) or
+  `_replay_signed_out` (the session's same count) a stopped first replay
+  goes to, once, for a third replay: first, second, third, never a fourth,
+  and at most one wait of `[checks] rate_limit_wait`. The third decides as a
+  second does (passed: `flaky`; failed: failed). Still `limited`, the first
+  replay's result is the result, with `second_replay_stopped` set to
+  `stopped_how()` of the replay the app stopped: it is not `limited`, so it
+  is refuted, has a signature, goes to `gate/redraft.py: missed_steps`, gets
+  a repair turn and is held against the attempt, like any failure.
+  `once_line()` says the replay that tells flaky from failed could not be
+  made and why, in `summary()`, `failure_report()`, the repair prompt
+  (`controller/prompts.py: _bundle`) and the draft preview. The screenshot
+  and trace are the first replay's: later replays write the same file names,
+  so `_set_aside` moves them away first and `_put_back` restores them. When
+  the stop was a 429 the next check is held as after any limited check.
 - A replay the app signs out (#290, `verification/runner.py:
   on_sign_in_page`): a check that ran signed in, failed with no 429 and
   ended at the `[auth]` url (same site and path, by the address alone) has
