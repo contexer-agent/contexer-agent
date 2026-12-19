@@ -1285,7 +1285,13 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   only where the pages were read whole, once for each target, and as
   `unless an earlier step of this check opens it` after a step that
   clicks, presses, selects or opens an address. A role or a text target
-  is left to the replay. The flag is a
+  is left to the replay. One flag is read from the names alone (#298):
+  a role's name that is whole words of a longer name of the same role
+  in the contract (`button "Save"` beside `button "Save draft"`). The
+  runner uses the element called exactly that first; on a page that has
+  none, the longer one stands for it. Names the runner tells apart are
+  no pair ("Save A" and "Unsave A": a name is never matched inside a
+  word), and neither is the target of a `count` or an `order`. The flag is a
   `flag:` line under the check in `contexer contract draft`, in the
   approval prompt of `contexer run` (and counted above its question) and
   in `contexer contract approve`. It does not block: a person decides.

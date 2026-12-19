@@ -25,6 +25,7 @@ from contexer.cli.gate_cli import print_checklist
 from contexer.contract import Contract, ContractStore
 from contexer.contract.lint import (
     MAY_BE_WRITTEN,
+    NAME_IN_ANOTHER,
     NO_PAGE_HAS,
     ONLY_NO_ERRORS,
     OPTION_CANNOT_PASS,
@@ -666,3 +667,48 @@ def test_the_page_a_draft_reads_lists_its_placeholders_labels_and_test_ids() -> 
         assert _seen_flags(_fills(there), seen, SEARCH_GOAL) == [], there
     for absent in ({"placeholder": "Search opportunities"}, {"label": "Query"}, {"test_id": "search"}):
         assert STEP_NOT_ON_PAGE in _seen_flags(_fills(absent), seen, SEARCH_GOAL)[0], absent
+
+
+# -- one name that is whole words of another (#298) ---------------------------------------------------
+# A role's name is matched as whole words of a name, and the element called exactly that is used first. Where
+# no element is called exactly that, a longer name the same contract uses stands for it, and nothing fails.
+
+
+def _press(name: str, role: str = "button") -> dict[str, Any]:
+    return {"action": "click", "target": {"role": role, "name": name}}
+
+
+def _shows(name: str, role: str = "button") -> dict[str, Any]:
+    return {"kind": "visible", "target": {"role": role, "name": name}}
+
+
+def test_a_name_that_is_whole_words_of_another_name_of_the_contract_names_the_pair() -> None:
+    contract = _contract(
+        {"steps": [_press("Save")], "expect": [{"kind": "visible", "target": {"text": "Saved to your list"}}]},
+        {"steps": [_press("Save draft")], "expect": [{"kind": "visible", "target": {"text": "Draft kept"}}]},
+    )
+    flags = contract_flags(contract)
+    assert list(flags) == ["c1"]  # the check that uses the shorter name: the longer one is found as itself
+    [flag] = flags["c1"]
+    assert flag.startswith('button "Save" is whole words of button "Save draft"') and NAME_IN_ANOTHER in flag
+    assert f"    flag:   {flag}" in flagged_lines(contract)
+
+    out = io.StringIO()
+    print_checklist(Console(file=out, width=400, color_system=None), contract)
+    assert _plain(flag) in _plain(out.getvalue())  # where a draft is read before approval
+
+
+def test_the_pair_is_named_within_one_check_and_once() -> None:
+    check = Check.model_validate({"steps": [_press("Upload"), _press("Cancel upload"), _press("Upload")], "expect": [_shows("Upload")]})
+    [flag] = check_flags(check)
+    assert 'button "Upload" is whole words of button "Cancel upload"' in flag
+
+
+def test_names_the_runner_tells_apart_are_not_a_pair() -> None:
+    # "Save A" is not found in "Unsave A" (the runner matches whole words), so a do-and-undo contract has no flag.
+    undo = {"steps": [_press("Save A"), _press("Unsave A")], "expect": [_shows("Save A"), {"kind": "hidden", "target": {"role": "button", "name": "Unsave A"}}]}
+    others = {"steps": [_press("Save B")], "expect": [_shows("Unsave B"), _shows("Save A")]}
+    another_role = {"steps": [_press("Reports", "link")], "expect": [_shows("Reports and letters", "heading")]}
+    same = {"steps": [_press("add")], "expect": [_shows("Add")]}  # one name, written twice
+    counted = {"steps": [_press("Delete Buy milk")], "expect": [{"kind": "count", "target": {"role": "button", "name": "Delete"}, "max": 1}]}  # every Delete button, on purpose
+    assert contract_flags(_contract(undo, others, another_role, same, counted)) == {}
