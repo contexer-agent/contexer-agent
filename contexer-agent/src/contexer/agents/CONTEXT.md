@@ -14,6 +14,7 @@ Group: Agents (`docs/decisions/0004-where-code-lives.md`).
 | `lean.py` | `Lean`: what a lean run turned off in its agent, as names; decided once by `go_lean`, kept for the run |
 | `opencode_lean.py` | OpenCode's part of it: the tools, the MCP servers' names from `opencode debug config`, the config |
 | `opencode_model.py` | `choose_opencode_model`: which `provider/model` OpenCode builds with; `NoCodingModel` if none |
+| `records.py` | `names_records`: whether a tool call names `.contexer/runs` or `shadow.git`; the paths the adapters deny |
 | `installed.py` | `installed_agents`, `missing_command`: is the agent's command on this machine, asked before spending |
 | `scripted.py` | `ScriptedAgent`: queued file writes, for tests and demos without a model |
 

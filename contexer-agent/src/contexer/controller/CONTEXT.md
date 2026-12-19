@@ -8,7 +8,7 @@ Group: Runs (`docs/decisions/0004-where-code-lives.md`). The loop itself is in `
 | File | What it holds |
 | --- | --- |
 | `models.py` | `RunSettings`, `Attempt`, `RunOutcome` (and `Engine`): the run's inputs and its report |
-| `prompts.py` | `implement_prompt`, `repair_prompt`, `restated_prompt`, `failure_report`, `with_brief`, `masked_for_agent` |
+| `prompts.py` | `implement_prompt`, `repair_prompt`, `restated_prompt`, `failure_report`, `with_brief`, `how_checked`, `masked_for_agent` |
 | `shared.py` | `score`, `kept_over` (which attempt a run keeps), failure `signatures`, `ContractGuard` (the tamper guard: contracts, intent, `contexer.toml`, route fixtures), `write_run_evidence` |
 
 ## Inputs

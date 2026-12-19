@@ -247,7 +247,9 @@ def test_opencode_is_started_with_rules_that_refuse_the_secret_files(monkeypatch
     assert "*" not in permission["read"]
     # The shell: the file as an argument. Text that only contains ".env" (`grep -rn process.env src`) is not refused.
     assert permission["bash"]["* .env"] == "deny" and permission["bash"]["* */.dev.vars"] == "deny"
-    assert "*" not in permission["bash"] and not any(pattern.startswith("*.") for pattern in permission["bash"])
+    # The one text match is the path of Contexer's own records (#301): no project command has a use for it.
+    secret_rules = [pattern for pattern in permission["bash"] if ".contexer/" not in pattern]
+    assert "*" not in permission["bash"] and not any(pattern.startswith("*.") for pattern in secret_rules)
     # What was there before is still there.
     assert permission["edit"]["*"] == "allow" and all(permission["edit"][p] == "deny" for p in PROTECTED_EDIT_PATTERNS)
     assert config["lsp"] is False

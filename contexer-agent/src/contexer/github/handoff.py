@@ -40,6 +40,7 @@ from contexer.contract.models import UNCHECKED_HEADING, unchecked_line, unobserv
 from contexer.contract.store import AUTOMATIC_APPROVAL_UNSEEN, CONTEXER_DIR, CONTRACTS_DIR, approved_automatically
 from contexer.crew.reviewer import found_by, holds_pull_request, prescan
 from contexer.crew.triage import MOVE_LABELS
+from contexer.evidence.rundir import write_whole
 from contexer.evidence.screenshots import CheckScreenshot, check_screenshots
 from contexer.github.api import GitHubClient, GitHubError, github_token, repo_of, repository_tokens
 from contexer.github.runs_in_ci import CiFile, runs_in_ci
@@ -52,6 +53,8 @@ if TYPE_CHECKING:
 
 PROJECT_URL = "https://github.com/contexer-agent/contexer-agent"
 _BOT = ("Contexer", "contexer@users.noreply.github.com")
+# Where the text of a pull request that could not be opened is kept, in the run folder.
+PULL_REQUEST_FILE = "pull-request.md"
 
 
 class HandoffError(Exception):
@@ -90,9 +93,13 @@ class Handoff:
     is_pull_request: bool
     draft: bool
     note: str = ""
+    # A sentence of Contexer's own that ends the note as it is, with a command to copy (``_renamed``). Every
+    # name in it was checked, so it is not made plain: that would put a zero-width space in the command.
+    remote_fix: str = ""
 
     def __post_init__(self) -> None:
-        self.note = _plain(self.note)  # it names files an agent chose, and is posted in an issue comment
+        # The note names files an agent chose, and is posted in an issue comment.
+        self.note = _plain(self.note) + (f"{' ' if self.note.strip() else ''}{self.remote_fix}" if self.remote_fix else "")
 
 
 def plan_handoff(project: str | Path) -> HandoffPlan:
@@ -293,18 +300,22 @@ def hand_off(
     flaky = flaky_checks(outcome)
     held = holds_pull_request(outcome.review) or automatic or bool(flaky) or bool(outcome.outside_changes)
     succeeded = outcome.terminal == "succeeded" and not held
+    # Why a draft, said as done only once a pull request was opened (#300); until then it is what is left to do.
+    why_draft: list[str] = []
     if outcome.outside_changes:  # #227: the checks may rest on files this commit leaves out
-        note += f"Opened as a draft: {', '.join(outcome.outside_changes[:6])} changed during the run and this commit leaves them out. "
+        why_draft.append(f"{', '.join(outcome.outside_changes[:6])} changed during the run and this commit leaves them out. ")
     if held and outcome.terminal == "succeeded":
         if holds_pull_request(outcome.review):
-            note += "Opened as a draft: the review has a high-severity note. "
+            why_draft.append("the review has a high-severity note. ")
         elif automatic:
-            note += "Opened as a draft: the checks were approved with --yes and nobody read them. "
+            why_draft.append("the checks were approved with --yes and nobody read them. ")
         if flaky:
-            note += (
-                f"Opened as a draft: {', '.join(flaky)} failed on the first replay and passed on the second (flaky). "
+            why_draft.append(
+                f"{', '.join(flaky)} failed on the first replay and passed on the second (flaky). "
                 "An intermittent bug looks the same. "
             )
+    opened_note = note + "".join(f"Opened as a draft: {why}" for why in why_draft)
+    note += "".join(f"Open it as a draft: {why}" for why in why_draft)
     try:
         _git_or_fail(plan.root, *quiet, *_identity(plan.root), "commit", "--quiet", "-m", _commit_message(outcome, contract))
     except HandoffError as exc:  # a pre-commit hook, usually
@@ -348,44 +359,95 @@ def hand_off(
     if plan.repo is None:
         return Handoff(branch, commit, True, None, False, not succeeded, note + f"Pushed to {plan.remote}; open a merge request there.")
 
-    compare = f"https://github.com/{plan.repo}/compare/{plan.base}...{branch}?expand=1"
+    def written(shown: Screenshots | None = None) -> tuple[str, str]:
+        text = pull_request_body(outcome, contract, issue=issue, intent=_intent(plan.project, outcome), screenshots=shown, ci_files=ci_files)
+        return _title(outcome, contract), text
+
     token = github_token()
     if token is None:
-        return Handoff(branch, commit, True, compare, False, not succeeded, note + "No GitHub token (GITHUB_TOKEN or `gh auth login`); open the pull request from the link.")
-    # Only here: the change passed the secret scan and is on the remote, and a pull request can show them.
-    shown: Screenshots | None = None
-    if screenshots:
-        shots = check_screenshots(outcome.final, contract.id, outcome.run_dir)
-        pushed_to = f"contexer-evidence/{contract.id}-{commit[:8]}"
-        if not shots:
-            note += "No screenshots were pushed: the run kept none in its folder. "
-        elif _push_screenshots(plan, shots, pushed_to, contract.id):
-            shown = Screenshots(plan.repo, pushed_to, shots)
-        else:
-            note += f"The screenshots could not be pushed to {plan.remote}, so the pull request has none. "
+        kept = _keep_text(plan, outcome, *written())
+        return Handoff(
+            branch, commit, True, _compare(plan.repo, plan.base, branch), False, not succeeded,
+            note + f"No GitHub token (GITHUB_TOKEN or `gh auth login`); open the pull request from the link.{kept}",
+        )  # fmt: skip
     factory = client_factory or (lambda repo, tok: GitHubClient(repo, tok))
     client = factory(plan.repo, token)
     try:
-        pull = client.open_pull(
-            title=_title(outcome, contract),
-            head=branch,
-            base=plan.base,
-            body=pull_request_body(
-                outcome,
-                contract,
-                issue=issue,
-                intent=_intent(plan.project, outcome),
-                screenshots=shown,
-                ci_files=ci_files,
-            ),
-            draft=not succeeded,
-        )
-    except GitHubError as exc:
-        left = f" The screenshots are on the branch {shown.branch} of {plan.remote}; delete it if they should not stay there." if shown else ""
-        return Handoff(branch, commit, True, compare, False, not succeeded, note + f"Opening the pull request failed: {exc}{left}")
+        # A renamed repository: git followed the redirect on the push. The request, the link and the screenshots' links use the name it has now.
+        repo = client.resolve()
+        fix = _renamed(plan, client.renamed_from, repo) if client.renamed_from else ""
+        compare = _compare(repo, plan.base, branch)
+        # Only here: the change passed the secret scan and is on the remote, and a pull request can show them.
+        shown: Screenshots | None = None
+        later = ""
+        if screenshots:
+            shots = check_screenshots(outcome.final, contract.id, outcome.run_dir)
+            pushed_to = f"contexer-evidence/{contract.id}-{commit[:8]}"
+            if not shots:
+                later += "No screenshots were pushed: the run kept none in its folder. "
+            elif _push_screenshots(plan, shots, pushed_to, contract.id):
+                shown = Screenshots(repo, pushed_to, shots)
+            else:
+                later += f"The screenshots could not be pushed to {plan.remote}, so the pull request has none. "
+        title, body = written(shown)
+        try:
+            pull = client.open_pull(title=title, head=branch, base=plan.base, body=body, draft=not succeeded)
+        except GitHubError as exc:
+            left = f" The screenshots are on the branch {shown.branch} of {plan.remote}; delete it if they should not stay there." if shown else ""
+            failed = f"Opening the pull request failed: {exc}.{_keep_text(plan, outcome, title, body)}{left}"
+            return Handoff(branch, commit, True, compare, False, not succeeded, note + later + failed, remote_fix=fix)
     finally:
         client.close()
-    return Handoff(branch, commit, True, str(pull.get("html_url") or compare), True, bool(pull.get("draft", not succeeded)), note)
+    is_draft = bool(pull.get("draft", not succeeded))
+    return Handoff(branch, commit, True, str(pull.get("html_url") or compare), True, is_draft, opened_note + later, remote_fix=fix)
+
+
+def _compare(repo: str, base: str, branch: str) -> str:
+    """The page that opens a pull request for ``branch``."""
+    return f"https://github.com/{repo}/compare/{base}...{branch}?expand=1"
+
+
+_REMOTE_NAME = re.compile(r"[A-Za-z0-9_.-]+")
+
+
+def _renamed(plan: HandoffPlan, old: str, new: str) -> str:
+    """That the remote has the repository's old name, with the command that gives it the new one (#300).
+
+    Both names passed ``api._REPO_NAME`` (the old one is the one GitHub answered for) and the remote's name is
+    checked here, so the command is given as it is to be typed. The address is written again from the name:
+    the one the remote has can hold a password.
+    """
+    said = f"The remote {plan.remote or ''} still has the repository's old name ({old}); GitHub now calls it {new}."
+    if not plan.remote or not _REMOTE_NAME.fullmatch(plan.remote) or not _REMOTE_NAME.fullmatch(old.replace("/", "")):
+        return _plain(said)
+    has = _git(plan.root, "remote", "get-url", plan.remote) or ""
+    server = _server()
+    host = server.split("://", 1)[-1]
+    url = f"git@{host}:{new}.git" if has.startswith(("git@", "ssh://")) else f"{server}/{new}.git"
+    if not re.fullmatch(r"[A-Za-z0-9_.:/@-]+", url):  # GITHUB_SERVER_URL is the environment's word
+        return _plain(said)
+    return f"{said} `git remote set-url {plan.remote} {url}` gives it the new one."
+
+
+def _keep_text(plan: HandoffPlan, outcome: RunOutcome, title: str, body: str) -> str:
+    """Write the pull request's title and text to ``pull-request.md`` in the run folder, and say where (#300).
+
+    Seen on a real project: opening failed after a run of many minutes and the evidence table had to be written
+    again by hand. The text is the one that was built for GitHub, after the secret scan of the change, and it
+    stays on this machine beside ``result.json``, which holds the same evidence.
+    """
+    if not outcome.run_dir or not Path(outcome.run_dir).is_dir():
+        return ""
+    file = Path(outcome.run_dir) / PULL_REQUEST_FILE
+    try:
+        write_whole(file, f"# {title}\n\n{body}")
+    except OSError:
+        return " Its text could not be kept in the run folder."
+    try:
+        where = file.resolve().relative_to(plan.project.resolve()).as_posix()
+    except ValueError:
+        where = f"{PULL_REQUEST_FILE} in the run folder"
+    return f" Its title and text are in {where}: the first line is the title, the rest is the description."
 
 
 def _ignored(root: Path, paths: list[str]) -> list[str]:
@@ -586,7 +648,9 @@ def publish_patch(
         tree = _raw_or_fail(plan.root, "write-tree", index=index).decode().strip()
 
     # Text for a commit message: the run's id is the other job's word, and a line break in it would add a trailer.
-    outcome = outcome.model_copy(update={"run_id": outcome.run_id if re.fullmatch(r"[\w.-]{1,80}", outcome.run_id) else "unknown"})
+    # So is its run folder: no file is read from a path the other job chose (``_final``), and none is written there.
+    run_id = outcome.run_id if re.fullmatch(r"[\w.-]{1,80}", outcome.run_id) else "unknown"
+    outcome = outcome.model_copy(update={"run_id": run_id, "run_dir": ""})
     who = ("-c", f"user.name={_BOT[0]}", "-c", f"user.email={_BOT[1]}")
     message = _commit_message(outcome, shown)
     commit = _raw_or_fail(plan.root, *who, "commit-tree", "--no-gpg-sign", "-p", "HEAD", "-m", message, tree).decode().strip()
@@ -598,13 +662,13 @@ def publish_patch(
     ref = f"{commit}:refs/heads/{branch}"
     if _to_remote(plan, *_NO_HOOKS, "push", "--quiet", plan.remote, ref, timeout=180) is None:
         raise HandoffError(f"`git push {plan.remote} {branch}` failed, so there is no pull request")
-    compare = f"https://github.com/{plan.repo}/compare/{plan.base}...{branch}?expand=1"
     token = github_token()
     if token is None:
         no_token = "No GitHub token; open the pull request from the link."
-        return Handoff(branch, commit, True, compare, False, not succeeded, ci_note + no_token)
+        return Handoff(branch, commit, True, _compare(plan.repo, plan.base, branch), False, not succeeded, ci_note + no_token)
     factory = client_factory or (lambda repo, tok: GitHubClient(repo, tok))
     client = factory(plan.repo, token)
+    compare = _compare(client.resolve(), plan.base, branch)  # the name the repository has now (#300)
     try:
         pull = client.open_pull(
             title=_title(outcome, shown),
@@ -730,9 +794,26 @@ def _push_screenshots(plan: HandoffPlan, shots: list[CheckScreenshot], branch: s
     return _to_remote(plan, *_NO_HOOKS, "push", "--quiet", plan.remote or "", ref, timeout=180) is not None
 
 
+def _final(outcome: RunOutcome) -> RunResult | None:
+    """The run's final result: the one the outcome holds, else the one its run folder kept in ``result.json``.
+
+    ``run.json`` leaves the final result out (``controller/shared.py``), so an outcome read back from it has
+    none, and the text built from it called a run that succeeded "not done yet" (#300). None when the file is
+    not there or does not hold a result.
+    """
+    if outcome.final is not None or not outcome.run_dir:
+        return outcome.final
+    from contexer.gate.models import RunResult
+
+    try:
+        return RunResult.model_validate_json((Path(outcome.run_dir) / "result.json").read_bytes())
+    except (OSError, ValueError):
+        return None
+
+
 def flaky_checks(outcome: RunOutcome) -> list[str]:
     """The checks of the final result that failed on the first replay and passed on the second."""
-    final = outcome.final
+    final = _final(outcome)
     found: list[str] = []
     for held in final.contracts if final is not None else []:
         for result in held.verification.criteria_results if held.verification is not None else []:
@@ -766,7 +847,7 @@ def pull_request_body(
     screenshots: Screenshots | None = None,
     ci_files: Sequence[CiFile] = (),
 ) -> str:
-    final = outcome.final
+    final = _final(outcome)
     decision = final.decision if final is not None else None
     lines: list[str] = []
     if outcome.terminal == "succeeded" and decision is not None:
@@ -810,6 +891,12 @@ def pull_request_body(
                 "first replay and passed on the second. A slow page and an intermittent bug look the same; a person "
                 "should look before this is merged.",
             ]
+    elif outcome.terminal == "succeeded":
+        # Never "not done yet" for a run that ended as succeeded, and never "proven" without the result that says so.
+        lines.append(
+            "ℹ️ **The run ended as succeeded, and its result file is missing** (`result.json` in the run folder), "
+            "so what was proven cannot be listed here."
+        )
     else:
         lines.append(f"⚠️ **Not done yet:** {_md(outcome.reason)}")
     if contract.approval is not None and approved_automatically(contract.approval.by):
@@ -1059,7 +1146,8 @@ def _shorten(text: str, limit: int) -> str:
 
 def _commit_message(outcome: RunOutcome, contract: Contract) -> str:
     subject = _title(outcome, contract, 72)
-    decision = outcome.final.decision if outcome.final is not None else None
+    final = _final(outcome)
+    decision = final.decision if final is not None else None
     if outcome.terminal == "succeeded" and decision is not None:
         # "all" only when nothing stands beside the proven checks. Still one line, and plain: the id of a
         # check that was failing before is whatever its contract calls it, a trailer or "closes #12" included.

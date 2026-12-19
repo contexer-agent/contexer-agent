@@ -156,7 +156,12 @@ The summary also says where the time went, on its `Time` line, and
 `contexer runs show <run>` says it again: `baseline 1m 35s · coding turns
 4m 00s · replays 19m 10s · review 31s · the rest 8m 43s`. The baseline is
 the replay of your earlier contracts before the first turn; the rest is
-waiting for your approval, the app starting and Contexer's own agents. A
+waiting for your approval, the app starting and Contexer's own agents.
+When the checks waited for the app's rate limit, the line says how much of
+a phase that was (`replays 4m 49s, of which 2m 18s waiting for the app's
+rate limit`), the line under it names the `[checks] pause` that would space
+the checks from the start, and the report says the same
+([An app that limits requests](#an-app-that-limits-requests)). A
 second run on a commit whose files have not changed does not replay the
 earlier checks that passed there, and says so ("2 earlier checks passed on
 this commit ... not replayed before the first turn"); checks that were
@@ -356,7 +361,12 @@ branch, with no uncommitted changes to tracked files, and that branch on the
 remote (the pull request targets it; if only your machine has it, the run is
 refused with the command to push it). It uses `GITHUB_TOKEN` or
 your `gh` login; without either it pushes the branch and prints the link that
-opens the pull request.
+opens the pull request. When the pull request cannot be opened (no token, or
+GitHub refuses it), its title and description are kept in
+`.contexer/runs/<run>/pull-request.md`: the first line is the title, the rest
+is the description. If the repository was renamed on GitHub and your remote
+still has the old name, the pull request is opened on the new name and
+Contexer prints the `git remote set-url` command that updates the remote.
 
 A push from your account starts your workflows on the branch, with the
 repository's secrets. So a change under `.github/`, or to a contract other
@@ -659,6 +669,10 @@ gave. A check that fails with one is not judged on that replay:
   usual.
 - If it passes then, it passed. It is not called flaky; the result says it
   was replayed after a `429` and how long it waited.
+- The checks that follow are not paced. A pause learned from the `429` was
+  tried on a real app with a fixed window: the replays got slower and each
+  still met a `429`, so the rule is in the code and off (issue 302). Set
+  `[checks] pause` yourself to keep a replay under the limit from the start.
 - If the app limits it again, the result is `could not be checked: the app
   limited the replay's requests (429 on /auth/me)`. That is unverified:
   `contexer verify` and `contexer replay` end as needs action (exit 2), not

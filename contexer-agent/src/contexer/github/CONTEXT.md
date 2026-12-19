@@ -46,6 +46,7 @@ Group: Reporting (`docs/decisions/0004-where-code-lives.md`).
 ## Tests
 
 `tests/test_github_status.py`, `tests/test_handoff.py`, `tests/test_handoff_ci.py`, `tests/test_handoff_evidence.py`,
-`tests/test_handoff_inert.py`, `tests/test_handoff_patch.py`, `tests/test_phase4_handoff.py`,
+`tests/test_handoff_inert.py`, `tests/test_handoff_patch.py`, `tests/test_handoff_renamed.py`,
+`tests/test_phase4_handoff.py`,
 `tests/test_issue_flow.py`, `tests/test_issue_handover.py`, `tests/test_issue_hardening.py`,
 `tests/test_issue_text.py`, `tests/test_write_token.py`. Reference: `docs/architecture.md`.

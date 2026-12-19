@@ -436,6 +436,30 @@ before and after at 120 characters each.
   says "It passed on attempt N" when the recorded results show it
   (`passed_before`), as a fact about other files and never as proof.
   `[checks] pause` waits between checks so the limit is not reached.
+- What a run waits on that limit, and the pause it learns (#302,
+  `runner.py: LimitMemory`, `CheckRunner.limits`): the runner adds up every
+  second it waits for the app's limit (`_wait_on_limit`: the wait before a
+  limited check's replay, a held check, a learned pause; never `[checks]
+  pause`). Learning a pause is off (`CheckRunner.learn_pace`, #302: on a real
+  app it was slower and still met the limit). When on, a 429 at the k-th check of a call of `run` adds
+  `learned_pace(Retry-After, k - 1)` to `limits.pace`: the stated wait over
+  the checks the app had answered, whole seconds up, one pause never above
+  what one check waits. From then on a check after the first is paused for
+  `_LimitWaits.gap`: the pace, at most `rate_limit_wait / (checks - 1)` so
+  the pauses of one call are at most `rate_limit_wait` together, taken from
+  the same `left` as the waits, so the total a replay may wait is what it
+  was. No 429: pace 0, no pause. `[checks] pause` set: nothing is learned.
+  A run has one runner (`RunContext.runner`; `_replay_only` copies it and
+  shares the memory), so a later attempt's replay is paced. `graph/nodes.py:
+  _mirrored` reads the memory around each node: the seconds go to the
+  state's `limit_waits` by phase (`facts.py: with_wait`; `baseline`, else
+  `replays`), a pace that grew goes to `check_pace` with a `strategy` event,
+  and a resumed run gives `check_pace` back to the runner. `finalize` adds
+  its own replay's wait. Both are in `run.json` (`limit_waits`,
+  `check_pace`); the `Time` line says "replays 4m 49s, of which 2m 18s
+  waiting for the app's rate limit" (`cli/usage.py: phase_words`,
+  `limit_hint` names the pause), and the report's agent-run section says it
+  from `AgentRunSummary.limit_waits`.
 - A failure whose second replay the app stops (#295, `CheckRunner._replay`):
   a check that failed with no limit of its own gets its ordinary second
   replay, and that one can be `limited` (a 429, or signed out). It is then
@@ -1006,10 +1030,27 @@ the evidence is written with the outcome `cancelled`, and the command exits
 **Implement prompt** (`implement_prompt`): the checks, not the agent's
 judgement, decide when the work is done; the goal; the contract "executed
 verbatim"; the other approved goals that must keep working; the project
-summary; and the rules: smallest complete change using the exact names the
-checks reference; do not start a dev server; do not install Playwright or
-browsers or write end-to-end tests; do not touch `.contexer/`; do not commit,
+summary; how the work is checked (`how_checked`: a new browser context for
+each check, signed in; how long an `expect:` is retried, from
+`verification/checks.py: EXPECT_TIMEOUT`; the command the app is started
+with, from `[app] start`); and the rules: smallest complete change using the
+exact names the checks reference; do not start a dev server; do not install
+Playwright or browsers or write end-to-end tests; do not touch `.contexer/`
+and do not read `.contexer/runs` or `.contexer/shadow.git`; do not commit,
 push or rewrite history; no uncaught exceptions; reply with a short summary.
+
+**Contexer's own records** (`agents/records.py`, #301). A coding agent once
+spent five minutes of a turn reading the run's trace and an earlier run's
+logs. Reads of `.contexer/runs` and `.contexer/shadow.git` are denied in the
+configuration the agent is started with where it has rules for that
+(OpenCode: `read`, `list`, `glob` and `bash` patterns; Claude Code: `Read(...)`
+and `Bash(*...*)` in `--disallowedTools`; Codex: nothing, its
+`--sandbox workspace-write` has no rule by path). The rules are a first
+layer. For every agent, `graph/turn_events.py` counts the tool calls whose
+inputs name a path under those folders (`Progress.records`, or the call's
+line), refused or not; the count is `AgentTurn.records_read`, and the run
+says it once a turn (`agent-notice`) and in its summary and report; `run.json`
+has it for each attempt. The contract and `contexer.toml` stay readable.
 
 ### The graph (`graph/`)
 
@@ -1259,6 +1300,14 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   "unless the app already sets it". `aria-*` and other attributes a
   browser defines are never flagged by this rule. The drafting prompts
   say not to write such checks; that is help, the flag is the rule.
+  The prompts also say what a draft left out in a live run (#299): for a
+  change of state, a check for the way back and one that an item the
+  steps did not touch stayed as it was; where the goal says a state is
+  kept, a check after each kind of change; for a filter, a change while
+  it is on and the state with nothing that matches; an assumption that
+  changes what a page shows becomes a check or a question; and nothing
+  that was already true before the steps ran is expected. Only the last
+  is also read by code (the flag below); the rest is help for the model.
   One flag is for an expectation that cannot pass (#284): `visible` on an
   option of a select. It is said as certain (`so this cannot pass`) when
   the page the draft read lists the text as an option under a combobox
@@ -1285,7 +1334,23 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   only where the pages were read whole, once for each target, and as
   `unless an earlier step of this check opens it` after a step that
   clicks, presses, selects or opens an address. A role or a text target
-  is left to the replay. The flag is a
+  is left to the replay. One flag is read from the names alone (#298):
+  a role's name that is whole words of a longer name of the same role
+  in the contract (`button "Save"` beside `button "Save draft"`). The
+  runner uses the element called exactly that first; on a page that has
+  none, the longer one stands for it. Names the runner tells apart are
+  no pair ("Save A" and "Unsave A": a name is never matched inside a
+  word), and neither is the target of a `count` or an `order`. And one flag is for
+  an expectation that held before the steps ran (#299): a `visible`
+  text that is in the name of what a step of the same check acts on
+  (`text "Frontend Developer 2" is visible` after `click button "Save
+  Frontend Developer 2"`), said as `it passes unless the steps take the
+  text away`, or in the longer name of what the check also expects to
+  see, said as `this passes whenever that one does`. Not said of a text
+  under three characters, nor after a `dismiss_dialog`, where the text
+  staying is the point. Only what can be read from the check is
+  flagged: the trial of a draft replays whole checks, so it says which
+  checks already pass, not which expectation held before the steps. The flag is a
   `flag:` line under the check in `contexer contract draft`, in the
   approval prompt of `contexer run` (and counted above its question) and
   in `contexer contract approve`. It does not block: a person decides.
@@ -2775,6 +2840,18 @@ makes Contexer's push and pull request start the repository's workflows,
 which run the agent's unreviewed change with its secrets (§17). The
 repository comes from `GITHUB_REPOSITORY`, else the `origin` remote URL.
 
+A repository that was renamed or moved answers on its old name with a
+redirect (301 to a GET, 307 to anything else, to `/repositories/<id>`), and
+git follows it on a push while the remote keeps the old name. `_request`
+follows a redirect itself, at most three in a row, and only when it stays on
+the scheme, host and port of the API: the token is in every request, so a
+redirect to anywhere else is refused with a `GitHubError` and nothing is
+sent there. A request that is not a GET is sent again only on 307 and 308,
+which keep the method and the body. `resolve()` asks `GET /repos/{repo}`
+once and takes the `full_name` it gives when that is a well-formed name;
+`renamed_from` then holds the old one. So the issue flow's reads and
+comments, `can_push()` and the pull request all work on the old name.
+
 ### Pull-request hand-off (`github/handoff.py`)
 
 `plan_handoff(project)`, before anything is spent: a git repository with a
@@ -2848,13 +2925,26 @@ tampered or cancelled, and only when files changed:
    otherwise, and also a draft when the run succeeded but the review holds
    a high-severity note of any kind (from the scan or from the model); where drafts are not supported, a normal one titled
    `[Draft] ...`; an existing one for the branch is reused. Without a token,
-   the result is the compare link.
+   the result is the compare link. The request and the compare link use the
+   name the repository has now (`GitHubClient.resolve`); when the remote has
+   an old name the note says so, with the `git remote set-url` command
+   (`_renamed`: written by Contexer from checked names, so `_plain` is not
+   applied to it). When the pull request is not opened (no token, or GitHub
+   refuses), its title and description are written to `pull-request.md` in
+   the run folder (`_keep_text`) and the note names the file. The note says
+   "Opened as a draft: ..." only when a pull request was opened; otherwise
+   "Open it as a draft: ...".
 
 The description (`pull_request_body`): the outcome, the goal, the checklist
 with each verdict and evidence, the regression replay count, the agent,
 attempts, repair rounds, cost and duration, the contract and its approval
 hash, where the evidence is (the workflow run's artifact in Actions), and
-`Closes #N` for issue runs. You are left on the new branch.
+`Closes #N` for issue runs. You are left on the new branch. An outcome read
+back from `run.json` has no final result (the file leaves it out), so the
+description takes it from `result.json` in the run folder (`_final`); when
+that is missing, a run that ended as succeeded is headed "its result file is
+missing", never "Not done yet" and never "proven". `publish_patch` reads no
+such file: the run folder it is told of is another job's word.
 
 Text that comes from an issue, the app, a model or git is made inert before
 it is written. `_plain` puts a zero-width space where a mention, `#12`,
@@ -3097,7 +3187,8 @@ in a run that was resumed.
 
 The events of a turn, all in `--json` and `trace.jsonl`: `agent` (a tool
 call: `message` is its line, and `tool`, `target`, `running` when the
-adapter knows them), `agent-busy`, `agent-idle`, `agent-says` (one line of
+adapter knows them, and `records` when it names a path under
+`.contexer/runs` or `.contexer/shadow.git`), `agent-busy`, `agent-idle`, `agent-says` (one line of
 what the agent said, at most 300 characters, secrets masked),
 `agent-usage`, `agent-note` (the agent's session id), `agent-notice` (what was
 done to the turn: a permission that was refused), and `agent-quiet`
@@ -3107,7 +3198,7 @@ then every 30 s while it lasts, for a log that has no clock. `files`,
 with `tokens` its parts in `usage` (`input`, `cache_read`, `cache_write`,
 `output`, `calls`) when the agent says them apart;
 `attempt-start` has the `model`, and `agent-done` has `tool_calls`,
-`tokens` and `usage` (null when the agent did not say), and `first_call`
+`records_read` (how many of them named Contexer's own records), `tokens` and `usage` (null when the agent did not say), and `first_call`
 with `idle_seconds` (the turn's first model call, and how long its session
 had waited; null where not known).
 
@@ -3144,6 +3235,7 @@ and nothing else: `run-start`, `checks`, `attempt-start`, `agent` and the
 other events of a turn (above), `agent-done`, `phase`, `browser`, `check-start`, `check-done`, `verdict`,
 `strategy`, `review`, `revert`, `app`, and a last `end` with `terminal`, `reason`, `exit_code`, `attempts`,
 `cost_usd`, `caveats` (what a pass does not know; empty for a clean run),
+`records_read` (the coding agent's tool calls that named Contexer's own records),
 `report`, `pull_request` and `draft`. It needs `--yes`, since
 it cannot stop to ask. `run-start` has `lean`: what a lean run turned off in
 the coding agent (`tools`, `mcp_servers`, `every_mcp_server`,

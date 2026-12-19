@@ -9,8 +9,17 @@
   2/5"), so they are kept as context, never treated as the end of a turn.
 * Sandbox: ``workspace-write`` with network access (adding a package needs
   it) and approvals ``never``, because a non-interactive run cannot answer a
-  prompt. Codex has no per-path deny rule, so protecting ``.contexer/`` rests
-  on Contexer's own contract hashing and snapshot diff.
+  prompt. ``--sandbox workspace-write`` has no per-path deny rule, so protecting
+  ``.contexer/`` rests on Contexer's own contract hashing and snapshot diff.
+* Reads of Contexer's own records (``.contexer/runs``, ``.contexer/shadow.git``)
+  are not refused here: they are counted from the commands the turn reports
+  (``agents/records.py``). Codex's configuration reference
+  (https://developers.openai.com/codex/config-reference, read 2026-12-19) has
+  permission profiles that can deny a read by path (``default_permissions`` and
+  ``[permissions.<name>.filesystem]`` with ``"deny"``), and says not to combine
+  them with ``sandbox_mode``, which is what this adapter passes. Moving to a
+  profile changes the sandbox every Codex turn runs in, and was not done
+  without a Codex to try it on.
 * Codex reports tokens, not cost, so a spending budget cannot be enforced for
   it; the repair-round and wall-clock limits still bound a run.
 * Contexer runs the user's own ``codex`` with whatever login it has
@@ -34,6 +43,7 @@ from typing import Any
 
 from contexer.agents.base import AgentTurn, CodingAgentAdapter, Progress, ProgressFn, SessionTotals, TokenCounts, tell
 from contexer.agents.claude_code import agent_env
+from contexer.agents.records import names_records
 from contexer.procutil import ProcessTree, spawn_tree
 
 _CHANGE_VERBS = {"add": "Created", "delete": "Deleted", "update": "Edited"}
@@ -182,9 +192,12 @@ class _CodexStream:
         edited = len(set(self.files)) or None
         if item_type == "command_execution" and kind == "item.started":
             self.tool_calls += 1
-            command = str(item.get("command") or "")[:100]
+            whole = str(item.get("command") or "")
+            command = whole[:100]
             self._begin(item_id)
-            tell(on_progress, Progress("tool", f"$ {command}", tool="shell", target=command, running=bool(item_id), files=edited))
+            # Codex reads files with shell commands, so this is where a read of Contexer's records shows (#301).
+            call = Progress("tool", f"$ {command}", tool="shell", target=command, running=bool(item_id), files=edited, records=names_records(whole))
+            tell(on_progress, call)
         elif item_type == "file_change" and kind == "item.completed":
             self.tool_calls += 1
             for change in item.get("changes") or []:
