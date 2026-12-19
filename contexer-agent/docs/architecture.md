@@ -1291,7 +1291,17 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   runner uses the element called exactly that first; on a page that has
   none, the longer one stands for it. Names the runner tells apart are
   no pair ("Save A" and "Unsave A": a name is never matched inside a
-  word), and neither is the target of a `count` or an `order`. The flag is a
+  word), and neither is the target of a `count` or an `order`. And one flag is for
+  an expectation that held before the steps ran (#299): a `visible`
+  text that is in the name of what a step of the same check acts on
+  (`text "Frontend Developer 2" is visible` after `click button "Save
+  Frontend Developer 2"`), said as `it passes unless the steps take the
+  text away`, or in the longer name of what the check also expects to
+  see, said as `this passes whenever that one does`. Not said of a text
+  under three characters, nor after a `dismiss_dialog`, where the text
+  staying is the point. Only what can be read from the check is
+  flagged: the trial of a draft replays whole checks, so it says which
+  checks already pass, not which expectation held before the steps. The flag is a
   `flag:` line under the check in `contexer contract draft`, in the
   approval prompt of `contexer run` (and counted above its question) and
   in `contexer contract approve`. It does not block: a person decides.

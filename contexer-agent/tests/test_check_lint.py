@@ -24,6 +24,8 @@ from contexer.cli import run_cli
 from contexer.cli.gate_cli import print_checklist
 from contexer.contract import Contract, ContractStore
 from contexer.contract.lint import (
+    ADDS_NOTHING,
+    HELD_BEFORE,
     MAY_BE_WRITTEN,
     NAME_IN_ANOTHER,
     NO_PAGE_HAS,
@@ -712,3 +714,33 @@ def test_names_the_runner_tells_apart_are_not_a_pair() -> None:
     same = {"steps": [_press("add")], "expect": [_shows("Add")]}  # one name, written twice
     counted = {"steps": [_press("Delete Buy milk")], "expect": [{"kind": "count", "target": {"role": "button", "name": "Delete"}, "max": 1}]}  # every Delete button, on purpose
     assert contract_flags(_contract(undo, others, another_role, same, counted)) == {}
+
+
+# -- an expectation that held before the steps (#299) -------------------------------------------------
+# Seen in a live draft: `text "Frontend Developer 2" is visible` in three checks whose steps press
+# `button "Save Frontend Developer 2"`. The text is in the name of the button the step needs, before any step.
+
+TITLE = {"kind": "visible", "target": {"text": "Frontend Developer 2"}}
+
+
+def test_a_text_that_is_in_the_name_of_what_a_step_presses_is_flagged_by_its_expectation() -> None:
+    check = Check.model_validate({"steps": [_press("Save Frontend Developer 2")], "expect": [TITLE, _shows("Unsave Frontend Developer 2")]})
+    [flag] = check_flags(check)
+    assert flag.startswith('"text "Frontend Developer 2" is visible": click button "Save Frontend Developer 2"')
+    assert HELD_BEFORE in flag
+
+
+def test_a_text_that_is_in_a_name_the_check_also_expects_is_flagged_as_adding_nothing() -> None:
+    check = Check.model_validate({"steps": [_press("Save")], "expect": [TITLE, _shows("Unsave Frontend Developer 2")]})
+    [flag] = check_flags(check)
+    assert 'button "Unsave Frontend Developer 2"' in flag and ADDS_NOTHING in flag
+
+
+def test_what_the_steps_could_have_put_on_the_page_is_not_flagged() -> None:
+    gone = {"kind": "hidden", "target": {"text": "Frontend Developer 2"}}  # it fails when the item stays
+    kept = {"steps": [{"action": "dismiss_dialog"}, _press("Delete Buy milk")], "expect": [{"kind": "visible", "target": {"text": "Buy milk"}}]}
+    typed = {"steps": [{"action": "fill", "target": {"label": "New task"}, "value": "Buy milk"}, _press("Add")], "expect": [{"kind": "visible", "target": {"text": "Buy milk"}}]}
+    short = {"steps": [_press("Save A")], "expect": [{"kind": "visible", "target": {"text": "A"}}]}  # too short to say anything of
+    for check in ({"steps": [_press("Save Frontend Developer 2")], "expect": [gone]}, kept, typed, short):
+        assert check_flags(Check.model_validate(check)) == [], check
+    assert [check_flags(Check.model_validate(c["check"]), c["description"]) for c in contract_checks()] == [[] for _ in contract_checks()]

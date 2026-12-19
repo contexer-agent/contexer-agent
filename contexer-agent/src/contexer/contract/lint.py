@@ -37,10 +37,13 @@ by text``. And a step on a placeholder, a label or a test id that no page the dr
 (#287): seen live, ``fill field with placeholder "Search opportunities"`` on a page whose one field has
 another placeholder, in four of five checks. Both are read from the check and the pages, before any model.
 
-One more is read from the names alone. A role's name that is whole words of another name the contract uses
+Two more are read from the names alone. A role's name that is whole words of another name the contract uses
 (``button "Save"`` beside ``button "Save draft"``): the runner takes the element called exactly that first,
 and where there is none the longer one stands for it (#298). Names the runner tells apart ("Save A" and
-"Unsave A": it never matches inside a word) are no pair.
+"Unsave A": it never matches inside a word) are no pair. And a ``visible`` text that is in the name of what
+a step of the same check acts on, or of what the check also expects (#299): seen live, ``text "Frontend
+Developer 2" is visible`` in three checks that press ``button "Save Frontend Developer 2"``. It held before
+the steps ran, so it is said in words that claim that much and no more.
 """
 
 from __future__ import annotations
@@ -66,6 +69,8 @@ ORDER_OVER_ONE_SEEN = "the draft read one such element, and an order of fewer th
 STEP_NOT_ON_PAGE = "on no page the draft read and the goal does not name it, so this step cannot run"
 STEP_MAY_NOT_BE_THERE = "on no page the draft read and the goal does not name it; unless an earlier step of this check opens it, this step cannot run"
 NAME_IN_ANOTHER = "which these checks name too: on a page where nothing is called exactly the shorter name, the longer one is used in its place"
+HELD_BEFORE = "needs that on the page and its name holds this text, so this held before the steps ran: it passes unless the steps take the text away"
+ADDS_NOTHING = "which this check also expects, holds this text in its name: this passes whenever that one does"
 OPTION_MAY_NOT_PASS = "if this is an option of a select it is not visible until the list is open, and then this cannot pass; count the option instead"
 
 # A value that says how it went instead of what is there. A compound is one when any of its words is:
@@ -119,6 +124,7 @@ def check_flags(
     flags += [flag for flag in (_states_its_verdict(e, seen, goal) for e in reads) if flag]
     flags += [flag for flag in (_option_not_seen(check.steps, e, seen, goal) for e in reads) if flag]
     flags += [flag for flag in (_order_over_one(e, seen) for e in reads) if flag]
+    flags += [flag for flag in (_held_before(check, e) for e in reads) if flag]
     return list(dict.fromkeys(flags + absent))
 
 
@@ -152,6 +158,34 @@ def _names_in_another(check: Check, others: Sequence[Locator]) -> list[str]:
             if wanted.search(name):
                 flags.append(f"{short.describe()} is whole words of {long.describe()}, {NAME_IN_ANOTHER}")
     return list(dict.fromkeys(flags))
+
+
+# A text shorter than this is in too many names to say anything of.
+_MIN_HELD_TEXT = 3
+
+
+def _held_before(check: Check, expectation: Expectation) -> str:
+    """The flag for a ``visible`` text that was on the page before the steps ran (#299); '' for any other.
+
+    The text is in the name of what a step of this check acts on: the step needs that element, so its name
+    was there first. Or it is in the longer name of what the check also expects to see. Not said after a
+    ``dismiss_dialog``: "cancelling keeps the item" is a check that the text stays.
+    """
+    target = expectation.target
+    text = _folded((target.text if target is not None else "") or "")
+    if expectation.kind != "visible" or len(text) < _MIN_HELD_TEXT or any(s.action == "dismiss_dialog" for s in check.steps):
+        return ""
+    for step in check.steps:
+        if step.target is not None and text in _folded(_name(step)) and not step.target.test_id:
+            return f'"{expectation.describe()}": {step.describe()} {HELD_BEFORE}'
+    for other in check.expect:
+        held = other.target
+        if other is expectation or other.kind != "visible" or held is None:
+            continue
+        name = _folded(held.name or held.text or "")
+        if text in name and text != name:
+            return f'"{expectation.describe()}": {held.describe()}, {ADDS_NOTHING}'
+    return ""
 
 
 def _order_over_one(expectation: Expectation, seen: str | None) -> str:
