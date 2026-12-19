@@ -3,7 +3,7 @@
 import pytest
 from pydantic import ValidationError
 
-from contexer.verification.checks import Check, CheckResult, Expectation, ExpectationOutcome, Locator, Step
+from contexer.verification.checks import Check, CheckResult, Expectation, ExpectationOutcome, Locator, Step, whole_words
 
 
 class TestLocator:
@@ -162,3 +162,32 @@ def test_checked_attribute_is_read_as_live_state() -> None:
         {"kind": "attribute", "target": {"css": "button"}, "attribute": "aria-pressed", "equals": "true"}
     )
     assert other.kind == "attribute"
+
+
+# -- a name is matched as whole words (#298) -----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("name", "of"),
+    [
+        ("Save A", "Save A"),
+        ("save a", "Save   A"),  # whatever the case and the spacing
+        ("Delete", "Delete Buy milk"),
+        ("dark mode", "Toggle dark mode"),
+        ("Upload", "Cancel upload"),
+        ("Save", "Auto-save"),
+        ("×", "a×b"),  # an end that is no letter or digit is matched as it is
+        ("Read/write (1+1)?", "Read/write (1+1)? now"),
+        ("保存", "取消保存"),  # words of another script are not told apart
+    ],
+)
+def test_a_name_is_found_as_whole_words_of_a_longer_name(name: str, of: str) -> None:
+    assert whole_words(name).search(of)
+
+
+@pytest.mark.parametrize(
+    ("name", "of"),
+    [("Save A", "Unsave A"), ("Save", "Saved"), ("Follow", "Following"), ("item 1", "item 10"), ("able", "Disable"), ("Save A", "Save B")],
+)
+def test_a_name_inside_a_word_of_another_name_is_not_that_name(name: str, of: str) -> None:
+    assert whole_words(name).search(of) is None

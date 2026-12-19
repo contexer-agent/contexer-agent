@@ -1259,6 +1259,14 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   "unless the app already sets it". `aria-*` and other attributes a
   browser defines are never flagged by this rule. The drafting prompts
   say not to write such checks; that is help, the flag is the rule.
+  The prompts also say what a draft left out in a live run (#299): for a
+  change of state, a check for the way back and one that an item the
+  steps did not touch stayed as it was; where the goal says a state is
+  kept, a check after each kind of change; for a filter, a change while
+  it is on and the state with nothing that matches; an assumption that
+  changes what a page shows becomes a check or a question; and nothing
+  that was already true before the steps ran is expected. Only the last
+  is also read by code (the flag below); the rest is help for the model.
   One flag is for an expectation that cannot pass (#284): `visible` on an
   option of a select. It is said as certain (`so this cannot pass`) when
   the page the draft read lists the text as an option under a combobox
@@ -1285,7 +1293,23 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   only where the pages were read whole, once for each target, and as
   `unless an earlier step of this check opens it` after a step that
   clicks, presses, selects or opens an address. A role or a text target
-  is left to the replay. The flag is a
+  is left to the replay. One flag is read from the names alone (#298):
+  a role's name that is whole words of a longer name of the same role
+  in the contract (`button "Save"` beside `button "Save draft"`). The
+  runner uses the element called exactly that first; on a page that has
+  none, the longer one stands for it. Names the runner tells apart are
+  no pair ("Save A" and "Unsave A": a name is never matched inside a
+  word), and neither is the target of a `count` or an `order`. And one flag is for
+  an expectation that held before the steps ran (#299): a `visible`
+  text that is in the name of what a step of the same check acts on
+  (`text "Frontend Developer 2" is visible` after `click button "Save
+  Frontend Developer 2"`), said as `it passes unless the steps take the
+  text away`, or in the longer name of what the check also expects to
+  see, said as `this passes whenever that one does`. Not said of a text
+  under three characters, nor after a `dismiss_dialog`, where the text
+  staying is the point. Only what can be read from the check is
+  flagged: the trial of a draft replays whole checks, so it says which
+  checks already pass, not which expectation held before the steps. The flag is a
   `flag:` line under the check in `contexer contract draft`, in the
   approval prompt of `contexer run` (and counted above its question) and
   in `contexer contract approve`. It does not block: a person decides.

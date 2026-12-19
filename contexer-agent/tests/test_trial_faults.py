@@ -57,10 +57,117 @@ async def test_a_step_presses_the_button_with_exactly_that_name_not_one_that_con
 
 async def test_a_name_that_is_only_part_of_one_button_still_finds_it(tmp_path: Path) -> None:
     with StaticAppServer(_app(tmp_path)) as server:
-        [result] = await CheckRunner(action_timeout=2.0).run(server.url, [("cancel", _click("Cancel up", "pressed cancel"))])
+        [result] = await CheckRunner(action_timeout=2.0).run(server.url, [("cancel", _click("cancel", "pressed cancel"))])
 
     assert result.passed, result.summary()
     assert result.ambiguous == []
+
+
+# -- a name is matched as whole words (#298) -------------------------------------------------------------
+# Seen in a live run: `expect button "Save Frontend Developer 2" is visible` passed on a button named
+# "Unsave Frontend Developer 2", with Unsave doing nothing, and a click on "Save ..." pressed "Unsave ...".
+
+CARDS = """
+<ul>
+  <li>A <button id="unsave-a" aria-pressed="true">Unsave A</button></li>
+  <li>B <button id="save-b" aria-pressed="false">Save B</button> <button id="saved">Saved</button></li>
+  <li>Buy milk <button id="delete" aria-label="Delete Buy milk">×</button></li>
+  <li>Item 10 <button id="open-10">Open item 10</button> <button id="odd">Read/write "now" (1+1)?</button></li>
+</ul>
+"""
+BOTH = '<button id="unsave-c">Unsave C</button> <button id="save-c">Save C</button>'
+
+
+def _button(name: str) -> dict[str, str]:
+    return {"role": "button", "name": name}
+
+
+async def _expect(tmp_path: Path, expectation: dict[str, object], extra: str = CARDS):
+    check = Check.model_validate({"steps": [], "expect": [expectation]})
+    with StaticAppServer(_app(tmp_path, extra)) as server:
+        [result] = await CheckRunner(action_timeout=1.0, expect_timeout=0.5).run(server.url, [("named", check)])
+    return result
+
+
+async def test_a_button_whose_name_only_holds_the_name_inside_a_word_does_not_show_it(tmp_path: Path) -> None:
+    result = await _expect(tmp_path, {"kind": "visible", "target": _button("Save A")})
+
+    assert not result.passed
+    actual = result.outcomes[0].actual
+    assert actual.startswith("<no matching element>") and 'only a button "Unsave A" contains that name' in actual
+    assert result.missing_target == 'button "Save A"'  # still a target the page does not have, with what is close
+
+
+@pytest.mark.parametrize("name", ["Save", "Open item 1"])
+async def test_a_name_that_ends_inside_a_word_of_the_button_is_not_that_button(tmp_path: Path, name: str) -> None:
+    # "Saved" is not "Save", and "Open item 10" is not "Open item 1". ("Save B" does hold the word "Save".)
+    extra = CARDS.replace('<button id="save-b" aria-pressed="false">Save B</button>', "")
+    result = await _expect(tmp_path, {"kind": "visible", "target": _button(name)}, extra)
+
+    assert not result.passed
+    assert "contains that name" in result.outcomes[0].actual
+
+
+async def test_a_button_that_is_gone_is_hidden_whatever_longer_name_holds_its_letters(tmp_path: Path) -> None:
+    result = await _expect(tmp_path, {"kind": "hidden", "target": _button("Save A")})
+
+    assert result.passed, result.summary()
+
+
+async def test_a_step_does_not_press_a_button_that_holds_the_name_inside_a_word(tmp_path: Path) -> None:
+    with StaticAppServer(_app(tmp_path, CARDS)) as server:
+        [result] = await CheckRunner(action_timeout=1.0, expect_timeout=0.5).run(server.url, [("save", _click("Save A", "pressed unsave-a"))])
+
+    assert not result.passed
+    assert result.blocked and result.missing_target == 'button "Save A"'  # the step could not run: nothing was pressed
+    assert "Unsave A" in result.near
+
+
+async def test_a_step_presses_save_where_unsave_comes_first(tmp_path: Path) -> None:
+    with StaticAppServer(_app(tmp_path, BOTH)) as server:
+        [result] = await CheckRunner(action_timeout=1.0).run(server.url, [("save", _click("Save C", "pressed save-c"))])
+
+    assert result.passed, result.summary()
+    assert result.ambiguous == []
+
+
+async def test_a_name_that_is_whole_words_of_a_longer_name_passes_and_the_evidence_names_the_button(tmp_path: Path) -> None:
+    result = await _expect(tmp_path, {"kind": "visible", "target": _button("Delete")})
+
+    assert result.passed, result.summary()
+    assert result.outcomes[0].actual == 'visible: button "Delete Buy milk" holds that name'
+
+
+@pytest.mark.parametrize("name", ["×", "Delete Buy milk", "delete buy milk", "Save B", 'Read/write "now" (1+1)?'])
+async def test_a_button_found_by_its_own_name_or_by_the_text_it_shows_is_just_visible(tmp_path: Path, name: str) -> None:
+    result = await _expect(tmp_path, {"kind": "visible", "target": _button(name)})
+
+    assert result.passed, result.summary()
+    assert result.outcomes[0].actual == "visible"
+
+
+async def test_a_step_finds_a_button_by_the_text_it_shows_under_its_aria_label(tmp_path: Path) -> None:
+    with StaticAppServer(_app(tmp_path, CARDS)) as server:
+        [result] = await CheckRunner(action_timeout=1.0).run(server.url, [("delete", _click("×", "pressed delete"))])
+
+    assert result.passed, result.summary()
+
+
+async def test_an_expectation_reads_the_button_with_exactly_that_name_not_one_that_holds_it(tmp_path: Path) -> None:
+    # "Do not save C" comes first and holds the words "Save C"; the state asked for is the one of "Save C".
+    extra = '<button aria-pressed="false">Do not save C</button> <button aria-pressed="true">Save C</button>'
+    result = await _expect(tmp_path, {"kind": "attribute", "target": _button("Save C"), "attribute": "aria-pressed", "equals": "true"}, extra)
+
+    assert result.passed, result.summary()
+
+
+async def test_a_hidden_button_of_exactly_that_name_is_not_shown_by_a_longer_one(tmp_path: Path) -> None:
+    # As for a step (REL-16): where no button of exactly that name can be seen, one that holds it is used, and said.
+    extra = '<button>Quick save C</button> <button hidden>Save C</button>'
+    result = await _expect(tmp_path, {"kind": "visible", "target": _button("Save C")}, extra)
+
+    assert result.passed, result.summary()
+    assert result.outcomes[0].actual == 'visible: button "Quick save C" holds that name'
 
 
 async def test_two_buttons_of_the_same_name_are_said_and_the_first_is_used(tmp_path: Path) -> None:

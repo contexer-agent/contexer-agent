@@ -37,7 +37,8 @@ Each criterion should carry an executable "check" that a headless browser runs a
 A check is {"steps": [<step>, ...], "expect": [<expectation>, ...]}.
 
 Locators (exactly one key; prefer the first ones because they do not depend on implementation details):
-  {"role": "button", "name": "Add to cart"}  ARIA role + accessible name (case-insensitive substring)
+  {"role": "button", "name": "Add to cart"}  ARIA role + accessible name (whole words of it, any case:
+                                             "Save A" is not "Unsave A"; an exact name wins)
   {"text": "Free shipping"}                  visible text
   {"label": "Email"}  or  {"placeholder": "Search"}
   {"test_id": "cart-count"}                  data-testid attribute; use it for state with no visible label
@@ -106,6 +107,9 @@ Rules:
   instead: the text of the first and last items, a count, a sentence on the page. Such an expectation is flagged to
   the person who approves the checks.
 - Do not expect a field to hold what the check itself just typed or selected in it; expect what the app did with it.
+- Never expect what was already true before the steps ran (a text that is in the name of the button the check
+  presses, a heading the page had): expect what the steps changed. Such an expectation is flagged to the person
+  who approves the checks.
 - An option of a select is never visible: the list is closed, and the browser draws an open one outside the page. To
   say a select offers an option, count it: {"kind": "count", "target": {"role": "option", "name": "Company Z-A"}, "min": 1}.
   To say what choosing it does, select it by its label and expect what the page then shows. A "visible" expectation
@@ -113,6 +117,10 @@ Rules:
 - Cover the cases a careless implementation gets wrong, not only the happy path:
     counts and totals: act more than once (two different items, and the same item twice) and expect the exact result;
     filters, tabs and toggles: switch to a state and back again, and expect the original state to return;
+      change an item while the filter is on and expect the list to follow, and turn it on with nothing that matches;
+    a change with a way back (save and unsave, add and remove): check the change, the way back, and that an item
+      the steps did not touch stayed as it was;
+    a state the goal says is kept (after a reload): check it after each kind of change, after the way back too;
     removing or editing one of several items: expect the others to stay and any counts or totals to update;
     forms: one check per rule with a value that breaks it, the valid path, and the error clearing after a fix;
     every interaction check also expects no uncaught exceptions, console errors or failed requests to the app ({"kind": "no_errors"}).
