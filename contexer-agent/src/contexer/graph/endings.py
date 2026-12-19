@@ -139,6 +139,7 @@ def _cut_short(ctx: RunContext, terminal: Any, reason: Callable[[str, str], str]
         outcome.stale, outcome.regressions = list(outcome.final.decision.stale), dict(outcome.final.decision.regressions)
     outcome.diff = ctx.shadow.diff(snapshots["0"], target)
     outcome.changed_files = ctx.shadow.changed_paths(snapshots["0"], target)
+    outcome.created_files = ctx.shadow.created_paths(snapshots["0"], target)
     outcome.duration_seconds = ctx.elapsed()
     write_run_evidence(ctx.project, outcome, ctx.run)
     ctx.outcome = outcome
