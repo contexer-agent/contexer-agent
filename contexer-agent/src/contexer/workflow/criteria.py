@@ -116,11 +116,15 @@ Rules:
   on an option is flagged to the person who approves the checks.
 - Cover the cases a careless implementation gets wrong, not only the happy path:
     counts and totals: act more than once (two different items, and the same item twice) and expect the exact result;
-    filters, tabs and toggles: switch to a state and back again, and expect the original state to return;
-      change an item while the filter is on and expect the list to follow, and turn it on with nothing that matches;
-    a change with a way back (save and unsave, add and remove): check the change, the way back, and that an item
+    filters, tabs and toggles: switch one on and off again, and expect what it showed to be gone; change an item
+      while the filter is on and expect the list to follow; and turn it on with nothing that matches;
+    a change with a way back (hide and unhide, add and remove): check the change; the way back, read right after
+      the way back, before anything else is pressed; the change done to two items in one check; and that an item
       the steps did not touch stayed as it was;
-    a state the goal says is kept (after a reload): check it after each kind of change, after the way back too;
+    a state the goal says is kept (after a reload): check it after each kind of change: change it, open the page
+      again (goto), expect it; and change it, undo it, open the page again, expect the undone state;
+    a mark on one item (a "Hidden" badge): expect it inside that item, not anywhere on the page, where a button or
+      a heading may hold the word: {"kind": "count", "target": {"text": "Hidden"}, "within": {"role": "listitem", "name": "Card A"}, "min": 1};
     removing or editing one of several items: expect the others to stay and any counts or totals to update;
     forms: one check per rule with a value that breaks it, the valid path, and the error clearing after a fix;
     every interaction check also expects no uncaught exceptions, console errors or failed requests to the app ({"kind": "no_errors"}).
