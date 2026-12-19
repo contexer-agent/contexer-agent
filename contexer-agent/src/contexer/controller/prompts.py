@@ -250,7 +250,7 @@ def _results(verification: VerificationResult | None) -> list[CriterionResult]:
 
 def _failing(result: RunResult) -> list[tuple[str, CriterionResult]]:
     out: list[tuple[str, CriterionResult]] = []
-    stale = set(result.decision.stale)  # already failing before the run: not this change's to repair
+    stale = set(result.decision.set_aside)  # failing before the run, or not judged (no baseline): not this change's to repair
     for outcome in result.contracts:
         for r in _results(outcome.verification):
             if r.proven and r.verdict != "verified" and f"{outcome.contract.id}/{r.criterion_id}" not in stale and not r.limited:

@@ -851,13 +851,13 @@ def pull_request_body(
     decision = final.decision if final is not None else None
     lines: list[str] = []
     if outcome.terminal == "succeeded" and decision is not None:
-        if decision.stale:
-            # Never "all": an earlier approved check was failing before the run, and still is.
-            lines += [
-                f"✅ **{decision.verified} checks proven in a real browser.**",
-                "",
-                f"⚠️ {_md(decision.stale_line())} See \"Already failing before this change\" below.",
-            ]
+        if decision.stale or decision.not_judged:
+            # Never "all": an earlier approved check was failing before the run, or fails and could not be judged.
+            lines += [f"✅ **{decision.verified} checks proven in a real browser.**"]
+            if decision.stale:
+                lines += ["", f"⚠️ {_md(decision.stale_line())} See \"Already failing before this change\" below."]
+            if decision.not_judged:
+                lines += ["", f"⚠️ {_md(decision.not_judged_line())} See \"Not judged\" below."]
         elif decision.verified != decision.total:
             # Never "all" here either: a check that a model judged counts for nothing, and it is not proven.
             lines += [
@@ -1001,6 +1001,17 @@ def _earlier_lines(final: RunResult | None) -> list[str]:
             "",
         ]
         lines += [f"- ❔ {_md(described.get(label, label))} (`{_code(label)}`)" for label in final.decision.stale]
+        lines.append("")
+    if final.decision.not_judged:
+        lines += [
+            "### Not judged",
+            "",
+            "These earlier approved checks fail, and they could not be judged: the earlier checks were not replayed "
+            "before the first turn, so nothing says whether they passed before this change. They did not count toward "
+            "the result above, nobody was asked to repair them, and they are not proven:",
+            "",
+        ]
+        lines += [f"- ❔ {_md(described.get(label, label))} (`{_code(label)}`)" for label in final.decision.not_judged]
         lines.append("")
     return lines
 

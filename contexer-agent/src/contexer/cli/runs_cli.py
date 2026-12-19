@@ -417,11 +417,11 @@ def _summarise(run_dir: Path) -> dict[str, Any] | None:
 def _proven_of(decision: dict[str, Any]) -> str:
     """``6 of 8``: the checks proven of every check replayed, as the terminal and the report count them.
 
-    The total is ``GateDecision.total``: earlier checks that were already failing before the run are in it.
+    The total is ``GateDecision.total``: earlier checks that were already failing before the run, or could not be judged, are in it.
     """
     counts = [int(decision.get(key) or 0) for key in ("verified", "refuted", "unverified", "advisory")]
-    stale = decision.get("stale") or []
-    return f"{counts[0]} of {sum(counts) + (len(stale) if isinstance(stale, list) else 0)}"
+    aside = sum(len(found) for key in ("stale", "not_judged") if isinstance(found := decision.get(key), list))
+    return f"{counts[0]} of {sum(counts) + aside}"
 
 
 def _load(path: Path) -> dict[str, Any] | None:

@@ -55,6 +55,7 @@ def write_run_evidence(project: Path, outcome: RunOutcome, run: RunDir) -> None:
         caveats=list(outcome.caveats),
         records_read=outcome.records_read,
         baseline_ran=outcome.baseline["ran"] if outcome.baseline else None,
+        baseline_why=str(outcome.baseline.get("why") or "") if outcome.baseline else "",
         limit_waits=dict(outcome.limit_waits),
         attempts=[
             AttemptRow(
@@ -185,11 +186,12 @@ def score(result: RunResult, target_id: str) -> int:
     """Verified target checks, minus double for every broken regression check.
 
     A check that was already failing before the run (``decision.stale``) costs nothing: the change did not break it.
+    Neither does one that fails with no baseline to judge it by (``decision.not_judged``, #304).
     """
     if result.decision.outcome == "error":
         return -(10**6)
     total = 0
-    stale = set(result.decision.stale)
+    stale = set(result.decision.set_aside)
     for outcome in result.contracts:
         is_target = outcome.contract.id == target_id
         for r in outcome.verification.criteria_results if outcome.verification else []:
@@ -206,7 +208,8 @@ def not_passed(result: RunResult, checks: Collection[str]) -> set[str]:
     """The checks (``contract/check``) held against an attempt: each of ``checks`` that did not pass in ``result``.
 
     Two kinds are not held against it. A check that was already failing before the run (``decision.stale``):
-    the change did not break it. And a check the app stopped, by its rate limit or by ending the session
+    the change did not break it; one that no baseline can judge (``decision.not_judged``) is treated the same.
+    And a check the app stopped, by its rate limit or by ending the session
     (``RunResult.not_checked``): it could not be checked, which says nothing about the code (#292).
 
     Everything else is: a check that ran and failed, a regression among them, and a check with no verdict
@@ -219,7 +222,7 @@ def not_passed(result: RunResult, checks: Collection[str]) -> set[str]:
         for r in outcome.verification.criteria_results if outcome.verification else []:
             if r.proven and r.verdict == "verified":
                 passed.add(f"{outcome.contract.id}/{r.criterion_id}")
-    return set(checks) - set(result.decision.stale) - passed - stopped
+    return set(checks) - set(result.decision.set_aside) - passed - stopped
 
 
 Kept = Literal["better", "neither", "worse"]
@@ -257,7 +260,7 @@ def signatures(result: RunResult) -> set[str]:
     no failure that repeats, and nothing a repair is asked for.
     """
     sigs: set[str] = set()
-    stale = set(result.decision.stale)
+    stale = set(result.decision.set_aside)
     for outcome in result.contracts:
         for r in outcome.verification.criteria_results if outcome.verification else []:
             if not r.proven or r.verdict == "verified" or f"{outcome.contract.id}/{r.criterion_id}" in stale or r.limited:
