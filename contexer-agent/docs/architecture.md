@@ -555,9 +555,12 @@ failure it raises `SignInError` with what did not hold, the final URL, any
 `role=alert` text and a `sign-in.jpg`, with every typed value redacted; the
 verification ends as an error. `sessionStorage` is not carried over.
 
-The sign-in is tried once, except in a run's replay after a coding turn when
-the same steps signed in before the first turn (`LoopState.signed_in_before`):
-there `VerificationSession.sign_in_tries` is `SIGN_IN_TRIES` (3,
+The sign-in is tried once, except in a run where the same steps signed in
+before anything was spent: in its replay after a coding turn
+(`LoopState.signed_in_before`) and in its replay of the earlier contracts
+before the first turn (#304; there the first try also gets
+`DEV_SERVER_TIMEOUT_SCALE` on a dev server, `sign_in_scale`). There
+`VerificationSession.sign_in_tries` is `SIGN_IN_TRIES` (3,
 `gate/session.py`). A later try comes `SIGN_IN_RETRY_PAUSE` (2 s) after the
 one before, waits for the page to go quiet first (`networkidle`, at most
 `SIGN_IN_QUIET_SECONDS`, 10 s) and gives every wait `SIGN_IN_RETRY_SCALE`
@@ -843,9 +846,38 @@ request. A check that already failed there is **stale**: it does not fail the
 gate (`gate/decision.py: decide(stale=...)`), costs nothing in the score, has
 no signature and is not sent to the coding agent, Triage or the Diagnoser. It
 is listed as not proven on every verdict, in `run.json`, the report and the
-pull request, and the run's last line says how many there are. If the app
-does not start or load for that replay there is no baseline: every earlier
-check that fails counts against the change, as before. No model takes part.
+pull request, and the run's last line says how many there are. The replay
+signs in as a replay after a turn does: the same `[auth]` steps worked a
+moment before (`_sign_in_problem`), so it makes up to `SIGN_IN_TRIES` tries
+and gives a dev server `DEV_SERVER_TIMEOUT_SCALE` on the first.
+
+If that replay still cannot run (the app does not start, the page does not
+load, the sign-in fails) there is no baseline, and the run says why in the
+words of what failed (`baseline.why` in `run.json`; `facts.py:
+no_baseline_line`). Nothing then says whether an earlier check passed on the
+project as found, so one that fails after a turn is **not judged**
+(`facts.py: _unjudged`, `decide(unjudged=...)`, `GateDecision.not_judged`).
+It is handled as a stale check is: out of the gate, the score, the
+signatures and the repair prompt, never sent to Triage or the Diagnoser,
+and never called proven. The goal's own checks decide the run. A run that
+passes beside one says "Every other check proven" and names the checks and
+the reason, as do the run view ("N earlier checks not judged"), `run.json`
+(`not_judged`), the report and the pull request ("Not judged"). One replay
+does judge such a check: it passed after an earlier attempt of the same
+run. A later attempt that fails it broke it, and is charged for it. Seen
+on a live run (#304): one sign-in try timed out, four checks of an old
+contract that were failing on the base branch were called broken, and two
+repair turns changed nine unrelated files until they passed. Limit: with no
+baseline, an earlier check the first attempt really broke is listed as not
+judged and not repaired; the person reads its name in the pull request.
+
+Triage and the Diagnoser are told what code knows of the change
+(`crew/triage.py: _known`, `crew/diagnoser.py: known_of_the_change`): the
+goal's contract (a failing check of any other is an earlier one), whether
+the baseline ran, the checks the change broke or that are not judged, and
+the files the change touched (at most 12 named). The run view says "broke"
+only of a check the state holds as a regression; another earlier check that
+fails is said to fail. No model takes part in any of it.
 `contexer verify`, `contexer replay`, the MCP server and the stop hook have no
 baseline, so a failing approved check fails there. Limits: a check that was
 stale at the baseline and is broken again later in the run stays stale; and

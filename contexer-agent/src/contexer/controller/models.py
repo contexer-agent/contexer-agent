@@ -151,6 +151,9 @@ class RunOutcome(BaseModel):
     # not proven), and earlier checks it broke -> the attempt that broke each.
     stale: list[str] = Field(default_factory=list)
     regressions: dict[str, int] = Field(default_factory=dict)
+    # Earlier checks that fail in that state and could not be judged: the replay before the first turn did not
+    # run (`baseline["why"]`), so nothing says whether they passed before. Not counted, not repaired, not proven.
+    not_judged: list[str] = Field(default_factory=list)
     # Seconds of the run spent in each phase of the work: "baseline" (the earlier contracts, before the first
     # turn), "turns" (the coding agent), "replays" (the checks, in a browser) and "review". A phase that did
     # not happen is absent; what is left of `duration_seconds` is everything else. Empty in an older run.json.

@@ -439,13 +439,23 @@ class RunView:
             # could not sign in (#286). The reason is the run's own words, cut to one line where it is made.
             parts.append(f"[yellow]{escape(str(data['no_check_ran']))}[/]")
         broke = int(data.get("others_failing") or 0)
+        # "Broke" is said of what the state holds as a regression: a check that passed before the first turn.
+        # An earlier check that fails without that is said to fail (#304). An older event has no list: as before.
+        regressed = min(broke, len(data["regressions"])) if data.get("regressions") is not None else broke
+        fails = broke - regressed
         # Earlier checks that failed before the run began: not counted, and said on every verdict, a pass too.
         stale = int(data.get("stale") or 0)
-        if broke:
-            parts.append(f"[red]{broke} earlier check{'' if broke == 1 else 's'} broke[/]")
+        # Earlier checks that fail in a run with no replay before its first turn: not judged, not counted.
+        not_judged = int(data.get("not_judged") or 0)
+        if regressed:
+            parts.append(f"[red]{regressed} earlier check{'' if regressed == 1 else 's'} broke[/]")
+        if fails:
+            parts.append(f"[red]{fails} earlier check{'s fail' if fails != 1 else ' fails'} (not seen to pass before the run)[/]")
         if stale:
             parts.append(f"[yellow]{stale} earlier check{' was' if stale == 1 else 's were'} already failing before this change[/]")
-        if not broke and not stale and self.earlier_checks:
+        if not_judged:
+            parts.append(f"[yellow]{not_judged} earlier check{'' if not_judged == 1 else 's'} not judged (no replay before the first turn)[/]")
+        if not broke and not stale and not not_judged and self.earlier_checks:
             parts.append(f"{self.earlier_checks} earlier checks still pass")
         style = "green" if passed else "red" if (failed or broke) else "yellow"
         self._line(f"  {term.mark('pass' if passed else 'fail' if (failed or broke) else 'open')} [{style}]{parts[0]}[/]" + "".join(f" [dim]·[/] {p}" for p in parts[1:]))

@@ -137,6 +137,7 @@ def _cut_short(ctx: RunContext, terminal: Any, reason: Callable[[str, str], str]
     outcome.final = ctx.result(best)
     if outcome.final is not None:
         outcome.stale, outcome.regressions = list(outcome.final.decision.stale), dict(outcome.final.decision.regressions)
+        outcome.not_judged = list(outcome.final.decision.not_judged)
     outcome.diff = ctx.shadow.diff(snapshots["0"], target)
     outcome.changed_files = ctx.shadow.changed_paths(snapshots["0"], target)
     outcome.duration_seconds = ctx.elapsed()
