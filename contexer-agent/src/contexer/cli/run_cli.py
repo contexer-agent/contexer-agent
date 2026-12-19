@@ -94,7 +94,15 @@ from contexer.gate.grounding import read_goal_pages
 from contexer.gate.models import records_read_line
 from contexer.gate.session import VerificationSession
 from contexer.github.api import GitHubClient, GitHubError, github_token
-from contexer.github.handoff import Handoff, HandoffError, HandoffPlan, hand_off, plan_handoff, write_token_exposed
+from contexer.github.handoff import (
+    Handoff,
+    HandoffError,
+    HandoffPlan,
+    hand_off,
+    own_work,
+    plan_handoff,
+    write_token_exposed,
+)
 from contexer.github.issues import ISSUE_ORIGIN, visible_text
 from contexer.github.issues import issue_goal as shown_issue_goal
 from contexer.github.status import summarize_stop
@@ -399,7 +407,7 @@ def run(
 
     outcome.crew_on_plan = any(isinstance(m, ClaudeCodeChatModel) for m in called)
     final = store.load(outcome.contract_id) if outcome.contract_id and store.exists(outcome.contract_id) else None
-    _finish(console, outcome, final, handoff_plan, pr, issue, open_report, json_output, screenshots=screenshots)
+    _finish(console, outcome, final, handoff_plan, pr, issue, open_report, json_output, screenshots=screenshots, yes=yes)
 
 
 def _finish(
@@ -412,14 +420,18 @@ def _finish(
     open_report: bool,
     json_output: bool = False,
     screenshots: bool = False,
+    yes: bool = False,
 ) -> None:
     """Hand the result off if asked, print it, and exit with the outcome's code."""
     handoff: Handoff | None = None
     handoff_error: str | None = None
     if handoff_plan is not None and contract is not None and outcome.terminal not in _NO_HANDOFF:
+        publish_own = _publish_own_work(console, own_work(handoff_plan, outcome), ask=not yes and not json_output)
         with console.status("[dim]Committing the work to a branch and opening a pull request...[/dim]"):
             try:
-                handoff = hand_off(handoff_plan, outcome, contract, issue=issue, screenshots=screenshots)
+                handoff = hand_off(
+                    handoff_plan, outcome, contract, issue=issue, screenshots=screenshots, own_work_allowed=publish_own
+                )
             except HandoffError as exc:
                 handoff_error = str(exc)
     _render(console, outcome, handoff, handoff_error, pr, next_step=issue is None)
@@ -863,6 +875,26 @@ def _then_model(escalation: CodingAgentAdapter | None, settings: RunSettings) ->
 
 # How a run ended when nothing is committed or pushed: the files were put back, not finished.
 _NO_HANDOFF = ("tampered", "cancelled", "internal_error")
+
+
+def _publish_own_work(console: Console, files: list[str], *, ask: bool) -> bool:
+    """Whether the person said the files they had untracked before the run may be pushed, whole (#305).
+
+    Asked once, at a terminal only. With --yes, --json or nobody there the answer is no: the hand-over then
+    keeps the work on a local branch and its note says how to go on (``github/handoff.py: own_work``).
+    """
+    if not files or not ask or not is_interactive():
+        return False
+    one = len(files) == 1
+    named = ", ".join(files[:5]) + (f" and {len(files) - 5} more" if len(files) > 5 else "")
+    console.print()
+    term.note(console, "warn", f"[bold yellow]{'A file' if one else 'Files'} of yours that {'is' if one else 'are'} not in git[/]")
+    console.print(
+        f"  {escape(named)} {'was' if one else 'were'} in the project before the run, untracked, and the run changed "
+        f"{'it' if one else 'them'}.\n  A pull request would publish all of {'it' if one else 'them'}, not only the changed "
+        "lines. With no, the work stays on a local branch."
+    )
+    return typer.confirm(f"Push {'it' if one else 'them'} in the pull request?", default=False)
 
 
 def _write_token_exposed(plan: HandoffPlan, allowed: bool) -> str | None:

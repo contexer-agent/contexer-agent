@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from contexer.checkpoint.shadow import TOOL_LEFTOVERS
+from contexer.checkpoint.shadow import TOOL_LEFTOVERS, left_out
 from contexer.contract import Contract
 from contexer.contract.models import UNCHECKED_HEADING, unchecked_line, unobservable_line
 from contexer.contract.store import AUTOMATIC_APPROVAL_UNSEEN, CONTEXER_DIR, CONTRACTS_DIR, approved_automatically
@@ -43,6 +43,8 @@ from contexer.crew.triage import MOVE_LABELS
 from contexer.evidence.rundir import write_whole
 from contexer.evidence.screenshots import CheckScreenshot, check_screenshots
 from contexer.github.api import GitHubClient, GitHubError, github_token, repo_of, repository_tokens
+from contexer.github.left_behind import left_behind, left_behind_note
+from contexer.github.left_behind import listed as _listed
 from contexer.github.runs_in_ci import CiFile, runs_in_ci
 from contexer.procutil import REPOSITORY_TOKENS, run_to_the_end
 
@@ -82,6 +84,9 @@ class HandoffPlan:
     git_state: dict[str, str] = field(default_factory=dict)
     # What was seen while planning that does not stop the run and that the person should read before it starts.
     warnings: list[str] = field(default_factory=list)
+    # The files that were in the checkout and not in git before any agent ran, from the repository's root
+    # (ignored ones left out). They are a person's own work that nobody chose to publish (``own_work``, #305).
+    untracked: frozenset[str] = frozenset()
 
 
 @dataclass
@@ -128,7 +133,14 @@ def plan_handoff(project: str | Path) -> HandoffPlan:
     remotes = (_git(root, "remote") or "").split()
     remote = "origin" if "origin" in remotes else (remotes[0] if remotes else None)
     repo = repo_of(root, remote) if remote else None
-    plan = HandoffPlan(project=project, root=root, base=base, remote=remote, repo=repo, start=start, git_state=_git_state(root))
+    untracked = _untracked(root)
+    if untracked is None:
+        # Not guessed: without the list, a file of the person's that the agent edits would be pushed whole (#305).
+        raise HandoffError("git could not list the untracked files in the checkout, so a pull request could publish one of them unasked")
+    plan = HandoffPlan(
+        project=project, root=root, base=base, remote=remote, repo=repo, start=start, git_state=_git_state(root),
+        untracked=frozenset(untracked),
+    )  # fmt: skip
     if remote is not None:
         plan.warnings += _base_on_remote(plan, remote)
     return plan
@@ -206,6 +218,52 @@ def _base_on_remote(plan: HandoffPlan, remote: str) -> list[str]:
     return []
 
 
+def _untracked(root: Path, under: str = "") -> list[str] | None:
+    """The files in the checkout that are not in git and that it does not ignore, from its root. None if git could not say."""
+    found = _git_raw(root, "ls-files", "--others", "--exclude-standard", "--full-name", "-z", "--", under or ".")
+    if found is None or found.returncode != 0:
+        return None
+    return [path for path in found.stdout.decode("utf-8", errors="surrogateescape").split("\0") if path]
+
+
+def own_work(plan: HandoffPlan, outcome: RunOutcome) -> list[str]:
+    """The files the run changed that were in the project, not in git, before it started. Named from the project (#305).
+
+    A file the coding agent created during the run is its work, and a commit of it is the usual case. A file
+    that was already there and in no commit is the person's own, unfinished or private: `git add` takes all
+    of it, not the lines the run changed. Seen on a real project: 12 lines changed, 254 published. So
+    ``hand_off`` does not push such a file unless the person said so, and a command asks with this list.
+    Two records say which it is: the plan's list of what was untracked before any agent ran, and the run's
+    first snapshot (``RunOutcome.created_files``). A resumed run plans its hand-over with the files of its
+    earlier turns already there, and the snapshot knows the run made them.
+    A file the run deleted, or one the repository ignores, is in no commit and is not named.
+    """
+    prefix = plan.project.relative_to(plan.root)
+    paths = [(prefix / p).as_posix() for p in outcome.changed_files]
+    made = {(prefix / p).as_posix() for p in outcome.created_files}
+    mine = [p for p in paths if p in plan.untracked and p not in made and (plan.root / p).is_file()]
+    ignored = set(_ignored(plan.root, mine))
+    return [_in_project(p, prefix) for p in mine if p not in ignored]
+
+
+def _left_behind(plan: HandoffPlan, diff: str, committed: list[str]) -> list[str]:
+    """The untracked files of the project that the staged change is beside or names (``left_behind.py``), from the root.
+
+    What a snapshot never holds (``left_out``: secret files, databases, ``node_modules``, Contexer's own folder,
+    what an agent's tools wrote) is not named here: the run did not rest on a change to it, and each has its own note.
+    """
+    prefix = plan.project.relative_to(plan.root)
+    top = "" if prefix.as_posix() == "." else prefix.as_posix()
+    there = [path for path in _untracked(plan.root, top) or [] if not left_out(_in_project(path, prefix))]
+    return left_behind(diff, committed, there, top)
+
+
+def _own_work_names(named: list[str]) -> tuple[str, str, str]:
+    """The files as a list for a sentence, with "was"/"were" and "it"/"them"."""
+    one = len(named) == 1
+    return _listed(named), "was" if one else "were", "it" if one else "them"
+
+
 def hand_off(
     plan: HandoffPlan,
     outcome: RunOutcome,
@@ -214,6 +272,7 @@ def hand_off(
     issue: int | None = None,
     client_factory: Callable[[str, str], GitHubClient] | None = None,
     screenshots: bool = False,
+    own_work_allowed: bool = False,
 ) -> Handoff | None:
     """Commit the run's changes to a new branch, push it and open a pull request. None if nothing changed.
 
@@ -228,6 +287,11 @@ def hand_off(
 
     With ``screenshots``, one screenshot per check is pushed to a branch of its own and shown in the pull
     request. It is asked for, never the default: they show the app's data to whoever can read the repository.
+
+    A changed file that was in the project and not in git before the run (``own_work``) is committed on the
+    local branch and not pushed, unless ``own_work_allowed``: only a person at a terminal says that (#305).
+    The untracked files the commit leaves behind and seems to need are named (``left_behind.py``): the checks
+    were replayed in the working folder, not on a clean checkout of the commit, which is not done here.
     """
     if not outcome.changed_files:
         return None
@@ -296,6 +360,18 @@ def hand_off(
     refused = list(dict.fromkeys(patch_problems(now_staged + in_history, contract_file)))
     ci_files = runs_in_ci([(path, mode == _DELETED) for mode, path in now_staged], _reader(plan.root, base=plan.start))
     note += _ci_note(ci_files)
+    behind = _left_behind(plan, staged or "", [path for mode, path in now_staged if mode != _DELETED])
+    note += left_behind_note([_in_project(p, prefix) for p in behind])
+    # Read from what the push would add, not only from what the run recorded: the agent can commit a file itself.
+    mine = sorted(
+        {_in_project(path, prefix) for mode, path in now_staged + in_history if mode != _DELETED and path in plan.untracked}
+        - {_in_project(contract_file, prefix), *outcome.created_files}
+    )
+    # A yes covers the files that were named in the question (``own_work``), and no other.
+    own_work_allowed = own_work_allowed and set(mine) <= set(own_work(plan, outcome))
+    if mine and own_work_allowed:
+        names, was, it = _own_work_names(mine)
+        note += f"{names} {was} in the project before the run and not in git; all of {it} is in the commit, as you answered. "
     automatic = contract.approval is not None and approved_automatically(contract.approval.by)
     flaky = flaky_checks(outcome)
     held = holds_pull_request(outcome.review) or automatic or bool(flaky) or bool(outcome.outside_changes)
@@ -324,6 +400,16 @@ def hand_off(
 
     if plan.remote is None:
         return Handoff(branch, commit, False, None, False, not succeeded, note + "The repository has no remote to push to.")
+    if mine and not own_work_allowed:
+        # Nobody chose to publish a file that was in no commit, and a push to a public repository is not taken back.
+        names, was, it = _own_work_names(mine)
+        return Handoff(
+            branch, commit, False, None, False, True,
+            note + f"Not pushed: {names} {was} in the project before the run and not in git, so the commit holds all of {it}, "
+            f"not only the lines the run changed. The work is committed on the local branch {branch}. If all of {it} may be "
+            f"published, push the branch yourself. If not, take {it} out of the commit (`git rm --cached`, then "
+            f"`git commit --amend`) and push; before the next run, commit {it} yourself or add {it} to .gitignore.",
+        )  # fmt: skip
     # A draft is still a push. Whatever the outcome, a change that adds a secret stays on this machine.
     if staged is None or entries is None or own is None:
         return Handoff(
@@ -360,7 +446,10 @@ def hand_off(
         return Handoff(branch, commit, True, None, False, not succeeded, note + f"Pushed to {plan.remote}; open a merge request there.")
 
     def written(shown: Screenshots | None = None) -> tuple[str, str]:
-        text = pull_request_body(outcome, contract, issue=issue, intent=_intent(plan.project, outcome), screenshots=shown, ci_files=ci_files)
+        text = pull_request_body(
+            outcome, contract, issue=issue, intent=_intent(plan.project, outcome), screenshots=shown, ci_files=ci_files,
+            left_behind=[_in_project(p, prefix) for p in behind],
+        )  # fmt: skip
         return _title(outcome, contract), text
 
     token = github_token()
@@ -544,6 +633,14 @@ def make_patch(plan: HandoffPlan, outcome: RunOutcome, contract: Contract) -> by
     paths = [p for p in paths if p not in ignored]
     if not paths:  # the repository ignores everything the run changed
         return None
+    mine = own_work(plan, outcome)
+    if mine:
+        # Nobody is there to ask in a workflow, and the other job publishes what this one hands it (#305).
+        names, was, it = _own_work_names(mine)
+        raise HandoffError(
+            f"{names} {was} in the checkout before the run and not in git, and the run changed {it}: a pull request would "
+            f"publish all of {it}, so nothing was handed over. Commit {it} or add {it} to .gitignore, then run again."
+        )
     contract_file = (prefix / CONTEXER_DIR / CONTRACTS_DIR / f"{contract.id}.json").as_posix()
     if (plan.root / contract_file).is_file() and _git(plan.root, "check-ignore", "--quiet", contract_file) is None:
         paths.append(contract_file)
@@ -846,6 +943,7 @@ def pull_request_body(
     intent: IntentSpec | None = None,
     screenshots: Screenshots | None = None,
     ci_files: Sequence[CiFile] = (),
+    left_behind: Sequence[str] = (),
 ) -> str:
     final = _final(outcome)
     decision = final.decision if final is not None else None
@@ -908,6 +1006,7 @@ def pull_request_body(
             + (" They were also drafted without seeing the app: no page of it could be read at the time." if unseen else ""),
         ]
     lines += _ci_lines(ci_files)
+    lines += _left_behind_lines(left_behind)
     left_out = contract.unchecked_lines()
     if left_out:
         # Next to "all checks proven": the checks are not the whole goal.
@@ -977,6 +1076,19 @@ def pull_request_body(
         "in Chromium against the app as changed here, and the contract's checks replay on later pull requests.",
     ]
     return "\n".join(lines) + "\n"
+
+
+def _left_behind_lines(paths: Sequence[str]) -> list[str]:
+    """Where the checks ran, said only when it was not what this commit holds (#305). They are not replayed on a clean checkout."""
+    if not paths:
+        return []
+    one = len(paths) == 1
+    return [
+        "",
+        f"⚠️ **The checks ran in the working folder, not on a checkout of this commit.** That folder has {len(paths)} "
+        f"untracked file{'' if one else 's'} this branch does not have, which the change names or sits beside: "
+        f"{_listed([f'`{_code(path)}`' for path in paths])}. Check that it builds and passes on a clean checkout before this is merged.",
+    ]
 
 
 def _earlier_lines(final: RunResult | None) -> list[str]:
