@@ -757,4 +757,19 @@ def test_the_drafting_models_are_told_to_check_the_way_back_the_neighbour_and_no
         assert "after each kind of change" in plain  # a state the goal says is kept
         assert "while the filter is on" in plain and "with nothing that matches" in plain
         assert "already true before the steps ran" in plain
+        # The four shapes two measurements missed, each named as something to do (#299).
+        assert "to two items in one check" in plain  # do it twice
+        assert "undo it, open the page again" in plain  # undo, then reload
+        assert "off again" in plain  # a toggle switched back
+        assert "right after the way back, before anything else is pressed" in plain  # look right after the undo
+        assert "inside that item" in plain and '"within": {"role": "listitem"' in plain  # a mark scoped to its item
     assert "Every assumption that changes what a page shows" in " ".join(intent_prompt().split())
+
+
+def test_naming_the_four_shapes_added_less_than_900_characters_to_each_prompt() -> None:
+    """The rules were sharpened in place: 6,995 and 8,970 characters at a719a7d, before the four shapes were named."""
+    from contexer.crew.intent import _PROMPT
+    from contexer.workflow.criteria import CHECK_DSL_GUIDE
+
+    assert len(_PROMPT.read_text(encoding="utf-8")) <= 6995 + 900
+    assert len(CHECK_DSL_GUIDE) <= 8970 + 900
