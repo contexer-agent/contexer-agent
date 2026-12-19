@@ -66,6 +66,10 @@ refused, and `--resume --pr` asks for the checks to be approved again.
 
 ### Added
 
+- **What the drafted checks leave out together is flagged.** Undo then reload, a toggle turned off again, an
+  action on two items, and the empty state; and a bare `visible` text of the goal that another name on the
+  page holds, with the `count … within` form that scopes it to one item (#299).
+
 - **A check's name is flagged when it cannot tell two controls apart, or cannot fail.** A `flag:` for a role's
   name that is whole words of another name the contract uses (#298), and for a `visible` text that is in the
   name of what the same check presses or also expects, so it held before the steps ran (#299).
@@ -78,6 +82,11 @@ refused, and `--resume --pr` asks for the checks to be approved again.
   replays slower and a 429 still came in each (#302).
 
 ### Changed
+
+- **An expectation that cannot fail, and each gap, go back to the drafting model once.** Code decides what of
+  its answer is kept; flags still never refuse an approval (#299).
+- **Triage and the Diagnoser are told what code knows of the change**: whether a baseline ran, whose check
+  fails and which files the change touched. The run view says "broke" only of a regression (#304).
 
 - **The drafting prompts ask for more than the happy path**: the way back, an untouched neighbour, persistence
   after each kind of change, a filter under changing and empty state, and a check or question for every
@@ -155,6 +164,17 @@ refused, and `--resume --pr` asks for the checks to be approved again.
   what the agent said is `opencode: "..."`. A script that matched the bare line needs the prefix.
 
 ### Fixed
+
+- **A baseline that cannot run no longer makes old failing checks the coding agent's job (#304).** The replay
+  of earlier contracts before the first turn signs in up to 3 times, with the dev-server time limits, and says
+  why when it still cannot run. Then an earlier check that fails is "not judged": not counted against the
+  change, never sent to a repair, never called proven, and named in the summary, report and pull request.
+  **This changes how such a run ends:** it can succeed on the goal's checks where it failed before.
+- **`run --pr` no longer pushes a file that was in the project and not in git before the run** when the coding
+  agent changed it: it asks once at a terminal, and with `--yes`, `--json` or no terminal keeps the commit on
+  the local branch and names the file. The issue workflow's patch refuses such a file. The hand-over note and
+  the pull request name untracked files the commit sits beside or refers to, and say the checks ran in the
+  working folder, not on a checkout of the commit (#305).
 
 - **A check for `button "Save X"` no longer passes on, or clicks, a button named "Unsave X".** A role's name is
   matched as whole words, an element called exactly that is used first by expectations too, and the evidence
