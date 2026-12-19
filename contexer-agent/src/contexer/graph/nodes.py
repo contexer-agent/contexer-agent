@@ -98,7 +98,7 @@ from contexer.crew.untrusted import quoted_goal
 from contexer.evidence.rundir import PROMPT_FILE, RunDir, write_whole
 from contexer.gate.decision import decide
 from contexer.gate.grounding import Grounding, read_goal_pages
-from contexer.gate.models import ContractOutcome, GateDecision, RunResult
+from contexer.gate.models import ContractOutcome, GateDecision, RunResult, records_read_line
 from contexer.gate.session import SIGN_IN_TRIES, VerificationSession
 from contexer.graph.baseline_reuse import baseline_key, find_reusable, keep_for_reuse
 from contexer.graph.context import CutOffTurn, RunContext
@@ -521,7 +521,17 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             quiet.cancel()
         forget_turn(ctx.run.path)  # the turn ended: the record is of a turn under way (a stop never gets here)
         # The turn's first and last model call, as the adapter reported them on the way (issue 241, step 5).
-        turn = turn.model_copy(update={"first_call": turn.first_call or told.calls.first, "last_call": turn.last_call or told.calls.last})
+        # And how many of its tool calls named a path under Contexer's own records (#301): counted from what the
+        # adapter reported, so it is there for every agent and for a call that was refused.
+        turn = turn.model_copy(
+            update={
+                "first_call": turn.first_call or told.calls.first,
+                "last_call": turn.last_call or told.calls.last,
+                "records_read": max(turn.records_read, told.records_read),
+            }
+        )
+        if turn.records_read:
+            ctx.event("agent-notice", records_read_line(turn.records_read))
         cost += lost + (turn.cost_usd or 0.0)
         ctx.spent(cost)  # so the agents that run next see it
         kept: dict[str, Any] = {"session_totals": {**(state.get("session_totals") or {}), **totals.saved()}} if totals is not None else {}
@@ -573,6 +583,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             files=len(changed),
             spent_usd=state.get("cost_usd", 0.0),
             tool_calls=turn.tool_calls,
+            records_read=turn.records_read,
             tokens=turn.tokens,
             # The same tokens by what they are paid as, where the agent says the parts (issue 241).
             usage=turn.usage.model_dump() if turn.usage is not None else None,

@@ -1011,6 +1011,19 @@ checks reference; do not start a dev server; do not install Playwright or
 browsers or write end-to-end tests; do not touch `.contexer/`; do not commit,
 push or rewrite history; no uncaught exceptions; reply with a short summary.
 
+**Contexer's own records** (`agents/records.py`, #301). A coding agent once
+spent five minutes of a turn reading the run's trace and an earlier run's
+logs. Reads of `.contexer/runs` and `.contexer/shadow.git` are denied in the
+configuration the agent is started with where it has rules for that
+(OpenCode: `read`, `list`, `glob` and `bash` patterns; Claude Code: `Read(...)`
+and `Bash(*...*)` in `--disallowedTools`; Codex: nothing, its
+`--sandbox workspace-write` has no rule by path). The rules are a first
+layer. For every agent, `graph/turn_events.py` counts the tool calls whose
+inputs name a path under those folders (`Progress.records`, or the call's
+line), refused or not; the count is `AgentTurn.records_read`, and the run
+says it once a turn (`agent-notice`) and in its summary and report; `run.json`
+has it for each attempt. The contract and `contexer.toml` stay readable.
+
 ### The graph (`graph/`)
 
 The loop is a LangGraph graph with a checkpoint after every node. With no
@@ -3097,7 +3110,8 @@ in a run that was resumed.
 
 The events of a turn, all in `--json` and `trace.jsonl`: `agent` (a tool
 call: `message` is its line, and `tool`, `target`, `running` when the
-adapter knows them), `agent-busy`, `agent-idle`, `agent-says` (one line of
+adapter knows them, and `records` when it names a path under
+`.contexer/runs` or `.contexer/shadow.git`), `agent-busy`, `agent-idle`, `agent-says` (one line of
 what the agent said, at most 300 characters, secrets masked),
 `agent-usage`, `agent-note` (the agent's session id), `agent-notice` (what was
 done to the turn: a permission that was refused), and `agent-quiet`
@@ -3107,7 +3121,7 @@ then every 30 s while it lasts, for a log that has no clock. `files`,
 with `tokens` its parts in `usage` (`input`, `cache_read`, `cache_write`,
 `output`, `calls`) when the agent says them apart;
 `attempt-start` has the `model`, and `agent-done` has `tool_calls`,
-`tokens` and `usage` (null when the agent did not say), and `first_call`
+`records_read` (how many of them named Contexer's own records), `tokens` and `usage` (null when the agent did not say), and `first_call`
 with `idle_seconds` (the turn's first model call, and how long its session
 had waited; null where not known).
 
@@ -3144,6 +3158,7 @@ and nothing else: `run-start`, `checks`, `attempt-start`, `agent` and the
 other events of a turn (above), `agent-done`, `phase`, `browser`, `check-start`, `check-done`, `verdict`,
 `strategy`, `review`, `revert`, `app`, and a last `end` with `terminal`, `reason`, `exit_code`, `attempts`,
 `cost_usd`, `caveats` (what a pass does not know; empty for a clean run),
+`records_read` (the coding agent's tool calls that named Contexer's own records),
 `report`, `pull_request` and `draft`. It needs `--yes`, since
 it cannot stop to ask. `run-start` has `lean`: what a lean run turned off in
 the coding agent (`tools`, `mcp_servers`, `every_mcp_server`,
