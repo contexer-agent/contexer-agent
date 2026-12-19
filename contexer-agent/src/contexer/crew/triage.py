@@ -91,6 +91,16 @@ class Situation(BaseModel):
     asked: int = 0
     # The latest failures, as text. It quotes the app, so it is untrusted.
     findings: str = ""
+    # What code knows of the change (#304). The contract being built: a failing check of any other is an earlier one.
+    goal_contract: str = ""
+    # Whether the earlier checks were replayed before the first turn. None: there were none.
+    baseline_ran: bool | None = None
+    # Of the latest failing checks: the earlier ones that passed in that replay, and so were broken by the change.
+    regressions: list[str] = Field(default_factory=list)
+    # Earlier checks that fail and are not judged, because that replay did not run: not counted, not to be repaired.
+    not_judged: list[str] = Field(default_factory=list)
+    # The files the change touched so far.
+    changed_files: list[str] = Field(default_factory=list)
 
 
 class TriageDecision(BaseModel):
@@ -216,6 +226,35 @@ async def triage(
     return TriageDecision(move=chosen, reason=reason, source="model", attempt=fallback.attempt, **usage)  # type: ignore[arg-type]
 
 
+_MAX_KNOWN_NAMES = 12
+
+
+def _named(names: Sequence[str]) -> str:
+    left = len(names) - _MAX_KNOWN_NAMES
+    return ", ".join(names[:_MAX_KNOWN_NAMES]) + (f", and {left} more" if left > 0 else "")
+
+
+def _known(situation: Situation) -> list[str]:
+    """What code knows of the change: whose checks fail, whether a baseline ran, the files touched. Nothing when it knows nothing."""
+    lines: list[str] = []
+    if situation.goal_contract:
+        lines.append(f"The goal's contract is `{situation.goal_contract}`; a failing check of any other contract is an earlier one.")
+    if situation.baseline_ran:
+        broke = f" The change broke: {_named(situation.regressions)}." if situation.regressions else ""
+        lines.append(
+            "The earlier checks were replayed before the first turn: only one that passed then is known to be broken by the change." + broke
+        )
+    elif situation.baseline_ran is not None:
+        aside = f" Failing and not judged: {_named(situation.not_judged)}." if situation.not_judged else ""
+        lines.append(
+            "The earlier checks could not be replayed before the first turn: an earlier check that fails is not judged, "
+            "not counted and not to be repaired." + aside
+        )
+    if situation.changed_files:
+        lines.append(f"Files the change touched: {_named(situation.changed_files)}.")
+    return ["", "## What is known of the change", *lines] if lines else []
+
+
 def triage_task(situation: Situation) -> str:
     """The task Triage is given for ``situation``: the attempts, the limits, the failures and the moves allowed now."""
     return _task(situation, legal_moves(situation))
@@ -248,6 +287,7 @@ def _task(situation: Situation, legal: list[Move]) -> str:
     costly = _too_costly(situation)
     if costly is not None and situation.has_session:
         lines.append(f"The session that did the work is not offered again. {costly}")
+    lines += _known(situation)
     if situation.findings.strip():
         lines += ["", "## The latest failures", untrusted("failures", situation.findings.strip()[:_MAX_FINDINGS_CHARS])]
     lines += ["", "## The moves allowed now", *[f"- `{move}`: {_MOVE_MEANS[move]}" for move in legal]]
