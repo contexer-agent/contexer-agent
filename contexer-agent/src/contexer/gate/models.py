@@ -229,6 +229,8 @@ class AgentRunSummary(BaseModel):
     caveats: list[str] = Field(default_factory=list)
     # Whether the earlier contracts were replayed before the first turn. None: there were none to replay.
     baseline_ran: bool | None = None
+    # Seconds of the run's "baseline" and "replays" its checks waited for the app's rate limit (#302).
+    limit_waits: dict[str, float] = Field(default_factory=dict)
 
 
 class BrowserUsed(BaseModel):

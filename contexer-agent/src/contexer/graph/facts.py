@@ -56,6 +56,19 @@ def with_phase(phases: Mapping[str, float], node: str, seconds: float) -> dict[s
     return {**phases, phase: round(phases.get(phase, 0.0) + seconds, 3)}
 
 
+def with_wait(waits: Mapping[str, float], node: str, seconds: float) -> dict[str, float] | None:
+    """``waits`` with ``seconds`` more waited for the app's rate limit in ``node``, or None when it waited nothing (#302).
+
+    The baseline's waits are the baseline's. Every other node that replays checks (an attempt's replay, the
+    replay before a run ends on checks the app stopped, the last replay of what failed before the run) adds
+    to "replays", as its seconds do.
+    """
+    if seconds <= 0:
+        return None
+    phase = "baseline" if node == "baseline" else "replays"
+    return {**waits, phase: round(waits.get(phase, 0.0) + seconds, 3)}
+
+
 def session_cost(state: LoopState, now: float) -> SessionCost | None:
     """What continuing the coding agent's session would carry, for the rule in ``crew/session_cost.py``.
 

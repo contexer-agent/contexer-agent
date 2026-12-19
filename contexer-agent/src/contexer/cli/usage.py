@@ -11,6 +11,7 @@ not reported is left out: it is never shown as 0.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable
 from typing import Any
 
@@ -113,24 +114,54 @@ def sum_words(parts: dict[str, int], unsplit_turns: int, unsplit_tokens: int, ex
 _PHASE_WORDS = (("baseline", "baseline"), ("turns", "coding turns"), ("replays", "replays"), ("review", "review"))
 
 
-def phase_words(phases: Any, total: float) -> str:
+def _waited(waits: Any) -> dict[str, float]:
+    """The phases of ``waits`` (an outcome's ``limit_waits``, or what a ``run.json`` holds there) with a second or more."""
+    if not isinstance(waits, dict):
+        return {}
+    return {name: float(seconds) for name, seconds in waits.items() if isinstance(seconds, (int, float)) and seconds >= 1.0}
+
+
+def phase_words(phases: Any, total: float, waits: Any = None) -> str:
     """``baseline 1m 35s · coding turns 4m 00s · replays 19m 10s · review 31s · the rest 8m 43s``, or '' when no time was kept.
 
     ``phases`` is what a run's outcome or its ``run.json`` holds, ``total`` the run's whole duration. The rest is
     what no phase holds: waiting for a person, the app starting, Contexer's own agents. It is said from a second up.
+    ``waits`` is the part of a phase its checks waited for the app's rate limit (``limit_waits``, #302):
+    ``replays 4m 49s, of which 2m 18s waiting for the app's rate limit``.
     """
     from contexer.cli import term  # the one way a duration is written
 
     if not isinstance(phases, dict):
         return ""
-    spent = [(words, float(phases[name])) for name, words in _PHASE_WORDS if isinstance(phases.get(name), (int, float))]
-    if not spent:
+    named = [(name, words, float(phases[name])) for name, words in _PHASE_WORDS if isinstance(phases.get(name), (int, float))]
+    if not named:
         return ""
-    parts = [f"{words} {term.duration(seconds)}" for words, seconds in spent]
+    waited = _waited(waits)
+    spent = [(words, seconds) for _name, words, seconds in named]
+    parts = [
+        f"{words} {term.duration(seconds)}"
+        + (f", of which {term.duration(waited[name])} waiting for the app's rate limit" if name in waited else "")
+        for name, words, seconds in named
+    ]
     rest = float(total or 0.0) - sum(seconds for _, seconds in spent)
     if rest >= 1.0:
         parts.append(f"the rest {term.duration(rest)}")
     return " · ".join(parts)
+
+
+def limit_hint(waits: Any, pace: Any) -> str:
+    """What to set when a run's checks waited for the app's rate limit, or '' when they did not (#302).
+
+    ``pace`` is the pause between checks the run learned (``check_pace``): the hint names it as the value.
+    """
+    if not _waited(waits):
+        return ""
+    learned = math.ceil(pace) if isinstance(pace, (int, float)) and not isinstance(pace, bool) and 1 <= pace <= 60 else 0
+    setting = f"[checks] pause = {learned}" if learned else "[checks] pause"
+    return (
+        f"The app limits requests. {setting} in contexer.toml (seconds) spaces the checks from the first replay on, "
+        "so none is stopped by the limit; or raise the limit for the test account."
+    )
 
 
 def _whole(value: Any) -> int | None:

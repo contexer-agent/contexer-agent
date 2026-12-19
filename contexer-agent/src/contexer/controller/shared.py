@@ -54,6 +54,7 @@ def write_run_evidence(project: Path, outcome: RunOutcome, run: RunDir) -> None:
         commands=[CommandRow(**ran.model_dump(exclude={"name"})) for ran in outcome.commands],
         caveats=list(outcome.caveats),
         baseline_ran=outcome.baseline["ran"] if outcome.baseline else None,
+        limit_waits=dict(outcome.limit_waits),
         attempts=[
             AttemptRow(
                 n=a.n,

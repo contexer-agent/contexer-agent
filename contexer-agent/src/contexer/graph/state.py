@@ -142,6 +142,10 @@ class LoopState(_Always, total=False):
     elapsed: float
     # Seconds spent so far in each phase of the work: "baseline", "turns", "replays", "review" (facts.py: PHASES).
     phases: dict[str, float]
+    # Seconds of "baseline" and "replays" spent waiting for the app's rate limit, and the pause between checks
+    # the run learned from a 429: a resumed run paces its checks from it (#302, verification/runner.py: LimitMemory).
+    limit_waits: dict[str, float]
+    check_pace: float
 
     # -- the end ----------------------------------------------------------------------------
     terminal: str
