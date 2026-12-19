@@ -595,6 +595,13 @@ def redact(text: str, values: list[str]) -> str:
     return text
 
 
+# Seconds an `expect:` is retried before it counts as not met (`CheckRunner.expect_timeout`), and what every
+# wait of a replay is multiplied by when Contexer started a dev server: it compiles each page and API route the
+# first time it is hit, which on a cold start or a busy machine takes seconds; static files answer at once.
+# Here, and not beside their use, because the coding agent's prompt says both (controller/prompts.py).
+EXPECT_TIMEOUT = 2.0
+DEV_SERVER_TIMEOUT_SCALE = 2.5
+
 # How long one check waits, at most, on the app's rate limit before it is replayed again: `[checks]
 # rate_limit_wait`, seconds (#293). The default covers a limit counted by the minute; the setting takes no
 # more than the limit, and no replay waits longer than it whatever a `Retry-After` says.

@@ -102,7 +102,7 @@ class GraphController:
         state = self.initial_state(ctx, goal=contract.goal, contract_id=contract.id)
         state["approved_hash"] = contract.content_hash()
         self._keep_approval(ctx, contract.id, state["approved_hash"])
-        state["prompt"] = implement_prompt(contract, ctx.repo, ctx.others)
+        state["prompt"] = implement_prompt(contract, ctx.repo, ctx.others, start=ctx.app_start())
         return await self._drive(ctx, state)
 
     async def run_goal(

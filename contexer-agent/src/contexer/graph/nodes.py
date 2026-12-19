@@ -1125,6 +1125,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             # The second model starts where the first did: with the Planner's brief after the instruction.
             brief=state.get("brief", "") if state.get("escalated_at") == n + 1 else "",
             tried=tried_for_fresh_session(tried),  # a fresh session has no memory of the leads; a continued one is not told
+            start=ctx.app_start(),
         )
         updates: dict[str, Any] = {"replay_passed": None}
         failures = _failures(shown)
@@ -1596,8 +1597,8 @@ def _contract(ctx: RunContext) -> Contract:
 def _job_prompt(ctx: RunContext, contract: Contract, state: LoopState, correction: str) -> str:
     """The whole job: for a first turn, or restated after a correction changed it in the middle of a run. Masked."""
     if state.get("n", 0) > 0:
-        return masked_for_agent(restated_prompt(contract, ctx.others, correction or "The checks changed."), ctx.secrets())
-    prompt = implement_prompt(contract, ctx.repo, ctx.others)
+        return masked_for_agent(restated_prompt(contract, ctx.others, correction or "The checks changed.", start=ctx.app_start()), ctx.secrets())
+    prompt = implement_prompt(contract, ctx.repo, ctx.others, start=ctx.app_start())
     if correction:
         prompt += f"\n\nA correction from the person you are working for:\n{correction.strip()}"
     return masked_for_agent(prompt, ctx.secrets())

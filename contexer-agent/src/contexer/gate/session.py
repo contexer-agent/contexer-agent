@@ -32,16 +32,13 @@ from contexer.observer.models import BrowserObservation
 from contexer.observer.network import DEFAULT_NETWORK_ERRORS, NetworkErrors
 from contexer.observer.playwright import PlaywrightObserver
 from contexer.procutil import ProcessTree
-from contexer.verification.checks import RATE_LIMIT_WAIT, allow_secret_names
+from contexer.verification.checks import DEV_SERVER_TIMEOUT_SCALE, RATE_LIMIT_WAIT, allow_secret_names
 from contexer.verification.routes import Route, RouteRefused, load_routes
 from contexer.verification.runner import ReplayProgress, SignInError
 from contexer.verification.verifier import Verifier
 from contexer.workflow.criteria import GoalAnalyzer
 from contexer.workflow.inspector import RepositoryContext
 
-# A dev server compiles each page and API route the first time it is hit, which
-# on a cold start or a busy machine takes seconds; static files answer at once.
-DEV_SERVER_TIMEOUT_SCALE = 2.5
 # How often the [auth] sign-in is tried, at most, where the same steps are known to have worked on this app:
 # a run's replay after a coding turn (#286). Every other sign-in is tried once: a wrong password typed three
 # times can lock the test account. A later try waits for the page to go quiet first and gives every step

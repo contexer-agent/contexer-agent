@@ -1006,9 +1006,13 @@ the evidence is written with the outcome `cancelled`, and the command exits
 **Implement prompt** (`implement_prompt`): the checks, not the agent's
 judgement, decide when the work is done; the goal; the contract "executed
 verbatim"; the other approved goals that must keep working; the project
-summary; and the rules: smallest complete change using the exact names the
-checks reference; do not start a dev server; do not install Playwright or
-browsers or write end-to-end tests; do not touch `.contexer/`; do not commit,
+summary; how the work is checked (`how_checked`: a new browser context for
+each check, signed in; how long an `expect:` is retried, from
+`verification/checks.py: EXPECT_TIMEOUT`; the command the app is started
+with, from `[app] start`); and the rules: smallest complete change using the
+exact names the checks reference; do not start a dev server; do not install
+Playwright or browsers or write end-to-end tests; do not touch `.contexer/`
+and do not read `.contexer/runs` or `.contexer/shadow.git`; do not commit,
 push or rewrite history; no uncaught exceptions; reply with a short summary.
 
 **Contexer's own records** (`agents/records.py`, #301). A coding agent once
