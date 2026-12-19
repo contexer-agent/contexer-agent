@@ -1259,6 +1259,14 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   "unless the app already sets it". `aria-*` and other attributes a
   browser defines are never flagged by this rule. The drafting prompts
   say not to write such checks; that is help, the flag is the rule.
+  The prompts also say what a draft left out in a live run (#299): for a
+  change of state, a check for the way back and one that an item the
+  steps did not touch stayed as it was; where the goal says a state is
+  kept, a check after each kind of change; for a filter, a change while
+  it is on and the state with nothing that matches; an assumption that
+  changes what a page shows becomes a check or a question; and nothing
+  that was already true before the steps ran is expected. Only the last
+  is also read by code (the flag below); the rest is help for the model.
   One flag is for an expectation that cannot pass (#284): `visible` on an
   option of a select. It is said as certain (`so this cannot pass`) when
   the page the draft read lists the text as an option under a combobox

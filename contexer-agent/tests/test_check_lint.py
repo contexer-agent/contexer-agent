@@ -744,3 +744,17 @@ def test_what_the_steps_could_have_put_on_the_page_is_not_flagged() -> None:
     for check in ({"steps": [_press("Save Frontend Developer 2")], "expect": [gone]}, kept, typed, short):
         assert check_flags(Check.model_validate(check)) == [], check
     assert [check_flags(Check.model_validate(c["check"]), c["description"]) for c in contract_checks()] == [[] for _ in contract_checks()]
+
+
+def test_the_drafting_models_are_told_to_check_the_way_back_the_neighbour_and_nothing_already_true() -> None:
+    """Help for an honest model (#299). What code can read from a check is flagged above, whatever the model does."""
+    from contexer.crew.intent import intent_prompt
+    from contexer.workflow.criteria import CHECK_DSL_GUIDE
+
+    for told in (intent_prompt(), CHECK_DSL_GUIDE):
+        plain = " ".join(told.split())
+        assert "the way back" in plain and "did not touch stayed as it was" in plain
+        assert "after each kind of change" in plain  # a state the goal says is kept
+        assert "while the filter is on" in plain and "with nothing that matches" in plain
+        assert "already true before the steps ran" in plain
+    assert "Every assumption that changes what a page shows" in " ".join(intent_prompt().split())
