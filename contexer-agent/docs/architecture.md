@@ -2775,6 +2775,18 @@ makes Contexer's push and pull request start the repository's workflows,
 which run the agent's unreviewed change with its secrets (§17). The
 repository comes from `GITHUB_REPOSITORY`, else the `origin` remote URL.
 
+A repository that was renamed or moved answers on its old name with a
+redirect (301 to a GET, 307 to anything else, to `/repositories/<id>`), and
+git follows it on a push while the remote keeps the old name. `_request`
+follows a redirect itself, at most three in a row, and only when it stays on
+the scheme, host and port of the API: the token is in every request, so a
+redirect to anywhere else is refused with a `GitHubError` and nothing is
+sent there. A request that is not a GET is sent again only on 307 and 308,
+which keep the method and the body. `resolve()` asks `GET /repos/{repo}`
+once and takes the `full_name` it gives when that is a well-formed name;
+`renamed_from` then holds the old one. So the issue flow's reads and
+comments, `can_push()` and the pull request all work on the old name.
+
 ### Pull-request hand-off (`github/handoff.py`)
 
 `plan_handoff(project)`, before anything is spent: a git repository with a
@@ -2848,13 +2860,26 @@ tampered or cancelled, and only when files changed:
    otherwise, and also a draft when the run succeeded but the review holds
    a high-severity note of any kind (from the scan or from the model); where drafts are not supported, a normal one titled
    `[Draft] ...`; an existing one for the branch is reused. Without a token,
-   the result is the compare link.
+   the result is the compare link. The request and the compare link use the
+   name the repository has now (`GitHubClient.resolve`); when the remote has
+   an old name the note says so, with the `git remote set-url` command
+   (`_renamed`: written by Contexer from checked names, so `_plain` is not
+   applied to it). When the pull request is not opened (no token, or GitHub
+   refuses), its title and description are written to `pull-request.md` in
+   the run folder (`_keep_text`) and the note names the file. The note says
+   "Opened as a draft: ..." only when a pull request was opened; otherwise
+   "Open it as a draft: ...".
 
 The description (`pull_request_body`): the outcome, the goal, the checklist
 with each verdict and evidence, the regression replay count, the agent,
 attempts, repair rounds, cost and duration, the contract and its approval
 hash, where the evidence is (the workflow run's artifact in Actions), and
-`Closes #N` for issue runs. You are left on the new branch.
+`Closes #N` for issue runs. You are left on the new branch. An outcome read
+back from `run.json` has no final result (the file leaves it out), so the
+description takes it from `result.json` in the run folder (`_final`); when
+that is missing, a run that ended as succeeded is headed "its result file is
+missing", never "Not done yet" and never "proven". `publish_patch` reads no
+such file: the run folder it is told of is another job's word.
 
 Text that comes from an issue, the app, a model or git is made inert before
 it is written. `_plain` puts a zero-width space where a mention, `#12`,

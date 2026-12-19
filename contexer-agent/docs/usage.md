@@ -356,7 +356,12 @@ branch, with no uncommitted changes to tracked files, and that branch on the
 remote (the pull request targets it; if only your machine has it, the run is
 refused with the command to push it). It uses `GITHUB_TOKEN` or
 your `gh` login; without either it pushes the branch and prints the link that
-opens the pull request.
+opens the pull request. When the pull request cannot be opened (no token, or
+GitHub refuses it), its title and description are kept in
+`.contexer/runs/<run>/pull-request.md`: the first line is the title, the rest
+is the description. If the repository was renamed on GitHub and your remote
+still has the old name, the pull request is opened on the new name and
+Contexer prints the `git remote set-url` command that updates the remote.
 
 A push from your account starts your workflows on the branch, with the
 repository's secrets. So a change under `.github/`, or to a contract other
