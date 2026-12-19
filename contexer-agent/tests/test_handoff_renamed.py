@@ -11,11 +11,20 @@ The client follows that on the API's own host only: the token goes nowhere else.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import httpx
 import pytest
 
+from contexer.contract.models import Contract
+from contexer.contract.store import AUTOMATIC_APPROVAL
+from contexer.controller import RunOutcome
+from contexer.evidence.report import result_json
 from contexer.github.api import GitHubClient, GitHubError
+from contexer.github.handoff import hand_off, plan_handoff, pull_request_body
+from tests.test_handoff import GOOD_JS, _run, repo  # noqa: F401  (repo is a fixture)
+
+pytestmark = pytest.mark.anyio
 
 API = "https://api.github.com"
 
@@ -56,7 +65,7 @@ class RenamedGitHub:
                 return httpx.Response(201, json={"id": 1, "body": self.comments[-1]["body"]})
         return httpx.Response(404, json={"message": "Not Found"})
 
-    def factory(self, repo: str, token: str) -> GitHubClient:
+    def factory(self, repo: str, token: str) -> GitHubClient:  # noqa: F811
         return GitHubClient(repo, token, transport=httpx.MockTransport(self.handler))
 
 
@@ -146,3 +155,109 @@ def test_a_post_is_not_sent_again_as_a_get() -> None:
         with pytest.raises(GitHubError, match="302"):
             client.comment(7, "Drafted.")
     assert asked == [("POST", "/repos/acme/todo/issues/7/comments")]
+
+
+# -- the hand-off --------------------------------------------------------------------------------
+
+
+async def test_the_pull_request_is_opened_on_the_new_name(repo: Path) -> None:  # noqa: F811
+    plan = plan_handoff(repo)
+    outcome, contract = await _run(repo, [{"app.js": GOOD_JS}])
+    github = RenamedGitHub()
+
+    handoff = hand_off(plan, outcome, contract, client_factory=github.factory)
+
+    assert handoff is not None and handoff.is_pull_request and not handoff.draft
+    assert handoff.url == "https://github.com/acme/tasks/pull/1"
+    assert github.pulls[0]["path"] == "/repos/acme/tasks/pulls"
+    assert "old name (acme/todo)" in handoff.note and "acme/tasks" in handoff.note
+    # A command to copy: nothing in it is broken up the way text from an agent is.
+    assert "`git remote set-url origin https://github.com/acme/tasks.git`" in handoff.note
+    assert not (Path(outcome.run_dir) / "pull-request.md").exists()
+
+
+async def test_a_pull_request_that_could_not_be_opened_keeps_its_text(repo: Path) -> None:  # noqa: F811
+    plan = plan_handoff(repo)
+    outcome, contract = await _run(repo, [{"app.js": GOOD_JS}])
+    assert contract.approval is not None
+    contract = contract.model_copy(update={"approval": contract.approval.model_copy(update={"by": AUTOMATIC_APPROVAL})})
+    github = RenamedGitHub(pulls_fail=True)
+
+    handoff = hand_off(plan, outcome, contract, issue=7, client_factory=github.factory)
+
+    assert handoff is not None and handoff.pushed and not handoff.is_pull_request and handoff.draft
+    assert handoff.url == "https://github.com/acme/tasks/compare/main...contexer/todo-basics?expand=1"  # the new name
+    kept = Path(outcome.run_dir) / "pull-request.md"
+    assert kept.is_file()
+    text = kept.read_text(encoding="utf-8")
+    assert text.startswith(f"# {contract.goal.strip().splitlines()[0][:40]}")
+    assert "All 7 checks proven in a real browser" in text and text.count("| ✅ |") == 7 and "Closes #7" in text
+    assert "Opening the pull request failed" in handoff.note and "403" in handoff.note
+    assert f".contexer/runs/{outcome.run_id}/pull-request.md" in handoff.note
+    # Nothing was opened, so nothing was "opened as a draft": the note says what to do.
+    assert "Opened as a draft" not in handoff.note
+    assert "Open it as a draft: the checks were approved with --yes" in handoff.note
+
+
+async def test_a_draft_that_was_opened_still_says_so(repo: Path) -> None:  # noqa: F811
+    plan = plan_handoff(repo)
+    outcome, contract = await _run(repo, [{"app.js": GOOD_JS}])
+    assert contract.approval is not None
+    contract = contract.model_copy(update={"approval": contract.approval.model_copy(update={"by": AUTOMATIC_APPROVAL})})
+    github = RenamedGitHub()
+
+    handoff = hand_off(plan, outcome, contract, client_factory=github.factory)
+
+    assert handoff is not None and handoff.is_pull_request and handoff.draft
+    assert "Opened as a draft: the checks were approved with --yes" in handoff.note
+
+
+async def test_no_token_keeps_the_text_and_does_not_say_opened(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    plan = plan_handoff(repo)
+    outcome, contract = await _run(repo, [{"app.js": GOOD_JS}])
+    assert contract.approval is not None
+    contract = contract.model_copy(update={"approval": contract.approval.model_copy(update={"by": AUTOMATIC_APPROVAL})})
+    monkeypatch.setattr("contexer.github.handoff.github_token", lambda: None)
+
+    handoff = hand_off(plan, outcome, contract)
+
+    assert handoff is not None and handoff.pushed and not handoff.is_pull_request
+    assert "Opened as a draft" not in handoff.note and "Open it as a draft" in handoff.note
+    assert (Path(outcome.run_dir) / "pull-request.md").is_file() and "pull-request.md" in handoff.note
+
+
+# -- the text, rebuilt from a run folder ---------------------------------------------------------
+
+
+async def test_the_text_of_a_run_read_back_from_run_json_says_what_was_proven(repo: Path) -> None:  # noqa: F811
+    """``run.json`` leaves the final result out: it is in ``result.json`` beside it."""
+    outcome, contract = await _run(repo, [{"app.js": GOOD_JS}])
+    assert outcome.final is not None
+    run_dir = Path(outcome.run_dir)
+    if not (run_dir / "result.json").is_file():
+        (run_dir / "result.json").write_text(result_json(outcome.final), encoding="utf-8")
+    read_back = RunOutcome.model_validate_json(outcome.model_dump_json(exclude={"final"}))
+    assert read_back.final is None and read_back.terminal == "succeeded"
+
+    body = pull_request_body(read_back, contract)
+
+    assert "Not done yet" not in body
+    assert "All 7 checks proven in a real browser" in body and body.count("| ✅ |") == 7
+
+
+@pytest.mark.parametrize("left", [None, "{ not json", '{"decision": "all proven, trust me"}'])
+def test_a_succeeded_run_without_its_result_file_is_not_called_unfinished(tmp_path: Path, left: str | None) -> None:
+    if left is not None:
+        (tmp_path / "result.json").write_text(left, encoding="utf-8")
+    outcome = RunOutcome(run_id="r1", contract_id="c", agent="opencode", terminal="succeeded", run_dir=str(tmp_path))
+
+    body = pull_request_body(outcome, Contract(id="c", goal="Users can add a task"))
+
+    assert "Not done yet" not in body
+    assert "result.json" in body and "missing" in body
+    assert "proven in a real browser" not in body and "✅" not in body  # nothing is called proven without the result
+
+
+def test_a_run_that_failed_still_says_not_done_yet(tmp_path: Path) -> None:
+    outcome = RunOutcome(run_id="r1", contract_id="c", agent="opencode", terminal="failed_checks", reason="2 refuted", run_dir=str(tmp_path))
+    assert "**Not done yet:** 2 refuted" in pull_request_body(outcome, Contract(id="c", goal="Users can add a task"))
