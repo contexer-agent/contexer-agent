@@ -353,7 +353,9 @@ the line it quotes as Contexer found it in the file, and says whether a
 program checked it. A high note of a model's whose own test ran and passed
 is still listed, with "the test it wrote passed", and does not keep the pull
 request a draft. An earlier check that was already failing before
-the run does not count: it is listed in the pull request as not proven. The
+the run does not count: it is listed in the pull request as not proven. So
+is one that fails when the earlier checks could not be replayed before the
+first turn ("Not judged"): nothing says whether this change broke it. The
 commit holds only the files the run changed
 plus the approved contract, never other work in your checkout. Contexer checks
 the checkout before it spends anything: a git repository with a commit, on a
