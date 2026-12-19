@@ -20,6 +20,12 @@ from typing import Any
 import httpx
 
 _REMOTE = re.compile(r"github\.com[:/](?P<repo>[^/\s]+/[^/\s]+?)(?:\.git)?/?$")
+# What an owner and a repository can be called. A name the API gives is put in a link and in a command.
+_REPO_NAME = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+# A renamed or moved repository answers 301 to a GET and 307 to anything else, to /repositories/<id>.
+_REDIRECTS = (301, 302, 307, 308)
+_KEEPS_METHOD = (307, 308)
+_MAX_REDIRECTS = 3
 
 
 class GitHubError(Exception):
@@ -81,10 +87,14 @@ class GitHubClient:
         transport: httpx.BaseTransport | None = None,
     ) -> None:
         self.repo = repo
+        # The name the client was made with, once GitHub has said the repository has another one (``resolve``).
+        self.renamed_from: str | None = None
+        self._resolved = False
         self.api_url = (api_url or os.environ.get("GITHUB_API_URL") or "https://api.github.com").rstrip("/")
         self._http = httpx.Client(
             timeout=30.0,
             transport=transport,
+            follow_redirects=False,  # ``_request`` follows them itself, on the API's own host only
             headers={
                 "Authorization": f"Bearer {token}",
                 "Accept": "application/vnd.github+json",
@@ -140,6 +150,25 @@ class GitHubClient:
         data = self._request("GET", f"/repos/{self.repo}/collaborators/{user}/permission")
         return str(data.get("role_name") or data.get("permission") or "none")
 
+    def resolve(self) -> str:
+        """The repository's name as GitHub has it now, asked once; ``self.repo`` is that name from then on.
+
+        A repository that was renamed or moved answers on its old name with a redirect, which git follows on
+        a push while the remote keeps the old name (#300). ``renamed_from`` then holds the old name. When
+        GitHub does not answer, or gives a name that is not one, the name stays as it was.
+        """
+        if self._resolved:
+            return self.repo
+        self._resolved = True
+        try:
+            data = self._request("GET", f"/repos/{self.repo}")
+        except GitHubError:
+            return self.repo
+        name = data.get("full_name") if isinstance(data, dict) else None
+        if isinstance(name, str) and _REPO_NAME.fullmatch(name) and name.lower() != self.repo.lower():
+            self.renamed_from, self.repo = self.repo, name
+        return self.repo
+
     def can_push(self) -> bool | None:
         """Whether this token may push to the repository, as the API reports it. None when it does not say."""
         try:
@@ -154,6 +183,7 @@ class GitHubClient:
     def open_pull(self, *, title: str, head: str, base: str, body: str, draft: bool) -> dict[str, Any]:
         """Open a pull request, or return the one already open for ``head``."""
         payload = {"title": title, "head": head, "base": base, "body": body, "draft": draft}
+        self.resolve()
         try:
             return self._request("POST", f"/repos/{self.repo}/pulls", payload)
         except GitHubError as exc:
@@ -172,10 +202,30 @@ class GitHubClient:
     # -- internals ------------------------------------------------------------------
 
     def _request(self, method: str, path: str, payload: dict[str, Any] | None = None) -> Any:
-        try:
-            response = self._http.request(method, f"{self.api_url}{path}", json=payload)
-        except httpx.HTTPError as exc:
-            raise GitHubError(f"could not reach GitHub: {exc}") from exc
+        url = httpx.URL(f"{self.api_url}{path}")
+        shown = path.split("?")[0]
+        hop = 0
+        while True:
+            try:
+                response = self._http.request(method, url, json=payload)
+            except (httpx.HTTPError, httpx.InvalidURL) as exc:
+                raise GitHubError(f"could not reach GitHub: {exc}") from exc
+            to = response.headers.get("Location") if response.status_code in _REDIRECTS else None
+            # 301 and 302 make a GET of any request in most clients: a comment sent again as a read would look posted.
+            if not to or hop == _MAX_REDIRECTS or (method != "GET" and response.status_code not in _KEEPS_METHOD):
+                break
+            try:
+                target = url.join(to)
+            except httpx.InvalidURL as exc:
+                raise GitHubError(f"GitHub answered {response.status_code} to {method} {shown} with a redirect that cannot be read") from exc
+            # The token is in every request this client sends, so a redirect is followed on the API's own
+            # scheme, host and port and nowhere else: whoever can answer for GitHub cannot ask for the token.
+            if (target.scheme, target.host, target.port) != (url.scheme, url.host, url.port):
+                raise GitHubError(
+                    f"GitHub answered {response.status_code} to {method} {shown} with a redirect to another host "
+                    f"({target.host[:80]}), which was not followed: the token is sent to {url.host} only"
+                )
+            url, hop = target, hop + 1
         if response.status_code >= 300:
             try:
                 data = response.json()
@@ -184,5 +234,5 @@ class GitHubClient:
                 detail = f"{detail} ({errors})" if errors else detail
             except (ValueError, AttributeError):
                 detail = response.text[:300]
-            raise GitHubError(f"GitHub answered {response.status_code} to {method} {path.split('?')[0]}: {detail}")
+            raise GitHubError(f"GitHub answered {response.status_code} to {method} {shown}: {detail}")
         return response.json() if response.content else {}
