@@ -5,12 +5,13 @@ from __future__ import annotations
 import asyncio
 import copy
 import logging
+import math
 import os
 import re
 import time
 import weakref
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 from urllib.parse import urljoin, urlsplit
@@ -27,6 +28,7 @@ from contexer.observer.playwright import capture_ui_snapshot, record_console_err
 from contexer.verification.checks import (
     DIALOG_ACTIONS,
     RATE_LIMIT_WAIT,
+    RATE_LIMIT_WAIT_LIMIT,
     RESPONSE_KINDS,
     TEST_SECRET_PREFIX,
     UNANSWERED_DIALOG,
@@ -106,6 +108,34 @@ def limit_wait(asked: float, limit: float, left: float) -> float | None:
     return need if need <= bounded_wait(limit) and need <= left else None
 
 
+def learned_pace(asked: float, before: int) -> float:
+    """The seconds to add between checks after a 429 that asked for ``asked``, met after ``before`` checks ran (#302).
+
+    The app answered ``before`` checks and then asked for a wait: that wait, spread over those checks, is what
+    each of them was early by. Whole seconds, rounded up. ``asked`` is read as ``limit_wait`` reads it: the
+    default for none, and never more than ``RATE_LIMIT_WAIT_LIMIT``.
+    """
+    need = min(asked, RATE_LIMIT_WAIT_LIMIT) if asked > 0 else RATE_LIMIT_WAIT_DEFAULT  # NaN is not above 0
+    return float(math.ceil(need / max(before, 1)))
+
+
+@dataclass
+class LimitMemory:
+    """What a runner keeps of the app's rate limit from one replay to the next (#302).
+
+    Seen on a real project: the fifth check of each of a run's three replays met the same limit, and the run
+    waited 46 s, 48 s and 44 s. ``waited`` adds up every second a replay waited on the limit (a wait before a
+    check is replayed, a check that was held, a pause that was learned), for whoever says where a run's time
+    went. ``pace`` is the pause between checks learned from the 429s so far, and ``why`` the last of them in
+    words. ``[checks] pause`` is the person's own pause: with one set nothing is learned, and it is not counted.
+    A runner that never met a 429 has a ``pace`` of 0 and waits nothing.
+    """
+
+    waited: float = 0.0
+    pace: float = 0.0
+    why: str = ""
+
+
 @dataclass
 class _LimitWaits:
     """What one replay (one call of ``CheckRunner.run``) waits on the app's rate limit: every wait is taken from ``left``."""
@@ -114,6 +144,37 @@ class _LimitWaits:
     left: float  # what the replay may still wait altogether
     # The wait the next check is held for: the app limited the last one, which has no replay left (#293).
     hold: float = 0.0
+    # What the runner keeps from replay to replay, how many checks this replay has started, and whether a pause
+    # is learned at all (not beside `[checks] pause`).
+    memory: LimitMemory = field(default_factory=LimitMemory)
+    ran: int = 0
+    learns: bool = True
+
+    def met(self, asked: float) -> None:
+        """A check of this replay was answered 429 and asked for ``asked``: the pause between checks grows.
+
+        It adds to a pause that did not keep the replay under the limit, and one pause is never longer than
+        one check waits (``limit``).
+        """
+        if not self.learns:
+            return
+        pace = min(self.memory.pace + learned_pace(asked, self.ran - 1), self.limit)
+        if pace > self.memory.pace:
+            need = asked if asked > 0 else RATE_LIMIT_WAIT_DEFAULT
+            self.memory.pace = pace
+            self.memory.why = f"the app asked for a wait of {min(need, RATE_LIMIT_WAIT_LIMIT):g} s at check {self.ran} of a replay"
+
+    def gap(self, total: int) -> float:
+        """The learned pause before a check of a replay of ``total`` checks, taken from what is left; 0 for none.
+
+        The pauses of one replay are at most ``limit`` together, and they come out of what the replay may
+        wait altogether, as its waits do: no replay waits longer on the app's limit than it did before (#293).
+        """
+        if not self.learns or total < 2 or self.memory.pace <= 0:
+            return 0.0
+        pause = math.floor(max(min(self.memory.pace, self.limit / (total - 1), self.left), 0.0) * 10) / 10  # tenths, as it is said
+        self.left -= pause
+        return pause
 
     def take(self, asked: float) -> float | None:
         """The wait for a 429 that asked for ``asked``, taken from what is left; None when it does not fit."""
@@ -295,6 +356,9 @@ class CheckRunner:
         # runner waits on a rate limit: a test passes one that takes no time.
         self.rate_limit_wait = rate_limit_wait
         self.sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
+        # What this runner waited on the app's rate limit, in every replay it made, and the pause between
+        # checks it learned from a 429 (#302). A run keeps one runner, so its later replays are paced.
+        self.limits = LimitMemory()
         # `[checks.routes]`: the requests answered from a fixture file, in every context a check or the sign-in
         # runs in (verification/routes.py). A replay of a project's contracts sets it (gate/session.py).
         self.routes: list[Route] = list(routes or [])
@@ -364,15 +428,21 @@ class CheckRunner:
                 # Checks whose first replay did not find its target: position -> the seconds spent so far. Their
                 # second replay waits until every check has run once (`_settle_held`, #261).
                 held: dict[int, float] = {}
-                waits = _LimitWaits(bounded_wait(self.rate_limit_wait), rate_limit_total(self.rate_limit_wait))
+                waits = _LimitWaits(
+                    bounded_wait(self.rate_limit_wait), rate_limit_total(self.rate_limit_wait), memory=self.limits, learns=self.pause <= 0
+                )
                 for index, (cid, check) in enumerate(checks, start=1):
                     held_for, waits.hold = waits.hold, 0.0
+                    waits.ran = index
                     stopped: CheckResult | None = None  # the replay the app stopped, when the result is not it
                     if held_for > 0:
                         # The app limited the check before this one: this one would meet the same limit.
-                        await self.sleep(max(held_for, self.pause))
+                        await self._wait_on_limit(max(held_for, self.pause))
                     elif index > 1 and self.pause > 0:
                         await asyncio.sleep(self.pause)  # `[checks] pause`
+                    elif index > 1 and (paced := waits.gap(total)) > 0:
+                        # A check of this run met the app's rate limit: the checks are spaced to stay under it (#302).
+                        await self._wait_on_limit(paced)
                     _tell(on_progress, ReplayProgress("check-start", cid, index, total))
                     began = time.monotonic()
                     problem = await _put_data_back(before_each, check)
@@ -422,6 +492,11 @@ class CheckRunner:
                 CheckResult(criterion_id=cid, passed=False, failed_step=f"browser launch ({_short(exc)})")
                 for cid, _ in checks
             ]
+
+    async def _wait_on_limit(self, seconds: float) -> None:
+        """Wait ``seconds`` for the app's rate limit, and count them (``LimitMemory.waited``)."""
+        await self.sleep(seconds)
+        self.limits.waited += seconds
 
     async def _settle_held(
         self,
@@ -542,12 +617,13 @@ class CheckRunner:
         second replay, and the caller decides what a result that is still limited means.
         """
         left = waits.left
+        waits.met(first.retry_after)  # the checks after this one, and the run's later replays, are paced (#302)
         wait = waits.take(first.retry_after)
         if wait is None:
             first.wait_refused = first.retry_after if first.retry_after > 0 else RATE_LIMIT_WAIT_DEFAULT
             first.wait_limit, first.wait_left = waits.limit, left
             return first
-        await self.sleep(max(wait, self.pause))
+        await self._wait_on_limit(max(wait, self.pause))
         if await _put_data_back(before_each, check):
             return first
         second = await self._run_one(browser, url, criterion_id, check, artifacts_dir, storage_state)
