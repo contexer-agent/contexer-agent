@@ -2875,6 +2875,23 @@ tampered or cancelled, and only when files changed:
    run changed (from the shadow diff) plus the approved contract, unless the
    project's `.gitignore` ignores it. Monorepo projects use paths from the
    repository root. The user's other untracked files stay out. A changed
+   file that was untracked before any agent ran (`HandoffPlan.untracked`,
+   listed by `plan_handoff` with `git ls-files --others --exclude-standard`)
+   is the person's own work, and `git add` takes all of it: `own_work` names
+   it, `run` asks once at a terminal, and without a yes (`--yes`, `--json`,
+   no terminal, the issue flow) the commit stays on the local branch and is
+   not pushed (#305). What is compared is everything the push would add, the
+   agent's own commits included, and a yes covers only the files the
+   question named. `make_patch` refuses such a file. A file the agent
+   created during the run is not in that list and is committed; one that
+   an earlier turn of a resumed run made is in it, and is known as the
+   run's by `RunOutcome.created_files` (what the first snapshot did not
+   hold, `ShadowRepo.created_paths`). The
+   untracked files that remain and that the commit is beside or names
+   (`left_behind.py`: the folder of a committed file, a quoted path or a
+   Python import on an added line) are named in the note and in the pull
+   request, which says the checks ran in the working folder. The checks are
+   not replayed on a clean checkout of the commit. A changed
    file the repository ignores (`check-ignore`, the whole repository's
    rules) is left out and named in the note; when it ignores all of them,
    the hand-off stops before the branch is made. When `git add` fails, the
