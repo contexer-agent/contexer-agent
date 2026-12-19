@@ -46,6 +46,7 @@ from contexer.verification.checks import (
     request_parts,
     secret_allowed,
     show_item,
+    whole_words,
 )
 from contexer.verification.near import NOT_VISIBLE, describe_missing, why_not_visible
 from contexer.verification.uploads import Upload, UploadRefused, read_upload, upload_file
@@ -59,6 +60,10 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _MISSING = "<no matching element>"
+# After it, when an element of the role holds the name only inside a word of its own name (#298).
+_ONLY_INSIDE = ": only "
+# How much of a name from the page is shown in the evidence.
+_NAME_CHARS = 60
 _COMPARATOR_KINDS = {"text", "value", "attribute", "css", "url", "title"}
 # How much of a response's body a `body` expectation is compared with.
 MAX_RESPONSE_CHARS = 100_000
@@ -1034,27 +1039,24 @@ class CheckRunner:
         try:
             if exp.kind in ("checked", "unchecked"):
                 assert exp.target is not None
-                loc = _locate(page, exp.target)
-                if await loc.count() == 0:
+                if await _locate(page, exp.target).count() == 0:
                     return False, _MISSING
-                checked = await (await _first_visible(loc)).is_checked(timeout=500)
+                checked = await (await _expected(page, exp.target)).is_checked(timeout=500)
                 return checked == (exp.kind == "checked"), "checked" if checked else "not checked"
 
             if exp.kind == "order":
                 return await _order(page, exp)
             if exp.kind == "count" and exp.within is not None:
                 return await _count_within(page, exp)
-            if exp.kind in ("visible", "hidden", "count"):
+            if exp.kind == "count":
                 assert exp.target is not None
-                loc = _locate(page, exp.target)
-                count = await loc.count()
-                if exp.kind == "count":
-                    ok = (exp.min is None or count >= exp.min) and (exp.max is None or count <= exp.max)
-                    return ok, f"{count} matching"
-                visible = await _any_visible(loc, count)
-                if exp.kind == "visible":
-                    return visible, "visible" if visible else (_MISSING if count == 0 else NOT_VISIBLE)
-                return not visible, "hidden" if not visible else "visible"
+                count = await _locate(page, exp.target).count()
+                ok = (exp.min is None or count >= exp.min) and (exp.max is None or count <= exp.max)
+                return ok, f"{count} matching"
+            if exp.kind in ("visible", "hidden"):
+                assert exp.target is not None
+                shown, said = await _shown(page, exp.target)
+                return shown == (exp.kind == "visible"), said if shown or exp.kind == "visible" else "hidden"
 
             if exp.kind in RESPONSE_KINDS:
                 answered = self._responses.get(page)
@@ -1076,7 +1078,7 @@ class CheckRunner:
         if exp.kind == "title":
             return await page.title()
         assert exp.target is not None
-        el = await _first_visible(_locate(page, exp.target))
+        el = await _expected(page, exp.target)
         timeout = 500
         if exp.kind == "text":
             return await el.inner_text(timeout=timeout)
@@ -1154,7 +1156,9 @@ def _locate(page: Page | PWLocator, loc: Locator) -> PWLocator:
         # The accessible name wins over visible text (aria-label="Delete Buy milk"
         # on a button showing "×"). A check naming what the user *sees* should
         # still find it, so a role element whose visible text matches counts too.
-        return page.get_by_role(role, name=loc.name).or_(page.get_by_role(role).filter(has_text=loc.name))
+        # The name is matched as whole words (#298): "Save A" is not in "Unsave A", nor "Save" in "Saved".
+        words = whole_words(loc.name)
+        return page.get_by_role(role, name=words).or_(page.get_by_role(role).filter(has_text=words))
     if loc.text:
         return page.get_by_text(loc.text)
     if loc.label:
@@ -1182,6 +1186,69 @@ def _locate_exact(page: Page, loc: Locator) -> PWLocator | None:
     return None
 
 
+def _holds_letters(page: Page, loc: Locator) -> PWLocator | None:
+    """The elements of the role whose name or text has ``loc``'s name anywhere in it, also inside a word; None for a target with no role and name."""
+    if not (loc.role and loc.name):
+        return None
+    role = cast(Any, loc.role)
+    return page.get_by_role(role, name=loc.name).or_(page.get_by_role(role).filter(has_text=loc.name))
+
+
+_NAME_SCRIPT = "(el) => el.getAttribute('aria-label') || el.innerText || el.value || el.textContent || ''"
+
+
+async def _called(el: PWLocator, loc: Locator) -> str:
+    """What an element is called, as a check would name it: ``button "Unsave A"``. Text from the page: one short line."""
+    try:
+        name = " ".join(str(await el.evaluate(_NAME_SCRIPT, timeout=500)).split())
+    except Exception:  # noqa: BLE001 - the element went away: its role still says what it was
+        name = ""
+    return f'{loc.role} "{name[:_NAME_CHARS]}"' if name else f"{loc.role} with another name"
+
+
+async def _first_seen(loc: PWLocator | None) -> PWLocator | None:
+    if loc is None:
+        return None
+    for i in range(min(await loc.count(), _VISIBILITY_SCAN_LIMIT)):
+        if await loc.nth(i).is_visible():
+            return loc.nth(i)
+    return None
+
+
+async def _shown(page: Page, loc: Locator) -> tuple[bool, str]:
+    """Whether a person can see what ``loc`` names, and what is said of it.
+
+    As for a step: an element called exactly that is looked at first, and one that only holds the name counts
+    when no such element can be seen. For a role and a name the evidence then names the element that stood for
+    it, so a pass on a longer name is never silent (#298). An element that holds the name only inside a word
+    ("Unsave A" for "Save A") is not that element: it is named beside "no matching element".
+    """
+    if await _first_seen(_locate_exact(page, loc)) is not None:
+        return True, "visible"
+    found = _locate(page, loc)
+    longer = await _first_seen(found)
+    if longer is not None:
+        if not (loc.role and loc.name):
+            return True, "visible"
+        called = await _called(longer, loc)
+        same = called.casefold() == f'{loc.role} "{" ".join(loc.name.split())}"'.casefold()
+        return True, "visible" if same else f"visible: {called} holds that name"
+    if await found.count():
+        return False, NOT_VISIBLE
+    inside = _holds_letters(page, loc)
+    if inside is not None and loc.role and await inside.count():
+        article = "an" if loc.role[:1] in "aeiou" else "a"
+        return False, f"{_MISSING}{_ONLY_INSIDE}{article} {await _called(inside.first, loc)} contains that name"
+    return False, _MISSING
+
+
+async def _expected(page: Page, loc: Locator) -> PWLocator:
+    """The element an expectation reads: the first visible one called exactly what ``loc`` says, then the first
+    visible one that holds the name, then the first match, so Playwright's own wait applies to one not rendered yet."""
+    exact = await _first_seen(_locate_exact(page, loc))
+    return exact if exact is not None else await _first_visible(_locate(page, loc))
+
+
 async def _visible(loc: PWLocator) -> list[PWLocator]:
     count = await loc.count()
     return [loc.nth(i) for i in range(min(count, _VISIBILITY_SCAN_LIMIT)) if await loc.nth(i).is_visible()]
@@ -1190,8 +1257,8 @@ async def _visible(loc: PWLocator) -> list[PWLocator]:
 async def _step_target(page: Page, loc: Locator) -> tuple[PWLocator, int]:
     """The element a step acts on, and how many visible elements it could have been.
 
-    A name in a check is matched as a part of a name, so a check written from what a person sees still
-    finds its button. Seen on a real project: a click on the button named "Upload" pressed "Cancel
+    A name in a check is matched as whole words of a name (``checks.py: whole_words``), so a check written from what a
+    person sees still finds its button. Seen on a real project: a click on the button named "Upload" pressed "Cancel
     upload", which came first on the page. So an element whose name is exactly what the check says is
     taken before one that only contains it. When several are left, the first is used, as before, and
     the count is returned so the result can say so.
@@ -1264,7 +1331,8 @@ async def _set_files(page: Page, loc: PWLocator, found: Upload, timeout: float) 
 async def _first_missing(page: Page, check: Check, outcomes: list[ExpectationOutcome]) -> tuple[str, str]:
     """The first expectation that failed because its target is not on the page: the target, and what the page has instead."""
     for exp, outcome in zip(check.expect, outcomes, strict=True):
-        if not outcome.passed and outcome.actual == _MISSING and exp.target is not None:
+        absent = outcome.actual == _MISSING or outcome.actual.startswith(_MISSING + _ONLY_INSIDE)
+        if not outcome.passed and absent and exp.target is not None:
             return exp.target.describe(), await describe_missing(page, exp.target)
     return "", ""
 

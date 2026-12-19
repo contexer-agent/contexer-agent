@@ -37,7 +37,8 @@ Each criterion should carry an executable "check" that a headless browser runs a
 A check is {"steps": [<step>, ...], "expect": [<expectation>, ...]}.
 
 Locators (exactly one key; prefer the first ones because they do not depend on implementation details):
-  {"role": "button", "name": "Add to cart"}  ARIA role + accessible name (case-insensitive substring)
+  {"role": "button", "name": "Add to cart"}  ARIA role + accessible name (whole words of it, any case:
+                                             "Save A" is not "Unsave A"; an exact name wins)
   {"text": "Free shipping"}                  visible text
   {"label": "Email"}  or  {"placeholder": "Search"}
   {"test_id": "cart-count"}                  data-testid attribute; use it for state with no visible label

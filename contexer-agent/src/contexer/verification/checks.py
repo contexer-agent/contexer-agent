@@ -400,6 +400,25 @@ def count_option(name: str) -> str:
     return json.dumps({"kind": "count", "target": {"role": "option", "name": name}, "min": 1}, ensure_ascii=False)
 
 
+_WORD_CHAR = "A-Za-z0-9"
+
+
+def whole_words(name: str) -> re.Pattern[str]:
+    """``name`` as a part of a longer name that neither starts nor ends inside a word, whatever the case and spacing.
+
+    Seen in a live run (#298): ``button "Save Frontend Developer 2" is visible`` passed on a button named
+    "Unsave Frontend Developer 2" while Unsave did nothing. A part of a name is still enough ("Delete" finds
+    "Delete Buy milk", "dark mode" finds "Toggle dark mode"), but not a part of a word: "Save" is not "Saved"
+    and "item 1" is not "item 10". An end of the name that is no letter or digit ("×", "+ Add") is matched as it
+    is, and so is a script whose words are not letters and digits of this alphabet.
+    """
+    parts = name.split()
+    body = r"\s+".join(re.escape(part) for part in parts)
+    before = rf"(?<![{_WORD_CHAR}])" if parts and re.match(rf"[{_WORD_CHAR}]", parts[0]) else ""
+    after = rf"(?![{_WORD_CHAR}])" if parts and re.search(rf"[{_WORD_CHAR}]$", parts[-1]) else ""
+    return re.compile(f"{before}{body}{after}", re.IGNORECASE)
+
+
 def show_item(text: str) -> str:
     """One item's text as evidence shows it: on one line, in quotes, cut at ``MAX_ITEM_SHOWN`` characters."""
     flat = " ".join(text.split())

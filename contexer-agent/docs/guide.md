@@ -490,6 +490,18 @@ a few more). A model can write a check but cannot make it run arbitrary code.
 Targets are named the way a user sees them (role and name, label, text,
 test id), not by CSS paths that break.
 
+A role's `name` is matched as whole words of the element's name or of the
+text it shows, whatever the case: `button "Delete"` finds "Delete Buy
+milk", and `button "×"` finds a button that shows "×" under an
+`aria-label`. It never matches inside a word: `button "Save A"` is not
+"Unsave A", `"Save"` is not "Saved", `"item 1"` is not "item 10". An
+element called exactly what the check says is used before one that only
+holds the name, by steps and by expectations. When a longer name stood for
+it the evidence says so (`visible: button "Delete Buy milk" holds that
+name`), and when the only candidate holds the name inside a word the
+expectation fails and names it (`<no matching element>: only a button
+"Unsave A" contains that name`).
+
 Two forms are about lists. "Sorted by company name" is an `order`, and
 "each card shows its date once" is a `count` with `within`:
 
