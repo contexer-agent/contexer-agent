@@ -106,6 +106,9 @@ class RunOutcome(BaseModel):
     started_at: str = ""
     diff: str = ""
     changed_files: list[str] = Field(default_factory=list)  # project-relative, baseline → what was left
+    # Those of them that the first snapshot did not hold: the run made them. A changed file that is not here was
+    # in the project before the run, in git or not (the hand-over asks before it publishes one that was not, #305).
+    created_files: list[str] = Field(default_factory=list)
     run_dir: str = ""
     contexer_version: str = __version__
     # Which loop drove the run. "classic" is what a run.json written before 0.5.0 holds (and what one without

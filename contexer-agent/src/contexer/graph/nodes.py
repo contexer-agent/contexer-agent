@@ -1292,6 +1292,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             outcome.not_judged = list(left.decision.not_judged)
         outcome.diff = ctx.shadow.diff(baseline, end)
         outcome.changed_files = ctx.shadow.changed_paths(baseline, end)
+        outcome.created_files = ctx.shadow.created_paths(baseline, end)
         outcome.duration_seconds = ctx.elapsed()
         if last_replay >= 0.05:
             outcome.phases["replays"] = round(outcome.phases.get("replays", 0.0) + last_replay, 3)

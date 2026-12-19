@@ -357,7 +357,20 @@ the run does not count: it is listed in the pull request as not proven. So
 is one that fails when the earlier checks could not be replayed before the
 first turn ("Not judged"): nothing says whether this change broke it. The
 commit holds only the files the run changed
-plus the approved contract, never other work in your checkout. Contexer checks
+plus the approved contract, never other work in your checkout. A file that was
+in the project and not in git before the run is your own work, and `git add`
+takes all of it, not the lines the run changed. When the run changed such a
+file, Contexer names it and asks once at a terminal whether to push it; with
+`--yes`, `--json` or no terminal it does not push: the work is committed on
+the local branch, and the note says how to go on (push the branch yourself, or
+take the file out of the commit; before the next run, commit the file or add
+it to `.gitignore`). A file the coding agent created during the run is
+committed as before. The checks are replayed in your working folder, not on a
+clean checkout of the commit. When untracked files remain there that the
+commit sits beside (in the folder of a committed file or below it, the
+project's top folder left out) or names (a quoted path or a Python import on a
+line the change adds), the note and the pull request name them, because the
+branch may not build or pass without them. Contexer checks
 the checkout before it spends anything: a git repository with a commit, on a
 branch, with no uncommitted changes to tracked files, and that branch on the
 remote (the pull request targets it; if only your machine has it, the run is

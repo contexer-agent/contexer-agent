@@ -199,6 +199,11 @@ class ShadowRepo:
         out = self._git("diff", "--no-ext-diff", "--no-textconv", "--name-only", "--no-renames", a, b)
         return [line for line in out.splitlines() if line]
 
+    def created_paths(self, a: str, b: str) -> list[str]:
+        """The files ``b`` holds that ``a`` did not: what was made between the two snapshots."""
+        out = self._git("diff", "--no-ext-diff", "--no-textconv", "--name-only", "--no-renames", "--diff-filter=A", a, b)
+        return [line for line in out.splitlines() if line]
+
     def read_file(self, commit: str, path: str, max_bytes: int = 1_000_000) -> str | None:
         """The text of ``path`` as snapshot ``commit`` recorded it; None when it was not a file there, or is larger.
 
