@@ -51,6 +51,8 @@ def _outcome(ctx: RunContext, state: LoopState, attempts: list[Attempt]) -> RunO
         crew_cost_estimated=bool(ctx.budget is not None and ctx.budget.estimated),
         baseline=state.get("baseline"),
         phases=dict(state.get("phases") or {}),
+        limit_waits=dict(state.get("limit_waits") or {}),
+        check_pace=state.get("check_pace", 0.0),
     )
 
 

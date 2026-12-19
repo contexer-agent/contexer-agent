@@ -155,6 +155,11 @@ class RunOutcome(BaseModel):
     # turn), "turns" (the coding agent), "replays" (the checks, in a browser) and "review". A phase that did
     # not happen is absent; what is left of `duration_seconds` is everything else. Empty in an older run.json.
     phases: dict[str, float] = Field(default_factory=dict)
+    # Seconds of a phase ("baseline", "replays") the checks spent waiting for the app's rate limit: the wait a
+    # 429 asked for, a check held for one, the pause learned from one (#302). Empty: no replay met a limit.
+    # `check_pace` is that learned pause between checks, in seconds; 0 when none was learned.
+    limit_waits: dict[str, float] = Field(default_factory=dict)
+    check_pace: float = 0.0
 
     @property
     def records_read(self) -> int:

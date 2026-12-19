@@ -246,6 +246,8 @@ class AgentRunSummary(BaseModel):
     baseline_ran: bool | None = None
     # The coding agent's tool calls, over every attempt, that named a path under Contexer's own records (#301).
     records_read: int = 0
+    # Seconds of the run's "baseline" and "replays" its checks waited for the app's rate limit (#302).
+    limit_waits: dict[str, float] = Field(default_factory=dict)
 
 
 class BrowserUsed(BaseModel):

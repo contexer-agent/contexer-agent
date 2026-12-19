@@ -72,7 +72,7 @@ from contexer.cli.run_resources import (
 from contexer.cli.runview import RunView
 from contexer.cli.term import escape
 from contexer.cli.test_cli import GET_A_MODEL, is_interactive
-from contexer.cli.usage import phase_words
+from contexer.cli.usage import limit_hint, phase_words
 from contexer.config.project import (
     CREW_AGENTS,
     ProjectConfigError,
@@ -1154,9 +1154,12 @@ def _render(
     rows.append(("Report", escape(term.path(Path(outcome.run_dir, "report.html")))))
     spend = coding_spend(outcome)
     rows.append(("Took", term.duration(outcome.duration_seconds) + (f" · {spend}" if spend else "")))
-    where = phase_words(outcome.phases, outcome.duration_seconds)
+    where = phase_words(outcome.phases, outcome.duration_seconds, outcome.limit_waits)
     if where:  # the baseline, the coding turns, the replays and the review, each with its time (#261)
         rows.append(("Time", escape(where)))
+        paced = limit_hint(outcome.limit_waits, outcome.check_pace)
+        if paced:  # part of that time was waiting for the app's rate limit (#302)
+            rows.append((" ", f"[dim]{escape(paced)}[/]"))
     used = coding_tokens(outcome)
     if used:  # every coding turn of the run, by what its tokens are paid as (issue 241)
         rows.append(("Coding agent", escape(used)))

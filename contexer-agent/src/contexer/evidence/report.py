@@ -16,6 +16,7 @@ from pathlib import Path
 from contexer.evidence.rundir import PROMPT_FILE, RunDir, write_whole
 from contexer.evidence.screenshots import image_in_run
 from contexer.gate.models import AgentRunSummary, CommandRow, ContractOutcome, RunResult, records_read_line
+from contexer.verification.checks import PAUSE_ADVICE
 from contexer.verification.models import CriterionResult
 
 _METHOD_LABELS = {"assertion": "proven", "judgment": "LLM-judged", "heuristic": "heuristic"}
@@ -368,10 +369,20 @@ def _agent_run_section(result: RunResult) -> str:
   <p><span class="{cls}"><strong>{_e(label)}</strong></span> · {_e(run.agent)}{_e(cost)}</p>
   <p class="muted">{_e(run.reason)}</p>
   {records}
+  {_limit_waits(run)}
   {table}
   {_loop_details(run)}
   {diff}
 </section>"""
+
+
+def _limit_waits(run: AgentRunSummary) -> str:
+    """What the run's checks waited for the app's rate limit, and the setting that spaces them (#302); '' for none."""
+    names = (("baseline", "the baseline"), ("replays", "the replays"))
+    waited = [f"{run.limit_waits[name]:.1f}s of {words}" for name, words in names if run.limit_waits.get(name, 0.0) >= 1.0]
+    if not waited:
+        return ""
+    return f"<p class='muted'>{_e(' and '.join(waited))} went to waiting for the app's rate limit (429). {_e(PAUSE_ADVICE)}</p>"
 
 
 # A prompt longer than this is cut in the report; the file in the attempt's folder is whole.

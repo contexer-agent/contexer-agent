@@ -465,7 +465,7 @@ def show(
             console.print("  [dim]The run made no attempt.[/]")
         folder = project / CONTEXER_DIR / RUNS_DIR / run
         term.fields(console, [(str(row.get("n", "")), escape(_attempt_line(row, folder))) for row in attempts])
-        where = phase_words(data.get("phases"), float(data.get("duration_seconds") or 0.0))
+        where = phase_words(data.get("phases"), float(data.get("duration_seconds") or 0.0), data.get("limit_waits"))
         if where:  # where the run's time went (#261)
             console.print(f"  [dim]Time · {escape(where)}[/]")
         for line in _not_found_lines(folder, attempts):

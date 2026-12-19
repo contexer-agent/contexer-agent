@@ -364,7 +364,9 @@ correct app fails "shows 2 entries" because an earlier check added one.
   after one that stays limited is held for it. Still limited, or asked to
   wait longer than `[checks] rate_limit_wait` (60 s), it "could not be
   checked": never a failure of the change, never a pass.
-  `[checks] pause` keeps a replay under the limit;
+  After a 429 the checks that follow, and a run's later replays, are paced
+  to stay under the limit, and a run's `Time` line says what it waited.
+  `[checks] pause` keeps a replay under the limit from the start;
   [An app that limits requests](docs/usage.md#an-app-that-limits-requests).
 - A signed-in check that fails on the `[auth]` sign-in page was signed out by
   the app. Contexer signs in again and replays it once, alone. Signed out

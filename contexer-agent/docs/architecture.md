@@ -436,6 +436,29 @@ before and after at 120 characters each.
   says "It passed on attempt N" when the recorded results show it
   (`passed_before`), as a fact about other files and never as proof.
   `[checks] pause` waits between checks so the limit is not reached.
+- What a run waits on that limit, and the pause it learns (#302,
+  `runner.py: LimitMemory`, `CheckRunner.limits`): the runner adds up every
+  second it waits for the app's limit (`_wait_on_limit`: the wait before a
+  limited check's replay, a held check, a learned pause; never `[checks]
+  pause`). A 429 at the k-th check of a call of `run` adds
+  `learned_pace(Retry-After, k - 1)` to `limits.pace`: the stated wait over
+  the checks the app had answered, whole seconds up, one pause never above
+  what one check waits. From then on a check after the first is paused for
+  `_LimitWaits.gap`: the pace, at most `rate_limit_wait / (checks - 1)` so
+  the pauses of one call are at most `rate_limit_wait` together, taken from
+  the same `left` as the waits, so the total a replay may wait is what it
+  was. No 429: pace 0, no pause. `[checks] pause` set: nothing is learned.
+  A run has one runner (`RunContext.runner`; `_replay_only` copies it and
+  shares the memory), so a later attempt's replay is paced. `graph/nodes.py:
+  _mirrored` reads the memory around each node: the seconds go to the
+  state's `limit_waits` by phase (`facts.py: with_wait`; `baseline`, else
+  `replays`), a pace that grew goes to `check_pace` with a `strategy` event,
+  and a resumed run gives `check_pace` back to the runner. `finalize` adds
+  its own replay's wait. Both are in `run.json` (`limit_waits`,
+  `check_pace`); the `Time` line says "replays 4m 49s, of which 2m 18s
+  waiting for the app's rate limit" (`cli/usage.py: phase_words`,
+  `limit_hint` names the pause), and the report's agent-run section says it
+  from `AgentRunSummary.limit_waits`.
 - A failure whose second replay the app stops (#295, `CheckRunner._replay`):
   a check that failed with no limit of its own gets its ordinary second
   replay, and that one can be `limited` (a 429, or signed out). It is then

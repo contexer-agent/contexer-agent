@@ -130,6 +130,7 @@ from contexer.graph.facts import (
     session_cost,
     sign_in_files,
     with_phase,
+    with_wait,
 )
 from contexer.graph.routing import settle
 from contexer.graph.state import CARRIED_SCORE, UNSCORED, LoopState
@@ -1208,6 +1209,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         elif terminal != "succeeded" and best is None and final_n > 0:
             ctx.shadow.restore(baseline)
             ctx.event("revert", "No attempt produced a working app; restored the project as it was.")
+        waited_before = ctx.runner.limits.waited
         if terminal != "tampered" and best is not None:
             # On the files that are handed over: did the change happen to fix what was failing before it (COST-10)?
             replay_began = time.monotonic()
@@ -1269,6 +1271,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         outcome.duration_seconds = ctx.elapsed()
         if last_replay >= 0.05:
             outcome.phases["replays"] = round(outcome.phases.get("replays", 0.0) + last_replay, 3)
+        # What that replay waited on the app's rate limit is not in the state yet: this node ends the run (#302).
+        outcome.limit_waits = with_wait(outcome.limit_waits, "finalize", ctx.runner.limits.waited - waited_before) or outcome.limit_waits
         write_run_evidence(ctx.project, outcome, ctx.run)
         ctx.outcome = outcome
         ctx.detail(
@@ -1312,12 +1316,29 @@ def _mirrored(ctx: RunContext, node: Node) -> Node:
     async def run(state: LoopState) -> dict[str, Any]:
         ctx.mirror = dict(state)
         began = time.monotonic()
+        # The pause between checks this run learned from the app's rate limit: the runner has it, and a run
+        # resumed in another process gets it back from the state (#302).
+        limits = ctx.runner.limits
+        limits.pace = max(limits.pace, state.get("check_pace", 0.0))
+        waited, pace = limits.waited, limits.pace
         updates = await node(state)
         phases = with_phase(state.get("phases") or {}, node.__name__, time.monotonic() - began)
         if node.__name__ == "baseline" and not _baseline_worked(updates):
             phases = None  # no earlier check to replay and no command to run: a phase that did not happen is absent
         if phases is not None:  # where the run's time went (#261); a node that is no phase adds nothing
             updates = {**updates, "phases": phases}
+        waits = with_wait(state.get("limit_waits") or {}, node.__name__, limits.waited - waited)
+        if waits is not None:  # what of that time was waiting for the app's rate limit
+            updates = {**updates, "limit_waits": waits}
+        if limits.pace > pace:
+            updates = {**updates, "check_pace": limits.pace}
+            ctx.event(
+                "strategy",
+                f"The app limited the replay's requests (429): {limits.why}. From here on this run waits up to "
+                f"{limits.pace:g} s between checks, so its replays stay under the limit. To set that pause yourself, "
+                "use [checks] pause in contexer.toml (seconds).",
+                pace=limits.pace,
+            )
         ctx.mirror.update(updates)
         return updates
 
@@ -2182,6 +2203,7 @@ async def _replay_not_checked(ctx: RunContext, state: LoopState, result: RunResu
     ctx.event("phase-quiet", f"Replaying the {'check' if one else f'{len(labels)} checks'} that could not be checked once more{after}", actor="chromium")
     if wait > 0:
         await asyncio.sleep(wait)
+        ctx.runner.limits.waited += wait  # time of the run spent on the app's rate limit (#302)
     again = await _replay_only(ctx, ctx.attempt_dir(n), set(labels), second_try=False)
     if not again:
         return ""
