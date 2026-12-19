@@ -355,6 +355,59 @@ class GoalAnalyzer:
                 corrected.setdefault(str(item["id"]), check)
         return corrected
 
+    async def answer_flags(
+        self,
+        goal: str,
+        found: str,
+        ui_snapshot: str = "",
+        secrets: Sequence[str] = (),
+        origin: str = "",
+    ) -> list[tuple[str, str, Check]]:
+        """One more turn for what code read in the draft: the checks the model changes or adds, as id, description, check.
+
+        ``found`` is the round as ``contract/sendback.py: ask_text`` writes it: the expectations that cannot
+        fail and what no check does. What comes back is validated against the check language and is a
+        proposal: what of it is kept is decided by the caller in code (``contract/sendback.py: settle``).
+        Raises what the provider raises; a reply that is not the JSON asked for is ``[]``.
+        """
+        assert self.llm_provider is not None
+        page = untrusted("page", ui_snapshot)
+        ui_section = f"Current UI of the running application (ARIA roles and accessible names, test ids, placeholders):\n{page}\n\n" if page else ""
+        prompt = (
+            "You are a Senior QA Architect. You drafted browser checks for the goal below. A program read them before "
+            "a person sees them, and this is what it found. It is shown to the person as a flag unless your answer "
+            "takes it away.\n\n"
+            f"{UNTRUSTED_RULE}\n\n"
+            f"User Goal: {quoted_goal(goal, origin)}\n\n"
+            f"{ui_section}"
+            f"{found}\n\n"
+            f"{CHECK_DSL_GUIDE}\n"
+            "Respond ONLY with a JSON object:\n"
+            '{"checks": [{"id": "<the same id, or a new one>", "description": "<one line: what it proves>", '
+            '"check": {"steps": [...], "expect": [...]}}, ...]}'
+        )
+        prompt = Masker(secrets).text(prompt)
+        try:
+            response = await asyncio.wait_for(
+                self.llm_provider.generate(prompt=prompt, system_instruction="You are a QA architect. Return ONLY valid JSON."),
+                timeout=self.timeout,
+            )
+        except TimeoutError as exc:
+            raise TimeoutError(f"the model did not answer within {self.timeout:.0f}s") from exc
+        try:
+            data = parse_json_object(response.text, expect_key="checks")
+        except ValueError:
+            return []
+        answered: list[tuple[str, str, Check]] = []
+        listed = data.get("checks")
+        for item in listed if isinstance(listed, list) else []:
+            if not isinstance(item, dict) or not str(item.get("id") or "").strip():
+                continue
+            check = _parse_check(str(item["id"]), item.get("check"))
+            if check is not None:
+                answered.append((str(item["id"]).strip(), " ".join(str(item.get("description") or item["id"]).split()), check))
+        return answered
+
     def _dynamic_rule_analysis(self, goal: str) -> GoalAnalysis:
         """Rule-based criteria for when no LLM is available.
 
