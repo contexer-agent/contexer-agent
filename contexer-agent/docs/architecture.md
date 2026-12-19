@@ -440,7 +440,8 @@ before and after at 120 characters each.
   `runner.py: LimitMemory`, `CheckRunner.limits`): the runner adds up every
   second it waits for the app's limit (`_wait_on_limit`: the wait before a
   limited check's replay, a held check, a learned pause; never `[checks]
-  pause`). A 429 at the k-th check of a call of `run` adds
+  pause`). Learning a pause is off (`CheckRunner.learn_pace`, #302: on a real
+  app it was slower and still met the limit). When on, a 429 at the k-th check of a call of `run` adds
   `learned_pace(Retry-After, k - 1)` to `limits.pace`: the stated wait over
   the checks the app had answered, whole seconds up, one pause never above
   what one check waits. From then on a check after the first is paused for

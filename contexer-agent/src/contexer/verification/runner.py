@@ -365,6 +365,9 @@ class CheckRunner:
         # What this runner waited on the app's rate limit, in every replay it made, and the pause between
         # checks it learned from a 429 (#302). A run keeps one runner, so its later replays are paced.
         self.limits = LimitMemory()
+        # Off: on a real app with a fixed window the learned pause made a run's replays slower and a 429 still
+        # came in every one (#302). What a replay waited is still added up and said.
+        self.learn_pace = False
         # `[checks.routes]`: the requests answered from a fixture file, in every context a check or the sign-in
         # runs in (verification/routes.py). A replay of a project's contracts sets it (gate/session.py).
         self.routes: list[Route] = list(routes or [])
@@ -435,7 +438,7 @@ class CheckRunner:
                 # second replay waits until every check has run once (`_settle_held`, #261).
                 held: dict[int, float] = {}
                 waits = _LimitWaits(
-                    bounded_wait(self.rate_limit_wait), rate_limit_total(self.rate_limit_wait), memory=self.limits, learns=self.pause <= 0
+                    bounded_wait(self.rate_limit_wait), rate_limit_total(self.rate_limit_wait), memory=self.limits, learns=self.learn_pace and self.pause <= 0
                 )
                 for index, (cid, check) in enumerate(checks, start=1):
                     held_for, waits.hold = waits.hold, 0.0

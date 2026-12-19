@@ -150,6 +150,7 @@ async def test_a_run_keeps_what_it_waited_on_the_limit_and_the_pause_it_learned(
         slept.append(seconds)
 
     runner.sleep = sleep
+    runner.learn_pace = True  # off by default (#302)
     controller = GraphController(
         project,
         ScriptedAgent([{"notes.md": "one\n"}]),

@@ -431,9 +431,8 @@ async def test_the_checks_after_a_limited_one_are_held_for_the_wait_the_app_stat
     slept, runner = _waiting(server)
     a, b, c = await runner.run(_url(server), [("a", SHOWS), ("b", SHOWS), ("c", SHOWS)])
 
-    # a: limited, waited 44 s, limited again. b was held the 44 s the app then asked for, and c was not held:
-    # it was paced as every check after a 429 is (#302), with the 30 s that is its share of what one check waits.
-    assert slept == [44.0, 44.0, 30.0]
+    # a: limited, waited 44 s, limited again. b was held the 44 s the app then asked for, and c was not held.
+    assert slept == [44.0, 44.0]
     assert _statuses(server) == [429, 429, 200, 200]
     assert a.limited and a.waited == 44.0 and a.held == 0
     assert b.passed and b.held == 44.0 and not b.flaky and c.passed and c.held == 0
@@ -450,9 +449,7 @@ async def test_many_limited_checks_never_wait_longer_together_than_the_replay_al
     results = await runner.run(_url(server), [(name, SHOWS) for name in "abcdefgh"])
 
     total = rate_limit_total(RATE_LIMIT_WAIT)
-    # a's wait, and b held: a third 44 s does not fit in 120 s. What is left of the 120 s paces the checks after
-    # them (#302), a seventh of what one check waits each, and then nothing does.
-    assert slept == [44.0, 44.0, 8.5, 8.5, 8.5, 6.5] and sum(slept) <= total
+    assert slept == [44.0, 44.0] and sum(slept) <= total  # a's wait, and b held: a third 44 s does not fit in 120 s
     assert all(r.limited for r in results)
     assert _statuses(server) == [429] * 9  # a twice, every other check once: none is sent into the limit twice
     assert [r.waited for r in results] == [44.0] + [0.0] * 7 and [r.held for r in results] == [0.0, 44.0] + [0.0] * 6

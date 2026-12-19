@@ -669,18 +669,10 @@ gave. A check that fails with one is not judged on that replay:
   usual.
 - If it passes then, it passed. It is not called flaky; the result says it
   was replayed after a `429` and how long it waited.
-- After a `429`, the checks that follow are paced: Contexer waits between
-  them so the limit is not met again. The pause is the wait the app asked
-  for, spread over the checks it had answered in that replay before it
-  refused one (46 seconds at the fifth check: 12 seconds between checks),
-  in whole seconds. It holds for the rest of that replay and, in `contexer
-  run`, for every later replay of the run, also after `--resume`; the run
-  says so when it learns it. A `429` under a pause adds to it the same way.
-  One pause is at most `rate_limit_wait`, the pauses of one replay are at
-  most `rate_limit_wait` together, and they come out of the same total as
-  the waits. A replay that meets no `429` is never paced, and with
-  `[checks] pause` set, yours is used and nothing is learned. Pacing costs
-  about the wait it replaces: what it saves is the check the app stopped.
+- The checks that follow are not paced. A pause learned from the `429` was
+  tried on a real app with a fixed window: the replays got slower and each
+  still met a `429`, so the rule is in the code and off (issue 302). Set
+  `[checks] pause` yourself to keep a replay under the limit from the start.
 - If the app limits it again, the result is `could not be checked: the app
   limited the replay's requests (429 on /auth/me)`. That is unverified:
   `contexer verify` and `contexer replay` end as needs action (exit 2), not

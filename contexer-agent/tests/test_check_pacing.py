@@ -101,6 +101,7 @@ def _waiting(server: _Windowed, **kwargs: Any) -> tuple[list[float], CheckRunner
 
     made = _runner(**kwargs)
     made.sleep = sleep
+    made.learn_pace = True  # off by default (#302): these tests are of the rule itself
     return slept, made
 
 
@@ -228,3 +229,21 @@ async def test_a_replay_with_longer_timeouts_keeps_the_same_count(server: _Windo
     slept, runner = _waiting(server)
     await runner.run(_url(server), _five(), timeout_scale=2.0)
     assert slept == [54.0] and runner.limits.waited == 54.0 and runner.limits.pace == 14.0
+
+
+@pytest.mark.anyio
+async def test_no_pause_is_learned_unless_it_is_turned_on(server: _Windowed) -> None:
+    """Seen on a real project (#302): the learned pause made three replays slower and each still met a 429."""
+    slept: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        slept.append(seconds)
+        server.now += seconds
+
+    runner = _runner()
+    runner.sleep = sleep
+    assert runner.learn_pace is False
+    await runner.run(_url(server), _five())
+    await runner.run(_url(server), _five())
+    assert slept and runner.limits.pace == 0.0 and runner.limits.waited == sum(slept)
+    assert all(seconds == 54.0 for seconds in slept), slept  # only the waits the app asked for
