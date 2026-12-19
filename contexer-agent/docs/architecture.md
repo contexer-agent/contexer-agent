@@ -296,7 +296,10 @@ page whether or not they can be seen. It fails when `within` matches
 nothing, and when it matches more than 200 elements (`MAX_WITHIN`: each is
 one question to the browser). The evidence names up to three items that
 broke it, by position and with the first 80 characters of their text:
-`item 2 of 3 has 2 ("Backend Developer ...")`. `by` and `direction` on
+`item 2 of 3 has 2 ("Backend Developer ...")`. A `within` with a name
+is one item, which is how a mark on one card is said: `"within": {"role":
+"listitem", "name": "Card A"}` (`tests/test_coverage_gaps.py` runs it
+with the badge and without). `by` and `direction` on
 another kind than `order`, and `within` on another kind than `count`, fail
 validation. Both retry like every other expectation, and what they saw is
 masked with the rest of the result.
@@ -1274,6 +1277,55 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   before a person approved them), and the Intent agent's draft in
   `contexer run` and `contexer issue draft`, which is not replayed
   before approval; there the `flag:` below says it.
+- **What code reads in a draft goes back to the drafting model once**
+  (#299, `contract/sendback.py`). Two kinds of finding: an expectation
+  that holds whatever the steps do (`lint.py: cannot_fail`: a read-back
+  beside other expectations, a `visible` text that held before the
+  steps or that another name holds), and what the checks leave out
+  together (`contract/gaps.py`, below). The Intent agent gets them as
+  one more round after its own (`crew/intent.py`), so `contexer run`,
+  `contexer test` and the issue flow have it; the drafter of `contexer
+  contract draft` gets them as its one redraft when every step found
+  its target (`gate/redraft.py`: a draft is redrafted for its missed
+  steps or for its flags, never both, so it stays one more model call).
+  The model proposes and code decides (`settle`). A check that had such
+  an expectation is taken back under the same id only with the same
+  steps, with every expectation that could fail still in it, and with
+  fewer flags. A check nothing was said about is never replaced. A new
+  check is taken only when fewer gaps are left with it and it has no
+  flag of its own; a gap is closed only by a check that reads an
+  element, so one that expects `no_errors` or an address closes
+  nothing. `tests/test_coverage_gaps.py` scripts a model that ignores
+  the round and one that answers it by gutting the checks: both end
+  with the first draft and every flag printed. In `contract draft` the
+  kept redraft is replayed, and one line says `Redrafted once: 5 flags
+  said what the checks cannot see. The redraft is kept: no flag is
+  left.` What is still flagged is printed as before, and nothing is
+  refused: `--yes` approves a flagged contract as it did.
+- **What the checks leave out together is flagged**
+  (`contract/gaps.py: coverage_gaps`). Four shapes that two measurements
+  of drafted checks missed, read from the names the checks press and
+  the words of the goal, each silent when it is not sure. *Undo, then
+  reload*: the goal says a state is kept (`reload`, `refresh`,
+  `persist`, `remember`, `survive`; not `still` or `stays`, which are
+  said of too much), a check presses a control and then its opposite
+  for the same item ("Hide A" then "Unhide A", `add`/`remove`,
+  `archive`/`restore`, `enable`/`disable`, a box checked and
+  unchecked), and no check has a `goto` after that. Pressing one button
+  twice is not an undo: it may add two. *Off again*: a control that is
+  a toggle by its role (`switch`), its name (a word `only` or `toggle`)
+  or the goal's word for it (`'Show hidden' toggle`, `filter`,
+  `switch`, `checkbox`), and not one of several like-named controls, is
+  pressed, and no check presses it an even number of times and then
+  reads another element. *Two items*: a verb with its opposite among
+  the names is pressed on one item in every check, while the contract
+  or the page the draft read names several items. *The empty state*: a
+  toggle that every check presses together with a state-making control,
+  with no check that presses it and makes nothing, starts from other
+  `data`, or expects a text with `no`, `nothing`, `none` or `empty`.
+  Each is a `flag:` line after the last check that begins `across
+  these checks`. They are not counted in `N checks are flagged`, which
+  counts checks. The contracts of the eight benchmark apps get none.
 - **A check that cannot fail is flagged.** Code reads every check
   (`contract/lint.py: check_flags`) for three shapes. It only reads back
   what its own last `fill` or `select` on that control gave. Its steps
@@ -1306,8 +1358,13 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   kept, a check after each kind of change; for a filter, a change while
   it is on and the state with nothing that matches; an assumption that
   changes what a page shows becomes a check or a question; and nothing
-  that was already true before the steps ran is expected. Only the last
-  is also read by code (the flag below); the rest is help for the model.
+  that was already true before the steps ran is expected. They name the
+  shapes as things to do: the change to two items in one check; change,
+  undo, open the page again; a toggle on and off again; a read right
+  after the way back, before anything else is pressed; and a mark on
+  one item counted inside that item. All but the read right after the
+  way back are also read by code (the gaps above, the flags below); the
+  prompt is help for the model.
   One flag is for an expectation that cannot pass (#284): `visible` on an
   option of a select. It is said as certain (`so this cannot pass`) when
   the page the draft read lists the text as an option under a combobox
@@ -1348,7 +1405,18 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   text away`, or in the longer name of what the check also expects to
   see, said as `this passes whenever that one does`. Not said of a text
   under three characters, nor after a `dismiss_dialog`, where the text
-  staying is the point. Only what can be read from the check is
+  staying is the point. A mark on one item is the same from further
+  away: `text "Hidden" is visible` for a badge on a card passes on a
+  "Show hidden" button or a heading "Hidden and niche matches". A bare
+  `visible` text that is whole words of the goal and a part of a longer
+  name (a role and name the contract uses, or a line of the page the
+  draft read) is flagged with the form that says where the mark is,
+  which the language already has: `{"kind": "count", "target": {"text":
+  "Hidden"}, "within": {"role": "listitem", "name": "Card A"}, "min":
+  1}`. A `within` with a name is one item, because a role and name also
+  finds an element of that role by the text it holds. A text the goal
+  does not use is not flagged ("Card B" still being there is expected
+  before and after). Only what can be read from the check is
   flagged: the trial of a draft replays whole checks, so it says which
   checks already pass, not which expectation held before the steps. The flag is a
   `flag:` line under the check in `contexer contract draft`, in the
