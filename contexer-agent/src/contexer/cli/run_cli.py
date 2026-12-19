@@ -91,6 +91,7 @@ from contexer.evidence.rundir import TRACE_FILE
 from contexer.gate import RunResult
 from contexer.gate.decision import flaky_policy, running_in_ci
 from contexer.gate.grounding import read_goal_pages
+from contexer.gate.models import records_read_line
 from contexer.gate.session import VerificationSession
 from contexer.github.api import GitHubClient, GitHubError, github_token
 from contexer.github.handoff import Handoff, HandoffError, HandoffPlan, hand_off, plan_handoff, write_token_exposed
@@ -446,6 +447,8 @@ def _finish(
                 # What a run that succeeded does not know (a project command that did not finish, a coding turn
                 # stopped at its time limit). Empty for a clean run; the same sentences end `reason`.
                 "caveats": outcome.caveats,
+                # The coding agent's tool calls that named a path under Contexer's own records (#301).
+                "records_read": outcome.records_read,
                 "report": str(Path(outcome.run_dir, "report.html")),
                 "pull_request": handoff.url if handoff is not None else None,
                 "draft": handoff.draft if handoff is not None else None,
@@ -1157,6 +1160,9 @@ def _render(
     used = coding_tokens(outcome)
     if used:  # every coding turn of the run, by what its tokens are paid as (issue 241)
         rows.append(("Coding agent", escape(used)))
+    read = records_read_line(outcome.records_read)
+    if read:  # its calls named .contexer/runs or .contexer/shadow.git, refused or not (#301)
+        rows.append(("Records", f"[yellow]{escape(read)}[/]"))
     bill = bill_line(outcome)
     if bill:
         rows.append(("Contexer's agents", escape(bill)))

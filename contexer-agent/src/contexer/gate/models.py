@@ -208,6 +208,21 @@ class AgentRow(BaseModel):
     cost_usd: float | None = None
 
 
+def records_read_line(calls: int) -> str:
+    """The one sentence a run says when its coding agent's tool calls named Contexer's own records; '' for none.
+
+    ``calls`` counts the calls that named a path under ``.contexer/runs`` or ``.contexer/shadow.git``, whether
+    the agent's own rules refused them or not (``agents/records.py``). The terminal, the report and a turn's
+    notice say it in these words.
+    """
+    if calls <= 0:
+        return ""
+    return (
+        "The coding agent read or tried to read Contexer's records (.contexer/runs, .contexer/shadow.git): "
+        f"{calls} call{'' if calls == 1 else 's'}."
+    )
+
+
 class AgentRunSummary(BaseModel):
     """How a coding agent was driven to the state that was verified."""
 
@@ -229,6 +244,8 @@ class AgentRunSummary(BaseModel):
     caveats: list[str] = Field(default_factory=list)
     # Whether the earlier contracts were replayed before the first turn. None: there were none to replay.
     baseline_ran: bool | None = None
+    # The coding agent's tool calls, over every attempt, that named a path under Contexer's own records (#301).
+    records_read: int = 0
 
 
 class BrowserUsed(BaseModel):

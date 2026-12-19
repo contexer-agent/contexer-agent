@@ -15,7 +15,7 @@ from pathlib import Path
 
 from contexer.evidence.rundir import PROMPT_FILE, RunDir, write_whole
 from contexer.evidence.screenshots import image_in_run
-from contexer.gate.models import AgentRunSummary, CommandRow, ContractOutcome, RunResult
+from contexer.gate.models import AgentRunSummary, CommandRow, ContractOutcome, RunResult, records_read_line
 from contexer.verification.models import CriterionResult
 
 _METHOD_LABELS = {"assertion": "proven", "judgment": "LLM-judged", "heuristic": "heuristic"}
@@ -355,6 +355,9 @@ def _agent_run_section(result: RunResult) -> str:
         f"<th>Contexer's verdict</th></tr>{''.join(rows)}</table>"
     )
     cost = f" · total ${run.cost_usd:.2f}" if run.cost_usd else ""
+    # Said when the coding agent's calls named Contexer's own records: it changes no verdict (#301).
+    read = records_read_line(run.records_read)
+    records = f"<p class='warn'>{_e(read)}</p>" if read else ""
     diff = (
         f"<details><summary>Final diff</summary><pre class='log'>{_e(run.diff)}</pre></details>"
         if run.diff.strip()
@@ -364,6 +367,7 @@ def _agent_run_section(result: RunResult) -> str:
   <h2>Agent run</h2>
   <p><span class="{cls}"><strong>{_e(label)}</strong></span> · {_e(run.agent)}{_e(cost)}</p>
   <p class="muted">{_e(run.reason)}</p>
+  {records}
   {table}
   {_loop_details(run)}
   {diff}

@@ -157,6 +157,11 @@ class RunOutcome(BaseModel):
     phases: dict[str, float] = Field(default_factory=dict)
 
     @property
+    def records_read(self) -> int:
+        """The coding agent's tool calls, over every attempt, that named a path under Contexer's own records (#301)."""
+        return sum(a.agent.records_read for a in self.attempts)
+
+    @property
     def exit_code(self) -> int:
         return {
             "succeeded": 0,

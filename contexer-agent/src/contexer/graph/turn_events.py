@@ -5,7 +5,8 @@ The adapter says what its agent's own stream says (``agents/base.py: Progress``)
 events, so the view, ``--json`` and ``trace.jsonl`` hold the same facts:
 
 * ``agent``: a tool call began. The message is the call's line; the data has ``tool`` and ``target`` when
-  the adapter knows them, and ``running`` when it will say that the call is over.
+  the adapter knows them, ``running`` when it will say that the call is over, and ``records`` when the
+  call names a path under Contexer's own records (``agents/records.py``).
 * ``agent-busy``: the model has begun something that is not a tool call yet ("Thinking").
 * ``agent-idle``: what was running or begun is over; the next thing is the model's to send.
 * ``agent-says``: one line of what the agent said.
@@ -30,6 +31,7 @@ from collections.abc import Callable
 from typing import Any
 
 from contexer.agents.base import CallWatch, CodingAgentAdapter, Progress, TurnWatcher, span
+from contexer.agents.records import names_records
 from contexer.crew.transcript import Masker
 from contexer.graph.context import RunContext
 
@@ -64,6 +66,9 @@ class TurnEvents:
         self._busy = False
         # The turn's first model call and its latest, from the counts that ride on what is reported (issue 241).
         self.calls = CallWatch()
+        # The tool calls that named a path under Contexer's own records, refused or not (#301). The adapter marks
+        # a call from its whole input; a line from an adapter that sends only lines is read as it is.
+        self.records_read = 0
 
     def tell(self, progress: Progress) -> None:
         """One thing the agent reported. Called from the adapter, for Claude Code and Codex on its reader thread."""
@@ -89,6 +94,9 @@ class TurnEvents:
             call: dict[str, Any] = {name: value for name, value in (("tool", progress.tool), ("target", target)) if value}
             if progress.running:
                 call["running"] = True
+            if progress.records or names_records(progress.text, progress.target):
+                self.records_read += 1
+                call["records"] = True
             self.ctx.event("agent", self._mask(progress.text), **call, **counts)
         elif progress.kind == "busy":
             self._busy = True

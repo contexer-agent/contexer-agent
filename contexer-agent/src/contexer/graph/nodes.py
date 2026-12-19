@@ -98,7 +98,7 @@ from contexer.crew.untrusted import quoted_goal
 from contexer.evidence.rundir import PROMPT_FILE, RunDir, write_whole
 from contexer.gate.decision import decide
 from contexer.gate.grounding import Grounding, read_goal_pages
-from contexer.gate.models import ContractOutcome, GateDecision, RunResult
+from contexer.gate.models import ContractOutcome, GateDecision, RunResult, records_read_line
 from contexer.gate.session import SIGN_IN_TRIES, VerificationSession
 from contexer.graph.baseline_reuse import baseline_key, find_reusable, keep_for_reuse
 from contexer.graph.context import CutOffTurn, RunContext
@@ -521,7 +521,17 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             quiet.cancel()
         forget_turn(ctx.run.path)  # the turn ended: the record is of a turn under way (a stop never gets here)
         # The turn's first and last model call, as the adapter reported them on the way (issue 241, step 5).
-        turn = turn.model_copy(update={"first_call": turn.first_call or told.calls.first, "last_call": turn.last_call or told.calls.last})
+        # And how many of its tool calls named a path under Contexer's own records (#301): counted from what the
+        # adapter reported, so it is there for every agent and for a call that was refused.
+        turn = turn.model_copy(
+            update={
+                "first_call": turn.first_call or told.calls.first,
+                "last_call": turn.last_call or told.calls.last,
+                "records_read": max(turn.records_read, told.records_read),
+            }
+        )
+        if turn.records_read:
+            ctx.event("agent-notice", records_read_line(turn.records_read))
         cost += lost + (turn.cost_usd or 0.0)
         ctx.spent(cost)  # so the agents that run next see it
         kept: dict[str, Any] = {"session_totals": {**(state.get("session_totals") or {}), **totals.saved()}} if totals is not None else {}
@@ -573,6 +583,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             files=len(changed),
             spent_usd=state.get("cost_usd", 0.0),
             tool_calls=turn.tool_calls,
+            records_read=turn.records_read,
             tokens=turn.tokens,
             # The same tokens by what they are paid as, where the agent says the parts (issue 241).
             usage=turn.usage.model_dump() if turn.usage is not None else None,
@@ -1114,6 +1125,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             # The second model starts where the first did: with the Planner's brief after the instruction.
             brief=state.get("brief", "") if state.get("escalated_at") == n + 1 else "",
             tried=tried_for_fresh_session(tried),  # a fresh session has no memory of the leads; a continued one is not told
+            start=ctx.app_start(),
         )
         updates: dict[str, Any] = {"replay_passed": None}
         failures = _failures(shown)
@@ -1585,8 +1597,8 @@ def _contract(ctx: RunContext) -> Contract:
 def _job_prompt(ctx: RunContext, contract: Contract, state: LoopState, correction: str) -> str:
     """The whole job: for a first turn, or restated after a correction changed it in the middle of a run. Masked."""
     if state.get("n", 0) > 0:
-        return masked_for_agent(restated_prompt(contract, ctx.others, correction or "The checks changed."), ctx.secrets())
-    prompt = implement_prompt(contract, ctx.repo, ctx.others)
+        return masked_for_agent(restated_prompt(contract, ctx.others, correction or "The checks changed.", start=ctx.app_start()), ctx.secrets())
+    prompt = implement_prompt(contract, ctx.repo, ctx.others, start=ctx.app_start())
     if correction:
         prompt += f"\n\nA correction from the person you are working for:\n{correction.strip()}"
     return masked_for_agent(prompt, ctx.secrets())

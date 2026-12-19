@@ -26,6 +26,7 @@ from contexer.observer.network import (
 from contexer.observer.playwright import capture_ui_snapshot, record_console_error
 from contexer.verification.checks import (
     DIALOG_ACTIONS,
+    EXPECT_TIMEOUT,
     RATE_LIMIT_WAIT,
     RESPONSE_KINDS,
     TEST_SECRET_PREFIX,
@@ -281,7 +282,7 @@ class CheckRunner:
         headless: bool = True,
         navigation_timeout: float = 15.0,
         action_timeout: float = 3.0,
-        expect_timeout: float = 2.0,
+        expect_timeout: float = EXPECT_TIMEOUT,
         settle_ms: int = 250,
         trace: TraceMode = "off",
         replay_failed: bool = True,

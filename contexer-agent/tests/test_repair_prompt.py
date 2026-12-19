@@ -110,7 +110,8 @@ CASES: list[tuple[str, Callable[[], str], int]] = [
     ("a server error in the log, session continued", lambda: _prompt(run_result({"complete-decrements": _refuted("complete-decrements")}, log=FAILING_LOG)), 2083),
 ]
 # What each may hold now, in characters: a longer prompt than this is a regression to look at.
-BUDGETS = [1600, 3600, 2800, 5100, 2100]
+# A fresh session's holds the job, and since #301 the job says how the work is checked: 500 characters more.
+BUDGETS = [1600, 4100, 2800, 5600, 2100]
 
 
 # -- what it holds -------------------------------------------------------------------------------------
