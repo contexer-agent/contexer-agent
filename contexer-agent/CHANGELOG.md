@@ -66,6 +66,18 @@ refused, and `--resume --pr` asks for the checks to be approved again.
 
 ### Added
 
+- **A check's name is flagged when it cannot tell two controls apart, or cannot fail.** A `flag:` for a role's
+  name that is whole words of another name the contract uses (#298), and for a `visible` text that is in the
+  name of what the same check presses or also expects, so it held before the steps ran (#299).
+- **The coding agent is kept out of Contexer's records.** OpenCode and Claude Code are started with reads of
+  `.contexer/runs` and `.contexer/shadow.git` denied; for every agent a run counts the tool calls that named
+  them and says so in its summary, report and `end` event (`records_read`). Codex is counted only (#301).
+- **Checks are paced after the app's rate limit stopped one.** After the app answers 429, the following checks
+  and the run's later replays are paced (the wait asked for, spread over the checks answered; within
+  `[checks] rate_limit_wait`). `[checks] pause` wins. The `Time` line, `runs show` and the report say how much
+  of the baseline and replays was waiting for the app's rate limit; `run.json` has `limit_waits` and
+  `check_pace` (#302).
+
 - **`[checks] pause`**: seconds to wait between checks (0 to 60, default 0), for an app that limits requests
   per user. Messages about a rate-limited check name it (#283).
 - **A check can say a list is in order, and that something appears a number of times in each item (#279).**
@@ -198,6 +210,12 @@ refused, and `--resume --pr` asks for the checks to be approved again.
 
 ### Changed
 
+- **The drafting prompts ask for more than the happy path**: the way back, an untouched neighbour, persistence
+  after each kind of change, a filter under changing and empty state, and a check or question for every
+  assumption (#299).
+- **The coding agent's prompt says how its work is checked**: how a check is replayed, how long an `expect:` is
+  retried and how the app is started (#301).
+
 - **`contexer verify` and `contexer replay`: a check that failed while the app's own server answered 429, and
   was limited again when replayed alone, is unverified (needs action, exit 2).** It was a fail (exit 1) when
   an expectation had failed. **This changes an outcome in CI** (#283).
@@ -268,6 +286,16 @@ refused, and `--resume --pr` asks for the checks to be approved again.
   what the agent said is `opencode: "..."`. A script that matched the bare line needs the prefix.
 
 ### Fixed
+
+- **A check for `button "Save X"` no longer passes on, or clicks, a button named "Unsave X".** A role's name is
+  matched as whole words, an element called exactly that is used first by expectations too, and the evidence
+  names a longer-named element that stood for it (#298).
+- **`run --pr` on a repository that was renamed on GitHub** opens the pull request on the new name and prints
+  the `git remote set-url` command; the issue commands work there too. Redirects are followed on the API's
+  host only (#300).
+- **A pull request that cannot be opened keeps its text** in `.contexer/runs/<run>/pull-request.md`, and the
+  note no longer says "Opened as a draft". A description rebuilt from `run.json` reads `result.json` and no
+  longer says "Not done yet" for a run that succeeded (#300).
 
 - **A failure stays a failure when the app limits its second replay (#295).** Seen live, in the trial replay
   of a draft: two checks failed, the second replay every failed check gets (to tell flaky from failed) was
