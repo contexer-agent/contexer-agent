@@ -165,6 +165,10 @@ refused, and `--resume --pr` asks for the checks to be approved again.
 
 ### Fixed
 
+- **A count of a text no longer counts a control whose label only contains it.** `at most 0 × text "Applied"`
+  could not pass beside a "Mark applied" button, and a live run spent three coding turns on checks no page
+  could satisfy. A control called exactly that, and text outside a control, count as before (#307).
+
 - **A baseline that cannot run no longer makes old failing checks the coding agent's job (#304).** The replay
   of earlier contracts before the first turn signs in up to 3 times, with the dev-server time limits, and says
   why when it still cannot run. Then an earlier check that fails is "not judged": not counted against the

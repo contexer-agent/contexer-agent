@@ -288,6 +288,10 @@ one item holds for any app, on an item with no number or date in it, and on
 the first pair out of order, which the evidence names: `out of order at item
 3 of 4: "Zeta Ltd" then "Beta Labs"`. It takes no comparator, `min` or `max`.
 
+A `count` of a `text` does not count a control (a button, a link, a switch, a tab, a menu item, a label)
+whose label only contains the text: "Applied" is not counted in a "Mark applied" button, and is in a button
+called exactly that and in text outside a control (#307).
+
 `within` on a `count` counts inside each item: `{"kind": "count", "target":
 {"test_id": "posted"}, "within": {"role": "article"}, "min": 1, "max": 1}`
 holds when every element `within` matches has between `min` and `max` of

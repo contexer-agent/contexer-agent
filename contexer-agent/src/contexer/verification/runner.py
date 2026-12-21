@@ -1130,7 +1130,7 @@ class CheckRunner:
                 return await _count_within(page, exp)
             if exp.kind == "count":
                 assert exp.target is not None
-                count = await _locate(page, exp.target).count()
+                count = await _counted(page, exp.target)
                 ok = (exp.min is None or count >= exp.min) and (exp.max is None or count <= exp.max)
                 return ok, f"{count} matching"
             if exp.kind in ("visible", "hidden"):
@@ -1202,6 +1202,31 @@ async def _order(page: Page, exp: Expectation) -> tuple[bool, str]:
     return not problem, problem or f"{len(values)} in order"
 
 
+# The controls whose label is their name: a text that is only part of one is that control's label, not a text
+# of its own. Seen on a live run: "at most 0 x text Applied" could not pass beside a "Mark applied" button.
+_LABELLED = "button, a, summary, label, [role=button], [role=link], [role=switch], [role=tab], [role=menuitem], [role=checkbox]"
+_OWN_TEXT_JS = """(found, [text, labelled]) => {
+  const same = (s) => (s || "").replace(/\\s+/g, " ").trim().toLowerCase();
+  return found.filter((el) => {
+    const control = el.closest(labelled);
+    return !control || same(control.innerText) === same(text);
+  }).length;
+}"""
+
+
+async def _counted(scope: Page | PWLocator, target: Locator) -> int:
+    """How many elements ``target`` names in ``scope``, for a ``count``.
+
+    A ``text`` target does not count a control whose label only contains it ("Applied" in "Mark applied"):
+    that control is named by its whole label, as a role's name is matched (#298). A control called exactly
+    that, and text outside a control, count as before.
+    """
+    found = _locate(scope, target)
+    if not target.text:
+        return await found.count()
+    return int(await found.evaluate_all(_OWN_TEXT_JS, [target.text, _LABELLED]))
+
+
 async def _count_within(page: Page, exp: Expectation) -> tuple[bool, str]:
     """Whether the count of the target holds inside every element ``within`` matches, and which items it fails in."""
     assert exp.target is not None and exp.within is not None
@@ -1211,7 +1236,7 @@ async def _count_within(page: Page, exp: Expectation) -> tuple[bool, str]:
         return False, f"{_MISSING} to count in"  # nothing to look in proves nothing
     if total > MAX_WITHIN:
         return False, f"{total} items to count in, and at most {MAX_WITHIN} are looked at: name fewer with `within`"
-    counts = [await _locate(items.nth(i), exp.target).count() for i in range(total)]
+    counts = [await _counted(items.nth(i), exp.target) for i in range(total)]
     wrong = [i for i, n in enumerate(counts) if (exp.min is not None and n < exp.min) or (exp.max is not None and n > exp.max)]
     if not wrong:
         low, high = min(counts), max(counts)
