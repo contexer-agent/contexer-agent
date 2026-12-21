@@ -307,12 +307,14 @@ max_blocks = 3                           # times in a row it keeps the agent wor
 [review]                                 # what the review of a passing run may do; both are on by default
 dependency_lookup = true                 # ask npm or PyPI about each package the change adds (only its name is sent)
 prove_notes = true                       # a model writes a unit test for a review note, run with the project's
-                                         # test script; only a test that fails lets the note ask for a repair
+                                         # test script; only a test that fails lets the note ask for a repair.
+                                         # Also: one browser check drafted from one note, replayed once
 ```
 
 Set either to `false` to turn it off: with `dependency_lookup = false` no
 registry is asked, and with `prove_notes = false` the review's notes are
-advice only and no test a model wrote is run in the project.
+advice only, no test a model wrote is run in the project, and no browser
+check is drafted from a note.
 
 ### Apps behind a login
 
@@ -421,7 +423,7 @@ no-reports = "npx wrangler d1 execute DB --local --file tests/contexer/empty.sql
 | `checkpoint/` | Shadow-git snapshots and exact restores |
 | `graph/` | The run loop: implement → prove → repair → review, as a graph that can wait for a person, stop and resume |
 | `controller/` | What the loop is made of: scoring and keep-best, repeated-failure detection, the tamper guard, the prompts for the coding agent |
-| `crew/` | Contexer's own agents (Intent, Planner, Tester, Challenger, Triage, Diagnoser, Reviewer, Prover, Referee), their budget, and the marker that quotes untrusted text |
+| `crew/` | Contexer's own agents (Intent, Planner, Tester, Challenger, Triage, Diagnoser, Reviewer, Prover, Referee, Checker), their budget, and the marker that quotes untrusted text |
 | `browser/` | The browser the Tester uses, and the replay of what it found |
 | `intent/`, `skills/` | What was understood about a feature, and advice saved about operating the app: files in `.contexer/` |
 | `evidence/` | Run directories and the self-contained HTML report |

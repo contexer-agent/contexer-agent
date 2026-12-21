@@ -37,7 +37,7 @@ Call `submit` with `notes`. Write each note in this order: what a program can ch
 - `file` and `line`: a file the change touches, and the line as the file is now.
 - `quote`: that one line of code, copied word for word from the file or the diff. A line the change removed counts. A program looks for it within 5 lines of `line`, and a note above low whose quote it does not find is kept as low.
 - `case`: for wrong logic, one input, what the code does with it as you traced it, and what the goal says should happen. At most 300 characters.
-- `goal_says`: the sentence of the goal or of a check that states what should happen, copied word for word. Leave it empty when neither states it: a `high` note is then kept as `medium`, unless it is about security or a weakened test.
+- `goal_says`: the sentence of the goal, of a behaviour listed under it or of a check that states what should happen, copied word for word. Leave it empty when none states it: a `high` note is then kept as `medium`, unless it is about security or a weakened test.
 - `explanation`: what is wrong and why it matters, in one or two sentences, naming the function or the value. At most 500 characters: a longer one is sent back to you.
 - `convention`: for the category `convention` only, the line of the instruction file that the change breaks, copied word for word. A program keeps the note only when it finds that line in the file.
 - `category`: `security`, `tests`, `debug`, `logic`, `convention` or `other`.

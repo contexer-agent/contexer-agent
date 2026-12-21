@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 
 from contexer import __version__
 from contexer.agents.base import AgentTurn
-from contexer.crew.reviewer import DEFAULT_COMMAND_TIMEOUT, CommandRun, ReviewNote
+from contexer.crew.reviewer import DEFAULT_COMMAND_TIMEOUT, DISPUTED, CommandRun, ReviewNote
 from contexer.crew.triage import TriageDecision
 from contexer.evidence.test_report import AgentUsage
 from contexer.gate.models import FlakyPolicy, JudgedPolicy, RunResult
@@ -129,6 +129,9 @@ class RunOutcome(BaseModel):
     # command that did not finish or could not be run, a coding turn that was stopped at its time limit.
     # Every check was still proven; these say what was not.
     caveats: list[str] = Field(default_factory=list)
+    # The sentence of the goal the review of a run that succeeded disputes (crew/reviewer.py: disputing_note); ''
+    # when none. A model's word: `terminal` and the exit code are the checks', and unchanged by it (#314).
+    disputed: str = ""
     # Files the app can load that no snapshot holds (node_modules packages, env files, local databases) and that
     # changed during a coding turn (checkpoint/outside.py). The checks may rest on them, and the pull request
     # leaves them out: the reason says so, and the pull request is a draft.
@@ -171,6 +174,11 @@ class RunOutcome(BaseModel):
     # `check_pace` is that learned pause between checks, in seconds; 0 when none was learned.
     limit_waits: dict[str, float] = Field(default_factory=dict)
     check_pace: float = 0.0
+
+    @property
+    def dispute_line(self) -> str:
+        """``Checks passed; the review disputes: «the sentence»`` for a run that succeeded and is disputed; '' otherwise."""
+        return f"{DISPUTED}: «{self.disputed}»" if self.terminal == "succeeded" and self.disputed else ""
 
     @property
     def records_read(self) -> int:

@@ -133,6 +133,9 @@ class LoopState(_Always, total=False):
     # The notes that repair was asked for which stand on a test a model wrote: settled by the review after it.
     review_proofs: list[dict[str, Any]]
     review_passed: int | None
+    # The one note of the run a browser check was drafted for, with the check and what the replay saw
+    # (crew/review_check.py). Absent: none was. The review after the repair replays it and drafts no other.
+    review_check: dict[str, Any]
     # The attempt whose pass stands when a later one was undone.
     accepted: int | None
 

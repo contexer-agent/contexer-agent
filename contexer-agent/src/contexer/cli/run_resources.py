@@ -168,6 +168,7 @@ def _estimate(
         drafts_checks=drafts_checks,
         review=settings.review,
         prove=settings.prove_notes and (project is None or not test_script_refusal(project)),
+        check_notes=settings.prove_notes,  # the Checker needs no test script: it drafts a browser check
         plan=settings.plan,
         planner_steps=settings.agent_steps.get("planner", 12),
         diagnoser_steps=settings.agent_steps.get("diagnoser", 15),

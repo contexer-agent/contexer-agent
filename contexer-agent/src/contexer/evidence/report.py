@@ -343,6 +343,9 @@ def _agent_run_section(result: RunResult) -> str:
         label = f"{d.proven_count()} proven"
     if run.terminal == "succeeded" and run.caveats:
         cls = "warn"  # proven, and the reason under it says what was not finished: not the colour of "all is well"
+    if run.terminal == "succeeded" and run.disputed:
+        # The run's own review says a sentence of the goal is not met: a model's word, said before the count (#314).
+        label, cls = f"Checks passed; the review disputes: «{run.disputed}»", "warn"
     rows: list[str] = []
     for a in run.attempts:
         best = " <span class='pill pill-ok'>kept</span>" if a.n == run.best_attempt else ""

@@ -362,7 +362,22 @@ lists each note with who found it. For a note a model wrote, the table shows
 the line it quotes as Contexer found it in the file, and says whether a
 program checked it. A high note of a model's whose own test ran and passed
 is still listed, with "the test it wrote passed", and does not keep the pull
-request a draft. An earlier check that was already failing before
+request a draft. When such a high note quotes a sentence of the goal and
+nothing that ran answers it, the run is a disputed success: it still ends
+with exit code 0, because only a check that ran is proof, but the first
+line of the terminal summary and of the pull request is "Checks passed; the
+review disputes: «the sentence»", and `run.json`, `result.json` and the
+`--json` end event carry the sentence as `disputed`. For one such note in a
+run, a model also drafts one browser check from it, built only from
+elements the approved checks name, and Contexer replays it once on the
+delivered code. If it passes, the note is listed as "answered by a check
+that passed". If the browser refutes it, the coding agent gets the one
+review repair; when no round is left, or the check is refuted again, the run
+ends Needs human with exit code 2 and a draft pull request, and its last line
+names the sentence, says that a model drafted the check and nobody approved
+it, and shows the check. If it could not be run, nothing changes. The check
+is kept in `review-check.json` in the run folder and never added to the
+contract. `[review] prove_notes = false` turns the drafted check off. An earlier check that was already failing before
 the run does not count: it is listed in the pull request as not proven. So
 is one that fails when the earlier checks could not be replayed before the
 first turn ("Not judged"): nothing says whether this change broke it. The

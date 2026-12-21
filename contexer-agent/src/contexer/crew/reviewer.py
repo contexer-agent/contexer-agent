@@ -25,7 +25,12 @@ fail on an assertion (``crew/proofs.py``, ``prove_notes``), and a third
 call that can only say no (the Referee, ``referee_tests``) did not find
 that the goal leaves the test's expectation open. After the repair the same test is run
 again (``settle_proofs``): it is kept when it passes, and dropped otherwise.
-Nothing here can make a run pass or fail; the checks do that.
+A note on a page has no unit test. For one note that quotes a sentence of
+the goal a model drafts a browser check instead, and code replays it
+(``crew/review_check.py``). No note makes a run pass or fail: the approved
+checks do that, and a drafted check the browser refuted ends a run for a
+person, with the check shown. A high note nothing answered is said first
+at the end of a run that passed (``disputing_note``).
 """
 
 from __future__ import annotations
@@ -55,6 +60,7 @@ from contexer.crew.dependencies import Lookup, dependency_findings, registry_loo
 from contexer.crew.proofs import Proof
 from contexer.crew.quotes import NEAR_LINES, flat, found_at
 from contexer.crew.readtools import existing_files, project_tools
+from contexer.crew.review_check import REFUTED, ReviewCheck, repair_lines
 from contexer.crew.untrusted import untrusted
 from contexer.procutil import spawn_tree, without_agent_session
 
@@ -121,6 +127,11 @@ class ReviewNote(BaseModel):
     case: str = ""
     # Why code gave the note a lower severity than the model handed it in with; '' when it did not.
     lowered: str = ""
+    # For a model's note: the sentence it says states what should happen, kept only when code found it word for
+    # word in the goal, in a behaviour drafted from the goal or in an approved check (``_accepted``); '' otherwise.
+    goal_says: str = ""
+    # The browser check a model drafted from the note, and what code saw when it replayed it (crew/review_check.py).
+    check: ReviewCheck | None = None
     # A note that asks a person to read something, and the coding agent for nothing: it never starts a repair.
     for_person: bool = False
 
@@ -220,6 +231,12 @@ def found_by(note: ReviewNote) -> str:
     """
     if note.source != "reviewer":
         return "a program"
+    drafted = note.check.status if note.check is not None else ""
+    if drafted in REFUTED:
+        again = " again after the repair" if drafted == "still_refuted" else ""
+        return f"a model, and a browser check drafted from the note that a program replayed and saw refuted{again} (a model wrote the check; nobody approved it)"
+    if drafted == "fixed":
+        return "a model wrote the note and a browser check for it; a program saw the check refuted before the repair, and it passes after it"
     status = note.proof.status if note.proof is not None else "unrun"
     if status == "failed":
         return "a model, and a test it wrote that a program ran and saw fail"
@@ -243,6 +260,10 @@ def found_by(note: ReviewNote) -> str:
         )
     elif status == "broken":
         said.append("the test it wrote proved nothing" + (f", so {_UNCHECKED}" if high else ""))
+    elif drafted in ("not_run", "refused"):
+        assert note.check is not None
+        why = f" ({note.check.said})" if note.check.said else ""
+        said.append(f"the review's check could not be run{why}" + (f", so {_UNCHECKED}" if high else ""))
     elif high:
         said.append(_UNCHECKED)
     if note.lowered:
@@ -285,6 +306,40 @@ def holding_notes(notes: Sequence[ReviewNote]) -> list[ReviewNote]:
     not rewritten; ``found_by`` says what became of the note.
     """
     return [n for n in notes if n.severity == "high" and not contradicted(n)]
+
+
+# What a run whose checks passed says first when its own review holds that a sentence of the goal is not met.
+DISPUTED = "Checks passed; the review disputes"
+
+
+def disputing_note(notes: Sequence[ReviewNote]) -> ReviewNote | None:
+    """The model's note that disputes a success: high, quoting a sentence of the goal, and answered by nothing that ran.
+
+    On a real app (#314) every check passed, the Reviewer said in one sentence which part of the goal the code
+    does not do, it was right, and the run's first word was "Succeeded". A model's note is no proof, so it
+    changes no verdict and no exit code: the checks passed, and that is said. It changes what is said first,
+    because a person who reads one line must not read "all is well" when Contexer's own review says otherwise.
+
+    Not such a note: one code lowered (``_accepted``), one with no sentence of the goal behind it (a security
+    note holds the pull request, as before), one its own test did not support (``contradicted``), and one a
+    program stands behind (``backed``): that one is a fact, and is said as one.
+    """
+    for note in _ordered(notes):
+        if note.source == "reviewer" and note.severity == "high" and note.goal_says and not note.backed and not contradicted(note):
+            return note
+    return None
+
+
+def disputed(notes: Sequence[ReviewNote]) -> str:
+    """The sentence of the goal the review disputes, or '' (``disputing_note``)."""
+    note = disputing_note(notes)
+    return note.goal_says if note is not None else ""
+
+
+def dispute_line(notes: Sequence[ReviewNote]) -> str:
+    """``Checks passed; the review disputes: «the sentence»``, or '' when no note disputes the success."""
+    sentence = disputed(notes)
+    return f"{DISPUTED}: «{sentence}»" if sentence else ""
 
 
 def reviewer_prompt() -> str:
@@ -1297,8 +1352,8 @@ class _Note(BaseModel):
     goal_says: str = Field(
         "",
         description=(
-            "The sentence of the goal or of a check that states what should happen, copied word for word. Empty when "
-            "neither states it: a high note is then kept as medium, unless it is about security or a weakened test."
+            "The sentence of the goal, of a behaviour drafted from it or of a check that states what should happen, copied word for word. Empty when "
+            "none states it: a high note is then kept as medium, unless it is about security or a weakened test."
         ),
     )
     explanation: str = Field(
@@ -1354,6 +1409,7 @@ async def review(
     max_steps: int = DEFAULT_REVIEW_STEPS,
     on_command: OnCommand | None = None,
     commands_before: Sequence[CommandRun] = (),
+    behaviours: Sequence[str] = (),
 ) -> ReviewResult:
     """Review ``diff`` (the change from the baseline to the project as it is now in ``project_dir``).
 
@@ -1367,6 +1423,8 @@ async def review(
     ``on_command`` is told of each project command as it starts and ends (``run_commands``).
     ``commands_before`` is how the project's commands ended before the first turn: one that failed then
     and fails now is a low note, and asks for no repair (#281).
+    ``behaviours`` is what the Intent agent drafted from the goal (``intent/store.py: IntentSpec.behaviours``):
+    the Reviewer is shown them, so a sentence it quotes from them counts as one the goal states (#314).
     """
     result = ReviewResult()
     if not diff.strip():
@@ -1419,7 +1477,11 @@ async def review(
         result.status, result.error = "ok", ""
     if answer is not None:
         result.handed_in = len(answer.notes)
-        opinions = _accepted(answer.notes, files, result.notes, sources, project_dir=project_dir, texts=[intent, *checks])
+        # What a note, or a test, may quote as "the goal says": the goal as typed, the approved checks, and the
+        # behaviours drafted from the goal. On a real app the Reviewer quoted a behaviour, was right, and was
+        # lowered, because the behaviours were shown to it and were not in this list (#314).
+        stated = [intent, *checks, *behaviours]
+        opinions = _accepted(answer.notes, files, result.notes, sources, project_dir=project_dir, texts=stated)
         if prove and run_project_commands and not (budget is not None and budget.exhausted()):
             # A note is an opinion. A second call asks for a test for it, and code runs the test: the notes
             # whose test fails are facts now, and may cost a turn.
@@ -1437,7 +1499,7 @@ async def review(
                 result.tokens_cached += asked.tokens_cached
                 if asked.cost_usd is not None:
                     result.cost_usd = (result.cost_usd or 0.0) + asked.cost_usd
-                prove_notes(opinions, project_dir, [intent, *checks], min(command_timeout, proofs.PROOF_TIMEOUT))
+                prove_notes(opinions, project_dir, stated, min(command_timeout, proofs.PROOF_TIMEOUT))
                 # A test that failed is read once more, against the goal alone, before it may cost a turn.
                 read = await referee_tests(opinions, model, intent=intent, checks=checks, run_dir=run_dir, budget=budget, secrets=secrets)
                 if read is not None:
@@ -1737,8 +1799,9 @@ def _accepted(
       within ``NEAR_LINES`` of the line it names, or among the lines the change removed from that file.
       Otherwise it is low. The note then carries the line as the file has it, at the number code found it.
     * a ``high`` note about behaviour (any category but security and tests) is kept high only when the
-      sentence it gives is in the goal or in an approved check (``texts``), word for word. Otherwise it is
-      medium: a rule nobody asked for is not a reason to hold a pull request.
+      sentence it gives is in the goal, in a behaviour drafted from it or in an approved check (``texts``),
+      word for word. Otherwise it is medium: a rule nobody asked for is not a reason to hold a pull request.
+      The sentence code found is kept on the note (``goal_says``), whatever its severity.
 
     Neither rule makes a note true. They keep a claim about code that is not there, or about a goal nobody
     stated, from holding a pull request or being handed to the Prover. ``lowered`` says what code did.
@@ -1765,6 +1828,7 @@ def _accepted(
         if len(explanation) > MAX_EXPLANATION_CHARS:
             explanation = explanation[: MAX_EXPLANATION_CHARS - 3].rstrip() + "..."
         severity, lowered = note.severity, ""
+        goal_says = " ".join(note.goal_says.split()) if proofs.quoted_in(note.goal_says, texts) else ""
         if note.category == "convention":
             stated, said = stated_line(note.convention, sources)
             if not stated:
@@ -1776,7 +1840,7 @@ def _accepted(
             shown = "the line it quotes is not" if note.quote.strip() else "it quotes no line that is"
             lowered = f"handed in as {severity}, and {shown} in `{file}` {where}"
             severity = "low"
-        elif severity == "high" and note.category not in _NEEDS_NO_GOAL and not proofs.quoted_in(note.goal_says, texts):
+        elif severity == "high" and note.category not in _NEEDS_NO_GOAL and not goal_says:
             lowered = "handed in as high, and neither the goal nor a check states what it asks for"
             severity = "medium"
         seen.add(key)
@@ -1793,6 +1857,7 @@ def _accepted(
                 quote_removed=removed,
                 case=case if len(case) <= MAX_CASE_CHARS else case[: MAX_CASE_CHARS - 3].rstrip() + "...",
                 lowered=lowered,
+                goal_says=goal_says[: proofs.MAX_QUOTE_SHOWN],
             )
         )
     return accepted
@@ -1897,6 +1962,8 @@ def review_section(notes: Sequence[ReviewNote]) -> str:
                 "   The end of what the test printed:",
                 untrusted("command-output", note.evidence.strip()),
             ]
+        elif note.check is not None and note.check.status in REFUTED:
+            lines += repair_lines(note)  # said as it is: the claim and the check are a model's, what the browser saw is a fact
         elif note.evidence.strip():
             lines += ["   The end of what the command printed:", untrusted("command-output", note.evidence.strip())]
     return "\n".join(lines)
