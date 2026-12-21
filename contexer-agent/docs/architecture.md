@@ -218,6 +218,51 @@ be an ARIA role. Aliases: `selector`→`css`; `testid`, `testId`, `data-testid`
 →`heading`. A `role`+`name` target also matches a role element whose visible
 text contains the name; the first visible match is used (at most 20 scanned).
 
+A target may say what it is inside (#308): `{"role": "button", "name": "Mark
+applied", "within": {"role": "article", "name": "Card 2"}}`. `within` is
+another target, one level deep (a `within` in a `within` fails validation),
+and it names ONE element, in which the target is then looked for by the
+rules above. It is read on a step's target and on the target of every
+expectation that has one (`visible`, `hidden`, `checked`, `unchecked`,
+`text`, `value`, `attribute`, `css`, `order`). The line a person approves
+says it: `click button "Mark applied" in article "Card 2"`. How the one
+element is found (`verification/runner.py: _within`): an element a person
+can see that is called exactly that, then one that holds the name as whole
+words, then one that is in the page unseen; at each of these, one element is
+taken and several are refused, never chosen among.
+
+- None: a step waits for it as it waits for a target, then fails as blocked
+  with `no article "Card 9" on the page to look in`, and `missing_target`
+  and `near` are about the scope. An expectation fails with `<no matching
+  element>: no article ...`; `hidden` holds, because what is inside nothing
+  is absent, and its evidence says so.
+- Several: the step, or the expectation (`hidden` too), fails with `region
+  "Twin" matched 2 elements on the page; "within" has to name one`.
+- One: a target that matches several elements inside it uses the first, and
+  the evidence says `matched 2 elements in article "Card 5"; the first was
+  used`. A target missing from it is compared with what that element holds
+  (`near.py`): `no button "Archive" in article "Card 2"; closest in it: ...`.
+
+Where `within` is written: for a `count` it stays beside the target, where it
+means every element it matches (below); one written in a count's target is
+moved there. For every other kind, and for a step, one written beside the
+target is moved into the target. Given in both places it fails validation,
+so a contract holds it in one place and hashes one way. A contract with no
+`within` serialises and hashes as before (`exclude_none`).
+
+A key of a target that the language does not have (`exact`, `nth`, `inside`)
+fails validation by name, in a draft too: `"inside" is not a key of a
+target: its keys are ...`. Every other part of a draft still ignores a key
+it does not know. A target's keys say which element is meant, so one that is
+dropped changes what the check does: a live draft scoped every click to its
+card, the key was dropped, and the approved contract pressed the first of
+several identical buttons. A drafted check with such a key goes back to the
+Intent agent in its one round for checks that cannot be used, and is left
+out and named to the person (`dropped`) when it comes back the same; it is
+never kept with the key taken out. A contract file with one is refused when
+it is read, as before (`contract/keys.py`), `within` now being a key it
+knows. A key that is a note (`_comment`, `$schema`, `//`) is read past.
+
 **Steps**: `click`, `fill`, `press`, `select`, `check`, `uncheck`, `hover`,
 `wait`, `goto`, `accept_dialog`, `dismiss_dialog`, `request`, `upload`.
 Target required for click, fill, select, check, uncheck, hover, upload; value
@@ -304,8 +349,8 @@ broke it, by position and with the first 80 characters of their text:
 is one item, which is how a mark on one card is said: `"within": {"role":
 "listitem", "name": "Card A"}` (`tests/test_coverage_gaps.py` runs it
 with the badge and without). `by` and `direction` on
-another kind than `order`, and `within` on another kind than `count`, fail
-validation. Both retry like every other expectation, and what they saw is
+another kind than `order` fail validation; `within` on another kind than
+`count` is the target's own (above). Both retry like every other expectation, and what they saw is
 masked with the rest of the result.
 
 **Sign-in**: `login` unset follows the project (signed in when `[auth]`
