@@ -43,7 +43,7 @@ from contexer.config.project import (
 )
 from contexer.contract import Contract
 from contexer.contract.coverage import observes_nothing
-from contexer.contract.lint import contract_flags, flagged_lines
+from contexer.contract.lint import approval_flags, contract_flags, flagged_lines
 from contexer.contract.models import Unobservable, cannot_observe, unchecked_line, unobservable_line
 from contexer.controller.models import Attempt
 from contexer.controller.prompts import (
@@ -1316,6 +1316,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         outcome.best_attempt = best
         outcome.approved_hash = state.get("approved_hash") or ""
         outcome.unchecked = left_out
+        # What was flagged in the checks the run was built against, as the approval showed it (#312).
+        outcome.approved_flags = approval_flags(ctx.contract, state.get("drafted_seen")) if ctx.contract is not None else []
         outcome.unobservable = not_shown
         outcome.final = left
         if left is not None:

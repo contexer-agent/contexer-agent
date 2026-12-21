@@ -13,11 +13,15 @@ The contracts under ``tests/fixtures/drafted_contracts`` are those live drafts, 
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
 import pytest
+from typer.testing import CliRunner
 
+from contexer.cli import app as cli
+from contexer.cli import run_cli
 from contexer.contract import Contract
 from contexer.contract.filters import CANNOT_BOTH, HIDDEN_BY_FILTER, NOT_READ_ON
 from contexer.contract.gaps import NO_EMPTY_STATE, NOT_AFTER_RELOAD, NOT_CANCELLED, coverage_gaps, gap_flags
@@ -25,7 +29,8 @@ from contexer.contract.lint import approval_flags, check_flags, contract_flags, 
 from contexer.contract.sendback import ask_text, notes, settle
 from contexer.crew.intent import run_intent
 from contexer.verification.checks import Check
-from tests.fakes import ScriptedChatModel, submit
+from tests.fakes import AgentScript, ScriptedChatModel, submit
+from tests.loop_helpers import CONTRACT_ID, GOOD_JS, copy_todo
 
 DRAFTED = Path(__file__).parent / "fixtures" / "drafted_contracts"
 BENCH = Path(__file__).parent.parent / "bench" / "fixtures"
@@ -321,3 +326,30 @@ def test_the_drafting_models_are_told_when_expectations_are_read_and_what_proves
         assert "read after the last step" in plain
         assert "ends with it on" in plain and "one item gone and one still there" in plain
         assert "never act inside an item the filter hides" in plain
+
+
+# -- a run approved with --yes keeps what was flagged -------------------------------------------------------------
+
+
+def test_a_run_approved_with_yes_records_the_flags_it_was_approved_with(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``--yes`` reads no flag. What was flagged is in ``run.json``, so a later reader sees what the run was built against."""
+    project = copy_todo(tmp_path)
+    (project / ".contexer" / "contracts" / f"{CONTRACT_ID}.json").unlink()
+    turns = tmp_path / "turns.json"
+    turns.write_text(json.dumps([{"app.js": GOOD_JS}]), encoding="utf-8")
+    first = [_draft("star-while-filtered", WHILE_FILTERED), _draft("starred-only-empty", EMPTY)]
+    model = AgentScript(intent=[submit(behaviours=["A task can be starred"], checks=first), submit(checks=first)])
+    monkeypatch.delenv("CONTEXER_ENGINE", raising=False)
+    monkeypatch.setattr(run_cli, "compiler_llm", lambda *_a, **_k: None)
+    monkeypatch.setattr(run_cli, "crew_model", lambda *_a, **_k: model)
+
+    args = ["run", "--dir", str(project), "--agent", "scripted", GOAL, "--model", str(turns), "--yes", "--attempts", "1", "--no-review", "--no-plan"]
+    result = CliRunner().invoke(cli, args, env={"COLUMNS": "400"})
+    out = " ".join(re.sub(r"\x1b\[[0-9;]*m", "", result.output).split())
+
+    assert len(model.seen["intent"]) == 2  # the draft, and the one round the model answered with the same checks
+    assert CANNOT_BOTH in out and "Approved" in out and out.index(CANNOT_BOTH) < out.index("Approved"), result.output
+    runs = [p for p in (project / ".contexer" / "runs").iterdir() if (p / "run.json").is_file()]
+    run = json.loads((runs[0] / "run.json").read_text(encoding="utf-8"))
+    assert sorted(_which(run["approved_flags"])) == sorted([HIDDEN_BY_FILTER, CANNOT_BOTH, NOT_READ_ON])
+    assert any(flag.startswith("[star-while-filtered] step 4 acts inside") for flag in run["approved_flags"])
