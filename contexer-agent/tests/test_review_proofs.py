@@ -364,7 +364,8 @@ def test_the_estimate_counts_the_provers_calls_with_each_review() -> None:
 
     reviewed = estimate_run(rounds=0, has_model=True, drafts_checks=False, review=True, plan=False)
     unreviewed = estimate_run(rounds=0, has_model=True, drafts_checks=False, review=False, plan=False)
-    assert reviewed.model_calls - unreviewed.model_calls == 12 + 8 + 2  # the Reviewer's steps, the Prover's, the Referee's
+    # The Reviewer's steps, the Prover's, the Referee's, and the Checker's, which is asked once in a run (#314).
+    assert reviewed.model_calls - unreviewed.model_calls == 12 + 8 + 2 + 4
 
 
 def test_the_repair_is_given_the_test_and_told_where_it_will_be_run() -> None:

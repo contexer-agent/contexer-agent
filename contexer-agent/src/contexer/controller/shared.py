@@ -50,7 +50,7 @@ def write_run_evidence(project: Path, outcome: RunOutcome, run: RunDir) -> None:
         agents=[AgentRow(**usage.model_dump()) for usage in outcome.agents],
         intent_id=outcome.intent_id,
         corrections=list(outcome.corrections),
-        review=[ReviewRow(**note.model_dump(exclude={"evidence", "proof"}), found_by=found_by(note)) for note in outcome.review],
+        review=[ReviewRow(**note.model_dump(exclude={"evidence", "proof", "check"}), found_by=found_by(note)) for note in outcome.review],
         commands=[CommandRow(**ran.model_dump(exclude={"name"})) for ran in outcome.commands],
         caveats=list(outcome.caveats),
         disputed=outcome.disputed,

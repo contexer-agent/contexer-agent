@@ -25,7 +25,12 @@ fail on an assertion (``crew/proofs.py``, ``prove_notes``), and a third
 call that can only say no (the Referee, ``referee_tests``) did not find
 that the goal leaves the test's expectation open. After the repair the same test is run
 again (``settle_proofs``): it is kept when it passes, and dropped otherwise.
-Nothing here can make a run pass or fail; the checks do that.
+A note on a page has no unit test. For one note that quotes a sentence of
+the goal a model drafts a browser check instead, and code replays it
+(``crew/review_check.py``). No note makes a run pass or fail: the approved
+checks do that, and a drafted check the browser refuted ends a run for a
+person, with the check shown. A high note nothing answered is said first
+at the end of a run that passed (``disputing_note``).
 """
 
 from __future__ import annotations
@@ -55,6 +60,7 @@ from contexer.crew.dependencies import Lookup, dependency_findings, registry_loo
 from contexer.crew.proofs import Proof
 from contexer.crew.quotes import NEAR_LINES, flat, found_at
 from contexer.crew.readtools import existing_files, project_tools
+from contexer.crew.review_check import REFUTED, ReviewCheck, repair_lines
 from contexer.crew.untrusted import untrusted
 from contexer.procutil import spawn_tree, without_agent_session
 
@@ -124,6 +130,8 @@ class ReviewNote(BaseModel):
     # For a model's note: the sentence it says states what should happen, kept only when code found it word for
     # word in the goal, in a behaviour drafted from the goal or in an approved check (``_accepted``); '' otherwise.
     goal_says: str = ""
+    # The browser check a model drafted from the note, and what code saw when it replayed it (crew/review_check.py).
+    check: ReviewCheck | None = None
     # A note that asks a person to read something, and the coding agent for nothing: it never starts a repair.
     for_person: bool = False
 
@@ -223,6 +231,12 @@ def found_by(note: ReviewNote) -> str:
     """
     if note.source != "reviewer":
         return "a program"
+    drafted = note.check.status if note.check is not None else ""
+    if drafted in REFUTED:
+        again = " again after the repair" if drafted == "still_refuted" else ""
+        return f"a model, and a browser check drafted from the note that a program replayed and saw refuted{again} (a model wrote the check; nobody approved it)"
+    if drafted == "fixed":
+        return "a model wrote the note and a browser check for it; a program saw the check refuted before the repair, and it passes after it"
     status = note.proof.status if note.proof is not None else "unrun"
     if status == "failed":
         return "a model, and a test it wrote that a program ran and saw fail"
@@ -246,6 +260,10 @@ def found_by(note: ReviewNote) -> str:
         )
     elif status == "broken":
         said.append("the test it wrote proved nothing" + (f", so {_UNCHECKED}" if high else ""))
+    elif drafted in ("not_run", "refused"):
+        assert note.check is not None
+        why = f" ({note.check.said})" if note.check.said else ""
+        said.append(f"the review's check could not be run{why}" + (f", so {_UNCHECKED}" if high else ""))
     elif high:
         said.append(_UNCHECKED)
     if note.lowered:
@@ -1944,6 +1962,8 @@ def review_section(notes: Sequence[ReviewNote]) -> str:
                 "   The end of what the test printed:",
                 untrusted("command-output", note.evidence.strip()),
             ]
+        elif note.check is not None and note.check.status in REFUTED:
+            lines += repair_lines(note)  # said as it is: the claim and the check are a model's, what the browser saw is a fact
         elif note.evidence.strip():
             lines += ["   The end of what the command printed:", untrusted("command-output", note.evidence.strip())]
     return "\n".join(lines)

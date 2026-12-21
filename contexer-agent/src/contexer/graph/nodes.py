@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import json
 import re
 import time
 from collections.abc import Awaitable, Callable
@@ -72,6 +73,9 @@ from contexer.crew.planner import DEFAULT_MAX_STEPS as DEFAULT_PLANNER_STEPS
 from contexer.crew.planner import plan_task, task_brief_section
 from contexer.crew.proofs import PROOF_TIMEOUT
 from contexer.crew.proofs import write as write_proof
+from contexer.crew.review_check import DEFAULT_CHECKER_STEPS, prove_in_browser, record, refuted_line, replay_again
+from contexer.crew.review_check import FILE as REVIEW_CHECK_FILE
+from contexer.crew.review_check import FOLDER as REVIEW_CHECK_FOLDER
 from contexer.crew.reviewer import (
     DEFAULT_REVIEW_STEPS,
     CommandRun,
@@ -144,8 +148,8 @@ from contexer.graph.state import CARRIED_SCORE, UNSCORED, LoopState
 from contexer.graph.turn_events import TurnEvents
 from contexer.intent.store import IntentSpec
 from contexer.llm.chat import model_failed
-from contexer.verification.checks import DEV_SERVER_TIMEOUT_SCALE, RATE_LIMIT_WAIT
-from contexer.verification.models import CriterionResult, VerificationResult
+from contexer.verification.checks import DEV_SERVER_TIMEOUT_SCALE, RATE_LIMIT_WAIT, Check, CheckResult
+from contexer.verification.models import AcceptanceCriterion, CriterionResult, VerificationResult
 from contexer.verification.runner import CheckRunner, ReplayProgress
 from contexer.verification.verifier import Verifier
 
@@ -977,6 +981,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             if open_still:
                 ctx.event("strategy", f"{len(open_still)} test(s) a model wrote for the review's notes still fail after the repair; the note(s) stay open and the test(s) are dropped.")
             found.notes = [*found.notes, *settled]
+        # One note that quotes the goal and has no test is put to the browser, once in a run (#314).
+        updates.update(await _review_check(ctx, state, contract, found))
         if found.status != "scan_only":
             updates["agents"] = _used(state, "reviewer", found, _cost(ctx, found))
             if found.status != "ok":
@@ -1269,6 +1275,12 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         already_failing = " ".join(filter(None, [left.decision.stale_line(), left.decision.not_judged_line()])) if left is not None else ""
         if already_failing:
             reason = f"{reason.replace('Every check proven', 'Every other check proven', 1)} {already_failing}".strip()
+        # A browser saw a sentence of the goal not hold on the files that are handed over, with a check drafted
+        # from the review's note (crew/review_check.py). Something ran and was refuted, so the run does not end
+        # as succeeded; nobody approved that check, so it ends for a person to judge, with the check in the reason.
+        refuted = refuted_line([ReviewNote.model_validate(note) for note in state.get("review", [])])
+        if refuted and terminal == "succeeded":
+            terminal, reason = "needs_human", f"{reason} {refuted}".strip()
         # "Every check proven" is about the checks. What the goal states and no check expects is said next to it.
         left_out = [u.sentence for u in ctx.contract.still_unchecked()] if ctx.contract is not None else []
         if left_out and terminal == "succeeded":
@@ -1688,6 +1700,63 @@ def _job_prompt(ctx: RunContext, contract: Contract, state: LoopState, correctio
 def _contracts(ctx: RunContext) -> list[Contract]:
     return [_contract(ctx), *ctx.others]
 
+
+
+async def _review_check(ctx: RunContext, state: LoopState, contract: Contract, found: Any) -> dict[str, Any]:
+    """Put the review's one note that quotes the goal to the browser; what the state keeps of it (``review_check``).
+
+    ``found`` is the review's result, changed in place: the note carries its check and what the browser saw,
+    and the Checker's tokens are counted with the review's. The first review of a run that has such a note
+    drafts the check (``crew/review_check.py: prove_in_browser``). The review after the one repair replays
+    that same check and drafts none: refuted again, it stays a fact; passing, the note is answered. Off with
+    ``[review] prove_notes``, like the Prover.
+    """
+    model = ctx.model_for("reviewer")
+    if model is None or not (ctx.settings.prove_notes and prove_notes(ctx.project)):
+        return {}
+
+    async def replay(check: Check) -> CheckResult | None:
+        if ctx.app is None and _start_app(ctx, []) is not None:
+            return None
+        if ctx.app is None:
+            return None
+        folder = RunDir(run_id=f"{ctx.run.run_id}/{REVIEW_CHECK_FOLDER}", path=ctx.run.path / REVIEW_CHECK_FOLDER)
+        folder.path.mkdir(parents=True, exist_ok=True)
+        ctx.event("phase-quiet", "Replaying the check drafted from the review's note", actor="chromium")
+        runner = copy.copy(ctx.runner) if ctx.runner is not None else CheckRunner()
+        session = VerificationSession(ctx.project, folder, verifier=Verifier(llm_provider=None, runner=runner), config=ctx.config())
+        criterion = AcceptanceCriterion(id="review-check", description="Drafted from the review's note", verification_method="interactive_test", check=check)
+        one = Contract(id="review-check", goal=contract.goal, criteria=[criterion])
+        replayed = await session.verify(ctx.app, [one], require_approval=False, judged_policy=ctx.settings.judged_policy)
+        results = [r.check_result for outcome in replayed.contracts for r in (outcome.verification.criteria_results if outcome.verification else [])]
+        return results[0] if results else None
+
+    kept = state.get("review_check")
+    if kept is not None:
+        earlier = ReviewNote.model_validate(kept)
+        if earlier.check is None or earlier.check.status != "refuted":
+            return {}  # one note in a run: drafted and settled already
+        note = await replay_again(earlier, replay)
+        # The Reviewer may have said the same of the repaired code: the check's answer is the one that is kept.
+        found.notes = [n for n in found.notes if not (n.source == "reviewer" and n.goal_says == note.goal_says and n.proof is None)]
+        found.notes = [*found.notes, note]
+    else:
+        approved = [(c.id, c.description, c.check) for c in contract.criteria if c.check is not None]
+        note, ran = await prove_in_browser(
+            found.notes, model, replay, goal=quoted_goal(contract.goal, contract.origin), approved=approved, project_dir=ctx.project,
+            run_dir=ctx.run.path, budget=ctx.budget, secrets=ctx.secrets(), max_steps=_steps(ctx, "checker", DEFAULT_CHECKER_STEPS),
+        )  # fmt: skip
+        if ran is not None:
+            found.steps, found.tokens_in, found.tokens_out = found.steps + ran.steps, found.tokens_in + ran.tokens_in, found.tokens_out + ran.tokens_out
+            found.tokens_cached += ran.tokens_cached
+            if ran.cost_usd is not None:
+                found.cost_usd = (found.cost_usd or 0.0) + ran.cost_usd
+        if note is None:
+            return {}
+    assert note.check is not None
+    write_whole(ctx.run.path / REVIEW_CHECK_FILE, json.dumps(record(note), indent=2, ensure_ascii=False))
+    ctx.event("strategy", f"The check drafted from the review's note {note.check.summary()}.")
+    return {"review_check": note.model_dump(mode="json")}
 
 
 def _crew(ctx: RunContext, agent: str) -> dict[str, Any]:

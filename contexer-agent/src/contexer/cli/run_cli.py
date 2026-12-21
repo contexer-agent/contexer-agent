@@ -1230,6 +1230,11 @@ def _render(
         rows.append(("Review" if index == 0 else " ", text))
     if len(outcome.review) > 4:
         rows.append((" ", f"[dim]and {len(outcome.review) - 4} more in the report[/]"))
+    # The browser check a model drafted from a note, and what became of it: shown, so a person can judge it (#314).
+    for note in outcome.review:
+        if note.check is not None:
+            rows.append(("Review's check", f"[yellow]{escape(note.check.summary())}[/]"))
+            rows += [(" ", f"[dim]{escape(' '.join(line.split()))}[/]") for line in note.check.lines()]
     rows.append(("Report", escape(term.path(Path(outcome.run_dir, "report.html")))))
     spend = coding_spend(outcome)
     rows.append(("Took", term.duration(outcome.duration_seconds) + (f" · {spend}" if spend else "")))
