@@ -815,6 +815,12 @@ and a drafted check that names data the project lacks is sent back once.
   created items get unique names that include the criterion id; cover edge
   cases (repeat, toggle back, edit one of many, form rules), each with
   `no_errors`; omit `check` only for criteria a browser cannot decide.
+  Expectations are read after the last step, so a filter is proved by a
+  check that ends with it on over a list with one item gone and one still
+  there, and no step acts inside an item while a filter hides it (#312).
+  The Intent agent's prompt says the same. What code reads in a draft
+  for these shapes, and sends back once, is in section 9 ("Checks no
+  correct app can pass").
 - **Attempts**: at most 2, each capped at 180 s. The first asks for JSON mode,
   the second does not. The better attempt by executable coverage is kept,
   stopping once at least 50% of criteria are executable. A 429 or rate limit
@@ -1420,7 +1426,10 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   said of too much), a check presses a control and then its opposite
   for the same item ("Hide A" then "Unhide A", `add`/`remove`,
   `archive`/`restore`, `enable`/`disable`, a box checked and
-  unchecked), and no check has a `goto` after that. Pressing one button
+  unchecked; and, from the names the contract itself uses, a name
+  under `undo`, `remove` or `delete`: "Mark applied" and "Undo
+  applied", "Pin" and "Remove pin", only where the rest of the name
+  has one other verb, #312), and no check has a `goto` after that. Pressing one button
   twice is not an undo: it may add two. *Off again*: a control that is
   a toggle by its role (`switch`), its name (a word `only` or `toggle`)
   or the goal's word for it (`'Show hidden' toggle`, `filter`,
@@ -1435,6 +1444,53 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   Each is a `flag:` line after the last check that begins `across
   these checks`. They are not counted in `N checks are flagged`, which
   counts checks. The contracts of the eight benchmark apps get none.
+  A fifth is *a control that cancels* (#312; a seeded "Cancel saves
+  the typed text" passed green): a name the goal uses that begins
+  `Cancel`, `Close`, `Dismiss` or `Discard`, where some check types
+  into a field and no check types, presses it and expects the typed
+  text `hidden` (or counted as none).
+- **Checks no correct app can pass, and a filter nothing reads, are
+  flagged** (#312, `contract/filters.py`). Seen in three live drafts in
+  a row; in one the repair loop changed a correct filter until the
+  check passed. A *filter* is a checkbox, switch, button, radio or tab
+  whose name has the word `only`, or that the goal says `shows just`
+  or `shows only` something (also `lists`, `displays`, `keeps`,
+  `leaves`). *Two checks that cannot both pass*: the steps of one are
+  the first steps of the other, compared with each check's own data
+  tag taken out (a word of what it types that is its id or a slug of
+  three parts or more), it expects an element `hidden` or counted as
+  none there, and the other's next step acts on or inside that
+  element. The line names both and begins `across these checks`.
+  *A step inside an item the filter hides*: one check, no sibling: a
+  step acts `within` an item while a filter the check turned on is
+  still on, and no earlier step of that check did anything inside the
+  item that was not taken back. It is said only where a control the
+  check presses is named like what the filter keeps ("Star" and
+  "Starred only", "Add note" and "With notes only"; for a filter
+  without `only` in its name, the words the goal says it shows): an
+  "Active only" keeps what an item is before anything is pressed and
+  is left alone. That one is a flag of the check and counts in `N
+  checks are flagged`. *Nothing read while it is on*:
+  expectations are read after the last step, so a filter some check
+  turns on needs a check that ends with it on and expects one element
+  gone and another there; without one the line names the checks that
+  turn it off again. Limits: a filter the goal describes in other
+  words is not seen; an item touched earlier for another reason counts
+  as given the property; a check that names its own starting `data`
+  is never flagged for acting inside an item; a step on the item
+  itself is left to the replay; after a `goto` no filter is taken to
+  be on. All three go back to the drafting model in the one round
+  above. A check that cannot pass cannot be mended with the same
+  steps, so `settle` takes it back with other steps when that leaves
+  fewer such findings, no more flags and gaps, and no fewer
+  expectations that read an element; and a new check that cannot pass
+  together with one of the draft is not taken (the round added exactly
+  that in a live run). The rules run again on what is kept: what is
+  still flagged is shown at the approval, and the run's `run.json`
+  keeps it as `approved_flags`, also under `--yes`
+  (`contract/lint.py: approval_flags`). The contracts of the eight
+  benchmark apps get none (`tests/test_contradictory_checks.py`, which
+  also holds the four live drafts).
 - **A check that cannot fail is flagged.** Code reads every check
   (`contract/lint.py: check_flags`) for three shapes. It only reads back
   what its own last `fill` or `select` on that control gave. Its steps
@@ -1464,8 +1520,9 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   The prompts also say what a draft left out in a live run (#299): for a
   change of state, a check for the way back and one that an item the
   steps did not touch stayed as it was; where the goal says a state is
-  kept, a check after each kind of change; for a filter, a change while
-  it is on and the state with nothing that matches; an assumption that
+  kept, a check after each kind of change; for a filter, a check that
+  ends with it on (one item gone, one still there; #312) and the state
+  with nothing that matches; an assumption that
   changes what a page shows becomes a check or a question; and nothing
   that was already true before the steps ran is expected. They name the
   shapes as things to do: the change to two items in one check; change,
