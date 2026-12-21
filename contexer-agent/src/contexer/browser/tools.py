@@ -53,7 +53,7 @@ from contexer.verification.checks import (
     redact,
 )
 from contexer.verification.routes import Route, install_routes
-from contexer.verification.runner import CheckRunner, any_visible, describe_failed_action, locate, short_error
+from contexer.verification.runner import CheckRunner, any_visible, describe_failed_action, locate_in_scope, short_error
 
 if TYPE_CHECKING:
     from langchain_core.tools import BaseTool
@@ -68,7 +68,7 @@ _IGNORED_REQUESTS = ("/favicon.ico",)
 ResetCommand = Callable[[], Awaitable[str | None]]
 
 
-class Target(BaseModel):
+class Scope(BaseModel):
     """How to find an element. Use exactly one of role, text, label, placeholder, test_id, css."""
 
     model_config = ConfigDict(extra="allow")
@@ -80,6 +80,15 @@ class Target(BaseModel):
     placeholder: str | None = Field(None, description="Placeholder of a form field.")
     test_id: str | None = Field(None, description="The element's data-testid.")
     css: str | None = Field(None, description="A CSS selector. Last resort.")
+
+
+class Target(Scope):
+    """How to find an element. Use exactly one of role, text, label, placeholder, test_id, css."""
+
+    # Not a Target itself: a scope is one level deep, and a tool schema that refers to itself is refused by some providers.
+    within: Scope | None = Field(
+        None, description="The ONE element this is inside, as another target, when the control repeats on every item (a card, a row)."
+    )
 
 
 # A model that sends a target as text gets an error it can act on, not a schema dump.
@@ -438,7 +447,7 @@ class BrowserSession:
         if step.target is None:
             return self._mask(f"Error: could not {step.describe()}: {short_error(exc)}")
         try:
-            target = locate(page, step.target)
+            target = await locate_in_scope(page, step.target)
             if not await any_visible(target, await target.count()):
                 ui = await capture_ui_snapshot(page)
                 return self._mask(
@@ -553,7 +562,7 @@ class BrowserSession:
 
     async def _is_password(self, page: Page, locator: Locator) -> bool:
         try:
-            kind = await locate(page, locator).first.get_attribute("type", timeout=500)
+            kind = await (await locate_in_scope(page, locator)).first.get_attribute("type", timeout=500)
         except Exception:
             return False
         return (kind or "").lower() == "password"

@@ -204,6 +204,7 @@ def named_targets(contract: Contract) -> list[Locator]:
 
 def _targets(check: Check) -> list[Locator]:
     found = [s.target for s in check.steps] + [t for e in check.expect for t in (e.target, e.within)]
+    found += [t.within for t in found if t is not None]  # the element a target is inside is named too (#308)
     return [t for t in found if t is not None]
 
 

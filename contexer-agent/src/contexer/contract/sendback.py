@@ -49,6 +49,7 @@ class Note:
 def _others(drafts: Sequence[Drafted]) -> list[Locator]:
     found = [s.target for _id, _d, check in drafts for s in check.steps]
     found += [t for _id, _d, check in drafts for e in check.expect for t in (e.target, e.within)]
+    found += [t.within for t in found if t is not None]
     return [t for t in found if t is not None and t.role and t.name]
 
 

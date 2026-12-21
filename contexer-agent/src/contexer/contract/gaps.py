@@ -65,7 +65,7 @@ class _Press:
 
     @property
     def item(self) -> str:
-        return self.name.partition(" ")[2]
+        return _verb_item(self.target)[1]
 
     @property
     def said(self) -> str:
@@ -74,6 +74,18 @@ class _Press:
 
 def _folded(text: str) -> str:
     return " ".join(text.lower().split())
+
+
+def _verb_item(target: Locator) -> tuple[str, str]:
+    """The verb and the item of what ``target`` names: ("hide", "card a") for "Hide Card A".
+
+    A control that is the same on every item names its item by what it is ``within`` (#308): "Hide" within
+    the article "Card A" is ("hide", "in card a"), so the same button in two cards is two items.
+    """
+    verb, _, item = _folded(target.name or target.text or target.label or "").partition(" ")
+    scope = target.within
+    inside = _folded((scope.name or scope.text or scope.label or scope.test_id or "") if scope is not None else "")
+    return verb, " ".join(part for part in (item, f"in {inside}" if inside else "") if part)
 
 
 def _presses(check: Check) -> list[_Press]:
@@ -137,10 +149,9 @@ def _not_after_reload(goal: str, checks: Sequence[tuple[str, Check]]) -> Gap | N
 def _families(checks: Sequence[tuple[str, Check]], seen: str | None) -> dict[tuple[str, str], set[str]]:
     """The items each verb is offered for: (role, verb) -> the rest of each name, from the checks and the page read."""
     found: dict[tuple[str, str], set[str]] = {}
-    named = [(t.role, t.name) for _id, check in checks for t in _targets(check) if t.role and t.name]
-    named += [(role, name.replace('\\"', '"')) for role, name in _TREE_LINE.findall(seen or "")]
-    for role, name in named:
-        verb, _, item = _folded(name or "").partition(" ")
+    named = [(t.role, *_verb_item(t)) for _id, check in checks for t in _targets(check) if t.role and t.name]
+    named += [(role, *_folded(name.replace('\\"', '"')).partition(" ")[::2]) for role, name in _TREE_LINE.findall(seen or "")]
+    for role, verb, item in named:
         if verb and item:
             found.setdefault((role or "", verb), set()).add(item)
     return found
@@ -148,6 +159,7 @@ def _families(checks: Sequence[tuple[str, Check]], seen: str | None) -> dict[tup
 
 def _targets(check: Check) -> list[Locator]:
     found = [s.target for s in check.steps] + [t for e in check.expect for t in (e.target, e.within)]
+    found += [t.within for t in found if t is not None]  # the element a target is inside is named too (#308)
     return [t for t in found if t is not None]
 
 
@@ -173,7 +185,7 @@ def _paired_verbs(checks: Sequence[tuple[str, Check]]) -> dict[str, str]:
     for _id, check in checks:
         for target in _targets(check):
             if target.role and target.name:
-                verb, _, item = _folded(target.name).partition(" ")
+                verb, item = _verb_item(target)
                 items.setdefault(verb, set()).add(item)
     found: dict[str, str] = {}
     for verb, of_verb in items.items():

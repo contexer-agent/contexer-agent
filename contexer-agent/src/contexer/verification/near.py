@@ -31,6 +31,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 NOTHING_CLOSE = "nothing on the page is close"
+NOTHING_CLOSE_INSIDE = "nothing in it is close"
 MAX_CANDIDATES = 3
 # How much of one name from the page is shown.
 MAX_NAME_CHARS = 60
@@ -46,7 +47,7 @@ _PHRASE = {"name": '"{}"', "label": 'labelled "{}"', "placeholder": 'with placeh
 
 # The elements a check could have meant: controls, links, headings, anything named or given a test id, and
 # anything that holds text of its own. No value of any field is read: what was typed is not evidence here.
-_SCAN_JS = """(limit) => {
+_SCAN_JS = """([limit, root]) => {
   const cut = (s) => (s || "").replace(/\\s+/g, " ").trim().slice(0, 200);
   const roleOf = (el) => {
     const given = (el.getAttribute("role") || "").trim().toLowerCase();
@@ -76,7 +77,8 @@ _SCAN_JS = """(limit) => {
     return style.visibility !== "hidden" && style.display !== "none";
   };
   const out = [];
-  for (const el of document.body ? document.body.querySelectorAll("*") : []) {
+  const within = root || document.body;
+  for (const el of within ? within.querySelectorAll("*") : []) {
     if (out.length >= limit) break;
     const tag = el.tagName.toLowerCase();
     if (tag === "script" || tag === "style" || tag === "noscript" || tag === "template") continue;
@@ -99,13 +101,18 @@ _SCAN_JS = """(limit) => {
 }"""
 
 
-async def describe_missing(page: Page, target: Locator) -> str:
+async def describe_missing(page: Page, target: Locator, scope: PWLocator | None = None) -> str:
     """One line for a target that is not on ``page``: what was looked for and the closest things there.
 
+    ``scope`` is the element the target is ``within``, when it has one and the page has that element: then
+    only what is inside it is compared, because another item's control is not what this item has (#308).
     '' when the page could not be read or the target is a selector: then nothing is claimed.
     """
     try:
-        found = await page.evaluate(_SCAN_JS, MAX_ELEMENTS)
+        if scope is None:
+            found = await page.evaluate(_SCAN_JS, [MAX_ELEMENTS, None])
+        else:
+            found = await scope.evaluate(f"(el, limit) => ({_SCAN_JS})([limit, el])", MAX_ELEMENTS, timeout=500)
     except Exception as exc:  # noqa: BLE001 - the page closed or navigated: the failure is reported without this line
         logger.debug("The page could not be read for near matches: %s", exc)
         return ""
@@ -197,6 +204,8 @@ def not_found(target: Locator, elements: Sequence[Mapping[str, Any]]) -> str:
         return ""  # a selector names nothing a person reads, so nothing on the page can be compared with it
     near = closest(target, elements)
     looked_for = " ".join(target.describe().split())[: 2 * MAX_NAME_CHARS]  # the check's own words, not the page's
+    if target.within is not None:  # ``elements`` are then what the element it is within holds
+        return f"no {looked_for}; " + (f"closest in it: {', '.join(near)}" if near else NOTHING_CLOSE_INSIDE)
     return f"no {looked_for} on the page; " + (f"closest: {', '.join(near)}" if near else NOTHING_CLOSE)
 
 
