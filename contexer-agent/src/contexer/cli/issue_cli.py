@@ -363,7 +363,8 @@ def build(
             raise typer.Exit(code=outcome.exit_code)
         if outcome.terminal not in ("tampered", "cancelled"):
             try:
-                handoff = hand_off(plan, outcome, contract, issue=number)
+                # A run in which no check passed is still handed over here: the draft is what the issue is told about (#310).
+                handoff = hand_off(plan, outcome, contract, issue=number, unproven_allowed=True)
             except HandoffError as exc:
                 handoff_error = str(exc)
         live.finish(*_result_headline(outcome, handoff, handoff_error))

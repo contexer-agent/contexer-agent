@@ -264,6 +264,32 @@ def _own_work_names(named: list[str]) -> tuple[str, str, str]:
     return _listed(named), "was" if one else "were", "it" if one else "them"
 
 
+def own_checks(outcome: RunOutcome, contract: Contract) -> tuple[int, int]:
+    """How many of the goal's own checks passed in the state the run kept, and how many it has (#310).
+
+    Read from the run's final result, which is the replay of the attempt whose files were kept. Only a check
+    that ran in a browser and passed counts: one that could not be checked did not pass, and a model's opinion
+    proves nothing. The checks of earlier contracts are not this goal's. A run that left no result for the
+    contract (the app never started, the agent stopped) has passed none of the contract's checks.
+    """
+    final = _final(outcome)
+    for held in final.contracts if final is not None else []:
+        if held.contract.id == contract.id and held.verification is not None and held.verification.criteria_results:
+            rows = held.verification.criteria_results
+            return sum(1 for row in rows if row.verdict == "verified" and row.proven), len(rows)
+    return 0, len(contract.criteria)
+
+
+def nothing_passed(outcome: RunOutcome, contract: Contract) -> bool:
+    """Whether the run did not succeed and none of the goal's own checks passed: a command asks before that is published."""
+    return outcome.terminal != "succeeded" and own_checks(outcome, contract)[0] == 0
+
+
+def _none_passed(total: int) -> str:
+    """``none of this goal's 3 checks passed``."""
+    return f"none of this goal's {total} checks passed" if total != 1 else "this goal's one check did not pass"
+
+
 def hand_off(
     plan: HandoffPlan,
     outcome: RunOutcome,
@@ -273,6 +299,7 @@ def hand_off(
     client_factory: Callable[[str, str], GitHubClient] | None = None,
     screenshots: bool = False,
     own_work_allowed: bool = False,
+    unproven_allowed: bool = False,
 ) -> Handoff | None:
     """Commit the run's changes to a new branch, push it and open a pull request. None if nothing changed.
 
@@ -292,6 +319,11 @@ def hand_off(
     local branch and not pushed, unless ``own_work_allowed``: only a person at a terminal says that (#305).
     The untracked files the commit leaves behind and seems to need are named (``left_behind.py``): the checks
     were replayed in the working folder, not on a clean checkout of the commit, which is not done here.
+
+    A run in which none of the goal's own checks passed (``nothing_passed``) is committed on the local branch
+    and not pushed, unless ``unproven_allowed``: a person at a terminal, a flag, or the issue flow, where the
+    draft is what the issue is told about (#310). Nobody asked for a pull request of code that fails all of
+    its own checks, and a push to a public repository is not taken back.
     """
     if not outcome.changed_files:
         return None
@@ -436,6 +468,13 @@ def hand_off(
             note + f"Not pushed: the change adds what looks like a secret ({where}). The work is committed on the local "
             f"branch {branch}. Remove the secret (and revoke it if it is real), amend the commit, then push it yourself.",
         )  # fmt: skip
+    if nothing_passed(outcome, contract) and not unproven_allowed:
+        # Seen on a real project: --pr --yes opened a draft on a public repository for code that failed all three of its checks.
+        said = f"Not pushed: {_none_passed(own_checks(outcome, contract)[1])}. The work is committed on the local branch {branch}."
+        how = f"`git push -u {plan.remote} {branch}` and open the pull request yourself, or run again."
+        if not _REMOTE_NAME.fullmatch(plan.remote):  # the command is given as it is to be typed, so every name in it is checked
+            said, how = f"{said} Push the branch and open the pull request yourself, or run again.", ""
+        return Handoff(branch, commit, False, None, False, True, note + said, remote_fix=how)
     pushed = _to_remote(plan, *quiet, "push", "--quiet", "--set-upstream", plan.remote, branch, timeout=180)
     if pushed is None:
         return Handoff(
@@ -450,7 +489,7 @@ def hand_off(
             outcome, contract, issue=issue, intent=_intent(plan.project, outcome), screenshots=shown, ci_files=ci_files,
             left_behind=[_in_project(p, prefix) for p in behind],
         )  # fmt: skip
-        return _title(outcome, contract), text
+        return _pull_title(outcome, contract), text
 
     token = github_token()
     if token is None:
@@ -768,7 +807,7 @@ def publish_patch(
     compare = _compare(client.resolve(), plan.base, branch)  # the name the repository has now (#300)
     try:
         pull = client.open_pull(
-            title=_title(outcome, shown),
+            title=_pull_title(outcome, shown),
             head=branch,
             base=plan.base,
             body=pull_request_body(outcome, shown, issue=issue, intent=intent, ci_files=ci_files),
@@ -996,7 +1035,7 @@ def pull_request_body(
             "so what was proven cannot be listed here."
         )
     else:
-        lines.append(f"⚠️ **Not done yet:** {_md(outcome.reason)}")
+        lines += _not_done_lines(outcome, contract)
     if contract.approval is not None and approved_automatically(contract.approval.by):
         unseen = contract.approval.by == AUTOMATIC_APPROVAL_UNSEEN
         lines += [
@@ -1076,6 +1115,31 @@ def pull_request_body(
         "in Chromium against the app as changed here, and the contract's checks replay on later pull requests.",
     ]
     return "\n".join(lines) + "\n"
+
+
+def _not_done_lines(outcome: RunOutcome, contract: Contract) -> list[str]:
+    """The top of the text for a run that did not succeed: one sentence with the count, then what the run said, folded (#310).
+
+    Seen on a real project: the text began with about 2,000 characters of raw failure text. The sentence says
+    how many of the goal's own checks did not pass (``own_checks``) and which attempt was kept when the run
+    had more than one. With no check to count, the reason is the sentence, as it always was.
+    """
+    passed, total = own_checks(outcome, contract)
+    if total == 0:
+        return [f"⚠️ **Not done yet:** {_md(outcome.reason)}"]
+    if passed == 0:
+        said = _none_passed(total)
+    elif passed == total:
+        said = f"this goal's {total} checks passed, and the run did not end as succeeded" if total != 1 else "this goal's one check passed, and the run did not end as succeeded"
+    else:
+        said = f"{total - passed} of this goal's {total} checks did not pass"
+    kept, attempts = outcome.best_attempt, len(outcome.attempts)
+    if kept is not None and attempts > 1 and 1 <= kept <= attempts:
+        said += f" (attempt {kept} of {attempts} kept)"
+    lines = [f"⚠️ **Not done yet:** {said}."]
+    if outcome.reason.strip():
+        lines += ["", "<details>", "<summary>What the run said</summary>", "", _md(outcome.reason), "", "</details>"]
+    return lines
 
 
 def _left_behind_lines(paths: Sequence[str]) -> list[str]:
@@ -1257,6 +1321,21 @@ def _title(outcome: RunOutcome, contract: Contract, limit: int = 100) -> str:
     """The goal's first line, shortened and then made plain: a goal that says "closes #12" closes nothing."""
     title = contract.goal.strip().splitlines()[0].strip() if contract.goal.strip() else contract.id
     return _plain(_shorten(title, limit))
+
+
+def _pull_title(outcome: RunOutcome, contract: Contract, limit: int = 100) -> str:
+    """The pull request's title. For a run that did not succeed it starts with what failed (#310).
+
+    ``[2 of 3 checks failing] Users can…``, inside the same limit: a title that is the goal alone reads as
+    done in a list of pull requests. A run that succeeded keeps the goal as its title. The commit's subject
+    is the goal either way (``_commit_message``).
+    """
+    if outcome.terminal == "succeeded":
+        return _title(outcome, contract, limit)
+    passed, total = own_checks(outcome, contract)
+    failing = total - passed
+    mark = f"[{failing} of {total} check{'' if total == 1 else 's'} failing] " if failing else "[not done] "
+    return mark + _title(outcome, contract, limit - len(mark))
 
 
 def _shorten(text: str, limit: int) -> str:
