@@ -1115,6 +1115,40 @@ in both cases. Where a second coding model is set (`escalate_model`) the
 count is of one model's attempts and is not made before the switch, so
 the stronger model still gets the turns it was set aside for.
 
+**A check no correct page can pass** (#250, #312; `graph/doubt.py`,
+`crew/checkfacts.py`). Seen on three live runs: a drafted check turned a
+"Starred only" filter on and then pressed a button inside an item the
+filter had just hidden, and a sibling check expected that item hidden.
+The Diagnoser answered "the code" each time, its leads told the coding
+agent to change the product, and on one project the correct filter was
+removed, every check passed and the run said Succeeded. Code now reads
+three facts from the checks' steps, with no model: a step acts inside an
+item right after a control whose name has the word "only" was turned on,
+and no earlier step did anything to that item (`hidden_by_only`); another
+check of the contract ends where that step begins and expects the item
+hidden, or none of its kind (`sibling_hidden`); another check has the same
+steps and expects hidden what this one expects visible (`contradicts`).
+Two checks are compared with each one's own id taken out of its names,
+because drafted data is prefixed with it. A fact is the failure
+(`checkfacts.suspected`) only when the replay stopped at that very step
+because the page did not have the item, and for `hidden_by_only` the
+item's name is nowhere in what the page offered; a check that passed
+before the change is never doubted. Such a failure is set aside: the
+repair prompt names it and does not show it, the Diagnoser is told of it
+and not asked to explain it, and a lead that names the check, its item or
+its filter is not passed to the coding agent (`diagnoser.py: lead_names`).
+The other failures get their repair turns as before. When every failure
+that is left is a doubted one, `score` ends the run as `needs_human` with
+"the check may be one no correct page can pass", the fact, and what to do
+(correct the check, `contexer contract approve ID`). Nothing is passed,
+failed or dropped by this: the check is replayed as before, and if a later
+attempt makes it pass the run can succeed, with a caveat that says a rule
+doubted it and that the change is to be read. Limits: a filter named
+"... only" that should show an untouched item ("Active only") and wrongly
+hides it stops the run for a person instead of a repair; a lead that says
+the same in other words is not caught; nothing compares a diff with the
+goal's sentences.
+
 **Terminal states**: `succeeded`, `failed_checks`, `needs_human` (only
 unverified checks, or the app did not start, after the last round),
 `budget_exhausted`, `timed_out`, `tampered`, `agent_error`, `app_error`,
@@ -2727,6 +2761,11 @@ flowchart LR
   with the same signatures (above). It never passes a run and never drops a check: the
   check is replayed as before and decides, and a repair that makes it pass still
   passes (`tests/test_same_failure_again.py`).
+  The task also holds what code read from the checks themselves (`crew/checkfacts.py`,
+  #250): up to three other checks of the contract that begin with the same steps as a
+  failing one (14 lines of each, 200 characters a line), a sentence where the steps of
+  two checks contradict, and the failures a rule set aside ("Set aside by a rule"),
+  which it is not asked to explain. The goal is in the task as before.
   In a run, each lead is kept in the state (`leads`), and the next
   diagnosis is shown every earlier lead with the files the attempt after it changed
   and the checks that then passed, broke or kept failing (`graph/facts.py: _tried`);
