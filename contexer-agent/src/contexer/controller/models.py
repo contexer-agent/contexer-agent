@@ -174,6 +174,9 @@ class RunOutcome(BaseModel):
     # `check_pace` is that learned pause between checks, in seconds; 0 when none was learned.
     limit_waits: dict[str, float] = Field(default_factory=dict)
     check_pace: float = 0.0
+    # Checks a rule doubted during the run, by their steps alone (graph/doubt.py): "contract/check" -> the fact.
+    # No coding turn was spent on one, and none was passed or dropped for it. Empty: none, or an older run.json.
+    doubted_checks: dict[str, str] = Field(default_factory=dict)
 
     @property
     def dispute_line(self) -> str:

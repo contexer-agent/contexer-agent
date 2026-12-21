@@ -15,6 +15,7 @@ from contexer.config.project import AuthSettings
 from contexer.contract import Contract
 from contexer.controller.models import Attempt
 from contexer.controller.shared import sig_label, signatures
+from contexer.crew.checkfacts import check_facts, siblings, suspected
 from contexer.crew.diagnoser import Failure, Tried
 from contexer.crew.reviewer import CommandRun, command_caveats
 from contexer.crew.session_cost import SessionCost
@@ -389,12 +390,16 @@ def _failures(result: RunResult, goal: str = "") -> list[Failure]:
     Each is named as the run names it, and one that passed before the change (``decision.regressions``)
     says which attempt broke it: the coding agent's prompt says both, and the Diagnoser was not told (#250).
     ``goal`` is the id of the contract being built: a check of any other is marked as an earlier one (#304).
+    Each also carries what code read from the checks themselves (``crew/checkfacts.py``): its siblings, the
+    sentences their steps give, and the one that is this failure, if any. A check that passed before the
+    change is never that: a page did pass it.
     """
     failures: list[Failure] = []
     stale = set(result.decision.set_aside)  # failing before the run, or not judged: not this change's to repair
     regressions = result.decision.regressions
     for outcome in result.contracts:
         checks = {c.id: c for c in outcome.contract.criteria}
+        others = {c.id: c.check for c in outcome.contract.criteria if c.check is not None}
         for r in outcome.verification.criteria_results if outcome.verification else []:
             criterion = checks.get(r.criterion_id)
             if not r.proven or r.verdict == "verified" or r.check_result is None or criterion is None or criterion.check is None:
@@ -402,6 +407,8 @@ def _failures(result: RunResult, goal: str = "") -> list[Failure]:
             label = f"{outcome.contract.id}/{r.criterion_id}"
             if label in stale or r.check_result.limited:  # the app's rate limit, or signed out: no cause in the code to look for
                 continue
+            read = check_facts(r.criterion_id, criterion.check, others)
+            hit = suspected(read, r.check_result) if label not in regressions else None
             failures.append(
                 Failure(
                     title=criterion.description,
@@ -410,6 +417,10 @@ def _failures(result: RunResult, goal: str = "") -> list[Failure]:
                     label=label,
                     broken_in=regressions.get(label),
                     earlier=bool(goal) and outcome.contract.id != goal,
+                    siblings=siblings(r.criterion_id, criterion.check, others),
+                    facts=[fact.line for fact in read],
+                    suspect=hit.line if hit is not None else "",
+                    suspect_names=[r.criterion_id, *hit.names] if hit is not None else [],
                 )
             )
     return failures
@@ -428,21 +439,47 @@ SAME_FAILURE_LIMIT = 3
 DOUBTED_CHECK_LIMIT = 2
 
 
-def same_failure_run(attempts: Sequence[Attempt]) -> int:
-    """How many attempts in a row, the latest among them, failed in exactly the same way.
+def same_failure_runs(attempts: Sequence[Attempt]) -> dict[str, int]:
+    """For each failure of the latest attempt: how many attempts in a row, the latest among them, failed in that way.
 
-    The same way: the same signatures (``controller/shared.py: signatures``), so the same checks, the same
-    failed expectations and the same values. 0 when the latest has none (it passed, or the app did not run).
-    A repair that changed no file is no second try of anything, so the count ends before it.
+    Counted for each check on its own (#250): seen live, attempt 1 had six failures and attempts 2 and 3 the
+    same one, and a count of whole attempts that failed alike never reached three. The same way: the same
+    signature (``controller/shared.py: signatures``), so the same check, the same failed expectations and the
+    same values. A repair that changed no file is no second try of anything, so a count ends before it.
     """
-    if not attempts or not attempts[-1].signatures:
-        return 0
-    seen = 1
-    for earlier, later in zip(reversed(attempts[:-1]), reversed(attempts[1:]), strict=True):
-        if not later.changed_files or earlier.signatures != attempts[-1].signatures:
-            break
-        seen += 1
-    return seen
+    if not attempts:
+        return {}
+    runs: dict[str, int] = {}
+    for signature in attempts[-1].signatures:
+        seen = 1
+        for earlier, later in zip(reversed(attempts[:-1]), reversed(attempts[1:]), strict=True):
+            if not later.changed_files or signature not in earlier.signatures:
+                break
+            seen += 1
+        runs[signature] = seen
+    return runs
+
+
+def same_failure_run(attempts: Sequence[Attempt]) -> int:
+    """How many attempts in a row, the latest among them, every failure of the latest attempt was seen in.
+
+    0 when the latest has none (it passed, or the app did not run). A failure that is new in the latest
+    attempt makes this 1: there is something a repair has not been tried on yet.
+    """
+    return min(same_failure_runs(attempts).values(), default=0)
+
+
+def repeated_line(attempts: Sequence[Attempt]) -> str:
+    """What a run that ends at its attempt limit says of a check that failed in exactly the same way twice or more; '' with none."""
+    runs = {sig_label(s): seen for s, seen in same_failure_runs(attempts).items() if seen >= 2}
+    if not runs:
+        return ""
+    names = sorted(runs)
+    more = f" (and {len(names) - 2} more)" if len(names) > 2 else ""
+    return (
+        f"{', '.join(names[:2])}{more} failed in exactly the same way in the last {min(runs.values())} attempts, though the code "
+        "changed in between: the check may be one no page can pass, or the cause is outside the code."
+    )
 
 
 def _named(failures: Sequence[Failure]) -> str:

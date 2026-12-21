@@ -110,12 +110,60 @@ def test_how_often_the_latest_failure_was_seen_in_a_row() -> None:
     assert facts.same_failure_run([_attempt(1, same)]) == 1
     assert facts.same_failure_run([_attempt(1, same), _attempt(2, same), _attempt(3, same)]) == 3
     assert facts.same_failure_run([_attempt(1, ["todo/count#other"]), _attempt(2, same), _attempt(3, same)]) == 2
-    assert facts.same_failure_run([_attempt(1, same), _attempt(2, [*same, "todo/add#abc"]), _attempt(3, same)]) == 1
+    # Counted for each check on its own (#250): another check that failed in between does not start the count again,
+    # and one that is new in the latest attempt has not been repaired yet.
+    assert facts.same_failure_run([_attempt(1, same), _attempt(2, [*same, "todo/add#abc"]), _attempt(3, same)]) == 3
+    assert facts.same_failure_run([_attempt(1, same), _attempt(2, same), _attempt(3, [*same, "todo/add#abc"])]) == 1
     # A repair that changed no file is not a second try of anything.
     assert facts.same_failure_run([_attempt(1, same), _attempt(2, same), _attempt(3, same, changed=False)]) == 1
     assert facts.same_failure_run([_attempt(1, same), _attempt(2, same, changed=False), _attempt(3, same)]) == 2
     # No signature: the app did not run, or nothing that counts failed. Nothing repeats.
     assert facts.same_failure_run([_attempt(1, []), _attempt(2, [])]) == 0
+
+
+# -- a failure that repeats is counted for each check ---------------------------------------------------------------
+
+
+def test_a_repeat_is_counted_for_each_check_on_its_own() -> None:
+    """The live run: attempt 1 had six failures, attempts 2 and 3 the same one, and the count of whole attempts was 2."""
+    one = "todo/star-while-filtered#5a87730b15"
+    six = [one, *(f"todo/other-{n}#abc" for n in range(5))]
+    attempts = [_attempt(1, six), _attempt(2, [one]), _attempt(3, [one])]
+
+    assert facts.same_failure_runs(attempts) == {one: 3}
+    assert facts.same_failure_run(attempts) == 3
+    # A failure that is new in the latest attempt has not had its repair yet: the run goes on.
+    assert facts.same_failure_run([_attempt(1, [one]), _attempt(2, [one]), _attempt(3, [one, "todo/new#abc"])]) == 1
+    assert facts.same_failure_runs([_attempt(1, [one]), _attempt(2, [one]), _attempt(3, [one, "todo/new#abc"])]) == {one: 3, "todo/new#abc": 1}
+    assert facts.same_failure_runs([_attempt(1, [one]), _attempt(2, ["todo/star-while-filtered#different"])]) == {"todo/star-while-filtered#different": 1}
+    assert facts.same_failure_runs([_attempt(1, [one]), _attempt(2, [one], changed=False)]) == {one: 1}
+    assert facts.same_failure_runs([]) == {}
+
+    assert "todo/star-while-filtered failed in exactly the same way in the last 3 attempts" in facts.repeated_line(attempts)
+    assert "the check may be one no page can pass" in facts.repeated_line(attempts)
+    assert facts.repeated_line(attempts[:1]) == ""
+
+
+NO_DELETE = COUNT_BUG_JS.replace("  tasks.splice(index, 1);\n  render();", "  render();")
+
+
+async def test_more_failures_in_the_first_attempt_do_not_hide_a_check_that_fails_the_same_way_three_times(project: Path) -> None:
+    assert NO_DELETE != COUNT_BUG_JS
+    agent = RecordingAgent([{"app.js": NO_DELETE}, {"app.js": COUNT_BUG_JS + "\n// 2\n"}, {"app.js": COUNT_BUG_JS + "\n// 3\n"}, {"app.js": GOOD_JS}])
+    outcome = await _run(project, agent, rounds=4).run(contract(project))
+
+    assert len(outcome.attempts[0].signatures) > 1 and len(outcome.attempts[1].signatures) == 1
+    assert len(agent.prompts) == 3 and outcome.terminal == "needs_human", outcome.reason
+    assert "the same failure three times" in outcome.reason and "todo-basics/complete-decrements" in outcome.reason
+
+
+async def test_the_ending_at_the_attempt_limit_says_which_check_failed_the_same_way_twice(project: Path) -> None:
+    agent = RecordingAgent([{"app.js": NO_DELETE}, {"app.js": COUNT_BUG_JS + "\n// 2\n"}, {"app.js": COUNT_BUG_JS + "\n// 3\n"}])
+    outcome = await _run(project, agent, rounds=2).run(contract(project))
+
+    assert outcome.terminal == "failed_checks" and "Not all checks passed after 2 repair round(s)" in outcome.reason
+    assert "todo-basics/complete-decrements failed in exactly the same way in the last 3 attempts" in outcome.reason
+    assert "the check may be one no page can pass, or the cause is outside the code" in outcome.reason
 
 
 # -- the Diagnoser's fourth answer: the check ----------------------------------------------------------------

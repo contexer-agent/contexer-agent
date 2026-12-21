@@ -66,7 +66,7 @@ from contexer.controller.shared import (
     write_run_evidence,
 )
 from contexer.crew.diagnoser import DEFAULT_MAX_STEPS as DEFAULT_DIAGNOSER_STEPS
-from contexer.crew.diagnoser import brief_section, diagnose, doubt_line, tried_for_fresh_session
+from contexer.crew.diagnoser import brief_section, diagnose, doubt_line, lead_names, tried_for_fresh_session
 from contexer.crew.intent import DEFAULT_MAX_STEPS as DEFAULT_INTENT_STEPS
 from contexer.crew.intent import run_intent
 from contexer.crew.planner import DEFAULT_MAX_STEPS as DEFAULT_PLANNER_STEPS
@@ -108,6 +108,7 @@ from contexer.gate.session import SIGN_IN_TRIES, VerificationSession
 from contexer.graph.baseline_reuse import baseline_key, find_reusable, keep_for_reuse
 from contexer.graph.context import CutOffTurn, RunContext
 from contexer.graph.cut_off import TurnSession, continue_turn, continued_prompt, forget_turn, say_put_back
+from contexer.graph.doubt import agent_doubt_lines, only_doubted, rule_doubt_line, set_aside, turn_doubts, with_doubts
 from contexer.graph.endings import _outcome
 from contexer.graph.facts import (
     BASELINE_DIR,
@@ -136,6 +137,7 @@ from contexer.graph.facts import (
     no_baseline_why,
     no_check_ran,
     only_not_checked,
+    repeated_line,
     retry_after,
     same_failure_line,
     session_cost,
@@ -555,6 +557,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 "first_call": turn.first_call or told.calls.first,
                 "last_call": turn.last_call or told.calls.last,
                 "records_read": max(turn.records_read, told.records_read),
+                # What it said that doubts a check, while it worked and at the end (#250): shown, never a verdict.
+                "doubts": turn_doubts(told.doubts, Masker(ctx.secrets()).text(turn.summary)),
             }
         )
         if turn.records_read:
@@ -878,16 +882,24 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             # Contexer's own sign-in failed on a change that did not touch it: nothing for a coding agent to fix (#286).
             ctx.event("strategy", no_sign_in)
             updates.update(terminal="needs_human", reason=no_sign_in)
+        elif usable and (doubt := only_doubted((ctx.result(best) if reverted_from is not None else None) or result)):
+            # Every failure left is one a comparison of the checks' steps doubts: no coding turn is spent on a
+            # check no correct page can pass, and no lead about it is asked for (#250, #312). Code, not a model.
+            ctx.event("strategy", f"No further coding turn: {doubt}")
+            updates.update(terminal="needs_human", reason=f"Stopped after attempt {n}, with no further coding turn: {doubt}")
         elif n > ctx.settings.max_repair_rounds:
             # The files that are left are the kept attempt's, so what is said of the failure is what its replay
             # saw, and which attempt that is (#309: attempt 3's evidence was quoted for attempt 1's code).
             left = (ctx.result(best) if best is not None and best != n else None) or result
             only_unverified = left.decision.refuted == 0 and left.decision.outcome == "needs_action"
             which = f" ({kept_words(best, n)})" if best is not None and n > 1 else ""
+            # A check that failed in exactly the same way twice or more is said to be in doubt here too (#250).
+            again = repeated_line([a for a in attempts if a.n >= (state.get("escalated_at") or 0)])
             updates.update(
                 terminal="needs_human" if only_unverified or state.get("app_error") else "failed_checks",
                 reason=f"Not all checks passed after {ctx.settings.max_repair_rounds} repair round(s){which}. "
-                + "; ".join(left.decision.reasons[:3]),
+                + "; ".join(left.decision.reasons[:3])
+                + (f" {again}" if again else ""),
             )
         elif n > 1 and attempt.changed_files and reverted_from is None and (unseen := never_seen(result, repeated)):
             # The element is on the page and the turn changed files: no third turn is spent on it (#284).
@@ -906,6 +918,11 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             # coding model that was set still gets its turns: the count is of one model's attempts, and it is not
             # made while that model waits.
             updates.update(terminal="needs_human", reason=f"Stopped after attempt {n}, with no further coding turn: {repeating}")
+        if usable:
+            # Kept for the end of the run, whatever it ends as: a doubted check that passes later is said too.
+            doubted = with_doubts(state.get("doubted") or {}, result, n)
+            if doubted:
+                updates["doubted"] = doubted
         return updates
 
     # -- review: the diff of a passing attempt is read before the run ends --------------------------
@@ -1160,9 +1177,15 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         shown = (ctx.result(best) if reverted_from is not None else None) or result
         app_error = state.get("app_error")
         tried = _tried(state)
+        # A failure that is a fact about the check itself is set aside (doubt.py): the coding agent is not shown
+        # it, the Diagnoser is not asked to explain it, and a lead about it is not passed on (#250, #312).
+        failures = _failures(shown, contract.id)
+        aside = set_aside(failures)
+        failures = [failure for failure in failures if not failure.suspect]
         prompt = repair_prompt(
             contract,
             shown,
+            doubted={failure.label: failure.suspect for failure in aside},
             repeated=state.get("repeats", {}).get(str(n), []),
             reverted_from=reverted_from,
             app_error=app_error,
@@ -1174,7 +1197,6 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             start=ctx.app_start(),
         )
         updates: dict[str, Any] = {"replay_passed": None}
-        failures = _failures(shown, contract.id)
         diagnoser_model = ctx.model_for("diagnoser")
         if diagnoser_model is not None and failures and not app_error and not (ctx.budget is not None and ctx.budget.exhausted()):
             ctx.event("phase-quiet", "Reading the code for the cause", **_crew(ctx, "diagnoser"))
@@ -1194,8 +1216,14 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 baseline_ran=(state.get("baseline") or {}).get("ran"),
                 not_judged=shown.decision.not_judged,
                 changed_files=ctx.shadow.changed_paths(state["snapshots"]["0"], state["current"]),
+                set_aside=aside,
             )
             updates["agents"] = _used(state, "diagnoser", found, _cost(ctx, found))
+            about = lead_names(found.brief, aside)
+            if about:
+                # Refused in code, whatever the lead says: it is about a check no coding turn is spent on.
+                ctx.event("strategy", f"The Diagnoser's lead was about {about}, a check a rule set aside for a person; it was not passed to the coding agent.")
+                found.brief = None
             if found.status != "ok":
                 ctx.event("strategy", f"The Diagnoser did not finish ({found.error or found.status}); the repair prompt holds what the browser saw, without a cause.")
             replayed = ""
@@ -1297,6 +1325,15 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             caveats.append(outside)
         elif outside:
             reason = f"{reason} {outside}".strip()
+        # What code and the coding agent doubted, beside the result and on a success too (#250, #312). Lines to
+        # read: the verdict above was made without them, and stays.
+        doubted = state.get("doubted") or {}
+        doubts = [rule_doubt_line(doubted, succeeded=terminal == "succeeded", reason=reason), *agent_doubt_lines(attempts)]
+        doubts = [line for line in doubts if line] if terminal != "tampered" else []
+        if terminal == "succeeded":
+            caveats += doubts
+        elif doubts:
+            reason = f"{reason} {' '.join(doubts)}".strip()
         if caveats:
             reason = f"{reason} {' '.join(caveats)}".strip()
         # The Diagnoser's last lead doubted the check: a person reads that beside the failure. It is a model's
@@ -1331,6 +1368,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         outcome.outside_changes = list(state.get("outside_changes", []))
         outcome.best_attempt = best
         outcome.approved_hash = state.get("approved_hash") or ""
+        outcome.doubted_checks = {label: str(seen.get("fact") or "") for label, seen in doubted.items()}
         outcome.unchecked = left_out
         # What was flagged in the checks the run was built against, as the approval showed it (#312).
         outcome.approved_flags = approval_flags(ctx.contract, state.get("drafted_seen")) if ctx.contract is not None else []

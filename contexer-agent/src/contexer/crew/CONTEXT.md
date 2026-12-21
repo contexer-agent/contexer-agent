@@ -7,7 +7,7 @@ Contexer's own model-driven agents and the code that bounds them. Group: Agents
 
 | File | What it holds |
 | --- | --- |
-| `base.py` | `run_agent`, `AgentSpec`: the one loop every agent runs in, with hard limits |
+| `base.py` | `run_agent`, `AgentSpec`: the one loop every agent runs in, hard limits |
 | `budget.py`, `estimate.py` | `Budget` (run-wide spend, asked before each call); `estimate_run` (ceilings before a run) |
 | `untrusted.py` | `untrusted`, `quoted_goal`: wrap text from the app as data |
 | `transcript.py` | `Masker`, `Transcript`, `Trace`: secret masking and `agents/<name>.jsonl` |
@@ -16,11 +16,12 @@ Contexer's own model-driven agents and the code that bounds them. Group: Agents
 | `reviewer.py`, `proofs.py`, `review_check.py` | Reviewer (prescan, scripts, diff agent); a model's test or browser check, run by code |
 | `quotes.py` | `found_at`: the line a note quotes, found in the file by code |
 | `diagnoser.py`, `triage.py` | Diagnoser (fix prompt naming the cause); Triage (next move from `legal_moves`) |
-| `session_cost.py` | `session_choice`: continue the session or start fresh, by cost |
+| `checkfacts.py` | `check_facts`: what a check's steps and its siblings' say |
+| `session_cost.py` | `session_choice`: continue or start fresh, by cost |
 | `readtools.py` | `project_tools`: `read_file` and `grep`, shared by Diagnoser, Planner, Reviewer and Prover |
 | `context_sources.py`, `dependencies.py` | Issue, instruction-file and intent context; package-registry lookups |
 
-Prompts are in `prompts/`, one file per agent.
+Prompts: `prompts/`, one per agent.
 
 ## Inputs
 
@@ -41,8 +42,8 @@ Prompts are in `prompts/`, one file per agent.
 - Text from the app, an issue or a diff goes into a prompt through `untrusted.py`; secrets through the masker.
 - A new tool goes into the tool audit in `docs/architecture.md`.
 - A cap on an answer is said in its field's description; a filter the model can act on is `AgentSpec.check` too.
-- `__init__.py` loads its names when first asked for: importing `base.py` there makes the MCP server and the
-  stop hook load LangChain, which they never use (`tests/test_import_weight.py`).
+- `__init__.py` loads its names when first asked for, so the MCP server and the stop hook never load LangChain
+  (`tests/test_import_weight.py`).
 
 ## Tests
 
