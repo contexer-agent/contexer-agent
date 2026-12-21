@@ -20,7 +20,7 @@ from collections.abc import Callable, Iterable
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
 from contexer.verification.uploads import upload_value
 
@@ -65,13 +65,24 @@ _LOCATOR_KEY_ALIASES = {
 }
 
 LOCATOR_STRATEGIES = ("role", "text", "label", "placeholder", "test_id", "css")
+# How a key that is a note begins: "_comment", "$schema", "//". Such a key is nobody's misspelling.
+NOTE_KEYS = ("_", "$", "//")
 MAX_WAIT_MS = 10_000
 
 
 class Locator(BaseModel):
-    """How to find an element: exactly one strategy (``name`` refines ``role``)."""
+    """How to find an element: exactly one strategy (``name`` refines ``role``), and what it is inside.
+
+    ``within`` is another locator, one level deep: the one element this one is looked for in (#308). A key
+    this model does not have is refused, by name. It used to be ignored, and a target says which element is
+    meant: a draft that scoped every click to its card was approved, and replayed, without the scope.
+    """
 
     model_config = ConfigDict(extra="ignore", coerce_numbers_to_str=True)
+
+    # How the page spells the name, when its words sit in neighbouring elements: found by the replay, never
+    # written to a contract and no part of what is approved (#313).
+    _spelled: re.Pattern[str] | None = PrivateAttr(default=None)
 
     role: str | None = None
     name: str | None = None
@@ -80,6 +91,7 @@ class Locator(BaseModel):
     placeholder: str | None = None
     test_id: str | None = None
     css: str | None = None
+    within: Locator | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -87,6 +99,12 @@ class Locator(BaseModel):
         if not isinstance(data, dict):
             return data
         normalized = {_LOCATOR_KEY_ALIASES.get(k, k): v for k, v in data.items()}
+        unknown = [str(k) for k in normalized if k not in cls.model_fields and not str(k).startswith(NOTE_KEYS)]
+        if unknown:
+            raise ValueError(
+                f'"{unknown[0]}" is not a key of a target: its keys are {", ".join(cls.model_fields)}. '
+                'To say which of several elements is meant, name the one it is inside with "within"'
+            )
         role = normalized.get("role")
         if isinstance(role, str):
             role = role.strip().lower()
@@ -102,9 +120,18 @@ class Locator(BaseModel):
             raise ValueError("'name' is only valid together with 'role'")
         if self.role and self.role not in ARIA_ROLES:
             raise ValueError(f"unknown ARIA role '{self.role}'")
+        if self.within is not None and self.within.within is not None:
+            raise ValueError("'within' is one level deep: the element a target is inside has no 'within' of its own")
         return self
 
     def describe(self) -> str:
+        """``button "Mark applied" in article "Card 2"``: what is looked for and, with ``within``, where."""
+        if self.within is None:
+            return self.alone()
+        return f"{self.alone()} in {self.within.alone().removeprefix('any ')}"
+
+    def alone(self) -> str:
+        """What is looked for, without where."""
         if self.role:
             return f'{self.role} "{self.name}"' if self.name else f"any {self.role}"
         if self.text:
@@ -156,6 +183,22 @@ class Step(BaseModel):
     action: StepAction
     target: Locator | None = None
     value: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _within_is_the_target_s(cls, data: Any) -> Any:
+        """``within`` beside the target is read as the target's own: what a model meant is not dropped (#308)."""
+        if not isinstance(data, dict) or data.get("within") is None:
+            return data
+        rest = {k: v for k, v in data.items() if k != "within"}
+        target = rest.get("target")
+        if isinstance(target, Locator):
+            target = target.model_dump(exclude_none=True)
+        if not isinstance(target, dict):
+            raise ValueError("'within' says where the target is: this step has no target")
+        if target.get("within") is not None:
+            raise ValueError("'within' is given twice: say it once, in the target")
+        return {**rest, "target": {**target, "within": data["within"]}}
 
     @model_validator(mode="after")
     def _validate_shape(self) -> Step:
@@ -238,7 +281,10 @@ class Expectation(BaseModel):
     # `attribute`, that attribute of each element is read in place of its text.
     by: OrderBy | None = None
     direction: OrderDirection | None = None
-    # `count` only: the count is taken inside every element this matches, and must hold in each of them.
+    # `count` only: the count is taken inside every element this matches, and must hold in each of them. For
+    # every other kind, where the target is belongs to the target (`Locator.within`: the ONE element it is
+    # in), and a `within` written here is moved there. A count's is kept here and nowhere else: one written in
+    # its target is moved here (#308).
     within: Locator | None = None
 
     @model_validator(mode="before")
@@ -266,13 +312,15 @@ class Expectation(BaseModel):
             and data.get("matches") is None
         ):
             wanted = str(data.get("equals", "true")).strip().lower()
-            return {"kind": "checked" if wanted in _TRUTHY else "unchecked", "target": data.get("target")}
+            state = {"kind": "checked" if wanted in _TRUTHY else "unchecked", "target": data.get("target")}
+            return {**state, "within": data["within"]} if data.get("within") is not None else state
         return data
 
     @model_validator(mode="after")
     def _validate_shape(self) -> Expectation:
         if self.kind in _NEEDS_TARGET and self.target is None:
             raise ValueError(f"'{self.kind}' expectation needs a target")
+        self._one_place_for_within()
         if self.kind == "attribute" and not self.attribute:
             raise ValueError("'attribute' expectation needs an attribute name")
         if self.kind == "css" and not self.css_property:
@@ -286,8 +334,6 @@ class Expectation(BaseModel):
                 raise ValueError("'count' expectation needs min or max")
             if self.min is not None and self.max is not None and self.min > self.max:
                 raise ValueError("'count' min is greater than max")
-        elif self.within is not None:
-            raise ValueError(f"'within' belongs to 'count': a '{self.kind}' expectation has no use for it")
         if self.kind == "order":
             if self.has_comparator:
                 raise ValueError("'order' takes no equals, contains, matches or changed: it compares the items with each other")
@@ -303,6 +349,21 @@ class Expectation(BaseModel):
             except re.error as exc:
                 raise ValueError(f"invalid regex {self.matches!r}: {exc}") from exc
         return self
+
+    def _one_place_for_within(self) -> None:
+        """A count's ``within`` is its own, every other kind's is its target's; given in both places it is refused."""
+        inner = self.target.within if self.target is not None else None
+        if self.within is not None and inner is not None:
+            raise ValueError("'within' is given twice: beside the target and in it. Say it once")
+        if self.within is not None and self.within.within is not None:
+            raise ValueError("'within' is one level deep: the element a target is inside has no 'within' of its own")
+        if self.kind == "count":
+            if self.target is not None and inner is not None:
+                self.within, self.target = inner, self.target.model_copy(update={"within": None})
+        elif self.within is not None:
+            if self.target is None:
+                raise ValueError(f"'within' says where the target is: a '{self.kind}' expectation has no target")
+            self.target, self.within = self.target.model_copy(update={"within": self.within}), None
 
     @property
     def has_comparator(self) -> bool:
@@ -346,7 +407,7 @@ class Expectation(BaseModel):
             else:
                 bound = f"at most {self.max}"
             if self.within is not None:
-                return f"{bound} × {target} in each {self.within.describe().removeprefix('any ')}"
+                return f"{bound} × {target} in each {self.within.alone().removeprefix('any ')}"
             return f"{bound} × {target}"
         if self.kind == "order":
             read = f'attribute "{self.attribute}" of {target}' if self.attribute else target
@@ -400,7 +461,7 @@ def count_option(name: str) -> str:
     return json.dumps({"kind": "count", "target": {"role": "option", "name": name}, "min": 1}, ensure_ascii=False)
 
 
-_WORD_CHAR = "A-Za-z0-9"
+WORD_CHAR = "A-Za-z0-9"
 
 
 def whole_words(name: str) -> re.Pattern[str]:
@@ -414,8 +475,8 @@ def whole_words(name: str) -> re.Pattern[str]:
     """
     parts = name.split()
     body = r"\s+".join(re.escape(part) for part in parts)
-    before = rf"(?<![{_WORD_CHAR}])" if parts and re.match(rf"[{_WORD_CHAR}]", parts[0]) else ""
-    after = rf"(?![{_WORD_CHAR}])" if parts and re.search(rf"[{_WORD_CHAR}]$", parts[-1]) else ""
+    before = rf"(?<![{WORD_CHAR}])" if parts and re.match(rf"[{WORD_CHAR}]", parts[0]) else ""
+    after = rf"(?![{WORD_CHAR}])" if parts and re.search(rf"[{WORD_CHAR}]$", parts[-1]) else ""
     return re.compile(f"{before}{body}{after}", re.IGNORECASE)
 
 

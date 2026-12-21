@@ -66,6 +66,10 @@ refused, and `--resume --pr` asks for the checks to be approved again.
 
 ### Added
 
+- **The hand-over names the files the checks need that are not in git.** `[checks.routes]` fixtures and
+  `[auth]` upload files that `contexer.toml` points at are named in the note and the pull request (#310).
+- **The Diagnoser can say a check may be wrong.** It is shown to the person and to the coding agent, and the
+  run stops after one more identical failure. It never passes a run or drops a check (#250).
 - **What the drafted checks leave out together is flagged.** Undo then reload, a toggle turned off again, an
   action on two items, and the empty state; and a bare `visible` text of the goal that another name on the
   page holds, with the `count … within` form that scopes it to one item (#299).
@@ -83,6 +87,11 @@ refused, and `--resume --pr` asks for the checks to be approved again.
 
 ### Changed
 
+- **`run --pr` pushes nothing when none of the goal's own checks passed.** With `--yes`, `--json` or no
+  terminal the commit stays on the local branch and the note gives the push command; at a terminal it asks.
+  `--draft-anyway` opens the draft regardless. The issue workflow is unchanged (#310).
+- **A draft for a run that did not succeed says so in its title.** `[2 of 3 checks failing] …`, then one
+  sentence; the failure text is folded (#310).
 - **An expectation that cannot fail, and each gap, go back to the drafting model once.** Code decides what of
   its answer is kept; flags still never refuse an approval (#299).
 - **Triage and the Diagnoser are told what code knows of the change**: whether a baseline ran, whose check
@@ -165,6 +174,19 @@ refused, and `--resume --pr` asks for the checks to be approved again.
 
 ### Fixed
 
+- **A target may say what it is inside.** `"within"` in a step's or an expectation's target names one
+  element, and the target is found in it; the approved line says `click button "Mark applied" in article
+  "Card 2"`. A scope that is missing, or matches several elements, fails saying so (#308).
+- **A scope named by its text is found when its words sit in neighbouring elements.** A list item that
+  reads "A First message" from `<strong>A</strong><span>First message</span>` was "not on the page", and half
+  the checks of two live runs could not be checked (#313).
+- **A key of a target the check language does not have is refused by name, in a draft as in a file.** It was
+  dropped silently, so an approved check could press another element than the one drafted (#308).
+- **A run keeps the attempt that met more of what the checks expect, and quotes that attempt's failures.** On
+  a tie of checks and score: more expectations met, then the later attempt, unless a pass would be lost or the
+  failure is identical. The reason, the commit message and the pull request say "attempt 2 of 3 kept" (#309).
+- **The same failure three times in a row ends the repairs.** Needs human, with the expectation named;
+  unchanged at the default of 3 attempts (#309, #250).
 - **A count of a text no longer counts a control whose label only contains it.** `at most 0 × text "Applied"`
   could not pass beside a "Mark applied" button, and a live run spent three coding turns on checks no page
   could satisfy. A control called exactly that, and text outside a control, count as before (#307).

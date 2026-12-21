@@ -98,9 +98,10 @@ def test_an_order_names_a_target_a_direction_and_what_to_compare_by() -> None:
         (order("li", min=2), "min and max belong to 'count'"),
         ({"kind": "text", "target": {"css": "li"}, "contains": "a", "by": "number"}, "belong to 'order'"),
         ({"kind": "visible", "target": {"css": "li"}, "direction": "descending"}, "belong to 'order'"),
-        ({"kind": "visible", "target": {"css": "li"}, "within": {"css": "ul"}}, "'within' belongs to 'count'"),
+        ({"kind": "url", "contains": "/", "within": {"css": "ul"}}, "'within' says where the target is"),
         ({"kind": "count", "target": {"css": "li"}, "within": {"css": "ul"}}, "needs min or max"),
-        ({"kind": "count", "target": {"css": "li"}, "within": {"shape": "round"}, "min": 1}, "exactly one"),
+        ({"kind": "count", "target": {"css": "li"}, "within": {"shape": "round"}, "min": 1}, '"shape" is not a key of a target'),
+        ({"kind": "count", "target": {"css": "li"}, "within": {}, "min": 1}, "exactly one"),
     ],
 )
 def test_a_shape_outside_the_language_fails_validation(payload: dict, says: str) -> None:

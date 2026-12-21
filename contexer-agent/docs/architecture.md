@@ -218,6 +218,51 @@ be an ARIA role. Aliases: `selector`→`css`; `testid`, `testId`, `data-testid`
 →`heading`. A `role`+`name` target also matches a role element whose visible
 text contains the name; the first visible match is used (at most 20 scanned).
 
+A target may say what it is inside (#308): `{"role": "button", "name": "Mark
+applied", "within": {"role": "article", "name": "Card 2"}}`. `within` is
+another target, one level deep (a `within` in a `within` fails validation),
+and it names ONE element, in which the target is then looked for by the
+rules above. It is read on a step's target and on the target of every
+expectation that has one (`visible`, `hidden`, `checked`, `unchecked`,
+`text`, `value`, `attribute`, `css`, `order`). The line a person approves
+says it: `click button "Mark applied" in article "Card 2"`. How the one
+element is found (`verification/runner.py: _within`): an element a person
+can see that is called exactly that, then one that holds the name as whole
+words, then one that is in the page unseen; at each of these, one element is
+taken and several are refused, never chosen among.
+
+- None: a step waits for it as it waits for a target, then fails as blocked
+  with `no article "Card 9" on the page to look in`, and `missing_target`
+  and `near` are about the scope. An expectation fails with `<no matching
+  element>: no article ...`; `hidden` holds, because what is inside nothing
+  is absent, and its evidence says so.
+- Several: the step, or the expectation (`hidden` too), fails with `region
+  "Twin" matched 2 elements on the page; "within" has to name one`.
+- One: a target that matches several elements inside it uses the first, and
+  the evidence says `matched 2 elements in article "Card 5"; the first was
+  used`. A target missing from it is compared with what that element holds
+  (`near.py`): `no button "Archive" in article "Card 2"; closest in it: ...`.
+
+Where `within` is written: for a `count` it stays beside the target, where it
+means every element it matches (below); one written in a count's target is
+moved there. For every other kind, and for a step, one written beside the
+target is moved into the target. Given in both places it fails validation,
+so a contract holds it in one place and hashes one way. A contract with no
+`within` serialises and hashes as before (`exclude_none`).
+
+A key of a target that the language does not have (`exact`, `nth`, `inside`)
+fails validation by name, in a draft too: `"inside" is not a key of a
+target: its keys are ...`. Every other part of a draft still ignores a key
+it does not know. A target's keys say which element is meant, so one that is
+dropped changes what the check does: a live draft scoped every click to its
+card, the key was dropped, and the approved contract pressed the first of
+several identical buttons. A drafted check with such a key goes back to the
+Intent agent in its one round for checks that cannot be used, and is left
+out and named to the person (`dropped`) when it comes back the same; it is
+never kept with the key taken out. A contract file with one is refused when
+it is read, as before (`contract/keys.py`), `within` now being a key it
+knows. A key that is a note (`_comment`, `$schema`, `//`) is read past.
+
 **Steps**: `click`, `fill`, `press`, `select`, `check`, `uncheck`, `hover`,
 `wait`, `goto`, `accept_dialog`, `dismiss_dialog`, `request`, `upload`.
 Target required for click, fill, select, check, uncheck, hover, upload; value
@@ -304,8 +349,8 @@ broke it, by position and with the first 80 characters of their text:
 is one item, which is how a mark on one card is said: `"within": {"role":
 "listitem", "name": "Card A"}` (`tests/test_coverage_gaps.py` runs it
 with the badge and without). `by` and `direction` on
-another kind than `order`, and `within` on another kind than `count`, fail
-validation. Both retry like every other expectation, and what they saw is
+another kind than `order` fail validation; `within` on another kind than
+`count` is the target's own (above). Both retry like every other expectation, and what they saw is
 masked with the rest of the result.
 
 **Sign-in**: `login` unset follows the project (signed in when `[auth]`
@@ -945,8 +990,17 @@ Per attempt *n*:
 7. **Keep the best** (`controller/shared.py: kept_over`, the one place the
    order is): the attempt with less held against it (`not_passed`; a check
    of another contract counts double, as in the score) is kept, then the
-   one with the higher score; on a full tie the earlier one stays (a repair
-   that proved nothing more is what `rollback_and_retry` goes back from). A check
+   one with the higher score. On a tie of both, an attempt that no longer
+   passes a check the kept one passed is not preferred (the earlier one
+   stays); otherwise the one that met more of what the checks expect is
+   kept (`expectations_met`: the expectations that held, by each check's
+   recorded outcomes; one that was not looked at, after a step that could
+   not act or in a check the app stopped, is not met). With as much met the
+   later attempt is kept when it failed in another way, and the earlier one
+   stays when it failed in exactly the same way (the same signatures: a
+   repair that changed nothing a check saw is what `rollback_and_retry`
+   goes back from). Fewer expectations met keeps the earlier attempt and
+   does not put the files back (#309). A check
    that failed is held against an attempt, a regression among them, and so
    is a check with no verdict (the sign-in failed, a step
    could not act). A check the app stopped (a 429, signed out:
@@ -1034,6 +1088,25 @@ is asked. Any other failure beside these (another check, a judged
 criterion, a step that could not run), a failure that changed between
 the attempts, or a repair turn that changed no file, and the repairs go
 on as before.
+
+**A failure that repeats exactly** (#309, #250). `score` also ends a run
+as `needs_human` when the latest attempts failed with the same signatures
+three times in a row (`facts.py: same_failure_run`, `SAME_FAILURE_LIMIT`):
+the attempt, its repair, and the one attempt in a fresh session that
+Triage's rule gives a failure that repeats. The reason says "the same
+failure three times: the check may be one no page can pass, or the cause
+is outside the code", and names the check, what it expected and what it
+got. A repair turn that changed no file ends the count. With the default
+of 2 repair rounds the rounds end at the third attempt first, so the rule
+changes nothing there; it stops a larger budget from being spent on a
+failure no turn moves. Seen on a live run: attempts 2 and 3 failed with
+identical signatures on checks no page could pass, and the third turn
+cost 1.5M tokens. When the Diagnoser's lead before the latest attempt
+said the check may be wrong (`found: check`, below), one more identical
+failure is enough (`DOUBTED_CHECK_LIMIT`, 2). Code counts the signatures
+in both cases. Where a second coding model is set (`escalate_model`) the
+count is of one model's attempts and is not made before the switch, so
+the stronger model still gets the turns it was set aside for.
 
 **Terminal states**: `succeeded`, `failed_checks`, `needs_human` (only
 unverified checks, or the app did not start, after the last round),
@@ -2612,7 +2685,7 @@ flowchart LR
   that broke a check which passed before the change, and the names of the checks
   that pass now (40 at most). Its
   `RepairBrief` is written in this order: `evidence` (file, line and a quote), `found`
-  (`code`, `not_in_code` or `unknown`), then the likely cause (labelled a hypothesis),
+  (`code`, `not_in_code`, `check` or `unknown`), then the likely cause (labelled a hypothesis),
   the files, the instruction and what must keep working. `validated_brief` keeps a
   quote only when `crew/proofs.py: quoted_in` finds it in the file it names, puts it on
   the line it found it on, and keeps five at most; it keeps a cause, an instruction and
@@ -2633,6 +2706,20 @@ flowchart LR
   back to `score`, and no coding turn is spent. Otherwise the attempt's result is left
   as it was and the repair prompt says what the replay showed. The brief only asks for
   the replay: once for an attempt, not after a revert, and what the checks do decides.
+  **A check no page can pass** (`found: check`, #250). On a live run the checks could
+  not pass (a count of a text also counted a button whose label contains it), and the
+  Diagnoser, with no way to say so, named a cause in the code twice; the coding agent
+  obeyed and made the code worse. With `check` it writes in `cause` which expectation
+  no page can meet and why; `validated_brief` keeps that reason (800 characters at
+  most), drops any instruction, and makes it `unknown` when there is no reason. It has
+  three effects and no other. The person is told: a line in the run when it is said,
+  and "The Diagnoser says the check may be wrong: ..." in the reason of a run that does
+  not pass (400 characters at most, masked, and called a model's reading), which the
+  summary, the report and the pull request show. The coding agent gets it as a note
+  that says the check is not its to change. And the repairs end after one more failure
+  with the same signatures (above). It never passes a run and never drops a check: the
+  check is replayed as before and decides, and a repair that makes it pass still
+  passes (`tests/test_same_failure_again.py`).
   In a run, each lead is kept in the state (`leads`), and the next
   diagnosis is shown every earlier lead with the files the attempt after it changed
   and the checks that then passed, broke or kept failing (`graph/facts.py: _tried`);
@@ -2995,7 +3082,13 @@ tampered or cancelled, and only when files changed:
    (`left_behind.py`: the folder of a committed file, a quoted path or a
    Python import on an added line) are named in the note and in the pull
    request, which says the checks ran in the working folder. The checks are
-   not replayed on a clean checkout of the commit. A changed
+   not replayed on a clean checkout of the commit. So are the files
+   `contexer.toml` names for the checks that are in the project and not in
+   git (`left_behind.py: config_files`, read by `_checks_need`: the fixture
+   of each `[checks.routes]` line and the file an `upload` step of `[auth]`
+   sets; an ignored file is not named, and a file that cannot be parsed
+   names nothing): "The checks need <path>, which is not in git" (#310).
+   A changed
    file the repository ignores (`check-ignore`, the whole repository's
    rules) is left out and named in the note; when it ignores all of them,
    the hand-off stops before the branch is made. When `git add` fails, the
@@ -3042,8 +3135,24 @@ tampered or cancelled, and only when files changed:
    elsewhere (ssh with a deploy key, a folder) is reached with the settings
    and credentials of the job, and that call has no repository token in its
    environment or on its command line.
+   A run that did not succeed and in which none of the goal's own checks
+   passed (`nothing_passed`) is not pushed either, unless
+   `unproven_allowed` (#310): `run` passes the answer of a person at a
+   terminal (asked once, default no) or `--draft-anyway`, and with `--yes`,
+   `--json` or no terminal the commit stays on the local branch with "Not
+   pushed: none of this goal's N checks passed" and the `git push -u`
+   command (in `Handoff.remote_fix`, from checked names). The issue flow
+   passes yes: its draft is what the issue is told about, and
+   `publish_patch` pushes as before. The count is `own_checks`: the rows of
+   the target contract in the final result, which is the replay of the
+   attempt that was kept; only `verified` by a check that ran counts, so
+   "could not be checked" and a model's opinion do not, nor do the checks
+   of earlier contracts. With no rows, none of the contract's checks passed.
 5. Open the pull request: ready for review when the run succeeded, a draft
-   otherwise, and also a draft when the run succeeded but the review holds
+   otherwise (its title then starts with the count, `[2 of 3 checks
+   failing] <goal>`, inside the same 100 characters, or `[not done]` when
+   the goal's own checks all passed; `_pull_title`. The commit's subject
+   stays the goal), and also a draft when the run succeeded but the review holds
    a high-severity note of any kind (from the scan or from the model); where drafts are not supported, a normal one titled
    `[Draft] ...`; an existing one for the branch is reused. Without a token,
    the result is the compare link. The request and the compare link use the
@@ -3065,7 +3174,12 @@ back from `run.json` has no final result (the file leaves it out), so the
 description takes it from `result.json` in the run folder (`_final`); when
 that is missing, a run that ended as succeeded is headed "its result file is
 missing", never "Not done yet" and never "proven". `publish_patch` reads no
-such file: the run folder it is told of is another job's word.
+such file: the run folder it is told of is another job's word. For a run
+that did not succeed the description opens with one sentence
+(`_not_done_lines`): "Not done yet:", how many of the goal's own checks did
+not pass, and "(attempt K of N kept)" when the run had several attempts;
+the run's reason follows in a folded `<details>` section. When no check
+can be counted, the reason is that sentence.
 
 Text that comes from an issue, the app, a model or git is made inert before
 it is written. `_plain` puts a zero-width space where a mention, `#12`,

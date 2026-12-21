@@ -113,7 +113,7 @@ class LoopState(_Always, total=False):
     asked: int
     answer: str
     # The Diagnoser's leads so far: the attempt each was written after -> its cause, its instruction, and
-    # where it said the cause is ("found": code, not_in_code, unknown).
+    # where it said the cause is ("found": code, not_in_code, check, unknown).
     leads: dict[str, dict[str, str]]
     # The attempt whose failing checks passed when they were replayed after the Diagnoser found no cause in
     # the code: `diagnose` leads back to `score` for it, and no coding turn is spent. None or absent otherwise.

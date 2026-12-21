@@ -346,7 +346,17 @@ With `--pr`, a run ends on a new branch `contexer/<contract>` with one commit,
 pushed, and a pull request whose description lists every check with its
 verdict, the regression replay, the attempts and the agent's cost. When every
 check passed the pull request is ready for review; otherwise it is a draft
-that says what still fails. A pull request whose checks all passed is also a
+that says what still fails: its title starts with the count
+(`[2 of 3 checks failing] Users can…`), and its description opens with one
+sentence (the count, and which attempt was kept when there were several) with
+what the run said folded under it. When none of the goal's own checks passed,
+nothing is pushed with `--yes`, `--json` or no terminal: the commit stays on
+the local branch `contexer/<contract>` and the note gives the `git push`
+command. At a terminal Contexer asks once, and Enter means no.
+`--draft-anyway` opens that draft without asking. A check that could not be
+checked is not a pass, and the checks of earlier contracts do not count here.
+The issue workflow opens its draft as before, because the issue is where the
+result is reported. A pull request whose checks all passed is also a
 draft while the review of the diff has a high-severity note: its Review table
 lists each note with who found it. For a note a model wrote, the table shows
 the line it quotes as Contexer found it in the file, and says whether a
@@ -370,7 +380,12 @@ clean checkout of the commit. When untracked files remain there that the
 commit sits beside (in the folder of a committed file or below it, the
 project's top folder left out) or names (a quoted path or a Python import on a
 line the change adds), the note and the pull request name them, because the
-branch may not build or pass without them. Contexer checks
+branch may not build or pass without them. They also name a file that
+`contexer.toml` points the checks at and that is not in git (a
+`[checks.routes]` fixture, a file an `upload` step of `[auth]` sets): "The
+checks need tests/fixtures/search.json, which is not in git". Nobody else can
+replay the committed contract until it is committed. A file git ignores is
+not named. Contexer checks
 the checkout before it spends anything: a git repository with a commit, on a
 branch, with no uncommitted changes to tracked files, and that branch on the
 remote (the pull request targets it; if only your machine has it, the run is
@@ -705,8 +720,12 @@ gave. A check that fails with one is not judged on that replay:
   the run chooses which one to keep; a check that failed is. A repair that
   fixes the failing check and has another check rate limited is kept, and
   the attempt with the known failure is not put back. With as many failed
-  checks, the attempt with more checks proven is kept, and on a full tie
-  the earlier one.
+  checks, the attempt with more checks proven is kept. On a tie of both,
+  the attempt that met more of what the checks expect is kept, then the
+  later one, unless it no longer passes a check the earlier one passed or
+  it failed in exactly the same way: then the earlier one stays. A run
+  that did not pass says which attempt's files it left ("attempt 2 of 3
+  kept"), and the failures it quotes are that attempt's.
 - A check that failed with no `429` gets the second replay every failed
   check gets, to tell flaky from failed. When the app answers that replay
   with `429`, or has ended the session by then, the replay is given what a

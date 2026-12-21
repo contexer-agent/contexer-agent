@@ -35,7 +35,7 @@ The acceptance contract: a goal, its criteria and their checks, approved at a co
   is never treated as approved (`docs/decisions/0003-what-defines-done-is-out-of-the-agents-reach.md`).
 - No tool a coding agent can call approves, edits or skips a check. Do not add one here or in a caller.
 - A file a person wrote is compared with the models before it is read: an unknown key is refused, not ignored.
-  A model's draft is not compared.
+  Of a draft, only a target's keys are.
 - A second draft of one goal gets a numbered id; it is never written over the first. An id is a name, never a path.
 - Coverage is decided by code, not a model, and is strict: a sentence is expected only when a check cannot
   pass unless the page shows it.
