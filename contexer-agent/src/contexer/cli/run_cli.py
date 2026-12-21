@@ -99,6 +99,8 @@ from contexer.github.handoff import (
     HandoffError,
     HandoffPlan,
     hand_off,
+    nothing_passed,
+    own_checks,
     own_work,
     plan_handoff,
     write_token_exposed,
@@ -156,6 +158,12 @@ def run(
         "--screenshots",
         help="With --pr or --issue: also push one screenshot per check to a branch of its own and show them in the "
         "pull request. They show your app's data to everyone who can read the repository.",
+    ),
+    draft_anyway: bool = typer.Option(
+        False,
+        "--draft-anyway",
+        help="With --pr or --issue: open the draft pull request even when none of the goal's checks passed. "
+        "Without it such a run stays on a local branch, and at a terminal you are asked.",
     ),
     engine: str | None = typer.Option(None, "--engine", hidden=True, help="Removed in 0.5.0: there is one run loop."),
     resume: str | None = typer.Option(
@@ -218,6 +226,11 @@ def run(
         refuse(
             "--screenshots goes with --pr or --issue N: the pull request is where they are shown",
             "add --pr, or drop --screenshots.",
+        )
+    if draft_anyway and not (pr or issue is not None):
+        refuse(
+            "--draft-anyway goes with --pr or --issue N: it is about the pull request of a run where no check passed",
+            "add --pr, or drop --draft-anyway.",
         )
     if json_output and plain:
         refuse(
@@ -407,7 +420,10 @@ def run(
 
     outcome.crew_on_plan = any(isinstance(m, ClaudeCodeChatModel) for m in called)
     final = store.load(outcome.contract_id) if outcome.contract_id and store.exists(outcome.contract_id) else None
-    _finish(console, outcome, final, handoff_plan, pr, issue, open_report, json_output, screenshots=screenshots, yes=yes)
+    _finish(
+        console, outcome, final, handoff_plan, pr, issue, open_report, json_output,
+        screenshots=screenshots, yes=yes, draft_anyway=draft_anyway,
+    )  # fmt: skip
 
 
 def _finish(
@@ -421,17 +437,23 @@ def _finish(
     json_output: bool = False,
     screenshots: bool = False,
     yes: bool = False,
+    draft_anyway: bool = False,
 ) -> None:
     """Hand the result off if asked, print it, and exit with the outcome's code."""
     handoff: Handoff | None = None
     handoff_error: str | None = None
     if handoff_plan is not None and contract is not None and outcome.terminal not in _NO_HANDOFF:
-        publish_own = _publish_own_work(console, own_work(handoff_plan, outcome), ask=not yes and not json_output)
+        ask = not yes and not json_output
+        # Only when something could be pushed, and first: a no here leaves nothing to ask about the files.
+        unproven = bool(outcome.changed_files) and handoff_plan.remote is not None and nothing_passed(outcome, contract)
+        publish_unproven = draft_anyway or (unproven and _publish_unproven(console, own_checks(outcome, contract)[1], ask=ask))
+        publish_own = (not unproven or publish_unproven) and _publish_own_work(console, own_work(handoff_plan, outcome), ask=ask)
         with console.status("[dim]Committing the work to a branch and opening a pull request...[/dim]"):
             try:
                 handoff = hand_off(
-                    handoff_plan, outcome, contract, issue=issue, screenshots=screenshots, own_work_allowed=publish_own
-                )
+                    handoff_plan, outcome, contract, issue=issue, screenshots=screenshots, own_work_allowed=publish_own,
+                    unproven_allowed=publish_unproven,
+                )  # fmt: skip
             except HandoffError as exc:
                 handoff_error = str(exc)
     _render(console, outcome, handoff, handoff_error, pr, next_step=issue is None)
@@ -875,6 +897,25 @@ def _then_model(escalation: CodingAgentAdapter | None, settings: RunSettings) ->
 
 # How a run ended when nothing is committed or pushed: the files were put back, not finished.
 _NO_HANDOFF = ("tampered", "cancelled", "internal_error")
+
+
+def _publish_unproven(console: Console, checks: int, *, ask: bool) -> bool:
+    """Whether the person said a run in which none of the goal's checks passed may be pushed as a draft (#310).
+
+    Asked once, at a terminal only. With --yes, --json or nobody there the answer is no, unless --draft-anyway
+    said yes before the run: the hand-over then keeps the work on a local branch and its note has the command
+    that pushes it (``github/handoff.py: nothing_passed``).
+    """
+    if not ask or not is_interactive():
+        return False
+    console.print()
+    said = f"None of this goal's {checks} checks passed" if checks != 1 else "This goal's one check did not pass"
+    term.note(console, "warn", f"[bold yellow]{said}[/]")
+    console.print(
+        "  A pull request would publish code that fails its own checks, as a draft whose title says so.\n"
+        "  With no, the work stays on a local branch and nothing is pushed."
+    )
+    return typer.confirm("Open the draft pull request anyway?", default=False)
 
 
 def _publish_own_work(console: Console, files: list[str], *, ask: bool) -> bool:

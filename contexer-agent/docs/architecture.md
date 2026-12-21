@@ -3040,7 +3040,13 @@ tampered or cancelled, and only when files changed:
    (`left_behind.py`: the folder of a committed file, a quoted path or a
    Python import on an added line) are named in the note and in the pull
    request, which says the checks ran in the working folder. The checks are
-   not replayed on a clean checkout of the commit. A changed
+   not replayed on a clean checkout of the commit. So are the files
+   `contexer.toml` names for the checks that are in the project and not in
+   git (`left_behind.py: config_files`, read by `_checks_need`: the fixture
+   of each `[checks.routes]` line and the file an `upload` step of `[auth]`
+   sets; an ignored file is not named, and a file that cannot be parsed
+   names nothing): "The checks need <path>, which is not in git" (#310).
+   A changed
    file the repository ignores (`check-ignore`, the whole repository's
    rules) is left out and named in the note; when it ignores all of them,
    the hand-off stops before the branch is made. When `git add` fails, the
@@ -3087,8 +3093,24 @@ tampered or cancelled, and only when files changed:
    elsewhere (ssh with a deploy key, a folder) is reached with the settings
    and credentials of the job, and that call has no repository token in its
    environment or on its command line.
+   A run that did not succeed and in which none of the goal's own checks
+   passed (`nothing_passed`) is not pushed either, unless
+   `unproven_allowed` (#310): `run` passes the answer of a person at a
+   terminal (asked once, default no) or `--draft-anyway`, and with `--yes`,
+   `--json` or no terminal the commit stays on the local branch with "Not
+   pushed: none of this goal's N checks passed" and the `git push -u`
+   command (in `Handoff.remote_fix`, from checked names). The issue flow
+   passes yes: its draft is what the issue is told about, and
+   `publish_patch` pushes as before. The count is `own_checks`: the rows of
+   the target contract in the final result, which is the replay of the
+   attempt that was kept; only `verified` by a check that ran counts, so
+   "could not be checked" and a model's opinion do not, nor do the checks
+   of earlier contracts. With no rows, none of the contract's checks passed.
 5. Open the pull request: ready for review when the run succeeded, a draft
-   otherwise, and also a draft when the run succeeded but the review holds
+   otherwise (its title then starts with the count, `[2 of 3 checks
+   failing] <goal>`, inside the same 100 characters, or `[not done]` when
+   the goal's own checks all passed; `_pull_title`. The commit's subject
+   stays the goal), and also a draft when the run succeeded but the review holds
    a high-severity note of any kind (from the scan or from the model); where drafts are not supported, a normal one titled
    `[Draft] ...`; an existing one for the branch is reused. Without a token,
    the result is the compare link. The request and the compare link use the
@@ -3110,7 +3132,12 @@ back from `run.json` has no final result (the file leaves it out), so the
 description takes it from `result.json` in the run folder (`_final`); when
 that is missing, a run that ended as succeeded is headed "its result file is
 missing", never "Not done yet" and never "proven". `publish_patch` reads no
-such file: the run folder it is told of is another job's word.
+such file: the run folder it is told of is another job's word. For a run
+that did not succeed the description opens with one sentence
+(`_not_done_lines`): "Not done yet:", how many of the goal's own checks did
+not pass, and "(attempt K of N kept)" when the run had several attempts;
+the run's reason follows in a folded `<details>` section. When no check
+can be counted, the reason is that sentence.
 
 Text that comes from an issue, the app, a model or git is made inert before
 it is written. `_plain` puts a zero-width space where a mention, `#12`,
