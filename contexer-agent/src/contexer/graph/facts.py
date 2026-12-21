@@ -428,21 +428,47 @@ SAME_FAILURE_LIMIT = 3
 DOUBTED_CHECK_LIMIT = 2
 
 
-def same_failure_run(attempts: Sequence[Attempt]) -> int:
-    """How many attempts in a row, the latest among them, failed in exactly the same way.
+def same_failure_runs(attempts: Sequence[Attempt]) -> dict[str, int]:
+    """For each failure of the latest attempt: how many attempts in a row, the latest among them, failed in that way.
 
-    The same way: the same signatures (``controller/shared.py: signatures``), so the same checks, the same
-    failed expectations and the same values. 0 when the latest has none (it passed, or the app did not run).
-    A repair that changed no file is no second try of anything, so the count ends before it.
+    Counted for each check on its own (#250): seen live, attempt 1 had six failures and attempts 2 and 3 the
+    same one, and a count of whole attempts that failed alike never reached three. The same way: the same
+    signature (``controller/shared.py: signatures``), so the same check, the same failed expectations and the
+    same values. A repair that changed no file is no second try of anything, so a count ends before it.
     """
-    if not attempts or not attempts[-1].signatures:
-        return 0
-    seen = 1
-    for earlier, later in zip(reversed(attempts[:-1]), reversed(attempts[1:]), strict=True):
-        if not later.changed_files or earlier.signatures != attempts[-1].signatures:
-            break
-        seen += 1
-    return seen
+    if not attempts:
+        return {}
+    runs: dict[str, int] = {}
+    for signature in attempts[-1].signatures:
+        seen = 1
+        for earlier, later in zip(reversed(attempts[:-1]), reversed(attempts[1:]), strict=True):
+            if not later.changed_files or signature not in earlier.signatures:
+                break
+            seen += 1
+        runs[signature] = seen
+    return runs
+
+
+def same_failure_run(attempts: Sequence[Attempt]) -> int:
+    """How many attempts in a row, the latest among them, every failure of the latest attempt was seen in.
+
+    0 when the latest has none (it passed, or the app did not run). A failure that is new in the latest
+    attempt makes this 1: there is something a repair has not been tried on yet.
+    """
+    return min(same_failure_runs(attempts).values(), default=0)
+
+
+def repeated_line(attempts: Sequence[Attempt]) -> str:
+    """What a run that ends at its attempt limit says of a check that failed in exactly the same way twice or more; '' with none."""
+    runs = {sig_label(s): seen for s, seen in same_failure_runs(attempts).items() if seen >= 2}
+    if not runs:
+        return ""
+    names = sorted(runs)
+    more = f" (and {len(names) - 2} more)" if len(names) > 2 else ""
+    return (
+        f"{', '.join(names[:2])}{more} failed in exactly the same way in the last {min(runs.values())} attempts, though the code "
+        "changed in between: the check may be one no page can pass, or the cause is outside the code."
+    )
 
 
 def _named(failures: Sequence[Failure]) -> str:

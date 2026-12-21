@@ -131,6 +131,7 @@ from contexer.graph.facts import (
     no_baseline_why,
     no_check_ran,
     only_not_checked,
+    repeated_line,
     retry_after,
     same_failure_line,
     session_cost,
@@ -879,10 +880,13 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             left = (ctx.result(best) if best is not None and best != n else None) or result
             only_unverified = left.decision.refuted == 0 and left.decision.outcome == "needs_action"
             which = f" ({kept_words(best, n)})" if best is not None and n > 1 else ""
+            # A check that failed in exactly the same way twice or more is said to be in doubt here too (#250).
+            again = repeated_line([a for a in attempts if a.n >= (state.get("escalated_at") or 0)])
             updates.update(
                 terminal="needs_human" if only_unverified or state.get("app_error") else "failed_checks",
                 reason=f"Not all checks passed after {ctx.settings.max_repair_rounds} repair round(s){which}. "
-                + "; ".join(left.decision.reasons[:3]),
+                + "; ".join(left.decision.reasons[:3])
+                + (f" {again}" if again else ""),
             )
         elif n > 1 and attempt.changed_files and reverted_from is None and (unseen := never_seen(result, repeated)):
             # The element is on the page and the turn changed files: no third turn is spent on it (#284).

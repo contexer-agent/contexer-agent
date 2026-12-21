@@ -1090,10 +1090,17 @@ the attempts, or a repair turn that changed no file, and the repairs go
 on as before.
 
 **A failure that repeats exactly** (#309, #250). `score` also ends a run
-as `needs_human` when the latest attempts failed with the same signatures
-three times in a row (`facts.py: same_failure_run`, `SAME_FAILURE_LIMIT`):
-the attempt, its repair, and the one attempt in a fresh session that
-Triage's rule gives a failure that repeats. The reason says "the same
+as `needs_human` when every failure of the latest attempt was seen, with
+the same signature, three times in a row (`facts.py: same_failure_run`,
+`SAME_FAILURE_LIMIT`): the attempt, its repair, and the one attempt in a
+fresh session that Triage's rule gives a failure that repeats. The count
+is made for each check on its own (`same_failure_runs`): on a live run
+attempt 1 had six failures and attempts 2 and 3 the same one, and a count
+of whole attempts that failed alike never reached three. A failure that is
+new in the latest attempt has had no repair yet, so the run goes on. A run
+that ends at its attempt limit says the same doubt of a check that failed
+in exactly the same way twice or more (`repeated_line`); what it ends as
+does not change. The reason says "the same
 failure three times: the check may be one no page can pass, or the cause
 is outside the code", and names the check, what it expected and what it
 got. A repair turn that changed no file ends the count. With the default
