@@ -19,7 +19,7 @@ every node. Group: Runs (`docs/decisions/0004-where-code-lives.md`).
 | `cut_off.py` | A cut-off coding turn: `turn.json` (its session), and continuing it on a resume |
 | `baseline_reuse.py` | An unchanged commit's baseline: only its passes are reused |
 | `resume_point.py` | `resume_point()`: where a resume continues from, for `contexer runs show` |
-| `doubt.py` | A check a rule doubts gets no repair |
+| `doubt.py` | A check a rule doubts gets no repair; the coding agent's doubt is shown |
 
 ## Inputs
 

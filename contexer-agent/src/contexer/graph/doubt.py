@@ -1,27 +1,85 @@
-"""A check that is doubted by a rule that compared the checks' steps (#250, #312).
+"""A check that is doubted: by a rule that compared the checks' steps, and by the coding agent in its own words (#250, #312).
 
 Seen live: a check no correct page passes was repaired three times, a correct filter was removed to make it
-pass, and the run said Succeeded.
+pass, and the run said Succeeded. The coding agent had written "this weakens the feature semantics", and
+nothing read it.
 
-When a failure is one of the facts ``crew/checkfacts.py`` computes (its step acts inside an item a
-"... only" filter just hid, or a sibling check expects that item hidden), no coding turn is spent on that
-check and no lead about it reaches the coding agent. Other failures are still repaired; when only doubted
-ones are left the run ends as ``needs_human``. The check is replayed as before and still decides: nothing
-here passes a run, fails one or drops a check.
+Two things, kept apart:
+
+* **A rule stops repairs.** When a failure is one of the facts ``crew/checkfacts.py`` computes (its step acts
+  inside an item a "... only" filter just hid, or a sibling check expects that item hidden), no coding turn is
+  spent on that check and no lead about it reaches the coding agent. Other failures are still repaired; when
+  only doubted ones are left the run ends as ``needs_human``. The check is replayed as before and still
+  decides: nothing here passes a run, fails one or drops a check.
+* **A remark is shown.** A sentence of the coding agent that doubts a check is put beside the result, on a run
+  that succeeded too. It is a phrase list, so it is a signal to read and never a verdict.
 """
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from contexer.controller.models import Attempt
 from contexer.controller.shared import sig_label, signatures
 from contexer.crew.diagnoser import Failure
 from contexer.gate.models import RunResult
 from contexer.graph.facts import _failures
 
+# What a coding agent writes when it thinks a check asks for the wrong thing. Small and explainable on purpose.
+DOUBT_PHRASES = (
+    "contradict",
+    "weakens the feature",
+    "weaken the feature",
+    "cannot both",
+    "can't both",
+    "mutually exclusive",
+    "check is wrong",
+    "check itself is wrong",
+    "check seems wrong",
+    "check looks wrong",
+    "check may be wrong",
+    "conflicts with the goal",
+    "conflict with the goal",
+    "contrary to the goal",
+    "impossible to satisfy",
+    "cannot be satisfied",
+)
+# Sentences kept of one turn, lines said of one run, and the length of a sentence.
+MAX_AGENT_DOUBTS = 3
+MAX_DOUBT_CHARS = 300
 # Doubted checks a reason names; the rest are counted.
 _MAX_NAMED = 2
+
+_SENTENCE = re.compile(r"(?<=[.!?])\s+|\n+")
+
+
+def doubt_sentences(text: str) -> list[str]:
+    """The sentences of ``text`` that hold one of :data:`DOUBT_PHRASES`, each on one line and cut to length."""
+    found: list[str] = []
+    for sentence in _SENTENCE.split(text or ""):
+        said = " ".join(sentence.split())
+        if said and any(phrase in said.lower() for phrase in DOUBT_PHRASES):
+            found.append(said if len(said) <= MAX_DOUBT_CHARS else said[: MAX_DOUBT_CHARS - 1].rstrip() + "…")
+        if len(found) == MAX_AGENT_DOUBTS:
+            break
+    return found
+
+
+def turn_doubts(during: Sequence[str], summary: str) -> list[str]:
+    """What one turn said that doubts a check: while it worked (``during``) and in its last message. Text that is already masked."""
+    return list(dict.fromkeys([*during, *doubt_sentences(summary)]))[:MAX_AGENT_DOUBTS]
+
+
+def agent_doubt_lines(attempts: Sequence[Attempt]) -> list[str]:
+    """One line for each remark, for the summary, ``run.json`` and the pull request: at most :data:`MAX_AGENT_DOUBTS`."""
+    lines = [
+        f'The coding agent doubted a check: "{said}" (attempt {attempt.n}). That is its own remark, not a verified fact.'
+        for attempt in attempts
+        for said in attempt.agent.doubts
+    ]
+    return lines[-MAX_AGENT_DOUBTS:]
 
 
 def set_aside(failures: Sequence[Failure]) -> list[Failure]:

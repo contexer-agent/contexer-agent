@@ -220,6 +220,9 @@ class AgentTurn(BaseModel):
     # The tool calls of the turn that named a path under Contexer's own records (.contexer/runs, .contexer/shadow.git),
     # refused or not: the run counts them from what the adapter reported while the turn ran (#301).
     records_read: int = 0
+    # Sentences of the agent, said while it worked or in its last message, that doubt a check ("this weakens the
+    # feature"): kept by the run from a phrase list (graph/doubt.py), masked. A remark to show, never a verdict.
+    doubts: list[str] = Field(default_factory=list)
     # Why Contexer ended the turn before the agent said it was done, other than the time limit (which is
     # the status `timeout`): "its model sent nothing for 4m 00s". Empty when the agent ended its own turn.
     stopped_early: str = ""

@@ -1149,6 +1149,16 @@ hides it stops the run for a person instead of a repair; a lead that says
 the same in other words is not caught; nothing compares a diff with the
 goal's sentences.
 
+**The coding agent's own doubt** (`doubt.py: doubt_sentences`). What the
+coding agent says while it works and in its last message is searched for a
+short list of phrases ("contradict", "weakens the feature", "cannot both",
+"check is wrong", "conflicts with the goal"...). At most three sentences
+of a turn are kept, masked and cut to 300 characters
+(`AgentTurn.doubts`), and the end of the run says each as "The coding
+agent doubted a check: ...", in the reason, `run.json` and the pull
+request, as a caveat on a run that succeeded. It is a remark to read. It
+never changes what a run ends as.
+
 **Terminal states**: `succeeded`, `failed_checks`, `needs_human` (only
 unverified checks, or the app did not start, after the last round),
 `budget_exhausted`, `timed_out`, `tampered`, `agent_error`, `app_error`,

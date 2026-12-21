@@ -20,11 +20,13 @@ from typing import Any
 
 import pytest
 
+from contexer.agents.base import AgentTurn, Progress, tell
 from contexer.contract import Contract, ContractStore
 from contexer.controller import RunSettings
 from contexer.crew import checkfacts
 from contexer.crew.checkfacts import check_facts, siblings, suspected
 from contexer.crew.diagnoser import Failure, RepairBrief, diagnose, diagnoser_prompt, lead_names
+from contexer.github.handoff import pull_request_body
 from contexer.graph import GraphController, doubt
 from contexer.verification.checks import Check, CheckResult
 from tests.fakes import AgentScript, ScriptedChatModel, submit
@@ -216,6 +218,21 @@ def star_contract(project: Path, *, without: tuple[str, ...] = ()) -> Contract:
 
 def _checks(without: tuple[str, ...] = ()) -> dict[str, Check]:
     return {c["id"]: Check.model_validate(c["check"]) for c in STAR_CHECKS if c["id"] not in without}
+
+
+class Talking(RecordingAgent):
+    """A scripted coding agent that also says things: while it works (``says``) and in its last message (``summaries``)."""
+
+    def __init__(self, turns: list[dict[str, str | None]], *, says: dict[int, str] | None = None, summaries: dict[int, str] | None = None) -> None:
+        super().__init__(turns)
+        self._says, self._summaries = says or {}, summaries or {}
+
+    async def run_turn(self, workdir: Path, prompt: str, **kwargs: Any) -> AgentTurn:
+        n = len(self.prompts) + 1
+        if n in self._says:
+            tell(kwargs.get("on_progress"), Progress("message", text=self._says[n]))
+        turn = await super().run_turn(workdir, prompt, **kwargs)
+        return turn.model_copy(update={"summary": self._summaries[n]}) if n in self._summaries else turn
 
 
 @pytest.fixture
@@ -430,6 +447,35 @@ def test_a_lead_is_about_a_doubted_check_when_it_names_its_id_its_item_or_its_fi
     assert lead_names(lead("Starred only", found="check"), aside) == ""  # a doubt about a check is no instruction
 
 
+async def test_a_doubted_check_that_passes_after_all_is_said_on_the_success_and_changes_nothing(project: Path) -> None:
+    """Assume the coding agent bends the product: the run may pass, by its checks, and the line is there to be read."""
+    made = star_contract(project, without=("starred-only-empty",))
+    weakened = "Wait — this weakens the feature semantics (\"shows only starred\"). The token sk-proj-" + "a" * 40 + " is unrelated."
+    agent = Talking(
+        [_turn(star_js(persists=False)), _turn(star_js(filters=False))],
+        says={2: "The failing check is contradictory-looking, but the sequence reveals the intent. Moving on."},
+        summaries={2: weakened + " Done."},
+    )
+    outcome = await _run(project, agent, rounds=2).run(made)
+
+    assert outcome.terminal == "succeeded" and outcome.exit_code == 0, outcome.reason  # the checks decide, as before
+    assert outcome.final is not None and outcome.final.decision.verified == outcome.final.decision.total
+    said = [line for line in outcome.caveats if line.startswith("The coding agent doubted a check: ")]
+    assert len(said) == 2 and "contradictory-looking" in said[0] and "weakens the feature semantics" in said[1]
+    assert all("(attempt 2)" in line and "not a verified fact" in line for line in said)
+    assert "Moving on" not in " ".join(said) and "Done." not in " ".join(said)  # the sentence, not the message
+    assert "sk-proj-" not in outcome.reason and "sk-proj-" not in json.dumps(outcome.attempts[1].agent.doubts)
+    # The check a rule doubted after attempt 1 passes now: said too, with the fact.
+    [rule] = [line for line in outcome.caveats if line.startswith("A rule doubted a check after attempt 1 and it passes now")]
+    assert f"[{DOUBTED}]" in rule and "Starred only" in rule
+    # Wherever the result is read: the reason (the summary), run.json and the pull request.
+    assert all(line in outcome.reason for line in [*said, rule])
+    saved = json.loads((Path(outcome.run_dir) / "run.json").read_text(encoding="utf-8"))
+    assert saved["terminal"] == "succeeded" and said[1] in saved["caveats"] and saved["attempts"][1]["agent"]["doubts"]
+    body = pull_request_body(outcome, ContractStore(project).load(STAR))
+    assert "The coding agent doubted a check" in body and "weakens the feature semantics" in body and "A rule doubted a check" in body
+
+
 def test_the_end_of_a_run_says_a_check_a_rule_doubted_once() -> None:
     known = {DOUBTED: {"attempt": 1, "fact": "check starred-only-empty expects the item hidden."}}
 
@@ -449,6 +495,28 @@ async def test_a_run_with_no_doubt_says_none(project: Path) -> None:
 
     assert outcome.terminal == "succeeded" and outcome.caveats == [] and outcome.doubted_checks == {}, outcome.reason
     assert "doubted" not in outcome.reason
+
+
+# -- the coding agent's own doubt ---------------------------------------------------------------------------------
+
+
+def test_a_doubt_is_a_sentence_with_one_of_a_few_phrases() -> None:
+    text = (
+        "I read the page. The failing check is contradictory-looking, but fine.\n"
+        "Wait — this WEAKENS THE FEATURE semantics! These two expectations cannot both hold. Fixed the typo."
+    )
+    assert doubt.doubt_sentences(text) == [
+        "The failing check is contradictory-looking, but fine.",
+        "Wait — this WEAKENS THE FEATURE semantics!",
+        "These two expectations cannot both hold.",
+    ]
+    assert doubt.doubt_sentences("All checks should pass now. I fixed the filter.") == []
+    assert doubt.doubt_sentences("") == []
+    many = " ".join(f"Check {n} is wrong, the check is wrong." for n in range(9))
+    assert len(doubt.doubt_sentences(many)) == doubt.MAX_AGENT_DOUBTS
+    [long] = doubt.doubt_sentences("the check is wrong " + "x" * 900)
+    assert len(long) == doubt.MAX_DOUBT_CHARS
+    assert doubt.turn_doubts(["a contradiction."], "a contradiction. And the check is wrong.") == ["a contradiction.", "And the check is wrong."]
 
 
 # -- what the Diagnoser is shown, and what its word can do ------------------------------------------------------------

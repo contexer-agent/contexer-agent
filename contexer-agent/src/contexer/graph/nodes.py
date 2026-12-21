@@ -103,7 +103,7 @@ from contexer.gate.session import SIGN_IN_TRIES, VerificationSession
 from contexer.graph.baseline_reuse import baseline_key, find_reusable, keep_for_reuse
 from contexer.graph.context import CutOffTurn, RunContext
 from contexer.graph.cut_off import TurnSession, continue_turn, continued_prompt, forget_turn, say_put_back
-from contexer.graph.doubt import only_doubted, rule_doubt_line, set_aside, with_doubts
+from contexer.graph.doubt import agent_doubt_lines, only_doubted, rule_doubt_line, set_aside, turn_doubts, with_doubts
 from contexer.graph.endings import _outcome
 from contexer.graph.facts import (
     BASELINE_DIR,
@@ -552,6 +552,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 "first_call": turn.first_call or told.calls.first,
                 "last_call": turn.last_call or told.calls.last,
                 "records_read": max(turn.records_read, told.records_read),
+                # What it said that doubts a check, while it worked and at the end (#250): shown, never a verdict.
+                "doubts": turn_doubts(told.doubts, Masker(ctx.secrets()).text(turn.summary)),
             }
         )
         if turn.records_read:
@@ -1309,10 +1311,10 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             caveats.append(outside)
         elif outside:
             reason = f"{reason} {outside}".strip()
-        # What a rule doubted, beside the result and on a success too (#250, #312). A line to read: the
-        # verdict above was made without it, and stays.
+        # What code and the coding agent doubted, beside the result and on a success too (#250, #312). Lines to
+        # read: the verdict above was made without them, and stays.
         doubted = state.get("doubted") or {}
-        doubts = [rule_doubt_line(doubted, succeeded=terminal == "succeeded", reason=reason)]
+        doubts = [rule_doubt_line(doubted, succeeded=terminal == "succeeded", reason=reason), *agent_doubt_lines(attempts)]
         doubts = [line for line in doubts if line] if terminal != "tampered" else []
         if terminal == "succeeded":
             caveats += doubts

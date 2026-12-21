@@ -34,6 +34,7 @@ from contexer.agents.base import CallWatch, CodingAgentAdapter, Progress, TurnWa
 from contexer.agents.records import names_records
 from contexer.crew.transcript import Masker
 from contexer.graph.context import RunContext
+from contexer.graph.doubt import MAX_AGENT_DOUBTS, doubt_sentences
 
 # Seconds with nothing from the coding agent before the run says so, and between two such lines after that.
 QUIET_AFTER = 30.0
@@ -69,6 +70,8 @@ class TurnEvents:
         # The tool calls that named a path under Contexer's own records, refused or not (#301). The adapter marks
         # a call from its whole input; a line from an adapter that sends only lines is read as it is.
         self.records_read = 0
+        # What the agent said that doubts a check, as it was said and masked (#250): the run shows it beside the result.
+        self.doubts: list[str] = []
 
     def tell(self, progress: Progress) -> None:
         """One thing the agent reported. Called from the adapter, for Claude Code and Codex on its reader thread."""
@@ -105,6 +108,8 @@ class TurnEvents:
             self._busy = False
             self.ctx.detail("agent-idle", **counts)
         elif progress.kind == "message":
+            if len(self.doubts) < MAX_AGENT_DOUBTS:  # from the whole message: the event below keeps one line of it
+                self.doubts += doubt_sentences(self._mask(progress.text))[: MAX_AGENT_DOUBTS - len(self.doubts)]
             said = " ".join(self._mask(progress.text).split())
             if len(said) > QUOTE_CHARS:
                 said = said[: QUOTE_CHARS - 1].rstrip() + "…"
