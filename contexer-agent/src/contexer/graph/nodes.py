@@ -81,6 +81,7 @@ from contexer.crew.reviewer import (
     command_caveats,
     commands_before,
     contradicted,
+    disputed,
     failing_before_line,
     holding_notes,
     name_agents_files,
@@ -1313,6 +1314,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         outcome = _outcome(ctx, state, attempts)
         outcome.terminal, outcome.reason = terminal, reason  # type: ignore[assignment]
         outcome.caveats = caveats
+        # The checks passed and the run's own review says a sentence of the goal is not met: said, never decided (#314).
+        outcome.disputed = disputed(outcome.review) if terminal == "succeeded" else ""
         outcome.outside_changes = list(state.get("outside_changes", []))
         outcome.best_attempt = best
         outcome.approved_hash = state.get("approved_hash") or ""

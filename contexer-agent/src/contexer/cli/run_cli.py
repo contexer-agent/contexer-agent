@@ -481,6 +481,8 @@ def _finish(
                 # What a run that succeeded does not know (a project command that did not finish, a coding turn
                 # stopped at its time limit). Empty for a clean run; the same sentences end `reason`.
                 "caveats": outcome.caveats,
+                # The sentence of the goal the run's review disputes, '' for none: it changes no exit code (#314).
+                "disputed": outcome.disputed,
                 # The coding agent's tool calls that named a path under Contexer's own records (#301).
                 "records_read": outcome.records_read,
                 "report": str(Path(outcome.run_dir, "report.html")),
@@ -1180,6 +1182,10 @@ def _render(
         # coding turn). That is not a green tick: a person who reads only the mark must not read "all is well".
         style, mark = "yellow", "warn"
     title = outcome.terminal.replace("_", " ").capitalize()
+    if outcome.dispute_line:
+        # The checks passed, and Contexer's own review says a sentence of the goal is not met. A model's word:
+        # the exit code is the checks'. The first words are not "Succeeded" (#314).
+        style, mark, title = "yellow", "warn", outcome.dispute_line
     console.print()
     console.print(f"{term.mark(mark)} [bold {style}]{escape(title)}[/] [dim]·[/] {escape(outcome.reason)}")
 

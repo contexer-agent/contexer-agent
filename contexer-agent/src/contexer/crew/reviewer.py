@@ -290,6 +290,40 @@ def holding_notes(notes: Sequence[ReviewNote]) -> list[ReviewNote]:
     return [n for n in notes if n.severity == "high" and not contradicted(n)]
 
 
+# What a run whose checks passed says first when its own review holds that a sentence of the goal is not met.
+DISPUTED = "Checks passed; the review disputes"
+
+
+def disputing_note(notes: Sequence[ReviewNote]) -> ReviewNote | None:
+    """The model's note that disputes a success: high, quoting a sentence of the goal, and answered by nothing that ran.
+
+    On a real app (#314) every check passed, the Reviewer said in one sentence which part of the goal the code
+    does not do, it was right, and the run's first word was "Succeeded". A model's note is no proof, so it
+    changes no verdict and no exit code: the checks passed, and that is said. It changes what is said first,
+    because a person who reads one line must not read "all is well" when Contexer's own review says otherwise.
+
+    Not such a note: one code lowered (``_accepted``), one with no sentence of the goal behind it (a security
+    note holds the pull request, as before), one its own test did not support (``contradicted``), and one a
+    program stands behind (``backed``): that one is a fact, and is said as one.
+    """
+    for note in _ordered(notes):
+        if note.source == "reviewer" and note.severity == "high" and note.goal_says and not note.backed and not contradicted(note):
+            return note
+    return None
+
+
+def disputed(notes: Sequence[ReviewNote]) -> str:
+    """The sentence of the goal the review disputes, or '' (``disputing_note``)."""
+    note = disputing_note(notes)
+    return note.goal_says if note is not None else ""
+
+
+def dispute_line(notes: Sequence[ReviewNote]) -> str:
+    """``Checks passed; the review disputes: «the sentence»``, or '' when no note disputes the success."""
+    sentence = disputed(notes)
+    return f"{DISPUTED}: «{sentence}»" if sentence else ""
+
+
 def reviewer_prompt() -> str:
     return _PROMPT.read_text(encoding="utf-8")
 

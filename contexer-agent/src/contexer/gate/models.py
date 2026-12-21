@@ -274,6 +274,8 @@ class AgentRunSummary(BaseModel):
     commands: list[CommandRow] = Field(default_factory=list)
     # What a run that succeeded does not know; the same sentences end `reason`.
     caveats: list[str] = Field(default_factory=list)
+    # The sentence of the goal the review of a run that succeeded disputes; '' when none, and in an older record.
+    disputed: str = ""
     # Whether the earlier contracts were replayed before the first turn. None: there were none to replay.
     baseline_ran: bool | None = None
     # Why they were not, in the words of what failed (#304); '' when they were, or in an older record.
