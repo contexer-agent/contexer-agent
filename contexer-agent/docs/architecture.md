@@ -117,7 +117,7 @@ A `contexer run "GOAL" --pr`, end to end:
 | `evidence/` | Run directories, `report.html`, `result.json` |
 | `github/` | Commit status and job summary, the REST client, the pull-request hand-off, the issue flow |
 | `llm/` | Provider catalog, model discovery, provider clients, structured-output parsing, chat models with tools (`chat.py`) |
-| `crew/` | Contexer's own agents: the loop (`base.py: run_agent`), transcripts, the Intent agent (`intent.py`), the Planner (`planner.py`), the Tester (`tester.py`), the Challenger (`challenger.py`), the Diagnoser (`diagnoser.py`), Triage (`triage.py`), the Reviewer with the Referee (`reviewer.py`) and the Prover (`proofs.py`); prompts in `prompts/` |
+| `crew/` | Contexer's own agents: the loop (`base.py: run_agent`), transcripts, the Intent agent (`intent.py`), the Planner (`planner.py`), the Tester (`tester.py`), the Challenger (`challenger.py`), the Diagnoser (`diagnoser.py`), Triage (`triage.py`), the Reviewer with the Referee (`reviewer.py`), the Prover (`proofs.py`) and the Checker (`review_check.py`); prompts in `prompts/` |
 | `intent/` | The intent store: what each feature should do, in the project (`.contexer/intent/`) |
 | `skills/` | The skills store: what Contexer learned about operating the app (`.contexer/skills/`) |
 | `browser/` | A browser an agent operates: the tools (`tools.py`), the recording of what it did (`recorder.py`), and freezing findings into checks and replaying them (`freeze.py`) |
@@ -1109,7 +1109,9 @@ count is of one model's attempts and is not made before the switch, so
 the stronger model still gets the turns it was set aside for.
 
 **Terminal states**: `succeeded`, `failed_checks`, `needs_human` (only
-unverified checks, or the app did not start, after the last round),
+unverified checks, or the app did not start, after the last round; or every
+approved check passed and a browser check drafted from the review's note was
+refuted, `crew/review_check.py`),
 `budget_exhausted`, `timed_out`, `tampered`, `agent_error`, `app_error`,
 `cancelled`, `internal_error` (a fault in Contexer: the files are put back as
 for a stopped run, and the traceback is kept in the run folder as `crash.txt`).
@@ -1300,7 +1302,7 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
 | `ensure_app` | Starts or refreshes the app | No |
 | `test` | Replays every approved check in Chromium | No |
 | `score` | Scores the attempt, reverts a worse one to the best, ends the run on a pass or when no round is left | No |
-| `review` | Reads the diff of an attempt that passed: a scan, the project's own commands, the Reviewer. May ask for one repair; cannot fail the run | The Reviewer, the Prover and the Referee, when a model is configured |
+| `review` | Reads the diff of an attempt that passed: a scan, the project's own commands, the Reviewer. May ask for one repair. A model's note cannot fail the run; a browser check drafted from one, replayed and refuted, ends it as `needs_human` | The Reviewer, the Prover, the Referee and the Checker, when a model is configured |
 | `triage` | Chooses the next move among the legal ones | Triage, when a model is configured; otherwise the 0.4 rules |
 | `ask_user` | Waits for a person's answer to Triage's question | No |
 | `diagnose` | Writes the repair prompt from the browser's evidence; adds the Diagnoser's brief as a marked lead. When the brief says the cause is not in the code, restarts the app and replays the failing checks first: if they pass, it leads back to `score` and no coding turn is spent | The Diagnoser, when a model is configured |
@@ -1631,9 +1633,13 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
       the number code found it. A file the read tools never open (`.env`,
       a key) is not read for this.
     - a `high` note in any category but `security` and `tests` stays high
-      only when `goal_says` is in the goal or in an approved check, word
-      for word. Otherwise it is medium: it asks for behaviour nobody
-      stated.
+      only when `goal_says` is in the goal, in a behaviour the Intent
+      agent drafted from it (read from the intent store, which the guard
+      puts back after every turn) or in an approved check, word for word.
+      Otherwise it is medium: it asks for behaviour nobody stated. The
+      sentence code found is kept on the note (`goal_says`). Until #314
+      the behaviours were shown to the Reviewer and not looked in: a
+      right note that quoted one was lowered.
     - `explanation` (500 characters) and `case` (300) state their limit
       in the schema. An answer with a longer one is sent back with the
       count. When no step or correction is left for that, the last
@@ -1679,6 +1685,38 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
     repair prompt and named in the pull request.
     `[review] prove_notes = false` in `contexer.toml` turns all of
     this off.
+  - the Checker (`crew/review_check.py`, #314, #262), once in a run:
+    for the first `high` note of the Reviewer's that quotes a sentence
+    of the goal and has no test (a note on a page never has one), a
+    call with the read tools is given the goal, the sentence, the
+    note and the approved checks as JSON, and hands in ONE check in
+    the check language that fails if the note is right. Code decides
+    the rest. `refusal`: the check validates as a drafted one does
+    and has no key the language lacks; it expects something that
+    reads the page (`no_errors` is taken out) and can fail
+    (`contract/lint.py`); every target and every `within` is an
+    element an approved check names; it opens only pages they open
+    and starts from their sign-in and data; a text it expects is in
+    the goal, the sentence or an approved check; it has no `request`
+    or `upload` step and no `${NAME}` value. A refusal goes back to
+    the model while a step is left. Then the run's own app and
+    runner replay the check on the delivered code, with evidence in
+    `review-check/` of the run folder (`graph/nodes.py:
+    _review_check`). `verdict`: **refuted** only when every step ran
+    and the browser saw an expectation not hold; a step whose target
+    was missing, a 429, a lost session or a flaky pass is "could not
+    be run" and changes nothing. Refuted, the note is `backed` and
+    asks for the one repair, whose prompt shows the check; the
+    review after it replays the same check and drafts no other.
+    Passing, the note is lowered to medium: "answered by a check
+    that passed". The check is kept in `review-check.json` in the
+    run folder and is never added to the contract: nobody approved
+    it. What code does not know is whether the check says what the
+    sentence means: a model can still expect, over approved targets,
+    something the goal does not ask for, and have a right page
+    refuted. So the ending always says a model drafted the check and
+    nobody approved it, and shows its steps and what the browser
+    saw. `[review] prove_notes = false` turns the Checker off too.
 
   A note from the first two is `backed`: code saw it. A note from the
   model is advice and is never `backed`. When there is a backed note of
@@ -1692,8 +1730,22 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   `guard_snapshot` undoes it without a replay), the files go back to the
   attempt that passed, the run ends
   `succeeded` on that attempt, and the notes stay in the report. So a
-  review can ask for more, and it cannot take a pass away: `finalize`
+  review can ask for more, and no note can take a pass away: `finalize`
   still recomputes the gate's decision on the attempt that stands.
+  Two things are said at the end beside that decision (#314). A
+  `high` note of the model's that quotes a sentence of the goal, with
+  nothing that ran against it, makes the run a **disputed success**
+  (`crew/reviewer.py: disputing_note`): still `succeeded`, exit code
+  0, and the first words of the summary, of `report.html` and of the
+  pull request are "Checks passed; the review disputes: «the
+  sentence»", with `disputed` in `run.json`, `result.json` and the
+  `--json` end event; the pull request is a draft, as for any high
+  note. And a note whose drafted check the browser refuted on the
+  files that are handed over (no round was left, the repair was
+  undone, or the check is refuted again after it) ends the run as
+  `needs_human`, exit code 2: `finalize` turns `succeeded` into it,
+  leaves the delivered files, and the reason names the sentence, says
+  the check is a model's that nobody approved, and shows it.
   `RunSettings.review` (`contexer run --no-review`) turns the node off.
   Limits: the commands run twice in a run, once before the first turn
   and once in the review, so a slow test suite is paid for twice; only
@@ -2910,6 +2962,7 @@ and is not checked again.
 | Planner | `read_file`, `grep` | No. The Diagnoser's two tools. Code adds its brief after the first instruction. The repository map in its task is built by code before it starts and is no tool |
 | Reviewer | `read_file`, `grep`, `list_changed_files` | No. All three are read-only and confined. The project's `test`, `lint` and `typecheck` scripts are run by code before the agent starts, not by the agent; files they write are put back |
 | Prover | `read_file`, `grep` | No. It hands in the text of a test; code writes it to a new test file, runs it with the project's `test` script and removes it. The file stays only when it failed before a repair and passes after it |
+| Checker | `read_file`, `grep` | No. It hands in one check in the check language; code refuses one that names an element, a page, a text or starting data the approved checks do not, or that sends a request, uploads a file or types a `${NAME}` value, and a browser replays what is left once. The check is never written to a contract |
 | Referee | none (only `submit`) | No. It can only set aside a test that failed; with no answer from it, every test is set aside |
 
 Only the external coding agent edits the project. A new tool for an agent
@@ -3585,7 +3638,7 @@ provider's bare error.
 | `[agents.<name>] model`, `provider`, `max_steps` | the default model, the agent's own cap | Per agent: `intent`, `planner`, `tester`, `challenger`, `triage`, `diagnoser`, `reviewer`. Read by `run` and `test`. `provider` needs `model`; a model that cannot be built stops the command |
 | `[agents] effort`, `[agents.<name>] effort` | none: nothing is sent | How hard a reasoning model thinks: `"low"`, `"medium"` or `"high"`; any other value is refused when the file is read. The agent's own wins over `[agents]`. Sent only to a model known to take it (OpenAI and Azure reasoning models, Claude, and what OpenRouter lists); otherwise left out, and `contexer doctor` says so. A provider that refuses it costs one repeated call, after which it is no longer sent |
 | `[review] dependency_lookup` | `true` | Whether the review asks npm or PyPI about each package a change adds. `false`: no request, no note. A misspelt key in `[review]` is an error |
-| `[review] prove_notes` | `true` | Whether a model is asked for a unit test for the review's notes, and whether such a test is run with the project's `test` script. `false`: no Prover, no Referee, no test; the model's notes are advice only |
+| `[review] prove_notes` | `true` | Whether a model is asked for a unit test for the review's notes, and whether such a test is run with the project's `test` script. It is also the switch for the Checker, which drafts one browser check for one note in a run (`crew/review_check.py`). `false`: no Prover, no Referee, no Checker, no test; the model's notes are advice only |
 | `[review] command_timeout` | 600 | Seconds each of the project's own commands (`npm run test`, `lint`, `typecheck`) may take in the review, not all of them together. A command that takes longer is stopped: the run says the project's tests are not known to pass and a pull request stays a draft. Must be above 0 |
 | `[limits] tokens` | 1,500,000 | Tokens (in and out) Contexer's own agents may use in one run |
 | `[limits] cost_usd` | none | Cost limit for the same. Refused at the start when a model that will be called has no known price |
