@@ -40,7 +40,8 @@ from contexer.workflow.criteria import GoalAnalyzer
 from contexer.workflow.inspector import RepositoryContext
 
 # How often the [auth] sign-in is tried, at most, where the same steps are known to have worked on this app:
-# a run's replay after a coding turn (#286). Every other sign-in is tried once: a wrong password typed three
+# a run's replay after a coding turn (#286) and its replay of the earlier contracts before the first one,
+# which follows a sign-in that just worked (#304). Every other sign-in is tried once: a wrong password typed three
 # times can lock the test account. A later try waits for the page to go quiet first and gives every step
 # SIGN_IN_RETRY_SCALE times as long: a dev server that just restarted is still compiling the page.
 SIGN_IN_TRIES = 3
@@ -139,6 +140,9 @@ class VerificationSession:
         # before), and how often it was.
         self.sign_in_tries = 1
         self.sign_in_tried = 0
+        # What the first try's waits are multiplied by. A caller that knows the steps work gives a dev server
+        # the scale its checks get (DEV_SERVER_TIMEOUT_SCALE): one 3 s click decided a whole baseline (#304).
+        self.sign_in_scale = 1.0
         self._signed_in_state: dict[str, Any] | None = None
         # How often this replay signed in again because the app had ended the session, and whether one of
         # those failed (then none is made after it). The runner is told how once the first sign-in worked.
@@ -175,7 +179,7 @@ class VerificationSession:
                             self.auth.url,
                             self.auth.as_check(),
                             screenshot=self.run.path / "sign-in.jpg",
-                            timeout_scale=SIGN_IN_RETRY_SCALE if again else 1.0,
+                            timeout_scale=max(SIGN_IN_RETRY_SCALE, self.sign_in_scale) if again else self.sign_in_scale,
                             quiet_first=again,
                         )
                         # From here a check that ends on this address was signed out, and may be replayed after

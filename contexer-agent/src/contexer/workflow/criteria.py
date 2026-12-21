@@ -116,11 +116,15 @@ Rules:
   on an option is flagged to the person who approves the checks.
 - Cover the cases a careless implementation gets wrong, not only the happy path:
     counts and totals: act more than once (two different items, and the same item twice) and expect the exact result;
-    filters, tabs and toggles: switch to a state and back again, and expect the original state to return;
-      change an item while the filter is on and expect the list to follow, and turn it on with nothing that matches;
-    a change with a way back (save and unsave, add and remove): check the change, the way back, and that an item
+    filters, tabs and toggles: switch one on and off again, and expect what it showed to be gone; change an item
+      while the filter is on and expect the list to follow; and turn it on with nothing that matches;
+    a change with a way back (hide and unhide, add and remove): check the change; the way back, read right after
+      the way back, before anything else is pressed; the change done to two items in one check; and that an item
       the steps did not touch stayed as it was;
-    a state the goal says is kept (after a reload): check it after each kind of change, after the way back too;
+    a state the goal says is kept (after a reload): check it after each kind of change: change it, open the page
+      again (goto), expect it; and change it, undo it, open the page again, expect the undone state;
+    a mark on one item (a "Hidden" badge): expect it inside that item, not anywhere on the page, where a button or
+      a heading may hold the word: {"kind": "count", "target": {"text": "Hidden"}, "within": {"role": "listitem", "name": "Card A"}, "min": 1};
     removing or editing one of several items: expect the others to stay and any counts or totals to update;
     forms: one check per rule with a value that breaks it, the valid path, and the error clearing after a fix;
     every interaction check also expects no uncaught exceptions, console errors or failed requests to the app ({"kind": "no_errors"}).
@@ -354,6 +358,59 @@ class GoalAnalyzer:
             if check is not None:
                 corrected.setdefault(str(item["id"]), check)
         return corrected
+
+    async def answer_flags(
+        self,
+        goal: str,
+        found: str,
+        ui_snapshot: str = "",
+        secrets: Sequence[str] = (),
+        origin: str = "",
+    ) -> list[tuple[str, str, Check]]:
+        """One more turn for what code read in the draft: the checks the model changes or adds, as id, description, check.
+
+        ``found`` is the round as ``contract/sendback.py: ask_text`` writes it: the expectations that cannot
+        fail and what no check does. What comes back is validated against the check language and is a
+        proposal: what of it is kept is decided by the caller in code (``contract/sendback.py: settle``).
+        Raises what the provider raises; a reply that is not the JSON asked for is ``[]``.
+        """
+        assert self.llm_provider is not None
+        page = untrusted("page", ui_snapshot)
+        ui_section = f"Current UI of the running application (ARIA roles and accessible names, test ids, placeholders):\n{page}\n\n" if page else ""
+        prompt = (
+            "You are a Senior QA Architect. You drafted browser checks for the goal below. A program read them before "
+            "a person sees them, and this is what it found. It is shown to the person as a flag unless your answer "
+            "takes it away.\n\n"
+            f"{UNTRUSTED_RULE}\n\n"
+            f"User Goal: {quoted_goal(goal, origin)}\n\n"
+            f"{ui_section}"
+            f"{found}\n\n"
+            f"{CHECK_DSL_GUIDE}\n"
+            "Respond ONLY with a JSON object:\n"
+            '{"checks": [{"id": "<the same id, or a new one>", "description": "<one line: what it proves>", '
+            '"check": {"steps": [...], "expect": [...]}}, ...]}'
+        )
+        prompt = Masker(secrets).text(prompt)
+        try:
+            response = await asyncio.wait_for(
+                self.llm_provider.generate(prompt=prompt, system_instruction="You are a QA architect. Return ONLY valid JSON."),
+                timeout=self.timeout,
+            )
+        except TimeoutError as exc:
+            raise TimeoutError(f"the model did not answer within {self.timeout:.0f}s") from exc
+        try:
+            data = parse_json_object(response.text, expect_key="checks")
+        except ValueError:
+            return []
+        answered: list[tuple[str, str, Check]] = []
+        listed = data.get("checks")
+        for item in listed if isinstance(listed, list) else []:
+            if not isinstance(item, dict) or not str(item.get("id") or "").strip():
+                continue
+            check = _parse_check(str(item["id"]), item.get("check"))
+            if check is not None:
+                answered.append((str(item["id"]).strip(), " ".join(str(item.get("description") or item["id"]).split()), check))
+        return answered
 
     def _dynamic_rule_analysis(self, goal: str) -> GoalAnalysis:
         """Rule-based criteria for when no LLM is available.

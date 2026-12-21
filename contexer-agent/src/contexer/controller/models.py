@@ -106,6 +106,9 @@ class RunOutcome(BaseModel):
     started_at: str = ""
     diff: str = ""
     changed_files: list[str] = Field(default_factory=list)  # project-relative, baseline → what was left
+    # Those of them that the first snapshot did not hold: the run made them. A changed file that is not here was
+    # in the project before the run, in git or not (the hand-over asks before it publishes one that was not, #305).
+    created_files: list[str] = Field(default_factory=list)
     run_dir: str = ""
     contexer_version: str = __version__
     # Which loop drove the run. "classic" is what a run.json written before 0.5.0 holds (and what one without
@@ -151,6 +154,9 @@ class RunOutcome(BaseModel):
     # not proven), and earlier checks it broke -> the attempt that broke each.
     stale: list[str] = Field(default_factory=list)
     regressions: dict[str, int] = Field(default_factory=dict)
+    # Earlier checks that fail in that state and could not be judged: the replay before the first turn did not
+    # run (`baseline["why"]`), so nothing says whether they passed before. Not counted, not repaired, not proven.
+    not_judged: list[str] = Field(default_factory=list)
     # Seconds of the run spent in each phase of the work: "baseline" (the earlier contracts, before the first
     # turn), "turns" (the coding agent), "replays" (the checks, in a browser) and "review". A phase that did
     # not happen is absent; what is left of `duration_seconds` is everything else. Empty in an older run.json.

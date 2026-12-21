@@ -23,7 +23,7 @@ from contexer.cli import term
 from contexer.cli.term import escape
 from contexer.contract import Contract, ContractError, ContractStore
 from contexer.contract.history import contracts_at
-from contexer.contract.lint import FLAG_LABEL, check_flags, contract_flags, named_targets
+from contexer.contract.lint import FLAG_LABEL, check_flags, contract_flags, contract_gaps, named_targets
 from contexer.contract.models import (
     INSTEAD_OF_A_RUN,
     UNCHECKED_HEADING,
@@ -696,6 +696,9 @@ def print_checklist(console: Console, contract: Contract, *, steps: bool = True,
                 console.print(f"      [dim]{escape(line)}[/]")
             for flag in check_flags(criterion.check, criterion.description, seen=seen, goal=contract.goal, others=names):  # code read the check: it may pass whatever the code does
                 console.print(f"      [yellow]{FLAG_LABEL}{escape(flag)}[/]", highlight=False)
+    if steps:  # what the checks leave out together (contract/gaps.py): about none of them alone, so after the last
+        for gap in contract_gaps(contract, seen):
+            console.print(f"      [yellow]{FLAG_LABEL}{escape(gap)}[/]", highlight=False)
     left_out = contract.unchecked_lines()
     if left_out:  # wherever the checks are read, what they leave out of the goal is read with them
         console.print()
@@ -797,6 +800,8 @@ def contract_approve(
     # Said, not refused: the person approving may know that reading a field back is the point.
     for criterion, flags in contract_flags(_load_or_exit(store, contract_id)).items():
         term.note(console, "warn", f"\\[{escape(criterion)}] {FLAG_LABEL}{escape('; '.join(flags))}")
+    for gap in contract_gaps(_load_or_exit(store, contract_id)):
+        term.note(console, "warn", f"{FLAG_LABEL}{escape(gap)}")
     contract = store.approve(contract_id, by)
     assert contract.approval is not None
     console.print(

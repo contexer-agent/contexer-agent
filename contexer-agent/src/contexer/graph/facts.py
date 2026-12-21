@@ -189,9 +189,10 @@ def _check_rows(result: RunResult, contract_id: str) -> list[dict[str, Any]]:
 def _others_failing(result: RunResult, contract_id: str) -> int:
     """How many checks of earlier approved contracts did not hold: what this change broke elsewhere.
 
-    A check that was already failing before the run is not among them; the verdict counts those apart.
+    A check that was already failing before the run is not among them, nor is one that no baseline can
+    judge (``decision.not_judged``); the verdict counts those apart.
     """
-    stale = set(result.decision.stale)
+    stale = set(result.decision.set_aside)
     return sum(
         1
         for outcome in result.contracts
@@ -277,6 +278,52 @@ def _stale(ctx: RunContext, state: LoopState) -> set[str]:
     return {label for label in failing if not (own and label.startswith(own))}
 
 
+# How much of the reason a baseline did not run is repeated in a sentence about the checks it left unjudged.
+_WHY_CHARS = 240
+
+
+def _unjudged(ctx: RunContext, state: LoopState, n: int | None = None) -> set[str]:
+    """The earlier checks nothing can judge in attempt ``n`` (the latest, unless given); none when a baseline ran (#304).
+
+    When the replay before the first turn did not run, nothing says whether an earlier check passed on the
+    project as it was found. So one that fails after a turn is not judged (``gate/decision.py: decide``):
+    not charged to the change, never sent to a repair, never called proven. Seen on a live run: four checks
+    of an old contract, failing on the base branch, cost two repair turns and nine changed files.
+
+    One thing does judge such a check, and it is a replay: it passed after an earlier attempt of this run. A
+    later attempt that fails it broke it, and is charged for it as before. Never a check of the contract
+    being built.
+    """
+    found = state.get("baseline")
+    if not found or found.get("ran", True):
+        return set()
+    own = ctx.contract.id if ctx.contract is not None else ""
+    every = {f"{c.id}/{k.id}" for c in ctx.others if c.id != own for k in c.criteria}
+    latest = state.get("n", 0) if n is None else n
+    for earlier in range(1, latest):
+        seen = ctx.result(earlier)
+        if seen is not None:
+            every -= _passed(seen)
+    return every
+
+
+def no_baseline_why(state: LoopState) -> str:
+    """Why the earlier checks were not replayed before the first turn, on one line and cut; '' when they were."""
+    found = state.get("baseline") or {}
+    said = "" if found.get("ran", True) else " ".join(str(found.get("why") or "").split())
+    return said if len(said) <= _WHY_CHARS else f"{said[: _WHY_CHARS - 1]}…"
+
+
+def no_baseline_line(why: str) -> str:
+    """What a run says when the earlier checks could not be replayed before its first turn, with the real reason."""
+    reason = f": {why.rstrip('.')}." if why else "."
+    return (
+        f"The earlier checks could not be replayed before the first turn{reason} Nothing says which of them were "
+        "already failing, so an earlier check that fails after this change is not judged: it is not counted "
+        "against the change, nobody is asked to repair it, and it is not proven."
+    )
+
+
 def _regressions(state: LoopState, result: RunResult) -> dict[str, int]:
     """The earlier checks that passed before the first turn and fail in ``result`` -> the attempt that broke each."""
     passed = set((state.get("baseline") or {}).get("passed", []))
@@ -336,14 +383,15 @@ def _criteria(checks: list[SavedCheck], existing: Contract | None) -> list[Accep
     return criteria
 
 
-def _failures(result: RunResult) -> list[Failure]:
+def _failures(result: RunResult, goal: str = "") -> list[Failure]:
     """The checks that were run and did not hold, in the shape the Diagnoser reads.
 
     Each is named as the run names it, and one that passed before the change (``decision.regressions``)
     says which attempt broke it: the coding agent's prompt says both, and the Diagnoser was not told (#250).
+    ``goal`` is the id of the contract being built: a check of any other is marked as an earlier one (#304).
     """
     failures: list[Failure] = []
-    stale = set(result.decision.stale)  # already failing before the run: not this change's to repair
+    stale = set(result.decision.set_aside)  # failing before the run, or not judged: not this change's to repair
     regressions = result.decision.regressions
     for outcome in result.contracts:
         checks = {c.id: c for c in outcome.contract.criteria}
@@ -355,7 +403,14 @@ def _failures(result: RunResult) -> list[Failure]:
             if label in stale or r.check_result.limited:  # the app's rate limit, or signed out: no cause in the code to look for
                 continue
             failures.append(
-                Failure(title=criterion.description, check=criterion.check, result=r.check_result, label=label, broken_in=regressions.get(label))
+                Failure(
+                    title=criterion.description,
+                    check=criterion.check,
+                    result=r.check_result,
+                    label=label,
+                    broken_in=regressions.get(label),
+                    earlier=bool(goal) and outcome.contract.id != goal,
+                )
             )
     return failures
 

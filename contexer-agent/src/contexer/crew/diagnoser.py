@@ -93,6 +93,8 @@ class Failure(BaseModel):
     label: str = ""
     # The attempt that broke it, when the check passed before the change (an earlier approved behaviour).
     broken_in: int | None = None
+    # A check of a contract approved earlier, not of the goal being built (#304).
+    earlier: bool = False
 
     @classmethod
     def from_confirmed(cls, confirmed: Confirmed) -> Failure:
@@ -247,11 +249,17 @@ async def diagnose(
     max_steps: int = DEFAULT_MAX_STEPS,
     secrets: Sequence[str] = (),
     budget: Budget | None = None,
+    baseline_ran: bool | None = None,
+    not_judged: Sequence[str] = (),
+    changed_files: Sequence[str] = (),
 ) -> DiagnosisResult:
     """Let ``model`` look for the cause of ``failures`` in the project. No brief when it could not finish.
 
     The task holds what code already has: each failure with its failed requests and console errors, whether
     the check passed before the change, and the checks that pass now (``passing``, as a run names them).
+    It also says what is known of the change (#304): whether the earlier checks were replayed before the
+    first turn (``baseline_ran``; None when there were none), the earlier checks that fail and are not judged
+    for want of that replay (``not_judged``), and the files the change touched (``changed_files``).
     """
     spec = AgentSpec(
         name="diagnoser",
@@ -265,7 +273,10 @@ async def diagnose(
         parts.append(f"### {failure.title}")
         if failure.broken_in is not None:
             parts.append(f"This check passed before the change and fails since attempt {failure.broken_in}: the change broke it.")
+        elif failure.earlier:
+            parts.append("A check of an earlier contract, not of the goal. It was not seen to pass before the first turn: do not assume the change broke it.")
         parts += [*failure.check.describe_lines(), "", untrusted("browser", _seen(failure.result)), ""]
+    parts += known_of_the_change(baseline_ran, not_judged, changed_files)
     if passing:
         left = len(passing) - _MAX_PASSING
         named = ", ".join(passing[:_MAX_PASSING]) + (f", and {left} more" if left > 0 else "")
@@ -293,6 +304,33 @@ async def diagnose(
         error=ran.error,
         read=_files_read(ran.messages, project_dir),
     )
+
+
+# How many files and checks the lines about the change name; the rest are counted.
+MAX_KNOWN_NAMES = 12
+
+
+def _named(names: Sequence[str], most: int = MAX_KNOWN_NAMES) -> str:
+    left = len(names) - most
+    return ", ".join(names[:most]) + (f", and {left} more" if left > 0 else "")
+
+
+def known_of_the_change(baseline_ran: bool | None, not_judged: Sequence[str], changed_files: Sequence[str]) -> list[str]:
+    """What code knows of the change, for the Diagnoser's task: a few lines, or none when it knows nothing (#304).
+
+    The names are a run's own: check ids, and paths from its snapshots, as the leads that were tried name them.
+    """
+    lines: list[str] = []
+    if baseline_ran:
+        lines.append("The earlier checks were replayed before the first turn: one that passed then and fails now says so above.")
+    elif baseline_ran is not None:
+        lines.append(
+            "The earlier checks could not be replayed before the first turn, so nothing says which of them the change broke."
+            + (f" These fail and are not judged; they are not yours to explain: {_named(not_judged)}." if not_judged else "")
+        )
+    if changed_files:
+        lines.append(f"Files the change touched: {_named(changed_files)}.")
+    return ["## What is known of the change", *lines, ""] if lines else []
 
 
 def _files_read(messages: Sequence[BaseMessage], project_dir: Path) -> list[str]:

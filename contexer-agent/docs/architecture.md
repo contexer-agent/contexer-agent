@@ -288,6 +288,10 @@ one item holds for any app, on an item with no number or date in it, and on
 the first pair out of order, which the evidence names: `out of order at item
 3 of 4: "Zeta Ltd" then "Beta Labs"`. It takes no comparator, `min` or `max`.
 
+A `count` of a `text` does not count a control (a button, a link, a switch, a tab, a menu item, a label)
+whose label only contains the text: "Applied" is not counted in a "Mark applied" button, and is in a button
+called exactly that and in text outside a control (#307).
+
 `within` on a `count` counts inside each item: `{"kind": "count", "target":
 {"test_id": "posted"}, "within": {"role": "article"}, "min": 1, "max": 1}`
 holds when every element `within` matches has between `min` and `max` of
@@ -296,7 +300,10 @@ page whether or not they can be seen. It fails when `within` matches
 nothing, and when it matches more than 200 elements (`MAX_WITHIN`: each is
 one question to the browser). The evidence names up to three items that
 broke it, by position and with the first 80 characters of their text:
-`item 2 of 3 has 2 ("Backend Developer ...")`. `by` and `direction` on
+`item 2 of 3 has 2 ("Backend Developer ...")`. A `within` with a name
+is one item, which is how a mark on one card is said: `"within": {"role":
+"listitem", "name": "Card A"}` (`tests/test_coverage_gaps.py` runs it
+with the badge and without). `by` and `direction` on
 another kind than `order`, and `within` on another kind than `count`, fail
 validation. Both retry like every other expectation, and what they saw is
 masked with the rest of the result.
@@ -555,9 +562,12 @@ failure it raises `SignInError` with what did not hold, the final URL, any
 `role=alert` text and a `sign-in.jpg`, with every typed value redacted; the
 verification ends as an error. `sessionStorage` is not carried over.
 
-The sign-in is tried once, except in a run's replay after a coding turn when
-the same steps signed in before the first turn (`LoopState.signed_in_before`):
-there `VerificationSession.sign_in_tries` is `SIGN_IN_TRIES` (3,
+The sign-in is tried once, except in a run where the same steps signed in
+before anything was spent: in its replay after a coding turn
+(`LoopState.signed_in_before`) and in its replay of the earlier contracts
+before the first turn (#304; there the first try also gets
+`DEV_SERVER_TIMEOUT_SCALE` on a dev server, `sign_in_scale`). There
+`VerificationSession.sign_in_tries` is `SIGN_IN_TRIES` (3,
 `gate/session.py`). A later try comes `SIGN_IN_RETRY_PAUSE` (2 s) after the
 one before, waits for the page to go quiet first (`networkidle`, at most
 `SIGN_IN_QUIET_SECONDS`, 10 s) and gives every wait `SIGN_IN_RETRY_SCALE`
@@ -843,9 +853,38 @@ request. A check that already failed there is **stale**: it does not fail the
 gate (`gate/decision.py: decide(stale=...)`), costs nothing in the score, has
 no signature and is not sent to the coding agent, Triage or the Diagnoser. It
 is listed as not proven on every verdict, in `run.json`, the report and the
-pull request, and the run's last line says how many there are. If the app
-does not start or load for that replay there is no baseline: every earlier
-check that fails counts against the change, as before. No model takes part.
+pull request, and the run's last line says how many there are. The replay
+signs in as a replay after a turn does: the same `[auth]` steps worked a
+moment before (`_sign_in_problem`), so it makes up to `SIGN_IN_TRIES` tries
+and gives a dev server `DEV_SERVER_TIMEOUT_SCALE` on the first.
+
+If that replay still cannot run (the app does not start, the page does not
+load, the sign-in fails) there is no baseline, and the run says why in the
+words of what failed (`baseline.why` in `run.json`; `facts.py:
+no_baseline_line`). Nothing then says whether an earlier check passed on the
+project as found, so one that fails after a turn is **not judged**
+(`facts.py: _unjudged`, `decide(unjudged=...)`, `GateDecision.not_judged`).
+It is handled as a stale check is: out of the gate, the score, the
+signatures and the repair prompt, never sent to Triage or the Diagnoser,
+and never called proven. The goal's own checks decide the run. A run that
+passes beside one says "Every other check proven" and names the checks and
+the reason, as do the run view ("N earlier checks not judged"), `run.json`
+(`not_judged`), the report and the pull request ("Not judged"). One replay
+does judge such a check: it passed after an earlier attempt of the same
+run. A later attempt that fails it broke it, and is charged for it. Seen
+on a live run (#304): one sign-in try timed out, four checks of an old
+contract that were failing on the base branch were called broken, and two
+repair turns changed nine unrelated files until they passed. Limit: with no
+baseline, an earlier check the first attempt really broke is listed as not
+judged and not repaired; the person reads its name in the pull request.
+
+Triage and the Diagnoser are told what code knows of the change
+(`crew/triage.py: _known`, `crew/diagnoser.py: known_of_the_change`): the
+goal's contract (a failing check of any other is an earlier one), whether
+the baseline ran, the checks the change broke or that are not judged, and
+the files the change touched (at most 12 named). The run view says "broke"
+only of a check the state holds as a regression; another earlier check that
+fails is said to fail. No model takes part in any of it.
 `contexer verify`, `contexer replay`, the MCP server and the stop hook have no
 baseline, so a failing approved check fails there. Limits: a check that was
 stale at the baseline and is broken again later in the run stays stale; and
@@ -1274,6 +1313,55 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   before a person approved them), and the Intent agent's draft in
   `contexer run` and `contexer issue draft`, which is not replayed
   before approval; there the `flag:` below says it.
+- **What code reads in a draft goes back to the drafting model once**
+  (#299, `contract/sendback.py`). Two kinds of finding: an expectation
+  that holds whatever the steps do (`lint.py: cannot_fail`: a read-back
+  beside other expectations, a `visible` text that held before the
+  steps or that another name holds), and what the checks leave out
+  together (`contract/gaps.py`, below). The Intent agent gets them as
+  one more round after its own (`crew/intent.py`), so `contexer run`,
+  `contexer test` and the issue flow have it; the drafter of `contexer
+  contract draft` gets them as its one redraft when every step found
+  its target (`gate/redraft.py`: a draft is redrafted for its missed
+  steps or for its flags, never both, so it stays one more model call).
+  The model proposes and code decides (`settle`). A check that had such
+  an expectation is taken back under the same id only with the same
+  steps, with every expectation that could fail still in it, and with
+  fewer flags. A check nothing was said about is never replaced. A new
+  check is taken only when fewer gaps are left with it and it has no
+  flag of its own; a gap is closed only by a check that reads an
+  element, so one that expects `no_errors` or an address closes
+  nothing. `tests/test_coverage_gaps.py` scripts a model that ignores
+  the round and one that answers it by gutting the checks: both end
+  with the first draft and every flag printed. In `contract draft` the
+  kept redraft is replayed, and one line says `Redrafted once: 5 flags
+  said what the checks cannot see. The redraft is kept: no flag is
+  left.` What is still flagged is printed as before, and nothing is
+  refused: `--yes` approves a flagged contract as it did.
+- **What the checks leave out together is flagged**
+  (`contract/gaps.py: coverage_gaps`). Four shapes that two measurements
+  of drafted checks missed, read from the names the checks press and
+  the words of the goal, each silent when it is not sure. *Undo, then
+  reload*: the goal says a state is kept (`reload`, `refresh`,
+  `persist`, `remember`, `survive`; not `still` or `stays`, which are
+  said of too much), a check presses a control and then its opposite
+  for the same item ("Hide A" then "Unhide A", `add`/`remove`,
+  `archive`/`restore`, `enable`/`disable`, a box checked and
+  unchecked), and no check has a `goto` after that. Pressing one button
+  twice is not an undo: it may add two. *Off again*: a control that is
+  a toggle by its role (`switch`), its name (a word `only` or `toggle`)
+  or the goal's word for it (`'Show hidden' toggle`, `filter`,
+  `switch`, `checkbox`), and not one of several like-named controls, is
+  pressed, and no check presses it an even number of times and then
+  reads another element. *Two items*: a verb with its opposite among
+  the names is pressed on one item in every check, while the contract
+  or the page the draft read names several items. *The empty state*: a
+  toggle that every check presses together with a state-making control,
+  with no check that presses it and makes nothing, starts from other
+  `data`, or expects a text with `no`, `nothing`, `none` or `empty`.
+  Each is a `flag:` line after the last check that begins `across
+  these checks`. They are not counted in `N checks are flagged`, which
+  counts checks. The contracts of the eight benchmark apps get none.
 - **A check that cannot fail is flagged.** Code reads every check
   (`contract/lint.py: check_flags`) for three shapes. It only reads back
   what its own last `fill` or `select` on that control gave. Its steps
@@ -1306,8 +1394,13 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   kept, a check after each kind of change; for a filter, a change while
   it is on and the state with nothing that matches; an assumption that
   changes what a page shows becomes a check or a question; and nothing
-  that was already true before the steps ran is expected. Only the last
-  is also read by code (the flag below); the rest is help for the model.
+  that was already true before the steps ran is expected. They name the
+  shapes as things to do: the change to two items in one check; change,
+  undo, open the page again; a toggle on and off again; a read right
+  after the way back, before anything else is pressed; and a mark on
+  one item counted inside that item. All but the read right after the
+  way back are also read by code (the gaps above, the flags below); the
+  prompt is help for the model.
   One flag is for an expectation that cannot pass (#284): `visible` on an
   option of a select. It is said as certain (`so this cannot pass`) when
   the page the draft read lists the text as an option under a combobox
@@ -1348,7 +1441,18 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   text away`, or in the longer name of what the check also expects to
   see, said as `this passes whenever that one does`. Not said of a text
   under three characters, nor after a `dismiss_dialog`, where the text
-  staying is the point. Only what can be read from the check is
+  staying is the point. A mark on one item is the same from further
+  away: `text "Hidden" is visible` for a badge on a card passes on a
+  "Show hidden" button or a heading "Hidden and niche matches". A bare
+  `visible` text that is whole words of the goal and a part of a longer
+  name (a role and name the contract uses, or a line of the page the
+  draft read) is flagged with the form that says where the mark is,
+  which the language already has: `{"kind": "count", "target": {"text":
+  "Hidden"}, "within": {"role": "listitem", "name": "Card A"}, "min":
+  1}`. A `within` with a name is one item, because a role and name also
+  finds an element of that role by the text it holds. A text the goal
+  does not use is not flagged ("Card B" still being there is expected
+  before and after). Only what can be read from the check is
   flagged: the trial of a draft replays whole checks, so it says which
   checks already pass, not which expectation held before the steps. The flag is a
   `flag:` line under the check in `contexer contract draft`, in the
@@ -2875,6 +2979,23 @@ tampered or cancelled, and only when files changed:
    run changed (from the shadow diff) plus the approved contract, unless the
    project's `.gitignore` ignores it. Monorepo projects use paths from the
    repository root. The user's other untracked files stay out. A changed
+   file that was untracked before any agent ran (`HandoffPlan.untracked`,
+   listed by `plan_handoff` with `git ls-files --others --exclude-standard`)
+   is the person's own work, and `git add` takes all of it: `own_work` names
+   it, `run` asks once at a terminal, and without a yes (`--yes`, `--json`,
+   no terminal, the issue flow) the commit stays on the local branch and is
+   not pushed (#305). What is compared is everything the push would add, the
+   agent's own commits included, and a yes covers only the files the
+   question named. `make_patch` refuses such a file. A file the agent
+   created during the run is not in that list and is committed; one that
+   an earlier turn of a resumed run made is in it, and is known as the
+   run's by `RunOutcome.created_files` (what the first snapshot did not
+   hold, `ShadowRepo.created_paths`). The
+   untracked files that remain and that the commit is beside or names
+   (`left_behind.py`: the folder of a committed file, a quoted path or a
+   Python import on an added line) are named in the note and in the pull
+   request, which says the checks ran in the working folder. The checks are
+   not replayed on a clean checkout of the commit. A changed
    file the repository ignores (`check-ignore`, the whole repository's
    rules) is left out and named in the note; when it ignores all of them,
    the hand-off stops before the branch is made. When `git add` fails, the

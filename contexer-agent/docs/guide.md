@@ -569,6 +569,9 @@ What makes this more than "run tests in a loop":
   are replayed. A check that passed then and fails later is a
   **regression**, named first in the repair prompt. A check that was
   already failing is **stale**: reported, but not blamed on this change.
+  If that replay cannot run (the app does not start, Contexer cannot sign
+  in), the run says why, and an earlier check that fails is **not judged**:
+  not blamed on this change, not repaired, and never called proven.
 - **Snapshots.** Every attempt is saved in a private git repository
   (`.contexer/shadow.git`) that never touches your own git history.
 - **Keep the best.** Each attempt is scored (+1 per check of this contract
@@ -1033,6 +1036,7 @@ Said plainly, so nobody finds them the hard way:
 | Baseline | How the earlier checks stood before the agent changed anything |
 | Regression | A check that passed at the baseline and fails now |
 | Stale | A check that was already failing at the baseline |
+| Not judged | An earlier check that fails in a run with no baseline: nothing says whether it passed before |
 | Hand-off | Branch, commit, push and pull request at the end of a run |
 | Gate | The CI job that replays approved contracts on a pull request |
 | MCP | The protocol a coding agent uses to call Contexer's tools |
