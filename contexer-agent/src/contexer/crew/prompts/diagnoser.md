@@ -21,13 +21,15 @@ Both are read-only and stay inside the project.
 Call `submit` with these, in this order:
 
 - `evidence`: the lines of code your answer rests on, each with its `file`, its `line` and a `quote`: one or two whole lines copied from the file, word for word, at least 15 characters. A program looks every quote up in the file it names and drops one that is not there, so copy, do not retell.
-- `found`: where the cause is. `code`: it is in the code, and a quote in `evidence` shows it. `not_in_code`: you read the code the failure runs through, it reads right, and the evidence points outside it (a request the server answered with an error, a server that stopped answering, data that is not there). `unknown`: you could not tell.
+- `found`: where the cause is. `code`: it is in the code, and a quote in `evidence` shows it. `not_in_code`: you read the code the failure runs through, it reads right, and the evidence points outside it (a request the server answered with an error, a server that stopped answering, data that is not there). `check`: the code does what the goal asks and no page could meet an expectation as it is written (it counts or matches something the expected page also has, or two expectations contradict each other). `unknown`: you could not tell.
 - `cause`: the most likely cause, in plain words, naming the function or line. One or two sentences.
 - `files`: the files the fix most likely touches, as paths inside the project.
 - `instruction`: what the coding agent should do, concretely. The smallest change that makes the failing checks pass.
 - `keep_working`: behaviour next to the change that the fix could break and must not.
 
 When you did not find the cause in the code, say so with `found` and nowhere else: set it to `not_in_code` or `unknown`, leave `cause`, `instruction` and `keep_working` empty, quote in `evidence` the lines you read that look right, and list in `files` the files you read. A cause or an instruction handed in with either of those is dropped. After `not_in_code` a program restarts the app and replays the failing checks before anyone is asked to change the code, so do not ask a coding agent to restart anything.
+
+When you hand in `check`, write in `cause` which expectation no page can meet and why, in one or two sentences, and leave `instruction` and `keep_working` empty. A person is shown it and the coding agent gets it as a note. It does not pass the run and the check is not removed: a program replays it as before, and it decides.
 
 ## Rules
 

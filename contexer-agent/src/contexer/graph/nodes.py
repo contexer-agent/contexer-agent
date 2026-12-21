@@ -65,7 +65,7 @@ from contexer.controller.shared import (
     write_run_evidence,
 )
 from contexer.crew.diagnoser import DEFAULT_MAX_STEPS as DEFAULT_DIAGNOSER_STEPS
-from contexer.crew.diagnoser import brief_section, diagnose, tried_for_fresh_session
+from contexer.crew.diagnoser import brief_section, diagnose, doubt_line, tried_for_fresh_session
 from contexer.crew.intent import DEFAULT_MAX_STEPS as DEFAULT_INTENT_STEPS
 from contexer.crew.intent import run_intent
 from contexer.crew.planner import DEFAULT_MAX_STEPS as DEFAULT_PLANNER_STEPS
@@ -123,6 +123,7 @@ from contexer.graph.facts import (
     already_failing_line,
     baseline_checks,
     could_not_sign_in,
+    doubted_check,
     escalation_due,
     kept_words,
     never_seen,
@@ -131,6 +132,7 @@ from contexer.graph.facts import (
     no_check_ran,
     only_not_checked,
     retry_after,
+    same_failure_line,
     session_cost,
     sign_in_files,
     with_phase,
@@ -890,6 +892,15 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 "the code changed in between and the element is on the page, so the check may be what is wrong, not the code. "
                 "Correct the check and approve it again.",
             )
+        elif (ctx.escalation is None or state.get("escalated_at") is not None) and (
+            repeating := same_failure_line(
+                [a for a in attempts if a.n >= (state.get("escalated_at") or 0)], result, doubted=bool(doubted_check(state, n - 1))
+            )
+        ):
+            # The same checks, expectations and values again: no further turn is spent on it (#309, #250). A second
+            # coding model that was set still gets its turns: the count is of one model's attempts, and it is not
+            # made while that model waits.
+            updates.update(terminal="needs_human", reason=f"Stopped after attempt {n}, with no further coding turn: {repeating}")
         return updates
 
     # -- review: the diff of a passing attempt is read before the run ends --------------------------
@@ -1194,6 +1205,9 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 # Kept for the next diagnosis: what the coding agent was told after this attempt.
                 lead = {"cause": found.brief.cause, "instruction": found.brief.instruction, "found": found.brief.found}
                 updates["leads"] = {**state.get("leads", {}), str(n): lead}
+                if found.brief.found == "check":
+                    # Said to the person when it is said; the run's reason says it again if the run does not pass.
+                    ctx.event("strategy", doubt_line(masked_for_agent(found.brief.cause, ctx.secrets())))
         answer = (state.get("answer") or "").strip()
         if answer:
             prompt += "\n\nThe person you are working for was asked about these failures and answered:\n" + answer
@@ -1271,6 +1285,11 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             reason = f"{reason} {outside}".strip()
         if caveats:
             reason = f"{reason} {' '.join(caveats)}".strip()
+        # The Diagnoser's last lead doubted the check: a person reads that beside the failure. It is a model's
+        # word and is said to be; it changed nothing of the verdict above.
+        doubt = doubted_check(state)
+        if doubt and terminal not in ("succeeded", "tampered"):
+            reason = f"{reason} {doubt_line(masked_for_agent(doubt, ctx.secrets()))}".strip()
         # A run that did not pass leaves one attempt's files: which one is said wherever the reason is read
         # (the summary, the commit message, the pull request), unless the reason names it already (#309).
         if terminal not in ("succeeded", "tampered") and best is not None and final_n > 1:

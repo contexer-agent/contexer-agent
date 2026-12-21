@@ -78,7 +78,19 @@ _MAX_QUOTE_PLACES = 5
 
 # Whether the cause is in the code, by the Diagnoser's reading. Code acts on it (``graph/nodes.py``):
 # `not_in_code` has the app restarted and the failing checks replayed before a coding turn is paid for.
-Found = Literal["code", "not_in_code", "unknown"]
+# `check` (no page can meet what a check expects) is told to the person and, as a note, to the coding agent,
+# and the repairs end after one more failure that is exactly the same (``graph/facts.py: same_failure_line``).
+# It never passes a run and never drops a check: the check is replayed as before, and it decides.
+Found = Literal["code", "not_in_code", "check", "unknown"]
+# How much of the reason for `check` a person is shown in the run's reason.
+MAX_DOUBT_CHARS = 400
+
+
+def doubt_line(why: str) -> str:
+    """The Diagnoser's doubt about a check, as a person is told it: a model's reading, and said to be one."""
+    said = " ".join(why.split())
+    said = said if len(said) <= MAX_DOUBT_CHARS else said[:MAX_DOUBT_CHARS].rstrip() + "..."
+    return f"The Diagnoser says the check may be wrong: {said} That is a model's reading, not a verified fact."
 
 
 class Failure(BaseModel):
@@ -127,10 +139,16 @@ class RepairBrief(BaseModel):
         "code",
         description=(
             "`code`: the cause is in the code and `evidence` shows it. `not_in_code`: the code the failure runs "
-            "through reads right. `unknown`: you could not tell."
+            "through reads right. `check`: no page can meet an expectation as it is written. `unknown`: you could not tell."
         ),
     )
-    cause: str = Field("", description="Only when `found` is `code`: the most likely cause, naming the function or line.")
+    cause: str = Field(
+        "",
+        description=(
+            "When `found` is `code`: the most likely cause, naming the function or line. When it is `check`: the "
+            "expectation no page can meet, and why. Empty otherwise."
+        ),
+    )
     files: list[str] = Field(default_factory=list, description="Paths inside the project the fix most likely touches.")
     instruction: str = Field("", description="Only when `found` is `code`: the smallest change that fixes it.")
     keep_working: list[str] = Field(default_factory=list, description="Nearby behaviour the fix must not break.")
@@ -163,7 +181,8 @@ def _tried_lines(item: Tried, heading: str, chars: int | None) -> list[str]:
     def cut(text: str) -> str:
         return text.strip() if chars is None else _capped(text.strip(), chars)
 
-    lead = [f"Likely cause: {cut(item.cause)}"] if item.cause.strip() else []
+    named = "It said the check may be wrong" if item.found == "check" else "Likely cause"
+    lead = [f"{named}: {cut(item.cause)}"] if item.cause.strip() else []
     if item.instruction.strip():
         lead.append(f"Suggested change: {cut(item.instruction)}")
     lines = [heading, untrusted("earlier-lead", "\n".join(lead))]
@@ -351,18 +370,21 @@ def validated_brief(brief: RepairBrief, project_dir: Path) -> RepairBrief:
     is kept only when it is in the file it names, at the line code found it on. The free text is capped,
     and there is a cause and an instruction only when the brief says the cause is in the code: one that
     found none (``not_in_code``, ``unknown``, or ``code`` with neither) hands on its files and nothing to
-    do. Nothing here judges whether the cause is right: it bounds what a steered Diagnoser can put in
-    front of the coding agent.
+    do. One that doubts the check (``check``) keeps its reason, in ``cause``, and nothing to do either:
+    without a reason it is ``unknown``. Nothing here judges whether the cause is right: it bounds what a
+    steered Diagnoser can put in front of the coding agent.
     """
     cause = _capped(brief.cause.strip(), MAX_CAUSE_CHARS)
     instruction = _capped(brief.instruction.strip(), MAX_INSTRUCTION_CHARS)
     found: Found = brief.found if cause or instruction or brief.found != "code" else "unknown"
+    if found == "check" and not cause:
+        found = "unknown"
     in_code = found == "code"
     keep = [_capped(" ".join(item.split()), _MAX_KEEP_CHARS) for item in brief.keep_working if item.strip()]
     return RepairBrief(
         evidence=kept_evidence(brief.evidence, project_dir),
         found=found,
-        cause=cause if in_code else "",
+        cause=cause if in_code or found == "check" else "",
         files=existing_files(brief.files, project_dir)[:_MAX_BRIEF_FILES],
         instruction=instruction if in_code else "",
         keep_working=keep[:_MAX_KEEP_ITEMS] if in_code else [],
@@ -470,11 +492,28 @@ def brief_section(brief: RepairBrief | None, *, read: Sequence[str] = (), replay
     must not break. With none (``not_in_code``, ``unknown``): the files that were read (``read``, which code
     took from the agent's calls) and what a replay after a restart showed (``replayed``, a sentence code
     wrote), and no "Likely cause" or "Suggested change": there is nothing a coding agent should do about a
-    cause nobody found. Empty when there is nothing to hand on.
+    cause nobody found. When it doubts the check (``check``): its reason, as a note, and that the check is
+    not the coding agent's to change. Empty when there is nothing to hand on.
     """
     if brief is None:
         return ""
     files = [name.strip() for name in brief.files if name.strip()]
+    if brief.found == "check" and brief.cause.strip():
+        lines = [
+            "What a reading of the code and the checks found",
+            "",
+            "A model read the code and says the check may be wrong: no page can meet what it expects. That is its "
+            "reading, not a verified fact, and the check still decides. Do not change the check or anything in "
+            "`.contexer/`. If a change the goal asks for makes the check pass, make it; if you agree with the "
+            "reading, change nothing for this check and say so in your summary.",
+            "",
+            "Its reason:",
+            brief.cause.strip(),
+        ]
+        looked_at = list(dict.fromkeys([*read, *files]))[:_MAX_BRIEF_FILES]
+        if looked_at:
+            lines += ["", "Files it read: " + ", ".join(f"`{name}`" for name in looked_at)]
+        return "\n".join(lines)
     if brief.found != "code":
         looked_at = list(dict.fromkeys([*read, *files]))[:_MAX_BRIEF_FILES]
         if not looked_at and not replayed.strip():
@@ -576,6 +615,16 @@ def fix_prompt(
         lines += ["## Files to look at", "", *[f"- `{name}`" for name in files], ""]
         if brief is not None and brief.found == "not_in_code":
             lines += ["A model read these and found no cause in them: it may lie outside the code (the app's server, its data).", ""]
+    if brief is not None and brief.found == "check" and brief.cause.strip():
+        lines += [
+            "## A doubt about the check",
+            "",
+            "A model read the code and says the check may be wrong: no page can meet what it expects. That is its "
+            "reading, not a verified fact. Its reason:",
+            "",
+            brief.cause.strip(),
+            "",
+        ]
     lines += ["## What to do", ""]
     if instruction:
         lines += [instruction, ""]
