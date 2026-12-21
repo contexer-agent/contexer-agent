@@ -31,7 +31,13 @@ PAGE = """<!doctype html>
   <script>
     document.addEventListener("click", (event) => {
       if (event.target.tagName !== "BUTTON") return;
-      event.target.closest("li").querySelector("[data-testid=state]").textContent = "pinned";
+      const item = event.target.closest("li");
+      const pinned = event.target.textContent === "Pin";
+      setTimeout(() => {  // as an app that asks its server first: the item reads differently a moment later
+        event.target.textContent = pinned ? "Unpin" : "Pin";
+        const state = item.querySelector("[data-testid=state]");
+        if (state) state.textContent = pinned ? "pinned" : "no";
+      }, 300);
     });
   </script>
 </body></html>
@@ -106,5 +112,24 @@ async def test_an_expectation_about_such_an_item_and_a_count_in_it_find_it_too(
         {"kind": "count", "target": {"text": "pinned"}, "within": entry("A First message"), "min": 1, "max": 1},
         {"kind": "count", "target": {"text": "pinned"}, "within": entry("B Second message"), "max": 0},
         {"kind": "hidden", "target": entry("Z No such entry")},
+    )
+    assert result.passed, result.summary()
+
+
+@pytest.mark.anyio
+async def test_the_item_is_still_found_when_its_text_changes_between_two_steps(
+    runner: CheckRunner, app_url: str
+) -> None:
+    """Pin then Unpin in the same item with no step between: the item says "Pin" when the second step looks
+    for it and "Unpin" a moment later. A scope frozen to the item's whole text waited for an item that was gone."""
+    inside = entry("B Second message")
+    result = await ran(
+        runner,
+        app_url,
+        [
+            {"action": "click", "target": {"role": "button", "name": "Pin", "within": inside}},
+            {"action": "click", "target": {"role": "button", "name": "Unpin", "within": inside}},
+        ],
+        state("B Second message", "no"),
     )
     assert result.passed, result.summary()

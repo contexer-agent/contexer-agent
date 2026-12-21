@@ -33,6 +33,7 @@ from contexer.verification.checks import (
     RESPONSE_KINDS,
     TEST_SECRET_PREFIX,
     UNANSWERED_DIALOG,
+    WORD_CHAR,
     Check,
     CheckResult,
     Expectation,
@@ -1315,34 +1316,66 @@ _PIECES_JS = """(found) => found.map((el) => {
   const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
   const pieces = [];
   while (walker.nextNode()) {
-    const piece = walker.currentNode.nodeValue.trim();
+    const piece = walker.currentNode.nodeValue.replace(/\\s+/g, " ").trim();
     if (piece) pieces.push(piece);
   }
-  return [pieces.join(" "), (el.textContent || "").replace(/\\s+/g, " ").trim()];
+  return pieces;
 })"""
 
 
+def _spelling(name: str, pieces: list[str]) -> re.Pattern[str] | None:
+    """``name`` as a page whose text comes in ``pieces`` spells it, or None when the pieces do not say it.
+
+    The pieces are read a word apart, and the name has to be whole words of that ("Item 1" is not in "Item",
+    "10"). Where one piece ends and the next begins the page may have no space, so none is asked for there,
+    and no word has to end there either: "A", "First message", "Pin" is "AFirst messagePin" on the page.
+    """
+    read = " ".join(pieces)
+    found = whole_words(name).search(read)
+    if found is None:
+        return None
+    joins, at = set(), 0
+    for piece in pieces[:-1]:
+        at += len(piece)
+        joins.add(at)  # the space put between this piece and the next
+        at += 1
+    ends = {0, len(read)} | joins | {join + 1 for join in joins}
+    out, i = "", found.start()
+    for part in re.finditer(r"\S+", read[found.start() : found.end()]):
+        begin = found.start() + part.start()
+        if out:
+            out += r"\s*" if any(i <= join < begin for join in joins) else r"\s+"
+        out += re.escape(part.group())
+        i = begin + len(part.group())
+    before = "" if found.start() in ends or not re.match(rf"[{WORD_CHAR}]", name.strip()) else rf"(?<![{WORD_CHAR}])"
+    after = "" if found.end() in ends or not re.search(rf"[{WORD_CHAR}]$", name.strip()) else rf"(?![{WORD_CHAR}])"
+    return re.compile(f"{before}{out}{after}", re.IGNORECASE)
+
+
 async def _as_read(page: Page, loc: Locator) -> Locator:
-    """``loc``, named as the page itself spells the element a person reads that name on (#313).
+    """``loc``, with how the page spells its name when the words sit in neighbouring elements (#313).
 
     ``<li><strong>A</strong><span>First message</span><button>Pin</button></li>`` is "A First message" to a
-    person and to the model that drafted the check, and "AFirst messagePin" as the page's own text: no space
-    where one element ends and the next begins. Only when the name finds nothing as it is: the elements of the
-    role are read with each piece of text a word apart, and when the name is whole words of one of them
-    ("Item 1" is still not "Item 10"), that element's own text is the name looked for. Elements that read the
-    same stay several. Nothing found, or elements that differ, leaves ``loc`` as it was.
+    person and to the model that drafted the check, and "AFirst messagePin" as the page's own text. Only when
+    the name finds nothing as it is: the elements of the role are read piece by piece, and the first that
+    says the name gives the spelling ``_locate`` then looks for. The spelling is of the name alone, so the
+    item is still the one found after its button or its badge changes. Elements spelled the same stay several.
     """
-    if not (loc.role and loc.name):
+    if not (loc.role and loc.name) or loc._spelled is not None:  # noqa: SLF001 - the model's own note to the replay
         return loc
     try:
         if await _locate(page, loc).count() > 0:
             return loc
-        texts = await page.get_by_role(cast(Any, loc.role)).evaluate_all(_PIECES_JS)
+        read = await page.get_by_role(cast(Any, loc.role)).evaluate_all(_PIECES_JS)
     except Exception:  # noqa: BLE001 - the page changed under the read: the caller's wait tries again
         return loc
-    words = whole_words(loc.name)
-    spelled = {raw for pieced, raw in texts if raw and words.search(pieced)}
-    return loc.model_copy(update={"name": spelled.pop()}) if len(spelled) == 1 else loc
+    for pieces in read:
+        spelled = _spelling(loc.name, pieces)
+        if spelled is not None:
+            found = loc.model_copy()
+            found._spelled = spelled  # noqa: SLF001
+            return found
+    return loc
 
 
 async def _step_scope(page: Page, loc: Locator, timeout: float) -> Page | PWLocator:
@@ -1381,6 +1414,8 @@ def _locate(page: Page | PWLocator, loc: Locator) -> PWLocator:
         # on a button showing "×"). A check naming what the user *sees* should
         # still find it, so a role element whose visible text matches counts too.
         # The name is matched as whole words (#298): "Save A" is not in "Unsave A", nor "Save" in "Saved".
+        if loc._spelled is not None:  # noqa: SLF001 - its words sit in neighbouring elements (#313)
+            return page.get_by_role(role).filter(has_text=loc._spelled)  # noqa: SLF001
         words = whole_words(loc.name)
         return page.get_by_role(role, name=words).or_(page.get_by_role(role).filter(has_text=words))
     if loc.text:
@@ -1397,6 +1432,8 @@ def _locate(page: Page | PWLocator, loc: Locator) -> PWLocator:
 
 def _locate_exact(page: Page | PWLocator, loc: Locator) -> PWLocator | None:
     """The elements whose name or text is exactly what ``loc`` says, or None when ``loc`` names no text."""
+    if loc.role and loc.name and loc._spelled is not None:  # noqa: SLF001 - nothing is called exactly that
+        return None
     if loc.role and loc.name:
         role = cast(Any, loc.role)
         whole = re.compile(rf"^\s*{re.escape(loc.name)}\s*$")

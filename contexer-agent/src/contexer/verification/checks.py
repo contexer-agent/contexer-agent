@@ -20,7 +20,7 @@ from collections.abc import Callable, Iterable
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
 from contexer.verification.uploads import upload_value
 
@@ -79,6 +79,10 @@ class Locator(BaseModel):
     """
 
     model_config = ConfigDict(extra="ignore", coerce_numbers_to_str=True)
+
+    # How the page spells the name, when its words sit in neighbouring elements: found by the replay, never
+    # written to a contract and no part of what is approved (#313).
+    _spelled: re.Pattern[str] | None = PrivateAttr(default=None)
 
     role: str | None = None
     name: str | None = None
@@ -457,7 +461,7 @@ def count_option(name: str) -> str:
     return json.dumps({"kind": "count", "target": {"role": "option", "name": name}, "min": 1}, ensure_ascii=False)
 
 
-_WORD_CHAR = "A-Za-z0-9"
+WORD_CHAR = "A-Za-z0-9"
 
 
 def whole_words(name: str) -> re.Pattern[str]:
@@ -471,8 +475,8 @@ def whole_words(name: str) -> re.Pattern[str]:
     """
     parts = name.split()
     body = r"\s+".join(re.escape(part) for part in parts)
-    before = rf"(?<![{_WORD_CHAR}])" if parts and re.match(rf"[{_WORD_CHAR}]", parts[0]) else ""
-    after = rf"(?![{_WORD_CHAR}])" if parts and re.search(rf"[{_WORD_CHAR}]$", parts[-1]) else ""
+    before = rf"(?<![{WORD_CHAR}])" if parts and re.match(rf"[{WORD_CHAR}]", parts[0]) else ""
+    after = rf"(?![{WORD_CHAR}])" if parts and re.search(rf"[{WORD_CHAR}]$", parts[-1]) else ""
     return re.compile(f"{before}{body}{after}", re.IGNORECASE)
 
 
