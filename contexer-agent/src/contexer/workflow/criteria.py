@@ -44,6 +44,8 @@ Locators (exactly one key; prefer the first ones because they do not depend on i
   {"test_id": "cart-count"}                  data-testid attribute; use it for state with no visible label
                                              (counters, result lists). The implementer will be told to add it.
   {"css": "body"}                            last resort; never invent class names
+A control that repeats on every item (a button in each card) is pressed, and read, inside its item: add
+"within", the one element it is in: {"role": "button", "name": "Save", "within": {"role": "article", "name": "Card 2"}}.
 
 Steps:
   {"action": "click" | "hover" | "check" | "uncheck", "target": <locator>}
@@ -330,7 +332,7 @@ class GoalAnalyzer:
             "element, the same new locator. Something the goal adds, which is not on the page yet, keeps its name. "
             "If nothing on the page is what a step means, leave that check out. A program compares what you return "
             "with the check it replaces, runs it on the app, and keeps it only if more of its steps find their target.\n\n"
-            "Locators (exactly one key; \"name\" only together with \"role\"):\n"
+            "Locators (exactly one key; \"name\" only together with \"role\"; a \"within\" a target has stays, renamed if needed):\n"
             '  {"role": "button", "name": "Add to cart"}   {"text": "Free shipping"}   {"label": "Email"}\n'
             '  {"placeholder": "Search"}   {"test_id": "cart-count"}\n\n'
             "Respond ONLY with a JSON object:\n"

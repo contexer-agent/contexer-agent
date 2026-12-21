@@ -7,6 +7,10 @@ checked and ``"maxx"`` a count with no upper bound, and each was approved and re
 
 So a file is compared with the models before it is read (``contract/store.py``), and a model's draft is
 not. The keys come from the models themselves: a field added to one is a key of the file from then on.
+
+A target is the one part whose model refuses an unknown key itself, in a draft too (#308): each of its keys
+says which element is meant, so a key that is dropped changes what the check does. A draft scoped every
+click to its card with a key the target did not have, and was approved without the scope.
 """
 
 from __future__ import annotations
@@ -16,7 +20,7 @@ from typing import Any, NamedTuple, get_args
 from pydantic import BaseModel
 
 from contexer.contract.models import Approval, Contract, Unchecked, Unobservable
-from contexer.verification.checks import _LOCATOR_KEY_ALIASES, Check, Expectation, Locator, Step
+from contexer.verification.checks import _LOCATOR_KEY_ALIASES, NOTE_KEYS, Check, Expectation, Locator, Step
 from contexer.verification.models import AcceptanceCriterion
 
 # What each part of a contract is called where a key of it is refused.
@@ -34,7 +38,7 @@ _PARTS: dict[type[BaseModel], str] = {
 
 
 # How a key that is a note begins: "_comment", "$schema", "//". Such a key is nobody's misspelling.
-_NOTE_KEYS = ("_", "$", "//")
+_NOTE_KEYS = NOTE_KEYS
 
 
 class UnknownKey(NamedTuple):
