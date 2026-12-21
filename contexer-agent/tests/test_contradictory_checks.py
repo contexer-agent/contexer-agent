@@ -310,3 +310,14 @@ async def test_a_model_that_follows_the_round_ends_with_no_flag(tmp_path: Path) 
     result = await run_intent(GOAL, model, run_dir=tmp_path)
     assert [(c.id, c.check) for c in result.checks] == [("star-while-filtered", Check.model_validate(MIXED)), ("starred-only-empty", Check.model_validate(EMPTY))]
     assert _which(approval_flags(_contract({"star-while-filtered": MIXED, "starred-only-empty": EMPTY}))) == []
+
+
+def test_the_drafting_models_are_told_when_expectations_are_read_and_what_proves_a_filter() -> None:
+    from contexer.crew.intent import intent_prompt
+    from contexer.workflow.criteria import CHECK_DSL_GUIDE
+
+    for told in (intent_prompt(), CHECK_DSL_GUIDE):
+        plain = " ".join(told.split())
+        assert "read after the last step" in plain
+        assert "ends with it on" in plain and "one item gone and one still there" in plain
+        assert "never act inside an item the filter hides" in plain
