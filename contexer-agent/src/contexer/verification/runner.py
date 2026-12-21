@@ -1127,6 +1127,8 @@ class CheckRunner:
         try:
             if exp.kind == "count" and exp.within is not None:
                 return await _count_within(page, exp)
+            if exp.target is not None and exp.target.within is None:
+                exp = exp.model_copy(update={"target": await _as_read(page, exp.target)})  # as the page spells it (#313)
             # Where the target is looked for: the page, or the one element it is `within` (#308).
             scope: Page | PWLocator = page
             if exp.target is not None and exp.target.within is not None:
@@ -1252,7 +1254,7 @@ async def _counted(scope: Page | PWLocator, target: Locator) -> int:
 async def _count_within(page: Page, exp: Expectation) -> tuple[bool, str]:
     """Whether the count of the target holds inside every element ``within`` matches, and which items it fails in."""
     assert exp.target is not None and exp.within is not None
-    items = _locate(page, exp.within)
+    items = _locate(page, await _as_read(page, exp.within))
     total = await items.count()
     if total == 0:
         return False, f"{_MISSING} to count in"  # nothing to look in proves nothing
@@ -1290,10 +1292,10 @@ async def _within(page: Page, loc: Locator) -> tuple[Page | PWLocator | None, st
     see before what is in the page unseen. Several are never chosen among: a scope is there to say which
     element is meant, so "the first" of them would be the guess it was written to avoid.
     """
-    scope = loc.within
-    if scope is None:
+    if loc.within is None:
         return page, "", False
-    said = scope.alone()
+    said = loc.within.alone()
+    scope = await _as_read(page, loc.within)
     found, exact = _locate(page, scope), _locate_exact(page, scope)
     for candidates in (exact, found):
         seen = await _visible(candidates) if candidates is not None else []
@@ -1306,11 +1308,6 @@ async def _within(page: Page, loc: Locator) -> tuple[Page | PWLocator | None, st
         return found.first, "", False  # in the page and not seen: what is inside it is hidden, and can be said to be
     if total > 1:
         return None, f'{said} matched {total} elements on the page; "within" has to name one', False
-    pieced = await _read_in_pieces(page, scope)
-    if len(pieced) == 1:
-        return pieced[0], "", False
-    if len(pieced) > 1:
-        return None, f'{said} matched {len(pieced)} elements on the page; "within" has to name one', False
     return None, f"no {said} on the page to look in", True
 
 
@@ -1321,27 +1318,31 @@ _PIECES_JS = """(found) => found.map((el) => {
     const piece = walker.currentNode.nodeValue.trim();
     if (piece) pieces.push(piece);
   }
-  return pieces.join(" ");
+  return [pieces.join(" "), (el.textContent || "").replace(/\\s+/g, " ").trim()];
 })"""
 
 
-async def _read_in_pieces(page: Page, scope: Locator) -> list[PWLocator]:
-    """The elements of ``scope``'s role that read as its name when each piece of text in them is a word apart (#313).
+async def _as_read(page: Page, loc: Locator) -> Locator:
+    """``loc``, named as the page itself spells the element a person reads that name on (#313).
 
     ``<li><strong>A</strong><span>First message</span><button>Pin</button></li>`` is "A First message" to a
     person and to the model that drafted the check, and "AFirst messagePin" as the page's own text: no space
-    where one element ends and the next begins. Tried last, so a scope that was found before is found the same
-    way; the name is still whole words ("Item 1" is not "Item 10"), and several are still not chosen among.
+    where one element ends and the next begins. Only when the name finds nothing as it is: the elements of the
+    role are read with each piece of text a word apart, and when the name is whole words of one of them
+    ("Item 1" is still not "Item 10"), that element's own text is the name looked for. Elements that read the
+    same stay several. Nothing found, or elements that differ, leaves ``loc`` as it was.
     """
-    if not (scope.role and scope.name):
-        return []
-    of_role = page.get_by_role(cast(Any, scope.role))
+    if not (loc.role and loc.name):
+        return loc
     try:
-        texts = await of_role.evaluate_all(_PIECES_JS)
+        if await _locate(page, loc).count() > 0:
+            return loc
+        texts = await page.get_by_role(cast(Any, loc.role)).evaluate_all(_PIECES_JS)
     except Exception:  # noqa: BLE001 - the page changed under the read: the caller's wait tries again
-        return []
-    words = whole_words(scope.name)
-    return [of_role.nth(i) for i, text in enumerate(texts) if words.search(text)]
+        return loc
+    words = whole_words(loc.name)
+    spelled = {raw for pieced, raw in texts if raw and words.search(pieced)}
+    return loc.model_copy(update={"name": spelled.pop()}) if len(spelled) == 1 else loc
 
 
 async def _step_scope(page: Page, loc: Locator, timeout: float) -> Page | PWLocator:
