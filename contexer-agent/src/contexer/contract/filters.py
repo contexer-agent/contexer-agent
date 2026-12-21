@@ -1,0 +1,332 @@
+"""Checks no correct app can pass, and a filter nothing reads while it is on (#312).
+
+Seen in three live contracts in a row. A drafted check turned a filter on ("Starred only", "With notes
+only") and then pressed a button inside an item the filter hides. In one contract a sibling check ran the
+same first steps and expected that item hidden. In the worst run the repair loop changed a correct filter
+until the check passed, and the run said Succeeded. And in four contracts in a row every expectation of the
+toggle check was read after the toggle was off again, so a toggle that does nothing passed.
+
+Three things are read here, from the checks and the goal, by code:
+
+- ``contradictions``: two checks that cannot both pass. The steps of one are the first steps of the other,
+  it expects something hidden (or a count of none) there, and the other's next step acts on or inside it.
+  Steps are compared with each check's own data tag taken out: a check names what it makes after itself
+  ("star-while-filtered alpha", "starred-only-empty alpha"), and that is the only difference allowed.
+- ``hidden_item_flags``: one check, no sibling needed. A step acts inside an item while a filter the check
+  turned on is still on, and no earlier step of the check did anything inside that item that was not taken
+  back. Nothing gave the item what the filter keeps, so a filter that works hides it. Said only where a
+  control the check presses is named like what the filter keeps ("Star" and "Starred only", "Add note"
+  and "With notes only"): then an item has it only once that control was pressed. "Active only" keeps
+  what an item is before anything is pressed, and is left alone.
+- ``unread_filters``: expectations are read after the last step, so a check that turns a filter on and off
+  again reads nothing of the filtered page. A filter is read by a check that ends with it on and expects one
+  item hidden and another visible.
+
+A filter is a control whose own name says "only", or that the goal says "shows just" or "shows only"
+something. Its limits are the price of saying nothing when not sure: a filter with another name that the
+goal describes in other words is not seen; neither is one whose name shares no word with the control that
+makes its state ("Favourites only" beside "Star"); an item touched earlier for another reason counts as given the
+property; an item the starting data already gives the property is not known, so a check that names its own
+starting data is never flagged; a step on the item itself (not inside it) is left to the replay; and after
+a ``goto`` nothing is taken to be on. A flag is shown and goes back to the drafting model once
+(``sendback.py``); it never refuses an approval.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+from contexer.verification.checks import Check, Expectation, Locator, Step
+
+# The start of every line that is about the checks together, so it is told from a flag about one check.
+ACROSS = "across these checks, "
+CANNOT_BOTH = "cannot both pass"
+HIDDEN_BY_FILTER = "a filter that works hides it"
+NOT_READ_ON = "nothing is read while"
+
+# Verbs that undo each other besides "x" and "unx". The first is the one that makes the state.
+PAIRS = (("add", "remove"), ("archive", "restore"), ("enable", "disable"))
+# A control named for taking something back: "Undo applied" after "Mark applied", "Remove pin" after "Pin".
+TAKES_BACK = ("undo", "remove", "delete")
+
+_PRESSES = ("click", "check", "uncheck")
+# Steps that need their element on the page.
+_ACTS = ("click", "check", "uncheck", "fill", "select", "hover", "upload", "press")
+_FILTER_ROLES = ("checkbox", "switch", "button", "radio", "tab")
+_SHOWS_ONLY = r"(?:shows?|lists?|displays?|keeps?|leaves?)\s+(?:just|only)\b"
+_QUOTE = r"""["'`“”‘’]?"""
+# A data tag: the check's own id, or a slug of three parts or more, as a word of what the check types.
+_SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)+")
+
+
+@dataclass(frozen=True)
+class Gap:
+    """One thing the checks together get wrong or leave out: the line a person reads, and what the model is asked for.
+
+    ``check_id``: the check that has to change for the line to go away; '' when a new check is what is missing.
+    """
+
+    flag: str
+    ask: str
+    check_id: str = ""
+
+
+def _folded(text: str) -> str:
+    return " ".join(text.lower().split())
+
+
+def _name(target: Locator | None) -> str:
+    return _folded((target.name or target.text or target.label or "") if target is not None else "")
+
+
+def takes_back(made: str, undo: str) -> bool:
+    """Whether the control called ``undo`` takes back what the one called ``made`` did, by the two names alone.
+
+    "unstar" for "star", "undo applied" for "mark applied", "remove pin" for "pin", "remove x" for "add x".
+    """
+    if not made or not undo or made == undo:
+        return False
+    if undo == f"un{made}" or any(undo == f"{word} {made}" for word in TAKES_BACK):
+        return True
+    verb, _, rest = made.partition(" ")
+    other, _, other_rest = undo.partition(" ")
+    if rest != other_rest or verb in TAKES_BACK:
+        return False
+    return other == f"un{verb}" or (verb, other) in PAIRS or (bool(rest) and other in TAKES_BACK)
+
+
+def is_filter(target: Locator | None, goal: str) -> bool:
+    """Whether ``target`` is a control that shows only some of a list: its name says "only", or the goal says it does."""
+    name = _name(target)
+    if target is None or not name or (target.role is not None and target.role not in _FILTER_ROLES):
+        return False
+    if "only" in name.split():
+        return True
+    said = re.escape(name).replace(r"\ ", r"\s+")
+    return re.search(rf"{_QUOTE}{said}{_QUOTE}\s+(?:\w+\s+){{0,2}}{_SHOWS_ONLY}", goal, re.IGNORECASE) is not None
+
+
+# Words of a filter's name, or of what the goal says it shows, that say nothing of what it keeps.
+_PLAIN = frozenset("only with show shows just the all and that which have has are not".split())
+
+
+def _words(text: str) -> set[str]:
+    return {word for word in re.findall(r"[a-z]+", text.lower()) if len(word) >= 3 and word not in _PLAIN}
+
+
+def _alike(one: str, other: str) -> bool:
+    """Whether two words are forms of one: "star" and "starred", "note" and "notes", "apply" and "applied"."""
+    shared = next((n for n, (a, b) in enumerate(zip(one, other, strict=False)) if a != b), min(len(one), len(other)))
+    return shared == min(len(one), len(other)) or shared >= 4
+
+
+def _kept_by(toggle: Locator, goal: str) -> set[str]:
+    """The words for what ``toggle`` keeps: of its own name, and where that says nothing, of what the goal says it shows."""
+    name = _name(toggle)
+    words = _words(name)
+    if "only" not in name.split():
+        said = re.escape(name).replace(r"\ ", r"\s+")
+        shown = re.search(rf"{_QUOTE}{said}{_QUOTE}\s+(?:\w+\s+){{0,2}}{_SHOWS_ONLY}\s+((?:[\w'-]+[ \t]*){{1,6}})", goal, re.IGNORECASE)
+        words = _words(shown.group(1)) if shown else set()
+    return words
+
+
+def _made_by_a_press(check: Check, toggle: Locator, goal: str) -> bool:
+    """Whether a control ``check`` presses is named like what ``toggle`` keeps: the state is made by pressing it."""
+    kept = _kept_by(toggle, goal)
+    pressed = {
+        word
+        for step in check.steps
+        if step.action in _PRESSES and step.target is not None and not is_filter(step.target, goal)
+        for word in _words(_name(step.target))
+    }
+    return any(_alike(word, other) for word in pressed for other in kept)
+
+
+def _walk(check: Check, goal: str) -> list[tuple[int, Step, dict[str, Locator]]]:
+    """Each step with its place and the filters that are on when it runs; last, what is on when the expectations are read.
+
+    A click switches a filter over, ``check`` turns it on and ``uncheck`` off. After a ``goto`` nothing is
+    taken to be on: whether a page keeps its filter when it is opened again is the app's to say.
+    """
+    on: dict[str, Locator] = {}
+    found: list[tuple[int, Step, dict[str, Locator]]] = []
+    for at, step in enumerate(check.steps):
+        found.append((at, step, dict(on)))
+        if step.action == "goto":
+            on.clear()
+        elif step.action in _PRESSES and step.target is not None and is_filter(step.target, goal):
+            name = _name(step.target)
+            if step.action == "uncheck" or (step.action == "click" and name in on):
+                on.pop(name, None)
+            else:
+                on[name] = step.target
+    found.append((len(check.steps), Step(action="wait", value="0"), dict(on)))  # what is on when the expectations are read
+    return found
+
+
+def _given(before: Sequence[Step], scope: Locator) -> bool:
+    """Whether a step of ``before`` did something inside ``scope`` that no later one of them took back."""
+    standing: list[str] = []
+    for step in before:
+        if step.target is None or step.target.within != scope or step.action not in _ACTS:
+            continue
+        name = _name(step.target) if step.action in _PRESSES else ""  # typed into: done to it, and no name says what
+        undone = next((n for n in reversed(standing) if name and (takes_back(n, name) or (n == name and step.action == "uncheck"))), None)
+        if undone is not None:
+            standing.remove(undone)
+        else:
+            standing.append(name)
+    return bool(standing)
+
+
+def hidden_item_flags(check: Check, goal: str) -> list[str]:
+    """A flag for each item a step of ``check`` acts inside while a filter is on and nothing gave the item what it keeps."""
+    if check.data is not None:
+        return []  # other starting data may hold an item that already has the property
+    flags: list[str] = []
+    told: list[Locator] = []
+    for at, step, on in _walk(check, goal)[:-1]:
+        scope = step.target.within if step.target is not None else None
+        if not on or scope is None or step.action not in _ACTS or scope in told:
+            continue
+        if is_filter(step.target, goal) or _given(check.steps[:at], scope):
+            continue
+        toggle = next((t for t in on.values() if _made_by_a_press(check, t, goal)), None)
+        if toggle is None:
+            continue  # it may keep what an item is before anything is pressed: "Active only"
+        told.append(scope)
+        flags.append(
+            f"step {at + 1} acts inside {scope.describe()} while {toggle.describe()} is on, and no earlier step of this "
+            f"check gave that item what the filter keeps: {HIDDEN_BY_FILTER}, so no correct app passes this check"
+        )
+    return flags
+
+
+HIDDEN_ASK = (
+    "no correct app can pass this: the filter hides the item the step acts inside. Give the item what the filter keeps "
+    "before the filter is turned on, or act on it before the filter is on, and end with the filter on: expect an item it "
+    "keeps to be visible and one it hides to be hidden"
+)
+
+
+def _gone(expectation: Expectation) -> bool:
+    return expectation.target is not None and (expectation.kind == "hidden" or (expectation.kind == "count" and expectation.max == 0))
+
+
+def _there(expectation: Expectation, toggle: Locator) -> bool:
+    if expectation.target is None or expectation.target == toggle:
+        return False
+    return expectation.kind == "visible" or (expectation.kind == "count" and (expectation.min or 0) >= 1)
+
+
+def unread_filters(goal: str, checks: Sequence[tuple[str, Check]]) -> list[Gap]:
+    """A gap for each filter a check turns on that no check reads while it is on, over a list with both kinds of item."""
+    turned_on: dict[str, Locator] = {}
+    off_again: dict[str, list[str]] = {}
+    read: set[str] = set()
+    for check_id, check in checks:
+        walked = _walk(check, goal)
+        at_end = walked[-1][2]
+        for _at, step, _on in walked[:-1]:
+            if step.action in ("click", "check") and step.target is not None and is_filter(step.target, goal):
+                name = _name(step.target)
+                turned_on.setdefault(name, step.target)
+                if name not in at_end and check_id not in off_again.setdefault(name, []):
+                    off_again[name].append(check_id)
+        for name, toggle in at_end.items():
+            if any(_gone(e) for e in check.expect) and any(_there(e, toggle) for e in check.expect):
+                read.add(name)
+    gaps: list[Gap] = []
+    for name, toggle in turned_on.items():
+        if name in read:
+            continue
+        said = toggle.describe()
+        back = off_again.get(name, [])
+        ended = f"{', '.join(f'[{check_id}]' for check_id in back)} {'does' if len(back) == 1 else 'do'} not end with it on, and " if back else ""
+        gaps.append(
+            Gap(
+                f"{ACROSS}{NOT_READ_ON} {said} is on, over an item it hides and one it keeps: {ended}expectations are read "
+                "after the last step, so a filter that does nothing, or one that hides everything, can pass",
+                f"Add a check that makes two items, gives one of them what {said} keeps, turns {said} on and ends with it on: "
+                "its last step leaves the filter on. It expects the item the filter keeps to be visible and the other one to be "
+                "hidden. No step acts inside an item while the filter hides it.",
+            )
+        )
+    return gaps
+
+
+def _tags(check_id: str, check: Check) -> list[str]:
+    """The words of what ``check`` types that are its own data tag: its id, or a slug of three parts or more."""
+    words = {word for step in check.steps if step.action == "fill" for word in (step.value or "").lower().split()}
+    return sorted((w for w in words if _SLUG.fullmatch(w) and (w == check_id.lower() or w.count("-") >= 2)), key=len, reverse=True)
+
+
+def _canon(part: Step | Locator, tags: Sequence[str]) -> str:
+    text = json.dumps(part.model_dump(mode="json", exclude_none=True), sort_keys=True).lower()
+    for tag in tags:
+        text = re.sub(rf"(?<![\w-]){re.escape(tag)}(?![\w-])", "§", text)
+    return text
+
+
+def _one_of(wanted: Locator, target: Locator) -> bool:
+    """Whether ``target`` is one of the elements ``wanted`` names: every way ``wanted`` finds it, ``target`` has the same."""
+    ways = wanted.model_dump(exclude_none=True, exclude={"within"})
+    has = target.model_dump(exclude_none=True, exclude={"within"})
+    return bool(ways) and all(_folded(str(has.get(key, ""))) == _folded(str(value)) for key, value in ways.items())
+
+
+def _acts_on(step: Step, expectation: Expectation, mine: Sequence[str], theirs: Sequence[str]) -> str:
+    """"on" or "inside" when ``step`` needs what ``expectation`` says is gone; '' when it does not."""
+    target, gone = step.target, expectation.target
+    if target is None or gone is None or step.action not in _ACTS:
+        return ""
+    if expectation.kind == "hidden":
+        if _canon(target, mine) == _canon(gone, theirs):
+            return "on"
+        return "inside" if target.within is not None and _canon(target.within, mine) == _canon(gone, theirs) else ""
+    # A count of none: of every such element, or of every such element inside ``within``.
+    scope = expectation.within
+    named = Locator.model_validate(json.loads(_canon(gone, theirs)))
+    same_scope = scope is None or (target.within is not None and _canon(target.within, mine) == _canon(scope, theirs))
+    if same_scope and _one_of(named, Locator.model_validate(json.loads(_canon(target, mine)))):
+        return "on"
+    inside = target.within is not None and scope is None and _one_of(named, Locator.model_validate(json.loads(_canon(target.within, mine))))
+    return "inside" if inside else ""
+
+
+def contradictions(checks: Sequence[tuple[str, Check]]) -> list[Gap]:
+    """A gap for each two checks that cannot both pass: one expects gone what the other's next step acts on."""
+    gaps: list[Gap] = []
+    for first_id, first in checks:
+        if not first.steps:
+            continue
+        theirs = _tags(first_id, first)
+        prefix = [_canon(step, theirs) for step in first.steps]
+        for second_id, second in checks:
+            if second_id == first_id or len(second.steps) <= len(first.steps) or (first.login, first.data) != (second.login, second.data):
+                continue
+            mine = _tags(second_id, second)
+            if [_canon(step, mine) for step in second.steps[: len(first.steps)]] != prefix:
+                continue
+            step = second.steps[len(first.steps)]
+            for expectation in first.expect:
+                where = _acts_on(step, expectation, mine, theirs) if _gone(expectation) else ""
+                if not where:
+                    continue
+                at = len(first.steps) + 1
+                gaps.append(
+                    Gap(
+                        f'{ACROSS}[{first_id}] and [{second_id}] {CANNOT_BOTH}: after the same steps [{first_id}] expects '
+                        f'"{expectation.describe()}", and step {at} of [{second_id}] acts {where} it',
+                        f"no correct app can pass this and [{first_id}]: step {at} needs what [{first_id}] expects to be gone after "
+                        "the same steps. Change the steps so that nothing acts on or inside an element another check expects "
+                        "to be hidden at that point",
+                        second_id,
+                    )
+                )
+                break
+    return gaps

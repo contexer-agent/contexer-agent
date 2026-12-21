@@ -118,8 +118,10 @@ Rules:
   on an option is flagged to the person who approves the checks.
 - Cover the cases a careless implementation gets wrong, not only the happy path:
     counts and totals: act more than once (two different items, and the same item twice) and expect the exact result;
-    filters, tabs and toggles: switch one on and off again, and expect what it showed to be gone; change an item
-      while the filter is on and expect the list to follow; and turn it on with nothing that matches;
+    filters, tabs and toggles: switch one on and off again, and expect what it showed to be gone; and turn it on
+      with nothing that matches. Expectations are read after the last step, so a filter is proved by a check that
+      ends with it on: one item gone and one still there. While the filter is on, never act inside an item the
+      filter hides;
     a change with a way back (hide and unhide, add and remove): check the change; the way back, read right after
       the way back, before anything else is pressed; the change done to two items in one check; and that an item
       the steps did not touch stayed as it was;

@@ -144,6 +144,11 @@ class RunOutcome(BaseModel):
     # Sentences the goal states in quotes that no approved check expects (contract/coverage.py). A run that
     # ends "every check proven" with any of these has not proven the whole goal, and its reason says so.
     unchecked: list[str] = Field(default_factory=list)
+    # What code flagged in the checks as they were approved (contract/lint.py: approval_flags): "[check id] flag"
+    # for one check, "across these checks, ..." for all of them. A flag never refuses an approval, and `--yes`
+    # reads none: a later reader sees here that the run was built against, say, two checks that cannot both
+    # pass (#312). Empty: nothing was flagged, or an older run.json.
+    approved_flags: list[str] = Field(default_factory=list)
     # Parts of the goal that were never checks, because nothing in the app shows them (contract/coverage.py:
     # hollow_checks). The reason of a run that ends "every check proven" says that these are not among them.
     unobservable: list[str] = Field(default_factory=list)
