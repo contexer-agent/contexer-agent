@@ -51,7 +51,9 @@ and the check passed. A bare text the goal itself uses, which a longer name of t
 draft read also holds, is flagged with the form that says where the mark is: a ``count`` of it ``within`` the
 item. A text the goal does not use is left alone: "Card B is still there" is expected to hold before and after.
 
-What all the checks of a goal leave out together is read in ``gaps.py`` and listed here after the last check.
+One flag is for a check no correct app can pass (#312, ``filters.py``): a step inside an item while a filter
+the check turned on hides it. What all the checks of a goal leave out together, and two checks that cannot
+both pass, are read in ``gaps.py`` and listed here after the last check.
 """
 
 from __future__ import annotations
@@ -61,6 +63,7 @@ import re
 from collections.abc import Sequence
 
 from contexer.contract.coverage import about_loading_or_errors, smoke_check
+from contexer.contract.filters import hidden_item_flags
 from contexer.contract.gaps import gap_flags
 from contexer.contract.models import Contract
 from contexer.verification.checks import Check, Expectation, Locator, Step, count_option, whole_words
@@ -121,7 +124,8 @@ def check_flags(
     whole words of another.
     """
     reads = [e for e in check.expect if e.kind != "no_errors"]
-    absent = _steps_not_seen(check.steps, seen, goal) + _names_in_another(check, others)
+    # Last, what no correct app can pass: a step inside an item a filter of this check hides (filters.py).
+    absent = _steps_not_seen(check.steps, seen, goal) + _names_in_another(check, others) + hidden_item_flags(check, goal)
     if not reads:
         honest = smoke_check(check) and bool(description.strip()) and about_loading_or_errors(description)
         return ([] if honest else [ONLY_NO_ERRORS]) + absent
@@ -493,6 +497,12 @@ def flagged_lines(contract: Contract, seen: str | None = None) -> list[str]:
     # After the last check, and each begins "across these checks": it is about none of them alone.
     lines.extend(f"    {FLAG_LABEL}{flag}" for flag in contract_gaps(contract, seen))
     return lines
+
+
+def approval_flags(contract: Contract, seen: str | None = None) -> list[str]:
+    """Every flag ``contract`` is shown with, for the record of a run: "[check id] flag" for each check, then what is about all of them."""
+    found = [f"[{criterion}] {flag}" for criterion, flags in contract_flags(contract, seen).items() for flag in flags]
+    return found + contract_gaps(contract, seen)
 
 
 def flag_summary(count: int) -> str:

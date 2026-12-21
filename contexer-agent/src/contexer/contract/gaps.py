@@ -8,7 +8,12 @@ times six were caught. The four that passed had the same shapes both times, and 
 - hiding a second card showed the first again: no check did the action to two items;
 - the filter with nothing that matched showed a blank panel: every check made a match first.
 
-``lint.py`` reads one check. These four are about all the checks of a goal at once, so they are read here,
+Later runs added three more (#312). "Cancel saves the typed text" passed: no check typed, pressed Cancel and
+expected the text gone. Two checks that cannot both pass, and a filter nothing reads while it is on, are read
+in ``filters.py`` and listed here with the rest. And a pair is also read from the names the contract uses
+("Mark applied" and "Undo applied"), which a fixed list of verbs missed.
+
+``lint.py`` reads one check. These are about all the checks of a goal at once, so they are read here,
 by code, from the names the checks press and the words of the goal. Each rule says nothing when it is not
 sure: a control is a pair only by its name ("Hide A" and "Unhide A"), a toggle only by its role, its name or
 the goal's own word for it, and a check covers a shape only when it also reads something (``no_errors``
@@ -22,33 +27,26 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from contexer.verification.checks import Check, Locator
+from contexer.contract.filters import ACROSS, PAIRS, TAKES_BACK, Gap, contradictions, unread_filters
+from contexer.verification.checks import Check, Locator, whole_words
 
-# The start of every gap, so a line is told from a flag about one check.
-ACROSS = "across these checks, "
 NOT_AFTER_RELOAD = "nothing checks the undone state after a reload"
 NEVER_OFF = "nothing checks turning"
 NOT_TWICE = "to two items"
 NO_EMPTY_STATE = "nothing checks the empty state"
+NOT_CANCELLED = "nothing checks that what was typed is gone after"
 
 # A goal that says a state is kept. "still" and "stays" alone are said of too much else to count.
 _KEPT = re.compile(r"\b(reload\w*|refresh\w*|persist\w*|remember\w*|surviv\w*)\b", re.IGNORECASE)
 _PRESSES = ("click", "check", "uncheck")
-# Verbs that undo each other besides "x" and "unx". The first is the one that makes the state.
-_PAIRS = (("add", "remove"), ("archive", "restore"), ("enable", "disable"))
+# A control the goal names for leaving things as they were. What it cancels did not happen.
+_CANCELS = ("cancel", "close", "dismiss", "discard")
+_QUOTED = re.compile(r"""["'`“‘]([^"'`“”‘’]{2,40})["'`”’]""")
 # A control whose own name says it switches something over a list.
 _TOGGLE_WORDS = frozenset({"only", "toggle"})
 _TOGGLE_NOUNS = r"(?:toggle|filter|switch|checkbox)"
 _EMPTY_WORDS = re.compile(r"\b(no|nothing|none|empty|zero)\b", re.IGNORECASE)
 _TREE_LINE = re.compile(r'^\s*- (\w+) "((?:[^"\\]|\\.)*)"', re.MULTILINE)
-
-
-@dataclass(frozen=True)
-class Gap:
-    """One thing no check does: the line a person reads, and what the drafting model is asked for."""
-
-    flag: str
-    ask: str
 
 
 @dataclass(frozen=True)
@@ -98,24 +96,56 @@ def _presses(check: Check) -> list[_Press]:
     return found
 
 
-def _made_by(verb: str, other: str) -> bool:
-    """Whether ``other`` undoes ``verb``: "unhide" for "hide", "remove" for "add"."""
-    return other == f"un{verb}" or (verb, other) in _PAIRS
+Pairs = frozenset[tuple[str, str]]
 
 
-def _undoes(first: _Press, second: _Press) -> bool:
+def _named_pairs(checks: Sequence[tuple[str, Check]]) -> Pairs:
+    """The verbs that undo each other by the names these checks use (#312): ("mark", "undo") for "Mark applied" and "Undo applied".
+
+    ``PAIRS`` is a fixed list and missed that one. A name and the same name under "undo", "remove" or
+    "delete" is a pair when the rest of the name has one other verb: beside "Add note" and "Edit note",
+    which of them "Delete note" takes back is not sure, and nothing is said.
+    """
+    verbs: dict[str, set[str]] = {}
+    for _id, check in checks:
+        for target in _targets(check):
+            verb, _, rest = _folded(target.name or "").partition(" ")
+            if target.role and rest:
+                verbs.setdefault(rest, set()).add(verb)
+    found: set[tuple[str, str]] = set()
+    for of_rest in verbs.values():
+        back = [verb for verb in of_rest if verb in TAKES_BACK]
+        made = [verb for verb in of_rest if verb not in TAKES_BACK]
+        if len(back) == 1 and len(made) == 1:
+            found.add((made[0], back[0]))
+    return frozenset(found)
+
+
+def _made_by(verb: str, other: str, pairs: Pairs = frozenset()) -> bool:
+    """Whether ``other`` undoes ``verb``: "unhide" for "hide", "remove" for "add", and the pairs the names give."""
+    return other == f"un{verb}" or (verb, other) in PAIRS or (verb, other) in pairs
+
+
+def _undoes(first: _Press, second: _Press, pairs: Pairs = frozenset()) -> bool:
     """Whether ``second`` takes back what ``first`` did: the same item under the opposite verb, or a box unticked."""
     if first.name == second.name:
         return {first.action, second.action} == {"check", "uncheck"}
     same_kind = not first.role or not second.role or first.role == second.role
-    return same_kind and first.item == second.item and (_made_by(first.verb, second.verb) or _made_by(second.verb, first.verb))
+    if same_kind and first.target.within == second.target.within and _whole_name(first.name, second.name):
+        return True  # "Remove pin" after "Pin": the whole name, under a word for taking back
+    return same_kind and first.item == second.item and (_made_by(first.verb, second.verb, pairs) or _made_by(second.verb, first.verb, pairs))
 
 
-def _undone(presses: Sequence[_Press]) -> list[tuple[_Press, _Press]]:
+def _whole_name(one: str, other: str) -> bool:
+    """Whether one of the two names is the other under "undo", "remove" or "delete"."""
+    return any(f"{word} {one}" == other or f"{word} {other}" == one for word in TAKES_BACK)
+
+
+def _undone(presses: Sequence[_Press], pairs: Pairs = frozenset()) -> list[tuple[_Press, _Press]]:
     """Each press that takes back an earlier one of the same check, with the one it takes back."""
     found: list[tuple[_Press, _Press]] = []
     for position, press in enumerate(presses):
-        earlier = next((p for p in presses[:position] if _undoes(p, press)), None)
+        earlier = next((p for p in presses[:position] if _undoes(p, press, pairs)), None)
         if earlier is not None:
             found.append((earlier, press))
     return found
@@ -126,13 +156,13 @@ def _reads(check: Check) -> bool:
     return any(e.target is not None or e.kind in ("status", "body") for e in check.expect)
 
 
-def _not_after_reload(goal: str, checks: Sequence[tuple[str, Check]]) -> Gap | None:
+def _not_after_reload(goal: str, checks: Sequence[tuple[str, Check]], pairs: Pairs = frozenset()) -> Gap | None:
     """A goal that says the state is kept, a check that undoes a change, and no check that then loads the page again."""
     if not _KEPT.search(goal):
         return None
     first: tuple[str, _Press, _Press] | None = None
     for check_id, check in checks:
-        for made, undo in _undone(_presses(check)):
+        for made, undo in _undone(_presses(check), pairs):
             if _reads(check) and any(step.action == "goto" for step in check.steps[undo.at + 1 :]):
                 return None
             first = first or (check_id, made, undo)
@@ -179,24 +209,31 @@ def _is_toggle(press: _Press, goal: str, families: dict[tuple[str, str], set[str
     return re.search(said, goal, re.IGNORECASE) is not None
 
 
-def _paired_verbs(checks: Sequence[tuple[str, Check]]) -> dict[str, str]:
+def _paired_verbs(checks: Sequence[tuple[str, Check]], pairs: Pairs = frozenset()) -> dict[str, str]:
     """The verbs with their opposite among the names the checks use, for the same item: verb -> the one that makes the state."""
     items: dict[str, set[str]] = {}
+    names: set[str] = set()
     for _id, check in checks:
         for target in _targets(check):
             if target.role and target.name:
                 verb, item = _verb_item(target)
                 items.setdefault(verb, set()).add(item)
+                names.add(_folded(target.name))
     found: dict[str, str] = {}
     for verb, of_verb in items.items():
         for other, of_other in items.items():
-            if _made_by(verb, other) and of_verb & of_other:
+            if _made_by(verb, other, pairs) and of_verb & of_other:
                 found[verb], found[other] = verb, verb
+    for name in names:  # a whole name under a word for taking back: "Pin" and "Remove pin"
+        for word in TAKES_BACK:
+            if f"{word} {name}" in names and name.split(" ", 1)[0] not in TAKES_BACK:
+                verb = name.split(" ", 1)[0]
+                found[verb] = found[word] = verb
     return found
 
 
 def coverage_gaps(goal: str, checks: Sequence[tuple[str, Check]], seen: str | None = None) -> list[Gap]:
-    """What none of ``checks`` (id and check) does, of the four shapes above. Empty when nothing is sure.
+    """What ``checks`` (id and check) get wrong or leave out together, of the shapes above. Empty when nothing is sure.
 
     ``seen`` is the text of the pages the draft read, when it is known: the controls it lists say whether the
     page has several items an action could be done to.
@@ -204,9 +241,11 @@ def coverage_gaps(goal: str, checks: Sequence[tuple[str, Check]], seen: str | No
     checks = [(check_id, check) for check_id, check in checks if check.steps]
     pressed = {check_id: _presses(check) for check_id, check in checks}
     families = _families(checks, seen)
-    paired = _paired_verbs(checks)
-    gaps: list[Gap] = []
-    reload = _not_after_reload(goal, checks)
+    pairs = _named_pairs(checks)
+    paired = _paired_verbs(checks, pairs)
+    # First what cannot be: two checks no one app passes (filters.py). Then what is missing.
+    gaps: list[Gap] = contradictions(checks)
+    reload = _not_after_reload(goal, checks, pairs)
     if reload is not None:
         gaps.append(reload)
 
@@ -262,7 +301,55 @@ def coverage_gaps(goal: str, checks: Sequence[tuple[str, Check]], seen: str | No
                     "and expects exactly what the page shows then: the empty message, or that no item is listed.",
                 )
             )
+    return gaps + unread_filters(goal, checks) + _never_cancelled(goal, checks)
+
+
+def _never_cancelled(goal: str, checks: Sequence[tuple[str, Check]]) -> list[Gap]:
+    """A gap for each control the goal names that cancels, when no check types, presses it and expects the text gone (#312).
+
+    Seen live: the goal named "Cancel", one check pressed it right after opening the text box, and the seeded
+    bug "Cancel saves the typed text" passed green. Said only of a name the goal uses, and only where some
+    check types into a field: a Cancel that answers a question has nothing typed to lose.
+    """
+    if not any(step.action == "fill" and (step.value or "").strip() for _id, check in checks for step in check.steps):
+        return []
+    said: dict[str, str] = {}
+    for _id, check in checks:
+        for target in _targets(check):
+            name = " ".join((target.name or target.text or "").split())
+            if name and _folded(name).split()[0] in _CANCELS and whole_words(name).search(goal):
+                said.setdefault(_folded(name), f'{target.role} "{name}"' if target.role else f'"{name}"')
+    for quoted in _QUOTED.findall(goal):
+        name = " ".join(quoted.split())
+        if name and _folded(name).split()[0] in _CANCELS:
+            said.setdefault(_folded(name), f'"{name}"')
+    gaps: list[Gap] = []
+    for name, control in said.items():
+        if any(_cancels_typed(check, name) for _id, check in checks):
+            continue
+        gaps.append(
+            Gap(
+                f"{ACROSS}{NOT_CANCELLED} {control}: no check types into a field, presses it and expects the typed text to be hidden",
+                f"Add a check that opens what {control} belongs to, types a text no other check uses, presses {control}, and "
+                "expects that text to be hidden (a `hidden` expectation on the text). Where something was there before "
+                "(a saved note being edited), expect it to be visible still.",
+            )
+        )
     return gaps
+
+
+def _cancels_typed(check: Check, name: str) -> bool:
+    """Whether ``check`` types a text, then presses the control called ``name``, and expects that text gone."""
+    pressed = next((p.at for p in _presses(check) if p.name == name), None)
+    if pressed is None:
+        return False
+    typed = [_folded(s.value or "") for s in check.steps[:pressed] if s.action == "fill" and (s.value or "").strip()]
+    for expectation in check.expect:
+        target = expectation.target
+        gone = expectation.kind == "hidden" or (expectation.kind == "count" and expectation.max == 0)
+        if target is not None and gone and any(text in _folded(target.text or target.name or "") for text in typed):
+            return True
+    return False
 
 
 def _with_nothing(check: Check, presses: Sequence[_Press], paired: dict[str, str]) -> bool:

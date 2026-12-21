@@ -22,7 +22,8 @@ its steps are not replayed a second time before a person approved them.
 When every step found its target, the one redraft goes to what code read in the draft instead (#299): an
 expectation that cannot fail, and what the checks leave out together (``contract/sendback.py``). There too
 the model proposes and code decides: ``settle`` takes a flagged check back only with the same steps and
-nothing that could fail taken out, and a new check only when it closes a gap. The draft that is kept is
+nothing that could fail taken out, a check no correct app can pass (#312) with other steps when that leaves
+it unflagged, and a new check only when it closes a gap. The draft that is kept is
 replayed, so what a person sees tried is the draft they are shown. It is one redraft, never both.
 """
 

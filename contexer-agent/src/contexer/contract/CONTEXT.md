@@ -9,12 +9,13 @@ The acceptance contract: a goal, its criteria and their checks, approved at a co
 | --- | --- |
 | `models.py` | `Contract`, `Approval`, `Unchecked`, `Unobservable`: the hash, the approved or modified state, `slugify` |
 | `store.py` | `ContractStore` under `.contexer/contracts`: `save`, `load`, `approve`, `remove`; `ensure_contexer_dir` |
-| `history.py` | `contracts_at`, `file_at`: what a git commit holds, for the gate's base and the stop hook's last commit; `remote_branch` fetches a base the checkout lacks |
+| `history.py` | `contracts_at`, `file_at`: what a git commit holds, for the gate's base and the stop hook's last commit; `remote_branch` fetches a base not here |
 | `keys.py` | `unknown_keys`: the keys a contract file may hold, so a misspelt key is an error |
 | `coverage.py` | `unchecked_sentences`, `hollow_checks`, `repeated_smoke_checks`: code tests whether checks expect what the goal quotes |
-| `lint.py` | `check_flags`, `contract_flags`, `flagged_lines`: checks and single expectations that pass whatever the code does (a read-back, a verdict attribute, a text another name holds), or cannot pass or run; a name that is whole words of another. Shown, never a refusal |
-| `gaps.py` | `coverage_gaps`: what the checks together leave out: undo then reload, a toggle off again, two items, the empty state |
-| `sendback.py` | `notes`, `settle`: what goes back to the drafter once; what code keeps of the answer |
+| `lint.py` | `check_flags`, `contract_flags`, `flagged_lines`: checks and single expectations that pass whatever the code does, or cannot pass or run; a name inside another. Shown, never a refusal |
+| `gaps.py` | `coverage_gaps`: what the checks together leave out: undo then reload, toggle off again, two items, empty state, a Cancel |
+| `filters.py` | Checks no correct app passes: two that contradict, a step inside an item a filter hides; a filter never read while on |
+| `sendback.py` | `notes`, `settle`: what goes back to the drafter once; what code keeps of it |
 | `runrecord.py` | A run's record outside the project (`~/.contexer/runs/`): the hashes a person approved and the guard's digest, which a resume checks |
 
 ## Inputs
@@ -27,7 +28,7 @@ The acceptance contract: a goal, its criteria and their checks, approved at a co
 
 - `gate/`, `graph/`, `controller/`, `cli/`, `crew/`, `github/` and `integrations/` load, approve and read contracts.
 - `intent/` and `skills/` use `ensure_contexer_dir`, which also writes the `.gitignore` for the rest of `.contexer/`.
-- Contracts are meant to be committed; runs, snapshots and the run database stay local.
+- Contracts are committed; runs, snapshots and the run database stay local.
 
 ## Rules
 
@@ -46,5 +47,5 @@ The acceptance contract: a goal, its criteria and their checks, approved at a co
 
 `tests/test_contract_store.py`, `tests/test_contract_files.py`, `tests/test_resume_record.py`, `tests/test_hollow_checks.py`,
 `tests/test_hollow_false_positives.py`, `tests/test_intent_goal_coverage.py`, `tests/test_check_lint.py`,
-`tests/test_coverage_gaps.py`.
-Reference: `docs/architecture.md` (Contract), `docs/decisions/0003-what-defines-done-is-out-of-the-agents-reach.md`.
+`tests/test_coverage_gaps.py`, `tests/test_contradictory_checks.py`.
+Reference: `docs/architecture.md` (Contract).

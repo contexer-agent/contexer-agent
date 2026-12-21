@@ -27,7 +27,9 @@ goal would be tested differently. Code keeps the rest in its own hands:
   (``contract/sendback.py``), go back to the agent once, last. Code takes
   from the answer only what it can see is no worse: a flagged check with
   the same steps and nothing that could fail taken out, and a new check
-  that closes a gap. What is still flagged is printed with the checks.
+  that closes a gap. A check no correct app can pass (it acts inside an
+  item a filter hides, or on what another check expects gone) may come
+  back with other steps. What is still flagged is printed with the checks.
 """
 
 from __future__ import annotations
