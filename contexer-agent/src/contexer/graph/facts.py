@@ -415,6 +415,11 @@ def _failures(result: RunResult, goal: str = "") -> list[Failure]:
     return failures
 
 
+def kept_words(kept: int, attempts: int) -> str:
+    """``attempt 2 of 3 kept``: which attempt's files a run that did not pass leaves, as its reason says it (#309)."""
+    return f"attempt {kept} of {attempts} kept"
+
+
 def never_seen(result: RunResult, repeated: Sequence[str]) -> str:
     """What to say when no further coding turn is worth it: every failure is an element that is there and not seen, twice.
 

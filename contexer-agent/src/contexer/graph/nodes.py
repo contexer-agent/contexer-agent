@@ -124,6 +124,7 @@ from contexer.graph.facts import (
     baseline_checks,
     could_not_sign_in,
     escalation_due,
+    kept_words,
     never_seen,
     no_baseline_line,
     no_baseline_why,
@@ -829,16 +830,17 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         # Repairs in a row that did not raise the best score: what the switch to a second model is decided on.
         stalled = state.get("stalled", 0) + 1 if n > 1 else 0
         # Which attempt is kept is decided in one place (`controller/shared.py: kept_over`): less held against
-        # it, then the higher score; on a tie the earlier one stays. An attempt carried over a change of the
+        # it, then the higher score, then more expectations met; on a tie the later one is kept unless a pass
+        # would be lost or it failed in exactly the same way (#309). An attempt carried over a change of the
         # checks has no result under these checks: any usable attempt beats it, as before.
         kept = ctx.result(best) if best is not None and best != n and best_score > CARRIED_SCORE else None
         if kept is not None:
             order = kept_over(result, kept, contract.id, {f"{c.id}/{k.id}" for c in _contracts(ctx) for k in c.criteria if k.check})
         else:
             order = "better" if attempt.score > best_score else "worse" if attempt.score < best_score else "neither"
-        if usable and order == "better":
+        if usable and order in ("better", "later"):
             best, best_score = n, attempt.score
-            stalled = 0
+            stalled = 0 if order == "better" else stalled  # kept for being later is not progress
         elif best is not None and best != n and order == "worse":
             ctx.shadow.restore(snapshots[str(best)])
             attempt.reverted_to = best
@@ -870,11 +872,15 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             ctx.event("strategy", no_sign_in)
             updates.update(terminal="needs_human", reason=no_sign_in)
         elif n > ctx.settings.max_repair_rounds:
-            only_unverified = result.decision.refuted == 0 and result.decision.outcome == "needs_action"
+            # The files that are left are the kept attempt's, so what is said of the failure is what its replay
+            # saw, and which attempt that is (#309: attempt 3's evidence was quoted for attempt 1's code).
+            left = (ctx.result(best) if best is not None and best != n else None) or result
+            only_unverified = left.decision.refuted == 0 and left.decision.outcome == "needs_action"
+            which = f" ({kept_words(best, n)})" if best is not None and n > 1 else ""
             updates.update(
                 terminal="needs_human" if only_unverified or state.get("app_error") else "failed_checks",
-                reason=f"Not all checks passed after {ctx.settings.max_repair_rounds} repair round(s). "
-                + "; ".join(result.decision.reasons[:3]),
+                reason=f"Not all checks passed after {ctx.settings.max_repair_rounds} repair round(s){which}. "
+                + "; ".join(left.decision.reasons[:3]),
             )
         elif n > 1 and attempt.changed_files and reverted_from is None and (unseen := never_seen(result, repeated)):
             # The element is on the page and the turn changed files: no third turn is spent on it (#284).
@@ -1265,6 +1271,12 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             reason = f"{reason} {outside}".strip()
         if caveats:
             reason = f"{reason} {' '.join(caveats)}".strip()
+        # A run that did not pass leaves one attempt's files: which one is said wherever the reason is read
+        # (the summary, the commit message, the pull request), unless the reason names it already (#309).
+        if terminal not in ("succeeded", "tampered") and best is not None and final_n > 1:
+            which = kept_words(best, final_n)
+            if which not in reason:
+                reason = f"{reason} The files left are attempt {best}'s ({which}).".strip()
 
         if ctx.pending_correction:
             ctx.event("strategy", "The run ended before the correction could be applied.")

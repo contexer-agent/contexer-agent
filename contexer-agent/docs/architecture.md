@@ -945,8 +945,17 @@ Per attempt *n*:
 7. **Keep the best** (`controller/shared.py: kept_over`, the one place the
    order is): the attempt with less held against it (`not_passed`; a check
    of another contract counts double, as in the score) is kept, then the
-   one with the higher score; on a full tie the earlier one stays (a repair
-   that proved nothing more is what `rollback_and_retry` goes back from). A check
+   one with the higher score. On a tie of both, an attempt that no longer
+   passes a check the kept one passed is not preferred (the earlier one
+   stays); otherwise the one that met more of what the checks expect is
+   kept (`expectations_met`: the expectations that held, by each check's
+   recorded outcomes; one that was not looked at, after a step that could
+   not act or in a check the app stopped, is not met). With as much met the
+   later attempt is kept when it failed in another way, and the earlier one
+   stays when it failed in exactly the same way (the same signatures: a
+   repair that changed nothing a check saw is what `rollback_and_retry`
+   goes back from). Fewer expectations met keeps the earlier attempt and
+   does not put the files back (#309). A check
    that failed is held against an attempt, a regression among them, and so
    is a check with no verdict (the sign-in failed, a step
    could not act). A check the app stopped (a 429, signed out:
