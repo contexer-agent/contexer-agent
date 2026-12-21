@@ -14,7 +14,7 @@ Contexer's own model-driven agents and the code that bounds them. Group: Agents
 | `intent.py`, `planner.py` | Intent agent (drafts checks and questions); Planner (reads the project, writes a brief) |
 | `tester.py`, `challenger.py` | Tester (explores the app, records findings); Challenger (app's fault or the tester's) |
 | `reviewer.py`, `proofs.py`, `review_check.py` | Reviewer (prescan, scripts, diff agent); a model's test or browser check, run by code |
-| `quotes.py` | `found_at`: the line a note quotes, found in the file by code |
+| `quotes.py` | `found_at`: the line a note quotes, found by code |
 | `diagnoser.py`, `triage.py` | Diagnoser (fix prompt naming the cause); Triage (next move from `legal_moves`) |
 | `checkfacts.py` | `check_facts`: what a check's steps and its siblings' say |
 | `session_cost.py` | `session_choice`: continue or start fresh, by cost |
