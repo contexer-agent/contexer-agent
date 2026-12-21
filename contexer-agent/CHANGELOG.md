@@ -177,6 +177,9 @@ refused, and `--resume --pr` asks for the checks to be approved again.
 - **A target may say what it is inside.** `"within"` in a step's or an expectation's target names one
   element, and the target is found in it; the approved line says `click button "Mark applied" in article
   "Card 2"`. A scope that is missing, or matches several elements, fails saying so (#308).
+- **A scope named by its text is found when its words sit in neighbouring elements.** A list item that
+  reads "A First message" from `<strong>A</strong><span>First message</span>` was "not on the page", and half
+  the checks of two live runs could not be checked (#313).
 - **A key of a target the check language does not have is refused by name, in a draft as in a file.** It was
   dropped silently, so an approved check could press another element than the one drafted (#308).
 - **A run keeps the attempt that met more of what the checks expect, and quotes that attempt's failures.** On

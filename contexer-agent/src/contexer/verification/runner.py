@@ -1306,7 +1306,42 @@ async def _within(page: Page, loc: Locator) -> tuple[Page | PWLocator | None, st
         return found.first, "", False  # in the page and not seen: what is inside it is hidden, and can be said to be
     if total > 1:
         return None, f'{said} matched {total} elements on the page; "within" has to name one', False
+    pieced = await _read_in_pieces(page, scope)
+    if len(pieced) == 1:
+        return pieced[0], "", False
+    if len(pieced) > 1:
+        return None, f'{said} matched {len(pieced)} elements on the page; "within" has to name one', False
     return None, f"no {said} on the page to look in", True
+
+
+_PIECES_JS = """(found) => found.map((el) => {
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  const pieces = [];
+  while (walker.nextNode()) {
+    const piece = walker.currentNode.nodeValue.trim();
+    if (piece) pieces.push(piece);
+  }
+  return pieces.join(" ");
+})"""
+
+
+async def _read_in_pieces(page: Page, scope: Locator) -> list[PWLocator]:
+    """The elements of ``scope``'s role that read as its name when each piece of text in them is a word apart (#313).
+
+    ``<li><strong>A</strong><span>First message</span><button>Pin</button></li>`` is "A First message" to a
+    person and to the model that drafted the check, and "AFirst messagePin" as the page's own text: no space
+    where one element ends and the next begins. Tried last, so a scope that was found before is found the same
+    way; the name is still whole words ("Item 1" is not "Item 10"), and several are still not chosen among.
+    """
+    if not (scope.role and scope.name):
+        return []
+    of_role = page.get_by_role(cast(Any, scope.role))
+    try:
+        texts = await of_role.evaluate_all(_PIECES_JS)
+    except Exception:  # noqa: BLE001 - the page changed under the read: the caller's wait tries again
+        return []
+    words = whole_words(scope.name)
+    return [of_role.nth(i) for i, text in enumerate(texts) if words.search(text)]
 
 
 async def _step_scope(page: Page, loc: Locator, timeout: float) -> Page | PWLocator:
