@@ -28,7 +28,7 @@ jobs:
     # On one process the suite took 29 to 35 minutes on Ubuntu. On one worker per core (-n auto, below)
     # the job took 12 minutes on Ubuntu (4 cores), 8 on Windows (4) and 9 on macOS (3) on 2026-11-26.
     # The limit leaves room for the apt step, which adds about 9 minutes when Chromium will not start.
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
