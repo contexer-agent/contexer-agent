@@ -18,6 +18,10 @@ when it is
 
 It can name a file the change does not need and miss one it does (a path built at run time, a route group).
 What it says is true either way: the file is in the working folder and not on the branch.
+
+The checks themselves can need a file too (#310): ``contexer.toml`` names the fixture a route is answered from
+and the file a sign-in step uploads (``config_files``). The committed contract cannot be replayed anywhere
+else while such a file is in no commit. Seen on a real project: ``tests/fixtures/opportunities-search.json``.
 """
 
 from __future__ import annotations
@@ -25,6 +29,10 @@ from __future__ import annotations
 import posixpath
 import re
 from collections.abc import Iterable, Sequence
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from contexer.config.project import ProjectConfig
 
 # How many files a note or a pull request names before "and N more".
 MAX_NAMED = 5
@@ -78,6 +86,30 @@ def left_behind_note(paths: Sequence[str]) -> str:
         f"The checks were replayed in the working folder, which has {len(paths)} untracked file{'' if one else 's'} this "
         f"branch does not have: {listed(paths)}. The change names {'it' if one else 'them'} or sits beside "
         f"{'it' if one else 'them'}, so it may not pass on a clean checkout: commit what the change needs to the branch. "
+    )
+
+
+def config_files(config: ProjectConfig) -> list[str]:
+    """The files of the project that ``contexer.toml`` names for the checks, from the project's folder, sorted.
+
+    They are the fixture of each ``[checks.routes]`` line and the file an ``upload`` step of the ``[auth]``
+    sign-in sets. Nothing else in the file names a file: ``[app]`` holds commands, and a service's ``cwd`` is
+    a folder.
+    """
+    named = set(config.checks.routes.values())
+    if config.auth is not None:
+        named |= {step.value for step in config.auth.steps if step.action == "upload" and step.value}
+    return sorted(path.strip() for path in named if path.strip())
+
+
+def checks_need_note(paths: Sequence[str]) -> str:
+    """The sentence for the hand-over's note. Empty when git has every file the checks need."""
+    if not paths:
+        return ""
+    one = len(paths) == 1
+    return (
+        f"The checks need {listed(paths)}, which {'is' if one else 'are'} not in git (contexer.toml names "
+        f"{'it' if one else 'them'}), so nobody else can replay them: commit {'it' if one else 'them'}. "
     )
 
 

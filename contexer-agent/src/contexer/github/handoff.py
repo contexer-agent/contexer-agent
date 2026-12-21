@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from contexer.checkpoint.shadow import TOOL_LEFTOVERS, left_out
+from contexer.config.project import ProjectConfigError, load_project_config
 from contexer.contract import Contract
 from contexer.contract.models import UNCHECKED_HEADING, unchecked_line, unobservable_line
 from contexer.contract.store import AUTOMATIC_APPROVAL_UNSEEN, CONTEXER_DIR, CONTRACTS_DIR, approved_automatically
@@ -43,7 +44,7 @@ from contexer.crew.triage import MOVE_LABELS
 from contexer.evidence.rundir import write_whole
 from contexer.evidence.screenshots import CheckScreenshot, check_screenshots
 from contexer.github.api import GitHubClient, GitHubError, github_token, repo_of, repository_tokens
-from contexer.github.left_behind import left_behind, left_behind_note
+from contexer.github.left_behind import checks_need_note, config_files, left_behind, left_behind_note
 from contexer.github.left_behind import listed as _listed
 from contexer.github.runs_in_ci import CiFile, runs_in_ci
 from contexer.procutil import REPOSITORY_TOKENS, run_to_the_end
@@ -264,6 +265,25 @@ def _own_work_names(named: list[str]) -> tuple[str, str, str]:
     return _listed(named), "was" if one else "were", "it" if one else "them"
 
 
+def _checks_need(plan: HandoffPlan) -> list[str]:
+    """The files ``contexer.toml`` names for the checks that are in the project and not in git. Named from the project (#310).
+
+    A file the repository ignores is not named: nobody commits it by mistake, and its own rule says why it is
+    not there. A ``contexer.toml`` that cannot be read names nothing, and stops no hand-over.
+    """
+    try:
+        named = config_files(load_project_config(plan.project))
+    except (ProjectConfigError, OSError):
+        return []
+    named = [path for path in named if (plan.project / path).is_file()]
+    if not named:
+        return []
+    prefix = plan.project.relative_to(plan.root)
+    top = "" if prefix.as_posix() == "." else prefix.as_posix()
+    untracked = set(_untracked(plan.root, top) or [])
+    return [path for path in named if (prefix / path).as_posix() in untracked]
+
+
 def own_checks(outcome: RunOutcome, contract: Contract) -> tuple[int, int]:
     """How many of the goal's own checks passed in the state the run kept, and how many it has (#310).
 
@@ -319,6 +339,7 @@ def hand_off(
     local branch and not pushed, unless ``own_work_allowed``: only a person at a terminal says that (#305).
     The untracked files the commit leaves behind and seems to need are named (``left_behind.py``): the checks
     were replayed in the working folder, not on a clean checkout of the commit, which is not done here.
+    So are the files ``contexer.toml`` names for the checks that git does not have (``_checks_need``).
 
     A run in which none of the goal's own checks passed (``nothing_passed``) is committed on the local branch
     and not pushed, unless ``unproven_allowed``: a person at a terminal, a flag, or the issue flow, where the
@@ -393,7 +414,10 @@ def hand_off(
     ci_files = runs_in_ci([(path, mode == _DELETED) for mode, path in now_staged], _reader(plan.root, base=plan.start))
     note += _ci_note(ci_files)
     behind = _left_behind(plan, staged or "", [path for mode, path in now_staged if mode != _DELETED])
+    needed = _checks_need(plan)
+    behind = [p for p in behind if _in_project(p, prefix) not in needed]  # said once, with the reason that is known
     note += left_behind_note([_in_project(p, prefix) for p in behind])
+    note += checks_need_note(needed)
     # Read from what the push would add, not only from what the run recorded: the agent can commit a file itself.
     mine = sorted(
         {_in_project(path, prefix) for mode, path in now_staged + in_history if mode != _DELETED and path in plan.untracked}
@@ -487,7 +511,7 @@ def hand_off(
     def written(shown: Screenshots | None = None) -> tuple[str, str]:
         text = pull_request_body(
             outcome, contract, issue=issue, intent=_intent(plan.project, outcome), screenshots=shown, ci_files=ci_files,
-            left_behind=[_in_project(p, prefix) for p in behind],
+            left_behind=[_in_project(p, prefix) for p in behind], checks_need=needed,
         )  # fmt: skip
         return _pull_title(outcome, contract), text
 
@@ -983,6 +1007,7 @@ def pull_request_body(
     screenshots: Screenshots | None = None,
     ci_files: Sequence[CiFile] = (),
     left_behind: Sequence[str] = (),
+    checks_need: Sequence[str] = (),
 ) -> str:
     final = _final(outcome)
     decision = final.decision if final is not None else None
@@ -1046,6 +1071,7 @@ def pull_request_body(
         ]
     lines += _ci_lines(ci_files)
     lines += _left_behind_lines(left_behind)
+    lines += _checks_need_lines(checks_need)
     left_out = contract.unchecked_lines()
     if left_out:
         # Next to "all checks proven": the checks are not the whole goal.
@@ -1140,6 +1166,19 @@ def _not_done_lines(outcome: RunOutcome, contract: Contract) -> list[str]:
     if outcome.reason.strip():
         lines += ["", "<details>", "<summary>What the run said</summary>", "", _md(outcome.reason), "", "</details>"]
     return lines
+
+
+def _checks_need_lines(paths: Sequence[str]) -> list[str]:
+    """The files ``contexer.toml`` names for the checks that are not in git (``_checks_need``, #310)."""
+    if not paths:
+        return []
+    one = len(paths) == 1
+    return [
+        "",
+        f"⚠️ **The checks need {_listed([f'`{_code(path)}`' for path in paths])}, which {'is' if one else 'are'} not in git.** "
+        f"`contexer.toml` names {'it' if one else 'them'} (a `[checks.routes]` fixture, or a file the sign-in uploads), so a "
+        f"teammate or the CI gate cannot replay these checks until {'it is' if one else 'they are'} committed.",
+    ]
 
 
 def _left_behind_lines(paths: Sequence[str]) -> list[str]:
