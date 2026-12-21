@@ -21,8 +21,9 @@ import pytest
 from contexer.agents import ScriptedAgent
 from contexer.contract import Contract, ContractStore
 from contexer.controller import RunSettings
-from contexer.controller.shared import kept_over, not_passed
+from contexer.controller.shared import expectations_met, kept_over, not_passed
 from contexer.gate import ContractOutcome, RunResult, decide
+from contexer.github.handoff import _commit_message, pull_request_body
 from contexer.graph import GraphController, facts
 from contexer.graph import nodes as nodes_module
 from contexer.verification.checks import CheckResult, ExpectationOutcome
@@ -172,6 +173,65 @@ def test_a_regression_counts_double_as_it_does_in_the_score() -> None:
     two_of_its_own = attempt("passed", "failed", "failed")
     one_regression = attempt("failed", "passed", "passed")  # fewer checks fail, and one of them worked before
     assert kept_over(one_regression, two_of_its_own, "home", checks) == "neither"
+
+
+# -- a tie on the checks: what each attempt met of what they expect (#309) --------------------------------
+
+
+def _seen(criterion_id: str, met: int, missed: int, got: str = "not visible", **more: Any) -> CriterionResult:
+    """A check that ran and failed, with ``met`` expectations that held and ``missed`` that saw ``got`` instead."""
+    outcomes = [ExpectationOutcome(description=f'"met {i}" is visible', passed=True, actual="visible") for i in range(met)]
+    outcomes += [ExpectationOutcome(description=f'"missed {i}" is visible', passed=False, actual=got) for i in range(missed)]
+    check = CheckResult(criterion_id=criterion_id, passed=False, outcomes=outcomes, **more)
+    return CriterionResult(
+        criterion_id=criterion_id, description=f"The page {criterion_id}", passed=False, evidence=check.summary(), method="assertion", check_result=check
+    )
+
+
+def _of(*rows: CriterionResult) -> RunResult:
+    outcomes = [ContractOutcome(contract=_contract_of(["greets", "shows", "lists"]), verification=VerificationResult(passed=False, criteria_results=list(rows)))]
+    return RunResult(run_id="r", project_dir="p", started_at="now", contracts=outcomes, decision=decide(outcomes))
+
+
+def test_with_the_same_checks_failing_the_attempt_that_met_more_expectations_is_kept() -> None:
+    """Seen on a live run (#309): attempt 1 found no card at all, attempts 2 and 3 missed 7 of 15, and attempt 1 was kept."""
+    nothing_found = _of(_seen("greets", 0, 5), _seen("shows", 0, 5), _seen("lists", 0, 5))
+    closer = _of(_seen("greets", 3, 2), _seen("shows", 3, 2), _seen("lists", 2, 3))
+    assert (expectations_met(nothing_found, CHECKS), expectations_met(closer, CHECKS)) == (0, 8)
+    assert kept_over(closer, nothing_found, "home", CHECKS) == "better"
+    # Fewer met is no reason to keep the later one, and no reason to put the files back either: a count of
+    # expectations is weaker than a check, so only a check that fails where it passed undoes a turn.
+    assert kept_over(nothing_found, closer, "home", CHECKS) == "neither"
+
+
+def test_an_expectation_that_could_not_be_checked_is_not_one_that_was_met() -> None:
+    passing = [_row("shows", "passed"), _row("lists", "passed")]
+    # A step that could not act: nothing after it was looked at.
+    blocked = _of(_seen("greets", 0, 0, failed_step="click the Save button", blocked=True), *passing)
+    assert expectations_met(blocked, CHECKS) == 0
+    # The app answered 429 while the check ran: what it saw before that says nothing of the code.
+    limited = _of(_seen("greets", 2, 1, rate_limited=["GET /auth/me"]), *passing)
+    assert expectations_met(limited, CHECKS) == 0
+    assert expectations_met(_of(_seen("greets", 2, 1), *passing), CHECKS) == 2
+    # A check that is not one of the run's is not counted.
+    assert expectations_met(_of(_seen("greets", 2, 1), *passing), ("home/shows",)) == 0
+
+
+def test_with_as_much_met_an_attempt_that_failed_differently_is_kept_for_being_later() -> None:
+    passing = [_row("shows", "passed"), _row("lists", "passed")]
+    first = _of(_seen("greets", 1, 1, got="has 2"), *passing)
+    later = _of(_seen("greets", 1, 1, got="has 5"), *passing)
+    assert kept_over(later, first, "home", CHECKS) == "later"
+    # The same failure, to the letter: nothing was seen to change, and the earlier one stays (Triage may go back to it).
+    assert kept_over(_of(_seen("greets", 1, 1, got="has 2"), *passing), first, "home", CHECKS) == "neither"
+
+
+def test_a_pass_the_earlier_attempt_had_is_not_given_up_for_expectations_met() -> None:
+    """The tie of #292 stays: the later attempt met more of what `greets` expects, and `shows` no longer passes."""
+    first = _of(_seen("greets", 0, 4), _row("shows", "passed"), _row("lists", "passed"))
+    swapped = _of(_row("greets", "passed"), _seen("shows", 3, 1), _row("lists", "passed"))
+    assert expectations_met(swapped, CHECKS) > expectations_met(first, CHECKS)
+    assert kept_over(swapped, first, "home", CHECKS) == "neither"
 
 
 # -- what the outcome says ------------------------------------------------------------------------------
@@ -364,3 +424,50 @@ async def test_an_attempt_with_a_new_real_failure_is_not_preferred(tmp_path: Pat
     assert outcome.best_attempt == 1
     assert (project / "greeting.txt").read_text(encoding="utf-8") == "Hello"
     assert any("Restored attempt 1" in message for _kind, message in events)
+
+
+THREE = {"steps": [], "expect": [{"kind": "visible", "target": {"text": word}} for word in ("Welcome", "Sam", "Today")]}
+
+
+@pytest.mark.anyio
+async def test_three_attempts_failing_the_same_check_keep_the_one_that_met_the_most(tmp_path: Path) -> None:
+    """#309: the same check fails three times. Attempt 1 meets nothing, attempt 2 two of three, attempt 3 one."""
+    project, contract = _project(tmp_path, (0, 0), {"greets": THREE})
+    agent = ScriptedAgent([{"greeting.txt": "Hello"}, {"greeting.txt": "Welcome Sam"}, {"greeting.txt": "Welcome"}])
+    events: list[tuple[str, str]] = []
+    controller = GraphController(
+        project, agent, RunSettings(max_repair_rounds=2, review=False), runner=_runner(), on_event=lambda kind, said: events.append((kind, said))
+    )
+    outcome = await controller.run(contract, [])
+
+    assert outcome.terminal == "failed_checks", outcome.reason
+    assert [a.outcome for a in outcome.attempts] == ["fail", "fail", "fail"] and len({a.score for a in outcome.attempts}) == 1
+    assert outcome.best_attempt == 2, outcome.reason
+    assert (project / "greeting.txt").read_text(encoding="utf-8") == "Welcome Sam"
+    assert any("Restored attempt 2" in message for _kind, message in events)
+    assert outcome.attempts[2].reverted_to is None  # fewer expectations met did not undo the turn; the end of the run did
+
+    # What is said of the failure is what the kept attempt's replay saw, and it says which attempt that is.
+    kept, last = _attempt(outcome, 2), _attempt(outcome, 3)
+    assert kept.decision.reasons != last.decision.reasons
+    assert "attempt 2 of 3 kept" in outcome.reason
+    assert kept.decision.reasons[0] in outcome.reason and last.decision.reasons[0] not in outcome.reason
+    assert outcome.final is not None and outcome.final.decision.reasons == kept.decision.reasons
+    message, body = _commit_message(outcome, contract), pull_request_body(outcome, contract)
+    assert "attempt 2 of 3 kept" in message and "attempt 2 of 3 kept" in body
+    assert '"Sam"' in last.decision.reasons[0] and '"Sam"' not in kept.decision.reasons[0]  # only attempt 3 missed it
+    assert '"Sam"' not in message and '"Today"' in message
+    saved = json.loads((Path(outcome.run_dir) / "run.json").read_text(encoding="utf-8"))
+    assert saved["best_attempt"] == 2 and "attempt 2 of 3 kept" in saved["reason"]
+
+
+@pytest.mark.anyio
+async def test_a_run_that_keeps_its_last_attempt_says_so_too(tmp_path: Path) -> None:
+    project, contract = _project(tmp_path, (0, 0), {"greets": THREE})
+    agent = ScriptedAgent([{"greeting.txt": "Hello"}, {"greeting.txt": "Welcome"}, {"greeting.txt": "Welcome Sam"}])
+    controller = GraphController(project, agent, RunSettings(max_repair_rounds=2, review=False), runner=_runner())
+    outcome = await controller.run(contract, [])
+
+    assert outcome.terminal == "failed_checks" and outcome.best_attempt == 3, outcome.reason
+    assert (project / "greeting.txt").read_text(encoding="utf-8") == "Welcome Sam"
+    assert "attempt 3 of 3 kept" in outcome.reason and _attempt(outcome, 3).decision.reasons[0] in outcome.reason

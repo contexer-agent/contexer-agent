@@ -191,7 +191,8 @@ async def test_a_run_that_needs_one_repair_succeeds_with_two_attempts(project: P
 
 
 async def test_many_rounds_do_not_hit_the_graph_step_limit(project: Path) -> None:
-    turns = [{"app.js": COUNT_BUG_JS + f"\n// try {n}\n"} for n in range(5)]
+    # Two failures in turn: the same one three times in a row would end the run early (#309).
+    turns = [{"app.js": (BROKEN_JS if n % 2 else COUNT_BUG_JS) + f"\n// try {n}\n"} for n in range(5)]
     outcome = await _graph(project, RecordingAgent(turns), rounds=4).run(contract(project))
     assert outcome.terminal == "failed_checks" and len(outcome.attempts) == 5
 
@@ -315,8 +316,11 @@ async def test_the_diagnoser_is_shown_the_leads_that_were_already_tried(project:
         "The checkbox handler does not set the done flag.",
     ]
     model = AgentScript(diagnoser=[submit(cause=cause, files=["app.js"], instruction=f"Fix number {n}.") for n, cause in enumerate(leads, 1)])
-    turns = [{"app.js": COUNT_BUG_JS + f"\n// try {n}\n"} for n in range(3)]
-    agent = RecordingAgent([*turns, {"app.js": GOOD_JS}])
+    turns = [{"app.js": COUNT_BUG_JS + f"\n// try {n}\n"} for n in range(2)]
+    # The third attempt fails in another way: the same failure three times in a row would end the run (#309).
+    off_by_more = COUNT_BUG_JS.replace("const left = tasks.length;", "const left = tasks.length + 1;")
+    assert off_by_more != COUNT_BUG_JS
+    agent = RecordingAgent([*turns, {"app.js": off_by_more}, {"app.js": GOOD_JS}])
     outcome = await _graph(project, agent, rounds=3, model=model).run(contract(project))
 
     assert outcome.terminal == "succeeded", outcome.reason

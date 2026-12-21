@@ -415,6 +415,79 @@ def _failures(result: RunResult, goal: str = "") -> list[Failure]:
     return failures
 
 
+def kept_words(kept: int, attempts: int) -> str:
+    """``attempt 2 of 3 kept``: which attempt's files a run that did not pass leaves, as its reason says it (#309)."""
+    return f"attempt {kept} of {attempts} kept"
+
+
+# How often in a row a failure is seen, to the letter, before the repairs end: once, again after a repair,
+# and again after the one more attempt in a fresh session. With the default of 2 repair rounds the rounds
+# end at the third attempt anyway; the rule is for a larger budget (#309).
+SAME_FAILURE_LIMIT = 3
+# The same once the Diagnoser said the check may be wrong (#250): one more identical failure ends the repairs.
+DOUBTED_CHECK_LIMIT = 2
+
+
+def same_failure_run(attempts: Sequence[Attempt]) -> int:
+    """How many attempts in a row, the latest among them, failed in exactly the same way.
+
+    The same way: the same signatures (``controller/shared.py: signatures``), so the same checks, the same
+    failed expectations and the same values. 0 when the latest has none (it passed, or the app did not run).
+    A repair that changed no file is no second try of anything, so the count ends before it.
+    """
+    if not attempts or not attempts[-1].signatures:
+        return 0
+    seen = 1
+    for earlier, later in zip(reversed(attempts[:-1]), reversed(attempts[1:]), strict=True):
+        if not later.changed_files or earlier.signatures != attempts[-1].signatures:
+            break
+        seen += 1
+    return seen
+
+
+def _named(failures: Sequence[Failure]) -> str:
+    """The first two failures by their check, each with the expectation that failed and what was there instead."""
+    said: list[str] = []
+    for failure in failures:
+        missed = [o for o in failure.result.outcomes if not o.passed]
+        if missed:
+            said.append(f"{failure.label} expected {missed[0].description} and got: {missed[0].actual}")
+        elif failure.result.failed_step:
+            said.append(f"{failure.label} could not perform: {failure.result.failed_step}")
+        else:
+            said.append(failure.label)
+    more = f" (and {len(said) - 2} more)" if len(said) > 2 else ""
+    return "; ".join(said[:2]) + more
+
+
+def same_failure_line(attempts: Sequence[Attempt], result: RunResult, *, doubted: bool = False) -> str:
+    """What to say when the repairs end on a failure that repeats; '' while they go on.
+
+    Three times in a row (:data:`SAME_FAILURE_LIMIT`): the attempt, its repair, and the attempt in a fresh
+    session that Triage's rule gives a failure that repeats. Twice when the Diagnoser's lead before the latest
+    attempt said the check may be wrong (``doubted``). Code counts the signatures; a model's word shortens the
+    count by one and does nothing else.
+    """
+    limit = DOUBTED_CHECK_LIMIT if doubted else SAME_FAILURE_LIMIT
+    if same_failure_run(attempts) < limit:
+        return ""
+    named = _named(_failures(result)) or ", ".join(sorted({sig_label(s) for s in attempts[-1].signatures}))
+    if doubted:
+        return f"the same failure twice, after the Diagnoser said the check may be wrong. {named}."
+    return f"the same failure three times: the check may be one no page can pass, or the cause is outside the code. {named}."
+
+
+def doubted_check(state: LoopState, after: int | None = None) -> str:
+    """Why the Diagnoser said the check may be wrong, in the lead written after attempt ``after`` (None: its latest lead).
+
+    '' when that lead said anything else, or there is none.
+    """
+    leads = state.get("leads") or {}
+    key = str(after) if after is not None else max(leads, key=int, default="")
+    lead = leads.get(key) or {}
+    return (lead.get("cause") or "").strip() if lead.get("found") == "check" else ""
+
+
 def never_seen(result: RunResult, repeated: Sequence[str]) -> str:
     """What to say when no further coding turn is worth it: every failure is an element that is there and not seen, twice.
 

@@ -720,8 +720,12 @@ gave. A check that fails with one is not judged on that replay:
   the run chooses which one to keep; a check that failed is. A repair that
   fixes the failing check and has another check rate limited is kept, and
   the attempt with the known failure is not put back. With as many failed
-  checks, the attempt with more checks proven is kept, and on a full tie
-  the earlier one.
+  checks, the attempt with more checks proven is kept. On a tie of both,
+  the attempt that met more of what the checks expect is kept, then the
+  later one, unless it no longer passes a check the earlier one passed or
+  it failed in exactly the same way: then the earlier one stays. A run
+  that did not pass says which attempt's files it left ("attempt 2 of 3
+  kept"), and the failures it quotes are that attempt's.
 - A check that failed with no `429` gets the second replay every failed
   check gets, to tell flaky from failed. When the app answers that replay
   with `429`, or has ended the session by then, the replay is given what a

@@ -123,7 +123,7 @@ def _cut_short(ctx: RunContext, terminal: Any, reason: Callable[[str, str], str]
     best = state.get("best")
     unfinished = ctx.shadow.snapshot(f"{ctx.run.run_id}/stopped", "stopped before the run ended")
     target = left_by_a_stop(state)
-    put_back = "the best attempt reached" if best is not None else "the project as it was"
+    put_back = f"attempt {best}, the best one reached" if best is not None else "the project as it was"
     kept = ""
     # Where the unfinished work is, for a resume that needs it back (context.py: STOPPED_FILE).
     write_whole(ctx.run.path / STOPPED_FILE, unfinished)

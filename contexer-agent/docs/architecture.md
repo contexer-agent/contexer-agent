@@ -990,8 +990,17 @@ Per attempt *n*:
 7. **Keep the best** (`controller/shared.py: kept_over`, the one place the
    order is): the attempt with less held against it (`not_passed`; a check
    of another contract counts double, as in the score) is kept, then the
-   one with the higher score; on a full tie the earlier one stays (a repair
-   that proved nothing more is what `rollback_and_retry` goes back from). A check
+   one with the higher score. On a tie of both, an attempt that no longer
+   passes a check the kept one passed is not preferred (the earlier one
+   stays); otherwise the one that met more of what the checks expect is
+   kept (`expectations_met`: the expectations that held, by each check's
+   recorded outcomes; one that was not looked at, after a step that could
+   not act or in a check the app stopped, is not met). With as much met the
+   later attempt is kept when it failed in another way, and the earlier one
+   stays when it failed in exactly the same way (the same signatures: a
+   repair that changed nothing a check saw is what `rollback_and_retry`
+   goes back from). Fewer expectations met keeps the earlier attempt and
+   does not put the files back (#309). A check
    that failed is held against an attempt, a regression among them, and so
    is a check with no verdict (the sign-in failed, a step
    could not act). A check the app stopped (a 429, signed out:
@@ -1079,6 +1088,25 @@ is asked. Any other failure beside these (another check, a judged
 criterion, a step that could not run), a failure that changed between
 the attempts, or a repair turn that changed no file, and the repairs go
 on as before.
+
+**A failure that repeats exactly** (#309, #250). `score` also ends a run
+as `needs_human` when the latest attempts failed with the same signatures
+three times in a row (`facts.py: same_failure_run`, `SAME_FAILURE_LIMIT`):
+the attempt, its repair, and the one attempt in a fresh session that
+Triage's rule gives a failure that repeats. The reason says "the same
+failure three times: the check may be one no page can pass, or the cause
+is outside the code", and names the check, what it expected and what it
+got. A repair turn that changed no file ends the count. With the default
+of 2 repair rounds the rounds end at the third attempt first, so the rule
+changes nothing there; it stops a larger budget from being spent on a
+failure no turn moves. Seen on a live run: attempts 2 and 3 failed with
+identical signatures on checks no page could pass, and the third turn
+cost 1.5M tokens. When the Diagnoser's lead before the latest attempt
+said the check may be wrong (`found: check`, below), one more identical
+failure is enough (`DOUBTED_CHECK_LIMIT`, 2). Code counts the signatures
+in both cases. Where a second coding model is set (`escalate_model`) the
+count is of one model's attempts and is not made before the switch, so
+the stronger model still gets the turns it was set aside for.
 
 **Terminal states**: `succeeded`, `failed_checks`, `needs_human` (only
 unverified checks, or the app did not start, after the last round),
@@ -2657,7 +2685,7 @@ flowchart LR
   that broke a check which passed before the change, and the names of the checks
   that pass now (40 at most). Its
   `RepairBrief` is written in this order: `evidence` (file, line and a quote), `found`
-  (`code`, `not_in_code` or `unknown`), then the likely cause (labelled a hypothesis),
+  (`code`, `not_in_code`, `check` or `unknown`), then the likely cause (labelled a hypothesis),
   the files, the instruction and what must keep working. `validated_brief` keeps a
   quote only when `crew/proofs.py: quoted_in` finds it in the file it names, puts it on
   the line it found it on, and keeps five at most; it keeps a cause, an instruction and
@@ -2678,6 +2706,20 @@ flowchart LR
   back to `score`, and no coding turn is spent. Otherwise the attempt's result is left
   as it was and the repair prompt says what the replay showed. The brief only asks for
   the replay: once for an attempt, not after a revert, and what the checks do decides.
+  **A check no page can pass** (`found: check`, #250). On a live run the checks could
+  not pass (a count of a text also counted a button whose label contains it), and the
+  Diagnoser, with no way to say so, named a cause in the code twice; the coding agent
+  obeyed and made the code worse. With `check` it writes in `cause` which expectation
+  no page can meet and why; `validated_brief` keeps that reason (800 characters at
+  most), drops any instruction, and makes it `unknown` when there is no reason. It has
+  three effects and no other. The person is told: a line in the run when it is said,
+  and "The Diagnoser says the check may be wrong: ..." in the reason of a run that does
+  not pass (400 characters at most, masked, and called a model's reading), which the
+  summary, the report and the pull request show. The coding agent gets it as a note
+  that says the check is not its to change. And the repairs end after one more failure
+  with the same signatures (above). It never passes a run and never drops a check: the
+  check is replayed as before and decides, and a repair that makes it pass still
+  passes (`tests/test_same_failure_again.py`).
   In a run, each lead is kept in the state (`leads`), and the next
   diagnosis is shown every earlier lead with the files the attempt after it changed
   and the checks that then passed, broke or kept failing (`graph/facts.py: _tried`);
