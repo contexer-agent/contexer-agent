@@ -18,6 +18,13 @@ is code:
 
 No model is asked whether anything passed. A goal from text anyone could write (an issue) is not redrafted:
 its steps are not replayed a second time before a person approved them.
+
+When every step found its target, the one redraft goes to what code read in the draft instead (#299): an
+expectation that cannot fail, and what the checks leave out together (``contract/sendback.py``). There too
+the model proposes and code decides: ``settle`` takes a flagged check back only with the same steps and
+nothing that could fail taken out, a check no correct app can pass (#312) with other steps when that leaves
+it unflagged, and a new check only when it closes a gap. The draft that is kept is
+replayed, so what a person sees tried is the draft they are shown. It is one redraft, never both.
 """
 
 from __future__ import annotations
@@ -27,8 +34,10 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 
 from contexer.contract import Contract
+from contexer.contract.sendback import Drafted, ask_text, notes, settle
 from contexer.gate.models import RunResult
 from contexer.verification.checks import Check, CheckResult, Locator
+from contexer.verification.models import AcceptanceCriterion
 from contexer.workflow.criteria import GoalAnalyzer
 
 # How many times a draft goes back to the model after its replay. One pass is made below, and the line a
@@ -161,8 +170,10 @@ async def redraft_once(
     a goal nobody typed came from. Nothing here raises: a redraft must never cost a person their draft.
     """
     missed = missed_steps(contract, preview)
-    if not missed or analyzer.llm_provider is None or contract.source == "rules" or origin.strip() or contract.origin.strip():
+    if analyzer.llm_provider is None or contract.source == "rules" or origin.strip() or contract.origin.strip():
         return Tried(contract, preview)
+    if not missed:
+        return await _flags_once(analyzer, contract, preview, trial, ui_snapshot=ui_snapshot, secrets=secrets, origin=origin)
     said = f"Redrafted once: {_steps(len(missed))} named what the page does not have."
     checks = {c.id: c.check for c in contract.criteria if c.check is not None}
     asked = [(m.criterion_id, checks[m.criterion_id], m.line, m.near) for m in missed]
@@ -186,3 +197,52 @@ async def redraft_once(
         return _not_kept(contract, preview, said, f"{_steps(after)} still could not run")
     left = f"{_steps(after)} still could not run" if after else "every step found its target"
     return Tried(redrafted, again, f"{said} The redraft is kept: {left}.")
+
+
+def _flag_count(count: int) -> str:
+    return "1 flag" if count == 1 else f"{count} flags"
+
+
+async def _flags_once(
+    analyzer: GoalAnalyzer,
+    contract: Contract,
+    preview: RunResult | None,
+    trial: Trial,
+    *,
+    ui_snapshot: str,
+    secrets: Sequence[str],
+    origin: str,
+) -> Tried:
+    """The one redraft, spent on what code read in the draft: an expectation that cannot fail, a shape no check has."""
+    seen = ui_snapshot or None
+    drafts: list[Drafted] = [(c.id, c.description, c.check) for c in contract.criteria if c.check is not None]
+    asked = notes(contract.goal, drafts, seen)
+    if not asked:
+        return Tried(contract, preview)
+    said = f"Redrafted once: {_flag_count(len(asked))} said what the checks cannot see."
+    try:
+        answered = await analyzer.answer_flags(contract.goal, ask_text(asked, drafts), ui_snapshot, secrets, origin)
+    except Exception:  # noqa: BLE001 - no answer is no correction; the first draft stands
+        answered = []
+    settled = settle(contract.goal, drafts, answered, seen)
+    left = len(notes(contract.goal, settled, seen))
+    if left >= len(asked):
+        return _not_kept(contract, preview, said, "the model gave nothing that takes a flag away without weakening a check")
+    checks = {check_id: check for check_id, _d, check in settled}
+    known = {c.id for c in contract.criteria}
+    criteria = [c.model_copy(update={"check": checks[c.id]}) if c.id in checks else c for c in contract.criteria]
+    criteria += [
+        AcceptanceCriterion(id=check_id, description=description, verification_method="interactive_test", check=check)
+        for check_id, description, check in settled
+        if check_id not in known
+    ]
+    redrafted = contract.model_copy(update={"criteria": criteria})
+    again: RunResult | None = None
+    if preview is not None:  # the first draft was tried: the one that is shown must be the one that was tried
+        try:
+            again = await trial(redrafted)
+        except Exception:  # noqa: BLE001 - a replay that broke proves nothing about the redraft
+            again = None
+        if again is None or again.decision.outcome == "error":
+            return _not_kept(contract, preview, said, "it could not be tried on the app")
+    return Tried(redrafted, again, f"{said} The redraft is kept: {'no flag is' if not left else _flag_count(left) + (' is' if left == 1 else ' are')} left.")

@@ -15,7 +15,8 @@ from pathlib import Path
 
 from contexer.evidence.rundir import PROMPT_FILE, RunDir, write_whole
 from contexer.evidence.screenshots import image_in_run
-from contexer.gate.models import AgentRunSummary, CommandRow, ContractOutcome, RunResult
+from contexer.gate.models import AgentRunSummary, CommandRow, ContractOutcome, RunResult, records_read_line
+from contexer.verification.checks import PAUSE_ADVICE
 from contexer.verification.models import CriterionResult
 
 _METHOD_LABELS = {"assertion": "proven", "judgment": "LLM-judged", "heuristic": "heuristic"}
@@ -56,7 +57,7 @@ def render_report(result: RunResult) -> str:
         _caveats(result),
         _earlier_section(result),
         _agent_run_section(result),
-        *(_contract_section(o, result.run_dir, set(decision.stale)) for o in _ordered(result.contracts)),
+        *(_contract_section(o, result.run_dir, set(decision.stale), set(decision.not_judged)) for o in _ordered(result.contracts)),
         _load_section(result),
         _log_section(result),
         _footer(result),
@@ -92,6 +93,8 @@ def _header(result: RunResult, project: str) -> str:
     ]
     if d.stale:  # a pass beside these is not a clean pass, so the header says it too
         stats.append(("Already failing before", len(d.stale), "warn"))
+    if d.not_judged:  # nor is a pass beside a check nothing could judge
+        stats.append(("Not judged", len(d.not_judged), "warn"))
     if d.flaky:  # counted among the verified ones, and failed once on this code
         stats.append(("Flaky", len(d.flaky), "warn"))
     if d.stubbed:  # counted among the verified ones, and answered from a fixture, not by the live service
@@ -165,10 +168,19 @@ def _earlier_section(result: RunResult) -> str:
             "<p><strong>Not proven.</strong> These were already failing before this change. They did not count "
             f"toward the verdict, and nobody was asked to repair them:</p><ul>{items}</ul>"
         )
-    if result.agent_run is not None and result.agent_run.baseline_ran is False:
+    if d.not_judged:
+        items = "".join(item(label) for label in d.not_judged)
         parts.append(
-            "<p class='muted'>The earlier checks could not be replayed before the first turn, so nothing says which "
-            "of them were already failing. Every earlier check that fails counts against this change.</p>"
+            "<p><strong>Not judged.</strong> These fail, and the earlier checks were not replayed before the first turn, "
+            "so nothing says whether they passed before this change. They did not count toward the verdict, nobody "
+            f"was asked to repair them, and they are not proven:</p><ul>{items}</ul>"
+        )
+    if result.agent_run is not None and result.agent_run.baseline_ran is False:
+        why = result.agent_run.baseline_why.rstrip(".")
+        parts.append(
+            f"<p class='muted'>The earlier checks could not be replayed before the first turn{': ' + _e(why) if why else ''}. "
+            "Nothing says which of them were already failing, so an earlier check that fails is not judged: it is not "
+            "counted against this change, and it is not proven.</p>"
         )
     if not parts:
         return ""
@@ -186,7 +198,9 @@ def _why_not_proven(result: CriterionResult) -> str:
     return " ".join((result.evidence or (held.summary() if held is not None else "")).split())
 
 
-def _contract_section(outcome: ContractOutcome, run_dir: str = "", stale: set[str] | None = None) -> str:
+def _contract_section(
+    outcome: ContractOutcome, run_dir: str = "", stale: set[str] | None = None, not_judged: set[str] | None = None
+) -> str:
     contract = outcome.contract
     status = outcome.status
     if status == "approved" and contract.approval:
@@ -209,7 +223,8 @@ def _contract_section(outcome: ContractOutcome, run_dir: str = "", stale: set[st
         result = results.get(criterion.id)
         steps = criterion.check.describe_lines() if criterion.check else []
         before = f"{contract.id}/{criterion.id}" in (stale or set())
-        rows.append(_criterion_row(criterion.id, criterion.description, steps, result, run_dir, failing_before=before))
+        unjudged = f"{contract.id}/{criterion.id}" in (not_judged or set())
+        rows.append(_criterion_row(criterion.id, criterion.description, steps, result, run_dir, failing_before=before, not_judged=unjudged))
     if verification and not verification.criteria_results and verification.reason:
         rows.append(f'<p class="bad">{_e(verification.reason)}</p>')
 
@@ -230,6 +245,7 @@ def _criterion_row(
     run_dir: str = "",
     *,
     failing_before: bool = False,
+    not_judged: bool = False,
 ) -> str:
     if result is None:
         return (
@@ -241,7 +257,7 @@ def _criterion_row(
     method_cls = "proven" if result.proven else "judged"
     if result.proven and verdict != "verified":
         # A check replayed by code that did not pass is not "proven": the tag says what happened to it.
-        method = "failing before this change" if failing_before else _NOT_PROVEN_TAGS.get(verdict, "not proven")
+        method = "failing before this change" if failing_before else "not judged" if not_judged else _NOT_PROVEN_TAGS.get(verdict, "not proven")
         method_cls = "judged"
     check = result.check_result
     duration = f"{check.duration_seconds:.1f}s" if check else ""
@@ -327,6 +343,9 @@ def _agent_run_section(result: RunResult) -> str:
         label = f"{d.proven_count()} proven"
     if run.terminal == "succeeded" and run.caveats:
         cls = "warn"  # proven, and the reason under it says what was not finished: not the colour of "all is well"
+    if run.terminal == "succeeded" and run.disputed:
+        # The run's own review says a sentence of the goal is not met: a model's word, said before the count (#314).
+        label, cls = f"Checks passed; the review disputes: «{run.disputed}»", "warn"
     rows: list[str] = []
     for a in run.attempts:
         best = " <span class='pill pill-ok'>kept</span>" if a.n == run.best_attempt else ""
@@ -355,6 +374,9 @@ def _agent_run_section(result: RunResult) -> str:
         f"<th>Contexer's verdict</th></tr>{''.join(rows)}</table>"
     )
     cost = f" · total ${run.cost_usd:.2f}" if run.cost_usd else ""
+    # Said when the coding agent's calls named Contexer's own records: it changes no verdict (#301).
+    read = records_read_line(run.records_read)
+    records = f"<p class='warn'>{_e(read)}</p>" if read else ""
     diff = (
         f"<details><summary>Final diff</summary><pre class='log'>{_e(run.diff)}</pre></details>"
         if run.diff.strip()
@@ -364,10 +386,21 @@ def _agent_run_section(result: RunResult) -> str:
   <h2>Agent run</h2>
   <p><span class="{cls}"><strong>{_e(label)}</strong></span> · {_e(run.agent)}{_e(cost)}</p>
   <p class="muted">{_e(run.reason)}</p>
+  {records}
+  {_limit_waits(run)}
   {table}
   {_loop_details(run)}
   {diff}
 </section>"""
+
+
+def _limit_waits(run: AgentRunSummary) -> str:
+    """What the run's checks waited for the app's rate limit, and the setting that spaces them (#302); '' for none."""
+    names = (("baseline", "the baseline"), ("replays", "the replays"))
+    waited = [f"{run.limit_waits[name]:.1f}s of {words}" for name, words in names if run.limit_waits.get(name, 0.0) >= 1.0]
+    if not waited:
+        return ""
+    return f"<p class='muted'>{_e(' and '.join(waited))} went to waiting for the app's rate limit (429). {_e(PAUSE_ADVICE)}</p>"
 
 
 # A prompt longer than this is cut in the report; the file in the attempt's folder is whole.

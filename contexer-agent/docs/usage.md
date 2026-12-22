@@ -156,7 +156,12 @@ The summary also says where the time went, on its `Time` line, and
 `contexer runs show <run>` says it again: `baseline 1m 35s · coding turns
 4m 00s · replays 19m 10s · review 31s · the rest 8m 43s`. The baseline is
 the replay of your earlier contracts before the first turn; the rest is
-waiting for your approval, the app starting and Contexer's own agents. A
+waiting for your approval, the app starting and Contexer's own agents.
+When the checks waited for the app's rate limit, the line says how much of
+a phase that was (`replays 4m 49s, of which 2m 18s waiting for the app's
+rate limit`), the line under it names the `[checks] pause` that would space
+the checks from the start, and the report says the same
+([An app that limits requests](#an-app-that-limits-requests)). A
 second run on a commit whose files have not changed does not replay the
 earlier checks that passed there, and says so ("2 earlier checks passed on
 this commit ... not replayed before the first turn"); checks that were
@@ -341,22 +346,72 @@ With `--pr`, a run ends on a new branch `contexer/<contract>` with one commit,
 pushed, and a pull request whose description lists every check with its
 verdict, the regression replay, the attempts and the agent's cost. When every
 check passed the pull request is ready for review; otherwise it is a draft
-that says what still fails. A pull request whose checks all passed is also a
+that says what still fails: its title starts with the count
+(`[2 of 3 checks failing] Users can…`), and its description opens with one
+sentence (the count, and which attempt was kept when there were several) with
+what the run said folded under it. When none of the goal's own checks passed,
+nothing is pushed with `--yes`, `--json` or no terminal: the commit stays on
+the local branch `contexer/<contract>` and the note gives the `git push`
+command. At a terminal Contexer asks once, and Enter means no.
+`--draft-anyway` opens that draft without asking. A check that could not be
+checked is not a pass, and the checks of earlier contracts do not count here.
+The issue workflow opens its draft as before, because the issue is where the
+result is reported. A pull request whose checks all passed is also a
 draft while the review of the diff has a high-severity note: its Review table
 lists each note with who found it. For a note a model wrote, the table shows
 the line it quotes as Contexer found it in the file, and says whether a
 program checked it. A high note of a model's whose own test ran and passed
 is still listed, with "the test it wrote passed", and does not keep the pull
-request a draft. An earlier check that was already failing before
-the run does not count: it is listed in the pull request as not proven. The
+request a draft. When such a high note quotes a sentence of the goal and
+nothing that ran answers it, the run is a disputed success: it still ends
+with exit code 0, because only a check that ran is proof, but the first
+line of the terminal summary and of the pull request is "Checks passed; the
+review disputes: «the sentence»", and `run.json`, `result.json` and the
+`--json` end event carry the sentence as `disputed`. For one such note in a
+run, a model also drafts one browser check from it, built only from
+elements the approved checks name, and Contexer replays it once on the
+delivered code. If it passes, the note is listed as "answered by a check
+that passed". If the browser refutes it, the coding agent gets the one
+review repair; when no round is left, or the check is refuted again, the run
+ends Needs human with exit code 2 and a draft pull request, and its last line
+names the sentence, says that a model drafted the check and nobody approved
+it, and shows the check. If it could not be run, nothing changes. The check
+is kept in `review-check.json` in the run folder and never added to the
+contract. `[review] prove_notes = false` turns the drafted check off. An earlier check that was already failing before
+the run does not count: it is listed in the pull request as not proven. So
+is one that fails when the earlier checks could not be replayed before the
+first turn ("Not judged"): nothing says whether this change broke it. The
 commit holds only the files the run changed
-plus the approved contract, never other work in your checkout. Contexer checks
+plus the approved contract, never other work in your checkout. A file that was
+in the project and not in git before the run is your own work, and `git add`
+takes all of it, not the lines the run changed. When the run changed such a
+file, Contexer names it and asks once at a terminal whether to push it; with
+`--yes`, `--json` or no terminal it does not push: the work is committed on
+the local branch, and the note says how to go on (push the branch yourself, or
+take the file out of the commit; before the next run, commit the file or add
+it to `.gitignore`). A file the coding agent created during the run is
+committed as before. The checks are replayed in your working folder, not on a
+clean checkout of the commit. When untracked files remain there that the
+commit sits beside (in the folder of a committed file or below it, the
+project's top folder left out) or names (a quoted path or a Python import on a
+line the change adds), the note and the pull request name them, because the
+branch may not build or pass without them. They also name a file that
+`contexer.toml` points the checks at and that is not in git (a
+`[checks.routes]` fixture, a file an `upload` step of `[auth]` sets): "The
+checks need tests/fixtures/search.json, which is not in git". Nobody else can
+replay the committed contract until it is committed. A file git ignores is
+not named. Contexer checks
 the checkout before it spends anything: a git repository with a commit, on a
 branch, with no uncommitted changes to tracked files, and that branch on the
 remote (the pull request targets it; if only your machine has it, the run is
 refused with the command to push it). It uses `GITHUB_TOKEN` or
 your `gh` login; without either it pushes the branch and prints the link that
-opens the pull request.
+opens the pull request. When the pull request cannot be opened (no token, or
+GitHub refuses it), its title and description are kept in
+`.contexer/runs/<run>/pull-request.md`: the first line is the title, the rest
+is the description. If the repository was renamed on GitHub and your remote
+still has the old name, the pull request is opened on the new name and
+Contexer prints the `git remote set-url` command that updates the remote.
 
 A push from your account starts your workflows on the branch, with the
 repository's secrets. So a change under `.github/`, or to a contract other
@@ -659,6 +714,10 @@ gave. A check that fails with one is not judged on that replay:
   usual.
 - If it passes then, it passed. It is not called flaky; the result says it
   was replayed after a `429` and how long it waited.
+- The checks that follow are not paced. A pause learned from the `429` was
+  tried on a real app with a fixed window: the replays got slower and each
+  still met a `429`, so the rule is in the code and off (issue 302). Set
+  `[checks] pause` yourself to keep a replay under the limit from the start.
 - If the app limits it again, the result is `could not be checked: the app
   limited the replay's requests (429 on /auth/me)`. That is unverified:
   `contexer verify` and `contexer replay` end as needs action (exit 2), not
@@ -676,8 +735,12 @@ gave. A check that fails with one is not judged on that replay:
   the run chooses which one to keep; a check that failed is. A repair that
   fixes the failing check and has another check rate limited is kept, and
   the attempt with the known failure is not put back. With as many failed
-  checks, the attempt with more checks proven is kept, and on a full tie
-  the earlier one.
+  checks, the attempt with more checks proven is kept. On a tie of both,
+  the attempt that met more of what the checks expect is kept, then the
+  later one, unless it no longer passes a check the earlier one passed or
+  it failed in exactly the same way: then the earlier one stays. A run
+  that did not pass says which attempt's files it left ("attempt 2 of 3
+  kept"), and the failures it quotes are that attempt's.
 - A check that failed with no `429` gets the second replay every failed
   check gets, to tell flaky from failed. When the app answers that replay
   with `429`, or has ended the session by then, the replay is given what a

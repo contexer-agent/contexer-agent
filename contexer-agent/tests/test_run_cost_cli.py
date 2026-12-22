@@ -251,7 +251,8 @@ def test_the_estimate_leaves_out_the_prover_and_the_referee_when_proving_is_off(
     for rounds, reviews in ((0, 1), (2, 2)):  # the pass, and the pass after the one repair a review may ask for
         proving = estimate_run(rounds=rounds, has_model=True, drafts_checks=False, review=True)
         not_proving = estimate_run(rounds=rounds, has_model=True, drafts_checks=False, review=True, prove=False)
-        assert proving.model_calls - not_proving.model_calls == reviews * (8 + 2)  # the Prover's steps and the Referee's
+        # The Prover's steps and the Referee's with each review, and the Checker's once in the run (#314).
+        assert proving.model_calls - not_proving.model_calls == reviews * (8 + 2) + 4
         assert not_proving.tokens < proving.tokens
     unreviewed = estimate_run(rounds=0, has_model=True, drafts_checks=False, review=False, plan=False)
     reviewed = estimate_run(rounds=0, has_model=True, drafts_checks=False, review=True, plan=False, prove=False)
@@ -286,6 +287,7 @@ def test_the_estimate_line_follows_prove_notes_in_contexer_toml(
     assert result.exit_code == 0, result.output
     shown = " ".join(result.output.split())
     # Two repair rounds: Triage and the Diagnoser twice (2 * 16), and two reviews of 12 Reviewer steps,
-    # each with the Prover's 8 and the Referee's 2 only when the project proves notes.
-    calls = 2 * (1 + 15) + 2 * (12 + (8 + 2 if counted else 0))
+    # each with the Prover's 8 and the Referee's 2 only when the project proves notes. The Checker's 4, once
+    # in the run, follow the setting alone: a browser check needs no test script (#314).
+    calls = 2 * (1 + 15) + 2 * (12 + (8 + 2 if counted else 0)) + (4 if prove else 0)
     assert f"at most {calls} model call(s)" in shown

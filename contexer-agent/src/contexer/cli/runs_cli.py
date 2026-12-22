@@ -417,11 +417,11 @@ def _summarise(run_dir: Path) -> dict[str, Any] | None:
 def _proven_of(decision: dict[str, Any]) -> str:
     """``6 of 8``: the checks proven of every check replayed, as the terminal and the report count them.
 
-    The total is ``GateDecision.total``: earlier checks that were already failing before the run are in it.
+    The total is ``GateDecision.total``: earlier checks that were already failing before the run, or could not be judged, are in it.
     """
     counts = [int(decision.get(key) or 0) for key in ("verified", "refuted", "unverified", "advisory")]
-    stale = decision.get("stale") or []
-    return f"{counts[0]} of {sum(counts) + (len(stale) if isinstance(stale, list) else 0)}"
+    aside = sum(len(found) for key in ("stale", "not_judged") if isinstance(found := decision.get(key), list))
+    return f"{counts[0]} of {sum(counts) + aside}"
 
 
 def _load(path: Path) -> dict[str, Any] | None:
@@ -465,7 +465,7 @@ def show(
             console.print("  [dim]The run made no attempt.[/]")
         folder = project / CONTEXER_DIR / RUNS_DIR / run
         term.fields(console, [(str(row.get("n", "")), escape(_attempt_line(row, folder))) for row in attempts])
-        where = phase_words(data.get("phases"), float(data.get("duration_seconds") or 0.0))
+        where = phase_words(data.get("phases"), float(data.get("duration_seconds") or 0.0), data.get("limit_waits"))
         if where:  # where the run's time went (#261)
             console.print(f"  [dim]Time · {escape(where)}[/]")
         for line in _not_found_lines(folder, attempts):

@@ -65,7 +65,7 @@ The same groups as `contexer --help`:
 | `contexer test --correct "..."` | Records what you meant ("deleting should ask first") in the intent and tests again |
 | `contexer run "GOAL"` / `--contract ID` | Approve the checklist, drive the coding agent, prove, repair, and keep the best attempt |
 | `contexer run --resume RUN` | Continue a run that was stopped; `--correct "..."` changes what done means first, and with `--pr` the checks are shown and approved again. Refused when what done means changed while it was stopped, or when the run has finished. `--max-usd N` is one budget for the whole run, `--no-review` skips the review of the diff, `--no-plan` skips the brief before the first turn, `--json` prints the run as one event per line for CI, `--plain` prints it without colour, redrawing or symbols (for a log or a screen reader), `--verbose` keeps the agent's tool calls in the output |
-| `contexer run ... --pr` / `--issue N` | End in a pull request with the evidence; with `--issue` the goal comes from the issue and the PR closes it. Add `--screenshots` to also push one screenshot per check to a branch `contexer-evidence/...` and show them in the pull request (off by default: they show your app's data to everyone who can read the repository) |
+| `contexer run ... --pr` / `--issue N` | End in a pull request with the evidence; with `--issue` the goal comes from the issue and the PR closes it. A file you had untracked before the run that the run changed is pushed only after a yes at a terminal (with `--yes` the commit stays on a local branch). So is a run in which none of the goal's own checks passed, unless `--draft-anyway`; the draft of a run that did not succeed says so in its title (`[2 of 3 checks failing] ...`). Add `--screenshots` to also push one screenshot per check to a branch `contexer-evidence/...` and show them in the pull request (off by default: they show your app's data to everyone who can read the repository) |
 | `contexer verify "GOAL"` | Compile a goal into a draft contract grounded in the running UI, then prove it |
 | `contexer verify --contract ID` / `--all` | Prove saved contracts; no LLM calls |
 | `contexer contract draft "GOAL"` / `list` / `show ID` | Create and review contracts |
@@ -307,12 +307,14 @@ max_blocks = 3                           # times in a row it keeps the agent wor
 [review]                                 # what the review of a passing run may do; both are on by default
 dependency_lookup = true                 # ask npm or PyPI about each package the change adds (only its name is sent)
 prove_notes = true                       # a model writes a unit test for a review note, run with the project's
-                                         # test script; only a test that fails lets the note ask for a repair
+                                         # test script; only a test that fails lets the note ask for a repair.
+                                         # Also: one browser check drafted from one note, replayed once
 ```
 
 Set either to `false` to turn it off: with `dependency_lookup = false` no
 registry is asked, and with `prove_notes = false` the review's notes are
-advice only and no test a model wrote is run in the project.
+advice only, no test a model wrote is run in the project, and no browser
+check is drafted from a note.
 
 ### Apps behind a login
 
@@ -364,7 +366,8 @@ correct app fails "shows 2 entries" because an earlier check added one.
   after one that stays limited is held for it. Still limited, or asked to
   wait longer than `[checks] rate_limit_wait` (60 s), it "could not be
   checked": never a failure of the change, never a pass.
-  `[checks] pause` keeps a replay under the limit;
+  A run's `Time` line says what it waited for the app's rate limit.
+  `[checks] pause` keeps a replay under the limit from the start;
   [An app that limits requests](docs/usage.md#an-app-that-limits-requests).
 - A signed-in check that fails on the `[auth]` sign-in page was signed out by
   the app. Contexer signs in again and replays it once, alone. Signed out
@@ -420,7 +423,7 @@ no-reports = "npx wrangler d1 execute DB --local --file tests/contexer/empty.sql
 | `checkpoint/` | Shadow-git snapshots and exact restores |
 | `graph/` | The run loop: implement → prove → repair → review, as a graph that can wait for a person, stop and resume |
 | `controller/` | What the loop is made of: scoring and keep-best, repeated-failure detection, the tamper guard, the prompts for the coding agent |
-| `crew/` | Contexer's own agents (Intent, Planner, Tester, Challenger, Triage, Diagnoser, Reviewer, Prover, Referee), their budget, and the marker that quotes untrusted text |
+| `crew/` | Contexer's own agents (Intent, Planner, Tester, Challenger, Triage, Diagnoser, Reviewer, Prover, Referee, Checker), their budget, and the marker that quotes untrusted text |
 | `browser/` | The browser the Tester uses, and the replay of what it found |
 | `intent/`, `skills/` | What was understood about a feature, and advice saved about operating the app: files in `.contexer/` |
 | `evidence/` | Run directories and the self-contained HTML report |

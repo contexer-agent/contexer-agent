@@ -51,6 +51,8 @@ def _outcome(ctx: RunContext, state: LoopState, attempts: list[Attempt]) -> RunO
         crew_cost_estimated=bool(ctx.budget is not None and ctx.budget.estimated),
         baseline=state.get("baseline"),
         phases=dict(state.get("phases") or {}),
+        limit_waits=dict(state.get("limit_waits") or {}),
+        check_pace=state.get("check_pace", 0.0),
     )
 
 
@@ -121,7 +123,7 @@ def _cut_short(ctx: RunContext, terminal: Any, reason: Callable[[str, str], str]
     best = state.get("best")
     unfinished = ctx.shadow.snapshot(f"{ctx.run.run_id}/stopped", "stopped before the run ended")
     target = left_by_a_stop(state)
-    put_back = "the best attempt reached" if best is not None else "the project as it was"
+    put_back = f"attempt {best}, the best one reached" if best is not None else "the project as it was"
     kept = ""
     # Where the unfinished work is, for a resume that needs it back (context.py: STOPPED_FILE).
     write_whole(ctx.run.path / STOPPED_FILE, unfinished)
@@ -135,8 +137,10 @@ def _cut_short(ctx: RunContext, terminal: Any, reason: Callable[[str, str], str]
     outcome.final = ctx.result(best)
     if outcome.final is not None:
         outcome.stale, outcome.regressions = list(outcome.final.decision.stale), dict(outcome.final.decision.regressions)
+        outcome.not_judged = list(outcome.final.decision.not_judged)
     outcome.diff = ctx.shadow.diff(snapshots["0"], target)
     outcome.changed_files = ctx.shadow.changed_paths(snapshots["0"], target)
+    outcome.created_files = ctx.shadow.created_paths(snapshots["0"], target)
     outcome.duration_seconds = ctx.elapsed()
     write_run_evidence(ctx.project, outcome, ctx.run)
     ctx.outcome = outcome

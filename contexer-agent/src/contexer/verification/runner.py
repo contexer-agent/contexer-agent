@@ -5,12 +5,13 @@ from __future__ import annotations
 import asyncio
 import copy
 import logging
+import math
 import os
 import re
 import time
 import weakref
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 from urllib.parse import urljoin, urlsplit
@@ -26,10 +27,13 @@ from contexer.observer.network import (
 from contexer.observer.playwright import capture_ui_snapshot, record_console_error
 from contexer.verification.checks import (
     DIALOG_ACTIONS,
+    EXPECT_TIMEOUT,
     RATE_LIMIT_WAIT,
+    RATE_LIMIT_WAIT_LIMIT,
     RESPONSE_KINDS,
     TEST_SECRET_PREFIX,
     UNANSWERED_DIALOG,
+    WORD_CHAR,
     Check,
     CheckResult,
     Expectation,
@@ -46,6 +50,7 @@ from contexer.verification.checks import (
     request_parts,
     secret_allowed,
     show_item,
+    whole_words,
 )
 from contexer.verification.near import NOT_VISIBLE, describe_missing, why_not_visible
 from contexer.verification.uploads import Upload, UploadRefused, read_upload, upload_file
@@ -59,10 +64,16 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _MISSING = "<no matching element>"
+# After it, when an element of the role holds the name only inside a word of its own name (#298).
+_ONLY_INSIDE = ": only "
+# How much of a name from the page is shown in the evidence.
+_NAME_CHARS = 60
 _COMPARATOR_KINDS = {"text", "value", "attribute", "css", "url", "title"}
 # How much of a response's body a `body` expectation is compared with.
 MAX_RESPONSE_CHARS = 100_000
 _NO_REQUEST = "<no request was made>"
+# A selector that matches nothing: what a target is looked for in when the element it is `within` is not one element.
+_NOWHERE = "contexer-no-such-element"
 _VISIBILITY_SCAN_LIMIT = 20
 # A `count` with `within` asks the browser once for each element `within` matches. More than this many are
 # not counted in, and the expectation fails saying so: it never passes on the part it looked at.
@@ -106,6 +117,34 @@ def limit_wait(asked: float, limit: float, left: float) -> float | None:
     return need if need <= bounded_wait(limit) and need <= left else None
 
 
+def learned_pace(asked: float, before: int) -> float:
+    """The seconds to add between checks after a 429 that asked for ``asked``, met after ``before`` checks ran (#302).
+
+    The app answered ``before`` checks and then asked for a wait: that wait, spread over those checks, is what
+    each of them was early by. Whole seconds, rounded up. ``asked`` is read as ``limit_wait`` reads it: the
+    default for none, and never more than ``RATE_LIMIT_WAIT_LIMIT``.
+    """
+    need = min(asked, RATE_LIMIT_WAIT_LIMIT) if asked > 0 else RATE_LIMIT_WAIT_DEFAULT  # NaN is not above 0
+    return float(math.ceil(need / max(before, 1)))
+
+
+@dataclass
+class LimitMemory:
+    """What a runner keeps of the app's rate limit from one replay to the next (#302).
+
+    Seen on a real project: the fifth check of each of a run's three replays met the same limit, and the run
+    waited 46 s, 48 s and 44 s. ``waited`` adds up every second a replay waited on the limit (a wait before a
+    check is replayed, a check that was held, a pause that was learned), for whoever says where a run's time
+    went. ``pace`` is the pause between checks learned from the 429s so far, and ``why`` the last of them in
+    words. ``[checks] pause`` is the person's own pause: with one set nothing is learned, and it is not counted.
+    A runner that never met a 429 has a ``pace`` of 0 and waits nothing.
+    """
+
+    waited: float = 0.0
+    pace: float = 0.0
+    why: str = ""
+
+
 @dataclass
 class _LimitWaits:
     """What one replay (one call of ``CheckRunner.run``) waits on the app's rate limit: every wait is taken from ``left``."""
@@ -114,6 +153,37 @@ class _LimitWaits:
     left: float  # what the replay may still wait altogether
     # The wait the next check is held for: the app limited the last one, which has no replay left (#293).
     hold: float = 0.0
+    # What the runner keeps from replay to replay, how many checks this replay has started, and whether a pause
+    # is learned at all (not beside `[checks] pause`).
+    memory: LimitMemory = field(default_factory=LimitMemory)
+    ran: int = 0
+    learns: bool = True
+
+    def met(self, asked: float) -> None:
+        """A check of this replay was answered 429 and asked for ``asked``: the pause between checks grows.
+
+        It adds to a pause that did not keep the replay under the limit, and one pause is never longer than
+        one check waits (``limit``).
+        """
+        if not self.learns:
+            return
+        pace = min(self.memory.pace + learned_pace(asked, self.ran - 1), self.limit)
+        if pace > self.memory.pace:
+            need = asked if asked > 0 else RATE_LIMIT_WAIT_DEFAULT
+            self.memory.pace = pace
+            self.memory.why = f"the app asked for a wait of {min(need, RATE_LIMIT_WAIT_LIMIT):g} s at check {self.ran} of a replay"
+
+    def gap(self, total: int) -> float:
+        """The learned pause before a check of a replay of ``total`` checks, taken from what is left; 0 for none.
+
+        The pauses of one replay are at most ``limit`` together, and they come out of what the replay may
+        wait altogether, as its waits do: no replay waits longer on the app's limit than it did before (#293).
+        """
+        if not self.learns or total < 2 or self.memory.pace <= 0:
+            return 0.0
+        pause = math.floor(max(min(self.memory.pace, self.limit / (total - 1), self.left), 0.0) * 10) / 10  # tenths, as it is said
+        self.left -= pause
+        return pause
 
     def take(self, asked: float) -> float | None:
         """The wait for a 429 that asked for ``asked``, taken from what is left; None when it does not fit."""
@@ -181,7 +251,8 @@ def same_missing_target(checks: list[tuple[str, Check]], results: list[CheckResu
         return ""
     [target] = missed
     for (_, check), result in zip(checks, results, strict=False):
-        looked_for = [part.target.describe() for part in (*check.steps, *check.expect) if part.target is not None]
+        targets = [part.target for part in (*check.steps, *check.expect) if part.target is not None]
+        looked_for = [t.describe() for t in targets] + [t.within.describe() for t in targets if t.within is not None]
         if result.passed and target in looked_for:
             return ""
     return target
@@ -276,7 +347,7 @@ class CheckRunner:
         headless: bool = True,
         navigation_timeout: float = 15.0,
         action_timeout: float = 3.0,
-        expect_timeout: float = 2.0,
+        expect_timeout: float = EXPECT_TIMEOUT,
         settle_ms: int = 250,
         trace: TraceMode = "off",
         replay_failed: bool = True,
@@ -295,6 +366,12 @@ class CheckRunner:
         # runner waits on a rate limit: a test passes one that takes no time.
         self.rate_limit_wait = rate_limit_wait
         self.sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
+        # What this runner waited on the app's rate limit, in every replay it made, and the pause between
+        # checks it learned from a 429 (#302). A run keeps one runner, so its later replays are paced.
+        self.limits = LimitMemory()
+        # Off: on a real app with a fixed window the learned pause made a run's replays slower and a 429 still
+        # came in every one (#302). What a replay waited is still added up and said.
+        self.learn_pace = False
         # `[checks.routes]`: the requests answered from a fixture file, in every context a check or the sign-in
         # runs in (verification/routes.py). A replay of a project's contracts sets it (gate/session.py).
         self.routes: list[Route] = list(routes or [])
@@ -364,15 +441,21 @@ class CheckRunner:
                 # Checks whose first replay did not find its target: position -> the seconds spent so far. Their
                 # second replay waits until every check has run once (`_settle_held`, #261).
                 held: dict[int, float] = {}
-                waits = _LimitWaits(bounded_wait(self.rate_limit_wait), rate_limit_total(self.rate_limit_wait))
+                waits = _LimitWaits(
+                    bounded_wait(self.rate_limit_wait), rate_limit_total(self.rate_limit_wait), memory=self.limits, learns=self.learn_pace and self.pause <= 0
+                )
                 for index, (cid, check) in enumerate(checks, start=1):
                     held_for, waits.hold = waits.hold, 0.0
+                    waits.ran = index
                     stopped: CheckResult | None = None  # the replay the app stopped, when the result is not it
                     if held_for > 0:
                         # The app limited the check before this one: this one would meet the same limit.
-                        await self.sleep(max(held_for, self.pause))
+                        await self._wait_on_limit(max(held_for, self.pause))
                     elif index > 1 and self.pause > 0:
                         await asyncio.sleep(self.pause)  # `[checks] pause`
+                    elif index > 1 and (paced := waits.gap(total)) > 0:
+                        # A check of this run met the app's rate limit: the checks are spaced to stay under it (#302).
+                        await self._wait_on_limit(paced)
                     _tell(on_progress, ReplayProgress("check-start", cid, index, total))
                     began = time.monotonic()
                     problem = await _put_data_back(before_each, check)
@@ -422,6 +505,11 @@ class CheckRunner:
                 CheckResult(criterion_id=cid, passed=False, failed_step=f"browser launch ({_short(exc)})")
                 for cid, _ in checks
             ]
+
+    async def _wait_on_limit(self, seconds: float) -> None:
+        """Wait ``seconds`` for the app's rate limit, and count them (``LimitMemory.waited``)."""
+        await self.sleep(seconds)
+        self.limits.waited += seconds
 
     async def _settle_held(
         self,
@@ -542,12 +630,13 @@ class CheckRunner:
         second replay, and the caller decides what a result that is still limited means.
         """
         left = waits.left
+        waits.met(first.retry_after)  # the checks after this one, and the run's later replays, are paced (#302)
         wait = waits.take(first.retry_after)
         if wait is None:
             first.wait_refused = first.retry_after if first.retry_after > 0 else RATE_LIMIT_WAIT_DEFAULT
             first.wait_limit, first.wait_left = waits.limit, left
             return first
-        await self.sleep(max(wait, self.pause))
+        await self._wait_on_limit(max(wait, self.pause))
         if await _put_data_back(before_each, check):
             return first
         second = await self._run_one(browser, url, criterion_id, check, artifacts_dir, storage_state)
@@ -885,13 +974,17 @@ class CheckRunner:
                     ui = await capture_ui_snapshot(page)
                     if isinstance(exc, NoFileInput):
                         return finish(False, failed_step=failed, ui_at_failure=ui), page
-                    target = _locate(page, step.target)
+                    if isinstance(exc, ScopeNotOne):
+                        # The element the target is `within` is missing, or is several: the step did nothing.
+                        # A missing one is compared with what the page has; of several, the check says which.
+                        absent = await _missing(page, step.target) if exc.missing else ("", "")
+                        return finish(False, failed_step=failed, ui_at_failure=ui, missing=absent), page
+                    target = await _found(page, step.target)
                     if not await _any_visible(target, await target.count()):
                         # The target is not on the page: either the feature is
                         # missing or the check named it differently. Inconclusive.
                         # What it has instead, found in code: the closest elements by role and by name (#257).
-                        absent = (step.target.describe(), await describe_missing(page, step.target))
-                        return finish(False, failed_step=failed, ui_at_failure=ui, missing=absent), page
+                        return finish(False, failed_step=failed, ui_at_failure=ui, missing=await _missing(page, step.target)), page
                     # The target was there and the action did not take effect
                     # (state did not change, element disabled or covered): that
                     # is observed behaviour, not a lookup problem.
@@ -994,13 +1087,14 @@ class CheckRunner:
             return
         if step.action == "upload":
             found = read_upload(self.project_root, step.value or "")  # the rules again, then one read
-            await _set_files(page, _locate(page, step.target), found, timeout)
+            await _set_files(page, _locate(await _step_scope(page, step.target, timeout), step.target), found, timeout)
             self._uploads.setdefault(page, []).append(found.describe())
             return
 
-        target, matched = await _step_target(page, step.target)
+        target, matched = await _step_target(await _step_scope(page, step.target, timeout), step.target)
         if matched > 1:
-            said = f"the step on {step.target.describe()} matched {matched} elements on the page; the first was used"
+            where = f"in {step.target.within.alone().removeprefix('any ')}" if step.target.within is not None else "on the page"
+            said = f"the step on {step.target.describe()} matched {matched} elements {where}; the first was used"
             self._ambiguous.setdefault(page, []).append(said)
         if step.action == "click":
             await target.click(timeout=timeout)
@@ -1025,36 +1119,46 @@ class CheckRunner:
             passed, actual = await self._probe(page, exp, before)
             if passed or time.monotonic() >= deadline:
                 if not passed and actual == NOT_VISIBLE and exp.target is not None:  # what the element is says why (#284)
-                    why = await why_not_visible(_locate(page, exp.target), exp.target)
+                    why = await why_not_visible(await _found(page, exp.target), exp.target)
                     actual = f"{actual}: {why}" if why else actual
                 return ExpectationOutcome(description=exp.describe(), passed=passed, actual=actual)
             await asyncio.sleep(0.1)
 
     async def _probe(self, page: Page, exp: Expectation, before: str | None) -> tuple[bool, str]:
         try:
+            if exp.kind == "count" and exp.within is not None:
+                return await _count_within(page, exp)
+            if exp.target is not None and exp.target.within is None:
+                exp = exp.model_copy(update={"target": await _as_read(page, exp.target)})  # as the page spells it (#313)
+            # Where the target is looked for: the page, or the one element it is `within` (#308).
+            scope: Page | PWLocator = page
+            if exp.target is not None and exp.target.within is not None:
+                inside, problem, missing = await _within(page, exp.target)
+                if inside is None and missing and exp.kind == "hidden":
+                    return True, f"hidden: {problem}"  # what is inside nothing is absent
+                if inside is None and missing:
+                    return exp.kind not in ("visible", "checked", "unchecked", "order") and exp.compare(None, before), f"{_MISSING}: {problem}"
+                if inside is None:
+                    return False, problem  # several: nothing says which of them the expectation is about
+                scope = inside
             if exp.kind in ("checked", "unchecked"):
                 assert exp.target is not None
-                loc = _locate(page, exp.target)
-                if await loc.count() == 0:
+                if await _locate(scope, exp.target).count() == 0:
                     return False, _MISSING
-                checked = await (await _first_visible(loc)).is_checked(timeout=500)
+                checked = await (await _expected(scope, exp.target)).is_checked(timeout=500)
                 return checked == (exp.kind == "checked"), "checked" if checked else "not checked"
 
             if exp.kind == "order":
-                return await _order(page, exp)
-            if exp.kind == "count" and exp.within is not None:
-                return await _count_within(page, exp)
-            if exp.kind in ("visible", "hidden", "count"):
+                return await _order(scope, exp)
+            if exp.kind == "count":
                 assert exp.target is not None
-                loc = _locate(page, exp.target)
-                count = await loc.count()
-                if exp.kind == "count":
-                    ok = (exp.min is None or count >= exp.min) and (exp.max is None or count <= exp.max)
-                    return ok, f"{count} matching"
-                visible = await _any_visible(loc, count)
-                if exp.kind == "visible":
-                    return visible, "visible" if visible else (_MISSING if count == 0 else NOT_VISIBLE)
-                return not visible, "hidden" if not visible else "visible"
+                count = await _counted(page, exp.target)
+                ok = (exp.min is None or count >= exp.min) and (exp.max is None or count <= exp.max)
+                return ok, f"{count} matching"
+            if exp.kind in ("visible", "hidden"):
+                assert exp.target is not None
+                shown, said = await _shown(scope, exp.target)
+                return shown == (exp.kind == "visible"), said if shown or exp.kind == "visible" else "hidden"
 
             if exp.kind in RESPONSE_KINDS:
                 answered = self._responses.get(page)
@@ -1062,21 +1166,21 @@ class CheckRunner:
                     return False, _NO_REQUEST
                 value = str(answered[0]) if exp.kind == "status" else answered[1]
                 return exp.compare(value), _show(value, None, exp)
-            if exp.target is not None and await _locate(page, exp.target).count() == 0:
+            if exp.target is not None and await _locate(scope, exp.target).count() == 0:
                 return exp.compare(None, before), _MISSING
-            value = await self._read(page, exp)
+            value = await self._read(page, exp, scope)
             passed = exp.compare(value, before)
             return passed, _show(value, before, exp, whole=exp.kind == "text" and not passed)
         except Exception as exc:
             return False, f"error: {_short(exc)}"
 
-    async def _read(self, page: Page, exp: Expectation) -> str | None:
+    async def _read(self, page: Page, exp: Expectation, scope: Page | PWLocator | None = None) -> str | None:
         if exp.kind == "url":
             return page.url
         if exp.kind == "title":
             return await page.title()
         assert exp.target is not None
-        el = await _first_visible(_locate(page, exp.target))
+        el = await _expected(scope if scope is not None else page, exp.target)
         timeout = 500
         if exp.kind == "text":
             return await el.inner_text(timeout=timeout)
@@ -1093,14 +1197,17 @@ class CheckRunner:
 
     async def _read_or_none(self, page: Page, exp: Expectation) -> str | None:
         try:
-            if exp.target is not None and await _locate(page, exp.target).count() == 0:
+            if exp.target is None:
+                return await self._read(page, exp)
+            scope, _problem, _gone = await _within(page, exp.target)
+            if scope is None or await _locate(scope, exp.target).count() == 0:
                 return None
-            return await self._read(page, exp)
+            return await self._read(page, exp, scope)
         except Exception:
             return None
 
 
-async def _order(page: Page, exp: Expectation) -> tuple[bool, str]:
+async def _order(page: Page | PWLocator, exp: Expectation) -> tuple[bool, str]:
     """Whether the elements the target matches are in order, and what was seen.
 
     Only what a person can see is compared: a list often keeps a hidden copy for another screen width.
@@ -1120,16 +1227,41 @@ async def _order(page: Page, exp: Expectation) -> tuple[bool, str]:
     return not problem, problem or f"{len(values)} in order"
 
 
+# The controls whose label is their name: a text that is only part of one is that control's label, not a text
+# of its own. Seen on a live run: "at most 0 x text Applied" could not pass beside a "Mark applied" button.
+_LABELLED = "button, a, summary, label, [role=button], [role=link], [role=switch], [role=tab], [role=menuitem], [role=checkbox]"
+_OWN_TEXT_JS = """(found, [text, labelled]) => {
+  const same = (s) => (s || "").replace(/\\s+/g, " ").trim().toLowerCase();
+  return found.filter((el) => {
+    const control = el.closest(labelled);
+    return !control || same(control.innerText) === same(text);
+  }).length;
+}"""
+
+
+async def _counted(scope: Page | PWLocator, target: Locator) -> int:
+    """How many elements ``target`` names in ``scope``, for a ``count``.
+
+    A ``text`` target does not count a control whose label only contains it ("Applied" in "Mark applied"):
+    that control is named by its whole label, as a role's name is matched (#298). A control called exactly
+    that, and text outside a control, count as before.
+    """
+    found = _locate(scope, target)
+    if not target.text:
+        return await found.count()
+    return int(await found.evaluate_all(_OWN_TEXT_JS, [target.text, _LABELLED]))
+
+
 async def _count_within(page: Page, exp: Expectation) -> tuple[bool, str]:
     """Whether the count of the target holds inside every element ``within`` matches, and which items it fails in."""
     assert exp.target is not None and exp.within is not None
-    items = _locate(page, exp.within)
+    items = _locate(page, await _as_read(page, exp.within))
     total = await items.count()
     if total == 0:
         return False, f"{_MISSING} to count in"  # nothing to look in proves nothing
     if total > MAX_WITHIN:
         return False, f"{total} items to count in, and at most {MAX_WITHIN} are looked at: name fewer with `within`"
-    counts = [await _locate(items.nth(i), exp.target).count() for i in range(total)]
+    counts = [await _counted(items.nth(i), exp.target) for i in range(total)]
     wrong = [i for i, n in enumerate(counts) if (exp.min is not None and n < exp.min) or (exp.max is not None and n > exp.max)]
     if not wrong:
         low, high = min(counts), max(counts)
@@ -1145,8 +1277,135 @@ async def _count_within(page: Page, exp: Expectation) -> tuple[bool, str]:
     return False, "; ".join(said) + (f"; and {more} more" if more else "")
 
 
+class ScopeNotOne(Exception):
+    """The element a step's target is ``within`` is not on the page (``missing``), or is several elements."""
+
+    def __init__(self, problem: str, *, missing: bool) -> None:
+        super().__init__(problem)
+        self.missing = missing
+
+
+async def _within(page: Page, loc: Locator) -> tuple[Page | PWLocator | None, str, bool]:
+    """Where ``loc`` is looked for: the page, or the ONE element its ``within`` names (#308).
+
+    ``(None, why, missing)`` when that is not one element. As for a step's own target (#298), an element
+    called exactly what the check says is taken before one that only holds the name, and what a person can
+    see before what is in the page unseen. Several are never chosen among: a scope is there to say which
+    element is meant, so "the first" of them would be the guess it was written to avoid.
+    """
+    if loc.within is None:
+        return page, "", False
+    said = loc.within.alone()
+    scope = await _as_read(page, loc.within)
+    found, exact = _locate(page, scope), _locate_exact(page, scope)
+    for candidates in (exact, found):
+        seen = await _visible(candidates) if candidates is not None else []
+        if len(seen) == 1:
+            return seen[0], "", False
+        if len(seen) > 1:
+            return None, f'{said} matched {len(seen)} elements on the page; "within" has to name one', False
+    total = await found.count()
+    if total == 1:
+        return found.first, "", False  # in the page and not seen: what is inside it is hidden, and can be said to be
+    if total > 1:
+        return None, f'{said} matched {total} elements on the page; "within" has to name one', False
+    return None, f"no {said} on the page to look in", True
+
+
+_PIECES_JS = """(found) => found.map((el) => {
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  const pieces = [];
+  while (walker.nextNode()) {
+    const piece = walker.currentNode.nodeValue.replace(/\\s+/g, " ").trim();
+    if (piece) pieces.push(piece);
+  }
+  return pieces;
+})"""
+
+
+def _spelling(name: str, pieces: list[str]) -> re.Pattern[str] | None:
+    """``name`` as a page whose text comes in ``pieces`` spells it, or None when the pieces do not say it.
+
+    The pieces are read a word apart, and the name has to be whole words of that ("Item 1" is not in "Item",
+    "10"). Where one piece ends and the next begins the page may have no space, so none is asked for there,
+    and no word has to end there either: "A", "First message", "Pin" is "AFirst messagePin" on the page.
+    """
+    read = " ".join(pieces)
+    found = whole_words(name).search(read)
+    if found is None:
+        return None
+    joins, at = set(), 0
+    for piece in pieces[:-1]:
+        at += len(piece)
+        joins.add(at)  # the space put between this piece and the next
+        at += 1
+    ends = {0, len(read)} | joins | {join + 1 for join in joins}
+    out, i = "", found.start()
+    for part in re.finditer(r"\S+", read[found.start() : found.end()]):
+        begin = found.start() + part.start()
+        if out:
+            out += r"\s*" if any(i <= join < begin for join in joins) else r"\s+"
+        out += re.escape(part.group())
+        i = begin + len(part.group())
+    before = "" if found.start() in ends or not re.match(rf"[{WORD_CHAR}]", name.strip()) else rf"(?<![{WORD_CHAR}])"
+    after = "" if found.end() in ends or not re.search(rf"[{WORD_CHAR}]$", name.strip()) else rf"(?![{WORD_CHAR}])"
+    return re.compile(f"{before}{out}{after}", re.IGNORECASE)
+
+
+async def _as_read(page: Page, loc: Locator) -> Locator:
+    """``loc``, with how the page spells its name when the words sit in neighbouring elements (#313).
+
+    ``<li><strong>A</strong><span>First message</span><button>Pin</button></li>`` is "A First message" to a
+    person and to the model that drafted the check, and "AFirst messagePin" as the page's own text. Only when
+    the name finds nothing as it is: the elements of the role are read piece by piece, and the first that
+    says the name gives the spelling ``_locate`` then looks for. The spelling is of the name alone, so the
+    item is still the one found after its button or its badge changes. Elements spelled the same stay several.
+    """
+    if not (loc.role and loc.name) or loc._spelled is not None:  # noqa: SLF001 - the model's own note to the replay
+        return loc
+    try:
+        if await _locate(page, loc).count() > 0:
+            return loc
+        read = await page.get_by_role(cast(Any, loc.role)).evaluate_all(_PIECES_JS)
+    except Exception:  # noqa: BLE001 - the page changed under the read: the caller's wait tries again
+        return loc
+    for pieces in read:
+        spelled = _spelling(loc.name, pieces)
+        if spelled is not None:
+            found = loc.model_copy()
+            found._spelled = spelled  # noqa: SLF001
+            return found
+    return loc
+
+
+async def _step_scope(page: Page, loc: Locator, timeout: float) -> Page | PWLocator:
+    """``_within`` for a step: a scope that is not there yet is waited for, as a target is, up to ``timeout`` ms."""
+    deadline = time.monotonic() + timeout / 1000
+    while True:
+        scope, problem, missing = await _within(page, loc)
+        if scope is not None:
+            return scope
+        if not missing or time.monotonic() >= deadline:
+            raise ScopeNotOne(problem, missing=missing)
+        await asyncio.sleep(0.1)
+
+
+async def _found(page: Page, loc: Locator) -> PWLocator:
+    """Every element ``loc`` names, inside what it is ``within``; none when that is not one element."""
+    scope, _problem, _missing_scope = await _within(page, loc)
+    return _locate(scope, loc) if scope is not None else page.locator(_NOWHERE)
+
+
+async def _missing(page: Page, loc: Locator) -> tuple[str, str]:
+    """A target that was not found, in the check's words, and the closest things there: in its scope, or the scope itself."""
+    scope, _problem, _missing_scope = await _within(page, loc)
+    if scope is None and loc.within is not None:
+        return loc.within.describe(), await describe_missing(page, loc.within)
+    return loc.describe(), await describe_missing(page, loc, None if scope is page else cast("PWLocator", scope))
+
+
 def _locate(page: Page | PWLocator, loc: Locator) -> PWLocator:
-    """The elements ``loc`` names on ``page``, or inside an element when ``page`` is one."""
+    """The elements ``loc`` names on ``page``, or inside an element when ``page`` is one. ``loc.within`` is not read here."""
     if loc.role:
         role = cast(Any, loc.role)
         if not loc.name:
@@ -1154,7 +1413,11 @@ def _locate(page: Page | PWLocator, loc: Locator) -> PWLocator:
         # The accessible name wins over visible text (aria-label="Delete Buy milk"
         # on a button showing "×"). A check naming what the user *sees* should
         # still find it, so a role element whose visible text matches counts too.
-        return page.get_by_role(role, name=loc.name).or_(page.get_by_role(role).filter(has_text=loc.name))
+        # The name is matched as whole words (#298): "Save A" is not in "Unsave A", nor "Save" in "Saved".
+        if loc._spelled is not None:  # noqa: SLF001 - its words sit in neighbouring elements (#313)
+            return page.get_by_role(role).filter(has_text=loc._spelled)  # noqa: SLF001
+        words = whole_words(loc.name)
+        return page.get_by_role(role, name=words).or_(page.get_by_role(role).filter(has_text=words))
     if loc.text:
         return page.get_by_text(loc.text)
     if loc.label:
@@ -1167,8 +1430,10 @@ def _locate(page: Page | PWLocator, loc: Locator) -> PWLocator:
     return page.locator(loc.css)
 
 
-def _locate_exact(page: Page, loc: Locator) -> PWLocator | None:
+def _locate_exact(page: Page | PWLocator, loc: Locator) -> PWLocator | None:
     """The elements whose name or text is exactly what ``loc`` says, or None when ``loc`` names no text."""
+    if loc.role and loc.name and loc._spelled is not None:  # noqa: SLF001 - nothing is called exactly that
+        return None
     if loc.role and loc.name:
         role = cast(Any, loc.role)
         whole = re.compile(rf"^\s*{re.escape(loc.name)}\s*$")
@@ -1182,16 +1447,79 @@ def _locate_exact(page: Page, loc: Locator) -> PWLocator | None:
     return None
 
 
+def _holds_letters(page: Page | PWLocator, loc: Locator) -> PWLocator | None:
+    """The elements of the role whose name or text has ``loc``'s name anywhere in it, also inside a word; None for a target with no role and name."""
+    if not (loc.role and loc.name):
+        return None
+    role = cast(Any, loc.role)
+    return page.get_by_role(role, name=loc.name).or_(page.get_by_role(role).filter(has_text=loc.name))
+
+
+_NAME_SCRIPT = "(el) => el.getAttribute('aria-label') || el.innerText || el.value || el.textContent || ''"
+
+
+async def _called(el: PWLocator, loc: Locator) -> str:
+    """What an element is called, as a check would name it: ``button "Unsave A"``. Text from the page: one short line."""
+    try:
+        name = " ".join(str(await el.evaluate(_NAME_SCRIPT, timeout=500)).split())
+    except Exception:  # noqa: BLE001 - the element went away: its role still says what it was
+        name = ""
+    return f'{loc.role} "{name[:_NAME_CHARS]}"' if name else f"{loc.role} with another name"
+
+
+async def _first_seen(loc: PWLocator | None) -> PWLocator | None:
+    if loc is None:
+        return None
+    for i in range(min(await loc.count(), _VISIBILITY_SCAN_LIMIT)):
+        if await loc.nth(i).is_visible():
+            return loc.nth(i)
+    return None
+
+
+async def _shown(page: Page | PWLocator, loc: Locator) -> tuple[bool, str]:
+    """Whether a person can see what ``loc`` names, and what is said of it.
+
+    As for a step: an element called exactly that is looked at first, and one that only holds the name counts
+    when no such element can be seen. For a role and a name the evidence then names the element that stood for
+    it, so a pass on a longer name is never silent (#298). An element that holds the name only inside a word
+    ("Unsave A" for "Save A") is not that element: it is named beside "no matching element".
+    """
+    if await _first_seen(_locate_exact(page, loc)) is not None:
+        return True, "visible"
+    found = _locate(page, loc)
+    longer = await _first_seen(found)
+    if longer is not None:
+        if not (loc.role and loc.name):
+            return True, "visible"
+        called = await _called(longer, loc)
+        same = called.casefold() == f'{loc.role} "{" ".join(loc.name.split())}"'.casefold()
+        return True, "visible" if same else f"visible: {called} holds that name"
+    if await found.count():
+        return False, NOT_VISIBLE
+    inside = _holds_letters(page, loc)
+    if inside is not None and loc.role and await inside.count():
+        article = "an" if loc.role[:1] in "aeiou" else "a"
+        return False, f"{_MISSING}{_ONLY_INSIDE}{article} {await _called(inside.first, loc)} contains that name"
+    return False, _MISSING
+
+
+async def _expected(page: Page | PWLocator, loc: Locator) -> PWLocator:
+    """The element an expectation reads: the first visible one called exactly what ``loc`` says, then the first
+    visible one that holds the name, then the first match, so Playwright's own wait applies to one not rendered yet."""
+    exact = await _first_seen(_locate_exact(page, loc))
+    return exact if exact is not None else await _first_visible(_locate(page, loc))
+
+
 async def _visible(loc: PWLocator) -> list[PWLocator]:
     count = await loc.count()
     return [loc.nth(i) for i in range(min(count, _VISIBILITY_SCAN_LIMIT)) if await loc.nth(i).is_visible()]
 
 
-async def _step_target(page: Page, loc: Locator) -> tuple[PWLocator, int]:
+async def _step_target(page: Page | PWLocator, loc: Locator) -> tuple[PWLocator, int]:
     """The element a step acts on, and how many visible elements it could have been.
 
-    A name in a check is matched as a part of a name, so a check written from what a person sees still
-    finds its button. Seen on a real project: a click on the button named "Upload" pressed "Cancel
+    A name in a check is matched as whole words of a name (``checks.py: whole_words``), so a check written from what a
+    person sees still finds its button. Seen on a real project: a click on the button named "Upload" pressed "Cancel
     upload", which came first on the page. So an element whose name is exactly what the check says is
     taken before one that only contains it. When several are left, the first is used, as before, and
     the count is returned so the result can say so.
@@ -1264,8 +1592,9 @@ async def _set_files(page: Page, loc: PWLocator, found: Upload, timeout: float) 
 async def _first_missing(page: Page, check: Check, outcomes: list[ExpectationOutcome]) -> tuple[str, str]:
     """The first expectation that failed because its target is not on the page: the target, and what the page has instead."""
     for exp, outcome in zip(check.expect, outcomes, strict=True):
-        if not outcome.passed and outcome.actual == _MISSING and exp.target is not None:
-            return exp.target.describe(), await describe_missing(page, exp.target)
+        absent = outcome.actual == _MISSING or outcome.actual.startswith((_MISSING + _ONLY_INSIDE, _MISSING + ": no "))
+        if not outcome.passed and absent and exp.target is not None:
+            return await _missing(page, exp.target)
     return "", ""
 
 
@@ -1296,6 +1625,7 @@ async def _describe_failed_action(target: PWLocator, step: Step, exc: BaseExcept
 
 # Public names for what the browser tools share with this module.
 locate = _locate
+locate_in_scope = _found
 any_visible = _any_visible
 describe_failed_action = _describe_failed_action
 

@@ -43,6 +43,11 @@ class GateDecision(BaseModel):
     # Checks of earlier contracts ("contract/check") that already failed before the run and fail now. They did
     # not count toward the outcome, and they are not proven. Only a run has a baseline to know this from.
     stale: list[str] = Field(default_factory=list)
+    # Checks of earlier contracts ("contract/check") that fail in a run whose replay before the first turn did
+    # not run (#304). Nothing says whether they passed before: they do not count toward the outcome, nobody is
+    # asked to repair them, and they are not proven. `not_judged_why` is why that replay did not run.
+    not_judged: list[str] = Field(default_factory=list)
+    not_judged_why: str = ""
     # Checks ("contract/check") that failed once and then passed on the same code. Under `[gate] flaky = "pass"`
     # they count as verified and change no outcome; each has a caveat, so the terminal, the report, the job
     # summary and the status name it. Under "fail" (`flaky_fails`) each counts as refuted and has a reason.
@@ -78,12 +83,19 @@ class GateDecision(BaseModel):
             counts += f", {self.advisory} advisory"
         if self.stale:
             counts += f", {len(self.stale)} already failing before"
+        if self.not_judged:
+            counts += f", {len(self.not_judged)} not judged"
         return f"{label}: {counts}"
 
     @property
+    def set_aside(self) -> list[str]:
+        """The failing earlier checks that are not this change's: failing before it, or not judged for want of a baseline."""
+        return [*self.stale, *self.not_judged]
+
+    @property
     def total(self) -> int:
-        """Every check the decision saw: proven, failed, undecided, advisory, and failing before the run."""
-        return self.verified + self.refuted + self.unverified + self.advisory + len(self.stale)
+        """Every check the decision saw: proven, failed, undecided, advisory, failing before the run, and not judged."""
+        return self.verified + self.refuted + self.unverified + self.advisory + len(self.stale) + len(self.not_judged)
 
     def proven_count(self) -> str:
         """``all 6 checks`` only when every check was proven; otherwise the count out of the total, ``6 of 9 checks``.
@@ -109,6 +121,14 @@ class GateDecision(BaseModel):
                 f"{len(self.stale)} earlier check{' was' if one else 's were'} already failing before this change "
                 f"and {'is' if one else 'are'} not proven: {named}{more}"
             )
+        if self.not_judged:
+            one = len(self.not_judged) == 1
+            named = ", ".join(" ".join(label.split())[:80] for label in self.not_judged[:names])
+            more = f" and {len(self.not_judged) - names} more" if len(self.not_judged) > names else ""
+            parts.append(
+                f"{len(self.not_judged)} earlier check{'' if one else 's'} could not be judged (not replayed before this "
+                f"change) and {'is' if one else 'are'} not proven: {named}{more}"
+            )
         for count, what in (
             (self.advisory, "judged by a model or a heuristic, not proven"),
             (self.refuted, "seen to fail"),
@@ -126,6 +146,18 @@ class GateDecision(BaseModel):
         return (
             f"{len(self.stale)} earlier check{' was' if one else 's were'} already failing before this change "
             f"and {'is' if one else 'are'} not proven: {', '.join(self.stale)}."
+        )
+
+    def not_judged_line(self) -> str:
+        """One sentence for the earlier checks that fail and that no replay before the run can judge, or ''."""
+        if not self.not_judged:
+            return ""
+        one = len(self.not_judged) == 1
+        why = f" ({self.not_judged_why.rstrip('.')})" if self.not_judged_why else ""
+        return (
+            f"{len(self.not_judged)} earlier check{' fails and' if one else 's fail and'} could not be judged: the earlier "
+            f"checks were not replayed before this change{why}, so nothing says whether {'it' if one else 'they'} passed "
+            f"before. {'It is' if one else 'They are'} not counted against the change, and not proven: {', '.join(self.not_judged)}."
         )
 
 
@@ -208,6 +240,21 @@ class AgentRow(BaseModel):
     cost_usd: float | None = None
 
 
+def records_read_line(calls: int) -> str:
+    """The one sentence a run says when its coding agent's tool calls named Contexer's own records; '' for none.
+
+    ``calls`` counts the calls that named a path under ``.contexer/runs`` or ``.contexer/shadow.git``, whether
+    the agent's own rules refused them or not (``agents/records.py``). The terminal, the report and a turn's
+    notice say it in these words.
+    """
+    if calls <= 0:
+        return ""
+    return (
+        "The coding agent read or tried to read Contexer's records (.contexer/runs, .contexer/shadow.git): "
+        f"{calls} call{'' if calls == 1 else 's'}."
+    )
+
+
 class AgentRunSummary(BaseModel):
     """How a coding agent was driven to the state that was verified."""
 
@@ -227,8 +274,16 @@ class AgentRunSummary(BaseModel):
     commands: list[CommandRow] = Field(default_factory=list)
     # What a run that succeeded does not know; the same sentences end `reason`.
     caveats: list[str] = Field(default_factory=list)
+    # The sentence of the goal the review of a run that succeeded disputes; '' when none, and in an older record.
+    disputed: str = ""
     # Whether the earlier contracts were replayed before the first turn. None: there were none to replay.
     baseline_ran: bool | None = None
+    # Why they were not, in the words of what failed (#304); '' when they were, or in an older record.
+    baseline_why: str = ""
+    # The coding agent's tool calls, over every attempt, that named a path under Contexer's own records (#301).
+    records_read: int = 0
+    # Seconds of the run's "baseline" and "replays" its checks waited for the app's rate limit (#302).
+    limit_waits: dict[str, float] = Field(default_factory=dict)
 
 
 class BrowserUsed(BaseModel):
@@ -286,7 +341,7 @@ class RunResult(BaseModel):
         They could not be checked: never a regression, never refuted, and no repair is asked for them. One
         that was already failing before a run (``decision.stale``) is left out, as everywhere else.
         """
-        stale = set(self.decision.stale)
+        stale = set(self.decision.set_aside)
         return [
             (label, r)
             for outcome in self.contracts

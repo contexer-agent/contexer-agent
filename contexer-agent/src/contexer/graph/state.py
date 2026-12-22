@@ -113,8 +113,11 @@ class LoopState(_Always, total=False):
     asked: int
     answer: str
     # The Diagnoser's leads so far: the attempt each was written after -> its cause, its instruction, and
-    # where it said the cause is ("found": code, not_in_code, unknown).
+    # where it said the cause is ("found": code, not_in_code, check, unknown).
     leads: dict[str, dict[str, str]]
+    # Checks a rule doubted, by their steps alone (doubt.py): "contract/check" -> the fact and the attempt it
+    # was first seen in. No coding turn is spent on one; the end of the run says each.
+    doubted: dict[str, dict[str, Any]]
     # The attempt whose failing checks passed when they were replayed after the Diagnoser found no cause in
     # the code: `diagnose` leads back to `score` for it, and no coding turn is spent. None or absent otherwise.
     replay_passed: int | None
@@ -133,6 +136,9 @@ class LoopState(_Always, total=False):
     # The notes that repair was asked for which stand on a test a model wrote: settled by the review after it.
     review_proofs: list[dict[str, Any]]
     review_passed: int | None
+    # The one note of the run a browser check was drafted for, with the check and what the replay saw
+    # (crew/review_check.py). Absent: none was. The review after the repair replays it and drafts no other.
+    review_check: dict[str, Any]
     # The attempt whose pass stands when a later one was undone.
     accepted: int | None
 
@@ -142,6 +148,10 @@ class LoopState(_Always, total=False):
     elapsed: float
     # Seconds spent so far in each phase of the work: "baseline", "turns", "replays", "review" (facts.py: PHASES).
     phases: dict[str, float]
+    # Seconds of "baseline" and "replays" spent waiting for the app's rate limit, and the pause between checks
+    # the run learned from a 429: a resumed run paces its checks from it (#302, verification/runner.py: LimitMemory).
+    limit_waits: dict[str, float]
+    check_pace: float
 
     # -- the end ----------------------------------------------------------------------------
     terminal: str

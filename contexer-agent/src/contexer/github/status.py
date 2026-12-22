@@ -109,6 +109,8 @@ def status_description(decision: GateDecision) -> str:
         counts += f", {decision.advisory} advisory"
     if decision.outcome == "pass" and decision.stale:
         counts += f", {len(decision.stale)} already failing before"
+    if decision.outcome == "pass" and decision.not_judged:
+        counts += f", {len(decision.not_judged)} not judged"
     if decision.flaky and (decision.outcome == "pass" or decision.flaky_fails):
         # A success still, or a failure because of them ([gate] flaky): the checks that failed once on this commit
         # are named either way, last, as the names may be cut.

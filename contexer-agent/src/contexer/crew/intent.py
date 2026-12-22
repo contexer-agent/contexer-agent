@@ -22,7 +22,14 @@ goal would be tested differently. Code keeps the rest in its own hands:
 * a draft check that observes nothing of what it describes
   (``contract/coverage.py: hollow_checks``) goes back with the invalid ones.
   What is still hollow, or left out, is not a check: its description is
-  reported as not checked, with whatever the agent itself said cannot be.
+  reported as not checked, with whatever the agent itself said cannot be;
+* an expectation that cannot fail, and what the checks leave out together
+  (``contract/sendback.py``), go back to the agent once, last. Code takes
+  from the answer only what it can see is no worse: a flagged check with
+  the same steps and nothing that could fail taken out, and a new check
+  that closes a gap. A check no correct app can pass (it acts inside an
+  item a filter hides, or on what another check expects gone) may come
+  back with other steps. What is still flagged is printed with the checks.
 """
 
 from __future__ import annotations
@@ -39,6 +46,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from contexer.contract.coverage import hollow_checks, normalised, repeated_smoke_checks, unchecked_sentences
 from contexer.contract.models import Unchecked, Unobservable, slugify
+from contexer.contract.sendback import Drafted, Note, ask_text, notes, settle
 from contexer.crew.base import AgentResult, AgentSpec, AgentStatus, run_agent
 from contexer.crew.budget import Budget
 from contexer.crew.context_sources import ContextSource, quoted_sources
@@ -294,6 +302,34 @@ async def run_intent(
             result.checks = _without_hollow(_merge(result.checks, added, set(), updating=True), aside)
             result.unobservable = [Unobservable(description=line) for line in _merged(list(aside.values()), said)]
             reasons = {normalised(u.sentence).strip('"'): _capped(" ".join(u.reason.split())) for u in again.output.uncheckable}
+    # What code reads in the draft goes back once, last: an expectation that cannot fail, and what no check does.
+    # The answer is a proposal. ``settle`` takes what is no worse, and what is still flagged is printed as before.
+    drafts: list[Drafted] = [(c.id, c.description, c.check) for c in result.checks]
+    confirmed = {c.id for c in result.checks if c.source == "confirmed"}  # evidence of what the app did: not redrafted
+    asked = [note for note in notes(result.spec.goal, drafts, ui_snapshot or None) if note.check_id not in confirmed]
+    if asked:
+        flagging = AgentSpec(
+            name="intent",
+            system_prompt=intent_prompt(),
+            output_schema=_FixedChecks,
+            max_steps=max_steps,
+            timeout=_TIMEOUT,
+            max_output_tokens=_MAX_OUTPUT_TOKENS,
+        )
+        flag_task = _flag_task(result.spec, result.checks, shown, asked)
+        again = await run_agent(flagging, model, [], flag_task, run_dir=run_dir, secrets=list(secrets), budget=budget)
+        _add_usage(result, again)
+        if isinstance(again.output, _FixedChecks):
+            answered, _not_valid = _validated(again.output.checks, data_names)
+            opened = known | {_path(s.value) for c in result.checks for s in c.check.steps if s.action == "goto" and s.value}
+            usable = [(c.id, c.description, c.check) for c in answered if c.id not in confirmed and not (known and _guessed_address(c.check, opened))]
+            was = {c.id: c for c in result.checks}
+            settled = [
+                was[check_id].model_copy(update={"check": check}) if check_id in was else SavedCheck(id=check_id, description=description, check=check)
+                for check_id, description, check in settle(result.spec.goal, drafts, usable, ui_snapshot or None)
+            ]
+            hollow_now = _hollow(settled)
+            result.checks = [c for c in settled if c.id in was or c.id not in hollow_now]  # a new check that observes nothing is no check
     result.unchecked = [
         Unchecked(sentence=sentence, reason=reasons.get(sentence, "")) for sentence in _unexpected(result.spec, result.checks)
     ]
@@ -446,6 +482,25 @@ def _cover_task(spec: IntentSpec, checks: Sequence[SavedCheck], shown: _Shown, m
         "data give. Give a new check a new id; to change one of your draft checks, return it whole with the same id. "
         "If a browser cannot check that a sentence is shown, write no check for it: list it in `uncheckable` with "
         "the reason in one line. Return only the checks you add or change.",
+    ]
+    return "\n".join(parts)
+
+
+def _flag_task(spec: IntentSpec, checks: Sequence[SavedCheck], shown: _Shown, asked: Sequence[Note]) -> str:
+    """The one round for what code read in the draft: the same goal, page and data, the draft so far, the findings."""
+    parts = shown.goal_parts()
+    if spec.corrections:
+        parts += ["", "## Corrections from the person (these override the goal)", *[f"- {c.text}" for c in spec.corrections]]
+    parts += shown.app_parts()
+    parts += ["", "## Your draft checks so far"]
+    for check in checks:
+        parts += [f"- {check.id}: {check.description}", *[f"    {line}" for line in check.check.describe_lines()]]
+    parts += [
+        "",
+        "A program read these draft checks before a person sees them. This is what it found, and it is shown to the "
+        "person as a flag unless your answer takes it away:",
+        "",
+        ask_text(asked, [(c.id, c.description, c.check) for c in checks]),
     ]
     return "\n".join(parts)
 

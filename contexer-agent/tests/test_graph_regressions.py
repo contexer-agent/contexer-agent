@@ -223,9 +223,7 @@ async def test_a_check_that_was_already_failing_does_not_fail_the_run_and_is_sai
 # -- no baseline ------------------------------------------------------------------------------------
 
 
-async def test_without_a_baseline_an_earlier_failure_counts_as_it_does_today(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    new, earlier = _split(project)
-    (project / "app.js").write_text(COUNT_BUG_JS, encoding="utf-8")
+def _app_that_does_not_start_at_first(monkeypatch: pytest.MonkeyPatch) -> None:
     real, calls = nodes.open_app, []
 
     def not_at_first(*args: Any, **kwargs: Any) -> Any:
@@ -235,15 +233,49 @@ async def test_without_a_baseline_an_earlier_failure_counts_as_it_does_today(pro
         return real(*args, **kwargs)
 
     monkeypatch.setattr(nodes, "open_app", not_at_first)
-    run = _Run(project, RecordingAgent([{"app.js": COUNT_BUG_JS + "\n// built\n"}]), rounds=0)
+
+
+async def test_without_a_baseline_an_earlier_failure_is_not_judged_and_not_charged_to_the_change(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    new, earlier = _split(project)
+    (project / "app.js").write_text(COUNT_BUG_JS, encoding="utf-8")
+    _app_that_does_not_start_at_first(monkeypatch)
+    run = _Run(project, RecordingAgent([{"app.js": COUNT_BUG_JS + "\n// built\n"}, {"app.js": GOOD_JS}]), rounds=2)
     outcome = await run.controller.run(new, [earlier])
 
-    assert _saved(outcome)["baseline"] == {"ran": False, "passed": [], "failing": []}
-    assert run.said("could not be replayed before the first turn")
-    # Nothing says the check was broken before, so it blocks; and nothing says this change broke it.
-    assert outcome.terminal == "failed_checks"
-    assert outcome.stale == [] and outcome.regressions == {}
-    assert COUNT in {sig_label(s) for s in outcome.attempts[0].signatures}
+    saved = _saved(outcome)
+    assert saved["baseline"] == {"ran": False, "passed": [], "failing": [], "why": "The dev server did not start"}
+    [told] = run.said("could not be replayed before the first turn")
+    assert "The dev server did not start" in told and "counts against this change" not in told
+    # #304: nothing says the check passed before, so nothing says this change broke it. It is not judged:
+    # no repair turn, no signature, and the goal's own checks decide the run.
+    assert outcome.terminal == "succeeded", outcome.reason
+    assert len(run.agent.prompts) == 1, run.agent.prompts[1:]
+    assert outcome.stale == [] and outcome.regressions == {} and outcome.not_judged == [COUNT]
+    assert COUNT not in {sig_label(s) for s in outcome.attempts[0].signatures}
+    assert outcome.final is not None and outcome.final.decision.proven_count() == "3 of 4 checks"
+    assert "Every check proven" not in outcome.reason and "could not be judged" in outcome.reason and COUNT in outcome.reason
+
+
+async def test_without_a_baseline_a_repair_for_the_goals_own_check_does_not_name_the_earlier_ones(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    new, earlier = _split(project)
+    (project / "app.js").write_text(COUNT_BUG_JS, encoding="utf-8")
+    _app_that_does_not_start_at_first(monkeypatch)
+    run = _Run(project, RecordingAgent([{"app.js": BROKEN_JS}, {"app.js": COUNT_BUG_JS + "\n// done\n"}]))
+    outcome = await run.controller.run(new, [earlier])
+
+    # Attempt 1 broke the page: the goal's checks failed, and both earlier ones with them.
+    first = run.attempt_result(outcome, 1)
+    assert first.decision.outcome == "fail" and sorted(first.decision.not_judged) == [COUNT, DELETE]
+    assert {sig_label(s) for s in outcome.attempts[0].signatures} == {f"{NEW}/add-shows-task", f"{NEW}/loads-clean"}
+    assert len(run.agent.prompts) == 2  # one repair, for the goal's own checks
+    repair = run.agent.prompts[1]
+    assert f"{NEW}/add-shows-task" in repair
+    assert "complete-decrements" not in repair and "delete-removes-right-task" not in repair
+    assert "regression" not in repair.lower()
+    assert not [f for f in facts._failures(first) if f.label.startswith(EARLIER)]
+    # The repair made the goal's checks pass. The earlier one that still fails is named, and not proven.
+    assert outcome.terminal == "succeeded", outcome.reason
+    assert outcome.not_judged == [COUNT] and "could not be judged" in outcome.reason
 
 
 async def test_a_run_with_no_other_contract_replays_nothing_before_the_first_turn(project: Path) -> None:

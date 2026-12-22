@@ -15,6 +15,7 @@ from contexer.config.project import AuthSettings
 from contexer.contract import Contract
 from contexer.controller.models import Attempt
 from contexer.controller.shared import sig_label, signatures
+from contexer.crew.checkfacts import check_facts, siblings, suspected
 from contexer.crew.diagnoser import Failure, Tried
 from contexer.crew.reviewer import CommandRun, command_caveats
 from contexer.crew.session_cost import SessionCost
@@ -54,6 +55,19 @@ def with_phase(phases: Mapping[str, float], node: str, seconds: float) -> dict[s
     if phase is None:
         return None
     return {**phases, phase: round(phases.get(phase, 0.0) + seconds, 3)}
+
+
+def with_wait(waits: Mapping[str, float], node: str, seconds: float) -> dict[str, float] | None:
+    """``waits`` with ``seconds`` more waited for the app's rate limit in ``node``, or None when it waited nothing (#302).
+
+    The baseline's waits are the baseline's. Every other node that replays checks (an attempt's replay, the
+    replay before a run ends on checks the app stopped, the last replay of what failed before the run) adds
+    to "replays", as its seconds do.
+    """
+    if seconds <= 0:
+        return None
+    phase = "baseline" if node == "baseline" else "replays"
+    return {**waits, phase: round(waits.get(phase, 0.0) + seconds, 3)}
 
 
 def session_cost(state: LoopState, now: float) -> SessionCost | None:
@@ -176,9 +190,10 @@ def _check_rows(result: RunResult, contract_id: str) -> list[dict[str, Any]]:
 def _others_failing(result: RunResult, contract_id: str) -> int:
     """How many checks of earlier approved contracts did not hold: what this change broke elsewhere.
 
-    A check that was already failing before the run is not among them; the verdict counts those apart.
+    A check that was already failing before the run is not among them, nor is one that no baseline can
+    judge (``decision.not_judged``); the verdict counts those apart.
     """
-    stale = set(result.decision.stale)
+    stale = set(result.decision.set_aside)
     return sum(
         1
         for outcome in result.contracts
@@ -264,6 +279,52 @@ def _stale(ctx: RunContext, state: LoopState) -> set[str]:
     return {label for label in failing if not (own and label.startswith(own))}
 
 
+# How much of the reason a baseline did not run is repeated in a sentence about the checks it left unjudged.
+_WHY_CHARS = 240
+
+
+def _unjudged(ctx: RunContext, state: LoopState, n: int | None = None) -> set[str]:
+    """The earlier checks nothing can judge in attempt ``n`` (the latest, unless given); none when a baseline ran (#304).
+
+    When the replay before the first turn did not run, nothing says whether an earlier check passed on the
+    project as it was found. So one that fails after a turn is not judged (``gate/decision.py: decide``):
+    not charged to the change, never sent to a repair, never called proven. Seen on a live run: four checks
+    of an old contract, failing on the base branch, cost two repair turns and nine changed files.
+
+    One thing does judge such a check, and it is a replay: it passed after an earlier attempt of this run. A
+    later attempt that fails it broke it, and is charged for it as before. Never a check of the contract
+    being built.
+    """
+    found = state.get("baseline")
+    if not found or found.get("ran", True):
+        return set()
+    own = ctx.contract.id if ctx.contract is not None else ""
+    every = {f"{c.id}/{k.id}" for c in ctx.others if c.id != own for k in c.criteria}
+    latest = state.get("n", 0) if n is None else n
+    for earlier in range(1, latest):
+        seen = ctx.result(earlier)
+        if seen is not None:
+            every -= _passed(seen)
+    return every
+
+
+def no_baseline_why(state: LoopState) -> str:
+    """Why the earlier checks were not replayed before the first turn, on one line and cut; '' when they were."""
+    found = state.get("baseline") or {}
+    said = "" if found.get("ran", True) else " ".join(str(found.get("why") or "").split())
+    return said if len(said) <= _WHY_CHARS else f"{said[: _WHY_CHARS - 1]}…"
+
+
+def no_baseline_line(why: str) -> str:
+    """What a run says when the earlier checks could not be replayed before its first turn, with the real reason."""
+    reason = f": {why.rstrip('.')}." if why else "."
+    return (
+        f"The earlier checks could not be replayed before the first turn{reason} Nothing says which of them were "
+        "already failing, so an earlier check that fails after this change is not judged: it is not counted "
+        "against the change, nobody is asked to repair it, and it is not proven."
+    )
+
+
 def _regressions(state: LoopState, result: RunResult) -> dict[str, int]:
     """The earlier checks that passed before the first turn and fail in ``result`` -> the attempt that broke each."""
     passed = set((state.get("baseline") or {}).get("passed", []))
@@ -323,17 +384,22 @@ def _criteria(checks: list[SavedCheck], existing: Contract | None) -> list[Accep
     return criteria
 
 
-def _failures(result: RunResult) -> list[Failure]:
+def _failures(result: RunResult, goal: str = "") -> list[Failure]:
     """The checks that were run and did not hold, in the shape the Diagnoser reads.
 
     Each is named as the run names it, and one that passed before the change (``decision.regressions``)
     says which attempt broke it: the coding agent's prompt says both, and the Diagnoser was not told (#250).
+    ``goal`` is the id of the contract being built: a check of any other is marked as an earlier one (#304).
+    Each also carries what code read from the checks themselves (``crew/checkfacts.py``): its siblings, the
+    sentences their steps give, and the one that is this failure, if any. A check that passed before the
+    change is never that: a page did pass it.
     """
     failures: list[Failure] = []
-    stale = set(result.decision.stale)  # already failing before the run: not this change's to repair
+    stale = set(result.decision.set_aside)  # failing before the run, or not judged: not this change's to repair
     regressions = result.decision.regressions
     for outcome in result.contracts:
         checks = {c.id: c for c in outcome.contract.criteria}
+        others = {c.id: c.check for c in outcome.contract.criteria if c.check is not None}
         for r in outcome.verification.criteria_results if outcome.verification else []:
             criterion = checks.get(r.criterion_id)
             if not r.proven or r.verdict == "verified" or r.check_result is None or criterion is None or criterion.check is None:
@@ -341,10 +407,122 @@ def _failures(result: RunResult) -> list[Failure]:
             label = f"{outcome.contract.id}/{r.criterion_id}"
             if label in stale or r.check_result.limited:  # the app's rate limit, or signed out: no cause in the code to look for
                 continue
+            read = check_facts(r.criterion_id, criterion.check, others)
+            hit = suspected(read, r.check_result) if label not in regressions else None
             failures.append(
-                Failure(title=criterion.description, check=criterion.check, result=r.check_result, label=label, broken_in=regressions.get(label))
+                Failure(
+                    title=criterion.description,
+                    check=criterion.check,
+                    result=r.check_result,
+                    label=label,
+                    broken_in=regressions.get(label),
+                    earlier=bool(goal) and outcome.contract.id != goal,
+                    siblings=siblings(r.criterion_id, criterion.check, others),
+                    facts=[fact.line for fact in read],
+                    suspect=hit.line if hit is not None else "",
+                    suspect_names=[r.criterion_id, *hit.names] if hit is not None else [],
+                )
             )
     return failures
+
+
+def kept_words(kept: int, attempts: int) -> str:
+    """``attempt 2 of 3 kept``: which attempt's files a run that did not pass leaves, as its reason says it (#309)."""
+    return f"attempt {kept} of {attempts} kept"
+
+
+# How often in a row a failure is seen, to the letter, before the repairs end: once, again after a repair,
+# and again after the one more attempt in a fresh session. With the default of 2 repair rounds the rounds
+# end at the third attempt anyway; the rule is for a larger budget (#309).
+SAME_FAILURE_LIMIT = 3
+# The same once the Diagnoser said the check may be wrong (#250): one more identical failure ends the repairs.
+DOUBTED_CHECK_LIMIT = 2
+
+
+def same_failure_runs(attempts: Sequence[Attempt]) -> dict[str, int]:
+    """For each failure of the latest attempt: how many attempts in a row, the latest among them, failed in that way.
+
+    Counted for each check on its own (#250): seen live, attempt 1 had six failures and attempts 2 and 3 the
+    same one, and a count of whole attempts that failed alike never reached three. The same way: the same
+    signature (``controller/shared.py: signatures``), so the same check, the same failed expectations and the
+    same values. A repair that changed no file is no second try of anything, so a count ends before it.
+    """
+    if not attempts:
+        return {}
+    runs: dict[str, int] = {}
+    for signature in attempts[-1].signatures:
+        seen = 1
+        for earlier, later in zip(reversed(attempts[:-1]), reversed(attempts[1:]), strict=True):
+            if not later.changed_files or signature not in earlier.signatures:
+                break
+            seen += 1
+        runs[signature] = seen
+    return runs
+
+
+def same_failure_run(attempts: Sequence[Attempt]) -> int:
+    """How many attempts in a row, the latest among them, every failure of the latest attempt was seen in.
+
+    0 when the latest has none (it passed, or the app did not run). A failure that is new in the latest
+    attempt makes this 1: there is something a repair has not been tried on yet.
+    """
+    return min(same_failure_runs(attempts).values(), default=0)
+
+
+def repeated_line(attempts: Sequence[Attempt]) -> str:
+    """What a run that ends at its attempt limit says of a check that failed in exactly the same way twice or more; '' with none."""
+    runs = {sig_label(s): seen for s, seen in same_failure_runs(attempts).items() if seen >= 2}
+    if not runs:
+        return ""
+    names = sorted(runs)
+    more = f" (and {len(names) - 2} more)" if len(names) > 2 else ""
+    return (
+        f"{', '.join(names[:2])}{more} failed in exactly the same way in the last {min(runs.values())} attempts, though the code "
+        "changed in between: the check may be one no page can pass, or the cause is outside the code."
+    )
+
+
+def _named(failures: Sequence[Failure]) -> str:
+    """The first two failures by their check, each with the expectation that failed and what was there instead."""
+    said: list[str] = []
+    for failure in failures:
+        missed = [o for o in failure.result.outcomes if not o.passed]
+        if missed:
+            said.append(f"{failure.label} expected {missed[0].description} and got: {missed[0].actual}")
+        elif failure.result.failed_step:
+            said.append(f"{failure.label} could not perform: {failure.result.failed_step}")
+        else:
+            said.append(failure.label)
+    more = f" (and {len(said) - 2} more)" if len(said) > 2 else ""
+    return "; ".join(said[:2]) + more
+
+
+def same_failure_line(attempts: Sequence[Attempt], result: RunResult, *, doubted: bool = False) -> str:
+    """What to say when the repairs end on a failure that repeats; '' while they go on.
+
+    Three times in a row (:data:`SAME_FAILURE_LIMIT`): the attempt, its repair, and the attempt in a fresh
+    session that Triage's rule gives a failure that repeats. Twice when the Diagnoser's lead before the latest
+    attempt said the check may be wrong (``doubted``). Code counts the signatures; a model's word shortens the
+    count by one and does nothing else.
+    """
+    limit = DOUBTED_CHECK_LIMIT if doubted else SAME_FAILURE_LIMIT
+    if same_failure_run(attempts) < limit:
+        return ""
+    named = _named(_failures(result)) or ", ".join(sorted({sig_label(s) for s in attempts[-1].signatures}))
+    if doubted:
+        return f"the same failure twice, after the Diagnoser said the check may be wrong. {named}."
+    return f"the same failure three times: the check may be one no page can pass, or the cause is outside the code. {named}."
+
+
+def doubted_check(state: LoopState, after: int | None = None) -> str:
+    """Why the Diagnoser said the check may be wrong, in the lead written after attempt ``after`` (None: its latest lead).
+
+    '' when that lead said anything else, or there is none.
+    """
+    leads = state.get("leads") or {}
+    key = str(after) if after is not None else max(leads, key=int, default="")
+    lead = leads.get(key) or {}
+    return (lead.get("cause") or "").strip() if lead.get("found") == "check" else ""
 
 
 def never_seen(result: RunResult, repeated: Sequence[str]) -> str:

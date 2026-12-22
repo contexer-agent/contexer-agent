@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import json
 import re
 import time
 from collections.abc import Awaitable, Callable
@@ -43,7 +44,7 @@ from contexer.config.project import (
 )
 from contexer.contract import Contract
 from contexer.contract.coverage import observes_nothing
-from contexer.contract.lint import contract_flags, flagged_lines
+from contexer.contract.lint import approval_flags, contract_flags, flagged_lines
 from contexer.contract.models import Unobservable, cannot_observe, unchecked_line, unobservable_line
 from contexer.controller.models import Attempt
 from contexer.controller.prompts import (
@@ -65,13 +66,16 @@ from contexer.controller.shared import (
     write_run_evidence,
 )
 from contexer.crew.diagnoser import DEFAULT_MAX_STEPS as DEFAULT_DIAGNOSER_STEPS
-from contexer.crew.diagnoser import brief_section, diagnose, tried_for_fresh_session
+from contexer.crew.diagnoser import brief_section, diagnose, doubt_line, lead_names, tried_for_fresh_session
 from contexer.crew.intent import DEFAULT_MAX_STEPS as DEFAULT_INTENT_STEPS
 from contexer.crew.intent import run_intent
 from contexer.crew.planner import DEFAULT_MAX_STEPS as DEFAULT_PLANNER_STEPS
 from contexer.crew.planner import plan_task, task_brief_section
 from contexer.crew.proofs import PROOF_TIMEOUT
 from contexer.crew.proofs import write as write_proof
+from contexer.crew.review_check import DEFAULT_CHECKER_STEPS, prove_in_browser, record, refuted_line, replay_again
+from contexer.crew.review_check import FILE as REVIEW_CHECK_FILE
+from contexer.crew.review_check import FOLDER as REVIEW_CHECK_FOLDER
 from contexer.crew.reviewer import (
     DEFAULT_REVIEW_STEPS,
     CommandRun,
@@ -81,6 +85,7 @@ from contexer.crew.reviewer import (
     command_caveats,
     commands_before,
     contradicted,
+    disputed,
     failing_before_line,
     holding_notes,
     name_agents_files,
@@ -98,11 +103,12 @@ from contexer.crew.untrusted import quoted_goal
 from contexer.evidence.rundir import PROMPT_FILE, RunDir, write_whole
 from contexer.gate.decision import decide
 from contexer.gate.grounding import Grounding, read_goal_pages
-from contexer.gate.models import ContractOutcome, GateDecision, RunResult
+from contexer.gate.models import ContractOutcome, GateDecision, RunResult, records_read_line
 from contexer.gate.session import SIGN_IN_TRIES, VerificationSession
 from contexer.graph.baseline_reuse import baseline_key, find_reusable, keep_for_reuse
 from contexer.graph.context import CutOffTurn, RunContext
 from contexer.graph.cut_off import TurnSession, continue_turn, continued_prompt, forget_turn, say_put_back
+from contexer.graph.doubt import agent_doubt_lines, only_doubted, rule_doubt_line, set_aside, turn_doubts, with_doubts
 from contexer.graph.endings import _outcome
 from contexer.graph.facts import (
     BASELINE_DIR,
@@ -118,26 +124,34 @@ from contexer.graph.facts import (
     _saved_checks,
     _stale,
     _tried,
+    _unjudged,
     _used,
     already_failing_line,
     baseline_checks,
     could_not_sign_in,
+    doubted_check,
     escalation_due,
+    kept_words,
     never_seen,
+    no_baseline_line,
+    no_baseline_why,
     no_check_ran,
     only_not_checked,
+    repeated_line,
     retry_after,
+    same_failure_line,
     session_cost,
     sign_in_files,
     with_phase,
+    with_wait,
 )
 from contexer.graph.routing import settle
 from contexer.graph.state import CARRIED_SCORE, UNSCORED, LoopState
 from contexer.graph.turn_events import TurnEvents
 from contexer.intent.store import IntentSpec
 from contexer.llm.chat import model_failed
-from contexer.verification.checks import RATE_LIMIT_WAIT
-from contexer.verification.models import CriterionResult, VerificationResult
+from contexer.verification.checks import DEV_SERVER_TIMEOUT_SCALE, RATE_LIMIT_WAIT, Check, CheckResult
+from contexer.verification.models import AcceptanceCriterion, CriterionResult, VerificationResult
 from contexer.verification.runner import CheckRunner, ReplayProgress
 from contexer.verification.verifier import Verifier
 
@@ -408,26 +422,41 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         passed: list[str] = []
         failing: list[str] = []
         warning = ""
+        why = ""  # why the replay did not run, in the words of what failed (#304)
         ran = not count  # every earlier check was seen to pass on these files: there is nothing to replay
-        if count and _start_app(ctx, []) is None and ctx.app is not None:
+        not_started = _start_app(ctx, []) if count else None
+        if count and not_started is None and ctx.app is not None:
             path = ctx.run.path / BASELINE_DIR
             path.mkdir(parents=True, exist_ok=True)
             folder = RunDir(run_id=f"{ctx.run.run_id}/{BASELINE_DIR}", path=path)
             session = VerificationSession(ctx.project, folder, verifier=Verifier(llm_provider=None, runner=ctx.runner), config=ctx.config())
+            if ctx.signed_in_before or state.get("signed_in_before"):
+                # The same steps signed in a moment ago, before anything was spent: this sign-in is tried as
+                # often as a replay's after a turn, and a dev server is given the time its checks get (#304).
+                session.sign_in_tries = SIGN_IN_TRIES
+                session.sign_in_scale = DEV_SERVER_TIMEOUT_SCALE if ctx.app.kind == "dev" else 1.0
             result = await session.verify(ctx.app, to_replay, judged_policy=ctx.settings.judged_policy, on_check=_replay_watcher(ctx))
             write_whole(path / "run-result.json", result.model_dump_json())  # what the baseline is read from, kept
             ran = bool(result.contracts)  # none when the page did not load or the sign-in failed
+            if result.sign_in_tries > 1 and not result.sign_in_failed:
+                ctx.event(
+                    "strategy",
+                    f"Before the first turn: signed in on try {result.sign_in_tries} (at most {SIGN_IN_TRIES} are made). The "
+                    "sign-in page was not ready at first; later tries wait for it to go quiet and give each step longer.",
+                )
+            if not ran:
+                why = " ".join(result.decision.reasons[:2]) or "no check could be replayed"
             passed, failing = baseline_checks(result)
             warning = already_failing_line(result)  # which checks, and why: the reason is not left in the file
+        elif count:
+            why = (not_started or "the app is not running").splitlines()[0]
         if not ran:
-            ctx.event(
-                "strategy",
-                "The earlier checks could not be replayed before the first turn (the app does not start or load yet), "
-                "so nothing says which of them were already failing. Every earlier check that fails counts against this change.",
-            )
+            ctx.event("strategy", no_baseline_line(why))
         elif failing:
             ctx.event("strategy", warning, stale=len(failing))
         found: dict[str, Any] = {"ran": ran, "passed": passed, "failing": failing}
+        if not ran:
+            found["why"] = why
         if ran and earlier is not None and reused:
             # Passing then stands for passing now. Had the replay of the rest not run, nothing would be taken from memory.
             found.update(passed=sorted({*reused, *passed}), reused=len(reused), reused_from=earlier.run)
@@ -521,7 +550,19 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             quiet.cancel()
         forget_turn(ctx.run.path)  # the turn ended: the record is of a turn under way (a stop never gets here)
         # The turn's first and last model call, as the adapter reported them on the way (issue 241, step 5).
-        turn = turn.model_copy(update={"first_call": turn.first_call or told.calls.first, "last_call": turn.last_call or told.calls.last})
+        # And how many of its tool calls named a path under Contexer's own records (#301): counted from what the
+        # adapter reported, so it is there for every agent and for a call that was refused.
+        turn = turn.model_copy(
+            update={
+                "first_call": turn.first_call or told.calls.first,
+                "last_call": turn.last_call or told.calls.last,
+                "records_read": max(turn.records_read, told.records_read),
+                # What it said that doubts a check, while it worked and at the end (#250): shown, never a verdict.
+                "doubts": turn_doubts(told.doubts, Masker(ctx.secrets()).text(turn.summary)),
+            }
+        )
+        if turn.records_read:
+            ctx.event("agent-notice", records_read_line(turn.records_read))
         cost += lost + (turn.cost_usd or 0.0)
         ctx.spent(cost)  # so the agents that run next see it
         kept: dict[str, Any] = {"session_totals": {**(state.get("session_totals") or {}), **totals.saved()}} if totals is not None else {}
@@ -573,6 +614,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             files=len(changed),
             spent_usd=state.get("cost_usd", 0.0),
             tool_calls=turn.tool_calls,
+            records_read=turn.records_read,
             tokens=turn.tokens,
             # The same tokens by what they are paid as, where the agent says the parts (issue 241).
             usage=turn.usage.model_dump() if turn.usage is not None else None,
@@ -698,10 +740,11 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 _judge_sign_in(ctx, state, result, session.auth)
             if result.contracts:
                 _put_back(result, contracts, carried)
-            if stale and result.contracts:
+            if (stale or _unjudged(ctx, state)) and result.contracts:
                 # The same verdicts, decided again with what the baseline showed: a check that already
-                # failed before the first turn is listed, and does not count against this change.
-                _decide_again(ctx, result, stale)
+                # failed before the first turn is listed, and does not count against this change. With no
+                # baseline, an earlier check that fails is listed as not judged (#304).
+                _decide_again(ctx, state, result)
             result.decision.regressions = _regressions(state, result)
             if result.contracts:
                 await _replay_earlier_alone(ctx, state, folder, result, log_from)
@@ -753,6 +796,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             checks=_check_rows(result, contract.id),
             others_failing=_others_failing(result, contract.id),
             stale=len(result.decision.stale),
+            not_judged=len(result.decision.not_judged),
             regressions=[{"check": label, "attempt": broke} for label, broke in result.decision.regressions.items()],
             # Where the replay's time went besides the checks: putting the data back, and signing in.
             reset_seconds=result.reset_seconds,
@@ -797,16 +841,17 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         # Repairs in a row that did not raise the best score: what the switch to a second model is decided on.
         stalled = state.get("stalled", 0) + 1 if n > 1 else 0
         # Which attempt is kept is decided in one place (`controller/shared.py: kept_over`): less held against
-        # it, then the higher score; on a tie the earlier one stays. An attempt carried over a change of the
+        # it, then the higher score, then more expectations met; on a tie the later one is kept unless a pass
+        # would be lost or it failed in exactly the same way (#309). An attempt carried over a change of the
         # checks has no result under these checks: any usable attempt beats it, as before.
         kept = ctx.result(best) if best is not None and best != n and best_score > CARRIED_SCORE else None
         if kept is not None:
             order = kept_over(result, kept, contract.id, {f"{c.id}/{k.id}" for c in _contracts(ctx) for k in c.criteria if k.check})
         else:
             order = "better" if attempt.score > best_score else "worse" if attempt.score < best_score else "neither"
-        if usable and order == "better":
+        if usable and order in ("better", "later"):
             best, best_score = n, attempt.score
-            stalled = 0
+            stalled = 0 if order == "better" else stalled  # kept for being later is not progress
         elif best is not None and best != n and order == "worse":
             ctx.shadow.restore(snapshots[str(best)])
             attempt.reverted_to = best
@@ -837,12 +882,24 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             # Contexer's own sign-in failed on a change that did not touch it: nothing for a coding agent to fix (#286).
             ctx.event("strategy", no_sign_in)
             updates.update(terminal="needs_human", reason=no_sign_in)
+        elif usable and (doubt := only_doubted((ctx.result(best) if reverted_from is not None else None) or result)):
+            # Every failure left is one a comparison of the checks' steps doubts: no coding turn is spent on a
+            # check no correct page can pass, and no lead about it is asked for (#250, #312). Code, not a model.
+            ctx.event("strategy", f"No further coding turn: {doubt}")
+            updates.update(terminal="needs_human", reason=f"Stopped after attempt {n}, with no further coding turn: {doubt}")
         elif n > ctx.settings.max_repair_rounds:
-            only_unverified = result.decision.refuted == 0 and result.decision.outcome == "needs_action"
+            # The files that are left are the kept attempt's, so what is said of the failure is what its replay
+            # saw, and which attempt that is (#309: attempt 3's evidence was quoted for attempt 1's code).
+            left = (ctx.result(best) if best is not None and best != n else None) or result
+            only_unverified = left.decision.refuted == 0 and left.decision.outcome == "needs_action"
+            which = f" ({kept_words(best, n)})" if best is not None and n > 1 else ""
+            # A check that failed in exactly the same way twice or more is said to be in doubt here too (#250).
+            again = repeated_line([a for a in attempts if a.n >= (state.get("escalated_at") or 0)])
             updates.update(
                 terminal="needs_human" if only_unverified or state.get("app_error") else "failed_checks",
-                reason=f"Not all checks passed after {ctx.settings.max_repair_rounds} repair round(s). "
-                + "; ".join(result.decision.reasons[:3]),
+                reason=f"Not all checks passed after {ctx.settings.max_repair_rounds} repair round(s){which}. "
+                + "; ".join(left.decision.reasons[:3])
+                + (f" {again}" if again else ""),
             )
         elif n > 1 and attempt.changed_files and reverted_from is None and (unseen := never_seen(result, repeated)):
             # The element is on the page and the turn changed files: no third turn is spent on it (#284).
@@ -852,6 +909,20 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 "the code changed in between and the element is on the page, so the check may be what is wrong, not the code. "
                 "Correct the check and approve it again.",
             )
+        elif (ctx.escalation is None or state.get("escalated_at") is not None) and (
+            repeating := same_failure_line(
+                [a for a in attempts if a.n >= (state.get("escalated_at") or 0)], result, doubted=bool(doubted_check(state, n - 1))
+            )
+        ):
+            # The same checks, expectations and values again: no further turn is spent on it (#309, #250). A second
+            # coding model that was set still gets its turns: the count is of one model's attempts, and it is not
+            # made while that model waits.
+            updates.update(terminal="needs_human", reason=f"Stopped after attempt {n}, with no further coding turn: {repeating}")
+        if usable:
+            # Kept for the end of the run, whatever it ends as: a doubted check that passes later is said too.
+            doubted = with_doubts(state.get("doubted") or {}, result, n)
+            if doubted:
+                updates["doubted"] = doubted
         return updates
 
     # -- review: the diff of a passing attempt is read before the run ends --------------------------
@@ -871,6 +942,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             ctx.model_for("reviewer"),
             intent=quoted_goal(contract.goal, contract.origin),
             checks=[c.description for c in contract.criteria],
+            behaviours=ctx.behaviours(state),  # what a note may quote as the goal's, beside the goal and the checks (#314)
             sources=ctx.sources(state) if ctx.model_for("reviewer") is not None else (),
             # Where the work was said to be: the files named here are the ones the change was expected to touch.
             plan="\n".join([state.get("brief", ""), *(" ".join(lead.values()) for lead in state.get("leads", {}).values())]),
@@ -926,6 +998,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             if open_still:
                 ctx.event("strategy", f"{len(open_still)} test(s) a model wrote for the review's notes still fail after the repair; the note(s) stay open and the test(s) are dropped.")
             found.notes = [*found.notes, *settled]
+        # One note that quotes the goal and has no test is put to the browser, once in a run (#314).
+        updates.update(await _review_check(ctx, state, contract, found))
         if found.status != "scan_only":
             updates["agents"] = _used(state, "reviewer", found, _cost(ctx, found))
             if found.status != "ok":
@@ -1103,9 +1177,15 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         shown = (ctx.result(best) if reverted_from is not None else None) or result
         app_error = state.get("app_error")
         tried = _tried(state)
+        # A failure that is a fact about the check itself is set aside (doubt.py): the coding agent is not shown
+        # it, the Diagnoser is not asked to explain it, and a lead about it is not passed on (#250, #312).
+        failures = _failures(shown, contract.id)
+        aside = set_aside(failures)
+        failures = [failure for failure in failures if not failure.suspect]
         prompt = repair_prompt(
             contract,
             shown,
+            doubted={failure.label: failure.suspect for failure in aside},
             repeated=state.get("repeats", {}).get(str(n), []),
             reverted_from=reverted_from,
             app_error=app_error,
@@ -1114,9 +1194,9 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             # The second model starts where the first did: with the Planner's brief after the instruction.
             brief=state.get("brief", "") if state.get("escalated_at") == n + 1 else "",
             tried=tried_for_fresh_session(tried),  # a fresh session has no memory of the leads; a continued one is not told
+            start=ctx.app_start(),
         )
         updates: dict[str, Any] = {"replay_passed": None}
-        failures = _failures(shown)
         diagnoser_model = ctx.model_for("diagnoser")
         if diagnoser_model is not None and failures and not app_error and not (ctx.budget is not None and ctx.budget.exhausted()):
             ctx.event("phase-quiet", "Reading the code for the cause", **_crew(ctx, "diagnoser"))
@@ -1133,8 +1213,17 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 budget=ctx.budget,
                 max_steps=_steps(ctx, "diagnoser", DEFAULT_DIAGNOSER_STEPS),
                 secrets=ctx.secrets(),
+                baseline_ran=(state.get("baseline") or {}).get("ran"),
+                not_judged=shown.decision.not_judged,
+                changed_files=ctx.shadow.changed_paths(state["snapshots"]["0"], state["current"]),
+                set_aside=aside,
             )
             updates["agents"] = _used(state, "diagnoser", found, _cost(ctx, found))
+            about = lead_names(found.brief, aside)
+            if about:
+                # Refused in code, whatever the lead says: it is about a check no coding turn is spent on.
+                ctx.event("strategy", f"The Diagnoser's lead was about {about}, a check a rule set aside for a person; it was not passed to the coding agent.")
+                found.brief = None
             if found.status != "ok":
                 ctx.event("strategy", f"The Diagnoser did not finish ({found.error or found.status}); the repair prompt holds what the browser saw, without a cause.")
             replayed = ""
@@ -1152,6 +1241,9 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 # Kept for the next diagnosis: what the coding agent was told after this attempt.
                 lead = {"cause": found.brief.cause, "instruction": found.brief.instruction, "found": found.brief.found}
                 updates["leads"] = {**state.get("leads", {}), str(n): lead}
+                if found.brief.found == "check":
+                    # Said to the person when it is said; the run's reason says it again if the run does not pass.
+                    ctx.event("strategy", doubt_line(masked_for_agent(found.brief.cause, ctx.secrets())))
         answer = (state.get("answer") or "").strip()
         if answer:
             prompt += "\n\nThe person you are working for was asked about these failures and answered:\n" + answer
@@ -1171,7 +1263,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         # The attempt that must have passed: the last one, or the one that stands after a review's repair was undone.
         accepted = state.get("accepted")
         proven = accepted if accepted is not None and accepted == best else (best if best == final_n else None)
-        gate = _gate(ctx, proven, _stale(ctx, state))
+        gate = _gate(ctx, proven, _stale(ctx, state), _unjudged(ctx, state, proven), no_baseline_why(state))
         terminal, reason = settle(state.get("terminal") or "", state.get("reason") or "", gate)
         flaky_failed = state.get("terminal") == "succeeded" and terminal != "succeeded" and gate is not None and gate.flaky_fails
         if flaky_failed and gate is not None:
@@ -1196,6 +1288,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         elif terminal != "succeeded" and best is None and final_n > 0:
             ctx.shadow.restore(baseline)
             ctx.event("revert", "No attempt produced a working app; restored the project as it was.")
+        waited_before = ctx.runner.limits.waited
         if terminal != "tampered" and best is not None:
             # On the files that are handed over: did the change happen to fix what was failing before it (COST-10)?
             replay_began = time.monotonic()
@@ -1207,9 +1300,15 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         if flaky_failed and gate is not None and left is not None:
             # The report and run.json say what the run says: the decision that ended it.
             left.decision = gate.model_copy(update={"regressions": left.decision.regressions})
-        already_failing = left.decision.stale_line() if left is not None else ""
+        already_failing = " ".join(filter(None, [left.decision.stale_line(), left.decision.not_judged_line()])) if left is not None else ""
         if already_failing:
             reason = f"{reason.replace('Every check proven', 'Every other check proven', 1)} {already_failing}".strip()
+        # A browser saw a sentence of the goal not hold on the files that are handed over, with a check drafted
+        # from the review's note (crew/review_check.py). Something ran and was refuted, so the run does not end
+        # as succeeded; nobody approved that check, so it ends for a person to judge, with the check in the reason.
+        refuted = refuted_line([ReviewNote.model_validate(note) for note in state.get("review", [])])
+        if refuted and terminal == "succeeded":
+            terminal, reason = "needs_human", f"{reason} {refuted}".strip()
         # "Every check proven" is about the checks. What the goal states and no check expects is said next to it.
         left_out = [u.sentence for u in ctx.contract.still_unchecked()] if ctx.contract is not None else []
         if left_out and terminal == "succeeded":
@@ -1226,8 +1325,28 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             caveats.append(outside)
         elif outside:
             reason = f"{reason} {outside}".strip()
+        # What code and the coding agent doubted, beside the result and on a success too (#250, #312). Lines to
+        # read: the verdict above was made without them, and stays.
+        doubted = state.get("doubted") or {}
+        doubts = [rule_doubt_line(doubted, succeeded=terminal == "succeeded", reason=reason), *agent_doubt_lines(attempts)]
+        doubts = [line for line in doubts if line] if terminal != "tampered" else []
+        if terminal == "succeeded":
+            caveats += doubts
+        elif doubts:
+            reason = f"{reason} {' '.join(doubts)}".strip()
         if caveats:
             reason = f"{reason} {' '.join(caveats)}".strip()
+        # The Diagnoser's last lead doubted the check: a person reads that beside the failure. It is a model's
+        # word and is said to be; it changed nothing of the verdict above.
+        doubt = doubted_check(state)
+        if doubt and terminal not in ("succeeded", "tampered"):
+            reason = f"{reason} {doubt_line(masked_for_agent(doubt, ctx.secrets()))}".strip()
+        # A run that did not pass leaves one attempt's files: which one is said wherever the reason is read
+        # (the summary, the commit message, the pull request), unless the reason names it already (#309).
+        if terminal not in ("succeeded", "tampered") and best is not None and final_n > 1:
+            which = kept_words(best, final_n)
+            if which not in reason:
+                reason = f"{reason} The files left are attempt {best}'s ({which}).".strip()
 
         if ctx.pending_correction:
             ctx.event("strategy", "The run ended before the correction could be applied.")
@@ -1244,19 +1363,28 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         outcome = _outcome(ctx, state, attempts)
         outcome.terminal, outcome.reason = terminal, reason  # type: ignore[assignment]
         outcome.caveats = caveats
+        # The checks passed and the run's own review says a sentence of the goal is not met: said, never decided (#314).
+        outcome.disputed = disputed(outcome.review) if terminal == "succeeded" else ""
         outcome.outside_changes = list(state.get("outside_changes", []))
         outcome.best_attempt = best
         outcome.approved_hash = state.get("approved_hash") or ""
+        outcome.doubted_checks = {label: str(seen.get("fact") or "") for label, seen in doubted.items()}
         outcome.unchecked = left_out
+        # What was flagged in the checks the run was built against, as the approval showed it (#312).
+        outcome.approved_flags = approval_flags(ctx.contract, state.get("drafted_seen")) if ctx.contract is not None else []
         outcome.unobservable = not_shown
         outcome.final = left
         if left is not None:
             outcome.stale, outcome.regressions = list(left.decision.stale), dict(left.decision.regressions)
+            outcome.not_judged = list(left.decision.not_judged)
         outcome.diff = ctx.shadow.diff(baseline, end)
         outcome.changed_files = ctx.shadow.changed_paths(baseline, end)
+        outcome.created_files = ctx.shadow.created_paths(baseline, end)
         outcome.duration_seconds = ctx.elapsed()
         if last_replay >= 0.05:
             outcome.phases["replays"] = round(outcome.phases.get("replays", 0.0) + last_replay, 3)
+        # What that replay waited on the app's rate limit is not in the state yet: this node ends the run (#302).
+        outcome.limit_waits = with_wait(outcome.limit_waits, "finalize", ctx.runner.limits.waited - waited_before) or outcome.limit_waits
         write_run_evidence(ctx.project, outcome, ctx.run)
         ctx.outcome = outcome
         ctx.detail(
@@ -1300,12 +1428,29 @@ def _mirrored(ctx: RunContext, node: Node) -> Node:
     async def run(state: LoopState) -> dict[str, Any]:
         ctx.mirror = dict(state)
         began = time.monotonic()
+        # The pause between checks this run learned from the app's rate limit: the runner has it, and a run
+        # resumed in another process gets it back from the state (#302).
+        limits = ctx.runner.limits
+        limits.pace = max(limits.pace, state.get("check_pace", 0.0))
+        waited, pace = limits.waited, limits.pace
         updates = await node(state)
         phases = with_phase(state.get("phases") or {}, node.__name__, time.monotonic() - began)
         if node.__name__ == "baseline" and not _baseline_worked(updates):
             phases = None  # no earlier check to replay and no command to run: a phase that did not happen is absent
         if phases is not None:  # where the run's time went (#261); a node that is no phase adds nothing
             updates = {**updates, "phases": phases}
+        waits = with_wait(state.get("limit_waits") or {}, node.__name__, limits.waited - waited)
+        if waits is not None:  # what of that time was waiting for the app's rate limit
+            updates = {**updates, "limit_waits": waits}
+        if limits.pace > pace:
+            updates = {**updates, "check_pace": limits.pace}
+            ctx.event(
+                "strategy",
+                f"The app limited the replay's requests (429): {limits.why}. From here on this run waits up to "
+                f"{limits.pace:g} s between checks, so its replays stay under the limit. To set that pause yourself, "
+                "use [checks] pause in contexer.toml (seconds).",
+                pace=limits.pace,
+            )
         ctx.mirror.update(updates)
         return updates
 
@@ -1585,8 +1730,8 @@ def _contract(ctx: RunContext) -> Contract:
 def _job_prompt(ctx: RunContext, contract: Contract, state: LoopState, correction: str) -> str:
     """The whole job: for a first turn, or restated after a correction changed it in the middle of a run. Masked."""
     if state.get("n", 0) > 0:
-        return masked_for_agent(restated_prompt(contract, ctx.others, correction or "The checks changed."), ctx.secrets())
-    prompt = implement_prompt(contract, ctx.repo, ctx.others)
+        return masked_for_agent(restated_prompt(contract, ctx.others, correction or "The checks changed.", start=ctx.app_start()), ctx.secrets())
+    prompt = implement_prompt(contract, ctx.repo, ctx.others, start=ctx.app_start())
     if correction:
         prompt += f"\n\nA correction from the person you are working for:\n{correction.strip()}"
     return masked_for_agent(prompt, ctx.secrets())
@@ -1595,6 +1740,63 @@ def _job_prompt(ctx: RunContext, contract: Contract, state: LoopState, correctio
 def _contracts(ctx: RunContext) -> list[Contract]:
     return [_contract(ctx), *ctx.others]
 
+
+
+async def _review_check(ctx: RunContext, state: LoopState, contract: Contract, found: Any) -> dict[str, Any]:
+    """Put the review's one note that quotes the goal to the browser; what the state keeps of it (``review_check``).
+
+    ``found`` is the review's result, changed in place: the note carries its check and what the browser saw,
+    and the Checker's tokens are counted with the review's. The first review of a run that has such a note
+    drafts the check (``crew/review_check.py: prove_in_browser``). The review after the one repair replays
+    that same check and drafts none: refuted again, it stays a fact; passing, the note is answered. Off with
+    ``[review] prove_notes``, like the Prover.
+    """
+    model = ctx.model_for("reviewer")
+    if model is None or not (ctx.settings.prove_notes and prove_notes(ctx.project)):
+        return {}
+
+    async def replay(check: Check) -> CheckResult | None:
+        if ctx.app is None and _start_app(ctx, []) is not None:
+            return None
+        if ctx.app is None:
+            return None
+        folder = RunDir(run_id=f"{ctx.run.run_id}/{REVIEW_CHECK_FOLDER}", path=ctx.run.path / REVIEW_CHECK_FOLDER)
+        folder.path.mkdir(parents=True, exist_ok=True)
+        ctx.event("phase-quiet", "Replaying the check drafted from the review's note", actor="chromium")
+        runner = copy.copy(ctx.runner) if ctx.runner is not None else CheckRunner()
+        session = VerificationSession(ctx.project, folder, verifier=Verifier(llm_provider=None, runner=runner), config=ctx.config())
+        criterion = AcceptanceCriterion(id="review-check", description="Drafted from the review's note", verification_method="interactive_test", check=check)
+        one = Contract(id="review-check", goal=contract.goal, criteria=[criterion])
+        replayed = await session.verify(ctx.app, [one], require_approval=False, judged_policy=ctx.settings.judged_policy)
+        results = [r.check_result for outcome in replayed.contracts for r in (outcome.verification.criteria_results if outcome.verification else [])]
+        return results[0] if results else None
+
+    kept = state.get("review_check")
+    if kept is not None:
+        earlier = ReviewNote.model_validate(kept)
+        if earlier.check is None or earlier.check.status != "refuted":
+            return {}  # one note in a run: drafted and settled already
+        note = await replay_again(earlier, replay)
+        # The Reviewer may have said the same of the repaired code: the check's answer is the one that is kept.
+        found.notes = [n for n in found.notes if not (n.source == "reviewer" and n.goal_says == note.goal_says and n.proof is None)]
+        found.notes = [*found.notes, note]
+    else:
+        approved = [(c.id, c.description, c.check) for c in contract.criteria if c.check is not None]
+        note, ran = await prove_in_browser(
+            found.notes, model, replay, goal=quoted_goal(contract.goal, contract.origin), approved=approved, project_dir=ctx.project,
+            run_dir=ctx.run.path, budget=ctx.budget, secrets=ctx.secrets(), max_steps=_steps(ctx, "checker", DEFAULT_CHECKER_STEPS),
+        )  # fmt: skip
+        if ran is not None:
+            found.steps, found.tokens_in, found.tokens_out = found.steps + ran.steps, found.tokens_in + ran.tokens_in, found.tokens_out + ran.tokens_out
+            found.tokens_cached += ran.tokens_cached
+            if ran.cost_usd is not None:
+                found.cost_usd = (found.cost_usd or 0.0) + ran.cost_usd
+        if note is None:
+            return {}
+    assert note.check is not None
+    write_whole(ctx.run.path / REVIEW_CHECK_FILE, json.dumps(record(note), indent=2, ensure_ascii=False))
+    ctx.event("strategy", f"The check drafted from the review's note {note.check.summary()}.")
+    return {"review_check": note.model_dump(mode="json")}
 
 
 def _crew(ctx: RunContext, agent: str) -> dict[str, Any]:
@@ -1704,7 +1906,14 @@ def _situation(ctx: RunContext, state: LoopState) -> Situation:
     budget = ctx.settings.budget_usd
     result = ctx.result(n)
     findings = (state.get("app_error") or "") or (failure_report(result) if result is not None else "")
+    snapshots = state.get("snapshots", {})
+    before, now = snapshots.get("0"), state.get("current")
     return Situation(
+        goal_contract=ctx.contract.id if ctx.contract is not None else "",
+        baseline_ran=(state.get("baseline") or {}).get("ran"),
+        regressions=sorted(result.decision.regressions) if result is not None else [],
+        not_judged=list(result.decision.not_judged) if result is not None else [],
+        changed_files=ctx.shadow.changed_paths(before, now) if before and now else [],
         attempts=views,
         rounds_left=ctx.settings.max_repair_rounds - (n - 1),
         budget_left_usd=_budget_left(ctx, budget, state.get("cost_usd", 0.0)),
@@ -1739,11 +1948,13 @@ def _switch_models(ctx: RunContext, state: LoopState, situation: Situation) -> T
     return TriageDecision(move="fresh_approach", reason=reason, attempt=state["n"])
 
 
-def _gate(ctx: RunContext, n: int | None, stale: set[str] | None = None) -> GateDecision | None:
+def _gate(
+    ctx: RunContext, n: int | None, stale: set[str] | None = None, unjudged: set[str] | None = None, unjudged_why: str = ""
+) -> GateDecision | None:
     """The gate's decision on attempt ``n``, computed again from the verdicts that were recorded.
 
     ``stale`` is read from the baseline in the state, not from the result: the checks that were failing
-    before the first turn.
+    before the first turn. So is ``unjudged``: every earlier check, when that replay did not run.
     """
     result = ctx.result(n)
     if result is None:
@@ -1753,6 +1964,8 @@ def _gate(ctx: RunContext, n: int | None, stale: set[str] | None = None) -> Gate
         require_approval=result.require_approval,
         judged_policy=ctx.settings.judged_policy,
         stale=stale or (),
+        unjudged=unjudged or (),
+        unjudged_why=unjudged_why,
         flaky=ctx.settings.flaky_policy,  # [gate] flaky = "fail" is asked here, once: no turn can repair a pass
     )
     return again if result.decision.outcome == "pass" else result.decision
@@ -1846,9 +2059,20 @@ def _restart_after_server_error(app: Any, log: Path, since: int, say: Callable[[
     return True
 
 
-def _decide_again(ctx: RunContext, result: RunResult, stale: set[str]) -> None:
-    """Decide ``result`` again from its verdicts, with the checks that were failing before the first turn left out."""
-    result.decision = decide(result.contracts, require_approval=result.require_approval, judged_policy=ctx.settings.judged_policy, stale=stale)
+def _decide_again(ctx: RunContext, state: LoopState, result: RunResult, n: int | None = None) -> None:
+    """Decide ``result`` (attempt ``n``; the latest unless given) again from its verdicts, with what the baseline says.
+
+    The checks that were failing before the first turn are left out; with no baseline, an earlier check that
+    fails is left out as not judged (``facts.py: _unjudged``).
+    """
+    result.decision = decide(
+        result.contracts,
+        require_approval=result.require_approval,
+        judged_policy=ctx.settings.judged_policy,
+        stale=_stale(ctx, state),
+        unjudged=_unjudged(ctx, state, n),
+        unjudged_why=no_baseline_why(state),
+    )
 
 
 def _verdicts(result: RunResult) -> dict[str, CriterionResult]:
@@ -1886,10 +2110,11 @@ async def _replay_earlier_alone(ctx: RunContext, state: LoopState, folder: RunDi
     """
     own = f"{ctx.contract.id}/" if ctx.contract is not None else ""
     stale = _stale(ctx, state)
+    aside = stale | set(result.decision.not_judged)  # with no baseline nothing is judged, so nothing is replayed for it
     failed = {
         label: r
         for label, r in _verdicts(result).items()
-        if r.verdict != "verified" and label not in stale and not (own and label.startswith(own))
+        if r.verdict != "verified" and label not in aside and not (own and label.startswith(own))
     }
     if not failed or ctx.app is None:
         return
@@ -1917,7 +2142,7 @@ async def _replay_earlier_alone(ctx: RunContext, state: LoopState, folder: RunDi
                 now = passed[label]
                 _flaky(now, f"failed when all the checks ran, then passed alone and with them again: {r.evidence}")
                 rows[i] = now
-    _decide_again(ctx, result, stale)
+    _decide_again(ctx, state, result)
     result.decision.regressions = _regressions(state, result)
     after = " after the dev server was restarted" if restarted else ""
     one = len(passed) == 1
@@ -1983,7 +2208,8 @@ async def _replay_after_restart(ctx: RunContext, state: LoopState, result: RunRe
     """
     n = state["n"]
     stale = _stale(ctx, state)
-    failed = {label: r for label, r in _verdicts(result).items() if r.verdict != "verified" and label not in stale}
+    aside = stale | set(result.decision.not_judged)
+    failed = {label: r for label, r in _verdicts(result).items() if r.verdict != "verified" and label not in aside}
     if not failed or ctx.app is None:
         return ""
     count = f"the {len(failed)} failing check{'' if len(failed) == 1 else 's'}"
@@ -2027,7 +2253,7 @@ async def _replay_after_restart(ctx: RunContext, state: LoopState, result: RunRe
                 now = together[label]
                 _flaky(now, f"failed in attempt {n}, then passed alone and with every check again{after}: {r.evidence}")
                 rows[i] = now
-    _decide_again(ctx, trial, stale)
+    _decide_again(ctx, state, trial)
     if trial.decision.outcome != "pass":
         return f"Contexer then {how} {count} once: {'it' if len(failed) == 1 else 'they'} passed, and the attempt still does not pass for another reason."
     result.contracts, result.decision = trial.contracts, trial.decision
@@ -2068,7 +2294,7 @@ def _flaky_on_the_same_files(ctx: RunContext, state: LoopState, result: RunResul
         _flaky(now[label], f"failed in attempt {base} on the same files: {failed_then[label].evidence}")
     if flaky:
         # The same verdicts, decided again so that the attempt's decision names them as well (#216).
-        _decide_again(ctx, result, _stale(ctx, state))
+        _decide_again(ctx, state, result)
         result.decision.regressions = _regressions(state, result)
         one = len(flaky) == 1
         ctx.event(
@@ -2170,6 +2396,7 @@ async def _replay_not_checked(ctx: RunContext, state: LoopState, result: RunResu
     ctx.event("phase-quiet", f"Replaying the {'check' if one else f'{len(labels)} checks'} that could not be checked once more{after}", actor="chromium")
     if wait > 0:
         await asyncio.sleep(wait)
+        ctx.runner.limits.waited += wait  # time of the run spent on the app's rate limit (#302)
     again = await _replay_only(ctx, ctx.attempt_dir(n), set(labels), second_try=False)
     if not again:
         return ""
@@ -2179,7 +2406,7 @@ async def _replay_not_checked(ctx: RunContext, state: LoopState, result: RunResu
             label = f"{outcome.contract.id}/{r.criterion_id}"
             if label in again:
                 rows[i] = again[label]
-    _decide_again(ctx, result, _stale(ctx, state))
+    _decide_again(ctx, state, result)
     result.decision.regressions = _regressions(state, result)
     ctx.save_result(n, result)
     passing = [label for label in labels if label in again and again[label].verdict == "verified"]
@@ -2227,7 +2454,7 @@ async def _replay_stale_once(ctx: RunContext, state: LoopState, n: int, *, files
             if label in again:
                 rows[i] = again[label]
     regressions = result.decision.regressions
-    _decide_again(ctx, result, stale)
+    _decide_again(ctx, state, result, n)
     result.decision.regressions = regressions
     ctx.save_result(n, result)
     fixed = [label for label in carried if label in again and again[label].verdict == "verified"]

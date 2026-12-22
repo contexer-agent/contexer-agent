@@ -178,6 +178,15 @@ class RunContext:
         except ProjectConfigError:
             return None
 
+    def app_start(self) -> str:
+        """``[app] start`` of contexer.toml, for the coding agent's prompt (``controller/prompts.py: how_checked``).
+
+        '' when the project names no command, when its file is not valid, and with ``--url``: then the person runs
+        the app, and how is theirs to know.
+        """
+        config = None if self.url else self.config()
+        return (config.app.start or "").strip() if config is not None else ""
+
     def sources(self, state: Mapping[str, Any], kinds: Sequence[str] = ("issue", "instructions", "intent")) -> list[ContextSource]:
         """What was written about the task besides its goal (``crew/context_sources.py``), for an agent's task.
 
@@ -212,6 +221,11 @@ class RunContext:
             said = ", ".join(part for part in (sources_read(new), unread) if part)
             self.event("strategy", f"Context read: {said}", sources=[source.name for source in new])
         return [source for kind in kinds for source in self._sources.get(kind, [])]
+
+    def behaviours(self, state: Mapping[str, Any]) -> list[str]:
+        """The behaviours the Intent agent drafted from the goal, as the store holds them (the guard puts it back)."""
+        spec = self._intent(state.get("intent_id") or "")
+        return list(spec.behaviours) if spec is not None else []
 
     def _intent(self, intent_id: str) -> IntentSpec | None:
         try:

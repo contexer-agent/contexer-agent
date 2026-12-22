@@ -11,7 +11,7 @@ Turns verdicts into the outcome a merge gate acts on: `pass`, `fail`, `needs_act
 | `definition.py` | `compare_with_base`, `held_for_base`: a pull request's contracts and `contexer.toml` against its base branch; a weakened definition of done is needs action |
 | `models.py` | The result types: `ContractOutcome`, `GateDecision` (`reasons`, `flaky`, `caveats`), `RunResult` (saved as `result.json`) and the report rows |
 | `grounding.py` | `read_goal_pages`, `links_the_goal_names`, `drafted_from`: the pages a draft is grounded on, and saying which |
-| `redraft.py` | `redraft_once`: steps a replay did not find go back to the model once, to rename targets; code keeps the better draft |
+| `redraft.py` | `redraft_once`: steps a replay did not find, or else the flags, go back to the model once; code keeps the better draft |
 | `session.py` | `VerificationSession`: observe the running app, run each contract, decide. `ResetBeforeEach` puts the data back before each check |
 
 ## Inputs

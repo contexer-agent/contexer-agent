@@ -24,6 +24,9 @@ _REVIEWER_CALLS, _REVIEWER_TOKENS = 12, (5_000, 200)
 _PROVER_CALLS, _PROVER_TOKENS = 8, (8_000, 400)
 # The Referee reads the tests that failed: one call with no tools, 2,562 tokens in when it was measured.
 _REFEREE_CALLS, _REFEREE_TOKENS = 2, (3_000, 500)
+# The Checker drafts one browser check for one note, once in a run (crew/review_check.py): its step cap, and the
+# check language and the approved checks in each call. Not measured live yet.
+_CHECKER_CALLS, _CHECKER_TOKENS = 4, (7_000, 400)
 
 
 class RunEstimate(BaseModel):
@@ -52,6 +55,7 @@ def estimate_run(
     drafts_checks: bool,
     review: bool,
     prove: bool = True,
+    check_notes: bool | None = None,
     plan: bool = True,
     planner_steps: int = _PLANNER_CALLS,
     diagnoser_steps: int = _DIAGNOSER_CALLS,
@@ -64,6 +68,8 @@ def estimate_run(
 
     ``prove`` is the project's ``[review] prove_notes``: False asks no Prover and no Referee, so their
     calls are not in the ceiling.
+    ``check_notes`` says whether the Checker may be asked for a browser check for one note, once in the run:
+    the same setting, whatever the project's test script is. None: as ``prove``.
     ``price(agent, tokens_in, tokens_out)`` says what an agent's share costs on the model it runs on, or
     None when that is not known; one agent without a price leaves the whole cost unknown. Without it
     the one rate pair prices everything.
@@ -85,6 +91,8 @@ def estimate_run(
             if prove:
                 uses.append(("reviewer", _PROVER_CALLS, _PROVER_TOKENS))  # counted with the review it belongs to
                 uses.append(("reviewer", _REFEREE_CALLS, _REFEREE_TOKENS))
+        if prove if check_notes is None else check_notes:
+            uses.append(("reviewer", _CHECKER_CALLS, _CHECKER_TOKENS))  # one note in a run, whatever the reviews
     if price is None and (input_usd_per_mtok is not None or output_usd_per_mtok is not None):
         rate_in, rate_out = input_usd_per_mtok or 0.0, output_usd_per_mtok or 0.0
         price = lambda _agent, tokens_in, tokens_out: (tokens_in * rate_in + tokens_out * rate_out) / 1_000_000  # noqa: E731

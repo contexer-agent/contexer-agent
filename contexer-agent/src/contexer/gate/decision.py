@@ -21,6 +21,10 @@ The rules are deliberately fail-safe:
   so it knows which of their checks this change did not break. ``contexer
   verify``, ``contexer replay``, the MCP server and the stop hook have no such
   replay, and a failing approved check fails there;
+* a check named in ``unjudged`` that fails is left out too, and listed as not
+  judged. A run passes it every earlier check when that replay before its first
+  turn did not run (#304): nothing says whether the check passed before, so it is
+  neither charged to the change nor proven. One that passes ran, and counts;
 * a check that failed once and then passed on the same code (flaky) counts as
   verified and changes no outcome or exit code, but it is listed and given a
   caveat (never a reason: what reads the reasons takes them for what to fix): a
@@ -54,6 +58,8 @@ def decide(
     app_error: str | None = None,
     stale: Collection[str] = (),
     flaky: FlakyPolicy = "pass",
+    unjudged: Collection[str] = (),
+    unjudged_why: str = "",
 ) -> GateDecision:
     if app_error:
         return GateDecision(outcome="error", reasons=[app_error])
@@ -64,6 +70,7 @@ def decide(
     reasons: list[str] = []
     counts = {"verified": 0, "refuted": 0, "unverified": 0, "advisory": 0}
     left_out: list[str] = []
+    not_judged: list[str] = []
     flaky_checks: list[str] = []
     stubbed: list[str] = []
     caveats: list[str] = []
@@ -118,6 +125,9 @@ def decide(
             if verdict != "verified" and f"{cid}/{result.criterion_id}" in stale:
                 left_out.append(f"{cid}/{result.criterion_id}")
                 continue
+            if verdict != "verified" and f"{cid}/{result.criterion_id}" in unjudged:
+                not_judged.append(f"{cid}/{result.criterion_id}")
+                continue
             check = result.check_result
             if verdict == "verified" and check is not None and check.flaky and flaky == "fail":
                 # It passed, on its second replay. Here that is not a pass: it is why, so it is a reason.
@@ -161,6 +171,8 @@ def decide(
         unverified=counts["unverified"],
         advisory=counts["advisory"],
         stale=left_out,
+        not_judged=not_judged,
+        not_judged_why=unjudged_why if not_judged else "",
         flaky=flaky_checks,
         flaky_fails=flaky == "fail" and bool(flaky_checks),
         stubbed=stubbed,

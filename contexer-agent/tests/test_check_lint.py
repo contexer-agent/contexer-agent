@@ -24,7 +24,10 @@ from contexer.cli import run_cli
 from contexer.cli.gate_cli import print_checklist
 from contexer.contract import Contract, ContractStore
 from contexer.contract.lint import (
+    ADDS_NOTHING,
+    HELD_BEFORE,
     MAY_BE_WRITTEN,
+    NAME_IN_ANOTHER,
     NO_PAGE_HAS,
     ONLY_NO_ERRORS,
     OPTION_CANNOT_PASS,
@@ -666,3 +669,107 @@ def test_the_page_a_draft_reads_lists_its_placeholders_labels_and_test_ids() -> 
         assert _seen_flags(_fills(there), seen, SEARCH_GOAL) == [], there
     for absent in ({"placeholder": "Search opportunities"}, {"label": "Query"}, {"test_id": "search"}):
         assert STEP_NOT_ON_PAGE in _seen_flags(_fills(absent), seen, SEARCH_GOAL)[0], absent
+
+
+# -- one name that is whole words of another (#298) ---------------------------------------------------
+# A role's name is matched as whole words of a name, and the element called exactly that is used first. Where
+# no element is called exactly that, a longer name the same contract uses stands for it, and nothing fails.
+
+
+def _press(name: str, role: str = "button") -> dict[str, Any]:
+    return {"action": "click", "target": {"role": role, "name": name}}
+
+
+def _shows(name: str, role: str = "button") -> dict[str, Any]:
+    return {"kind": "visible", "target": {"role": role, "name": name}}
+
+
+def test_a_name_that_is_whole_words_of_another_name_of_the_contract_names_the_pair() -> None:
+    contract = _contract(
+        {"steps": [_press("Save")], "expect": [{"kind": "visible", "target": {"text": "Saved to your list"}}]},
+        {"steps": [_press("Save draft")], "expect": [{"kind": "visible", "target": {"text": "Draft kept"}}]},
+    )
+    flags = contract_flags(contract)
+    assert list(flags) == ["c1"]  # the check that uses the shorter name: the longer one is found as itself
+    [flag] = flags["c1"]
+    assert flag.startswith('button "Save" is whole words of button "Save draft"') and NAME_IN_ANOTHER in flag
+    assert f"    flag:   {flag}" in flagged_lines(contract)
+
+    out = io.StringIO()
+    print_checklist(Console(file=out, width=400, color_system=None), contract)
+    assert _plain(flag) in _plain(out.getvalue())  # where a draft is read before approval
+
+
+def test_the_pair_is_named_within_one_check_and_once() -> None:
+    check = Check.model_validate({"steps": [_press("Upload"), _press("Cancel upload"), _press("Upload")], "expect": [_shows("Upload")]})
+    [flag] = check_flags(check)
+    assert 'button "Upload" is whole words of button "Cancel upload"' in flag
+
+
+def test_names_the_runner_tells_apart_are_not_a_pair() -> None:
+    # "Save A" is not found in "Unsave A" (the runner matches whole words), so a do-and-undo contract has no flag.
+    undo = {"steps": [_press("Save A"), _press("Unsave A")], "expect": [_shows("Save A"), {"kind": "hidden", "target": {"role": "button", "name": "Unsave A"}}]}
+    others = {"steps": [_press("Save B")], "expect": [_shows("Unsave B"), _shows("Save A")]}
+    another_role = {"steps": [_press("Reports", "link")], "expect": [_shows("Reports and letters", "heading")]}
+    same = {"steps": [_press("add")], "expect": [_shows("Add")]}  # one name, written twice
+    counted = {"steps": [_press("Delete Buy milk")], "expect": [{"kind": "count", "target": {"role": "button", "name": "Delete"}, "max": 1}]}  # every Delete button, on purpose
+    assert contract_flags(_contract(undo, others, another_role, same, counted)) == {}
+
+
+# -- an expectation that held before the steps (#299) -------------------------------------------------
+# Seen in a live draft: `text "Frontend Developer 2" is visible` in three checks whose steps press
+# `button "Save Frontend Developer 2"`. The text is in the name of the button the step needs, before any step.
+
+TITLE = {"kind": "visible", "target": {"text": "Frontend Developer 2"}}
+
+
+def test_a_text_that_is_in_the_name_of_what_a_step_presses_is_flagged_by_its_expectation() -> None:
+    check = Check.model_validate({"steps": [_press("Save Frontend Developer 2")], "expect": [TITLE, _shows("Unsave Frontend Developer 2")]})
+    [flag] = check_flags(check)
+    assert flag.startswith('"text "Frontend Developer 2" is visible": click button "Save Frontend Developer 2"')
+    assert HELD_BEFORE in flag
+
+
+def test_a_text_that_is_in_a_name_the_check_also_expects_is_flagged_as_adding_nothing() -> None:
+    check = Check.model_validate({"steps": [_press("Save")], "expect": [TITLE, _shows("Unsave Frontend Developer 2")]})
+    [flag] = check_flags(check)
+    assert 'button "Unsave Frontend Developer 2"' in flag and ADDS_NOTHING in flag
+
+
+def test_what_the_steps_could_have_put_on_the_page_is_not_flagged() -> None:
+    gone = {"kind": "hidden", "target": {"text": "Frontend Developer 2"}}  # it fails when the item stays
+    kept = {"steps": [{"action": "dismiss_dialog"}, _press("Delete Buy milk")], "expect": [{"kind": "visible", "target": {"text": "Buy milk"}}]}
+    typed = {"steps": [{"action": "fill", "target": {"label": "New task"}, "value": "Buy milk"}, _press("Add")], "expect": [{"kind": "visible", "target": {"text": "Buy milk"}}]}
+    short = {"steps": [_press("Save A")], "expect": [{"kind": "visible", "target": {"text": "A"}}]}  # too short to say anything of
+    for check in ({"steps": [_press("Save Frontend Developer 2")], "expect": [gone]}, kept, typed, short):
+        assert check_flags(Check.model_validate(check)) == [], check
+    assert [check_flags(Check.model_validate(c["check"]), c["description"]) for c in contract_checks()] == [[] for _ in contract_checks()]
+
+
+def test_the_drafting_models_are_told_to_check_the_way_back_the_neighbour_and_nothing_already_true() -> None:
+    """Help for an honest model (#299). What code can read from a check is flagged above, whatever the model does."""
+    from contexer.crew.intent import intent_prompt
+    from contexer.workflow.criteria import CHECK_DSL_GUIDE
+
+    for told in (intent_prompt(), CHECK_DSL_GUIDE):
+        plain = " ".join(told.split())
+        assert "the way back" in plain and "did not touch stayed as it was" in plain
+        assert "after each kind of change" in plain  # a state the goal says is kept
+        assert "ends with it on" in plain and "with nothing that matches" in plain  # the filter read while it is on (#312)
+        assert "already true before the steps ran" in plain
+        # The four shapes two measurements missed, each named as something to do (#299).
+        assert "to two items in one check" in plain  # do it twice
+        assert "undo it, open the page again" in plain  # undo, then reload
+        assert "off again" in plain  # a toggle switched back
+        assert "right after the way back, before anything else is pressed" in plain  # look right after the undo
+        assert "inside that item" in plain and '"within": {"role": "listitem"' in plain  # a mark scoped to its item
+    assert "Every assumption that changes what a page shows" in " ".join(intent_prompt().split())
+
+
+def test_naming_the_four_shapes_added_less_than_900_characters_to_each_prompt() -> None:
+    """The rules were sharpened in place: 6,995 and 8,970 characters at a719a7d, before the four shapes were named."""
+    from contexer.crew.intent import _PROMPT
+    from contexer.workflow.criteria import CHECK_DSL_GUIDE
+
+    assert len(_PROMPT.read_text(encoding="utf-8")) <= 6995 + 900
+    assert len(CHECK_DSL_GUIDE) <= 8970 + 900

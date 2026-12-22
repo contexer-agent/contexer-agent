@@ -132,8 +132,8 @@ def _proven(decision: Any) -> tuple[int | None, int | None]:
     if not isinstance(decision, dict):
         return None, None
     counts = [_number(decision.get(key)) or 0 for key in ("verified", "refuted", "unverified", "advisory")]
-    stale = decision.get("stale")
-    total = sum(counts) + (len(stale) if isinstance(stale, list) else 0)
+    aside = sum(len(found) for key in ("stale", "not_judged") if isinstance(found := decision.get(key), list))
+    total = sum(counts) + aside
     return (counts[0], total) if total else (None, None)
 
 

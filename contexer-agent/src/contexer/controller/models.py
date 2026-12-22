@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 
 from contexer import __version__
 from contexer.agents.base import AgentTurn
-from contexer.crew.reviewer import DEFAULT_COMMAND_TIMEOUT, CommandRun, ReviewNote
+from contexer.crew.reviewer import DEFAULT_COMMAND_TIMEOUT, DISPUTED, CommandRun, ReviewNote
 from contexer.crew.triage import TriageDecision
 from contexer.evidence.test_report import AgentUsage
 from contexer.gate.models import FlakyPolicy, JudgedPolicy, RunResult
@@ -106,6 +106,9 @@ class RunOutcome(BaseModel):
     started_at: str = ""
     diff: str = ""
     changed_files: list[str] = Field(default_factory=list)  # project-relative, baseline → what was left
+    # Those of them that the first snapshot did not hold: the run made them. A changed file that is not here was
+    # in the project before the run, in git or not (the hand-over asks before it publishes one that was not, #305).
+    created_files: list[str] = Field(default_factory=list)
     run_dir: str = ""
     contexer_version: str = __version__
     # Which loop drove the run. "classic" is what a run.json written before 0.5.0 holds (and what one without
@@ -126,6 +129,9 @@ class RunOutcome(BaseModel):
     # command that did not finish or could not be run, a coding turn that was stopped at its time limit.
     # Every check was still proven; these say what was not.
     caveats: list[str] = Field(default_factory=list)
+    # The sentence of the goal the review of a run that succeeded disputes (crew/reviewer.py: disputing_note); ''
+    # when none. A model's word: `terminal` and the exit code are the checks', and unchanged by it (#314).
+    disputed: str = ""
     # Files the app can load that no snapshot holds (node_modules packages, env files, local databases) and that
     # changed during a coding turn (checkpoint/outside.py). The checks may rest on them, and the pull request
     # leaves them out: the reason says so, and the pull request is a draft.
@@ -141,6 +147,11 @@ class RunOutcome(BaseModel):
     # Sentences the goal states in quotes that no approved check expects (contract/coverage.py). A run that
     # ends "every check proven" with any of these has not proven the whole goal, and its reason says so.
     unchecked: list[str] = Field(default_factory=list)
+    # What code flagged in the checks as they were approved (contract/lint.py: approval_flags): "[check id] flag"
+    # for one check, "across these checks, ..." for all of them. A flag never refuses an approval, and `--yes`
+    # reads none: a later reader sees here that the run was built against, say, two checks that cannot both
+    # pass (#312). Empty: nothing was flagged, or an older run.json.
+    approved_flags: list[str] = Field(default_factory=list)
     # Parts of the goal that were never checks, because nothing in the app shows them (contract/coverage.py:
     # hollow_checks). The reason of a run that ends "every check proven" says that these are not among them.
     unobservable: list[str] = Field(default_factory=list)
@@ -151,10 +162,31 @@ class RunOutcome(BaseModel):
     # not proven), and earlier checks it broke -> the attempt that broke each.
     stale: list[str] = Field(default_factory=list)
     regressions: dict[str, int] = Field(default_factory=dict)
+    # Earlier checks that fail in that state and could not be judged: the replay before the first turn did not
+    # run (`baseline["why"]`), so nothing says whether they passed before. Not counted, not repaired, not proven.
+    not_judged: list[str] = Field(default_factory=list)
     # Seconds of the run spent in each phase of the work: "baseline" (the earlier contracts, before the first
     # turn), "turns" (the coding agent), "replays" (the checks, in a browser) and "review". A phase that did
     # not happen is absent; what is left of `duration_seconds` is everything else. Empty in an older run.json.
     phases: dict[str, float] = Field(default_factory=dict)
+    # Seconds of a phase ("baseline", "replays") the checks spent waiting for the app's rate limit: the wait a
+    # 429 asked for, a check held for one, the pause learned from one (#302). Empty: no replay met a limit.
+    # `check_pace` is that learned pause between checks, in seconds; 0 when none was learned.
+    limit_waits: dict[str, float] = Field(default_factory=dict)
+    check_pace: float = 0.0
+    # Checks a rule doubted during the run, by their steps alone (graph/doubt.py): "contract/check" -> the fact.
+    # No coding turn was spent on one, and none was passed or dropped for it. Empty: none, or an older run.json.
+    doubted_checks: dict[str, str] = Field(default_factory=dict)
+
+    @property
+    def dispute_line(self) -> str:
+        """``Checks passed; the review disputes: «the sentence»`` for a run that succeeded and is disputed; '' otherwise."""
+        return f"{DISPUTED}: «{self.disputed}»" if self.terminal == "succeeded" and self.disputed else ""
+
+    @property
+    def records_read(self) -> int:
+        """The coding agent's tool calls, over every attempt, that named a path under Contexer's own records (#301)."""
+        return sum(a.agent.records_read for a in self.attempts)
 
     @property
     def exit_code(self) -> int:

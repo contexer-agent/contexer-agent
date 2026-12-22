@@ -37,12 +37,15 @@ Each criterion should carry an executable "check" that a headless browser runs a
 A check is {"steps": [<step>, ...], "expect": [<expectation>, ...]}.
 
 Locators (exactly one key; prefer the first ones because they do not depend on implementation details):
-  {"role": "button", "name": "Add to cart"}  ARIA role + accessible name (case-insensitive substring)
+  {"role": "button", "name": "Add to cart"}  ARIA role + accessible name (whole words of it, any case:
+                                             "Save A" is not "Unsave A"; an exact name wins)
   {"text": "Free shipping"}                  visible text
   {"label": "Email"}  or  {"placeholder": "Search"}
   {"test_id": "cart-count"}                  data-testid attribute; use it for state with no visible label
                                              (counters, result lists). The implementer will be told to add it.
   {"css": "body"}                            last resort; never invent class names
+A control that repeats on every item (a button in each card) is pressed, and read, inside its item: add
+"within", the one element it is in: {"role": "button", "name": "Save", "within": {"role": "article", "name": "Card 2"}}.
 
 Steps:
   {"action": "click" | "hover" | "check" | "uncheck", "target": <locator>}
@@ -106,13 +109,26 @@ Rules:
   instead: the text of the first and last items, a count, a sentence on the page. Such an expectation is flagged to
   the person who approves the checks.
 - Do not expect a field to hold what the check itself just typed or selected in it; expect what the app did with it.
+- Never expect what was already true before the steps ran (a text that is in the name of the button the check
+  presses, a heading the page had): expect what the steps changed. Such an expectation is flagged to the person
+  who approves the checks.
 - An option of a select is never visible: the list is closed, and the browser draws an open one outside the page. To
   say a select offers an option, count it: {"kind": "count", "target": {"role": "option", "name": "Company Z-A"}, "min": 1}.
   To say what choosing it does, select it by its label and expect what the page then shows. A "visible" expectation
   on an option is flagged to the person who approves the checks.
 - Cover the cases a careless implementation gets wrong, not only the happy path:
     counts and totals: act more than once (two different items, and the same item twice) and expect the exact result;
-    filters, tabs and toggles: switch to a state and back again, and expect the original state to return;
+    filters, tabs and toggles: switch one on and off again, and expect what it showed to be gone; and turn it on
+      with nothing that matches. Expectations are read after the last step, so a filter is proved by a check that
+      ends with it on: one item gone and one still there. While the filter is on, never act inside an item the
+      filter hides;
+    a change with a way back (hide and unhide, add and remove): check the change; the way back, read right after
+      the way back, before anything else is pressed; the change done to two items in one check; and that an item
+      the steps did not touch stayed as it was;
+    a state the goal says is kept (after a reload): check it after each kind of change: change it, open the page
+      again (goto), expect it; and change it, undo it, open the page again, expect the undone state;
+    a mark on one item (a "Hidden" badge): expect it inside that item, not anywhere on the page, where a button or
+      a heading may hold the word: {"kind": "count", "target": {"text": "Hidden"}, "within": {"role": "listitem", "name": "Card A"}, "min": 1};
     removing or editing one of several items: expect the others to stay and any counts or totals to update;
     forms: one check per rule with a value that breaks it, the valid path, and the error clearing after a fix;
     every interaction check also expects no uncaught exceptions, console errors or failed requests to the app ({"kind": "no_errors"}).
@@ -318,7 +334,7 @@ class GoalAnalyzer:
             "element, the same new locator. Something the goal adds, which is not on the page yet, keeps its name. "
             "If nothing on the page is what a step means, leave that check out. A program compares what you return "
             "with the check it replaces, runs it on the app, and keeps it only if more of its steps find their target.\n\n"
-            "Locators (exactly one key; \"name\" only together with \"role\"):\n"
+            "Locators (exactly one key; \"name\" only together with \"role\"; a \"within\" a target has stays, renamed if needed):\n"
             '  {"role": "button", "name": "Add to cart"}   {"text": "Free shipping"}   {"label": "Email"}\n'
             '  {"placeholder": "Search"}   {"test_id": "cart-count"}\n\n'
             "Respond ONLY with a JSON object:\n"
@@ -346,6 +362,59 @@ class GoalAnalyzer:
             if check is not None:
                 corrected.setdefault(str(item["id"]), check)
         return corrected
+
+    async def answer_flags(
+        self,
+        goal: str,
+        found: str,
+        ui_snapshot: str = "",
+        secrets: Sequence[str] = (),
+        origin: str = "",
+    ) -> list[tuple[str, str, Check]]:
+        """One more turn for what code read in the draft: the checks the model changes or adds, as id, description, check.
+
+        ``found`` is the round as ``contract/sendback.py: ask_text`` writes it: the expectations that cannot
+        fail and what no check does. What comes back is validated against the check language and is a
+        proposal: what of it is kept is decided by the caller in code (``contract/sendback.py: settle``).
+        Raises what the provider raises; a reply that is not the JSON asked for is ``[]``.
+        """
+        assert self.llm_provider is not None
+        page = untrusted("page", ui_snapshot)
+        ui_section = f"Current UI of the running application (ARIA roles and accessible names, test ids, placeholders):\n{page}\n\n" if page else ""
+        prompt = (
+            "You are a Senior QA Architect. You drafted browser checks for the goal below. A program read them before "
+            "a person sees them, and this is what it found. It is shown to the person as a flag unless your answer "
+            "takes it away.\n\n"
+            f"{UNTRUSTED_RULE}\n\n"
+            f"User Goal: {quoted_goal(goal, origin)}\n\n"
+            f"{ui_section}"
+            f"{found}\n\n"
+            f"{CHECK_DSL_GUIDE}\n"
+            "Respond ONLY with a JSON object:\n"
+            '{"checks": [{"id": "<the same id, or a new one>", "description": "<one line: what it proves>", '
+            '"check": {"steps": [...], "expect": [...]}}, ...]}'
+        )
+        prompt = Masker(secrets).text(prompt)
+        try:
+            response = await asyncio.wait_for(
+                self.llm_provider.generate(prompt=prompt, system_instruction="You are a QA architect. Return ONLY valid JSON."),
+                timeout=self.timeout,
+            )
+        except TimeoutError as exc:
+            raise TimeoutError(f"the model did not answer within {self.timeout:.0f}s") from exc
+        try:
+            data = parse_json_object(response.text, expect_key="checks")
+        except ValueError:
+            return []
+        answered: list[tuple[str, str, Check]] = []
+        listed = data.get("checks")
+        for item in listed if isinstance(listed, list) else []:
+            if not isinstance(item, dict) or not str(item.get("id") or "").strip():
+                continue
+            check = _parse_check(str(item["id"]), item.get("check"))
+            if check is not None:
+                answered.append((str(item["id"]).strip(), " ".join(str(item.get("description") or item["id"]).split()), check))
+        return answered
 
     def _dynamic_rule_analysis(self, goal: str) -> GoalAnalysis:
         """Rule-based criteria for when no LLM is available.

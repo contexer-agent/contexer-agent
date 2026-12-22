@@ -13,6 +13,7 @@ import textwrap
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 from typer.testing import CliRunner
 
 from contexer.cli import app as cli
@@ -181,9 +182,15 @@ def test_the_other_names_a_check_takes_are_taken_under_auth_too(tmp_path: Path) 
 
 
 def test_what_a_model_drafts_for_a_check_is_read_as_before() -> None:
-    """The strictness belongs to reading ``contexer.toml``. A model's extra field is still dropped, not an error."""
-    step = Step.model_validate({"action": "click", "target": {"role": "button", "why": "it is the only one"}, "note": "x"})
+    """The strictness belongs to reading ``contexer.toml``. A model's extra field is still dropped, not an error.
+
+    But for a target (#308): each of its keys says which element is meant, so one nobody reads is refused by
+    name wherever the target was written (``tests/test_scoped_target.py``).
+    """
+    step = Step.model_validate({"action": "click", "target": {"role": "button"}, "note": "x"})
     assert step.describe() == "click any button"
+    with pytest.raises(ValidationError, match='"why" is not a key of a target'):
+        Step.model_validate({"action": "click", "target": {"role": "button", "why": "it is the only one"}})
     assert Expectation.model_validate({"kind": "url", "contains": "/x", "confidence": 0.9}).contains == "/x"
 
 

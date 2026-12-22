@@ -25,6 +25,7 @@ from contexer.agents.base import AgentTurn, CodingAgentAdapter, Progress, Progre
 from contexer.agents.claude_code import agent_env
 from contexer.agents.lean import Lean, nothing_off
 from contexer.agents.opencode_lean import LEAN_TOOLS, asked_for, lean_config, mcp_server_names
+from contexer.agents.records import RECORD_PATHS, names_records
 from contexer.checkpoint.shadow import SECRET_FILES
 from contexer.opencode.adapter import OpenCodeAdapter
 from contexer.opencode.models import ExecutionStatus, OpenCodeExecutionResult, OpenCodePermission
@@ -241,6 +242,19 @@ SECRET_SHELL_PATTERNS = tuple(
 )
 
 
+# Contexer's own records (agents/records.py), refused to OpenCode (#301). What each permission is matched against
+# is the same page as above and, for the absolute paths, the tools themselves (1.4.3: tool/read.ts, tool/ls.ts,
+# tool/glob.ts, tool/bash.ts; util/wildcard.ts turns a backslash into a slash before it matches):
+# * `read`: the file's absolute path, and a folder's when the tool is given one. `list`: the folder's absolute path.
+# * `glob`: the glob pattern as the model wrote it (`.contexer/runs/**/*.jsonl`).
+# * `bash`: the text of each parsed command, so `cat .contexer/runs/x/trace.jsonl` and `ls .contexer/runs`.
+# What is left: `grep` is matched by its regular expression and not by the folder it searches, so the grep
+# tool pointed at the folder is not refused; nor is a command that names no such path (`cd .contexer && ls
+# runs`, a script that opens the file). Those are for the count the run keeps (graph/turn_events.py).
+RECORD_PATTERNS = tuple(f"*{path}*" for path in RECORD_PATHS)
+RECORD_TOOLS = ("list", "glob")
+
+
 def _with_denials(current: object, denied: tuple[str, ...], default: str | None = None) -> dict[str, str]:
     """A permission's rules with ``denied`` refused. The denials go last, because the last rule that matches wins.
 
@@ -304,7 +318,10 @@ def _for_a_run(given: Any) -> dict[str, Any]:
     if not decided and not isinstance(read, str) and "*" not in theirs:
         read = {**ENV_READ_RULES, **theirs}  # theirs after, so a file they allow by name stays allowed
     permission["read"] = _with_denials(read, SECRET_READ_PATTERNS)
-    permission["bash"] = _with_denials(permission.get("bash"), SECRET_SHELL_PATTERNS)
+    permission["read"] = _with_denials(permission["read"], RECORD_PATTERNS)
+    permission["bash"] = _with_denials(permission.get("bash"), (*SECRET_SHELL_PATTERNS, *RECORD_PATTERNS))
+    for name in RECORD_TOOLS:
+        permission[name] = _with_denials(permission.get(name), RECORD_PATTERNS)
     for name in ASKED_BY_DEFAULT:
         rules = permission.get(name)
         if decided or isinstance(rules, str):
@@ -319,8 +336,9 @@ def _for_a_run(given: Any) -> dict[str, Any]:
 
 
 def opencode_env(model: str | None = None, lean: Lean | None = None) -> dict[str, str]:
-    """The environment for `opencode serve`: the agent environment, plus rules that deny edits under .contexer/
-    and reading the project's secret files, and that refuse whatever OpenCode would ask a person.
+    """The environment for `opencode serve`: the agent environment, plus rules that deny edits under .contexer/,
+    reading the project's secret files and reading Contexer's own records (.contexer/runs, .contexer/shadow.git),
+    and that refuse whatever OpenCode would ask a person.
     ``model`` is the ``provider/model`` the turns will ask for: an Azure deployment is described to OpenCode
     here (:func:`_azure_provider`). ``lean`` names the tools and MCP servers the server goes without
     (agents/opencode_lean.py); the rules above are the same with it and without."""
@@ -379,6 +397,8 @@ def _azure_provider(model: str | None, env: dict[str, str]) -> dict[str, Any] | 
 
 
 _TARGET_KEYS = ("filePath", "path", "command", "pattern", "url")
+# The inputs that say where a call looks or what it runs: never what a file is given to hold.
+_WHERE_KEYS = ("filePath", "path", "command", "pattern")
 
 
 # OpenCode's tools that write a file.
@@ -569,7 +589,9 @@ class _ToolWatch:
         if tool in _EDIT_TOOLS:
             self.edited.update(name[:100] for name in (patched or [target]) if name)
         files = len(self.edited) or None
-        return Progress("tool", f"{tool} {target}".strip(), tool=tool, target=target, running=running, files=files)
+        # Where the call looks or what it runs, whole: the target above is cut to what a view shows.
+        records = names_records(*(str(params[key]) for key in _WHERE_KEYS if params.get(key)))
+        return Progress("tool", f"{tool} {target}".strip(), tool=tool, target=target, running=running, files=files, records=records)
 
     def _in_project(self, name: str) -> str:
         """``name`` as a path inside the project when it is one, as given otherwise."""

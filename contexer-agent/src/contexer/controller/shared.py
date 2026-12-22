@@ -50,10 +50,14 @@ def write_run_evidence(project: Path, outcome: RunOutcome, run: RunDir) -> None:
         agents=[AgentRow(**usage.model_dump()) for usage in outcome.agents],
         intent_id=outcome.intent_id,
         corrections=list(outcome.corrections),
-        review=[ReviewRow(**note.model_dump(exclude={"evidence", "proof"}), found_by=found_by(note)) for note in outcome.review],
+        review=[ReviewRow(**note.model_dump(exclude={"evidence", "proof", "check"}), found_by=found_by(note)) for note in outcome.review],
         commands=[CommandRow(**ran.model_dump(exclude={"name"})) for ran in outcome.commands],
         caveats=list(outcome.caveats),
+        disputed=outcome.disputed,
+        records_read=outcome.records_read,
         baseline_ran=outcome.baseline["ran"] if outcome.baseline else None,
+        baseline_why=str(outcome.baseline.get("why") or "") if outcome.baseline else "",
+        limit_waits=dict(outcome.limit_waits),
         attempts=[
             AttemptRow(
                 n=a.n,
@@ -183,11 +187,12 @@ def score(result: RunResult, target_id: str) -> int:
     """Verified target checks, minus double for every broken regression check.
 
     A check that was already failing before the run (``decision.stale``) costs nothing: the change did not break it.
+    Neither does one that fails with no baseline to judge it by (``decision.not_judged``, #304).
     """
     if result.decision.outcome == "error":
         return -(10**6)
     total = 0
-    stale = set(result.decision.stale)
+    stale = set(result.decision.set_aside)
     for outcome in result.contracts:
         is_target = outcome.contract.id == target_id
         for r in outcome.verification.criteria_results if outcome.verification else []:
@@ -204,7 +209,8 @@ def not_passed(result: RunResult, checks: Collection[str]) -> set[str]:
     """The checks (``contract/check``) held against an attempt: each of ``checks`` that did not pass in ``result``.
 
     Two kinds are not held against it. A check that was already failing before the run (``decision.stale``):
-    the change did not break it. And a check the app stopped, by its rate limit or by ending the session
+    the change did not break it; one that no baseline can judge (``decision.not_judged``) is treated the same.
+    And a check the app stopped, by its rate limit or by ending the session
     (``RunResult.not_checked``): it could not be checked, which says nothing about the code (#292).
 
     Everything else is: a check that ran and failed, a regression among them, and a check with no verdict
@@ -217,10 +223,41 @@ def not_passed(result: RunResult, checks: Collection[str]) -> set[str]:
         for r in outcome.verification.criteria_results if outcome.verification else []:
             if r.proven and r.verdict == "verified":
                 passed.add(f"{outcome.contract.id}/{r.criterion_id}")
-    return set(checks) - set(result.decision.stale) - passed - stopped
+    return set(checks) - set(result.decision.set_aside) - passed - stopped
 
 
-Kept = Literal["better", "neither", "worse"]
+def _passed(result: RunResult, checks: Collection[str]) -> set[str]:
+    """The checks of ``checks`` that a replay of ``result`` proved."""
+    return {
+        label
+        for outcome in result.contracts
+        for r in (outcome.verification.criteria_results if outcome.verification else [])
+        if r.proven and r.verdict == "verified" and (label := f"{outcome.contract.id}/{r.criterion_id}") in checks
+    }
+
+
+def expectations_met(result: RunResult, checks: Collection[str]) -> int:
+    """How many expectations of the run's checks held when ``result`` was replayed (#309).
+
+    Counted from what each check recorded (``CheckResult.outcomes``). An expectation that was not looked at
+    is not one that was met: nothing is counted after a step that could not act (there are no outcomes), for
+    a check the app stopped (a 429, signed out: what it saw says nothing of the code), or for a check that
+    was already failing before the run.
+    """
+    stale = set(result.decision.set_aside)
+    met = 0
+    for outcome in result.contracts:
+        for r in outcome.verification.criteria_results if outcome.verification else []:
+            label = f"{outcome.contract.id}/{r.criterion_id}"
+            if label not in checks or label in stale or not r.proven or r.limited or r.check_result is None:
+                continue
+            if r.check_result.blocked or r.check_result.failed_step:
+                continue
+            met += sum(1 for o in r.check_result.outcomes if o.passed)
+    return met
+
+
+Kept = Literal["better", "later", "neither", "worse"]
 
 
 def kept_over(result: RunResult, kept: RunResult, target_id: str, checks: Collection[str]) -> Kept:
@@ -231,11 +268,22 @@ def kept_over(result: RunResult, kept: RunResult, target_id: str, checks: Collec
        checked. Seen on a real app (#292): a repair fixed the one failing check, another check was rate
        limited in its replay, both attempts scored 19, and the run put the first one back.
     2. With as much, the higher :func:`score` wins (the number proven, less regressions).
-    3. On a full tie neither is better, and the earlier one stays (``neither``): a repair that proved
-       nothing more is what Triage may go back from (``rollback_and_retry`` is offered only while the kept
-       attempt is not the latest), and an attempt that fails another check instead is not preferred.
+    3. With as much, an attempt that no longer passes a check the kept one passed is not preferred, whatever
+       else it did: the earlier one stays (``neither``). This is the tie of #292, an attempt that fails
+       another check instead, and a pass that was proven is not given up for a count.
+    4. Otherwise the one that met more of what the checks expect wins (:func:`expectations_met`). Seen on a
+       live run (#309): attempt 1 found no card at all, attempts 2 and 3 missed 7 of 15 expectations in the
+       same three checks, the checks tied, and attempt 1 was kept. One that met fewer is ``neither``, not
+       ``worse``: the earlier one stays, and the turn is not undone on a count of expectations.
+    5. With as much met, the later attempt is kept (``later``) when it failed in another way: more work
+       went into it, and nothing that was seen speaks for the earlier one. When it failed in exactly the
+       same way (the same :func:`signatures`) the earlier one stays (``neither``): the repair changed
+       nothing a check saw, and it is what Triage may go back from (``rollback_and_retry`` is offered only
+       while the kept attempt is not the latest).
 
-    ``checks`` is every check of the run, as ``contract/check``.
+    ``better`` and ``later`` both make ``result`` the kept attempt; only ``better`` is progress (what the
+    switch to a second model waits for). ``worse`` puts the files back to the kept attempt; ``neither``
+    leaves them. ``checks`` is every check of the run, as ``contract/check``.
     """
     mine, theirs = not_passed(result, checks), not_passed(kept, checks)
     own = f"{target_id}/"
@@ -245,7 +293,12 @@ def kept_over(result: RunResult, kept: RunResult, target_id: str, checks: Collec
     new, old = score(result, target_id), score(kept, target_id)
     if new != old:
         return "better" if new > old else "worse"
-    return "neither"
+    if _passed(kept, checks) - _passed(result, checks):
+        return "neither"
+    met, met_before = expectations_met(result, checks), expectations_met(kept, checks)
+    if met != met_before:
+        return "better" if met > met_before else "neither"
+    return "neither" if signatures(result) == signatures(kept) else "later"
 
 
 def signatures(result: RunResult) -> set[str]:
@@ -255,7 +308,7 @@ def signatures(result: RunResult) -> set[str]:
     no failure that repeats, and nothing a repair is asked for.
     """
     sigs: set[str] = set()
-    stale = set(result.decision.stale)
+    stale = set(result.decision.set_aside)
     for outcome in result.contracts:
         for r in outcome.verification.criteria_results if outcome.verification else []:
             if not r.proven or r.verdict == "verified" or f"{outcome.contract.id}/{r.criterion_id}" in stale or r.limited:

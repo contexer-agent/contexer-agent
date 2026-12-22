@@ -31,6 +31,7 @@ from typing import Any
 
 from contexer.agents.base import AgentTurn, CodingAgentAdapter, Progress, ProgressFn, SessionTotals, TokenCounts, tell
 from contexer.agents.lean import Lean
+from contexer.agents.records import RECORD_PATHS, names_records
 from contexer.procutil import AGENT_SESSION_PREFIXES, AGENT_SESSION_VARS, REPOSITORY_TOKENS, ProcessTree, spawn_tree
 
 DEFAULT_ALLOWED_TOOLS = (
@@ -54,6 +55,23 @@ DEFAULT_ALLOWED_TOOLS = (
     "Bash(git status:*)",
     "Bash(git diff:*)",
 )
+# Contexer's own records (agents/records.py), refused to Claude Code. From its permissions page
+# (https://code.claude.com/docs/en/permissions, read 2026-12-19; the CLI here is 2.1.325):
+# * `Read(path)` as a deny rule is a gitignore pattern from the directory the turn runs in. It stops the Read
+#   tool, "best effort" Grep and Glob on that path, and in Bash the file commands Claude Code recognises
+#   (`cat`, `head`, `tail`, `sed`).
+# * `Bash(*text*)`: a `*` can stand anywhere in a Bash rule and matches any text, so these refuse every
+#   command whose text names the folder (`ls .contexer/runs`, `grep -r x .contexer/runs`); a deny rule is
+#   applied to each part of a compound command. The read-only commands (`ls`, `cat`, `grep`) otherwise run
+#   in the project without asking.
+# What is left, and the page says so: a rule matches the command as written, so a script that opens the
+# file, `cd .contexer && cat runs/...` and a search of the whole project that happens to reach the folder
+# are not refused. A Windows path written with backslashes in a Bash command is not matched by the Bash
+# rules either. Those are for the count the run keeps (graph/turn_events.py).
+RECORDS_DENIED = (
+    *(f"Read({path}/**)" for path in RECORD_PATHS),
+    *(f"Bash(*{path}*)" for path in RECORD_PATHS),
+)
 DENIED_TOOLS = (
     "Edit(.contexer/**)",
     "MultiEdit(.contexer/**)",
@@ -63,6 +81,7 @@ DENIED_TOOLS = (
     "Bash(git reset:*)",
     "Bash(git checkout:*)",
     "Bash(rm -rf:*)",
+    *RECORDS_DENIED,
 )
 
 # Variables a hosting Claude Code session sets for its own plumbing. A coding
@@ -74,6 +93,8 @@ _PARENT_SESSION_VARS = AGENT_SESSION_VARS
 _REPOSITORY_TOKENS = REPOSITORY_TOKENS
 
 _EDIT_TOOLS = {"Edit", "MultiEdit", "Write", "NotebookEdit"}
+# The inputs of a tool call that say where it looks or what it runs.
+_WHERE_KEYS = ("file_path", "path", "command", "pattern", "glob", "notebook_path")
 
 # What a lean turn goes without (agents/lean.py): skills, sub-agents, the to-do list in both its forms, and
 # fetching a page. A bare tool name in --disallowedTools removes the tool from the model's context (the CLI
@@ -314,7 +335,10 @@ def _handle_event(event: dict[str, Any], state: _StreamState, on_progress: Progr
                     state.running.add(call_id)
                 line = f"{name} {str(target)[:400]}" if target else name
                 edited = len(set(state.files)) or None
-                tell(on_progress, Progress("tool", line, tool=name, target=str(target or "")[:400], running=bool(call_id), files=edited))
+                # Where the call looks, whole: never what a file is given to hold (a .gitignore may name the folder).
+                records = names_records(*(str(params[key]) for key in _WHERE_KEYS if params.get(key)))
+                call = Progress("tool", line, tool=name, target=str(target or "")[:400], running=bool(call_id), files=edited, records=records)
+                tell(on_progress, call)
             elif block.get("type") == "text" and block.get("text"):
                 state.last_text = str(block["text"])
                 tell(on_progress, Progress("message", state.last_text))

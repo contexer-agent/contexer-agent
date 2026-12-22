@@ -49,6 +49,7 @@ NOT_ABOUT_THE_ANSWER = {
     (triage, "DEFAULT_MAX_STEPS"),
     (triage, "MAX_ASKS"),  # how often a run may ask its user: a rule of `legal_moves`, not a cut
     (triage, "_MAX_FINDINGS_CHARS"),  # the failures Triage is shown
+    (triage, "_MAX_KNOWN_NAMES"),  # the changed files and check names Triage is shown (#304)
 }
 
 

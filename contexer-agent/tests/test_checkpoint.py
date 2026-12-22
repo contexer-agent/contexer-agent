@@ -25,6 +25,8 @@ def test_restore_reverts_edits_deletions_and_new_files(tmp_path: Path) -> None:
     _write(tmp_path, "src/new.js", "export {}\n")
     bad = shadow.snapshot("run/1")
     assert sorted(shadow.changed_paths(good, bad)) == ["index.html", "src/app.js", "src/new.js"]
+    # Of those, what the first snapshot did not hold: a file that was there and was edited or deleted is not one (#305).
+    assert shadow.created_paths(good, bad) == ["src/new.js"]
 
     shadow.restore(good)
     assert (tmp_path / "src" / "app.js").read_text(encoding="utf-8") == "let a = 1;\n"

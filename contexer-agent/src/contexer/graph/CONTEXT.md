@@ -11,14 +11,15 @@ every node. Group: Runs (`docs/decisions/0004-where-code-lives.md`).
 | `build.py` | `build_graph()`: the nodes, the edges from `routing.py` and the checkpointer; `step_limit` |
 | `nodes.py` | `make_nodes()`: the nodes. Each does one thing and returns what it changed |
 | `routing.py` | Every edge, as a pure function of the state, and `settle` |
-| `facts.py` | Read-only questions about the state and results (`escalation_due`, `baseline_checks`) |
+| `facts.py` | Read-only questions about the state and results (`escalation_due`) |
 | `endings.py` | A run that does not reach its own end: `stopped_outcome`, `crashed_outcome` |
 | `state.py` | `LoopState`: plain data, kept in the checkpoint |
 | `context.py` | `RunContext`: the live objects (browser, dev server, agent, models) a checkpoint cannot hold |
-| `turn_events.py` | `TurnEvents`: a coding turn as events; a line when the agent says nothing |
+| `turn_events.py` | `TurnEvents`: a coding turn as events; a line when it says nothing |
 | `cut_off.py` | A cut-off coding turn: `turn.json` (its session), and continuing it on a resume |
 | `baseline_reuse.py` | An unchanged commit's baseline: only its passes are reused |
-| `resume_point.py` | `resume_point()`: where a resume would continue from, for `contexer runs show` |
+| `resume_point.py` | `resume_point()`: where a resume continues from, for `contexer runs show` |
+| `doubt.py` | A check a rule doubts gets no repair; the coding agent's doubt is shown |
 
 ## Inputs
 
@@ -28,7 +29,7 @@ every node. Group: Runs (`docs/decisions/0004-where-code-lives.md`).
 ## Outputs
 
 - `cli/` (`run`, the issue flow) and `bench/` start a run through `GraphController`. It returns a
-  `RunOutcome` and writes `run.json`, the report and the evidence.
+  `RunOutcome` and writes `run.json` and the report.
 
 ## Rules
 
@@ -36,15 +37,15 @@ every node. Group: Runs (`docs/decisions/0004-where-code-lives.md`).
 - Edges are pure: no model, no file, no clock. A terminal outcome goes to `finalize` and nowhere else.
 - `finalize` is the only node that ends a run, and it re-checks `succeeded`: that comes from the gate, never
   from a model or the coding agent.
-- A node may run again from its start after a resume: it writes to the state only by returning.
+- A node may run again after a resume: it writes to the state only by returning.
 - A resume leaves the files where the next node expects them. Only `coder_turn` brings a cut-off turn's files
-  back, and the tamper guard looks at them first; any doubt means the turn starts again, and a line says so.
+  back, and the tamper guard looks at them first; in any doubt the turn starts again, and says so.
 - Every replay reads `contexer.toml` as the guard keeps it (`RunContext.config`), never from the disk; a change
   `finalize` finds ends the run as `tampered`.
 - A check the app stopped (429, signed out) is no regression, gets no repair (`facts.py: only_not_checked`), and
   is replayed once before a run ends on it.
 - State is plain data. A live object goes in `RunContext`.
-- Past about 600 lines a file is split along its tests' seam (decision 0004, rule 3).
+- Past about 600 lines a file is split along its tests' seam (decision 0004).
 
 ## Tests
 
@@ -52,4 +53,4 @@ every node. Group: Runs (`docs/decisions/0004-where-code-lives.md`).
 `tests/test_graph_resume.py`, `tests/test_resume_cut_off_turn.py`, `tests/test_resume_record.py`, `tests/test_graph_review.py`,
 `tests/test_turn_events.py`, `tests/test_run_stop.py`, `tests/test_repair_session.py`,
 `tests/test_diagnose_replay.py`, `tests/test_late_config_change.py`, `tests/test_baseline_reuse.py`,
-`tests/test_commands_before.py`, `tests/test_check_never_seen.py`, `tests/test_kept_attempt.py`. Reference: `docs/architecture.md` (the graph), `docs/agentic/architecture.md`.
+`tests/test_commands_before.py`, `tests/test_check_never_seen.py`, `tests/test_kept_attempt.py`, `tests/test_check_doubted.py`. Reference: `docs/architecture.md`.

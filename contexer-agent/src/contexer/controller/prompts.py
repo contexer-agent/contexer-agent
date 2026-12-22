@@ -8,12 +8,13 @@ sees the same definition of done.
 from __future__ import annotations
 
 import re
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 
 from contexer.contract import Contract
 from contexer.crew.transcript import Masker
 from contexer.crew.untrusted import quoted_goal, untrusted
 from contexer.gate.models import RunResult
+from contexer.verification.checks import DEV_SERVER_TIMEOUT_SCALE, EXPECT_TIMEOUT
 from contexer.verification.models import CriterionResult, VerificationResult, format_contract
 from contexer.workflow.inspector import RepositoryContext
 
@@ -25,11 +26,32 @@ Rules:
 - Contexer runs the browser checks itself. Do not install Playwright or browsers, and do not write or run
   end-to-end tests for these checks: that only costs time.
 - Do not modify anything under .contexer/ — the approved contract lives there and edits to it refute the run.
+- Do not read .contexer/runs or .contexer/shadow.git (Contexer's own records). It is refused or reported, and
+  nothing there helps: what the checks do is all in this prompt.
 - Do not read or print files that hold secrets (.env, .dev.vars and the like). You do not need the test account:
   Contexer signs in and checks the app itself.
 - Do not commit, push, or rewrite git history.
 - The app must load and run without uncaught exceptions or console errors.
 - When you are done, reply with a short summary of what you changed and why."""
+
+# What a coding agent went looking for in the run's own records (#301): said here, in a few lines, with the
+# numbers the replay uses (verification/checks.py, verification/runner.py: `_run_one`).
+HOW_CHECKED = f"""\
+How Contexer checks the work:
+- Each check runs in a new browser context (1280x800, nothing kept from another check), signed in with the
+  project's test account when it has one.
+- An 'expect:' is retried for up to {EXPECT_TIMEOUT:g} s ({EXPECT_TIMEOUT * DEV_SERVER_TIMEOUT_SCALE:g} s on a dev server Contexer started)."""
+# The start command as the prompt quotes it: one line, and no longer than this.
+_MAX_START_CHARS = 160
+
+
+def how_checked(start: str = "") -> str:
+    """``HOW_CHECKED`` and how the app is started. ``start`` is ``[app] start`` of contexer.toml; '' when the
+    project has none, or the person runs the app (``--url``)."""
+    command = " ".join(start.replace("`", "'").split())[:_MAX_START_CHARS]
+    how = f"with `{command}`" if command else "itself ([app] start of contexer.toml, else the project's dev script)"
+    return f"{HOW_CHECKED}\n- Contexer starts the app {how}: from a dev server a development build, not a production build."
+
 
 # The app under test wrote what follows the rule: the coding agent built it, and it may show text from anywhere.
 OBSERVED_RULE = (
@@ -51,9 +73,12 @@ _LOG_TROUBLE = re.compile(
 )
 
 
-def implement_prompt(contract: Contract, repo: RepositoryContext | None, others: list[Contract], *, passing: Collection[str] = ()) -> str:
+def implement_prompt(
+    contract: Contract, repo: RepositoryContext | None, others: list[Contract], *, passing: Collection[str] = (), start: str = ""
+) -> str:
     """The job. ``passing`` are checks of the contract (their ids) that pass on the code as it is: a repair
-    in a fresh session spells out only the others, and names these where it lists what must keep working."""
+    in a fresh session spells out only the others, and names these where it lists what must keep working.
+    ``start`` is the command the app is started with, where the project names one (``how_checked``)."""
     criteria = [c for c in contract.criteria if c.id not in passing] or contract.criteria
     left_out = len(contract.criteria) - len(criteria)
     heading = "Acceptance checks (the approved contract; each 'do:' step and 'expect:' line is executed verbatim):"
@@ -76,6 +101,7 @@ def implement_prompt(contract: Contract, repo: RepositoryContext | None, others:
         )
     if repo is not None:
         parts.append("Project:\n" + repo.format_summary())
+    parts.append(how_checked(start))
     parts.append(RULES)
     return "\n\n".join(parts)
 
@@ -108,12 +134,16 @@ def repair_prompt(
     others: list[Contract] | None = None,
     brief: str = "",
     tried: str = "",
+    start: str = "",
+    doubted: Mapping[str, str] | None = None,
 ) -> str:
     """What a repair turn is told: the checks that do not pass with what the browser saw, and the names of
     the ones that do. A continued session has the job already and is not told it again. A fresh one is, with
     only the checks that do not pass spelled out (issue 241, step 6), and with ``tried``: what the earlier
     attempts worked from and what came of it (``crew/diagnoser.py: tried_for_fresh_session``), which only
-    the session that made them remembers (issue 250)."""
+    the session that made them remembers (issue 250). ``doubted`` are failures a rule set aside
+    (``graph/doubt.py``), by ``contract/check``: they are named and not shown, and nothing is asked for them."""
+    doubted = doubted or {}
     parts: list[str] = []
     if fresh_session:
         # A fresh session has no memory of the earlier turns: restate the job. ``brief`` is the Planner's, for
@@ -121,7 +151,7 @@ def repair_prompt(
         passing_here = {
             r.criterion_id for o in result.contracts if o.contract.id == contract.id for r in _results(o.verification) if r.verdict == "verified"
         }
-        parts.append(with_brief(implement_prompt(contract, None, others or [], passing=passing_here), brief))
+        parts.append(with_brief(implement_prompt(contract, None, others or [], passing=passing_here, start=start), brief))
         if tried.strip():
             parts.append("Earlier attempts did not pass. " + tried.strip())
             parts.append("Here is what Contexer observed on the current code.")
@@ -137,7 +167,8 @@ def repair_prompt(
     elif result.decision.outcome == "error":
         # The app started but nothing could be checked, e.g. the sign-in flow broke.
         parts.append("No check could run:\n" + untrusted("browser", "\n".join(result.decision.reasons)))
-    failing = _failing(result)
+    failing = [(cid, r) for cid, r in _failing(result) if f"{cid}/{r.criterion_id}" not in doubted]
+    repeated = [label for label in repeated if label not in doubted]
     # What several checks saw alike (one exception on every page, the same page with the button missing) is
     # said under the first of them, and the others point at it.
     said: dict[str, str] = {}
@@ -157,6 +188,13 @@ def repair_prompt(
     if failing:
         observed = "\n\n".join(_bundle(cid, r, said) for cid, r in failing)
         parts.append(f"{len(failing)} check(s) did not pass:\n\n" + untrusted("browser", observed))
+    if doubted:
+        # Seen live: told of a check no correct page passes, a coding agent removed the filter the goal asked for (#312).
+        parts.append(
+            f"{len(doubted)} more check(s) did not pass and are not shown: {', '.join(doubted)}. A program compared the "
+            "checks' steps and found that no correct page may be able to pass them, so a person will decide about them. "
+            "Change nothing to make them pass, and do not remove or weaken behaviour the goal asks for."
+        )
     limited = not_checked_note(result)
     if limited:
         parts.append(limited)
@@ -189,12 +227,12 @@ def failure_report(result: RunResult) -> str:
     return "\n\n".join([*(_bundle(cid, r, said) for cid, r in _failing(result)), *([limited] if limited else [])])
 
 
-def restated_prompt(contract: Contract, others: list[Contract], correction: str) -> str:
+def restated_prompt(contract: Contract, others: list[Contract], correction: str, *, start: str = "") -> str:
     """The whole job again, after the person changed what done means in the middle of a run."""
     return "\n\n".join(
         [
             f"The person you are working for corrected the goal while you were working on it:\n{correction.strip()}",
-            implement_prompt(contract, None, others),
+            implement_prompt(contract, None, others, start=start),
             "The project already holds earlier work on this goal. Keep what still fits, and change what the "
             "correction and the checks above require.",
         ]
@@ -223,7 +261,7 @@ def _results(verification: VerificationResult | None) -> list[CriterionResult]:
 
 def _failing(result: RunResult) -> list[tuple[str, CriterionResult]]:
     out: list[tuple[str, CriterionResult]] = []
-    stale = set(result.decision.stale)  # already failing before the run: not this change's to repair
+    stale = set(result.decision.set_aside)  # failing before the run, or not judged (no baseline): not this change's to repair
     for outcome in result.contracts:
         for r in _results(outcome.verification):
             if r.proven and r.verdict != "verified" and f"{outcome.contract.id}/{r.criterion_id}" not in stale and not r.limited:

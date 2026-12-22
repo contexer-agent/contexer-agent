@@ -74,137 +74,55 @@ refused, and `--resume --pr` asks for the checks to be approved again.
 
 ### Added
 
-- **`[checks] pause`**: seconds to wait between checks (0 to 60, default 0), for an app that limits requests
-  per user. Messages about a rate-limited check name it (#283).
-- **A check can say a list is in order, and that something appears a number of times in each item (#279).**
-  `{"kind": "order", "target": ..., "by": "text" | "number" | "date", "direction": "ascending" | "descending"}`
-  compares the text (or, with `attribute`, one attribute) of every visible element the target matches.
-  `"within"` on a `count` takes the count inside every element it matches. Neither passes on nothing: an order
-  of fewer than two items fails, and so does a count inside items the page does not have. A failure names the
-  first pair out of order, or the items with the wrong count.
-- **A drafted expectation that a coding agent passes by writing an attribute is flagged (#278).** A `data-*`
-  attribute whose expected value only states a verdict (`data-company-order-valid="true"`) is flagged when
-  neither the goal nor any page the draft read has it. A read-back of what a check's own step typed or
-  selected is flagged even beside other expectations. The page a draft is given now lists the names of its
-  `data-*` attributes, and the drafting prompts say not to invent one that states the result.
-- **Drafting reads the page a goal names in words, and says which pages it read (#256).** Beside the first
-  page and the paths a goal names, Contexer reads the page behind a link whose whole name is in the goal ("the
-  opportunities page" follows the link "Opportunities"). Code picks the link, not a model: same origin, a GET,
-  never a link that signs out or deletes, at most three pages. `contexer contract draft` and the approval of
-  `contexer run` print "Drafted from: ..." above the checks, or that they were drafted from the goal alone.
-  Content that only appears after an action (a search) is still not seen.
-- **A check that passes whatever the code does is flagged (#258).** Code reads each check for three shapes: it
-  only reads back what its own step typed or selected; its steps put a control back and only that control is
-  read; it expects only `no_errors`. A `flag:` line is shown in `contexer contract draft`, in the approval of
-  `contexer run` and in `contexer contract approve`. It does not block.
-- **Checks drafted without seeing the app are asked about twice (#267).** The approval says so first, and
-  `--yes` records the approval as not reviewed and drafted without the app; a pull request is held as a draft.
-- **A check that does not find its target names the closest elements the page has (#257)**: same role; a
-  placeholder, label, test id or visible text matching the name; or "nothing on the page is close". It is in
-  the evidence, the draft's replay before approval, `contexer runs show` and the repair prompt, capped and
-  masked like other evidence.
-- **`[[app.services]]`: Contexer starts the other processes an app needs (#264).** Each has a `name`, a `start`
-  command, an optional `cwd`, `env`, and a `port` or `ready_url` with a `ready_timeout`. Services start before
-  the app and stop after it on every way out, each as its own process tree, with a masked
-  `service-<name>.log` in the run folder. One that does not get ready ends `contexer run` before any coding
-  turn. `contexer doctor` lists them; `contexer doctor --start` starts everything once and loads the first page.
-- **`[checks.routes]`: requests the browser makes are answered from fixture files (#265).** A route is a host,
-  a path of the app's own API, or an address with stars; its fixture is a JSON file with `status`, `headers`
-  and `body`. A check a route answered is marked stubbed wherever the result is shown: it proves the app
-  against the fixture, not the live service. Calls the app's own server makes are not stubbed. There is no
-  `contexer record` yet.
-- **A `Time` line at the end of a run and in `contexer runs show`**, and `phases` in `run.json`: baseline,
-  coding turns, replays, review (#261).
-- **`[gate] flaky = "pass" | "fail"`** says whether a check that failed once and then passed counts.
-- **The live view of `contexer run` says who is working (#233).** There is one lane for each of the three that
-  take part, always in the same place: `contexer` (guides and checks, never edits your code; when one of its
-  own agents works, its name, its model and "reads only"), the coding agent by its own name and model (its
-  tool calls are listed under it), and `chromium`. The header says the split before anything starts. With
-  `--plain` and `--verbose` a tool call carries the agent's name (`opencode > Edit src/app.js`). Events have an
-  `actor` (`contexer`, `coder`, `chromium`); no field was removed.
-- **A replay is shown check by check, with the browser that runs it (#234).** New events `browser` (name,
-  version, headless or not, address), `check-start` and `check-done`. The view marks each check as it ends and
-  draws a bar; a line that stays says `Chromium 131.0.6778.33 (headless) replays 7 checks at
-  http://127.0.0.1:5173`. `result.json`, the report and `contexer verify` name the browser and its version.
-  `--headed` on `run`, `verify` and `replay` opens the browser's window.
-- **`--attempts N` and `[agent] max_attempts` (#235).** The most attempts a run may take, the first build
-  included; the default is 3. `--rounds` and `max_repair_rounds` still work and mean the same limit less one.
-  Both forms at once are refused before anything starts. The header says `up to 3 attempts (1 build, then up
-  to 2 repairs)`.
-- **A mascot, and a name on every clock (#232).** In a terminal the block has a small face that follows the
-  run (watching, reading, proving, asleep when the model is silent, passed, failed) and every clock says what
-  it counts: `this step`, `this turn`, `this call`, `this replay`, `run`. Not drawn in a log, a pipe, `--plain`
-  or `--json`.
-- **Inside a coding agent, a replay says what it is doing (#237).** `contexer_verify` sends MCP progress
-  notifications to a client that asks for them: that the replay begins and how many checks it has, the app's
-  address, the browser and its version, then each check as it ends. A client that sends no progress token gets
-  what it got before. In OpenCode the plugin first shows one line without starting the model (`Contexer is
-  replaying 7 approved checks in Chromium`), once for each replay; run `contexer init --agent opencode` again to
-  bring the plugin up to date. Claude Code and Codex read a hook's output only when it ends, so nothing can be
-  said to them before the answer. The verdict an agent reads names the browser and its version.
-- **`[hook] max_blocks` in `contexer.toml` (#237).** How many times in a row the stop hook keeps an agent
-  working while a check fails; the default is 3, and 0 only reports. `--max-blocks` on the command wins.
-- **`contexer run --resume` continues a coding turn that was cut off (#238).** Each adapter says its session as
-  soon as it has one, and the run keeps it in `turn.json` beside the checkpoint while the turn runs. On a
-  resume the turn's files are put back, the tamper guard looks at them, and the agent is told in the same
-  session, in one sentence, that it was interrupted and should finish. The turn starts again from the last
-  finished step, and a line says why, when the session is gone or the agent opens another one, when files were
-  changed after the stop, when another `--agent` is used, or when the unfinished work had changed what defines
-  done. `contexer runs show RUN` says where a stopped run would continue from. Tried live with OpenCode after
-  Ctrl+C, after a killed process, with the session deleted, and with a second stop in the continued turn; not
-  yet with Claude Code or Codex.
-- **In OpenCode, a replay that passes is said in the session (#237).** The line that a replay began was never
-  followed by anything on a pass. The stop hook now ends with one line, shown without starting the model:
-  `Contexer: all 7 approved checks passed in Chromium 151.0.7922.34 (headless)`, with the report. Claude Code
-  and Codex are told nothing on a pass, as before. OpenCode 1.4.3 sends no progress token with a tool call, so
-  `contexer_verify` reports no progress there; the docs say so.
-- **A repair continues the coding agent's session or starts a fresh one by what the session costs (#241).** A
-  fresh session is started when the session's history is more than 3 times its first request, or when the
-  provider's cache is cold (300 seconds without a call, or a turn that read nothing from one) and the history
-  is larger than that request; a history under 20,000 tokens is never dropped. The numbers are named constants
-  in `crew/session_cost.py` and first guesses from one measurement; `docs/production/cost.md` says how to
-  measure them. The choice is a `strategy` line with its numbers. Triage can still start fresh where the rule
-  would continue, and cannot continue a session the rule dropped. With an agent that does not report its model
-  calls one by one (Codex) nothing changes. Not yet tried with a live agent.
-- `run.json` keeps each coding turn's first and last model call on their own (`attempts[].agent.first_call`,
-  `last_call`), the input of its largest single call (`largest_call`, cached tokens included), and
-  `attempts[].idle_seconds`, how long the session had waited when the turn continued it. All are null where an
-  agent does not say them, and absent from older files.
-- **A fixed sample to measure a change to the tokens with (#241).** `contexer bench --suite repair --sample N
-  --rows FILE` writes one row per run: checks proven of all replayed, attempts, and for the coding agent and
-  each of Contexer's own agents the model calls, input, cached input, output and the largest single call.
-  `--label NAME` names what was measured; `--lean` runs the sample with lean coding turns. `contexer runs row
-  RUN` gives the same row for any run, so one on a real repository goes in the same file. `contexer runs
-  compare BEFORE AFTER` prints before, after and the difference, and exits 1 when a case proved fewer checks,
-  its checks were not recorded, or the two replayed different checks: that is never called a saving. A cell
-  that was not recorded is empty, never 0.
-- **A coding turn's tokens are said by what they are paid as (#241).** Not one figure but `56.5k tokens in,
-  108.0k more from cache, 1.0k out, 6 model calls`: a turn that read `165.6k tokens` was 56.5k sent fresh, 108k
-  read from the cache and 1k written. The line is under the coding agent's counts in the run view and under
-  the turn's line that stays; the summary has it for all coding turns (`Coding agent`), `contexer runs show`
-  for each attempt, and `contexer runs --stats` added up. `run.json` has `attempts[].agent.usage` with `input`,
-  `cache_read`, `cache_write`, `output` and `calls`, and the agent events carry the same. A part an agent does
-  not report is left out: Codex does not say its model calls.
-- **A lean coding turn, on request (#241).** `contexer run --lean` (also `issue build`), or `[agent] lean =
-  true`, starts the coding agent for that run without what its turn cannot use: MCP servers, and its tools for
-  skills, to-do lists, sub-agents and web fetching, whose descriptions are otherwise sent with every model
-  call. Measured with OpenCode 1.4.3 on one small task: 137.9k tokens without it, 34.9k with it, the same 7
-  checks proven. OpenCode: through the configuration Contexer starts its server with; `[agent] keep_mcp =
-  ["name"]` keeps servers. Claude Code: `--strict-mcp-config`, `--disable-slash-commands` and more
-  `--disallowedTools`; it keeps every server when `keep_mcp` is set. Codex: nothing yet. The header has a
-  `Lean` row and the `run-start` event a `lean` field. The set is decided once and a resumed run keeps it; the
-  rules that protect `.contexer/` and secret files are unchanged. Off by default until it is measured on more
-  than one task.
-- `contexer bench --suite agent --agent NAME` runs one of Contexer's own agents alone on fixed cases, with no
-  run loop, and code scores each answer from 0 to 1 (#247). It takes `--repeats`, `--case`, `--sample`,
-  `--out` and `--compare`, and reports the score, the model calls and the tokens per case and the share of
-  runs with a full score as a rate with its interval. Suites: `triage`, `intent` and `diagnoser` (#250: the 46
-  seeded bugs and one stopped server per app, scored on the seeded file, a quote near the seeded change, and
-  no cause in the code when the server was stopped). Not yet run on the default model.
-- `bench --suite reviewer` reports planted issues flagged at their line, notes on the clean diffs at every
-  severity, and how many notes the model handed in, code kept, had their quote found and lowered (#248).
+- **A review note that disputes the goal is put to the browser.** One check is drafted from the note, validated
+  against the approved checks and replayed once on the delivered code. Refuted, it starts the review repair or
+  ends the run needs human (exit 2) and shows the check; passing, the note is shown as answered. Kept in
+  `review-check.json`, never in the contract; off with `[review] prove_notes = false` (#314, #262).
+- **A check no correct page can pass gets no coding turn.** When a failing step acts inside an item an "… only"
+  filter just hid, or a sibling check expects hidden, the failure is kept out of the repair prompt, the
+  Diagnoser's lead for it is dropped, and the run ends needs human naming the fact (#250, #312).
+- **The coding agent's doubt about a check is shown beside the result**, on a success too; it never changes the
+  verdict. The Diagnoser is shown the sibling checks and those facts (#250).
+- **`run.json` records `approved_flags`**: what was still flagged when the checks were approved (#312).
+- **The hand-over names the files the checks need that are not in git.** `[checks.routes]` fixtures and
+  `[auth]` upload files that `contexer.toml` points at are named in the note and the pull request (#310).
+- **The Diagnoser can say a check may be wrong.** It is shown to the person and to the coding agent, and the
+  run stops after one more identical failure. It never passes a run or drops a check (#250).
+- **What the drafted checks leave out together is flagged.** Undo then reload, a toggle turned off again, an
+  action on two items, and the empty state; and a bare `visible` text of the goal that another name on the
+  page holds, with the `count … within` form that scopes it to one item (#299).
+
+- **A check's name is flagged when it cannot tell two controls apart, or cannot fail.** A `flag:` for a role's
+  name that is whole words of another name the contract uses (#298), and for a `visible` text that is in the
+  name of what the same check presses or also expects, so it held before the steps ran (#299).
+- **The coding agent is kept out of Contexer's records.** OpenCode and Claude Code are started with reads of
+  `.contexer/runs` and `.contexer/shadow.git` denied; for every agent a run counts the tool calls that named
+  them and says so in its summary, report and `end` event (`records_read`). Codex is counted only (#301).
+- **A run says what it waited for the app's rate limit.** The `Time` line, `runs show` and the report say how
+  much of the baseline and replays was waiting for the app's rate limit, with a hint to set `[checks] pause`;
+  `run.json` has `limit_waits`. A pause learned from a 429 is in the code and off: on a real app it made the
+  replays slower and a 429 still came in each (#302).
 
 ### Changed
+
+- **A run whose checks passed while its review disputes a goal sentence says so first.** "Checks passed; the
+  review disputes: ..." in the summary, the report, `run.json`, `result.json`, the `--json` end event and the
+  first line of the pull request. The exit code is unchanged: only a check that ran is proof (#314).
+- **`run --pr` pushes nothing when none of the goal's own checks passed.** With `--yes`, `--json` or no
+  terminal the commit stays on the local branch and the note gives the push command; at a terminal it asks.
+  `--draft-anyway` opens the draft regardless. The issue workflow is unchanged (#310).
+- **A draft for a run that did not succeed says so in its title.** `[2 of 3 checks failing] …`, then one
+  sentence; the failure text is folded (#310).
+- **An expectation that cannot fail, and each gap, go back to the drafting model once.** Code decides what of
+  its answer is kept; flags still never refuse an approval (#299).
+- **Triage and the Diagnoser are told what code knows of the change**: whether a baseline ran, whose check
+  fails and which files the change touched. The run view says "broke" only of a regression (#304).
+
+- **The drafting prompts ask for more than the happy path**: the way back, an untouched neighbour, persistence
+  after each kind of change, a filter under changing and empty state, and a check or question for every
+  assumption (#299).
+- **The coding agent's prompt says how its work is checked**: how a check is replayed, how long an `expect:` is
+  retried and how the app is started (#301).
 
 - **`contexer verify` and `contexer replay`: a check that failed while the app's own server answered 429, and
   was limited again when replayed alone, is unverified (needs action, exit 2).** It was a fail (exit 1) when
@@ -276,6 +194,52 @@ refused, and `--resume --pr` asks for the checks to be approved again.
   what the agent said is `opencode: "..."`. A script that matched the bare line needs the prefix.
 
 ### Fixed
+
+- **Two drafted checks that cannot both pass, and a step inside an item a filter hides, are flagged before
+  approval** and sent back to the drafting model once. In a live run such a check made the repairs remove a
+  correct filter, and the run reported success (#312).
+- **A filter no check reads while it is on, and a Cancel no check presses after typing, are flagged as gaps.**
+  "Mark applied" / "Undo applied" is recognised as an undo pair from the contract's own names (#312, #299).
+- **A review note that quotes a behaviour drafted from the goal is no longer lowered to medium** (#314).
+- **A failure that repeats is counted for each check on its own**, and a run ending at its attempt limit names
+  a check that failed identically twice (#250).
+- **A target may say what it is inside.** `"within"` in a step's or an expectation's target names one
+  element, and the target is found in it; the approved line says `click button "Mark applied" in article
+  "Card 2"`. A scope that is missing, or matches several elements, fails saying so (#308).
+- **A scope named by its text is found when its words sit in neighbouring elements.** A list item that
+  reads "A First message" from `<strong>A</strong><span>First message</span>` was "not on the page", and half
+  the checks of two live runs could not be checked (#313).
+- **A key of a target the check language does not have is refused by name, in a draft as in a file.** It was
+  dropped silently, so an approved check could press another element than the one drafted (#308).
+- **A run keeps the attempt that met more of what the checks expect, and quotes that attempt's failures.** On
+  a tie of checks and score: more expectations met, then the later attempt, unless a pass would be lost or the
+  failure is identical. The reason, the commit message and the pull request say "attempt 2 of 3 kept" (#309).
+- **The same failure three times in a row ends the repairs.** Needs human, with the expectation named;
+  unchanged at the default of 3 attempts (#309, #250).
+- **A count of a text no longer counts a control whose label only contains it.** `at most 0 × text "Applied"`
+  could not pass beside a "Mark applied" button, and a live run spent three coding turns on checks no page
+  could satisfy. A control called exactly that, and text outside a control, count as before (#307).
+
+- **A baseline that cannot run no longer makes old failing checks the coding agent's job (#304).** The replay
+  of earlier contracts before the first turn signs in up to 3 times, with the dev-server time limits, and says
+  why when it still cannot run. Then an earlier check that fails is "not judged": not counted against the
+  change, never sent to a repair, never called proven, and named in the summary, report and pull request.
+  **This changes how such a run ends:** it can succeed on the goal's checks where it failed before.
+- **`run --pr` no longer pushes a file that was in the project and not in git before the run** when the coding
+  agent changed it: it asks once at a terminal, and with `--yes`, `--json` or no terminal keeps the commit on
+  the local branch and names the file. The issue workflow's patch refuses such a file. The hand-over note and
+  the pull request name untracked files the commit sits beside or refers to, and say the checks ran in the
+  working folder, not on a checkout of the commit (#305).
+
+- **A check for `button "Save X"` no longer passes on, or clicks, a button named "Unsave X".** A role's name is
+  matched as whole words, an element called exactly that is used first by expectations too, and the evidence
+  names a longer-named element that stood for it (#298).
+- **`run --pr` on a repository that was renamed on GitHub** opens the pull request on the new name and prints
+  the `git remote set-url` command; the issue commands work there too. Redirects are followed on the API's
+  host only (#300).
+- **A pull request that cannot be opened keeps its text** in `.contexer/runs/<run>/pull-request.md`, and the
+  note no longer says "Opened as a draft". A description rebuilt from `run.json` reads `result.json` and no
+  longer says "Not done yet" for a run that succeeded (#300).
 
 - **A failure stays a failure when the app limits its second replay (#295).** Seen live, in the trial replay
   of a draft: two checks failed, the second replay every failed check gets (to tell flaky from failed) was

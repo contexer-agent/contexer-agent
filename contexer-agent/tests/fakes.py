@@ -126,6 +126,7 @@ class AgentScript(BaseChatModel):
         "You are the Reviewer": "reviewer",
         "You are the Prover": "prover",
         "You are the Referee": "referee",
+        "You are the Checker": "checker",
     }
 
     def __init__(self, **queues: Any) -> None:
@@ -165,6 +166,8 @@ class AgentScript(BaseChatModel):
             reply = submit(tests=[])
         elif agent == "referee":
             reply = submit(verdicts=[])  # no answer on any test: each is set aside
+        elif agent == "checker":
+            reply = submit(check=None, why_not="Nothing was scripted for it.")  # no check: nothing is replayed
         elif agent == "challenger":
             reply = submit(verdicts=[])
         elif agent == "triage":

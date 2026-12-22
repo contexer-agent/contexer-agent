@@ -73,7 +73,7 @@ from contexer.cli.run_resources import (
 from contexer.cli.runview import RunView
 from contexer.cli.term import escape
 from contexer.cli.test_cli import GET_A_MODEL, is_interactive
-from contexer.cli.usage import phase_words
+from contexer.cli.usage import limit_hint, phase_words
 from contexer.config.project import (
     CREW_AGENTS,
     ProjectConfigError,
@@ -92,9 +92,20 @@ from contexer.evidence.rundir import TRACE_FILE
 from contexer.gate import RunResult
 from contexer.gate.decision import flaky_policy, running_in_ci
 from contexer.gate.grounding import read_goal_pages
+from contexer.gate.models import records_read_line
 from contexer.gate.session import VerificationSession
 from contexer.github.api import GitHubClient, GitHubError, github_token
-from contexer.github.handoff import Handoff, HandoffError, HandoffPlan, hand_off, plan_handoff, write_token_exposed
+from contexer.github.handoff import (
+    Handoff,
+    HandoffError,
+    HandoffPlan,
+    hand_off,
+    nothing_passed,
+    own_checks,
+    own_work,
+    plan_handoff,
+    write_token_exposed,
+)
 from contexer.github.issues import ISSUE_ORIGIN, visible_text
 from contexer.github.issues import issue_goal as shown_issue_goal
 from contexer.github.status import summarize_stop
@@ -148,6 +159,12 @@ def run(
         "--screenshots",
         help="With --pr or --issue: also push one screenshot per check to a branch of its own and show them in the "
         "pull request. They show your app's data to everyone who can read the repository.",
+    ),
+    draft_anyway: bool = typer.Option(
+        False,
+        "--draft-anyway",
+        help="With --pr or --issue: open the draft pull request even when none of the goal's checks passed. "
+        "Without it such a run stays on a local branch, and at a terminal you are asked.",
     ),
     engine: str | None = typer.Option(None, "--engine", hidden=True, help="Removed in 0.5.0: there is one run loop."),
     resume: str | None = typer.Option(
@@ -210,6 +227,11 @@ def run(
         refuse(
             "--screenshots goes with --pr or --issue N: the pull request is where they are shown",
             "add --pr, or drop --screenshots.",
+        )
+    if draft_anyway and not (pr or issue is not None):
+        refuse(
+            "--draft-anyway goes with --pr or --issue N: it is about the pull request of a run where no check passed",
+            "add --pr, or drop --draft-anyway.",
         )
     if json_output and plain:
         refuse(
@@ -399,7 +421,10 @@ def run(
 
     outcome.crew_on_plan = any(isinstance(m, ClaudeCodeChatModel) for m in called)
     final = store.load(outcome.contract_id) if outcome.contract_id and store.exists(outcome.contract_id) else None
-    _finish(console, outcome, final, handoff_plan, pr, issue, open_report, json_output, screenshots=screenshots)
+    _finish(
+        console, outcome, final, handoff_plan, pr, issue, open_report, json_output,
+        screenshots=screenshots, yes=yes, draft_anyway=draft_anyway,
+    )  # fmt: skip
 
 
 def _finish(
@@ -412,14 +437,24 @@ def _finish(
     open_report: bool,
     json_output: bool = False,
     screenshots: bool = False,
+    yes: bool = False,
+    draft_anyway: bool = False,
 ) -> None:
     """Hand the result off if asked, print it, and exit with the outcome's code."""
     handoff: Handoff | None = None
     handoff_error: str | None = None
     if handoff_plan is not None and contract is not None and outcome.terminal not in _NO_HANDOFF:
+        ask = not yes and not json_output
+        # Only when something could be pushed, and first: a no here leaves nothing to ask about the files.
+        unproven = bool(outcome.changed_files) and handoff_plan.remote is not None and nothing_passed(outcome, contract)
+        publish_unproven = draft_anyway or (unproven and _publish_unproven(console, own_checks(outcome, contract)[1], ask=ask))
+        publish_own = (not unproven or publish_unproven) and _publish_own_work(console, own_work(handoff_plan, outcome), ask=ask)
         with console.status("[dim]Committing the work to a branch and opening a pull request...[/dim]"):
             try:
-                handoff = hand_off(handoff_plan, outcome, contract, issue=issue, screenshots=screenshots)
+                handoff = hand_off(
+                    handoff_plan, outcome, contract, issue=issue, screenshots=screenshots, own_work_allowed=publish_own,
+                    unproven_allowed=publish_unproven,
+                )  # fmt: skip
             except HandoffError as exc:
                 handoff_error = str(exc)
     _render(console, outcome, handoff, handoff_error, pr, next_step=issue is None)
@@ -447,6 +482,10 @@ def _finish(
                 # What a run that succeeded does not know (a project command that did not finish, a coding turn
                 # stopped at its time limit). Empty for a clean run; the same sentences end `reason`.
                 "caveats": outcome.caveats,
+                # The sentence of the goal the run's review disputes, '' for none: it changes no exit code (#314).
+                "disputed": outcome.disputed,
+                # The coding agent's tool calls that named a path under Contexer's own records (#301).
+                "records_read": outcome.records_read,
                 "report": str(Path(outcome.run_dir, "report.html")),
                 "pull_request": handoff.url if handoff is not None else None,
                 "draft": handoff.draft if handoff is not None else None,
@@ -863,6 +902,45 @@ def _then_model(escalation: CodingAgentAdapter | None, settings: RunSettings) ->
 _NO_HANDOFF = ("tampered", "cancelled", "internal_error")
 
 
+def _publish_unproven(console: Console, checks: int, *, ask: bool) -> bool:
+    """Whether the person said a run in which none of the goal's checks passed may be pushed as a draft (#310).
+
+    Asked once, at a terminal only. With --yes, --json or nobody there the answer is no, unless --draft-anyway
+    said yes before the run: the hand-over then keeps the work on a local branch and its note has the command
+    that pushes it (``github/handoff.py: nothing_passed``).
+    """
+    if not ask or not is_interactive():
+        return False
+    console.print()
+    said = f"None of this goal's {checks} checks passed" if checks != 1 else "This goal's one check did not pass"
+    term.note(console, "warn", f"[bold yellow]{said}[/]")
+    console.print(
+        "  A pull request would publish code that fails its own checks, as a draft whose title says so.\n"
+        "  With no, the work stays on a local branch and nothing is pushed."
+    )
+    return typer.confirm("Open the draft pull request anyway?", default=False)
+
+
+def _publish_own_work(console: Console, files: list[str], *, ask: bool) -> bool:
+    """Whether the person said the files they had untracked before the run may be pushed, whole (#305).
+
+    Asked once, at a terminal only. With --yes, --json or nobody there the answer is no: the hand-over then
+    keeps the work on a local branch and its note says how to go on (``github/handoff.py: own_work``).
+    """
+    if not files or not ask or not is_interactive():
+        return False
+    one = len(files) == 1
+    named = ", ".join(files[:5]) + (f" and {len(files) - 5} more" if len(files) > 5 else "")
+    console.print()
+    term.note(console, "warn", f"[bold yellow]{'A file' if one else 'Files'} of yours that {'is' if one else 'are'} not in git[/]")
+    console.print(
+        f"  {escape(named)} {'was' if one else 'were'} in the project before the run, untracked, and the run changed "
+        f"{'it' if one else 'them'}.\n  A pull request would publish all of {'it' if one else 'them'}, not only the changed "
+        "lines. With no, the work stays on a local branch."
+    )
+    return typer.confirm(f"Push {'it' if one else 'them'} in the pull request?", default=False)
+
+
 def _write_token_exposed(plan: HandoffPlan, allowed: bool) -> str | None:
     """As `contexer issue build` asks it, before anything is spent (GHSA-xxrm-f8cp-6hrj). Only in GitHub Actions."""
     if allowed or os.environ.get("GITHUB_ACTIONS") != "true":
@@ -1105,6 +1183,10 @@ def _render(
         # coding turn). That is not a green tick: a person who reads only the mark must not read "all is well".
         style, mark = "yellow", "warn"
     title = outcome.terminal.replace("_", " ").capitalize()
+    if outcome.dispute_line:
+        # The checks passed, and Contexer's own review says a sentence of the goal is not met. A model's word:
+        # the exit code is the checks'. The first words are not "Succeeded" (#314).
+        style, mark, title = "yellow", "warn", outcome.dispute_line
     console.print()
     console.print(f"{term.mark(mark)} [bold {style}]{escape(title)}[/] [dim]·[/] {escape(outcome.reason)}")
 
@@ -1149,15 +1231,26 @@ def _render(
         rows.append(("Review" if index == 0 else " ", text))
     if len(outcome.review) > 4:
         rows.append((" ", f"[dim]and {len(outcome.review) - 4} more in the report[/]"))
+    # The browser check a model drafted from a note, and what became of it: shown, so a person can judge it (#314).
+    for note in outcome.review:
+        if note.check is not None:
+            rows.append(("Review's check", f"[yellow]{escape(note.check.summary())}[/]"))
+            rows += [(" ", f"[dim]{escape(' '.join(line.split()))}[/]") for line in note.check.lines()]
     rows.append(("Report", escape(term.path(Path(outcome.run_dir, "report.html")))))
     spend = coding_spend(outcome)
     rows.append(("Took", term.duration(outcome.duration_seconds) + (f" · {spend}" if spend else "")))
-    where = phase_words(outcome.phases, outcome.duration_seconds)
+    where = phase_words(outcome.phases, outcome.duration_seconds, outcome.limit_waits)
     if where:  # the baseline, the coding turns, the replays and the review, each with its time (#261)
         rows.append(("Time", escape(where)))
+        paced = limit_hint(outcome.limit_waits, outcome.check_pace)
+        if paced:  # part of that time was waiting for the app's rate limit (#302)
+            rows.append((" ", f"[dim]{escape(paced)}[/]"))
     used = coding_tokens(outcome)
     if used:  # every coding turn of the run, by what its tokens are paid as (issue 241)
         rows.append(("Coding agent", escape(used)))
+    read = records_read_line(outcome.records_read)
+    if read:  # its calls named .contexer/runs or .contexer/shadow.git, refused or not (#301)
+        rows.append(("Records", f"[yellow]{escape(read)}[/]"))
     bill = bill_line(outcome)
     if bill:
         rows.append(("Contexer's agents", escape(bill)))
