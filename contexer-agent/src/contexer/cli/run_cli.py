@@ -27,6 +27,7 @@ from contexer.checkpoint.shadow import SnapshotError, unsafe_work_tree
 from contexer.cli import term
 from contexer.cli.gate_cli import (
     compiler_llm,
+    from_origin,
     headed_refusal,
     print_checklist,
     print_draft_preview,
@@ -1016,7 +1017,7 @@ def _draft(
                 return await try_draft(session, app, analyzer, drafted, grounding.ui_snapshot, origin)
         except AppStartError:
             # nothing runs yet: the checks define the contract
-            return await session.compile(goal, analyzer, cid, origin=origin), None
+            return from_origin(await session.compile(goal, analyzer, cid, origin=origin), origin), None
 
     with console.status("[dim]Compiling the goal into checks, then trying them on the app as it is...[/dim]"):
         contract, preview = asyncio.run(compile_contract())
