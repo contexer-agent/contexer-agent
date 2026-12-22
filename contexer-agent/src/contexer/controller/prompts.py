@@ -8,7 +8,7 @@ sees the same definition of done.
 from __future__ import annotations
 
 import re
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 
 from contexer.contract import Contract
 from contexer.crew.transcript import Masker
@@ -135,12 +135,15 @@ def repair_prompt(
     brief: str = "",
     tried: str = "",
     start: str = "",
+    doubted: Mapping[str, str] | None = None,
 ) -> str:
     """What a repair turn is told: the checks that do not pass with what the browser saw, and the names of
     the ones that do. A continued session has the job already and is not told it again. A fresh one is, with
     only the checks that do not pass spelled out (issue 241, step 6), and with ``tried``: what the earlier
     attempts worked from and what came of it (``crew/diagnoser.py: tried_for_fresh_session``), which only
-    the session that made them remembers (issue 250)."""
+    the session that made them remembers (issue 250). ``doubted`` are failures a rule set aside
+    (``graph/doubt.py``), by ``contract/check``: they are named and not shown, and nothing is asked for them."""
+    doubted = doubted or {}
     parts: list[str] = []
     if fresh_session:
         # A fresh session has no memory of the earlier turns: restate the job. ``brief`` is the Planner's, for
@@ -164,7 +167,8 @@ def repair_prompt(
     elif result.decision.outcome == "error":
         # The app started but nothing could be checked, e.g. the sign-in flow broke.
         parts.append("No check could run:\n" + untrusted("browser", "\n".join(result.decision.reasons)))
-    failing = _failing(result)
+    failing = [(cid, r) for cid, r in _failing(result) if f"{cid}/{r.criterion_id}" not in doubted]
+    repeated = [label for label in repeated if label not in doubted]
     # What several checks saw alike (one exception on every page, the same page with the button missing) is
     # said under the first of them, and the others point at it.
     said: dict[str, str] = {}
@@ -184,6 +188,13 @@ def repair_prompt(
     if failing:
         observed = "\n\n".join(_bundle(cid, r, said) for cid, r in failing)
         parts.append(f"{len(failing)} check(s) did not pass:\n\n" + untrusted("browser", observed))
+    if doubted:
+        # Seen live: told of a check no correct page passes, a coding agent removed the filter the goal asked for (#312).
+        parts.append(
+            f"{len(doubted)} more check(s) did not pass and are not shown: {', '.join(doubted)}. A program compared the "
+            "checks' steps and found that no correct page may be able to pass them, so a person will decide about them. "
+            "Change nothing to make them pass, and do not remove or weaken behaviour the goal asks for."
+        )
     limited = not_checked_note(result)
     if limited:
         parts.append(limited)

@@ -222,6 +222,11 @@ class RunContext:
             self.event("strategy", f"Context read: {said}", sources=[source.name for source in new])
         return [source for kind in kinds for source in self._sources.get(kind, [])]
 
+    def behaviours(self, state: Mapping[str, Any]) -> list[str]:
+        """The behaviours the Intent agent drafted from the goal, as the store holds them (the guard puts it back)."""
+        spec = self._intent(state.get("intent_id") or "")
+        return list(spec.behaviours) if spec is not None else []
+
     def _intent(self, intent_id: str) -> IntentSpec | None:
         try:
             if intent_id:

@@ -39,7 +39,8 @@ from contexer.config.project import ProjectConfigError, load_project_config
 from contexer.contract import Contract
 from contexer.contract.models import UNCHECKED_HEADING, unchecked_line, unobservable_line
 from contexer.contract.store import AUTOMATIC_APPROVAL_UNSEEN, CONTEXER_DIR, CONTRACTS_DIR, approved_automatically
-from contexer.crew.reviewer import found_by, holds_pull_request, prescan
+from contexer.crew.review_check import refuted_note
+from contexer.crew.reviewer import DISPUTED, found_by, holds_pull_request, prescan
 from contexer.crew.triage import MOVE_LABELS
 from contexer.evidence.rundir import write_whole
 from contexer.evidence.screenshots import CheckScreenshot, check_screenshots
@@ -1012,6 +1013,14 @@ def pull_request_body(
     final = _final(outcome)
     decision = final.decision if final is not None else None
     lines: list[str] = []
+    if outcome.terminal == "succeeded" and outcome.disputed:
+        # First, before any count of what was proven: Contexer's own review says this sentence of the goal is
+        # not met. A model's note, checked by no program; the checks below did pass (#314).
+        lines += [
+            f"⚠️ **{DISPUTED}:** «{_md(outcome.disputed)}» A model read the change and says the code does not do "
+            "this. No program checked that, so the run did not fail on it: read the note under Review before merging.",
+            "",
+        ]
     if outcome.terminal == "succeeded" and decision is not None:
         if decision.stale or decision.not_judged:
             # Never "all": an earlier approved check was failing before the run, or fails and could not be judged.
@@ -1060,7 +1069,7 @@ def pull_request_body(
             "so what was proven cannot be listed here."
         )
     else:
-        lines += _not_done_lines(outcome, contract)
+        lines += [*_refuted_check_lines(outcome), *_not_done_lines(outcome, contract)]
     if contract.approval is not None and approved_automatically(contract.approval.by):
         unseen = contract.approval.by == AUTOMATIC_APPROVAL_UNSEEN
         lines += [
@@ -1141,6 +1150,28 @@ def pull_request_body(
         "in Chromium against the app as changed here, and the contract's checks replay on later pull requests.",
     ]
     return "\n".join(lines) + "\n"
+
+
+def _refuted_check_lines(outcome: RunOutcome) -> list[str]:
+    """The top of the text for a run that ended on a check drafted from the review's note (#314); none otherwise.
+
+    First the sentence of the goal the browser refuted, and what that rests on: a check a model wrote and
+    nobody approved. Then the check and what the browser saw, so a person can judge it without opening a file.
+    """
+    note = refuted_note(outcome.review)
+    if note is None or note.check is None:
+        return []
+    kept = note.check
+    return [
+        f"⚠️ **Not done yet: the browser refuted a sentence of the goal:** «{_md(kept.quote)}» The approved checks passed. "
+        "This rests on a check a model drafted from the review's note, which nobody approved: read it before you trust it.",
+        "",
+        "The check, replayed on the delivered code:",
+        "",
+        *[f"- `{_code(' '.join(line.split()))}`" for line in kept.lines()],
+        f"- the browser: {_md(kept.said, 600)}",
+        "",
+    ]
 
 
 def _not_done_lines(outcome: RunOutcome, contract: Contract) -> list[str]:

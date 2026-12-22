@@ -30,6 +30,7 @@ from pydantic import BaseModel, Field
 from contexer.checkpoint.shadow import cut_diff
 from contexer.crew.base import AgentSpec, AgentStatus, run_agent
 from contexer.crew.budget import Budget
+from contexer.crew.checkfacts import MAX_SIBLINGS, Sibling
 from contexer.crew.proofs import quoted_in
 from contexer.crew.readtools import existing_files, project_tools
 from contexer.crew.untrusted import untrusted
@@ -107,6 +108,15 @@ class Failure(BaseModel):
     broken_in: int | None = None
     # A check of a contract approved earlier, not of the goal being built (#304).
     earlier: bool = False
+    # What code read from the checks themselves (``crew/checkfacts.py``): the other checks of the contract
+    # that begin with the same steps, and the sentences a comparison of the steps gives. Not a model's.
+    siblings: list[Sibling] = Field(default_factory=list)
+    facts: list[str] = Field(default_factory=list)
+    # The one of those facts that IS this failure (the step it names is the one that failed, on a page without
+    # the item): the run spends no coding turn on the check (``graph/doubt.py``). '' for any other failure.
+    suspect: str = ""
+    # What a lead would name to be about that fact: the check's id, the item, the "... only" control.
+    suspect_names: list[str] = Field(default_factory=list)
 
     @classmethod
     def from_confirmed(cls, confirmed: Confirmed) -> Failure:
@@ -271,6 +281,7 @@ async def diagnose(
     baseline_ran: bool | None = None,
     not_judged: Sequence[str] = (),
     changed_files: Sequence[str] = (),
+    set_aside: Sequence[Failure] = (),
 ) -> DiagnosisResult:
     """Let ``model`` look for the cause of ``failures`` in the project. No brief when it could not finish.
 
@@ -279,6 +290,9 @@ async def diagnose(
     It also says what is known of the change (#304): whether the earlier checks were replayed before the
     first turn (``baseline_ran``; None when there were none), the earlier checks that fail and are not judged
     for want of that replay (``not_judged``), and the files the change touched (``changed_files``).
+    And what code read from the checks themselves (#250, #312): the checks that begin with the same steps as
+    a failing one, a sentence where their steps contradict, and the failures a rule set aside for that
+    (``set_aside``), which the Diagnoser is told of and not asked to explain.
     """
     spec = AgentSpec(
         name="diagnoser",
@@ -295,6 +309,7 @@ async def diagnose(
         elif failure.earlier:
             parts.append("A check of an earlier contract, not of the goal. It was not seen to pass before the first turn: do not assume the change broke it.")
         parts += [*failure.check.describe_lines(), "", untrusted("browser", _seen(failure.result)), ""]
+    parts += read_from_the_checks(failures, set_aside)
     parts += known_of_the_change(baseline_ran, not_judged, changed_files)
     if passing:
         left = len(passing) - _MAX_PASSING
@@ -323,6 +338,45 @@ async def diagnose(
         error=ran.error,
         read=_files_read(ran.messages, project_dir),
     )
+
+
+def read_from_the_checks(failures: Sequence[Failure], set_aside: Sequence[Failure] = ()) -> list[str]:
+    """What code read from the checks, for the Diagnoser's task: siblings, contradictions, and what a rule set aside.
+
+    The siblings are the contract's own checks, approved with the failing one: at most ``MAX_SIBLINGS`` for a
+    failure, each named once. The sentences are a comparison of steps (``crew/checkfacts.py``), not a model's.
+    """
+    lines: list[str] = []
+    shown: set[str] = set()
+    for failure in failures:
+        contract_id = failure.label.rsplit("/", 1)[0] if "/" in failure.label else ""
+        for sibling in failure.siblings[:MAX_SIBLINGS]:
+            name = f"{contract_id}/{sibling.id}" if contract_id else sibling.id
+            if name in shown:
+                continue
+            shown.add(name)
+            lines += [f"### {name} (begins with the same {sibling.shared} step(s) as {failure.label or failure.title})", *sibling.lines, ""]
+    if lines:
+        lines = [
+            "## Other checks of the same contract",
+            "They were approved with the failing ones, and one page has to meet all of them. A failing check that "
+            "asks for what one of these rules out cannot be met by any code.",
+            "",
+            *lines,
+        ]
+    said = [f"- {failure.label or failure.title}: {fact}" for failure in failures for fact in failure.facts]
+    if said:
+        lines += ["## What a program read from the checks themselves", "A comparison of the steps, with no model involved:", *said, ""]
+    if set_aside:
+        lines += [
+            "## Set aside by a rule",
+            "These checks failed too. A program compared their steps and found that no correct page may be able to "
+            "pass them, so a person will decide about them. They are not yours to explain: write no cause and no "
+            "instruction for them, and none that makes them pass.",
+            *[f"- {failure.label or failure.title}: {failure.suspect}" for failure in set_aside],
+            "",
+        ]
+    return lines
 
 
 # How many files and checks the lines about the change name; the rest are counted.
@@ -467,6 +521,32 @@ def _first_place(quote: str, lines: Sequence[str], start: int) -> int | None:
 
 def _capped(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit].rstrip() + "..."
+
+
+# A name shorter than this, letters and digits only, says too little to tell which check a lead is about.
+_MIN_NAMED_CHARS = 5
+
+
+def _letters(text: str) -> str:
+    return "".join(ch for ch in text.lower() if ch.isalnum())
+
+
+def lead_names(brief: RepairBrief | None, set_aside: Sequence[Failure]) -> str:
+    """The set-aside check a lead is about, or ''. A lead about one is not passed to the coding agent (#250).
+
+    Seen live: "auto-star them on add when starredOnly is on" told a coding agent to add behaviour so that a
+    check no correct page passes would pass. The rule is narrow on purpose: the lead (its cause or its
+    instruction) names the check's id, the item its step acts inside or the "... only" control, spacing,
+    case and punctuation aside. A lead that says the same in other words is not caught here.
+    """
+    if brief is None or brief.found != "code":
+        return ""
+    said = _letters(f"{brief.cause} {brief.instruction}")
+    for failure in set_aside:
+        for name in failure.suspect_names:
+            if len(_letters(name)) >= _MIN_NAMED_CHARS and _letters(name) in said:
+                return failure.label or failure.title
+    return ""
 
 
 MODEL_WRITTEN_NOTE = (

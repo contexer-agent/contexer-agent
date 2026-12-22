@@ -66,6 +66,16 @@ refused, and `--resume --pr` asks for the checks to be approved again.
 
 ### Added
 
+- **A review note that disputes the goal is put to the browser.** One check is drafted from the note, validated
+  against the approved checks and replayed once on the delivered code. Refuted, it starts the review repair or
+  ends the run needs human (exit 2) and shows the check; passing, the note is shown as answered. Kept in
+  `review-check.json`, never in the contract; off with `[review] prove_notes = false` (#314, #262).
+- **A check no correct page can pass gets no coding turn.** When a failing step acts inside an item an "… only"
+  filter just hid, or a sibling check expects hidden, the failure is kept out of the repair prompt, the
+  Diagnoser's lead for it is dropped, and the run ends needs human naming the fact (#250, #312).
+- **The coding agent's doubt about a check is shown beside the result**, on a success too; it never changes the
+  verdict. The Diagnoser is shown the sibling checks and those facts (#250).
+- **`run.json` records `approved_flags`**: what was still flagged when the checks were approved (#312).
 - **The hand-over names the files the checks need that are not in git.** `[checks.routes]` fixtures and
   `[auth]` upload files that `contexer.toml` points at are named in the note and the pull request (#310).
 - **The Diagnoser can say a check may be wrong.** It is shown to the person and to the coding agent, and the
@@ -87,6 +97,9 @@ refused, and `--resume --pr` asks for the checks to be approved again.
 
 ### Changed
 
+- **A run whose checks passed while its review disputes a goal sentence says so first.** "Checks passed; the
+  review disputes: ..." in the summary, the report, `run.json`, `result.json`, the `--json` end event and the
+  first line of the pull request. The exit code is unchanged: only a check that ran is proof (#314).
 - **`run --pr` pushes nothing when none of the goal's own checks passed.** With `--yes`, `--json` or no
   terminal the commit stays on the local branch and the note gives the push command; at a terminal it asks.
   `--draft-anyway` opens the draft regardless. The issue workflow is unchanged (#310).
@@ -174,6 +187,14 @@ refused, and `--resume --pr` asks for the checks to be approved again.
 
 ### Fixed
 
+- **Two drafted checks that cannot both pass, and a step inside an item a filter hides, are flagged before
+  approval** and sent back to the drafting model once. In a live run such a check made the repairs remove a
+  correct filter, and the run reported success (#312).
+- **A filter no check reads while it is on, and a Cancel no check presses after typing, are flagged as gaps.**
+  "Mark applied" / "Undo applied" is recognised as an undo pair from the contract's own names (#312, #299).
+- **A review note that quotes a behaviour drafted from the goal is no longer lowered to medium** (#314).
+- **A failure that repeats is counted for each check on its own**, and a run ending at its attempt limit names
+  a check that failed identically twice (#250).
 - **A target may say what it is inside.** `"within"` in a step's or an expectation's target names one
   element, and the target is found in it; the approved line says `click button "Mark applied" in article
   "Card 2"`. A scope that is missing, or matches several elements, fails saying so (#308).

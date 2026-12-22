@@ -755,7 +755,7 @@ def test_the_drafting_models_are_told_to_check_the_way_back_the_neighbour_and_no
         plain = " ".join(told.split())
         assert "the way back" in plain and "did not touch stayed as it was" in plain
         assert "after each kind of change" in plain  # a state the goal says is kept
-        assert "while the filter is on" in plain and "with nothing that matches" in plain
+        assert "ends with it on" in plain and "with nothing that matches" in plain  # the filter read while it is on (#312)
         assert "already true before the steps ran" in plain
         # The four shapes two measurements missed, each named as something to do (#299).
         assert "to two items in one check" in plain  # do it twice

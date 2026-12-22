@@ -1,0 +1,807 @@
+{
+  "version": 1,
+  "id": "let-me-pin-guestbook-entry-pin",
+  "goal": "Let me pin a guestbook entry with a 'Pin' button on each entry. A pinned entry shows a Pinned badge and an 'Unpin' button, and pinned entries are listed before the others. A 'Pinned only' toggle shows just the pinned entries. Pins are kept on the server, so a pinned entry is still pinned after the page is reloaded.",
+  "summary": "Drafted by the Intent agent from the goal.",
+  "source": "llm",
+  "created_at": "2026-12-21T14:22:57Z",
+  "origin": "",
+  "approval": {
+    "by": "--yes (not reviewed by a person)",
+    "at": "2026-12-21T14:22:58Z",
+    "sha256": "c5b310d8aa1213299281b374786e529caa7990f1c11ce0db9ffd520f14cfa491"
+  },
+  "criteria": [
+    {
+      "id": "pin-entry-shows-badge-unpin",
+      "description": "Pinning an entry marks only that entry as pinned and changes its action to Unpin.",
+      "verification_method": "interactive_test",
+      "check": {
+        "steps": [
+          {
+            "action": "fill",
+            "target": {
+              "label": "Name"
+            },
+            "value": "pin-entry-shows-badge-and-unpin A"
+          },
+          {
+            "action": "fill",
+            "target": {
+              "label": "Message"
+            },
+            "value": "First message"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Sign the guestbook"
+            }
+          },
+          {
+            "action": "fill",
+            "target": {
+              "label": "Name"
+            },
+            "value": "pin-entry-shows-badge-and-unpin B"
+          },
+          {
+            "action": "fill",
+            "target": {
+              "label": "Message"
+            },
+            "value": "Second message"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Sign the guestbook"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Pin",
+              "within": {
+                "role": "listitem",
+                "name": "pin-entry-shows-badge-and-unpin A First message"
+              }
+            }
+          }
+        ],
+        "expect": [
+          {
+            "kind": "count",
+            "target": {
+              "text": "Pinned"
+            },
+            "min": 1,
+            "max": 1,
+            "within": {
+              "role": "listitem",
+              "name": "pin-entry-shows-badge-and-unpin A First message"
+            }
+          },
+          {
+            "kind": "visible",
+            "target": {
+              "role": "button",
+              "name": "Unpin",
+              "within": {
+                "role": "listitem",
+                "name": "pin-entry-shows-badge-and-unpin A First message"
+              }
+            }
+          },
+          {
+            "kind": "hidden",
+            "target": {
+              "role": "button",
+              "name": "Pin",
+              "within": {
+                "role": "listitem",
+                "name": "pin-entry-shows-badge-and-unpin A First message"
+              }
+            }
+          },
+          {
+            "kind": "count",
+            "target": {
+              "text": "Pinned"
+            },
+            "min": 0,
+            "max": 0,
+            "within": {
+              "role": "listitem",
+              "name": "pin-entry-shows-badge-and-unpin B Second message"
+            }
+          },
+          {
+            "kind": "visible",
+            "target": {
+              "role": "button",
+              "name": "Pin",
+              "within": {
+                "role": "listitem",
+                "name": "pin-entry-shows-badge-and-unpin B Second message"
+              }
+            }
+          },
+          {
+            "kind": "no_errors"
+          }
+        ]
+      }
+    },
+    {
+      "id": "unpin-entry-removes-badge-restores-pin",
+      "description": "Unpinning a pinned entry removes its pinned state and leaves another pinned entry pinned.",
+      "verification_method": "interactive_test",
+      "check": {
+        "steps": [
+          {
+            "action": "fill",
+            "target": {
+              "label": "Name"
+            },
+            "value": "unpin-entry-removes-badge-and-restores-pin A"
+          },
+          {
+            "action": "fill",
+            "target": {
+              "label": "Message"
+            },
+            "value": "First message"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Sign the guestbook"
+            }
+          },
+          {
+            "action": "fill",
+            "target": {
+              "label": "Name"
+            },
+            "value": "unpin-entry-removes-badge-and-restores-pin B"
+          },
+          {
+            "action": "fill",
+            "target": {
+              "label": "Message"
+            },
+            "value": "Second message"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Sign the guestbook"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Pin",
+              "within": {
+                "role": "listitem",
+                "name": "unpin-entry-removes-badge-and-restores-pin A First message"
+              }
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Pin",
+              "within": {
+                "role": "listitem",
+                "name": "unpin-entry-removes-badge-and-restores-pin B Second message"
+              }
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Unpin",
+              "within": {
+                "role": "listitem",
+                "name": "unpin-entry-removes-badge-and-restores-pin A First message"
+              }
+            }
+          }
+        ],
+        "expect": [
+          {
+            "kind": "count",
+            "target": {
+              "text": "Pinned"
+            },
+            "min": 0,
+            "max": 0,
+            "within": {
+              "role": "listitem",
+              "name": "unpin-entry-removes-badge-and-restores-pin A First message"
+            }
+          },
+          {
+            "kind": "visible",
+            "target": {
+              "role": "button",
+              "name": "Pin",
+              "within": {
+                "role": "listitem",
+                "name": "unpin-entry-removes-badge-and-restores-pin A First message"
+              }
+            }
+          },
+          {
+            "kind": "hidden",
+            "target": {
+              "role": "button",
+              "name": "Unpin",
+              "within": {
+                "role": "listitem",
+                "name": "unpin-entry-removes-badge-and-restores-pin A First message"
+              }
+            }
+          },
+          {
+            "kind": "count",
+            "target": {
+              "text": "Pinned"
+            },
+            "min": 1,
+            "max": 1,
+            "within": {
+              "role": "listitem",
+              "name": "unpin-entry-removes-badge-and-restores-pin B Second message"
+            }
+          },
+          {
+            "kind": "visible",
+            "target": {
+              "role": "button",
+              "name": "Unpin",
+              "within": {
+                "role": "listitem",
+                "name": "unpin-entry-removes-badge-and-restores-pin B Second message"
+              }
+            }
+          },
+          {
+            "kind": "no_errors"
+          }
+        ]
+      }
+    },
+    {
+      "id": "pinned-entries-come-first",
+      "description": "Pinned entries are listed before unpinned entries.",
+      "verification_method": "interactive_test",
+      "check": {
+        "steps": [
+          {
+            "action": "fill",
+            "target": {
+              "label": "Name"
+            },
+            "value": "pinned-entries-come-first A"
+          },
+          {
+            "action": "fill",
+            "target": {
+              "label": "Message"
+            },
+            "value": "Alpha message"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Sign the guestbook"
+            }
+          },
+          {
+            "action": "fill",
+            "target": {
+              "label": "Name"
+            },
+            "value": "pinned-entries-come-first B"
+          },
+          {
+            "action": "fill",
+            "target": {
+              "label": "Message"
+            },
+            "value": "Beta message"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Sign the guestbook"
+            }
+          },
+          {
+            "action": "fill",
+            "target": {
+              "label": "Name"
+            },
+            "value": "pinned-entries-come-first C"
+          },
+          {
+            "action": "fill",
+            "target": {
+              "label": "Message"
+            },
+            "value": "Gamma message"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Sign the guestbook"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Pin",
+              "within": {
+                "role": "listitem",
+                "name": "pinned-entries-come-first B Beta message"
+              }
+            }
+          }
+        ],
+        "expect": [
+          {
+            "kind": "order",
+            "target": {
+              "role": "listitem"
+            },
+            "by": "text",
+            "direction": "ascending"
+          },
+          {
+            "kind": "visible",
+            "target": {
+              "role": "button",
+              "name": "Unpin",
+              "within": {
+                "role": "listitem",
+                "name": "pinned-entries-come-first B Beta message"
+              }
+            }
+          },
+          {
+            "kind": "visible",
+            "target": {
+              "role": "button",
+              "name": "Pin",
+              "within": {
+                "role": "listitem",
+                "name": "pinned-entries-come-first A Alpha message"
+              }
+            }
+          },
+          {
+            "kind": "visible",
+            "target": {
+              "role": "button",
+              "name": "Pin",
+              "within": {
+                "role": "listitem",
+                "name": "pinned-entries-come-first C Gamma message"
+              }
+            }
+          },
+          {
+            "kind": "no_errors"
+          }
+        ]
+      }
+    },
+    {
+      "id": "pinned-only-toggle-filters-clears",
+      "description": "Pinned only shows pinned entries, updates when an entry is unpinned, and turning it off shows other entries again.",
+      "verification_method": "interactive_test",
+      "check": {
+        "steps": [
+          {
+            "action": "fill",
+            "target": {
+              "label": "Name"
+            },
+            "value": "pinned-only-toggle-filters-and-clears A"
+          },
+          {
+            "action": "fill",
+            "target": {
+              "label": "Message"
+            },
+            "value": "First message"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Sign the guestbook"
+            }
+          },
+          {
+            "action": "fill",
+            "target": {
+              "label": "Name"
+            },
+            "value": "pinned-only-toggle-filters-and-clears B"
+          },
+          {
+            "action": "fill",
+            "target": {
+              "label": "Message"
+            },
+            "value": "Second message"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Sign the guestbook"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Pin",
+              "within": {
+                "role": "listitem",
+                "name": "pinned-only-toggle-filters-and-clears A First message"
+              }
+            }
+          },
+          {
+            "action": "check",
+            "target": {
+              "label": "Pinned only"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Unpin",
+              "within": {
+                "role": "listitem",
+                "name": "pinned-only-toggle-filters-and-clears A First message"
+              }
+            }
+          },
+          {
+            "action": "uncheck",
+            "target": {
+              "label": "Pinned only"
+            }
+          }
+        ],
+        "expect": [
+          {
+            "kind": "visible",
+            "target": {
+              "role": "listitem",
+              "name": "pinned-only-toggle-filters-and-clears A First message"
+            }
+          },
+          {
+            "kind": "visible",
+            "target": {
+              "role": "listitem",
+              "name": "pinned-only-toggle-filters-and-clears B Second message"
+            }
+          },
+          {
+            "kind": "count",
+            "target": {
+              "role": "listitem"
+            },
+            "min": 2
+          },
+          {
+            "kind": "visible",
+            "target": {
+              "role": "button",
+              "name": "Pin",
+              "within": {
+                "role": "listitem",
+                "name": "pinned-only-toggle-filters-and-clears A First message"
+              }
+            }
+          },
+          {
+            "kind": "no_errors"
+          }
+        ]
+      }
+    },
+    {
+      "id": "pinned-only-no-pinned-entries",
+      "description": "Pinned only shows no entries when no entries are pinned.",
+      "verification_method": "interactive_test",
+      "check": {
+        "steps": [
+          {
+            "action": "fill",
+            "target": {
+              "label": "Name"
+            },
+            "value": "pinned-only-with-no-pinned-entries A"
+          },
+          {
+            "action": "fill",
+            "target": {
+              "label": "Message"
+            },
+            "value": "First message"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Sign the guestbook"
+            }
+          },
+          {
+            "action": "fill",
+            "target": {
+              "label": "Name"
+            },
+            "value": "pinned-only-with-no-pinned-entries B"
+          },
+          {
+            "action": "fill",
+            "target": {
+              "label": "Message"
+            },
+            "value": "Second message"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Sign the guestbook"
+            }
+          },
+          {
+            "action": "check",
+            "target": {
+              "label": "Pinned only"
+            }
+          }
+        ],
+        "expect": [
+          {
+            "kind": "count",
+            "target": {
+              "role": "listitem"
+            },
+            "min": 0,
+            "max": 0
+          },
+          {
+            "kind": "no_errors"
+          }
+        ]
+      }
+    },
+    {
+      "id": "pin-persists-after-reload",
+      "description": "A pinned entry stays pinned and ahead of an unpinned entry after the page is reloaded.",
+      "verification_method": "interactive_test",
+      "check": {
+        "steps": [
+          {
+            "action": "fill",
+            "target": {
+              "label": "Name"
+            },
+            "value": "pin-persists-after-reload A"
+          },
+          {
+            "action": "fill",
+            "target": {
+              "label": "Message"
+            },
+            "value": "First message"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Sign the guestbook"
+            }
+          },
+          {
+            "action": "fill",
+            "target": {
+              "label": "Name"
+            },
+            "value": "pin-persists-after-reload B"
+          },
+          {
+            "action": "fill",
+            "target": {
+              "label": "Message"
+            },
+            "value": "Second message"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Sign the guestbook"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Pin",
+              "within": {
+                "role": "listitem",
+                "name": "pin-persists-after-reload A First message"
+              }
+            }
+          },
+          {
+            "action": "goto",
+            "value": "/"
+          }
+        ],
+        "expect": [
+          {
+            "kind": "count",
+            "target": {
+              "text": "Pinned"
+            },
+            "min": 1,
+            "max": 1,
+            "within": {
+              "role": "listitem",
+              "name": "pin-persists-after-reload A First message"
+            }
+          },
+          {
+            "kind": "visible",
+            "target": {
+              "role": "button",
+              "name": "Unpin",
+              "within": {
+                "role": "listitem",
+                "name": "pin-persists-after-reload A First message"
+              }
+            }
+          },
+          {
+            "kind": "visible",
+            "target": {
+              "role": "button",
+              "name": "Pin",
+              "within": {
+                "role": "listitem",
+                "name": "pin-persists-after-reload B Second message"
+              }
+            }
+          },
+          {
+            "kind": "no_errors"
+          }
+        ]
+      }
+    },
+    {
+      "id": "unpin-persists-after-reload",
+      "description": "An entry that is unpinned stays unpinned after the page is reloaded.",
+      "verification_method": "interactive_test",
+      "check": {
+        "steps": [
+          {
+            "action": "fill",
+            "target": {
+              "label": "Name"
+            },
+            "value": "unpin-persists-after-reload A"
+          },
+          {
+            "action": "fill",
+            "target": {
+              "label": "Message"
+            },
+            "value": "First message"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Sign the guestbook"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Pin",
+              "within": {
+                "role": "listitem",
+                "name": "unpin-persists-after-reload A First message"
+              }
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Unpin",
+              "within": {
+                "role": "listitem",
+                "name": "unpin-persists-after-reload A First message"
+              }
+            }
+          },
+          {
+            "action": "goto",
+            "value": "/"
+          }
+        ],
+        "expect": [
+          {
+            "kind": "count",
+            "target": {
+              "text": "Pinned"
+            },
+            "min": 0,
+            "max": 0,
+            "within": {
+              "role": "listitem",
+              "name": "unpin-persists-after-reload A First message"
+            }
+          },
+          {
+            "kind": "visible",
+            "target": {
+              "role": "button",
+              "name": "Pin",
+              "within": {
+                "role": "listitem",
+                "name": "unpin-persists-after-reload A First message"
+              }
+            }
+          },
+          {
+            "kind": "hidden",
+            "target": {
+              "role": "button",
+              "name": "Unpin",
+              "within": {
+                "role": "listitem",
+                "name": "unpin-persists-after-reload A First message"
+              }
+            }
+          },
+          {
+            "kind": "no_errors"
+          }
+        ]
+      }
+    }
+  ]
+}
