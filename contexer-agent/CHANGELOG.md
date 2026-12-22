@@ -2,8 +2,17 @@
 
 ## Unreleased
 
-Read the Security entries first: a resume of a run started by an earlier version, or of a finished run, is now
-refused, and `--resume --pr` asks for the checks to be approved again.
+## 0.11.0 — 2026-12-22
+
+Read the Security entries first. One closes an advisory (GHSA-cvq9-cfw4-2637): checks drafted from an issue's
+text were tried in the browser before anyone approved them when no crew model was set. A resume of a run
+started by an earlier version, or of a finished run, is now refused, and `--resume --pr` asks for the checks to
+be approved again.
+
+Three things behave differently. `run --pr` pushes nothing when none of the goal's own checks passed
+(`--draft-anyway` opens the draft). A run whose checks passed while its review disputes a goal sentence says so
+first, and one whose review check the browser refutes ends needs human (exit 2). Workflows that name the
+action at `@v0.10.0` keep working; change the line to `@v0.11.0` to move with releases.
 
 ### Security
 
