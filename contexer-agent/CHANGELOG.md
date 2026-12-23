@@ -24,6 +24,10 @@
   issue are not run before approval; Codex has not been run against a real account. The benchmark numbers are
   those of 0.11.0 (46 of 46, 0 of 326), each with its date and version, and the macOS runs are recorded.
   `--help` no longer drops names in square brackets such as `[hook]` and `[agent]`.
+- **`contexer doctor` and `run` no longer tell people to remove an `.npmrc` that holds no credential (#332).**
+  The file is read: `legacy-peer-deps=true` or `_authToken=${NPM_TOKEN}` is no warning, and a credential written
+  out in it is named by its line and setting, never by its value. The file is still kept from models, uploads
+  and diffs by its name.
 
 ## 0.11.0 — 2026-12-22
 

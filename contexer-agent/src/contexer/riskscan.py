@@ -6,7 +6,9 @@ before anything is spent:
 
 * a file that holds secrets by convention (``.env``, ``.env.*``, ``.dev.vars``,
   ``.npmrc``, a key; ``secretfiles.is_secret_file``) at the project's top that git
-  does not ignore, or one anywhere that is committed already;
+  does not ignore, or one anywhere that is committed already. An ``.npmrc`` also
+  holds settings that are meant to be committed, so it is read, and is a risk
+  only for a credential written out in it (#332);
 * a secret in a committed file.
 
 The scan reports; it never blocks a run and never prints a secret. It needs
@@ -16,6 +18,7 @@ git: a folder that is not a repository has nothing that can be committed.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -47,6 +50,68 @@ def _committed(path: str) -> Risk:
     )
 
 
+# npm's settings that are a credential, by the last part of their name: `_authToken`, `//host/:_authToken`.
+_NPM_CREDENTIALS = ("_authtoken", "_auth", "_password", "key")
+# What a `//host/:` setting may say that is no credential. Any other one is taken for one.
+_NPM_HOST_SETTINGS = ("username", "email", "always-auth", "certfile", "keyfile", "cafile", "ca", "cert", "registry")
+# A value that is only a reference: `${NAME}`, `${NAME?}`, `${NAME-}`. One with a fallback written in it is not.
+_REFERENCE = re.compile(r"\$\{\w+(?:\?|:?-)?\}")
+_PASSWORD_IN_ADDRESS = re.compile(r"://[^/\s:@]*:([^/\s@]+)@")
+
+
+def _npmrc(file: Path) -> tuple[int, str] | None:
+    """The line and the setting of the first credential written out in an ``.npmrc``; None when it has none.
+
+    The setting is its name alone: the value is never returned, and a name with a host in it is cut to its last
+    part, because an address can hold a password too. (0, '') for a file that cannot be read: its name decides.
+    """
+    try:
+        if file.stat().st_size > _MAX_BYTES:
+            return 0, ""
+        text = file.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError):
+        return 0, ""
+    if "\0" in text:  # not UTF-8 text: npm's names would not be found in it
+        return 0, ""
+    for number, line in enumerate(text.splitlines(), 1):
+        kind = secret_kind(_REFERENCE.sub("", line))  # a known kind of token, in a comment too
+        name, _, value = line.strip().partition("=")
+        name = name.strip().strip("\"'")
+        setting = name.rsplit(":", 1)[-1]
+        if not re.fullmatch(r"[\w.-]+", setting):
+            setting = ""
+        if line.strip().startswith(("#", ";")):
+            if kind:
+                return number, "a comment"
+            continue
+        value = re.split(r"\s[#;]", value, maxsplit=1)[0].strip().strip("\"'")
+        secret = setting.lower() in _NPM_CREDENTIALS or (name.startswith("//") and setting.lower() not in _NPM_HOST_SETTINGS)
+        password = _PASSWORD_IN_ADDRESS.search(line)
+        written_out = secret and value and not _REFERENCE.fullmatch(value)
+        if kind or written_out or (password and not _REFERENCE.fullmatch(password[1])):
+            return number, f"`{setting}`" if setting else "a setting"
+    return None
+
+
+def _secret_file(project: Path, path: str) -> Risk | None:
+    """The risk of a committed file that holds secrets by its name; None for an ``.npmrc`` with no credential in it."""
+    if path.rsplit("/", 1)[-1].lower() != ".npmrc":
+        return _committed(path)
+    found = _npmrc(project / path)
+    if found is None:
+        return None
+    line, setting = found
+    if not line:
+        return _committed(path)
+    return Risk(
+        kind="env-committed",
+        path=path,
+        line=line,
+        message=f"{path}:{line} has a credential written out in {setting}, and the file is committed, so it is in the "
+        "repository's history: put a ${NAME} reference in its place, and change the credential if it is real.",
+    )
+
+
 def scan_project(project_dir: str | Path) -> list[Risk]:
     """The risks in ``project_dir``, the same order every time. Empty when it is not a git repository."""
     project = Path(project_dir).resolve()
@@ -62,7 +127,11 @@ def scan_project(project_dir: str | Path) -> list[Risk]:
         here = []
     for name in here:
         if name in tracked_set:
-            risks.append(_committed(name))
+            risk = _secret_file(project, name)
+            if risk is not None:
+                risks.append(risk)
+        elif name.lower() == ".npmrc" and _npmrc(project / name) is None:
+            continue  # settings only: it is meant to be committed
         elif _git(project, "check-ignore", "--quiet", name) is None:
             risks.append(
                 Risk(
@@ -77,8 +146,9 @@ def scan_project(project_dir: str | Path) -> list[Risk]:
             break
         name = path.rsplit("/", 1)[-1]
         if is_secret_file(path):
-            if "/" in path:  # one at the top was named above
-                risks.append(_committed(path))
+            risk = _secret_file(project, path) if "/" in path else None  # one at the top was named above
+            if risk is not None:
+                risks.append(risk)
             continue
         if name in _SKIP_NAMES or name.endswith(_SKIP_SUFFIXES):
             continue
