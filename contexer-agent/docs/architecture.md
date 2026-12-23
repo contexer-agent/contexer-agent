@@ -819,7 +819,8 @@ and a drafted check that names data the project lacks is sent back once.
   in (`"login": false` for signed-out behaviour); server data is shared, so
   created items get unique names that begin with a short neutral tag
   ("q7 alpha") and share no word with the goal (#321: the criterion id,
-  asked for before, is made of the goal's words); cover edge
+  asked for before, is made of the goal's words); "X comes first" is
+  proved by acting on the item that sorts first (#322); cover edge
   cases (repeat, toggle back, edit one of many, form rules), each with
   `no_errors`; omit `check` only for criteria a browser cannot decide.
   Expectations are read after the last step, so a filter is proved by a
@@ -1558,7 +1559,7 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   (`contract/lint.py: approval_flags`). The contracts of the eight
   benchmark apps get none (`tests/test_contradictory_checks.py`, which
   also holds the four live drafts).
-- **A check whose own data decides it is flagged** (#321,
+- **A check whose own data decides it is flagged** (#321, #322,
   `contract/owndata.py`). Seen in two live drafts that no correct app
   passed; each run spent three coding turns. *The item's own name*: a
   `count`, `visible` or `hidden` read inside an item whose name holds the
@@ -1572,11 +1573,17 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   label), a role only if another such element is labelled with the name
   ("Delete star-two-tasks gamma"). An expectation for the very text the
   check typed is not flagged, nor one for words of it, as typed, that the
-  goal does not use. They go back in the
-  one round above: `settle` puts the names the answer
+  goal does not use. *An order against the goal*: an order by text, over
+  the role of the items the steps act inside, that wants an item left
+  alone before one acted on, when a sentence of the goal that names the
+  control says `first`, `before` or `top` and the goal asks for no order
+  of its own (alphabetical, ascending, sorted by). Both go back in the
+  one round above. For the first, `settle` puts the names the answer
   types into the draft (`renamed`) and then compares as for any check, so
-  the names are the one thing that can change. Limits: a text looked for anywhere on the page is not
-  compared with what the check typed; a name the check did not type is flagged and not sent back.
+  the names are the one thing that can change; the second may come back
+  with other steps. Limits: a text looked for anywhere on the page is not
+  compared with what the check typed; an order over a test id is not
+  read; a name the check did not type is flagged and not sent back.
 - **A check that cannot fail is flagged.** Code reads every check
   (`contract/lint.py: check_flags`) for three shapes. It only reads back
   what its own last `fill` or `select` on that control gave. Its steps

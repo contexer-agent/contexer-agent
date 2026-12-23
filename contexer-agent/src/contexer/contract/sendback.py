@@ -20,7 +20,7 @@ The model is asked; it is not trusted. What it returns is kept only as far as co
   check that reads no fewer elements of the page.
 - A check whose own data holds the word it looks for (``owndata.py``, #321) needs other names and nothing else.
   It is compared with the draft after the draft's names are replaced by the ones it types, so the names are the
-  one thing that can change.
+  one thing that can change. An order against the goal (#322) needs other steps, as above.
 
 What is still flagged afterwards is printed as before. Nothing here refuses a draft or an approval.
 """
@@ -33,7 +33,7 @@ from dataclasses import dataclass
 from contexer.contract.filters import HIDDEN_ASK, contradictions, hidden_item_flags
 from contexer.contract.gaps import coverage_gaps
 from contexer.contract.lint import HELD_BEFORE, HELD_ELSEWHERE, cannot_fail, check_flags, scoped_count
-from contexer.contract.owndata import RENAME_ASK, held_by_own_name, own_name_flags, renamed
+from contexer.contract.owndata import ORDER_ASK, RENAME_ASK, held_by_own_name, order_flags, own_name_flags, renamed
 from contexer.verification.checks import Check, Locator
 
 # A drafted check as both drafters hold it: its id, what it is said to prove, and the check.
@@ -77,6 +77,7 @@ def notes(goal: str, drafts: Sequence[Drafted], seen: str | None = None) -> list
             text = (expectation.target.text if expectation.target is not None else "") or "Saved"
             found.append(Note(check_id, flag, SAY_WHERE.format(form=scoped_count(text)) if held else SAY_WHAT_THE_APP_DID))
         found += [Note(check_id, flag, HIDDEN_ASK, rewrite=True) for flag in hidden_item_flags(check, goal)]
+        found += [Note(check_id, flag, ORDER_ASK, rewrite=True) for _e, flag in order_flags(check, goal)]
         # Said once of a check: one new tag answers all of them. A name the check did not type is only flagged.
         named = own_name_flags([held for held in held_by_own_name(check, goal) if held.typed])
         found += [Note(check_id, " And ".join(named), RENAME_ASK, rename=True)] if named else []
@@ -87,7 +88,7 @@ def notes(goal: str, drafts: Sequence[Drafted], seen: str | None = None) -> list
 def _cannot_pass(goal: str, drafts: Sequence[Drafted]) -> int:
     """How many findings say a check of ``drafts`` cannot pass on a correct app."""
     pairs = contradictions([(check_id, check) for check_id, _d, check in drafts])
-    alone = [len(hidden_item_flags(check, goal)) + sum(h.impossible for h in held_by_own_name(check, goal)) for _id, _d, check in drafts]
+    alone = [len(hidden_item_flags(check, goal)) + len(order_flags(check, goal)) + sum(h.impossible for h in held_by_own_name(check, goal)) for _id, _d, check in drafts]
     return len(pairs) + sum(alone)
 
 

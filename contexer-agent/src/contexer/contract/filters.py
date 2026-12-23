@@ -185,6 +185,21 @@ def _given(before: Sequence[Step], scope: Locator) -> bool:
     return bool(standing)
 
 
+def acted_on(check: Check) -> list[tuple[Locator, str]]:
+    """Each item a control was pressed inside and not taken back, with the name of the first control pressed there."""
+    found: list[tuple[Locator, str]] = []
+    for step in check.steps:
+        scope = step.target.within if step.target is not None else None
+        if scope is not None and step.action in _PRESSES and scope not in [s for s, _name_ in found] and _given(check.steps, scope):
+            found.append((scope, _name(step.target)))
+    return found
+
+
+def alike_words(one: str, other: str) -> bool:
+    """Whether a word of ``one`` is a form of a word of ``other``: "Pin" and "pinned entries are listed first"."""
+    return any(_alike(word, of_other) for word in _words(one) for of_other in _words(other))
+
+
 def hidden_item_flags(check: Check, goal: str) -> list[str]:
     """A flag for each item a step of ``check`` acts inside while a filter is on and nothing gave the item what it keeps."""
     if check.data is not None:

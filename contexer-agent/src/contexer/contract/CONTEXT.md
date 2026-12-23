@@ -15,7 +15,7 @@ The acceptance contract: a goal, its criteria and their checks, approved at a co
 | `lint.py` | `check_flags`, `contract_flags`, `flagged_lines`: what passes whatever the code does, or cannot pass or run. Shown, never a refusal |
 | `gaps.py` | `coverage_gaps`: what the checks together leave out: undo then reload, two items, empty state, a Cancel |
 | `filters.py` | Checks no correct app passes: two that contradict, a step inside an item a filter hides; a filter never read while on |
-| `owndata.py` | A check that finds its own test data; `renamed` |
+| `owndata.py` | A check that finds its own test data, or an order against the goal; `renamed` |
 | `sendback.py` | `notes`, `settle`: what goes back to the drafter once; what code keeps of it |
 | `runrecord.py` | A run's record outside the project (`~/.contexer/runs/`): the hashes a person approved and the guard's digest, which a resume checks |
 

@@ -1,9 +1,10 @@
-"""What a check types is not what it looks for (#321).
+"""What a check types is not what it looks for (#321), and "listed first" is not alphabetical order (#322).
 
 Two live runs of 0.11.0 on 2026-12-23. The drafting guide told the model to put the criterion id in the names of
 what a check adds, and an id is made of the goal's words: "pin-entry-shows-pinned-state Alice" holds "Pinned", so
 "exactly 1 × text Pinned" inside that entry counts the badge and the name. No correct page passes, nothing said
-so, and each run spent three coding turns on code that was right after the first.
+so, and each run spent three coding turns on code that was right after the first. The third check of the
+guestbook pins Beta and Gamma, leaves Alpha, and expects ascending order for "pinned entries come first".
 
 The two contracts are those live drafts, unedited. The app, the browser and the checks are real; the coding
 agent and the models are scripted.
@@ -23,7 +24,7 @@ import pytest
 from contexer.contract import Contract, ContractStore
 from contexer.contract.filters import CANNOT_BOTH, contradictions
 from contexer.contract.lint import check_flags, contract_flags
-from contexer.contract.owndata import HELD_BY_NAME
+from contexer.contract.owndata import HELD_BY_NAME, ORDER_AGAINST_GOAL
 from contexer.contract.sendback import ask_text, notes, settle
 from contexer.controller import RunSettings
 from contexer.crew.checkfacts import check_facts, suspected
@@ -48,6 +49,7 @@ DRAFTED = Path(__file__).parent / "fixtures" / "drafted_contracts"
 BENCH = Path(__file__).parent.parent / "bench" / "fixtures"
 
 GOAL = "Let me star a task with a 'Star' button on each task. A starred task shows a Starred badge and an 'Unstar' button."
+PIN_GOAL = "Let me pin an entry with a 'Pin' button. Pinned entries are listed before the others."
 NO_ERRORS = {"kind": "no_errors"}
 
 
@@ -134,7 +136,7 @@ def test_with_a_neutral_tag_neither_live_contract_has_such_a_flag() -> None:
 def test_the_contracts_there_were_get_no_wrong_flag() -> None:
     for path in sorted(BENCH.glob("*/app/.contexer/contracts/*.json")):
         flags = contract_flags(Contract.model_validate(json.loads(path.read_text(encoding="utf-8"))))
-        assert [f for found in flags.values() for f in found if HELD_BY_NAME in f] == [], path
+        assert [f for found in flags.values() for f in found if HELD_BY_NAME in f or ORDER_AGAINST_GOAL in f] == [], path
     for name in ("applied", "notes"):
         assert [f for found in contract_flags(_live(name)).values() for f in _own(found)] == [], name
 
@@ -307,11 +309,12 @@ def test_a_check_with_another_finding_may_change_that_too() -> None:
     assert settle(GOAL, first, _drafts({"starred-task": mended}))[0][2] == mended
 
 
-def test_the_guide_asks_for_a_neutral_tag() -> None:
+def test_the_guide_asks_for_a_neutral_tag_and_says_how_to_prove_first() -> None:
     for told in (CHECK_DSL_GUIDE, intent_prompt()):
         flat = " ".join(told.split())
         assert "include the criterion id" not in flat
         assert "no word with the goal" in flat and '"q7 alpha"' in flat and "never the criterion id" in flat
+        assert "sorts first in the alphabet" in flat
 
 
 def test_checks_that_differ_only_by_a_neutral_tag_are_still_compared() -> None:
@@ -391,6 +394,56 @@ async def test_the_same_contract_with_neutral_data_passes_on_the_same_code(tmp_p
     tags = {f"q{n}": tag for n, tag in enumerate(("star-and-unstar-task", "unstarred-state-persists-after-reload", "star-two-tasks"), 1)}
     outcome, agent = await _run(tmp_path, _live("star-own-name", **tags), [_turn(_labelled(star_js()))])
     assert len(agent.prompts) == 1 and outcome.terminal == "succeeded", outcome.reason
+
+
+# -- "first" is not the alphabet (#322) --------------------------------------------------------------------------
+
+
+def _order(*pinned: str, goal: str = PIN_GOAL, direction: str = "ascending", names: tuple[str, ...] = ("q7 Alpha", "q7 Beta", "q7 Gamma"), extra: tuple[dict[str, Any], ...] = ()) -> list[str]:
+    steps = [step for name in names for step in _add(name)] + [_press(name, "Pin") for name in pinned] + list(extra)
+    check = Check.model_validate({"steps": steps, "expect": [{"kind": "order", "target": {"role": "listitem"}, "direction": direction}, NO_ERRORS]})
+    return [flag for flag in check_flags(check, goal=goal) if ORDER_AGAINST_GOAL in flag]
+
+
+def test_the_live_order_check_is_flagged_and_the_one_that_pins_alpha_is_not() -> None:
+    live = _live("pin-own-name")
+    [flag] = [f for f in contract_flags(live)["pinned-entries-come-first"] if ORDER_AGAINST_GOAL in f]
+    assert "Alpha" in flag and "Beta" in flag and "ascending order by text" in flag
+    data = json.loads(_raw("pin-own-name"))
+    [first] = [c for c in data["criteria"] if c["id"] == "pinned-entries-come-first"]
+    pins = [s for s in first["check"]["steps"] if s["target"].get("name") == "Pin"]
+    pins[0]["target"]["within"]["name"] = "pinned-entries-come-first Alpha First message"
+    first["check"]["steps"].remove(pins[1])
+    assert not [f for found in contract_flags(Contract.model_validate(data)).values() for f in found if ORDER_AGAINST_GOAL in f]
+
+
+def test_an_order_is_flagged_only_against_a_goal_that_puts_what_is_acted_on_first() -> None:
+    assert _order("q7 Beta") and _order("q7 Beta", "q7 Gamma")
+    assert _order("q7 Alpha") == [] and _order("q7 Alpha", "q7 Beta") == []
+    assert _order("q7 Alpha", "q7 Beta", "q7 Gamma") == []  # nothing is left alone
+    assert _order("q7 Beta", direction="descending") and _order("q7 Gamma", direction="descending") == []
+    assert _order("q7 Beta", extra=(_press("q7 Beta", "Unpin"),)) == []  # taken back: nothing is first
+    for goal in (
+        "Let me pin an entry. Entries are listed alphabetically by name, pinned or not, and shown first on the page.",
+        "Entries are sorted by name in ascending order. Pinned ones come first.",
+        "Let me pin an entry with a 'Pin' button.",
+        "Let me pin an entry. The first name is shown in bold.",
+    ):
+        assert _order("q7 Beta", goal=goal) == [], goal
+    for goal in ("Pinned entries move to the top.", "Let me pin an entry. It is then shown first."):
+        assert _order("q7 Beta", goal=goal), goal
+
+
+def test_the_order_check_goes_back_and_one_that_acts_on_the_first_is_kept() -> None:
+    def pins(name: str, *expect: dict[str, Any]) -> Check:
+        order = {"kind": "order", "target": {"role": "listitem"}}
+        return Check.model_validate({"steps": [*_add("q7 Beta"), *_add("q7 Alpha"), _press(name, "Pin")], "expect": [*(expect or (order,)), NO_ERRORS]})
+
+    first = _drafts({"first": pins("q7 Beta")})
+    [note] = [n for n in notes(PIN_GOAL, first) if ORDER_AGAINST_GOAL in n.flag]
+    assert note.rewrite and "sorts first in the alphabet" in ask_text([note], first)
+    assert settle(PIN_GOAL, first, _drafts({"first": pins("q7 Alpha")}))[0][2] == pins("q7 Alpha")
+    assert settle(PIN_GOAL, first, _drafts({"first": pins("q7 Beta", {"kind": "title", "contains": "x"})})) == first
 
 
 def test_the_field_is_not_written_where_there_is_nothing_to_say() -> None:

@@ -1,16 +1,19 @@
-"""Checks whose own data decides them, whatever the app does (#321).
+"""Checks whose own data decides them, whatever the app does (#321, #322).
 
 Seen in two live runs. A check names what it adds after itself ("pin-entry-shows-pinned-state Alice") and then
 counts a word of that name inside the item: "exactly 1 × text Pinned". The badge is one and the name is the
-second, so no correct page passes; with "at least 1" the name alone passes.
+second, so no correct page passes; with "at least 1" the name alone passes. And a check for "pinned entries come
+first" pinned Beta and Gamma, left Alpha alone and expected ascending order, which puts Alpha first.
 
-Each repair turn spent on such a check changes code that was right. The rule, read from the check and the goal:
+Each repair turn spent on such a check changes code that was right. Two rules, read from the check and the goal:
 
 - ``held_by_own_name``: a ``count``, ``visible`` or ``hidden`` read inside an item whose name holds the text, or
   the role's name, that is looked for. What holds what is asked of ``checks.py: holds``, the replay's own rule.
   A flag says what it depends on: a text is counted where the page shows the item's name as text, a role only
   where another such element is labelled with that name. Whether that is so is seen during the replay
   (``ExpectationOutcome.by_own_name``), and only then does a run stop repairing for it (``crew/checkfacts.py``).
+- ``order_flags``: an order by text that puts an item the check leaves alone before one it acts on, under a goal
+  that says what is acted on comes first.
 
 ``renamed`` is how the round of ``sendback.py`` tells the same check with other data from another check.
 """
@@ -22,13 +25,19 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from contexer.verification.checks import Check, Expectation, Locator, holds, whole_words
+from contexer.contract.filters import acted_on, alike_words
+from contexer.verification.checks import Check, Expectation, Locator, holds, order_problem, whole_words
 
 HELD_BY_NAME = "the item's own name holds"
 NEUTRAL = 'start what the check types with a short tag that shares no word with the goal, such as "q7 alpha"'
 RENAME_ASK = (
     'keep the check and change only the text the check types: start each name with a short tag that shares no word with the goal, '
     'a letter and a digit no other check uses ("q7 alpha", "q7 beta"), and write the new name everywhere the old one stands'
+)
+ORDER_AGAINST_GOAL = "the goal puts what is acted on first"
+ORDER_ASK = (
+    "no correct app can pass this order. Make two items, act on the one that sorts first in the alphabet and leave the "
+    "other alone, so that ascending order is what the goal asks for; add them so that they are not in that order before the step"
 )
 
 
@@ -113,6 +122,77 @@ def _own_name_flag(expectation: Expectation, target: Locator, said: str, item: s
     there = " while the item is there" if expectation.kind == "hidden" else ""
     claim = f"{where} is counted too and no correct app passes this{there}" if impossible else f"{where} is enough, and this passes with or without the mark"
     return f"{begins}: {claim}; {NEUTRAL if own else 'read an item whose name does not hold it'}"
+
+
+# A goal that says what is acted on goes before the rest, and one that asks for an order of its own.
+_FIRST = re.compile(r"\b(first|before|top)\b", re.IGNORECASE)
+_SORTED_BY = re.compile(
+    r"\balphabet\w*|\b(?:ascending|descending)\b|\ba\s*(?:-|–|to)\s*z\b|\b(?:sort\w*|order(?:s|ed)?|arrange\w*)\s+(?:\w+\s+){0,3}by\b", re.IGNORECASE
+)
+_SAID_AGAIN = re.compile(r"\b(it|they|them|these|those|ones)\b", re.IGNORECASE)
+_SENTENCE = re.compile(r"(?<=[.!?;])\s+|\n+")
+
+
+def _puts_first(goal: str, control: str) -> bool:
+    """Whether a sentence of ``goal`` says that what ``control`` was pressed on comes first: "pinned entries are listed before the others"."""
+    if _SORTED_BY.search(goal):
+        return False
+    before = ""
+    for sentence in _SENTENCE.split(goal):
+        about = f"{before} {sentence}" if _SAID_AGAIN.search(sentence) else sentence
+        if _FIRST.search(sentence) and alike_words(control, about):
+            return True
+        before = sentence
+    return False
+
+
+def order_flags(check: Check, goal: str) -> list[tuple[Expectation, str]]:
+    """An order by text no correct app shows: it wants an item left alone before one the goal puts first (#322).
+
+    Read only where the order is over the items themselves (the role the steps act inside), because only then is
+    what is compared the text that begins with the item's name.
+    """
+    acted = [(scope, control) for scope, control in acted_on(check) if scope.role and scope.name and _puts_first(goal, control)]
+    found: list[tuple[Expectation, str]] = []
+    for expectation in check.expect:
+        target = expectation.target
+        if expectation.kind != "order" or expectation.by != "text" or expectation.attribute or target is None or target.role is None:
+            continue
+        first = [scope for scope, _control in acted if scope.role == target.role]
+        for scope in first:
+            left = next((name for name in _left_alone(check, scope, first) if _wanted_before(name, scope.name or "", expectation)), None)
+            if left is not None:
+                found.append(
+                    (
+                        expectation,
+                        f'"{expectation.describe()}" wants "{left}" before "{scope.name}", but the steps act on the second and leave '
+                        f"the first alone, and {ORDER_AGAINST_GOAL}: no correct app passes this; act on the item that sorts first instead",
+                    )
+                )
+                break
+    return found
+
+
+def _wanted_before(left: str, acted: str, expectation: Expectation) -> bool:
+    """Whether the order puts ``left`` before ``acted``, compared as the replay compares them."""
+    direction = expectation.direction or "ascending"
+    return not order_problem([left, acted], "text", direction) and bool(order_problem([acted, left], "text", direction))
+
+
+def _left_alone(check: Check, scope: Locator, acted: Sequence[Locator]) -> list[str]:
+    """The other items of the check nothing was done to: named in it, or typed into the field that gave ``scope`` the start of its name."""
+    names = [scope.name or "" for scope in acted]
+    places = [t for e in check.expect for t in (e.target, e.within, e.target.within if e.target is not None else None)]
+    places += [step.target.within for step in check.steps if step.target is not None]
+    found = [t.name for t in places if t is not None and t.role == scope.role and t.name and t.name not in names]
+    fills = [step for step in check.steps if step.action == "fill" and (step.value or "").strip()]
+    heads = [step.target for step in fills if _starts(scope.name or "", step.value or "")]
+    found += [step.value or "" for step in fills if step.target in heads and not any(_starts(name, step.value or "") for name in names)]
+    return list(dict.fromkeys(found))
+
+
+def _starts(name: str, typed: str) -> bool:
+    return f"{_folded(name)} ".startswith(f"{_folded(typed)} ")
 
 
 def renamed(old: Check, new: Check) -> Check:
