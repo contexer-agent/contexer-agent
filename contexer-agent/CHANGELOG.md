@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Fixed
+
+- **`contexer init --ci` no longer adds `npm ci` to the gate workflow (#329).** It was written for every app that
+  was not a static site, so a pnpm project and a Python project with no `package.json` stopped before the gate ran,
+  and an npm project with no `package-lock.json` failed the same way. The workflow now sets up Node only when the
+  project has a `package.json`, and Contexer installs the dependencies itself.
+
 ## 0.11.0 — 2026-12-22
 
 Read the Security entries first. One closes an advisory (GHSA-cvq9-cfw4-2637): checks drafted from an issue's

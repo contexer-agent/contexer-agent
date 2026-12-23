@@ -50,12 +50,12 @@ jobs:
           working-directory: {working_directory}
 """.replace("__REF__", ACTION_REF)
 
+# Node only, and no install step: Contexer installs the dependencies itself, with the package manager the
+# lockfile names. `npm ci` needs a package-lock.json, and a pnpm or Python project may have none.
 NODE_SETUP = """\
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: "22"
-      - run: npm ci
-        working-directory: {working_directory}
 """
 
 
@@ -189,7 +189,8 @@ def init(
         except ValueError:
             raise typer.BadParameter(f"{project} is not inside the repository root {root}") from None
         if ci:
-            node_setup = "" if context.is_static_site else NODE_SETUP.format(working_directory=working_directory)
+            has_node = not context.is_static_site and (project / "package.json").is_file()
+            node_setup = NODE_SETUP if has_node else ""
             _write_workflow(console, root / WORKFLOW_PATH, WORKFLOW.format(node_setup=node_setup, working_directory=working_directory))
         if issues:
             _write_workflow(console, root / ISSUES_WORKFLOW_PATH, ISSUES_WORKFLOW.format(working_directory=working_directory))
