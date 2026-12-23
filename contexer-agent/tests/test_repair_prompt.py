@@ -119,8 +119,8 @@ CASES: list[tuple[str, Callable[[], str], int]] = [
 ]
 # What each may hold now, in characters: a longer prompt than this is a regression to look at.
 # A fresh session's holds the job, and since #301 the job says how the work is checked: 500 characters more.
-# Since #323 every repair holds KEEP_THE_GOAL (130 characters), and the job a line about the disk outside the project.
-BUDGETS = [1750, 4350, 2950, 5850, 2250]
+# Since #323 every repair holds KEEP_THE_GOAL (200 characters), and the job a line about the disk outside the project.
+BUDGETS = [1800, 4400, 3000, 5900, 2300]
 
 
 # -- what it holds -------------------------------------------------------------------------------------
@@ -311,3 +311,7 @@ def test_the_diagnoser_is_told_not_to_take_away_what_the_goal_asks_for() -> None
 def test_a_repair_prompt_stays_within_its_size(case: tuple[str, Callable[[], str], int], budget: int) -> None:
     _, prompt, before = case
     assert len(prompt()) <= budget <= before + 50 + len(KEEP_THE_GOAL)  # the one case that did not shrink is the log that says what failed
+
+
+def test_keeping_the_goals_words_does_not_forbid_an_icon_button_that_was_asked_for() -> None:
+    assert "unless the goal or a review note asks for an icon" in KEEP_THE_GOAL

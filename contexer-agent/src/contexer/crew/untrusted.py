@@ -49,7 +49,7 @@ QUOTED_GOAL_PREAMBLE = (
 # in doubt, and a repair renamed the button the goal names. A prompt holds nothing: verification/shown_name.py looks.
 KEEP_THE_GOAL = (
     "Do not remove or weaken behaviour the goal asks for. The words it gives a control stay the text a person "
-    "sees on it, not only an aria-label."
+    "sees on it, not only an aria-label, unless the goal or a review note asks for an icon."
 )
 
 # The rule every agent's prompt carries about the marker.
