@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+### Changed
+
+- **A failed `count` names what it counted (#321).** `item 1 of 1 has 2: strong "pin-state Alice", span "Pinned"
+  (...)`, and `2 matching: ...` without a `within`: up to ten elements, then how many more. Before it gave a number.
+
+### Fixed
+
+- **A drafted check no longer counts its own test data (#321).** The drafting guide asked for the criterion id in
+  the names a check types, and an id is made of the goal's words: "exactly 1 × text Pinned" inside
+  "pin-entry-shows-pinned-state Alice" counted the badge and the name, and no correct app passed. The guide now
+  asks for a short neutral tag ("q7 alpha"). A `count`, `visible` or `hidden` whose text or role name is held by
+  the name of the item it reads is flagged, and goes back to the drafting model once; only the names may change.
+  When a replay shows that the item's name is the only reason a check fails, no coding turn is spent on it and
+  the run ends needs human, as for the other checks no correct page can pass. The comparison of a check with its
+  siblings also knows a data tag that is not the check's id.
+
 ## 0.11.0 — 2026-12-22
 
 Read the Security entries first. One closes an advisory (GHSA-cvq9-cfw4-2637): checks drafted from an issue's

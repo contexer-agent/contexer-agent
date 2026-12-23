@@ -480,6 +480,38 @@ def whole_words(name: str) -> re.Pattern[str]:
     return re.compile(f"{before}{body}{after}", re.IGNORECASE)
 
 
+def holds(target: Locator, said: str) -> bool:
+    """Whether an element that says ``said`` is found by ``target``: a role's name as whole words, a text as any part, whatever the case.
+
+    The rule ``runner.py: _locate`` gives the browser, for code that reads a check with no page (#321). A target
+    with neither a text nor a name holds nothing: it is not found by what an element says.
+    """
+    if target.role:
+        return bool(target.name) and whole_words(target.name or "").search(said) is not None
+    text = " ".join((target.text or "").split()).lower()
+    return bool(text) and text in " ".join(said.split()).lower()
+
+
+def only_by_name(target: Locator, said: str, item: str) -> bool:
+    """Whether an element that says ``said`` holds what ``target`` looks for only in the name of the item it is in (#321).
+
+    "Delete star-two gamma" is a button "Star" only by the name "star-two gamma"; "Star star-two gamma" is one
+    anyway, and so is an element that says the target and nothing else.
+    """
+    if " ".join(said.split()).lower() == " ".join((target.name or target.text or "").split()).lower():
+        return False
+    words, name = said.split(), item.split()
+    longest = (0, 0)  # where in `words` the longest run of the item's name begins and ends
+    for start in range(len(words)):
+        for at in range(len(name)):
+            size = 0
+            while start + size < len(words) and at + size < len(name) and words[start + size] == name[at + size]:
+                size += 1
+            if size > longest[1] - longest[0]:
+                longest = (start, start + size)
+    return holds(target, said) and not holds(target, " ".join(words[: longest[0]] + words[longest[1] :]))
+
+
 def show_item(text: str) -> str:
     """One item's text as evidence shows it: on one line, in quotes, cut at ``MAX_ITEM_SHOWN`` characters."""
     flat = " ".join(text.split())
@@ -722,6 +754,9 @@ class ExpectationOutcome(BaseModel):
     description: str
     passed: bool
     actual: str = ""
+    # It failed, and only because what the item is called holds the text that is looked for: without the elements
+    # that show the item's own name it holds. The check's data is the cause and not the app's code (#321).
+    by_own_name: bool = False
 
 
 class CheckResult(BaseModel):

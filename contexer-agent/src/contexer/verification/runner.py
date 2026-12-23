@@ -44,6 +44,8 @@ from contexer.verification.checks import (
     allow_secret_names,
     bounded_wait,
     expand_secrets,
+    holds,
+    only_by_name,
     order_problem,
     rate_limit_total,
     redact,
@@ -80,6 +82,8 @@ _VISIBILITY_SCAN_LIMIT = 20
 MAX_WITHIN = 200
 # How many items a failed `count` with `within` names.
 _WITHIN_SHOWN = 3
+# How many of the elements it counted a failed `count` names; the rest are counted.
+_COUNTED_SHOWN = 10
 # How much of each item an `order` reads from the page.
 _ORDER_ITEM_CHARS = 400
 # What an `order` compares: the text, or one attribute, of each element a person can see, in page order.
@@ -1121,7 +1125,8 @@ class CheckRunner:
                 if not passed and actual == NOT_VISIBLE and exp.target is not None:  # what the element is says why (#284)
                     why = await why_not_visible(await _found(page, exp.target), exp.target)
                     actual = f"{actual}: {why}" if why else actual
-                return ExpectationOutcome(description=exp.describe(), passed=passed, actual=actual)
+                by_name = not passed and await _by_own_name(page, exp)
+                return ExpectationOutcome(description=exp.describe(), passed=passed, actual=actual, by_own_name=by_name)
             await asyncio.sleep(0.1)
 
     async def _probe(self, page: Page, exp: Expectation, before: str | None) -> tuple[bool, str]:
@@ -1154,7 +1159,7 @@ class CheckRunner:
                 assert exp.target is not None
                 count = await _counted(page, exp.target)
                 ok = (exp.min is None or count >= exp.min) and (exp.max is None or count <= exp.max)
-                return ok, f"{count} matching"
+                return ok, f"{count} matching" + ("" if ok else await _named_elements(page, exp.target, count))
             if exp.kind in ("visible", "hidden"):
                 assert exp.target is not None
                 shown, said = await _shown(scope, exp.target)
@@ -1230,12 +1235,22 @@ async def _order(page: Page | PWLocator, exp: Expectation) -> tuple[bool, str]:
 # The controls whose label is their name: a text that is only part of one is that control's label, not a text
 # of its own. Seen on a live run: "at most 0 x text Applied" could not pass beside a "Mark applied" button.
 _LABELLED = "button, a, summary, label, [role=button], [role=link], [role=switch], [role=tab], [role=menuitem], [role=checkbox]"
-_OWN_TEXT_JS = """(found, [text, labelled]) => {
+# `text` empty: every element found is counted. With `limit`, what each of them is called comes back in place of
+# their number: its tag, its label and its text. What a person typed into a field is never read: only a button's value
+# is its text.
+_OWN_TEXT_JS = """(found, [text, labelled, limit]) => {
   const same = (s) => (s || "").replace(/\\s+/g, " ").trim().toLowerCase();
-  return found.filter((el) => {
+  const counted = !text ? found : found.filter((el) => {
     const control = el.closest(labelled);
     return !control || same(control.innerText) === same(text);
-  }).length;
+  });
+  if (!limit) return counted.length;
+  const short = (s) => String(s || "").slice(0, limit);
+  const shows = (el) => {
+    if (el.matches("input[type=button], input[type=submit], input[type=reset]")) return el.value;
+    return el.matches("input, textarea, select") ? "" : el.innerText || el.textContent;
+  };
+  return counted.map((el) => [el.tagName.toLowerCase(), short(el.getAttribute("aria-label")), short(shows(el))]);
 }"""
 
 
@@ -1249,7 +1264,73 @@ async def _counted(scope: Page | PWLocator, target: Locator) -> int:
     found = _locate(scope, target)
     if not target.text:
         return await found.count()
-    return int(await found.evaluate_all(_OWN_TEXT_JS, [target.text, _LABELLED]))
+    return int(await found.evaluate_all(_OWN_TEXT_JS, [target.text, _LABELLED, 0]))
+
+
+async def _elements(scope: Page | PWLocator, target: Locator) -> list[list[str]]:
+    """What ``_counted`` counted: the tag, the label and the text of each element, all of it text from the page."""
+    return cast("list[list[str]]", await _locate(scope, target).evaluate_all(_OWN_TEXT_JS, [target.text or "", _LABELLED, _ORDER_ITEM_CHARS]))
+
+
+async def _named_elements(scope: Page | PWLocator, target: Locator, count: int) -> str:
+    """The elements a failed count counted, as evidence: ``: strong "pin-state Al", em "Pinned"``; '' when there is none to name.
+
+    A number alone does not say what was counted (#321): seen live, one of two was the item's own name, and
+    the repair was told to look for a badge shown twice.
+    """
+    try:
+        found = await _elements(scope, target) if count else []
+    except Exception:  # noqa: BLE001 - the page changed: the number was read before, and says what it says
+        return ""
+    if not found or len(found) != count:
+        return ""
+    said: list[str] = []
+    for tag, label, text in found[:_COUNTED_SHOWN]:
+        name = " ".join((label if target.role and label else text or label).split())
+        name = name if len(name) <= _NAME_CHARS else name[:_NAME_CHARS].rstrip() + "…"
+        said.append(f'{target.role or tag} "{name}"' if name else target.role or tag)
+    more = f", and {count - len(said)} more" if count > len(said) else ""
+    return f": {', '.join(said)}{more}"
+
+
+async def _by_own_name(page: Page, exp: Expectation) -> bool:
+    """Whether ``exp`` failed only because the item it reads inside is called what it looks for (``ExpectationOutcome.by_own_name``).
+
+    Said when, without the elements that hold the target only in the item's name, the expectation holds in every
+    item it failed in. One mark too many beside the name is the code's, and so is a mark that is missing.
+    """
+    target = exp.target
+    scope = exp.within or (target.within if target is not None else None)
+    item = (scope.name or scope.text or "") if scope is not None else ""
+    if target is None or scope is None or not item or not holds(target, item):
+        return False
+
+    def own(element: list[str]) -> bool:
+        says = [said for said in element[1:] if holds(target, said)]
+        return bool(says) and all(only_by_name(target, said, item) for said in says)
+
+    try:
+        if exp.kind == "hidden":
+            inside, _problem, _gone = await _within(page, target)
+            shown = await _visible(_locate(inside, target)) if inside is not None else []
+            read = [(await el.evaluate_all(_OWN_TEXT_JS, ["", _LABELLED, _ORDER_ITEM_CHARS]))[0] for el in shown]
+            return bool(read) and all(own(element) for element in read)
+        if exp.kind != "count" or exp.max is None:
+            return False
+        items = _locate(page, await _as_read(page, scope))
+        total = await items.count()
+        only_names = False
+        for i in range(total if total <= MAX_WITHIN else 0):
+            found = await _elements(items.nth(i), target)
+            if (exp.min or 0) <= len(found) <= exp.max:
+                continue
+            left = sum(1 for element in found if not own(element))
+            if left == len(found) or not (exp.min or 0) <= left <= exp.max:
+                return False
+            only_names = True
+        return only_names
+    except Exception:  # noqa: BLE001 - the page changed under the read: nothing is known, and the failure is the code's as before
+        return False
 
 
 async def _count_within(page: Page, exp: Expectation) -> tuple[bool, str]:
@@ -1272,7 +1353,7 @@ async def _count_within(page: Page, exp: Expectation) -> tuple[bool, str]:
             text = show_item(await items.nth(i).inner_text(timeout=500))
         except Exception:  # noqa: BLE001 - the item went away: its position still says which it was
             text = '""'
-        said.append(f"item {i + 1} of {total} has {counts[i]} ({text})")
+        said.append(f"item {i + 1} of {total} has {counts[i]}{await _named_elements(items.nth(i), exp.target, counts[i])} ({text})")
     more = len(wrong) - len(said)
     return False, "; ".join(said) + (f"; and {more} more" if more else "")
 

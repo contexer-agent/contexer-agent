@@ -344,8 +344,13 @@ the target inside it. As a plain `count` does, it counts elements in the
 page whether or not they can be seen. It fails when `within` matches
 nothing, and when it matches more than 200 elements (`MAX_WITHIN`: each is
 one question to the browser). The evidence names up to three items that
-broke it, by position and with the first 80 characters of their text:
-`item 2 of 3 has 2 ("Backend Developer ...")`. A `within` with a name
+broke it, by position, with the elements it counted there (up to ten, the
+rest as a number) and the first 80 characters of the item's text: `item 2
+of 3 has 2: strong "pin-state Al", span "Pinned" ("pin-state Al ...")`; a
+failed `count` with no `within` names them too (`2 matching: p "Save A", p
+"saved"`). A bare number does not say that one of two was the item's own
+name (#321); where that is the only reason it failed, the outcome also has
+`by_own_name` (section on checks no correct page can pass). A `within` with a name
 is one item, which is how a mark on one card is said: `"within": {"role":
 "listitem", "name": "Card A"}` (`tests/test_coverage_gaps.py` runs it
 with the badge and without). `by` and `direction` on
@@ -812,7 +817,9 @@ and a drafted check that names data the project lacks is sent back once.
   then test id, CSS last; one behaviour per check; exact values; verify by
   interacting; each check runs alone in a fresh browser; checks start signed
   in (`"login": false` for signed-out behaviour); server data is shared, so
-  created items get unique names that include the criterion id; cover edge
+  created items get unique names that begin with a short neutral tag
+  ("q7 alpha") and share no word with the goal (#321: the criterion id,
+  asked for before, is made of the goal's words); cover edge
   cases (repeat, toggle back, edit one of many, form rules), each with
   `no_errors`; omit `check` only for criteria a browser cannot decide.
   Expectations are read after the last step, so a filter is proved by a
@@ -1128,14 +1135,21 @@ filter had just hidden, and a sibling check expected that item hidden.
 The Diagnoser answered "the code" each time, its leads told the coding
 agent to change the product, and on one project the correct filter was
 removed, every check passed and the run said Succeeded. Code now reads
-three facts from the checks' steps, with no model: a step acts inside an
+four facts from the checks, with no model: a step acts inside an
 item right after a control whose name has the word "only" was turned on,
 and no earlier step did anything to that item (`hidden_by_only`); another
 check of the contract ends where that step begins and expects the item
 hidden, or none of its kind (`sibling_hidden`); another check has the same
-steps and expects hidden what this one expects visible (`contradicts`).
-Two checks are compared with each one's own id taken out of its names,
-because drafted data is prefixed with it. A fact is the failure
+steps and expects hidden what this one expects visible (`contradicts`);
+and an expectation counts, inside an item, what the item's own name holds
+(`own_name`, #321, section 9). Two checks are compared with each one's
+data tag taken out of its names (`contract/filters.py: data_tags`: its id,
+a slug of three parts or more, or "q7"), because drafted data is prefixed
+with it. `own_name` is the failure only when the replay found it so
+(`ExpectationOutcome.by_own_name`: without the elements that hold the text
+only in the item's name, the count holds) for every expectation that
+failed: a badge that is still there, or a button that is missing, is
+repaired as before. A fact is the failure
 (`checkfacts.suspected`) only when the replay stopped at that very step
 because the page did not have the item, and for `hidden_by_only` the
 item's name is nowhere in what the page offered; a check that passed
@@ -1544,6 +1558,25 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   (`contract/lint.py: approval_flags`). The contracts of the eight
   benchmark apps get none (`tests/test_contradictory_checks.py`, which
   also holds the four live drafts).
+- **A check whose own data decides it is flagged** (#321,
+  `contract/owndata.py`). Seen in two live drafts that no correct app
+  passed; each run spent three coding turns. *The item's own name*: a
+  `count`, `visible` or `hidden` read inside an item whose name holds the
+  text, or as whole words the role's name, that is looked for
+  (`verification/checks.py: holds`, the replay's own rule):
+  "exactly 1 × text Pinned" inside "pin-entry-shows-pinned-state Alice".
+  With a limit of none or one it cannot pass, with a least of one and no
+  limit it cannot fail; two or more allowed gets no flag. The words say
+  what that depends on, because the checks alone do not: a text is
+  counted where the page shows the name as text (not only as a control's
+  label), a role only if another such element is labelled with the name
+  ("Delete star-two-tasks gamma"). An expectation for the very text the
+  check typed is not flagged, nor one for words of it, as typed, that the
+  goal does not use. They go back in the
+  one round above: `settle` puts the names the answer
+  types into the draft (`renamed`) and then compares as for any check, so
+  the names are the one thing that can change. Limits: a text looked for anywhere on the page is not
+  compared with what the check typed; a name the check did not type is flagged and not sent back.
 - **A check that cannot fail is flagged.** Code reads every check
   (`contract/lint.py: check_flags`) for three shapes. It only reads back
   what its own last `fill` or `select` on that control gave. Its steps

@@ -51,8 +51,9 @@ and the check passed. A bare text the goal itself uses, which a longer name of t
 draft read also holds, is flagged with the form that says where the mark is: a ``count`` of it ``within`` the
 item. A text the goal does not use is left alone: "Card B is still there" is expected to hold before and after.
 
-One flag is for a check no correct app can pass (#312, ``filters.py``): a step inside an item while a filter
-the check turned on hides it. What all the checks of a goal leave out together, and two checks that cannot
+Two flags are for a check no correct app can pass: a step inside an item while a filter the check turned on
+hides it (#312, ``filters.py``), and a word of the check's own data counted as the mark it looks for (#321,
+``owndata.py``). What all the checks of a goal leave out together, and two checks that cannot
 both pass, are read in ``gaps.py`` and listed here after the last check.
 """
 
@@ -66,6 +67,7 @@ from contexer.contract.coverage import about_loading_or_errors, smoke_check
 from contexer.contract.filters import hidden_item_flags
 from contexer.contract.gaps import gap_flags
 from contexer.contract.models import Contract
+from contexer.contract.owndata import held_by_own_name, own_name_flags
 from contexer.verification.checks import Check, Expectation, Locator, Step, count_option, whole_words
 
 READS_BACK = "it only reads back what its own steps typed or selected, so it passes whatever the app does with that"
@@ -126,6 +128,7 @@ def check_flags(
     reads = [e for e in check.expect if e.kind != "no_errors"]
     # Last, what no correct app can pass: a step inside an item a filter of this check hides (filters.py).
     absent = _steps_not_seen(check.steps, seen, goal) + _names_in_another(check, others) + hidden_item_flags(check, goal)
+    absent += own_name_flags(held_by_own_name(check, goal))
     if not reads:
         honest = smoke_check(check) and bool(description.strip()) and about_loading_or_errors(description)
         return ([] if honest else [ONLY_NO_ERRORS]) + absent

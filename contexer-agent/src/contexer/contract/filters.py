@@ -58,8 +58,10 @@ _ACTS = ("click", "check", "uncheck", "fill", "select", "hover", "upload", "pres
 _FILTER_ROLES = ("checkbox", "switch", "button", "radio", "tab")
 _SHOWS_ONLY = r"(?:shows?|lists?|displays?|keeps?|leaves?)\s+(?:just|only)\b"
 _QUOTE = r"""["'`“”‘’]?"""
-# A data tag: the check's own id, or a slug of three parts or more, as a word of what the check types.
+# A data tag: the check's own id, a slug of three parts or more, or the short one the guide asks for ("q7"), as a
+# word of what the check types.
 _SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)+")
+_SHORT_TAG = re.compile(r"[a-z]{1,2}\d{1,3}")
 
 
 @dataclass(frozen=True)
@@ -259,10 +261,11 @@ def unread_filters(goal: str, checks: Sequence[tuple[str, Check]]) -> list[Gap]:
     return gaps
 
 
-def _tags(check_id: str, check: Check) -> list[str]:
-    """The words of what ``check`` types that are its own data tag: its id, or a slug of three parts or more."""
+def data_tags(check_id: str, check: Check) -> list[str]:
+    """The words of what ``check`` types that are its own data tag: its id, a slug of three parts or more, or "q7"."""
     words = {word for step in check.steps if step.action == "fill" for word in (step.value or "").lower().split()}
-    return sorted((w for w in words if _SLUG.fullmatch(w) and (w == check_id.lower() or w.count("-") >= 2)), key=len, reverse=True)
+    slugs = {w for w in words if _SLUG.fullmatch(w) and (w == check_id.lower() or w.count("-") >= 2)}
+    return sorted(slugs | {w for w in words if _SHORT_TAG.fullmatch(w)}, key=lambda w: (-len(w), w))
 
 
 def _canon(part: Step | Locator, tags: Sequence[str]) -> str:
@@ -304,12 +307,12 @@ def contradictions(checks: Sequence[tuple[str, Check]]) -> list[Gap]:
     for first_id, first in checks:
         if not first.steps:
             continue
-        theirs = _tags(first_id, first)
+        theirs = data_tags(first_id, first)
         prefix = [_canon(step, theirs) for step in first.steps]
         for second_id, second in checks:
             if second_id == first_id or len(second.steps) <= len(first.steps) or (first.login, first.data) != (second.login, second.data):
                 continue
-            mine = _tags(second_id, second)
+            mine = data_tags(second_id, second)
             if [_canon(step, mine) for step in second.steps[: len(first.steps)]] != prefix:
                 continue
             step = second.steps[len(first.steps)]

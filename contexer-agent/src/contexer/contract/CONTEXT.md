@@ -12,9 +12,10 @@ The acceptance contract: a goal, its criteria and their checks, approved at a co
 | `history.py` | `contracts_at`, `file_at`: what a git commit holds, for the gate's base and the stop hook's last commit; `remote_branch` fetches a base not here |
 | `keys.py` | `unknown_keys`: the keys a contract file may hold, so a misspelt key is an error |
 | `coverage.py` | `unchecked_sentences`, `hollow_checks`, `repeated_smoke_checks`: code tests whether checks expect what the goal quotes |
-| `lint.py` | `check_flags`, `contract_flags`, `flagged_lines`: checks and single expectations that pass whatever the code does, or cannot pass or run; a name inside another. Shown, never a refusal |
-| `gaps.py` | `coverage_gaps`: what the checks together leave out: undo then reload, toggle off again, two items, empty state, a Cancel |
+| `lint.py` | `check_flags`, `contract_flags`, `flagged_lines`: what passes whatever the code does, or cannot pass or run. Shown, never a refusal |
+| `gaps.py` | `coverage_gaps`: what the checks together leave out: undo then reload, two items, empty state, a Cancel |
 | `filters.py` | Checks no correct app passes: two that contradict, a step inside an item a filter hides; a filter never read while on |
+| `owndata.py` | A check that finds its own test data; `renamed` |
 | `sendback.py` | `notes`, `settle`: what goes back to the drafter once; what code keeps of it |
 | `runrecord.py` | A run's record outside the project (`~/.contexer/runs/`): the hashes a person approved and the guard's digest, which a resume checks |
 
@@ -28,12 +29,12 @@ The acceptance contract: a goal, its criteria and their checks, approved at a co
 
 - `gate/`, `graph/`, `controller/`, `cli/`, `crew/`, `github/` and `integrations/` load, approve and read contracts.
 - `intent/` and `skills/` use `ensure_contexer_dir`, which also writes the `.gitignore` for the rest of `.contexer/`.
-- Contracts are committed; runs, snapshots and the run database stay local.
+- Contracts are committed; runs and snapshots stay local.
 
 ## Rules
 
-- Approval is recorded at the content hash. Any later edit makes the contract modified, and a modified contract
-  is never treated as approved (`docs/decisions/0003-what-defines-done-is-out-of-the-agents-reach.md`).
+- Approval is recorded at the content hash. An edited contract is modified, never treated as approved
+  (`docs/decisions/0003-what-defines-done-is-out-of-the-agents-reach.md`).
 - No tool a coding agent can call approves, edits or skips a check. Do not add one here or in a caller.
 - A file a person wrote is compared with the models before it is read: an unknown key is refused, not ignored.
   Of a draft, only a target's keys are.
@@ -41,11 +42,11 @@ The acceptance contract: a goal, its criteria and their checks, approved at a co
 - Coverage is decided by code, not a model, and is strict: a sentence is expected only when a check cannot
   pass unless the page shows it.
 - What is in the project can be rewritten by the agent's code. A resume trusts a run's approval only as far as
-  the record outside the project agrees; a test points `CONTEXER_HOME` at its `tmp_path`.
+  the record outside the project agrees; tests point `CONTEXER_HOME` at `tmp_path`.
 
 ## Tests
 
 `tests/test_contract_store.py`, `tests/test_contract_files.py`, `tests/test_resume_record.py`, `tests/test_hollow_checks.py`,
 `tests/test_hollow_false_positives.py`, `tests/test_intent_goal_coverage.py`, `tests/test_check_lint.py`,
-`tests/test_coverage_gaps.py`, `tests/test_contradictory_checks.py`.
+`tests/test_coverage_gaps.py`, `tests/test_contradictory_checks.py`, `tests/test_own_data_in_checks.py`.
 Reference: `docs/architecture.md` (Contract).
