@@ -51,19 +51,42 @@ def _committed(path: str) -> Risk:
 
 
 # npm's settings that are a credential, by the last part of their name: `_authToken`, `//host/:_authToken`.
-_NPM_CREDENTIALS = ("_authtoken", "_auth", "_password", "key")
+_NPM_CREDENTIALS = ("_authToken", "_auth", "_password", "key")
 # What a `//host/:` setting may say that is no credential. Any other one is taken for one.
 _NPM_HOST_SETTINGS = ("username", "email", "always-auth", "certfile", "keyfile", "cafile", "ca", "cert", "registry")
+# The only names a message may hold: any other text of the file can be the credential itself.
+_NPM_NAMES = {name.lower(): name for name in (*_NPM_CREDENTIALS, *_NPM_HOST_SETTINGS, "proxy", "https-proxy")}
 # A value that is only a reference: `${NAME}`, `${NAME?}`, `${NAME-}`. One with a fallback written in it is not.
 _REFERENCE = re.compile(r"\$\{\w+(?:\?|:?-)?\}")
-_PASSWORD_IN_ADDRESS = re.compile(r"://[^/\s:@]*:([^/\s@]+)@")
+_NPM_TOKEN = re.compile(r"\bnpm_[A-Za-z0-9]{30,}")
+_ADDRESS = re.compile(r"(?:^|:)//([^\s\"']+)")
+# In a comment: words that stand where a credential goes, not one.
+_STAND_IN = re.compile(r"(?i)your|token>|changeme|placeholder|example_|xxx|\.\.\.|:pass(?:word)?@|=(?:token|password|secret)$")
+
+
+def _address_credential(text: str) -> bool:
+    """Whether an address in ``text`` (its references taken out) has a password, or a token for its user."""
+    for rest in _ADDRESS.findall(text):
+        host, _, path = rest.partition("/")
+        if "@" in host:
+            user, _, password = host.rpartition("@")[0].partition(":")
+        elif ":" in host and "@" in path and not host.startswith("["):  # a password with a `/` in it
+            user, _, after = rest.partition(":")
+            password, _, behind = after.partition("@")
+            if after.partition("/")[0].isdigit() and "." not in behind.partition("/")[0]:
+                continue  # a port, and a scope in the path: `host:8443/@acme/`
+        else:
+            continue
+        if password or (len(user) >= 16 and any(c.isdigit() for c in user) and "%40" not in user):
+            return True
+    return False
 
 
 def _npmrc(file: Path) -> tuple[int, str] | None:
-    """The line and the setting of the first credential written out in an ``.npmrc``; None when it has none.
+    """The line and the place of the first credential written out in an ``.npmrc``; None when it has none.
 
-    The setting is its name alone: the value is never returned, and a name with a host in it is cut to its last
-    part, because an address can hold a password too. (0, '') for a file that cannot be read: its name decides.
+    The place is a name of ``_NPM_NAMES`` in quotes, or "a setting": no text of the file is returned, because
+    a token can stand where a name belongs. (0, '') for a file that cannot be read: its name decides.
     """
     try:
         if file.stat().st_size > _MAX_BYTES:
@@ -73,23 +96,23 @@ def _npmrc(file: Path) -> tuple[int, str] | None:
         return 0, ""
     if "\0" in text:  # not UTF-8 text: npm's names would not be found in it
         return 0, ""
-    for number, line in enumerate(text.splitlines(), 1):
-        kind = secret_kind(_REFERENCE.sub("", line))  # a known kind of token, in a comment too
-        name, _, value = line.strip().partition("=")
-        name = name.strip().strip("\"'")
-        setting = name.rsplit(":", 1)[-1]
-        if not re.fullmatch(r"[\w.-]+", setting):
-            setting = ""
-        if line.strip().startswith(("#", ";")):
-            if kind:
-                return number, "a comment"
-            continue
+    for number, raw in enumerate(text.splitlines(), 1):
+        line = _REFERENCE.sub("", raw).strip()
+        comment = line.startswith(("#", ";"))
+        line = line.lstrip("#; \t")
+        name, _, value = line.partition("=")
+        name = name.strip().strip("\"'").removesuffix("[]")
+        setting = name.rsplit(":", 1)[-1].lower()
         value = re.split(r"\s[#;]", value, maxsplit=1)[0].strip().strip("\"'")
-        secret = setting.lower() in _NPM_CREDENTIALS or (name.startswith("//") and setting.lower() not in _NPM_HOST_SETTINGS)
-        password = _PASSWORD_IN_ADDRESS.search(line)
-        written_out = secret and value and not _REFERENCE.fullmatch(value)
-        if kind or written_out or (password and not _REFERENCE.fullmatch(password[1])):
-            return number, f"`{setting}`" if setting else "a setting"
+        secret = setting in map(str.lower, _NPM_CREDENTIALS) or (
+            not comment and name.startswith("//") and setting not in _NPM_HOST_SETTINGS
+        )
+        written_out = (secret and bool(value)) or _address_credential(name) or _address_credential(value)
+        if comment and written_out:  # prose about a setting is no credential; one commented out still is
+            written_out = not _STAND_IN.search(line) and not re.search(r"\s", value)
+        if written_out or secret_kind(line) or _NPM_TOKEN.search(line):
+            known = _NPM_NAMES.get(setting)
+            return number, (f"`{known}`" if known else "a setting") + (" in a comment" if comment else "")
     return None
 
 
