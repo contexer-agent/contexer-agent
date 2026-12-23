@@ -28,7 +28,7 @@ from rich.console import Console
 from contexer.agents import create_agent
 from contexer.appserver import AppStartError, open_app
 from contexer.appserver.reset import starting_data
-from contexer.browser.tools import sign_in_secrets
+from contexer.browser.tools import project_secrets, sign_in_secrets
 from contexer.cli import run_cli, run_resources
 from contexer.cli.gate_cli import compiler_llm, preview_draft
 from contexer.cli.run_cli import (
@@ -89,6 +89,7 @@ from contexer.github.issues import (
 )
 from contexer.github.status import summarize_stop
 from contexer.intent.store import IntentSpec, IntentStore, SavedCheck
+from contexer.verification.checks import masking
 from contexer.verification.models import AcceptanceCriterion
 
 issue_app = typer.Typer(
@@ -175,7 +176,7 @@ def draft(
         if model is not None:
             # The Intent agent writes what it understood, the checks, and its questions.
             answers = _answers(client, number)
-            discussion = _discussion(console, client, number, origin)
+            discussion = _discussion(console, client, number, origin, project)
             with console.status("[dim]Drafting the checks from the issue, then trying them on the app as it is...[/dim]"):
                 contract, preview, result = asyncio.run(
                     _draft_with_intent(project, store, issue_goal(issue), origin, contract_id, url, model, answers, discussion)
@@ -584,7 +585,7 @@ def _answers(client: GitHubClient, number: int) -> list[Answer]:
     return kept
 
 
-def _discussion(console: Console, client: GitHubClient, number: int, origin: str) -> list[ContextSource]:
+def _discussion(console: Console, client: GitHubClient, number: int, origin: str, project: Path) -> list[ContextSource]:
     """The issue's comments for the Intent agent, as a run gives them to it: people with write access only, quoted."""
 
     def may_write(login: str) -> bool:
@@ -594,7 +595,8 @@ def _discussion(console: Console, client: GitHubClient, number: int, origin: str
             return False
 
     try:
-        source = issue_source(origin, issue_discussion(client.comments(number), may_write))
+        with masking(project_secrets(project)):  # a long comment is cut, and a long discussion
+            source = issue_source(origin, issue_discussion(client.comments(number), may_write))
     except GitHubError:
         console.print(f"[dim]The comments on issue #{number} could not be read; the checks are drafted without them.[/]")
         return []

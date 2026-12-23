@@ -9,14 +9,19 @@
   the cut was no longer whole, matched nothing, and its first characters stayed: in the evidence of a failed
   check (an element's or item's text, an attribute, a near match, a dialog, an error, a request answered 429,
   the sign-in page's message), in the page and the diff `contexer test` shows its agents, in the page a draft is
-  made from, in why a model or a sign-in failed, in what an agent's tools and prompts quote of a file, a diff or
-  a command's output, and in a command the coding agent ran (`trace.jsonl`, the live view). Two texts were kept
-  without being masked at all: a coding turn's last message, its error and why it stopped (`run.json`,
-  `result.json`, the report), and what a project command that failed in the review had printed (`run.json`). All
-  of these are now masked first, and a value of 8 characters or longer is also found where the page breaks it
-  over two blocks or puts a zero-width space in it. Code that cuts a text where nobody named the secrets still
-  masks the keys and tokens in the environment. The secrets concerned are the `[auth]` passwords and codes, the
-  `${CONTEXER_TEST_*}` values a check types, and the provider and GitHub tokens in the environment.
+  made from, in why a model or a sign-in failed, in what git or a commit hook printed when a hand-off failed
+  (which the issue workflow posts as a comment), in the comments of an issue as an agent is given them, in what
+  an agent's tools and prompts quote of a file, a diff or a command's output, and in a command the coding agent
+  ran (`trace.jsonl`, the live view). Two texts were kept without being masked at all: a coding turn's last
+  message, its error and why it stopped (`run.json`, `result.json`, the report), and what a project command that
+  failed in the review had printed (`run.json`). All of these are now masked first, and a value of 8 characters
+  or longer is also found where the page breaks it over two blocks or puts a zero-width space in it. Code that
+  cuts a text where nobody named the secrets still masks the keys and tokens in the environment. The secrets
+  concerned are the `[auth]` passwords and codes, the `${CONTEXER_TEST_*}` values a check types, and the
+  provider and GitHub tokens in the environment.
+  **An `order` check can get another answer:** it now reads 2,000 characters of each item, where it read 400, and
+  makes every run of white space one space first. An approved check whose items differ only after the 400th
+  character can go from pass to fail (or back): read its order again if it does.
   **What to do:** upgrade. A run folder, a CI artifact, a pull request or an issue comment made by an earlier
   version keeps what it held: where one may show a secret or the start of one, change that secret, and delete the
   old folders in `.contexer/runs/` and the artifacts CI kept.

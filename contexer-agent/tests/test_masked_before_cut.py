@@ -7,9 +7,11 @@ the middle of a made-up secret, and no part of it (eight characters or more) may
 
 from __future__ import annotations
 
+import dataclasses
 import http.server
 import json
 import shutil
+import subprocess
 import sys
 import threading
 from collections.abc import Iterator
@@ -21,6 +23,7 @@ import pytest
 from langchain_core.messages import AIMessage
 from langchain_core.tools import tool
 from pydantic import BaseModel
+from rich.console import Console
 from typer.testing import CliRunner
 
 from contexer.agents import claude_code, codex_agent
@@ -31,8 +34,9 @@ from contexer.appserver.reset import starting_data
 from contexer.browser.tools import BrowserSession
 from contexer.checkpoint.shadow import cut_diff
 from contexer.cli import app as cli
+from contexer.cli import issue_cli
 from contexer.contract import ContractStore
-from contexer.controller import RunSettings
+from contexer.controller import RunOutcome, RunSettings
 from contexer.crew import AgentSpec, reviewer, run_agent
 from contexer.crew.context_sources import MAX_FILE_CHARS
 from contexer.crew.diagnoser import Failure, diagnose
@@ -40,6 +44,7 @@ from contexer.crew.readtools import project_tools
 from contexer.crew.transcript import Masker
 from contexer.evidence.rundir import RunDir
 from contexer.gate.session import VerificationSession
+from contexer.github import handoff
 from contexer.graph import GraphController
 from contexer.graph.context import RunEvent
 from contexer.graph.turn_events import TurnEvents
@@ -151,8 +156,13 @@ def test_no_part_of_a_secret_is_left_where_an_adapter_cuts_a_command(tmp_path: P
 
 def test_only_the_start_of_a_secret_at_a_cut_is_masked_and_an_ordinary_text_is_left_alone() -> None:
     masker = Masker(["demo-password"], env={})
-    assert masker.cut_text("it said demo-pas") == masker.cut_text("it said demo-password") == f"it said {checks.MASK}"
-    assert masker.cut_text("(it said demo-pas); more") == f"(it said {checks.MASK}); more"
+    long = "lorem " * 20  # as long as what an adapter cuts
+    assert masker.cut_text(f"{long}it said demo-pas") == masker.cut_text(f"{long}it said demo-password") == f"{long}it said {checks.MASK}"
+    assert masker.cut_text(f"{long}(it said demo-pas); more") == f"{long}(it said {checks.MASK}); more"
+    assert masker.cut_text("it said demo-password") == f"it said {checks.MASK}"
+    word = Masker(["testing-1234", "test1234"], env={})
+    for text in (f"{long}and the latest.", "$ npm test", "the test."):  # a word that ends as a secret begins, and texts nobody cut
+        assert word.cut_text(text) == text
     for text in ("the demo page works", "a demonstration", "Done dem", ""):
         assert masker.cut_text(text) == text
 
@@ -326,6 +336,18 @@ async def test_no_part_of_a_password_the_tester_typed_is_left_in_a_tools_answer(
         assert left(json.dumps([[o.actual, o.messages] for o in browser.recorder.observations])) == []
 
 
+async def test_a_password_the_tester_typed_is_masked_in_what_an_expectation_saw_before_that_is_cut(url: str) -> None:
+    typed = "a-password-of-the-testers-own-0123456789"  # in no environment variable: only the session knows it
+    async with BrowserSession(url) as browser:
+        tools = {item.name: item for item in browser.tools()}
+        await tools["fill"].ainvoke({"target": {"label": "Password"}, "value": typed})
+        page = browser._page
+        assert page is not None
+        await page.evaluate("(said) => { document.querySelector('[data-testid=card]').textContent = said }", "x" * 305 + typed)
+        said = str(await tools["expect"].ainvoke({"kind": "text", "target": {"test_id": "card"}, "equals": "no"}))
+    assert "xxx" in said and left(said, typed) == []
+
+
 async def test_no_part_of_a_secret_is_left_where_a_rate_limited_request_is_cut(url: str) -> None:
     check = Check.model_validate({"steps": [], "expect": [{"kind": "title", "equals": "no"}]})
     runner = CheckRunner(action_timeout=1.0, expect_timeout=0.3, replay_failed=False, rate_limit_wait=0)
@@ -393,6 +415,49 @@ async def test_a_mask_inside_another_adds_to_it(url: str, tmp_path: Path) -> Non
         ran = await run_agent(AgentSpec(name="a", system_prompt="s", output_schema=Done), model, [look], "Go.", run_dir=None, secrets=[LONG])
     said = "\n".join(str(message.content) for message in ran.messages)
     assert "(truncated)" in said and left(said, LONG) == []
+
+
+def _checkout(project: Path) -> None:
+    for args in (("init", "-q", "-b", "main"), ("config", "user.name", "Dev"), ("config", "user.email", "d@example.com"), ("add", "-A"), ("commit", "-qm", "x")):
+        subprocess.run(["git", *args], cwd=project, check=True, capture_output=True)
+
+
+async def test_what_a_commit_hook_printed_is_masked_before_the_end_of_it_is_kept(members: Path) -> None:
+    _checkout(members)
+    hook = members / ".git" / "hooks" / "pre-commit"
+    # The 600 characters that are kept begin inside the password.
+    hook.write_text(f"#!/bin/sh\nprintf 'start {PASSWORD}{'z' * 591}' >&2\nexit 1\n", encoding="utf-8", newline="\n")
+    hook.chmod(0o755)
+    plan = handoff.plan_handoff(members)
+    approved = ContractStore(members).list()[0]
+    outcome = RunOutcome(run_id="r", agent="scripted", contract_id=approved.id, terminal="succeeded", reason="", changed_files=["app.js"])
+    (members / "app.js").write_text("// changed\n", encoding="utf-8")
+    with pytest.raises(handoff.HandoffError) as failed:
+        handoff.hand_off(plan, outcome, approved)
+    assert "zzz" in str(failed.value) and left(str(failed.value), PASSWORD) == []
+
+
+def test_what_git_said_of_a_patch_is_masked_before_the_end_of_it_is_kept(members: Path) -> None:
+    _checkout(members)
+    subprocess.run(["git", "remote", "add", "origin", "https://github.com/acme/members.git"], cwd=members, check=True)
+    plan = dataclasses.replace(handoff.plan_handoff(members), remote="origin", repo="acme/members")
+    name = f"d/{PASSWORD}{'z' * (400 - 9 - len(': does not exist in index'))}"
+    patch = f"diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n@@ -1 +1 @@\n-a\n+b\n".encode()
+    outcome = RunOutcome(run_id="r", agent="scripted", contract_id="c", terminal="succeeded", reason="")
+    with pytest.raises(handoff.HandoffError) as failed:
+        handoff.publish_patch(plan, patch, outcome, ContractStore(members).list()[0], approved_by="dev")
+    assert "zzz" in str(failed.value) and left(str(failed.value), PASSWORD) == []
+
+
+def test_an_issues_comments_are_masked_before_they_are_cut(members: Path) -> None:
+    client: Any = SimpleNamespace(
+        comments=lambda _number: [{"user": {"login": "dev"}, "body": f"{LONG} " * 60, "created_at": "2026-12-01T00:00:00Z"} for _ in range(6)],
+        permission=lambda _login: "write",
+    )
+    config = members / "contexer.toml"
+    config.write_text(config.read_text(encoding="utf-8").replace(PASSWORD, LONG), encoding="utf-8")
+    [source] = issue_cli._discussion(Console(), client, 7, "GitHub issue #7", members)
+    assert checks.MASK in source.text and left(source.text, LONG) == []
 
 
 def test_with_no_mask_set_the_keys_of_the_environment_are_masked_all_the_same() -> None:

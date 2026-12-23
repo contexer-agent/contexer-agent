@@ -333,6 +333,14 @@ settings (`browser/launch.py: driver_env`).
 - Whether the change is safe for your CI to run. Refusing `.github/` does not settle it: a workflow also runs package scripts, dependencies that run code when installed, Makefiles, test configuration and local actions from the branch, and those are named, not refused. A branch Contexer pushes to your repository is not a fork's: pushed from your account, or in Actions with a personal or app token, it starts your `push` and `pull_request` workflows with the repository's secrets before anyone has read it. The job's own token in Actions starts none.
 - Behaviour no approved check covers. A pass means the checks passed, apart from earlier checks that were already failing before the run, or that fail and could not be judged because they were not replayed before it, which are listed as not proven.
 
+**Masking finds a secret as it is written.** A changed form is not found
+in anything Contexer keeps, sends or shows: URL-encoded, escaped (as in JSON
+or HTML), in another letter case, or split over two lines of a diff, where a
+`+` or `-` stands between. Where only the end of a text reached Contexer,
+because a program or a coding agent's adapter had dropped its beginning, the
+end of a secret that the cut went through is not found either
+(`crew/transcript.py: Masker`, `verification/checks.py: redact`).
+
 ## Not verified
 
 - Requests Chromium makes on its own account, apart from the pages under test, were not examined.

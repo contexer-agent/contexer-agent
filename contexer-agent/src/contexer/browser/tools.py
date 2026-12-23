@@ -618,13 +618,17 @@ def sign_in_secrets(auth: AuthSettings | None) -> list[str]:
     return credential_secrets(auth.as_check(), with_app_values()) if auth is not None else []
 
 
+def project_secrets(project: Path) -> list[str]:
+    """What the ``[auth]`` sign-in of ``project`` types, for code that has no session of it; nothing when its settings cannot be read."""
+    try:
+        return sign_in_secrets(load_project_config(project).auth)
+    except ProjectConfigError:
+        return []
+
+
 def project_masker(project: Path) -> Callable[[str], str]:
     """What masks a file of ``project`` before a part of it is quoted: its ``[auth]`` values, the known keys, key-shaped text."""
-    try:
-        secrets = sign_in_secrets(load_project_config(project).auth)
-    except ProjectConfigError:
-        secrets = []
-    with masking(secrets):
+    with masking(project_secrets(project)):
         return mask_here()
 
 

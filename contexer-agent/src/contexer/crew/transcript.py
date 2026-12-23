@@ -50,6 +50,8 @@ _TOKEN_VARIABLES = (
 _MIN_SECRET_LENGTH = 6
 # A shorter piece of one, left where a text was cut, says little and is often an ordinary word.
 _MIN_PART_LENGTH = 4
+# The least a coding agent's adapter cuts a text to (``agents/``): a shorter text is whole.
+_SHORTEST_CUT = 100
 
 
 def environment_secrets(env: Mapping[str, str] | None = None) -> list[str]:
@@ -80,12 +82,16 @@ class Masker:
         """``text`` that somebody else already cut, masked: also the start of a secret that the cut left behind.
 
         A coding agent's adapter cuts what the agent said, a command it ran and an error, and knows no secret. A
-        value whose first characters end the text, or stand before the ``)``, ``;``, ``.`` or quote put after a cut, is masked.
+        value whose first characters end the text, or stand before the ``)``, ``;``, ``.`` or quote put after a cut, is masked,
+        unless they end a longer word ("latest" does not hold the start of "testing-1234"). A text too short to have
+        been cut is only masked: "npm test" stays, whatever the password begins with.
         """
         masked = self.text(text)
+        if len(text) < _SHORTEST_CUT:
+            return masked
         for value in sorted({v for v in self.values if len(v) >= _MIN_SECRET_LENGTH}, key=len, reverse=True):
             starts = "|".join(re.escape(value[:n]) for n in range(len(value) - 1, _MIN_PART_LENGTH - 1, -1))
-            masked = re.sub(rf"(?:{starts})(?=[).;\"'…]|\Z)", MASK, masked)
+            masked = re.sub(rf"(?<![^\W_])(?:{starts})(?=[).;\"'…]|\Z)", MASK, masked)
         return masked
 
     def data(self, value: Any) -> Any:

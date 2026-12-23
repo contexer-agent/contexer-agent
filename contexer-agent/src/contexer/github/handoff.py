@@ -31,8 +31,9 @@ import subprocess
 import tempfile
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from functools import wraps
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ParamSpec, TypeVar
 
 from contexer.checkpoint.shadow import TOOL_LEFTOVERS, left_out
 from contexer.config.project import ProjectConfigError, load_project_config
@@ -49,6 +50,7 @@ from contexer.github.left_behind import checks_need_note, config_files, left_beh
 from contexer.github.left_behind import listed as _listed
 from contexer.github.runs_in_ci import CiFile, runs_in_ci
 from contexer.procutil import REPOSITORY_TOKENS, run_to_the_end
+from contexer.verification.checks import masked_first, masking
 
 if TYPE_CHECKING:
     from contexer.controller.models import RunOutcome
@@ -59,6 +61,28 @@ PROJECT_URL = "https://github.com/contexer-agent/contexer-agent"
 _BOT = ("Contexer", "contexer@users.noreply.github.com")
 # Where the text of a pull request that could not be opened is kept, in the run folder.
 PULL_REQUEST_FILE = "pull-request.md"
+
+
+_P = ParamSpec("_P")
+_T = TypeVar("_T")
+
+
+def _knows_the_project(step: Callable[_P, _T]) -> Callable[_P, _T]:
+    """A step of the hand-off, given the project or its plan first: the project's secrets are masked in what it says.
+
+    What git and the repository's hooks print is cut and goes into a ``HandoffError``, which a terminal shows and
+    the issue workflow posts as a comment.
+    """
+
+    @wraps(step)
+    def run(*args: _P.args, **kwargs: _P.kwargs) -> _T:
+        from contexer.browser.tools import project_secrets  # only for a hand-off: it loads the browser
+
+        given = args[0]
+        with masking(project_secrets(given.project if isinstance(given, HandoffPlan) else Path(str(given)).resolve())):
+            return step(*args, **kwargs)
+
+    return run
 
 
 class HandoffError(Exception):
@@ -109,6 +133,7 @@ class Handoff:
         self.note = _plain(self.note) + (f"{' ' if self.note.strip() else ''}{self.remote_fix}" if self.remote_fix else "")
 
 
+@_knows_the_project
 def plan_handoff(project: str | Path) -> HandoffPlan:
     """Check the checkout can take a branch and a pull request, before any agent runs.
 
@@ -311,6 +336,7 @@ def _none_passed(total: int) -> str:
     return f"none of this goal's {total} checks passed" if total != 1 else "this goal's one check did not pass"
 
 
+@_knows_the_project
 def hand_off(
     plan: HandoffPlan,
     outcome: RunOutcome,
@@ -682,6 +708,7 @@ _FILE_MODES = frozenset({"100644", "100755", _DELETED})
 _STRICT_NAMES = ("-c", "core.protectNTFS=true", "-c", "core.protectHFS=true")
 
 
+@_knows_the_project
 def make_patch(plan: HandoffPlan, outcome: RunOutcome, contract: Contract) -> bytes | None:
     """The run's change as a patch: the files the run changed and the approved contract. None if nothing changed.
 
@@ -744,6 +771,7 @@ def patch_problems(entries: list[tuple[str, str]], contract_file: str) -> list[s
     return problems
 
 
+@_knows_the_project
 def publish_patch(
     plan: HandoffPlan,
     patch: bytes,
@@ -777,7 +805,7 @@ def publish_patch(
         _raw_or_fail(plan.root, "read-tree", "HEAD", index=index)
         applied = _git_raw(plan.root, *_STRICT_NAMES, "apply", "--cached", "--whitespace=nowarn", "-", data=patch, index=index)
         if applied is None or applied.returncode != 0:
-            said = applied.stderr.decode("utf-8", errors="replace").strip()[-400:] if applied is not None else "git could not be run"
+            said = masked_first(applied.stderr.decode("utf-8", errors="replace").strip())[-400:] if applied is not None else "git could not be run"
             raise HandoffError(f"the change does not apply to {plan.base} as this job checked it out, so nothing was pushed: {said}")
         raw = _raw_or_fail(plan.root, "diff-index", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", "HEAD", index=index)
         entries = _raw_entries(raw)
@@ -1649,7 +1677,7 @@ def _raw_or_fail(cwd: Path, *args: str, index: Path | None = None) -> bytes:
     if out is None:
         raise HandoffError(f"git {verb} could not be run")
     if out.returncode != 0:
-        raise HandoffError(f"git {verb} failed: {(out.stderr or out.stdout).decode('utf-8', errors='replace').strip()[-600:]}")
+        raise HandoffError(f"git {verb} failed: {masked_first((out.stderr or out.stdout).decode('utf-8', errors='replace').strip())[-600:]}")
     return out.stdout
 
 
@@ -1660,7 +1688,7 @@ def _git_or_fail(cwd: Path, *args: str) -> str:
         raise HandoffError(f"git {args[0]} failed: {exc}") from exc
     if out.returncode != 0:
         verb = next((a for a in args if not a.startswith("-") and "=" not in a), args[0])
-        raise HandoffError(f"git {verb} failed: {(out.stderr or out.stdout).strip()[-600:]}")
+        raise HandoffError(f"git {verb} failed: {masked_first((out.stderr or out.stdout).strip())[-600:]}")
     return out.stdout.strip()
 
 
