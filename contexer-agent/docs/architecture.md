@@ -1502,6 +1502,27 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   `Cancel`, `Close`, `Dismiss` or `Discard`, where some check types
   into a field and no check types, presses it and expects the typed
   text `hidden` (or counted as none).
+  Four more came from a run where five seeded bugs passed eight checks
+  (#326). *An edit*: the checks name a control that begins `Edit` or
+  `Rename`, or the goal says a user edits (not "Edit the header so
+  that ...", an order to the coding agent, nor "cannot be edited", nor a
+  link to edit a page on GitHub). Asked for: a check that saves another
+  value and expects the new one there and the old one gone; one that
+  opens the edit and reads the saved text as the field's `value`; and,
+  where the goal or a check names a control that cancels, one that types
+  over the text, cancels and expects the old one. A goal that says "edit"
+  and names no control is asked for the first only. *Two items keep
+  their own values*: the goal says `each` or `every` something (not a
+  time, a click or a user), a check types into an item (`within` a
+  listitem, article, row or treeitem), the checks or the page name a
+  second one, and no check gives two of them a text and expects each
+  text inside its own item. "Each result card has a Save button" gives a
+  card no value and gets nothing; a value typed with no `within` is not
+  seen. And *the empty state* no longer needs an opposite pair: for a
+  filter, a control named like what it keeps ("Add note", "With notes
+  only") makes the match. A filter over the data the app starts with is
+  still left alone. The field of an edit that was opened after the check
+  typed into it is not a read-back (`lint.py`): the app filled it.
 - **Checks no correct app can pass, and a filter nothing reads, are
   flagged** (#312, `contract/filters.py`). Seen in three live drafts in
   a row; in one the repair loop changed a correct filter until the

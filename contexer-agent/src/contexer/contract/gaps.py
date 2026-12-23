@@ -13,6 +13,10 @@ expected the text gone. Two checks that cannot both pass, and a filter nothing r
 in ``filters.py`` and listed here with the rest. And a pair is also read from the names the contract uses
 ("Mark applied" and "Undo applied"), which a fixed list of verbs missed.
 
+A run on a goal with an "Edit note" button passed five more bugs (#326): an edit that was not saved, an edit box
+that opened empty, a Cancel that deleted the note being edited, a second note that erased the first. No rule
+started from an edit, or from "each". Those are read at the end of this file.
+
 ``lint.py`` reads one check. These are about all the checks of a goal at once, so they are read here,
 by code, from the names the checks press and the words of the goal. Each rule says nothing when it is not
 sure: a control is a pair only by its name ("Hide A" and "Unhide A"), a toggle only by its role, its name or
@@ -27,14 +31,27 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from contexer.contract.filters import ACROSS, PAIRS, TAKES_BACK, Gap, contradictions, unread_filters
-from contexer.verification.checks import Check, Locator, whole_words
+from contexer.contract.filters import (
+    ACROSS,
+    PAIRS,
+    TAKES_BACK,
+    Gap,
+    _made_by_a_press,
+    contradictions,
+    is_filter,
+    unread_filters,
+)
+from contexer.verification.checks import Check, Expectation, Locator, Step, whole_words
 
 NOT_AFTER_RELOAD = "nothing checks the undone state after a reload"
 NEVER_OFF = "nothing checks turning"
 NOT_TWICE = "to two items"
 NO_EMPTY_STATE = "nothing checks the empty state"
 NOT_CANCELLED = "nothing checks that what was typed is gone after"
+NOT_REPLACED = "nothing checks that a saved edit replaces the old value"
+NOT_OPENED_WITH = "nothing checks that the saved value is there to edit"
+EDIT_NOT_CANCELLED = "nothing checks that a cancelled edit keeps the old value"
+NOT_OWN_VALUE = "nothing checks that two items keep their own values"
 
 # A goal that says a state is kept. "still" and "stays" alone are said of too much else to count.
 _KEPT = re.compile(r"\b(reload\w*|refresh\w*|persist\w*|remember\w*|surviv\w*)\b", re.IGNORECASE)
@@ -291,9 +308,13 @@ def coverage_gaps(goal: str, checks: Sequence[tuple[str, Check]], seen: str | No
     for name, toggle in toggles.items():
         on = [(check_id, check) for check_id, check in checks if any(p.name == name for p in pressed[check_id])]
         makes = [p for check_id, _check in on for p in pressed[check_id] if paired.get(p.verb) == p.verb]
+        if not makes and is_filter(toggle.target, goal):
+            # No pair among the names: what makes a match is a control named like what the filter keeps ("Add note").
+            makes = [p for check_id, check in on for p in pressed[check_id] if p.name != name and _gives_a_match(check, p, toggle, goal)]
         if not makes:
             continue  # no check makes a match itself: nothing says what the starting data holds
-        if not any(_with_nothing(check, pressed[check_id], paired) for check_id, check in on):
+        made = {p.name for p in makes}
+        if not any(_with_nothing(check, any(p.name in made for p in pressed[check_id])) for check_id, check in on):
             gaps.append(
                 Gap(
                     f"{ACROSS}{NO_EMPTY_STATE}: every check that presses {toggle.said} also presses {makes[0].said}, so what it shows with nothing that matches is never read",
@@ -301,7 +322,12 @@ def coverage_gaps(goal: str, checks: Sequence[tuple[str, Check]], seen: str | No
                     "and expects exactly what the page shows then: the empty message, or that no item is listed.",
                 )
             )
-    return gaps + unread_filters(goal, checks) + _never_cancelled(goal, checks)
+    return gaps + unread_filters(goal, checks) + _never_cancelled(goal, checks) + _edits(goal, checks) + _own_values(goal, checks, seen)
+
+
+def _gives_a_match(check: Check, press: _Press, toggle: _Press, goal: str) -> bool:
+    """Whether ``press`` alone is named like what the filter ``toggle`` keeps."""
+    return _made_by_a_press(check.model_copy(update={"steps": [check.steps[press.at]]}), toggle.target, goal)
 
 
 def _never_cancelled(goal: str, checks: Sequence[tuple[str, Check]]) -> list[Gap]:
@@ -352,19 +378,257 @@ def _cancels_typed(check: Check, name: str) -> bool:
     return False
 
 
-def _with_nothing(check: Check, presses: Sequence[_Press], paired: dict[str, str]) -> bool:
+def _with_nothing(check: Check, makes: bool) -> bool:
     """Whether ``check`` reads the page with nothing that matches: it makes nothing, starts from other data, or expects an empty message.
 
     A check that makes a match and takes it back ends with nothing that matches too, but what it reads then is
-    the item that came back, not the empty view: it does not count.
+    the item that came back, not the empty view: it does not count. ``makes``: whether it makes a match.
     """
     if not _reads(check):
         return False
     words = " ".join(str(v) for e in check.expect for v in ((e.target.text or e.target.name) if e.target else "", e.equals, e.contains) if v)
-    makes_none = not any(paired.get(p.verb) == p.verb for p in presses)
-    return check.data is not None or makes_none or _EMPTY_WORDS.search(words) is not None
+    return check.data is not None or not makes or _EMPTY_WORDS.search(words) is not None
 
 
 def gap_flags(goal: str, checks: Sequence[tuple[str, Check]], seen: str | None = None) -> list[str]:
     """``coverage_gaps`` as the lines a person reads."""
     return [gap.flag for gap in coverage_gaps(goal, checks, seen)]
+
+
+# -- editing a saved value, and items that keep their own (#326) ----------------------------------------------------
+
+_EDIT_NAME = re.compile(r"^\W*(?:edit|rename)\b", re.IGNORECASE)
+_EDIT_ROLES = ("button", "link", "menuitem", None)
+_CANCEL_NAME = re.compile(rf"^\W*(?:{'|'.join(_CANCELS)})\b", re.IGNORECASE)
+_NOT_WORDS = r"(?:no|not|never|nobody|without|cannot|can['’]?t|don['’]?t|doesn['’]?t|instead\s+of)"
+# An edit a user of the app makes. "Edit the header so that ..." at the start of a sentence is an order to the coding
+# agent, and "Edit this page on GitHub" a link away.
+_SAYS_EDIT = re.compile(r"\bedit(?:s|ing)?\b(?![^.;:\n]{0,30}\bon\s+git)", re.IGNORECASE)
+_AN_ORDER = re.compile(r"(?:^|[.!?\n]|\bplease|\bthen)\s*$", re.IGNORECASE)
+_NEGATED = re.compile(rf"\b{_NOT_WORDS}(?:\s+[\w'’]+){{0,3}}\s+[\"'`“‘]?$", re.IGNORECASE)
+_NAMED_EDIT = re.compile(r"\bedit(?:\s+\w+)?\s+(?:button|link|icon)\b", re.IGNORECASE)
+# "each card", "every entry". Not "every time" or "each click", which are about when.
+_EACH = re.compile(
+    r"\b(?:each|every)\s+(?!(?:time|second|minute|hour|day|night|week|month|year|other|change|click|press|keystroke|visit|load|reload|page|user|\d+)s?\b)\w+",
+    re.IGNORECASE,
+)
+# What a list is made of. A form or a dialog a field is in is not an item.
+_ITEM_ROLES = ("listitem", "article", "row", "treeitem")
+
+
+def _is_gone(expectation: Expectation) -> bool:
+    return expectation.kind == "hidden" or (expectation.kind == "count" and expectation.max == 0)
+
+
+def _said_by(expectation: Expectation) -> list[str]:
+    """The texts ``expectation`` names, folded: of its element and of what it compares with."""
+    target = expectation.target
+    named = (target.text, target.name) if target is not None else ()
+    return [_folded(text) for text in (*named, expectation.equals, expectation.contains) if text and text.strip()]
+
+
+def _names_value(expectation: Expectation, value: str, others: Sequence[str] = ()) -> bool:
+    """Whether ``expectation`` names ``value``, whole or a part of it that is in none of ``others``."""
+    return any(value in text or (len(text) > 2 and text in value and not any(text in other for other in others)) for text in _said_by(expectation))
+
+
+def _shows_value(check: Check, value: str, others: Sequence[str] = ()) -> bool:
+    return any(not _is_gone(e) and e.kind not in ("url", "title") and _names_value(e, value, others) for e in check.expect)
+
+
+@dataclass(frozen=True)
+class _Edit:
+    """The last edit of a check, the one its expectations are read after."""
+
+    before: list[str]  # what was typed before the edit control was pressed
+    typed: list[str]  # what was typed after it
+    after: list[Step]  # every step after it
+
+
+def opens_an_edit(step: Step) -> bool:
+    """Whether ``step`` presses a control named for editing: the field it opens is filled by the app, not by the check."""
+    return step.action == "click" and step.target is not None and _EDIT_NAME.search(step.target.name or step.target.text or "") is not None
+
+
+def _typed(steps: Sequence[Step]) -> list[str]:
+    return [_folded(step.value) for step in steps if step.action in ("fill", "select") and step.value and step.value.strip()]
+
+
+def _edit_of(check: Check) -> _Edit | None:
+    opened = [at for at, step in enumerate(check.steps) if opens_an_edit(step)]
+    if not opened:
+        return None
+    before, after = check.steps[: opened[-1]], check.steps[opened[-1] + 1 :]
+    return _Edit(_typed(before), _typed(after), after)
+
+
+def _cancelled(edit: _Edit) -> bool:
+    """Whether a cancel is pressed after something was typed into the opened box."""
+    typed = False
+    for step in edit.after:
+        typed = typed or step.action == "fill"
+        name = (step.target.name or step.target.text or "") if step.target is not None else ""
+        if typed and step.action == "click" and _CANCEL_NAME.search(name):
+            return True
+    return False
+
+
+def _replaces(check: Check) -> bool:
+    """Whether ``check`` saves another value over an old one, and expects the new one there and the old one not."""
+    edit = _edit_of(check)
+    return edit is not None and not _cancelled(edit) and _new_for_old(check, edit.typed, edit.before)
+
+
+def _new_for_old(check: Check, new: Sequence[str], old: Sequence[str]) -> bool:
+    new = [value for value in new if value not in old]
+    if not any(_shows_value(check, value, old) for value in new):
+        return False
+    whole = any(e.kind in ("text", "value") and e.equals and _folded(e.equals) in new for e in check.expect)
+    gone = [e for e in check.expect if e.target is not None and _is_gone(e) and _said_by(e)]
+    # A value the app started with is not known here: anything named as gone counts for it.
+    return whole or any(any(_names_value(e, value, new) for value in old) if old else True for e in gone)
+
+
+def _types_over(check: Check) -> bool:
+    """The same with no edit control among the names: one field filled twice, the second value for the first."""
+    fills = [step for step in check.steps if step.action == "fill" and step.value]
+    return any(
+        first.target == second.target and _new_for_old(check, _typed([second]), _typed([first]))
+        for at, first in enumerate(fills)
+        for second in fills[at + 1 :]
+    )
+
+
+def _opens_with_value(check: Check) -> bool:
+    """Whether ``check`` ends with the edit box open and nothing typed into it, and reads a value in it."""
+    edit = _edit_of(check)
+    if edit is None or any(step.action != "wait" for step in edit.after):
+        return False
+    for e in check.expect:
+        if e.kind == "value" and (e.equals or e.contains or e.matches or "").strip():
+            if not edit.before or e.matches or any(_names_value(e, value) for value in edit.before):
+                return True
+    return False
+
+
+def _keeps_old(check: Check) -> bool:
+    """Whether ``check`` types over a saved value, cancels, and expects the saved one still there."""
+    edit = _edit_of(check)
+    if edit is None or not _cancelled(edit):
+        return False
+    if edit.before:
+        return any(_shows_value(check, value, edit.typed) for value in edit.before if value not in edit.typed)
+    # The value was there from the start, and its text is not known here: any text that is not the typed one counts.
+    return any(
+        e.kind in ("visible", "text") and ((e.target is not None and e.target.text) or e.equals or e.contains)
+        and not any(_names_value(e, value) for value in edit.typed)
+        for e in check.expect
+    )
+
+
+def _edit_in_goal(goal: str) -> str | None:
+    """How ``goal`` names an edit a user makes: its control when it names one, "an edit", or None when it names none."""
+    for found in _SAYS_EDIT.finditer(goal):
+        before = goal[: found.start()]
+        if _AN_ORDER.search(before) or _NEGATED.search(before):
+            continue
+        quoted = next((" ".join(q.group(1).split()) for q in _QUOTED.finditer(goal) if q.start(1) == found.start()), "")
+        if quoted:
+            return f'"{quoted}"'
+        return "the edit control" if _NAMED_EDIT.match(goal, found.start()) else "an edit"
+    return None
+
+
+def _edits(goal: str, checks: Sequence[tuple[str, Check]]) -> list[Gap]:
+    """The gaps of an edit the goal or a check names: the new value for the old, the box that opens with it, and the cancel."""
+    named = [t for _id, check in checks for t in _targets(check) if t.role in _EDIT_ROLES and _EDIT_NAME.search(t.name or t.text or "")]
+    said = named[0].alone() if named else _edit_in_goal(goal)
+    if said is None:
+        return []
+    held = [check for _id, check in checks]
+    gaps: list[Gap] = []
+    if not any(_replaces(check) or (not named and _types_over(check)) for check in held):
+        gaps.append(
+            Gap(
+                f"{ACROSS}{NOT_REPLACED}: no check uses {said}, saves another value and expects the new one shown and the old one gone",
+                f"Add a check that saves a text, uses {said} to change it to another text no other check uses, saves that, and "
+                "expects the new text to be visible and the old one to be hidden.",
+            )
+        )
+    if said == "an edit":
+        return gaps  # no control is named: whether a box opens, or can be cancelled, is not known
+    if not any(_opens_with_value(check) for check in held):
+        gaps.append(
+            Gap(
+                f"{ACROSS}{NOT_OPENED_WITH}: no check uses {said} and then reads the value of the field, so a box that opens empty passes",
+                f"Add a check that saves a text, uses {said} and ends there, and expects the field to hold that text (a `value` "
+                "expectation on the field that `equals` the text). An expectation that the field is visible does not see an empty one.",
+            )
+        )
+    cancel = _cancel_named(goal, checks)
+    if cancel and not any(_keeps_old(check) for check in held):
+        gaps.append(
+            Gap(
+                f"{ACROSS}{EDIT_NOT_CANCELLED}: no check uses {said}, types another text, presses {cancel} and expects the saved one to be there still",
+                f"Add a check that saves a text, uses {said}, types another text no other check uses, presses {cancel}, and expects "
+                "the saved text to be visible and the other one to be hidden.",
+            )
+        )
+    return gaps
+
+
+def _cancel_named(goal: str, checks: Sequence[tuple[str, Check]]) -> str:
+    """The control for cancelling that a check presses or expects, or that the goal names; '' for none."""
+    for _id, check in checks:
+        for target in _targets(check):
+            if target.role in _EDIT_ROLES and _CANCEL_NAME.search(target.name or target.text or ""):
+                return target.alone()
+    quoted = next((" ".join(q.split()) for q in _QUOTED.findall(goal) if _CANCEL_NAME.search(q)), "")
+    return f'"{quoted}"' if quoted else ('"Cancel"' if re.search(r"\bCancel\b", goal) else "")
+
+
+def _own_values(goal: str, checks: Sequence[tuple[str, Check]], seen: str | None) -> list[Gap]:
+    """A gap when the goal says each item, a check types into one, and none expects two items to keep what each was given.
+
+    Said only of a value typed ``within`` an item of a list, where the checks or the page name a second item:
+    "each card has a Save button" gives a card no value, and what a pair of buttons does to two items is
+    ``NOT_TWICE``. A check that expects both texts somewhere on the page does not say which item has which.
+    """
+    each = _EACH.search(goal)
+    if each is None:
+        return []
+    into = [
+        step.target.within
+        for _id, check in checks
+        for step in check.steps
+        if step.action == "fill" and step.target is not None and step.target.within is not None and step.target.within.role in _ITEM_ROLES
+    ]
+    if not into:
+        return []
+    role = into[0].role
+    known = {_folded(t.name) for _id, check in checks for t in _targets(check) if t.role == role and t.name}
+    known |= {_folded(name.replace('\\"', '"')) for found, name in _TREE_LINE.findall(seen or "") if found == role}
+    if len(known) < 2 or any(_two_own(check) for _id, check in checks):
+        return []
+    item = into[0].describe()
+    return [
+        Gap(
+            f'{ACROSS}{NOT_OWN_VALUE}: the goal says "{each.group().split()[0].lower()}", and no check gives two of them a value and expects each value inside its own',
+            f"Add a check that does for two different items what the checks do for {item}, with a different text for each, one after the "
+            'other, and expects each text to be visible inside its own item (a target with "within" naming that item).',
+        )
+    ]
+
+
+def _two_own(check: Check) -> bool:
+    """Whether ``check`` types a text of its own into two items and expects each text inside its item."""
+    kept: list[tuple[Locator, str]] = []
+    for step in check.steps:
+        scope = step.target.within if step.target is not None else None
+        if step.action != "fill" or scope is None or not (step.value or "").strip():
+            continue
+        value = _folded(step.value or "")
+        inside = [e for e in check.expect if not _is_gone(e) and scope in (e.within, e.target.within if e.target is not None else None)]
+        if any(_names_value(e, value) for e in inside):
+            kept.append((scope, value))
+    return any(one[0] != other[0] and one[1] != other[1] for at, one in enumerate(kept) for other in kept[at + 1 :])

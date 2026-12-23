@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Fixed
+
+- **Drafted checks are asked to cover editing, two items' own values, and a filter with no match (#326).** On
+  a goal with "Edit note" and a note on each item, five seeded bugs passed all eight checks. Now a goal or a
+  check that names an edit is asked for a check that replaces the saved value, one that reads the saved value
+  in the opened field, and, where there is a Cancel, one that cancels an edit and expects the old value. A
+  goal that says "each" or "every", where a check types into an item, is asked for two items that keep their
+  own values. A filter is asked for the empty case also when no pair of opposite buttons makes its state. Each
+  goes back to the drafting model once with the others and is a `flag:` line when it stays. A field read after
+  its edit was opened is no longer flagged as reading back what the check typed.
+
 ## 0.11.0 — 2026-12-22
 
 Read the Security entries first. One closes an advisory (GHSA-cvq9-cfw4-2637): checks drafted from an issue's
