@@ -41,6 +41,7 @@ from contexer.verification.checks import (
     Locator,
     MissingSecretError,
     Step,
+    TwoNames,
     allow_secret_names,
     bounded_wait,
     expand_secrets,
@@ -53,6 +54,7 @@ from contexer.verification.checks import (
     whole_words,
 )
 from contexer.verification.near import NOT_VISIBLE, describe_missing, why_not_visible
+from contexer.verification.shown_name import MAX_CONTROLS, names_of_all, names_of_one
 from contexer.verification.uploads import Upload, UploadRefused, read_upload, upload_file
 
 if TYPE_CHECKING:
@@ -385,6 +387,10 @@ class CheckRunner:
         self._uploads: weakref.WeakKeyDictionary[Any, list[str]] = weakref.WeakKeyDictionary()
         # The steps of the check on each page whose target matched several elements, as the evidence says it.
         self._ambiguous: weakref.WeakKeyDictionary[Any, list[str]] = weakref.WeakKeyDictionary()
+        # The controls the check on each page used that a person reads under other words (shown_name.py, #323),
+        # and the reads under way: the loop keeps no strong reference to a task.
+        self._two_names: weakref.WeakKeyDictionary[Any, list[TwoNames]] = weakref.WeakKeyDictionary()
+        self._reading: set[asyncio.Task[None]] = set()
         self.signed_in_url = ""
         # The `[auth]` address, and what signs the replay in again: set by the session that signed in. With no
         # address no check is ever "signed out"; with no `sign_in_again` one that is gets no second replay (#290).
@@ -878,6 +884,7 @@ class CheckRunner:
                 dialogs=list(dialogs),
                 uploads=list(self._uploads.get(page, [])) if page is not None else [],
                 ambiguous=list(self._ambiguous.get(page, [])) if page is not None else [],
+                two_names=list(self._two_names.get(page, [])) if page is not None else [],
                 stubbed=list(stubbed),
                 rate_limited=list(limits.requests),
                 retry_after=limits.retry_after,
@@ -1008,6 +1015,8 @@ class CheckRunner:
             for i, exp in enumerate(check.expect):
                 if exp.kind != "no_errors":
                     outcomes[i] = await self._evaluate(page, exp, baselines.get(i))
+                    if outcomes[i].passed and exp.target is not None and exp.kind != "hidden":
+                        await self._note_names(page, names_of_all(_found(page, exp.target)))
             if any(exp.kind == "no_errors" for exp in check.expect):
                 await self._wait_for_quiet(page)
             for i, exp in enumerate(check.expect):
@@ -1096,6 +1105,11 @@ class CheckRunner:
             where = f"in {step.target.within.alone().removeprefix('any ')}" if step.target.within is not None else "on the page"
             said = f"the step on {step.target.describe()} matched {matched} elements {where}; the first was used"
             self._ambiguous.setdefault(page, []).append(said)
+        # Beside the action and not before it: a control that comes late is read when it comes, and before the
+        # action can change it, and a step whose target never comes takes no longer than it did.
+        reading = asyncio.create_task(self._note_names(page, names_of_one(target, timeout)))
+        self._reading.add(reading)
+        reading.add_done_callback(self._reading.discard)
         if step.action == "click":
             await target.click(timeout=timeout)
         elif step.action == "fill":
@@ -1110,6 +1124,13 @@ class CheckRunner:
             await target.uncheck(timeout=timeout)
         elif step.action == "hover":
             await target.hover(timeout=timeout)
+
+    async def _note_names(self, page: Page, read: Awaitable[list[TwoNames]]) -> None:
+        """Keep what ``read`` found of a control the check on ``page`` used, for its result (shown_name.py)."""
+        for two in await read:
+            kept = self._two_names.setdefault(page, [])
+            if two not in kept and len(kept) < MAX_CONTROLS:
+                kept.append(two)
 
     # -- expectations ---------------------------------------------------------
 

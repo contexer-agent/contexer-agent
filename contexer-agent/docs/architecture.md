@@ -436,6 +436,27 @@ before and after at 120 characters each.
   characters, masked with the result. `aria-hidden` is not a reason: it
   hides nothing from the eye, and a `role` target does not find such an
   element at all.
+- A control that a person reads under other words than its label's is
+  noted in the result (`verification/shown_name.py`,
+  `CheckResult.two_names`, #323). Seen live: the goal asked for an
+  'Unpin' button, and a repair made it `<button
+  aria-label="Unpin">Release</button>`; every check found it by its
+  label. The replay reads the label and the visible text of each button,
+  link, tab, menu item, switch or option a check acts on or finds,
+  because only then is the page there; it does not know the goal.
+  `renamed_lines` then compares them with the words the goal puts in
+  quotes, as whole words: a line is said when the label holds them and
+  the visible text does not. Text clipped to a pixel, transparent or
+  not drawn is not visible text. An icon is not such a case (no visible
+  text, fewer than two letters, or a Material icon font), nor is a
+  label that adds to the text ("Unpin Alice" on "Unpin"). The line is a
+  caveat of the gate's decision (`gate/decision.py: renamed_controls`)
+  and of a run, or part of the reason of a run that did not succeed. It
+  is a report and changes no verdict: a team may mean it. Both names are
+  text from the page: one line, cut, masked. What it cannot see: a
+  control no check uses, a goal that names the control without quotes,
+  text hidden by its colour or behind another element, and other icon
+  fonts that draw words.
 - Page errors (`pageerror`) and console errors (`console` of type `error`,
   ignoring `/favicon.ico`) are collected; `no_errors` is evaluated last so
   late asynchronous exceptions count.

@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Added
+
+- **A control the goal names in quotes that a person sees under other words is reported.** A goal that asks
+  for an 'Unpin' button and a page with `<button aria-label="Unpin">Release</button>`: the checks pass on the
+  label, and a caveat now says what the page shows. In a run's summary and pull request, and in
+  `contexer verify`; `result.json` has it per check (`two_names`). An icon button is not such a case. No verdict
+  or exit code changes (#323).
+
+### Fixed
+
+- **Every repair is told to keep what the goal asks for**, not only one with a check in doubt: also the repair a
+  review asks for and a job restated after a correction. The Diagnoser may not suggest otherwise (#323).
+
 ## 0.11.0 — 2026-12-22
 
 Read the Security entries first. One closes an advisory (GHSA-cvq9-cfw4-2637): checks drafted from an issue's

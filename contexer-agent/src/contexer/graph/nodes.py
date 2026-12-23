@@ -101,7 +101,7 @@ from contexer.crew.triage import DEFAULT_MAX_STEPS as DEFAULT_TRIAGE_STEPS
 from contexer.crew.triage import MOVE_LABELS, AttemptView, Situation, TriageDecision, legal_moves, triage
 from contexer.crew.untrusted import quoted_goal
 from contexer.evidence.rundir import PROMPT_FILE, RunDir, write_whole
-from contexer.gate.decision import decide
+from contexer.gate.decision import decide, renamed_controls
 from contexer.gate.grounding import Grounding, read_goal_pages
 from contexer.gate.models import ContractOutcome, GateDecision, RunResult, records_read_line
 from contexer.gate.session import SIGN_IN_TRIES, VerificationSession
@@ -1334,6 +1334,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             caveats += doubts
         elif doubts:
             reason = f"{reason} {' '.join(doubts)}".strip()
+        # And a control the goal names that a person sees under other words, on the files that are handed over (#323).
+        doubts += renamed_controls(left.contracts) if left is not None else []
         if caveats:
             reason = f"{reason} {' '.join(caveats)}".strip()
         # The Diagnoser's last lead doubted the check: a person reads that beside the failure. It is a model's

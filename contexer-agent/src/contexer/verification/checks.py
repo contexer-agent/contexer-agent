@@ -724,6 +724,13 @@ class ExpectationOutcome(BaseModel):
     actual: str = ""
 
 
+class TwoNames(BaseModel):
+    """A control a check used whose label holds words its visible text does not. Both are text from the page."""
+
+    label: str
+    shown: str
+
+
 class CheckResult(BaseModel):
     """Outcome of executing one check against the live application."""
 
@@ -750,6 +757,10 @@ class CheckResult(BaseModel):
     # "api.example.com answered from tests/fixtures/search.json". A check with one is weaker proof: it shows the
     # app against the fixture, not against the live service, and every reader of the result is told (#265).
     stubbed: list[str] = Field(default_factory=list)
+    # The controls the check used that a person reads under other words than their label's (#323):
+    # `<button aria-label="Unpin">Release</button>`. A check passes on either. No verdict reads this; the lines a
+    # person reads are made from it and the goal (verification/shown_name.py). Short, one line each, masked.
+    two_names: list[TwoNames] = Field(default_factory=list)
     duration_seconds: float = 0.0
     # Evidence files, when the runner was given an artifacts directory.
     screenshot: str | None = None
@@ -960,6 +971,7 @@ class CheckResult(BaseModel):
                 "signed_out": mask(self.signed_out),
                 "second_replay_stopped": mask(self.second_replay_stopped),
                 "near": mask(self.near),
+                "two_names": [TwoNames(label=mask(t.label), shown=mask(t.shown)) for t in self.two_names],
                 "outcomes": [
                     o.model_copy(update={"actual": mask(o.actual), "description": mask(o.description)}) for o in self.outcomes
                 ],

@@ -14,7 +14,13 @@ from collections.abc import Callable
 import pytest
 
 from contexer.contract import Contract, ContractStore
-from contexer.controller.prompts import OBSERVED_RULE, RULES, failure_report, masked_for_agent, repair_prompt
+from contexer.controller.prompts import (
+    OBSERVED_RULE,
+    RULES,
+    failure_report,
+    masked_for_agent,
+    repair_prompt,
+)
 from contexer.crew.diagnoser import (
     MODEL_WRITTEN_NOTE,
     Evidence,
@@ -23,6 +29,7 @@ from contexer.crew.diagnoser import (
     brief_section,
     tried_for_fresh_session,
 )
+from contexer.crew.untrusted import KEEP_THE_GOAL
 from contexer.gate.models import ContractOutcome, GateDecision, RunResult
 from contexer.verification.checks import MASK, CheckResult, ExpectationOutcome
 from contexer.verification.models import CriterionResult, VerificationResult
@@ -111,7 +118,8 @@ CASES: list[tuple[str, Callable[[], str], int]] = [
 ]
 # What each may hold now, in characters: a longer prompt than this is a regression to look at.
 # A fresh session's holds the job, and since #301 the job says how the work is checked: 500 characters more.
-BUDGETS = [1600, 4100, 2800, 5600, 2100]
+# Since #323 every repair holds KEEP_THE_GOAL (130 characters).
+BUDGETS = [1750, 4250, 2950, 5750, 2250]
 
 
 # -- what it holds -------------------------------------------------------------------------------------
@@ -269,10 +277,32 @@ def test_what_a_lead_and_the_earlier_leads_add_to_a_repair_prompt_is_capped() ->
     assert len(tried_for_fresh_session(TRIED)) <= 700
 
 
+def test_every_repair_prompt_says_to_keep_what_the_goal_asks_for() -> None:
+    # Seen live: with no check in doubt the sentence was not sent, and a repair renamed the button the goal names (#323).
+    from contexer.controller.prompts import restated_prompt
+    from contexer.crew.reviewer import ReviewNote, review_repair_prompt
+
+    said = "Do not remove or weaken behaviour the goal asks for."
+    prompts = [prompt() for _, prompt, _ in CASES]
+    prompts.append(repair_prompt(todo(), one_refuted(), repeated=[], reverted_from=None, app_error="it did not start"))
+    prompts.append(repair_prompt(todo(), one_refuted(), repeated=[], reverted_from=None, doubted={f"{CONTRACT_ID}/complete-decrements": "a fact"}))
+    prompts.append(restated_prompt(todo(), [], "Count the open ones"))
+    prompts.append(review_repair_prompt([ReviewNote(severity="high", explanation="the count is wrong")]))
+    for prompt in prompts:
+        assert prompt.count(said) == 1 and "aria-label" in prompt
+
+
+def test_the_diagnoser_is_told_not_to_take_away_what_the_goal_asks_for() -> None:
+    from contexer.crew.diagnoser import diagnoser_prompt
+
+    text = diagnoser_prompt()
+    assert "removes or weakens what the goal asks for" in text and "aria-label" in text
+
+
 # -- how long it is ------------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(("case", "budget"), list(zip(CASES, BUDGETS, strict=True)), ids=[name for name, _, _ in CASES])
 def test_a_repair_prompt_stays_within_its_size(case: tuple[str, Callable[[], str], int], budget: int) -> None:
     _, prompt, before = case
-    assert len(prompt()) <= budget <= before + 50  # the one case that did not shrink is the log that says what failed
+    assert len(prompt()) <= budget <= before + 50 + len(KEEP_THE_GOAL)  # the one case that did not shrink is the log that says what failed

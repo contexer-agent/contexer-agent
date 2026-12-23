@@ -12,7 +12,7 @@ from collections.abc import Collection, Mapping, Sequence
 
 from contexer.contract import Contract
 from contexer.crew.transcript import Masker
-from contexer.crew.untrusted import quoted_goal, untrusted
+from contexer.crew.untrusted import KEEP_THE_GOAL, quoted_goal, untrusted
 from contexer.gate.models import RunResult
 from contexer.verification.checks import DEV_SERVER_TIMEOUT_SCALE, EXPECT_TIMEOUT
 from contexer.verification.models import CriterionResult, VerificationResult, format_contract
@@ -193,7 +193,7 @@ def repair_prompt(
         parts.append(
             f"{len(doubted)} more check(s) did not pass and are not shown: {', '.join(doubted)}. A program compared the "
             "checks' steps and found that no correct page may be able to pass them, so a person will decide about them. "
-            "Change nothing to make them pass, and do not remove or weaken behaviour the goal asks for."
+            "Change nothing to make them pass."
         )
     limited = not_checked_note(result)
     if limited:
@@ -216,7 +216,7 @@ def repair_prompt(
             + ", ".join(repeated)
             + ". Find the root cause before editing (read the relevant code and the evidence above)."
         )
-    parts.append("Fix the causes. Do not weaken or work around the checks.")
+    parts.append(f"Fix the causes. Do not weaken or work around the checks. {KEEP_THE_GOAL}")
     return "\n\n".join(parts)
 
 
@@ -234,7 +234,7 @@ def restated_prompt(contract: Contract, others: list[Contract], correction: str,
             f"The person you are working for corrected the goal while you were working on it:\n{correction.strip()}",
             implement_prompt(contract, None, others, start=start),
             "The project already holds earlier work on this goal. Keep what still fits, and change what the "
-            "correction and the checks above require.",
+            f"correction and the checks above require. {KEEP_THE_GOAL}",
         ]
     )
 
