@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Changed
+
+- **Checks nobody has approved are not run on a live site without `--allow-remote` (#330).** `verify "GOAL"`,
+  `contract draft` and, with no crew model, `run "GOAL"` tried a drafted check's steps on any `--url`. They now
+  stop with **exit code 2** before a model is called or a page is opened when the address is not on this machine
+  or a private network, as `contexer test` does. `verify --contract`, `replay` and a run whose checks are
+  approved first go on, and say once that the checks act on that host for real.
+
 ### Fixed
 
 - **`contexer init --ci` writes a gate that fits the project (#329).** It added `npm ci` for every app that was

@@ -24,7 +24,7 @@ from contexer.agents.opencode_model import NoCodingModel
 from contexer.appserver import AppStartError, open_app
 from contexer.checkpoint.lock import RunLocked, run_lock
 from contexer.checkpoint.shadow import SnapshotError, unsafe_work_tree
-from contexer.cli import term
+from contexer.cli import live_site, term
 from contexer.cli.gate_cli import (
     compiler_llm,
     from_origin,
@@ -196,6 +196,7 @@ def run(
         help="In GitHub Actions, with --pr or --issue: run the coding agent in a job whose token can push. The agent, "
         "and code it writes, can then read that token.",
     ),
+    allow_remote: bool = live_site.AllowRemoteOption,
 ) -> None:
     """Turn a goal into approved checks, have a coding agent build it, prove it, and repair until it passes."""
     # With --json nothing is printed but events; an error then goes to stderr (term.error).
@@ -361,6 +362,12 @@ def run(
                 f"run {GET_A_MODEL}; then run this again. Checks that are already written need no model: "
                 "`contexer run --contract ID`.",
             )
+    tries_draft = bool(goal) and model_for_crew is None  # `_draft` below; an issue's draft is never tried
+    not_there = live_site.refusal(url, allow_remote) if tries_draft else None
+    if not_there:
+        refuse(*not_there)
+    if not tries_draft:
+        live_site.say_real(console, url)
     draft_id: str | None = None
     contract: Contract | None = None
     graph_preview: RunResult | None = None

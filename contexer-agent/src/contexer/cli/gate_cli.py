@@ -20,6 +20,7 @@ from rich.console import Console
 from contexer.appserver import AppStartError, RunningApp, open_app
 from contexer.browser.tools import sign_in_secrets
 from contexer.cli import term
+from contexer.cli.live_site import AllowRemoteOption, refuse_unapproved_steps, say_real
 from contexer.cli.term import escape
 from contexer.contract import Contract, ContractError, ContractStore
 from contexer.contract.history import contracts_at
@@ -159,6 +160,7 @@ def verify(
     probe: bool = typer.Option(
         False, "--probe", help="Also ask the app's API, signed out, for what the signed-in pages read. Advice; never changes the verdict."
     ),
+    allow_remote: bool = AllowRemoteOption,
 ) -> None:
     """Prove the running app against contracts; exit 0 pass, 1 fail, 2 needs action, 3 error."""
     if not goal and not contract and not all_contracts:
@@ -173,6 +175,10 @@ def verify(
         raise typer.BadParameter(f"{why}. {remedy[0].upper()}{remedy[1:]}")
     judged = judged_policy(project_dir, judged)
     console = Console(stderr=json_output)
+    if goal:  # its checks are drafted here and run at once
+        refuse_unapproved_steps(console, url, allow_remote)
+    else:
+        say_real(console, url)
     compared = base_comparison(project_dir)
     flaky = flaky_in_gate(project_dir)
     result = asyncio.run(
@@ -219,6 +225,7 @@ def replay(
         open_report=open_report,
         github=github,
         probe=False,
+        allow_remote=False,
     )
 
 
@@ -829,9 +836,11 @@ def contract_draft(
     project_dir: Path = DirOption,
     url: str | None = UrlOption,
     contract_id: str | None = typer.Option(None, "--id", help="Contract id (default: from the goal)."),
+    allow_remote: bool = AllowRemoteOption,
 ) -> None:
     """Compile a goal into a draft contract grounded in the running app's UI."""
     console = Console()
+    refuse_unapproved_steps(console, url, allow_remote)  # the draft is tried on the app before anyone has read it
     store = ContractStore(project_dir)
     cid = contract_id or store.unique_id(goal)
 
