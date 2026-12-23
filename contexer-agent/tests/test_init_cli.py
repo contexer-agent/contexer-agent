@@ -238,8 +238,9 @@ def test_a_workspace_folder_takes_the_package_manager_of_its_repository(tmp_path
     (tmp_path / "pnpm-workspace.yaml").write_text("packages: ['apps/*']\n", encoding="utf-8")
     out = _init(web, "--ci")
     assert _runs(tmp_path) == ["corepack enable"]
-    assert "pnpm install --frozen-lockfile" in out and "apps/web" in out.replace("\\", "/") and "whole workspace" in out
-    assert "can change files above" in out
+    said = "".join(out.replace("\\", "/").split())  # a long path breaks the line anywhere, so spaces are not compared
+    for words in ("pnpm install --frozen-lockfile", "apps/web", "whole workspace", "can change files above"):
+        assert words.replace(" ", "") in said, out
 
 
 @pytest.mark.parametrize("name, hint", [("Pipfile", "pipenv"), ("setup.py", "pip install .")])
