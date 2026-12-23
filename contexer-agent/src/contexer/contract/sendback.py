@@ -12,23 +12,25 @@ The model is asked; it is not trusted. What it returns is kept only as far as co
   same, every expectation that could fail is still there, and it has fewer flags than before. So the one
   thing that can change is the expectation that proved nothing.
 - A check nothing was said about is never replaced, whatever comes back under its id.
-- A new check is taken only when, with it, fewer gaps are left. One that closes nothing is dropped, and so is
-  one that cannot pass together with a check of the draft (#312: seen live, the round added exactly that).
+- A new check is taken only when it closes a gap. One that closes nothing is dropped; a gap that only its new
+  names reveal ("Edit") does not count against it (#326). Dropped too is one that cannot pass together with a
+  check of the draft (#312: seen live, the round added exactly that).
 - A check no correct app can pass (``filters.py``: it acts inside an item a filter hides, or on what another
   check expects gone after the same steps) cannot be mended with the same steps. It may come back with
-  others, and is taken when that leaves fewer such findings, no more flags and gaps than before, and a
-  check that reads no fewer elements of the page.
+  others, and is taken when that leaves fewer such findings, no more flags than before, no gap that the
+  old check covered, and a check that reads no fewer elements of the page.
 
 What is still flagged afterwards is printed as before. Nothing here refuses a draft or an approval.
 """
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 
 from contexer.contract.filters import HIDDEN_ASK, contradictions, hidden_item_flags
-from contexer.contract.gaps import coverage_gaps
+from contexer.contract.gaps import coverage_gaps, open_gaps
 from contexer.contract.lint import HELD_BEFORE, HELD_ELSEWHERE, cannot_fail, check_flags, scoped_count
 from contexer.verification.checks import Check, Locator
 
@@ -91,8 +93,8 @@ def _flags(goal: str, drafts: Sequence[Drafted], check_id: str, seen: str | None
     return sum(len(check_flags(check, description, seen=seen, goal=goal, others=others)) for name, description, check in drafts if name == check_id)
 
 
-def _gaps(goal: str, drafts: Sequence[Drafted], seen: str | None) -> int:
-    return len(coverage_gaps(goal, [(check_id, check) for check_id, _d, check in drafts], seen))
+def _gaps(goal: str, drafts: Sequence[Drafted], seen: str | None) -> Counter[str]:
+    return open_gaps(goal, [(check_id, check) for check_id, _d, check in drafts], seen)
 
 
 def settle(goal: str, drafts: Sequence[Drafted], answered: Sequence[Drafted], seen: str | None = None) -> list[Drafted]:
@@ -117,16 +119,20 @@ def settle(goal: str, drafts: Sequence[Drafted], answered: Sequence[Drafted], se
         elif check_id in rewritable and not same_shape:
             # It could not pass as it was, so other steps are allowed: fewer such findings, nothing else worse, no less read.
             fewer = _cannot_pass(goal, candidate) < _cannot_pass(goal, kept)
-            no_worse = _flags(goal, candidate, check_id, seen) <= _flags(goal, kept, check_id, seen) and _gaps(goal, candidate, seen) <= _gaps(goal, kept, seen)
+            # A gap that is there with the old check still beside the new one is only revealed. Any other was covered, and is lost.
+            beside = [*kept, (f"{check_id} as returned", description, check)]  # an id of its own: checks are looked up by id
+            lost = _gaps(goal, candidate, seen) - _gaps(goal, kept, seen) - _gaps(goal, beside, seen)
+            no_worse = _flags(goal, candidate, check_id, seen) <= _flags(goal, kept, check_id, seen) and not lost
             if fewer and no_worse and check.steps and _read(check) >= max(_read(old), 1):
                 kept = candidate
         said_of.discard(check_id)  # the first answer for a check is the answer
     if any(not note.check_id for note in asked):
-        for check_id, description, check in answered:
+        # Twice: a check may close a gap that only a later one of the same answer reveals.
+        for check_id, description, check in [*answered, *answered]:
             if check_id in known or any(name == check_id for name, _d, _c in kept):
                 continue
             candidate = [*kept, (check_id, description, check)]
-            closes = _gaps(goal, candidate, seen) < _gaps(goal, kept, seen) and _cannot_pass(goal, candidate) <= _cannot_pass(goal, kept)
+            closes = _gaps(goal, kept, seen) - _gaps(goal, candidate, seen) and _cannot_pass(goal, candidate) <= _cannot_pass(goal, kept)
             if closes and not _flags(goal, candidate, check_id, seen):
                 kept = candidate
     return kept

@@ -64,7 +64,7 @@ from collections.abc import Sequence
 
 from contexer.contract.coverage import about_loading_or_errors, smoke_check
 from contexer.contract.filters import hidden_item_flags
-from contexer.contract.gaps import gap_flags, opens_an_edit
+from contexer.contract.gaps import gap_flags, opened_after_a_save
 from contexer.contract.models import Contract
 from contexer.verification.checks import Check, Expectation, Locator, Step, count_option, whole_words
 
@@ -433,7 +433,7 @@ def _reads_back(steps: list[Step], expectation: Expectation) -> bool:
     if expectation.kind not in ("value", "text") or expectation.changed is not None:
         return False
     given = [(at, s.value) for at, s in enumerate(steps) if s.action in ("fill", "select") and s.target == expectation.target]
-    if not given or any(opens_an_edit(s) for s in steps[given[-1][0] + 1 :]):
+    if not given or opened_after_a_save(steps, given[-1][0]):
         return False  # saved and opened again to edit: the app put the text there, and one that opens empty fails (#326)
     return given[-1][1] is not None and expectation.compare(given[-1][1])
 

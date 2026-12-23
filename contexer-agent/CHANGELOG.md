@@ -11,7 +11,8 @@
   goal that says "each" or "every", where a check types into an item, is asked for two items that keep their
   own values. A filter is asked for the empty case also when no pair of opposite buttons makes its state. Each
   goes back to the drafting model once with the others and is a `flag:` line when it stays. A field read after
-  its edit was opened is no longer flagged as reading back what the check typed.
+  its text was saved and its edit opened is no longer flagged as reading back what the check typed. A check
+  that closes a gap is kept also when a control it names reveals another.
 - **A goal that says "private" no longer ends as if it were all checked (#327).** A part of the goal that says
   who may see something (private, only me, my own orders, per user) needs a second user, and every check runs
   as one. That part is now listed under "Stated in the goal, checked by nothing" at approval, in `contexer

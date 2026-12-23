@@ -28,6 +28,7 @@ refuse: a person may know the goal does not need it.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -395,18 +396,54 @@ def gap_flags(goal: str, checks: Sequence[tuple[str, Check]], seen: str | None =
     return [gap.flag for gap in coverage_gaps(goal, checks, seen)]
 
 
+# The gaps said with the name of a control, or an id, that changes with the checks. The marker is what stays the same.
+_SAME_GAP = (NOT_REPLACED, NOT_OPENED_WITH, EDIT_NOT_CANCELLED, NOT_OWN_VALUE)
+_CHECK_ID = re.compile(r"\[[^\]]*\]")
+_ROLE_OF = re.compile(rf'(?<={NOT_CANCELLED} )\w+ (?=")')  # 'button "Cancel"' once a check names it, '"Cancel"' before
+
+
+def open_gaps(goal: str, checks: Sequence[tuple[str, Check]], seen: str | None = None) -> Counter[str]:
+    """How many gaps of each kind ``coverage_gaps`` finds: a kind is what a flag says before its colon, with no check id.
+
+    What follows the colon lists the checks and changes with each one that is added, while the gap stays.
+    """
+    said = [gap.flag.removeprefix(ACROSS) for gap in coverage_gaps(goal, checks, seen)]
+    return Counter(next((marker for marker in _SAME_GAP if marker in flag), _ROLE_OF.sub("", _CHECK_ID.sub("", flag.split(": ")[0]))) for flag in said)
+
+
 # -- editing a saved value, and items that keep their own (#326) ----------------------------------------------------
 
 _EDIT_NAME = re.compile(r"^\W*(?:edit|rename)\b", re.IGNORECASE)
 _EDIT_ROLES = ("button", "link", "menuitem", None)
 _CANCEL_NAME = re.compile(rf"^\W*(?:{'|'.join(_CANCELS)})\b", re.IGNORECASE)
 _NOT_WORDS = r"(?:no|not|never|nobody|without|cannot|can['’]?t|don['’]?t|doesn['’]?t|instead\s+of)"
-# An edit a user of the app makes. "Edit the header so that ..." at the start of a sentence is an order to the coding
-# agent, and "Edit this page on GitHub" a link away.
-_SAYS_EDIT = re.compile(r"\bedit(?:s|ing)?\b(?![^.;:\n]{0,30}\bon\s+git)", re.IGNORECASE)
-_AN_ORDER = re.compile(r"(?:^|[.!?\n]|\bplease|\bthen)\s*$", re.IGNORECASE)
+# An edit a user of the app makes. "edit" is said of much else (a form, a date, a video, an order to the coding agent), so
+# it counts only after the words that give it to a user, or as a control the goal puts on the page. Silence otherwise.
+_SAYS_EDIT = re.compile(r"\bedit(?:s|ed|ing)?\b(?![^.;:\n]{0,30}\bon\s+git)", re.IGNORECASE)
+_BEFORE = 100  # characters read before the word, so a long goal is read once
+_CLAUSE = re.compile(r"[.!?;:]\s|\n\s*(?:\n|[-*+•]\s|\d+[.)]\s)")
 _NEGATED = re.compile(rf"\b{_NOT_WORDS}(?:\s+[\w'’]+){{0,3}}\s+[\"'`“‘]?$", re.IGNORECASE)
-_NAMED_EDIT = re.compile(r"\bedit(?:\s+\w+)?\s+(?:button|link|icon)\b", re.IGNORECASE)
+_WITH_EDIT = r"(?:add|create|make|write|post|view|see|read|open|save|delete|remove|archive|rename|reorder|share|update|list)"
+_MAY = r"(?:can|could|may|able\s+to|(?:lets?|allows?)\s+(?:\w+\s+){1,2}?(?:to\s+)?|(?:want|wants|like)\s+to)"
+_A_USER_EDITS = re.compile(
+    rf"(?<!who )\b{_MAY}\s*(?:(?:also|then|only|later|always|still|quickly|easily)\s+)?$"
+    rf"|\b{_MAY}\b.*(?:,|/|&|\band|\bor|\bthen)\s*(?:(?:also|then|later)\s+)?$"
+    rf"|\b{_WITH_EDIT}(?:ing)?\s*(?:,|/|&|,?\s+and|,?\s+or)\s*$"
+    r"|\b(?:users?|members?|people|admins?|owners?|authors?)\s+$",
+    re.IGNORECASE | re.DOTALL,
+)
+_EDITING = re.compile(r"\b(?:when|while|support|supports|allow|allows|enable|cancel|cancels|cancelling|inline)\s+$", re.IGNORECASE)
+_ITS_OBJECT = re.compile(r"editing\s+(?:an?|the|its?|them|their|one|my|of)\b", re.IGNORECASE)
+_EDITED = re.compile(r"\b(?:can|could|may)\s+(?:(?:also|only|then|later|still)\s+)?be\s+(?:\w+\s*(?:,|and|or)\s*){0,3}$", re.IGNORECASE)
+_NAMED_EDIT = re.compile(r"edit(?:\s+\w+)?[\"'`”’]?\s+(?:button|link|icon)\b", re.IGNORECASE)
+# How a goal puts a control on the page, or uses it. "Hide the Edit button" and "make the Edit button blue" do neither.
+_OFFERS = re.compile(
+    r"\b(?:an|has|have|with|gets?|offers?|(?:press|click|tap|select|choos|us)(?:e|es|s|ing)?)\s+(?:(?:the|its|an?|on|small)\s+){0,2}[\"'`“‘]?$"
+    r"|\b(?:has|have|with|gets?|offers?)\b.*(?:,|&|/|\band|\bor)\s*(?:an\s+)?[\"'`“‘]?$",
+    re.IGNORECASE | re.DOTALL,
+)
+_TAKEN_AWAY = re.compile(r"\b(?:hid(?:e|es|den|ing)|remov(?:e|es|ed|ing)|disabl(?:e|es|ed|ing)|align|restyle|recolou?r|move|tooltip)\b", re.IGNORECASE)
+_HIDES_IT = re.compile(rf"{_TAKEN_AWAY.pattern}[^.;:\n]{{0,40}}\bedit(?:\s+\w+)?[\"'`”’]?\s+(?:button|link|icon|form)\b", re.IGNORECASE)
 # "each card", "every entry". Not "every time" or "each click", which are about when.
 _EACH = re.compile(
     r"\b(?:each|every)\s+(?!(?:time|second|minute|hour|day|night|week|month|year|other|change|click|press|keystroke|visit|load|reload|page|user|\d+)s?\b)\w+",
@@ -448,6 +485,46 @@ class _Edit:
 def opens_an_edit(step: Step) -> bool:
     """Whether ``step`` presses a control named for editing: the field it opens is filled by the app, not by the check."""
     return step.action == "click" and step.target is not None and _EDIT_NAME.search(step.target.name or step.target.text or "") is not None
+
+
+# A press that keeps what was typed. Only named ones count: "Bold" or a tab saves nothing.
+_SAVES = re.compile(
+    r"\b(?:save|add|create|submit|post|send|done|ok|update|publish|store|keep|confirm|apply|log|record|book|register|new|insert|finish)\b|^\W*\+", re.IGNORECASE
+)
+_LOOKS_FOR = re.compile(r"\b(?:search|filter|find|look\s+up|query)\b", re.IGNORECASE)
+# What an edit control may open that is not the thing just saved. Tied to the field again when the names share a word.
+_ELSEWHERE = re.compile(r"\b(?:profile|account|settings?|preferences?|page|layout|theme|dashboard|password|team|organi[sz]ation|workspace)\b", re.IGNORECASE)
+
+
+def _called(target: Locator | None) -> str:
+    return " ".join(v for v in (target.name, target.label, target.text, target.placeholder, target.test_id) if v) if target is not None else ""
+
+
+def saves(step: Step) -> bool:
+    """Whether ``step`` is a press named for keeping what was typed, or Enter."""
+    if step.action == "press":
+        return _folded(step.value or "") == "enter"
+    name = _called(step.target)
+    return step.action == "click" and not opens_an_edit(step) and _CANCEL_NAME.search(name) is None and _SAVES.search(name) is not None
+
+
+def opened_after_a_save(steps: Sequence[Step], typed_at: int) -> bool:
+    """Whether what step ``typed_at`` typed was saved and an edit of it opened after that: the app filled the field then.
+
+    Not a search field, which keeps its text whatever is pressed, and not the edit of another thing ("Edit profile").
+    """
+    opened = next((at for at in range(len(steps) - 1, typed_at, -1) if opens_an_edit(steps[at])), None)
+    field = _called(steps[typed_at].target)
+    if opened is None or _LOOKS_FOR.search(field):
+        return False
+    pressed = [step for step in steps[typed_at + 1 : opened] if saves(step)]
+    if not pressed:
+        return False
+    edits = _called(steps[opened].target)
+    if not _ELSEWHERE.search(edits):
+        return True
+    known = " ".join([field, steps[typed_at].value or "", *(_called(step.target) for step in pressed)])
+    return any(word.lower() in _folded(known).split() for word in _ELSEWHERE.findall(edits))
 
 
 def _typed(steps: Sequence[Step]) -> list[str]:
@@ -506,7 +583,11 @@ def _opens_with_value(check: Check) -> bool:
         return False
     for e in check.expect:
         if e.kind == "value" and (e.equals or e.contains or e.matches or "").strip():
-            if not edit.before or e.matches or any(_names_value(e, value) for value in edit.before):
+            if not edit.before:
+                return True  # a value the app started with
+            typed = [at for at, s in enumerate(check.steps) if s.action in ("fill", "select") and (s.value or "").strip()]
+            held = [at for at in typed if e.matches or _names_value(e, _folded(check.steps[at].value or ""))]
+            if held and opened_after_a_save(check.steps, held[-1]):
                 return True
     return False
 
@@ -528,21 +609,43 @@ def _keeps_old(check: Check) -> bool:
 
 def _edit_in_goal(goal: str) -> str | None:
     """How ``goal`` names an edit a user makes: its control when it names one, "an edit", or None when it names none."""
+    quoted: dict[int, str] | None = None
     for found in _SAYS_EDIT.finditer(goal):
-        before = goal[: found.start()]
-        if _AN_ORDER.search(before) or _NEGATED.search(before):
+        at, word = found.start(), found.group().lower()
+        before = _CLAUSE.split(goal[max(0, at - _BEFORE) : at])[-1]
+        if _NEGATED.search(before):
             continue
-        quoted = next((" ".join(q.group(1).split()) for q in _QUOTED.finditer(goal) if q.start(1) == found.start()), "")
-        if quoted:
-            return f'"{quoted}"'
-        return "the edit control" if _NAMED_EDIT.match(goal, found.start()) else "an edit"
+        if word == "edit":
+            if quoted is None:
+                quoted = {q.start(1): " ".join(q.group(1).split()) for q in _QUOTED.finditer(goal)}
+            named = _NAMED_EDIT.match(goal, at) is not None
+            if (at in quoted or named) and _OFFERS.search(before) and not _TAKEN_AWAY.search(before):
+                return f'"{quoted[at]}"' if at in quoted else "the edit control"
+            if at in quoted or named:
+                continue
+        if (
+            _A_USER_EDITS.search(before)
+            if word == "edit"
+            else _EDITED.search(before)
+            if word == "edited"
+            else word == "editing" and (_EDITING.search(before) or _ITS_OBJECT.match(goal, at))
+        ):
+            return "an edit"
     return None
 
 
 def _edits(goal: str, checks: Sequence[tuple[str, Check]]) -> list[Gap]:
     """The gaps of an edit the goal or a check names: the new value for the old, the box that opens with it, and the cancel."""
-    named = [t for _id, check in checks for t in _targets(check) if t.role in _EDIT_ROLES and _EDIT_NAME.search(t.name or t.text or "")]
-    said = named[0].alone() if named else _edit_in_goal(goal)
+    in_goal = _edit_in_goal(goal)
+    if in_goal is None and (_HIDES_IT.search(goal) or not any(_typed(check.steps) for _id, check in checks)):
+        return []  # the goal takes the control away, or no check types a value that could be edited
+    named = [
+        t
+        for _id, check in checks
+        for t in (*(s.target for s in check.steps), *(e.target for e in check.expect if not _is_gone(e)))
+        if t is not None and t.role in _EDIT_ROLES and _EDIT_NAME.search(t.name or t.text or "")
+    ]
+    said = named[0].alone() if named else in_goal
     if said is None:
         return []
     held = [check for _id, check in checks]
