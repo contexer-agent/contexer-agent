@@ -40,7 +40,7 @@ from contexer.browser.tools import BrowserSession, credential_secrets
 from contexer.checkpoint.lock import RunLocked, run_lock
 from contexer.cli import term
 from contexer.cli.gate_cli import DirOption, UrlOption
-from contexer.cli.live_site import is_local_target
+from contexer.cli.live_site import is_local_target, refuse_two_hosts
 from contexer.cli.term import escape
 from contexer.contract import ContractStore
 from contexer.contract.coverage import observes_nothing
@@ -216,6 +216,7 @@ def test(
     if not intent and not again and correct is None:
         raise typer.BadParameter('say what the app should do: contexer test "users can add and complete tasks"')
 
+    refuse_two_hosts(console, url)
     if url and not allow_remote and not is_local_target(url):
         term.note(
             console,

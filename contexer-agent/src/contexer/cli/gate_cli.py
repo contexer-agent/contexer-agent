@@ -20,7 +20,7 @@ from rich.console import Console
 from contexer.appserver import AppStartError, RunningApp, open_app
 from contexer.browser.tools import sign_in_secrets
 from contexer.cli import term
-from contexer.cli.live_site import AllowRemoteOption, refuse_unapproved_steps, say_real
+from contexer.cli.live_site import AllowRemoteOption, refuse_unapproved_steps, say_real, unapproved_refusal
 from contexer.cli.term import escape
 from contexer.contract import Contract, ContractError, ContractStore
 from contexer.contract.history import contracts_at
@@ -177,8 +177,6 @@ def verify(
     console = Console(stderr=json_output)
     if goal:  # its checks are drafted here and run at once
         refuse_unapproved_steps(console, url, allow_remote)
-    else:
-        say_real(console, url)
     compared = base_comparison(project_dir)
     flaky = flaky_in_gate(project_dir)
     result = asyncio.run(
@@ -195,6 +193,7 @@ def verify(
             headed=headed,
             compared=compared,
             flaky=flaky,
+            allow_remote=allow_remote,
         )
     )
     _report_to_github(result, console, project_dir, post=github, compared=compared)
@@ -210,6 +209,7 @@ def replay(
     json_output: bool = typer.Option(False, "--json", help="Print result.json to stdout."),
     open_report: bool = typer.Option(False, "--open", help="Open the HTML report when done."),
     github: bool = typer.Option(False, "--github", help="Post a contexer/acceptance commit status (needs GITHUB_TOKEN)."),
+    allow_remote: bool = AllowRemoteOption,
 ) -> None:
     """Replay every approved contract with no LLM calls (the CI gate)."""
     verify(
@@ -225,7 +225,7 @@ def replay(
         open_report=open_report,
         github=github,
         probe=False,
-        allow_remote=False,
+        allow_remote=allow_remote,
     )
 
 
@@ -311,11 +311,13 @@ async def run_verification(
     headed: bool = False,
     compared: BaseComparison | None = None,
     flaky: FlakyPolicy = "pass",
+    allow_remote: bool = False,
 ) -> RunResult:
     """Resolve contracts, start the app, verify, and write the evidence. ``headed``: the browser has a window.
 
     ``compared``: what a pull request changed in what defines done; the decision is never a pass while it holds.
     ``flaky``: whether a check that passed only on its second replay passes (``gate/decision.py: flaky_policy``).
+    ``allow_remote``: contracts that are not approved as they are now may act on a live ``url`` (``cli/live_site.py``).
     """
     access: AccessReport | None = None
     console = console or Console()
@@ -330,6 +332,16 @@ async def run_verification(
 
     def status(message: str) -> None:
         console.print(f"  [dim]{escape(message)}[/]")
+
+    refused = None if goal else unapproved_refusal(url, allow_remote, contracts)
+    if refused:  # a result like any other: the job summary, the commit status and --json say it, and nothing was opened
+        result = session.result(None, [], GateDecision(outcome="needs_action", reasons=[refused]), require_approval=True)
+        result.decision = held_for_base(result.decision, compared)
+        write_evidence(result, run)
+        render_result(console, result)
+        return result
+    if not goal:
+        say_real(console, url)
 
     try:
         undefined = session.undefined_data(contracts)

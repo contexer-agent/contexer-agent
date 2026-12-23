@@ -363,25 +363,28 @@ def run(
                 "`contexer run --contract ID`.",
             )
     tries_draft = bool(goal) and model_for_crew is None  # `_draft` below; an issue's draft is never tried
-    not_there = live_site.refusal(url, allow_remote) if tries_draft else None
+    contract: Contract | None = None
+    if contract_id:
+        try:
+            contract = store.load(contract_id)
+        except ContractError as exc:
+            refuse(str(exc), "`contexer contract list` shows the contracts of this project.")
+    # With --yes nobody reads the checks that are drafted or not approved yet; a resume can have some to approve too.
+    unread = yes and (contract is None or contract.status != "approved")
+    # An approved contract, or a person at the prompt: only an address that cannot be read is refused.
+    not_there = live_site.refusal(url, allow_remote) if tries_draft else live_site.unread_refusal(url, allow_remote or not unread)
     if not_there:
         refuse(*not_there)
     if not tries_draft:
         live_site.say_real(console, url)
     draft_id: str | None = None
-    contract: Contract | None = None
     graph_preview: RunResult | None = None
     graph_analyzer: GoalAnalyzer | None = None
     grounded_on: list[str] | None = None
     seen: list[str] = []  # what was read of the pages a draft made here was grounded on
     if issue is not None:
         goal, draft_id = issue_goal(console, handoff_plan, issue, store)
-    if contract_id:
-        try:
-            contract = store.load(contract_id)
-        except ContractError as exc:
-            refuse(str(exc), "`contexer contract list` shows the contracts of this project.")
-    elif goal and model_for_crew is None:
+    if goal and model_for_crew is None:
         # No model for the Intent agent: the checks are drafted the 0.4 way, and approved before the run.
         check_free_quota(console, drafting, agent, yes)
         from_issue = ISSUE_ORIGIN.format(number=issue) if issue is not None else ""
