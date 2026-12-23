@@ -49,10 +49,12 @@ start the app (`test`, `run`, `verify`, `replay`, `contract draft` and
 `issue draft`) also take `--url URL`. Use `--url` when you already run the
 app; otherwise Contexer serves static sites itself and starts the project's
 dev server. A URL that is not on this machine or a private network needs
-`--allow-remote` where checks run before anyone approved them (`test`,
-`verify "GOAL"`, `contract draft`, and `run "GOAL"` when Contexer's own agents
-have no model). Replaying a contract there needs no flag; the command says that
-its steps act for real.
+`--allow-remote` where checks nobody has approved would run: `test`,
+`verify "GOAL"`, `contract draft`, `run "GOAL"` when Contexer's own agents
+have no model, `run --yes`, and `verify` or `replay` with a contract that is a
+draft or changed since its approval. Replaying an approved contract there
+needs no flag; the command says that its steps act for real.
+[What counts as this machine or a private network](docs/usage.md#check-an-app-that-already-runs).
 
 The same groups as `contexer --help`:
 
@@ -457,7 +459,7 @@ python -m pytest -q -p no:cacheprovider --deselect tests/test_opencode_integrati
 contexer bench --repeats 2
 ```
 
-The suite (about 2,500 tests, about half an hour on a laptop) runs real Chromium against fixture apps, real Node process trees
+The suite (about 4,300 tests, about half an hour on a laptop) runs real Chromium against fixture apps, real Node process trees
 for the dev-server tests, and real git for snapshots. It needs no network and
 no model. The benchmark's React + Vite fixture runs `npm ci` once, so the
 benchmark needs network the first time. Live-service tests skip themselves when their prerequisites are

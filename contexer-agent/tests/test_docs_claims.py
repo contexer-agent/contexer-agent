@@ -59,3 +59,29 @@ def test_every_measurement_on_the_front_page_is_in_the_results_with_its_date_and
         assert numbers, row
         holding = [s for s in _results_sections() if date[0] in s and version[0] in s and all(n in s for n in numbers)]
         assert holding, f"RESULTS.md has no section with {numbers}, {date[0]} and {version[0]}"
+
+
+def test_the_size_of_the_suite_is_said_the_same_everywhere() -> None:
+    """The front page's count is of a CI run it names; the others went stale at 2,500 (#331)."""
+    said = {g.name: set(re.findall(r"[Aa]bout (\d,\d{3}) tests", g.read_text(encoding="utf-8"))) for g in GUIDES}
+    assert set().union(*said.values()) == {"4,300"}, said
+
+
+def test_the_release_steps_say_that_the_guides_name_the_new_version() -> None:
+    steps = (PACKAGE.parent / "CONTRIBUTING.md").read_text(encoding="utf-8").split("## Making a release", 1)[1].split("\n## ", 1)[0]
+    assert "tests/test_docs_claims.py" in steps and "docs/usage.md" in steps and "pyproject.toml" in steps
+
+
+def test_what_counts_as_local_is_said_where_the_flag_is() -> None:
+    text = " ".join((PACKAGE / "docs" / "usage.md").read_text(encoding="utf-8").split())
+    assert not [name for name in ("`127.1`", "`*.lan`", "`100.64.0.0/10`", "`http://web:3000`", "backslash") if name not in text]
+
+
+def test_the_limits_do_not_say_the_checkers_check_stays_on_this_machine() -> None:
+    text = (PACKAGE / "docs" / "data-and-limits.md").read_text(encoding="utf-8")
+    assert "against the app on this machine" not in text and "the address the run was given" in text
+
+
+def test_a_guide_that_lists_the_dollar_limit_says_which_agent_keeps_it() -> None:
+    limits = (PACKAGE / "docs" / "guide.md").read_text(encoding="utf-8").split("Limits you set:", 1)[1].split("\n\n", 1)[0]
+    assert "--max-usd" in limits and "Claude Code" in limits

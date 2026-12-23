@@ -7,8 +7,16 @@
 - **Checks nobody has approved are not run on a live site without `--allow-remote` (#330).** `verify "GOAL"`,
   `contract draft` and, with no crew model, `run "GOAL"` tried a drafted check's steps on any `--url`. They now
   stop with **exit code 2** before a model is called or a page is opened when the address is not on this machine
-  or a private network, as `contexer test` does. `verify --contract`, `replay` and a run whose checks are
-  approved first go on, and say once that the checks act on that host for real.
+  or a private network, as `contexer test` does. So do `run --yes`, which approves checks nobody read, and
+  `verify` and `replay` when a selected contract is a draft or changed since its approval: it is named, the
+  outcome is `needs_action`, and `replay` takes the flag too. Approved contracts, and a run whose checks a person
+  approves, go on and say once that the checks act on that host for real.
+- **More addresses count as local, and one with a backslash is refused (#330).** `localhost.`, `127.1`, `*.lan`,
+  `100.64.0.0/10` and a name of one word (`http://web:3000`) need no `--allow-remote`. A browser reads
+  `http://a.example\@localhost/` as `a.example`, so such an address is refused with or without the flag.
+- **A folder of a workspace uses the package manager of its repository (#329).** The lockfile or `packageManager`
+  is looked for upwards to the top of the git repository, so an app in a pnpm, yarn or bun workspace is no longer
+  installed and started with npm.
 
 ### Fixed
 
@@ -18,7 +26,9 @@
   with `[app] install = false` the job runs the install the lockfile names. Each `${NAME}` that `[auth]` types is
   passed from `secrets.NAME` and named in the output, never its value. The file goes to the top of the git
   repository, not to the folder `init` ran in (`--repo-root` still wins). `init` reads `contexer.toml`: it shows
-  the `[app] start` command, and a file that cannot be read stops it with exit code 3.
+  the `[app] start` command, and a file that cannot be read stops it with exit code 3. A `Pipfile` or `setup.py`
+  counts as Python, and a repository in a folder such as `José` is found on Windows. The issue workflow is not
+  given the sign-in names, because the coding agent runs in that job, and `init` says so.
 - **The README, the guides and the help text say what 0.11.0 does (#331).** The stop hook lets a stop through
   after three failed tries in a row; the budget in dollars works with Claude Code only; checks drafted from an
   issue are not run before approval; Codex has not been run against a real account. The benchmark numbers are
@@ -26,7 +36,8 @@
   `--help` no longer drops names in square brackets such as `[hook]` and `[agent]`.
 - **`contexer doctor` and `run` no longer tell people to remove an `.npmrc` that holds no credential (#332).**
   The file is read: `legacy-peer-deps=true` or `_authToken=${NPM_TOKEN}` is no warning, and a credential written
-  out in it is named by its line and setting, never by its value. The file is still kept from models, uploads
+  out in it is named by its line and, when npm knows it, its setting; no other text of the file is repeated. One
+  in a comment, in an address (as its user or password) or in `_auth[]` is found too. The file is still kept from models, uploads
   and diffs by its name.
 
 ## 0.11.0 — 2026-12-22

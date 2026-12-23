@@ -221,8 +221,9 @@ agent's own session, with the files it had written, and `contexer runs show
 RUN` says so beforehand. `contexer restore` puts back any snapshot.
 
 Limits you set: `--attempts` (or `--rounds`, which counts only the repairs),
-`--max-usd` (one budget for everything),
-`--budget` (the coding agent), and per-agent models and step caps in
+`--max-usd` (one budget for everything; Claude Code only, refused at the start
+with OpenCode and Codex, which report no cost), `--budget` (the coding agent;
+Claude Code only), and per-agent models and step caps in
 `contexer.toml`.
 
 ### 3.6 Your own app
@@ -925,7 +926,7 @@ python -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\a
 pip install -e ".[dev]"
 contexer setup --browser
 
-python -m pytest -q -n auto      # about 2,500 tests; real Chromium, Node and git; no network, no model
+python -m pytest -q -n auto      # about 4,300 tests; real Chromium, Node and git; no network, no model
 ruff check src tests
 pyright src
 contexer bench --repeats 2       # the seeded-bug benchmark
