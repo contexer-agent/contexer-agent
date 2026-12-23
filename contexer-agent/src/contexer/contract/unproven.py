@@ -24,6 +24,7 @@ approved contract, so what such a run broke is still caught there.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import time
@@ -32,6 +33,7 @@ from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 
 from contexer.config.user import contexer_home, home_dir
+from contexer.contract.history import approved_in_last_commit
 from contexer.contract.models import Contract
 from contexer.contract.runrecord import project_key
 from contexer.contract.store import ContractError, ContractStore
@@ -54,7 +56,7 @@ def note_approval(project: Path, before: Contract, intent: str = "") -> None:
     """
     if before.approval is not None and _noted(project, before.id) != before.approval.sha256:
         return
-    path = note_path(project, before.id)
+    path = note_path(project, before.id)  # and no note at all when it cannot be written: a note never ends a run
     note = {"project": str(Path(project).resolve()), "contract": before.id, "sha256": before.content_hash(), "intent": intent}
     temporary = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
     try:
@@ -63,7 +65,8 @@ def note_approval(project: Path, before: Contract, intent: str = "") -> None:
         temporary.write_text(json.dumps(note, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         _again(lambda: os.replace(temporary, path))
     except OSError:
-        temporary.unlink(missing_ok=True)
+        with contextlib.suppress(OSError):
+            temporary.unlink(missing_ok=True)
 
 
 def note_passed(project: Path, contracts: Iterable[Contract]) -> str:
@@ -88,9 +91,7 @@ def never_passed(project: Path, contracts: Sequence[Contract]) -> list[Contract]
 
 def same_goal(project: Path, contracts: Sequence[Contract], goal: str) -> Contract | None:
     """Of :func:`never_passed`, the one approved last for ``goal``, however the goal is spaced."""
-    words = goal.split()
-    same = [c for c in never_passed(project, contracts) if c.goal.split() == words]
-    return max(same, key=lambda c: c.approval.at if c.approval is not None else "", default=None)
+    return max(_of_goal(project, contracts, goal), key=lambda c: c.approval.at if c.approval is not None else "", default=None)
 
 
 def intent_changed(project: Path, contract: Contract, intent: str) -> bool:
@@ -99,17 +100,31 @@ def intent_changed(project: Path, contract: Contract, intent: str) -> bool:
 
 
 def drop_replaced(store: ContractStore, contract: Contract) -> list[str]:
-    """``contract`` is being approved: remove the others of its goal that never passed, so the goal has one."""
-    dropped: list[str] = []
-    others = [c for c in store.readable()[0] if c.id != contract.id and c.goal.split() == contract.goal.split()]
-    for old in never_passed(store.project_dir, others):
-        try:
-            store.remove(old.id)
-            note_path(store.project_dir, old.id).unlink(missing_ok=True)
-        except (OSError, ContractError):
-            continue
-        dropped.append(old.id)
-    return dropped
+    """``contract`` was approved in a run: remove the others of its goal that never passed. What to say about each.
+
+    Call it after the approval is written: a program stopped in between then leaves two approved contracts, not
+    none. One the last commit holds approved, or may, is never removed: git would show it as deleted, and the stop
+    hook and the merge gate report an approved contract that is gone. That one is named, and is the person's to remove.
+    """
+    said: list[str] = []
+    for old in _others_of_goal(store, contract):
+        if not approved_in_last_commit(store.project_dir, old.id):
+            try:
+                store.remove(old.id)
+            except (OSError, ContractError):
+                pass  # named below
+            else:
+                said.append(f"{contract.id} replaces {old.id}, approved for the same goal and never passed: {old.id} was removed.")
+                with contextlib.suppress(OSError):  # a note of a contract that is gone says nothing
+                    note_path(store.project_dir, old.id).unlink(missing_ok=True)
+                continue
+        said.append(_still_there(old))
+    return said
+
+
+def left_beside(store: ContractStore, contract: Contract) -> list[str]:
+    """What to say after an approval by hand, which removes nothing: each other contract of the goal that never passed."""
+    return [_still_there(old) for old in _others_of_goal(store, contract)]
 
 
 def not_a_promise_line(contracts: Sequence[Contract]) -> str:
@@ -124,6 +139,22 @@ def not_a_promise_line(contracts: Sequence[Contract]) -> str:
         f"earlier behaviour to keep: {'its' if one else 'their'} checks are not replayed in this run. "
         f"`contexer run --contract {which}` builds {'it' if one else 'one'}, `contexer contract remove {which}` drops {'it' if one else 'one'}."
     )
+
+
+def _still_there(old: Contract) -> str:
+    return (
+        f"{old.id}, approved for the same goal and never passed, is still approved in this project, and the merge gate "
+        f"replays it. `contexer contract remove {old.id}` drops it."
+    )
+
+
+def _others_of_goal(store: ContractStore, contract: Contract) -> list[Contract]:
+    return _of_goal(store.project_dir, [c for c in store.readable()[0] if c.id != contract.id], contract.goal)
+
+
+def _of_goal(project: Path, contracts: Sequence[Contract], goal: str) -> list[Contract]:
+    words = goal.split()
+    return [c for c in never_passed(project, contracts) if c.goal.split() == words]
 
 
 def _noted(project: Path, contract_id: str) -> str:

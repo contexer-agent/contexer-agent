@@ -953,8 +953,13 @@ builds against it: with `--yes` at once, at a terminal when the person says
 yes (`cli/leftover.py`; checks that only `--yes` approved are then approved
 in the person's name). The note holds a hash of the goal's intent
 (`IntentStore.digest`): when that changed, the checks are drafted again.
-Approving other checks for the goal removes the contract that never passed
-(`drop_replaced`). No note means an earlier contract: one written by hand,
+Approving other checks for the goal in a run removes the contract that never
+passed (`drop_replaced`), after the approval is written, so a stop in between
+leaves two approved contracts and not none. One the last commit holds
+approved, or may, is named and left to the person: git would show it as
+deleted, and the stop hook and the gate report that. `contexer contract
+approve` removes nothing and names it. A correction that changes no check
+refreshes the hash in the note. No note means an earlier contract: one written by hand,
 edited and approved by hand since, from an earlier version, or built by
 `contexer issue build`. Every doubt ends there, since a needless replay is
 seen and a missing one is not; a pass whose note cannot be removed is said

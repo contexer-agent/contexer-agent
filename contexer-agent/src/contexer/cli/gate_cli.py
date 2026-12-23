@@ -31,7 +31,7 @@ from contexer.contract.models import (
     cannot_observe,
     unobservable_parts,
 )
-from contexer.contract.unproven import note_approval, note_passed
+from contexer.contract.unproven import left_beside, note_approval, note_passed
 from contexer.evidence import RunDir, write_evidence
 from contexer.evidence.report import result_json
 from contexer.gate import GateDecision, RunResult
@@ -830,6 +830,8 @@ def contract_approve(
         f"[dim](sha256 {contract.approval.sha256[:12]})[/]"
     )
     console.print(f"[dim]Commit {escape(str(store.path_for(contract.id)))} so the gate replays it.[/]")
+    for line in left_beside(store, contract):
+        term.note(console, "warn", escape(line))
 
 
 @contract_app.command("draft")

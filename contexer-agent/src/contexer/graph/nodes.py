@@ -46,6 +46,7 @@ from contexer.contract import Contract
 from contexer.contract.coverage import observes_nothing
 from contexer.contract.lint import approval_flags, contract_flags, flagged_lines
 from contexer.contract.models import Unobservable, cannot_observe, unchecked_line, unobservable_line
+from contexer.contract.unproven import drop_replaced, note_approval
 from contexer.controller.models import Attempt
 from contexer.controller.prompts import (
     failure_report,
@@ -285,6 +286,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             ctx.contract = contract
             if not restate:
                 return {}
+            note_approval(ctx.project, contract, ctx.intents.digest(contract.goal))  # these checks stand for the corrected intent
             return {"prompt": _job_prompt(ctx, contract, state, restate), "fresh": True, "restate": ""}
 
         spec = ctx.intents.load(state["intent_id"]) if state.get("intent_id") and ctx.intents.exists(state["intent_id"]) else None
@@ -320,6 +322,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         approved = ctx.store.approve(contract.id, by=str(answer.get("by") or "") or None)
         ctx.contract = approved
         ctx.event("approved", f"Approved {approved.id}")
+        for line in drop_replaced(ctx.store, approved):  # before the guard is taken again below
+            ctx.event("strategy", line)
         updates: dict[str, Any] = {"approved_hash": approved.content_hash(), "guard": ctx.recapture_guard(), "restate": ""}
         updates["prompt"] = _job_prompt(ctx, approved, state, restate)
         if state.get("n", 0) == 0:

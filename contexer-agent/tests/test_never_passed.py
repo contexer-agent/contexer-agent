@@ -19,12 +19,13 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from rich.console import Console
 from typer.testing import CliRunner
 
 from contexer.agents import ScriptedAgent
 from contexer.cli import app as cli
 from contexer.cli import run_cli
-from contexer.contract import Contract, ContractStore, unproven
+from contexer.contract import Contract, ContractStore, history, unproven
 from contexer.contract.unproven import never_passed, note_approval, note_passed, note_path, same_goal
 from contexer.controller import RunOutcome, RunSettings
 from contexer.gate.grounding import Grounding
@@ -144,6 +145,42 @@ def test_two_programs_at_once_lose_no_note(project: Path) -> None:
     assert not list(note_path(project, "c0").parent.glob("*.tmp"))
 
 
+def test_a_note_that_cannot_be_written_or_cleaned_up_ends_nothing(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    draft = _part(project, "count", NEW_GOAL, ["add-shows-task"], approved=False)
+
+    def refused(*_a: Any, **_k: Any) -> None:
+        raise PermissionError("another program has it open")
+
+    monkeypatch.setattr(unproven, "WAIT", 0.0)
+    monkeypatch.setattr(unproven.os, "replace", refused)
+    monkeypatch.setattr(Path, "unlink", refused)
+    note_approval(project, draft)
+    assert never_passed(project, [draft.approved_by("t")]) == []
+
+
+@pytest.mark.parametrize("fails", ["--verify", "ls-tree", "show"])
+@pytest.mark.parametrize("how", ["times out", "refuses"])
+def test_a_last_commit_git_cannot_read_may_hold_the_approval(
+    project: Path, monkeypatch: pytest.MonkeyPatch, fails: str, how: str
+) -> None:
+    import subprocess
+
+    _part(project, "count", NEW_GOAL, ["add-shows-task"])
+    _commit(project, "count")
+    assert history.approved_in_last_commit(project, "count") and not history.approved_in_last_commit(project, "other")
+    real = subprocess.run
+
+    def run(args: list[str], **kwargs: Any) -> Any:
+        if fails not in args:
+            return real(args, **kwargs)
+        if how == "times out":
+            raise subprocess.TimeoutExpired(args, 30)
+        return subprocess.CompletedProcess(args, 128, b"", b"fatal")
+
+    monkeypatch.setattr(history.subprocess, "run", run)
+    assert history.approved_in_last_commit(project, "count")
+
+
 # -- `contexer contract approve` -------------------------------------------------------------------------
 
 
@@ -151,6 +188,12 @@ def _git(project: Path, *args: str) -> None:
     import subprocess
 
     subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=project, check=True, capture_output=True)
+
+
+def _commit(project: Path, cid: str) -> None:
+    _git(project, "init", "-q")
+    _git(project, "add", "-f", f".contexer/contracts/{cid}.json")
+    _git(project, "commit", "-qm", "approved")
 
 
 def _approve(project: Path, cid: str) -> list[str]:
@@ -180,11 +223,62 @@ def test_a_contract_the_last_commit_holds_approved_is_not_noted(project: Path) -
     store = ContractStore(project)
     drafted = _part(project, "count", NEW_GOAL, ["add-shows-task"]).model_copy(update={"source": "llm"})
     store.save(drafted)
-    _git(project, "init", "-q")
-    _git(project, "add", "-f", ".contexer/contracts/count.json")
-    _git(project, "commit", "-qm", "approved")
+    _commit(project, "count")
     store.save(drafted.model_copy(update={"approval": None}))
     assert _approve(project, "count") == []
+
+
+def test_approving_by_hand_names_the_older_contract_of_the_goal(project: Path) -> None:
+    _approved_in_a_run(project, "count", NEW_GOAL, ["add-shows-task"])
+    _part(project, "count-2", NEW_GOAL, ["loads-clean"], approved=False)
+    result = CliRunner().invoke(cli, ["contract", "approve", "count-2", "--dir", str(project), "--by", "t"])
+    assert "contexer contract remove count`" in _plain(result.output)
+    assert ContractStore(project).load("count").status == "approved"  # nothing is removed by an approval by hand
+
+
+# -- the approval of a run without a crew model ----------------------------------------------------------
+
+
+def _approve_in_a_run(project: Path) -> str:
+    """The new checks of NEW_GOAL, approved with --yes beside `count`, which never passed. What was printed."""
+    draft = _part(project, "count-2", NEW_GOAL, ["loads-clean"], approved=False).model_copy(update={"source": "llm"})
+    console = Console(record=True, width=400)
+    run_cli._approve(console, ContractStore(project), draft, True)
+    return _plain(console.export_text())
+
+
+def test_what_an_approval_replaced_is_printed(project: Path) -> None:
+    _approved_in_a_run(project, "count", NEW_GOAL, ["add-shows-task"])
+    assert "count-2 replaces count" in _approve_in_a_run(project)
+    assert not ContractStore(project).exists("count") and not note_path(project, "count").exists()
+
+
+def test_a_contract_that_cannot_be_removed_is_named(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _approved_in_a_run(project, "count", NEW_GOAL, ["add-shows-task"])
+
+    def held(*_a: Any) -> None:
+        raise PermissionError("another program has it open")
+
+    monkeypatch.setattr(ContractStore, "remove", held)
+    assert "contexer contract remove count`" in _approve_in_a_run(project)
+
+
+def _killed_while_removing(monkeypatch: pytest.MonkeyPatch) -> None:
+    real = ContractStore.remove
+
+    def remove(self: ContractStore, contract_id: str) -> None:
+        real(self, contract_id)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(ContractStore, "remove", remove)
+
+
+def test_a_kill_while_replacing_leaves_an_approved_contract(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _approved_in_a_run(project, "count", NEW_GOAL, ["add-shows-task"])
+    _killed_while_removing(monkeypatch)
+    with pytest.raises(KeyboardInterrupt):
+        _approve_in_a_run(project)
+    assert ContractStore(project).load("count-2").status == "approved"
 
 
 # -- a run beside one, stopped in its first turn: no browser -------------------------------------------
@@ -231,6 +325,16 @@ async def test_a_run_is_not_told_to_keep_what_never_passed_and_says_so_once(proj
     [line] = [m for m in said if "never passed" in m]
     assert "count" in line and "contexer run --contract count" in line and "contexer contract remove count" in line
     assert not [m for m in said if "already failing" in m or "before the first turn" in m]
+
+
+@pytest.mark.anyio
+async def test_a_run_of_an_approved_contract_names_the_other_one_of_its_goal(project: Path) -> None:
+    """This run approves nothing, so nothing replaces the other: it stays approved, and is said."""
+    older = _approved_in_a_run(project, "count", NEW_GOAL, ["add-shows-task"])
+    built = _part(project, "count-2", NEW_GOAL, ["loads-clean"])
+    _, said = await _first_prompt(project, built, [older, built])
+    [line] = [m for m in said if "never passed" in m]
+    assert "contexer contract remove count`" in line
 
 
 class _CtrlC(ScriptedAgent):
@@ -336,8 +440,7 @@ def test_checks_nobody_read_need_the_second_yes(project: Path, stopped: Any, mon
 def test_a_goal_corrected_since_is_drafted_again_and_replaces_the_old_contract(project: Path, stopped: Any) -> None:
     stopped("--yes", NEW_GOAL)
     [left] = ContractStore(project).list()
-    intents = IntentStore(project)
-    intents.append_correction(intents.find(NEW_GOAL).id, "The count says 'left', not 'remaining'")  # type: ignore[union-attr]
+    _correct(project)
 
     result, prompt = stopped("--yes", NEW_GOAL)
     out = _plain(result.output)
@@ -346,9 +449,52 @@ def test_a_goal_corrected_since_is_drafted_again_and_replaces_the_old_contract(p
     [now] = ContractStore(project).list()
     assert now.id != left.id and now.status == "approved" and never_passed(project, [now]) == [now]
     assert not note_path(project, left.id).exists() and NEW_GOAL in prompt
+    assert f"{now.id} replaces {left.id}" in out
 
     stopped("--yes", NEW_GOAL)  # corrected no more: these checks are used
     assert ContractStore(project).list() == [now] and len(stopped.script.seen["intent"]) == 2
+
+
+def _correct(project: Path) -> None:
+    intents = IntentStore(project)
+    intents.append_correction(intents.find(NEW_GOAL).id, "The count says 'left', not 'remaining'")  # type: ignore[union-attr]
+
+
+def test_an_old_contract_the_last_commit_holds_is_named_and_kept(project: Path, stopped: Any) -> None:
+    """Git would show it as deleted, and the stop hook and the gate report an approved contract that is gone."""
+    stopped("--yes", NEW_GOAL)
+    [left] = ContractStore(project).list()
+    _commit(project, left.id)
+    _correct(project)
+
+    result, _ = stopped("--yes", NEW_GOAL)
+    assert ContractStore(project).load(left.id) == left
+    assert len([c for c in ContractStore(project).list() if c.status == "approved"]) == 2
+    assert _plain(result.output).count(f"contexer contract remove {left.id}`") == 1
+
+
+def test_a_kill_while_a_run_replaces_leaves_an_approved_contract(
+    project: Path, stopped: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stopped("--yes", NEW_GOAL)
+    _correct(project)
+    _killed_while_removing(monkeypatch)
+    stopped("--yes", NEW_GOAL)
+    assert [c.status for c in ContractStore(project).list()] == ["approved"]
+
+
+def test_a_correction_that_changed_no_check_is_not_drafted_again_later(project: Path, stopped: Any) -> None:
+    stopped("--yes", NEW_GOAL)
+    [left] = ContractStore(project).list()
+    before = IntentStore(project).digest(NEW_GOAL)
+    [run_id] = [p.name for p in (project / ".contexer" / "runs").iterdir() if p.is_dir()]
+    resumed, _ = stopped("--resume", run_id, "--correct", "The count says 'left', not 'remaining'", "--yes")
+    assert "changed no check" in _plain(resumed.output), resumed.output
+    assert IntentStore(project).digest(NEW_GOAL) != before and len(stopped.script.seen["intent"]) == 2
+
+    again, _ = stopped("--yes", NEW_GOAL)
+    assert f"Using the checks of {left.id}" in _plain(again.output)
+    assert len(stopped.script.seen["intent"]) == 2 and ContractStore(project).list() == [left]
 
 
 def test_a_contract_used_for_an_issue_says_its_goal_came_from_there(

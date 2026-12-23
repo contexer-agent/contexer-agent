@@ -25,7 +25,7 @@ def use_leftover(console: Console, store: ContractStore, goal: str, *, yes: bool
     and the person is asked; checks that ``--yes`` approved were read by nobody, so a yes here approves them in
     the person's name. With neither, nothing is assumed: the run goes on to draft and to ask, as ever. When what
     is written about the goal changed since the approval, the checks are drafted again, and the old contract goes
-    when the new one is approved (``contract/unproven.py: drop_replaced``).
+    when the new one is approved, unless the last commit holds it (``contract/unproven.py: drop_replaced``).
     """
     found = same_goal(store.project_dir, store.readable()[0], goal)
     if found is None or not (yes or ask):
@@ -35,7 +35,7 @@ def use_leftover(console: Console, store: ContractStore, goal: str, *, yes: bool
             console,
             "info",
             f"What is written about this goal changed since {escape(found.id)} was approved, and it never passed: its checks are "
-            "drafted again, and the new ones replace it once they are approved.",
+            "drafted again, and the new ones take its place once they are approved.",
         )
         return None
     if yes:

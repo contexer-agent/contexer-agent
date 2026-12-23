@@ -28,7 +28,7 @@ from contexer.contract.lint import contract_flags, flagged_lines
 from contexer.contract.models import utc_now
 from contexer.contract.runrecord import RecordError, RunRecord, forget, keep_approval, read_record, record_path
 from contexer.contract.store import CONTEXER_DIR
-from contexer.contract.unproven import drop_replaced, never_passed, not_a_promise_line, note_approval, note_passed
+from contexer.contract.unproven import never_passed, not_a_promise_line, note_approval, note_passed
 from contexer.controller.models import RunOutcome, RunSettings
 from contexer.controller.prompts import implement_prompt
 from contexer.controller.shared import ContractGuard
@@ -99,7 +99,7 @@ class GraphController:
             raise ValueError(f"contract '{contract.id}' must be approved before a run ({contract.status})")
         ctx = self._context(RunDir.create(self.project))
         ctx.contract = contract
-        ctx.others = self._others(ctx, contract.id, others, contract.goal)
+        ctx.others = self._others(ctx, contract.id, others)
         state = self.initial_state(ctx, goal=contract.goal, contract_id=contract.id)
         state["approved_hash"] = contract.content_hash()
         self._keep_approval(ctx, contract.id, state["approved_hash"])
@@ -393,11 +393,8 @@ class GraphController:
                 shown = None  # the node finds the same problem and says it
             if shown is not None:
                 self._keep_approval(ctx, shown.id, shown.content_hash())
-                # Approved, and not built yet (#319); and the goal has no other approved contract that never was.
+                # Approved, and not built yet (#319).
                 note_approval(self.project, shown, IntentStore(self.project).digest(shown.goal))
-                dropped = drop_replaced(store, shown)
-                if dropped:
-                    ctx.event("strategy", f"{shown.id} replaces {', '.join(dropped)}, approved for the same goal and never passed: removed.")
         return answer
 
     def _ask_person(self, request: dict[str, Any]) -> dict[str, Any]:
@@ -525,10 +522,11 @@ class GraphController:
         except (OSError, ValueError, AttributeError):
             pass  # run.json stays as the run wrote it; the trace still has the calls
 
-    def _others(self, ctx: RunContext, contract_id: str, others: list[Contract] | None, goal: str) -> list[Contract]:
+    def _others(self, ctx: RunContext, contract_id: str, others: list[Contract] | None, goal: str = "") -> list[Contract]:
         """The earlier contracts this run must not break: approved, and not known to have never passed (#319).
 
-        One left out is said, except for this run's own ``goal``: approving this run's checks replaces that one.
+        One left out is said. ``goal`` is given when this run approves its own checks: the approval then says what
+        becomes of the others of that goal (``drop_replaced``), so they are not said here.
         """
         if not self.settings.replay_others:
             return []

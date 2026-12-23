@@ -1094,9 +1094,10 @@ def _approve(
             say_flagged(console, len(contract_flags(contract, seen)))
     if not approved_in_last_commit(store.project_dir, contract.id):  # approved, and not built yet (#319)
         note_approval(store.project_dir, contract, IntentStore(store.project_dir).digest(contract.goal))
-    drop_replaced(store, contract)
     approved = store.approve(contract.id, by=(AUTOMATIC_APPROVAL_UNSEEN if unseen else AUTOMATIC_APPROVAL) if yes else None)
     console.print(f"{term.mark('pass')} Approved [bold]{escape(approved.id)}[/]")
+    for line in drop_replaced(store, approved):
+        term.note(console, "info", escape(line))
     return approved
 
 
