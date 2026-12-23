@@ -497,6 +497,7 @@ def opens_an_edit(step: Step) -> bool:
 
 # A field that keeps its text whatever is pressed: it looks for things, or orders them.
 _STAYS_FILLED = re.compile(r"\b(?:search|filter|find|look\s+up|query|sort(?:ed)?\s+by|group\s+by)\b", re.IGNORECASE)
+_EMPTIES = re.compile(r"^\W*(?:delete|remove|clear|reset|discard)\b", re.IGNORECASE)
 _SWITCHES = ("checkbox", "switch", "radio", "tab", "option")
 
 
@@ -505,12 +506,13 @@ def _called(target: Locator | None) -> str:
 
 
 def _may_save(step: Step) -> bool:
-    """Whether ``step`` may keep what was typed: Enter, or a click on anything but a switch, a cancel or an edit."""
+    """Whether ``step`` may keep what was typed: Enter, or a click on anything but a switch, a cancel, a delete or an edit."""
     if step.action == "press":
         return _folded(step.value or "") == "enter"
     if step.action != "click" or step.target is None or step.target.role in _SWITCHES:
         return False
-    return not opens_an_edit(step) and _CANCEL_NAME.search(_called(step.target)) is None
+    name = _called(step.target)
+    return not opens_an_edit(step) and _CANCEL_NAME.search(name) is None and _EMPTIES.search(name) is None
 
 
 def opened_after_a_save(steps: Sequence[Step], typed_at: int) -> bool:

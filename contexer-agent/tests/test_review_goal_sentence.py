@@ -16,6 +16,8 @@ from typing import Any
 
 import pytest
 
+from contexer.contract.claims import unshown_claims
+from contexer.crew.proofs import Proof, quoted_in, refusal
 from contexer.crew.reviewer import ReviewNote, holds_pull_request, review
 from tests.fakes import ScriptedChatModel, submit
 
@@ -107,3 +109,62 @@ async def test_a_sentence_the_goal_itself_states_is_kept_as_before(tmp_path: Pat
     found = await review(DIFF, _page(tmp_path), model, intent=GOAL, checks=CHECKS, run_project_commands=False, lookup=None)
 
     assert (found.notes[0].severity, found.notes[0].goal_says) == ("high", said)
+
+
+# -- a goal written in Markdown (#327) ----------------------------------------------------------------------------
+
+
+BOLD = "Keep a **private** note on each customer. The *list* shows a_b and 2 * 3 = 6."
+
+
+async def _severity(project: Path, goal: str, says: str) -> tuple[str, str]:
+    model = ScriptedChatModel(submit(notes=[{**NOTE, "goal_says": says}]))
+    uncovered = [claim.line() for claim in unshown_claims(goal, [])]
+    found = await review(DIFF, project, model, intent=goal, uncovered=uncovered, run_project_commands=False, lookup=None)
+    return found.notes[0].severity, found.notes[0].goal_says
+
+
+async def test_a_note_that_quotes_the_uncovered_part_it_was_given_keeps_its_level(tmp_path: Path) -> None:
+    page = _page(tmp_path)
+    [part] = [claim.part for claim in unshown_claims(BOLD, [])]
+    assert part == "Keep a private note on each customer"
+    assert await _severity(page, BOLD, part) == ("high", part)
+    raw = "Keep a **private** note on each customer"  # as the goal has it: found before, and still
+    assert await _severity(page, BOLD, raw) == ("high", raw)
+    long = "Let me keep a private note " + "with many words " * 30
+    [cut] = [claim.part for claim in unshown_claims(long, [])]
+    assert cut.endswith("...") and await _severity(page, long, cut) == ("high", cut)
+
+
+@pytest.mark.parametrize(
+    "says",
+    [
+        "Keep a private note on each supplier",  # not in the goal
+        "Keep a **public** note on each customer",
+        "Keep a note on each customer",  # words left out
+        "*" * 20,
+        "_" * 20,
+        "** ** ** ** ** ** ** **",
+        "...................",
+        "**private** ****** ******",  # long enough only with the marks
+        "",
+    ],
+)
+async def test_an_invented_quote_or_one_of_marks_alone_does_not_count(says: str, tmp_path: Path) -> None:
+    goal = f"{BOLD} {'*' * 20} {'_' * 20} ** ** ** ** ** ** ** ** ................... **private** ****** ******"
+    assert await _severity(_page(tmp_path), goal, says) == ("medium", "")
+
+
+async def test_a_quote_of_code_is_still_compared_with_its_marks() -> None:
+    assert quoted_in("return total ** rate", ["    return total ** rate"])
+    assert not quoted_in("return total  rate", ["    return total ** rate"])
+    assert not quoted_in("def add(args, kwargs)", ["def add(*args, **kwargs)"])
+
+
+async def test_a_unit_test_may_quote_the_goal_without_its_marks_and_nothing_else(tmp_path: Path) -> None:
+    def why(quote: str) -> str:
+        proof = Proof(file="tests/notes.test.js", code="expect(1).toBe(2)", quote=quote)
+        return refusal(proof, tmp_path, [BOLD], test_path=True)
+
+    assert why("Keep a private note on each customer") == ""
+    assert "the quote is not a sentence of the goal" in why("Keep a private note on each supplier")

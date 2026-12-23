@@ -1530,7 +1530,7 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   still left alone. A field is not a read-back (`lint.py`), and is
   read as the opened edit, only when a press that may save lies between the
   typing and the edit (Enter, or a click on anything but a switch, a
-  cancel or an edit) and the field is not for searching or sorting. The
+  cancel, a delete or an edit) and the field is not for searching or sorting. The
   names are not judged: "Track" may save, and "Edit profile" may be the
   edit of a bio, and a good check that is flagged is dropped. Known
   limits: a check that types, presses "Add photo" or "New folder" and
@@ -1806,6 +1806,9 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
       only when `goal_says` is in the goal, in a behaviour the Intent
       agent drafted from it (read from the intent store, which the guard
       puts back after every turn) or in an approved check, word for word.
+      The marks of Markdown emphasis are left out on both sides, as they
+      are in the uncovered parts it is given (#327), and marks alone quote
+      nothing.
       Otherwise it is medium: it asks for behaviour nobody stated. The
       sentence code found is kept on the note (`goal_says`). Until #314
       the behaviours were shown to the Reviewer and not looked in: a

@@ -20,7 +20,8 @@
   contract approve`, the issue comment and the pull request, and is named in the last line of a run that
   succeeded and in `run.json` (`unchecked`). `contract approve` now also lists the quoted sentences no check
   expects. The verdict, the exit code and existing approvals are unchanged. The Reviewer is given every part of
-  the goal no check covers and told to read the code for each; its benchmark has a planted and a clean case for it.
+  the goal no check covers and told to read the code for each; its benchmark has a planted and a clean case for it. A note
+  may quote the goal without its Markdown emphasis.
 
 ## 0.11.0 — 2026-12-22
 

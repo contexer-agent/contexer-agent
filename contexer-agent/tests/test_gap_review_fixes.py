@@ -213,6 +213,8 @@ SEARCH = {"label": "Search"}
         ([{"action": "select", "target": {"label": "Sort by"}, "value": "date"}, _click("Add item"), _click("Edit item")], _holds("date", {"label": "Sort by"})),
         ([_fill("kept"), _click("Edit note")], _holds("kept")),  # never saved
         ([_fill("kept"), _click("Cancel"), _click("Edit note")], _holds("kept")),
+        ([_fill("kept"), _click("Clear"), _click("Edit note")], _holds("kept")),
+        ([_fill("kept"), _click("Delete milk"), _click("Edit note")], _holds("kept")),
     ],
 )
 def test_a_field_no_saved_edit_filled_is_the_check_reading_itself_back(steps: list[dict[str, Any]], expect: dict[str, Any]) -> None:
@@ -232,6 +234,7 @@ def test_a_field_no_saved_edit_filled_is_the_check_reading_itself_back(steps: li
         [_fill("kept"), _click("Track"), _click("Edit")],
         [_fill("kept"), _click("Schedule"), _click("Edit page")],
         [_fill("kept"), _click("Share"), _click("Rename")],
+        [_fill("kept"), _click("Save"), _click("Delete milk"), _click("Edit kept")],
     ],
 )
 def test_a_saved_field_opened_again_by_its_own_edit_is_read(steps: list[dict[str, Any]]) -> None:

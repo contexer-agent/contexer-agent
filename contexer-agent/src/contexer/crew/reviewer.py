@@ -1836,7 +1836,7 @@ def _accepted(
         if len(explanation) > MAX_EXPLANATION_CHARS:
             explanation = explanation[: MAX_EXPLANATION_CHARS - 3].rstrip() + "..."
         severity, lowered = note.severity, ""
-        goal_says = " ".join(note.goal_says.split()) if proofs.quoted_in(note.goal_says, texts) else ""
+        goal_says = " ".join(note.goal_says.split()) if proofs.quoted_in_goal(note.goal_says, texts) else ""
         if note.category == "convention":
             stated, said = stated_line(note.convention, sources)
             if not stated:
