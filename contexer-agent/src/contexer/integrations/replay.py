@@ -14,6 +14,7 @@ from typing import Literal
 
 from contexer.appserver import AppStartError, RunningApp, open_app
 from contexer.contract import Contract
+from contexer.contract.unproven import note_passed
 from contexer.evidence import RunDir, write_evidence
 from contexer.gate import GateDecision, RunResult
 from contexer.gate.models import BrowserUsed
@@ -125,6 +126,7 @@ async def replay(project: Path, contracts: list[Contract], runner: CheckRunner, 
         result = session.result(None, [], decision, require_approval=True, error=str(exc))
         result.server_log_tail = exc.log_tail
     write_evidence(result, run)
+    note_passed(project, result.all_passed())  # proven here: a later run holds it as earlier behaviour (#319)
     return result
 
 

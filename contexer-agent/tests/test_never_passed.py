@@ -1,0 +1,313 @@
+"""An approved contract that has never passed is no earlier promise (#319).
+
+`contexer run --yes` approves the drafted checks before the coding agent starts. A run stopped then leaves an
+approved contract for something nobody built. The next run must not replay it as an earlier behaviour, tell the
+coding agent to keep it, or approve a second contract for the same goal. A contract that passed once, or of which
+nothing is known, still counts as an earlier one, and the merge gate replays every approved contract as before.
+
+The last tests drive a browser; the ones above them stop in the first coding turn and need none.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import signal
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from typer.testing import CliRunner
+
+from contexer.agents import ScriptedAgent
+from contexer.cli import app as cli
+from contexer.cli import run_cli
+from contexer.contract import Contract, ContractStore
+from contexer.contract.unproven import never_passed, note_approval, note_passed, notes_path, same_goal
+from contexer.controller import RunOutcome, RunSettings
+from contexer.gate.grounding import Grounding
+from contexer.graph import GraphController, nodes
+from tests.fakes import AgentScript, submit
+from tests.loop_helpers import CONTRACT_ID, COUNT_BUG_JS, GOOD_JS, contract, contract_checks, copy_todo, fast_runner
+
+NEW_GOAL = "Users can add tasks and see how many are left to do"
+OTHER_GOAL = "The page heading says what the list is for"
+
+
+def _plain(text: str) -> str:
+    return " ".join(re.sub(r"\x1b\[[0-9;]*m", "", text).split())
+
+
+@pytest.fixture
+def project(tmp_path: Path) -> Path:
+    return copy_todo(tmp_path)
+
+
+def _part(project: Path, cid: str, goal: str, checks: list[str], *, approved: bool = True) -> Contract:
+    """A contract with some of the fixture's checks, saved in the project."""
+    whole = ContractStore(project).load(CONTRACT_ID)
+    criteria = [c for c in whole.criteria if c.id in checks]
+    made = whole.model_copy(update={"id": cid, "goal": goal, "criteria": criteria, "approval": None})
+    made = made.approved_by("tester") if approved else made
+    ContractStore(project).save(made)
+    return made
+
+
+def _approved_in_a_run(project: Path, cid: str, goal: str, checks: list[str]) -> Contract:
+    draft = _part(project, cid, goal, checks, approved=False)
+    note_approval(project, draft)
+    return ContractStore(project).approve(cid, by="tester")
+
+
+# -- the note ----------------------------------------------------------------------------------------
+
+
+def test_a_contract_a_run_approved_has_never_passed_until_its_checks_all_pass(project: Path) -> None:
+    built = _approved_in_a_run(project, "count", NEW_GOAL, ["add-shows-task"])
+    contracts = ContractStore(project).list()
+
+    assert [c.id for c in never_passed(project, contracts)] == ["count"]  # the fixture's own has no note
+    assert same_goal(project, contracts, f"  {NEW_GOAL}\n") == built
+    assert same_goal(project, contracts, OTHER_GOAL) is None
+    assert project not in notes_path(project).parents  # not where the coding agent works
+    assert "unproven" not in ContractStore(project).path_for("count").read_text(encoding="utf-8")
+
+    note_passed(project, contracts)
+    assert never_passed(project, contracts) == []
+
+
+def test_a_contract_with_no_note_counts_as_an_earlier_one(project: Path) -> None:
+    contracts = ContractStore(project).list()
+    assert never_passed(project, contracts) == []
+    note_passed(project, contracts)
+    assert not notes_path(project).exists()  # nothing to say, so nothing is written (a CI job's home stays as it is)
+
+    _approved_in_a_run(project, "count", NEW_GOAL, ["add-shows-task"])
+    notes_path(project).write_text("[half a fil", encoding="utf-8")
+    assert never_passed(project, ContractStore(project).list()) == []
+
+
+def test_a_correction_of_checks_that_passed_does_not_make_them_new(project: Path) -> None:
+    before = _approved_in_a_run(project, "count", NEW_GOAL, ["add-shows-task"])
+    changed = before.model_copy(update={"criteria": contract(project).criteria[:2]})
+
+    note_approval(project, changed)  # corrected before it ever passed: it still has not
+    now = changed.approved_by("tester")
+    assert never_passed(project, [now]) == [now] and never_passed(project, [before]) == []
+
+    note_passed(project, [now])
+    note_approval(project, before.model_copy(update={"approval": now.approval}))  # corrected after it passed
+    assert never_passed(project, [before]) == []
+
+
+def test_a_contract_a_person_changed_by_hand_counts_as_an_earlier_one(project: Path) -> None:
+    noted = _approved_in_a_run(project, "count", NEW_GOAL, ["add-shows-task"])
+    by_hand = noted.model_copy(update={"goal": OTHER_GOAL}).approved_by("a person")
+    assert never_passed(project, [by_hand]) == []
+
+
+# -- a run beside one, stopped in its first turn: no browser -------------------------------------------
+
+
+class _Waits(ScriptedAgent):
+    """Keeps the prompt it was given and never returns."""
+
+    def __init__(self) -> None:
+        super().__init__([])
+        self.given: list[str] = []
+        self.started = asyncio.Event()
+
+    async def run_turn(self, workdir: Path, prompt: str, **kwargs: Any) -> Any:
+        self.given.append(prompt)
+        self.started.set()
+        await asyncio.sleep(3600)
+
+
+async def _first_prompt(project: Path, built: Contract, others: list[Contract]) -> tuple[str, list[str]]:
+    said: list[str] = []
+    agent = _Waits()
+    controller = GraphController(project, agent, RunSettings(), runner=fast_runner(), on_event=lambda _k, m: said.append(m))
+    task = asyncio.create_task(controller.run(built, others))
+    await asyncio.wait_for(agent.started.wait(), 60)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    return agent.given[0], said
+
+
+@pytest.mark.anyio
+async def test_a_run_is_not_told_to_keep_what_never_passed_and_says_so_once(project: Path) -> None:
+    ContractStore(project).remove(CONTRACT_ID)
+    whole = copy_todo(project.parent, "whole")
+    ContractStore(project).save(contract(whole))
+    built = _part(project, "heading", OTHER_GOAL, ["loads-clean"])
+    unbuilt = _approved_in_a_run(project, "count", NEW_GOAL, ["add-shows-task"])
+    ContractStore(project).remove(CONTRACT_ID)
+
+    prompt, said = await _first_prompt(project, built, [unbuilt, built])
+
+    assert "must keep working" not in prompt and NEW_GOAL not in prompt
+    [line] = [m for m in said if "never passed" in m]
+    assert "count" in line and "contexer run --contract count" in line and "contexer contract remove count" in line
+    assert not [m for m in said if "already failing" in m or "before the first turn" in m]
+
+
+class _CtrlC(ScriptedAgent):
+    """Ctrl+C is pressed in its first turn."""
+
+    def __init__(self) -> None:
+        super().__init__([])
+        self.given: list[str] = []
+
+    async def run_turn(self, workdir: Path, prompt: str, **kwargs: Any) -> Any:
+        self.given.append(prompt)
+        (Path(workdir) / "app.js").write_text(COUNT_BUG_JS, encoding="utf-8")
+        signal.raise_signal(signal.SIGINT)
+        await asyncio.sleep(3600)
+
+
+@pytest.fixture
+def stopped(project: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """`contexer run GOAL ...`, stopped in its first turn; the checks are drafted by a scripted model."""
+    ContractStore(project).remove(CONTRACT_ID)
+
+    async def nothing_read(*_a: Any, **_k: Any) -> Grounding:
+        return Grounding()
+
+    checks = [c for c in contract_checks_of_the_fixture if c["id"] == "add-shows-task"]
+    script = AgentScript(intent=[submit(behaviours=[], checks=checks) for _ in range(3)])
+    agents: list[_CtrlC] = []
+
+    def create(*_a: Any, **_k: Any) -> _CtrlC:
+        agents.append(_CtrlC())
+        return agents[-1]
+
+    monkeypatch.setattr(nodes, "_grounding", nothing_read)
+    monkeypatch.setattr(run_cli, "compiler_llm", lambda *_a, **_k: None)
+    monkeypatch.setattr(run_cli, "crew_model", lambda *_a, **_k: script)
+    monkeypatch.setattr(run_cli, "create_agent", create)
+
+    def run(*args: str, input: str | None = None) -> tuple[Any, str]:
+        result = CliRunner().invoke(cli, ["run", "--dir", str(project), "--agent", "scripted", "--no-plan", *args], input=input)
+        return result, agents[-1].given[-1] if agents[-1].given else ""
+
+    run.script = script  # type: ignore[attr-defined]
+    return run
+
+
+contract_checks_of_the_fixture = contract_checks()
+
+
+def test_the_same_goal_after_a_stopped_yes_run_has_one_approved_contract(project: Path, stopped: Any) -> None:
+    first, _ = stopped("--yes", NEW_GOAL)
+    assert first.exit_code == 130, first.output
+    [left] = ContractStore(project).list()
+    assert left.status == "approved"
+    out = _plain(first.output)
+    assert f"{left.id} is approved and still in this project" in out and f"contexer contract remove {left.id}" in out
+
+    again, prompt = stopped("--yes", NEW_GOAL)
+    assert again.exit_code == 130, again.output
+    assert [(c.id, c.status) for c in ContractStore(project).list()] == [(left.id, "approved")]
+    assert len(stopped.script.seen["intent"]) == 1  # the checks there were used, not drafted again
+    out = _plain(again.output)
+    assert "already failing" not in out and "Every other check" not in out
+    assert f"Using the checks of {left.id}" in out
+    assert NEW_GOAL in prompt and "must keep working" not in prompt
+
+
+def test_another_goal_leaves_it_out_and_builds_its_own(project: Path, stopped: Any) -> None:
+    stopped("--yes", NEW_GOAL)
+    result, prompt = stopped("--yes", OTHER_GOAL)
+    assert len(ContractStore(project).list()) == 2
+    assert "approved and never passed" in _plain(result.output)
+    assert OTHER_GOAL in prompt and NEW_GOAL not in prompt
+
+
+def test_at_a_terminal_the_contract_that_never_passed_is_offered(
+    project: Path, stopped: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stopped("--yes", NEW_GOAL)
+    [left] = ContractStore(project).list()
+    monkeypatch.setattr(run_cli, "is_interactive", lambda: True)
+
+    result, prompt = stopped(NEW_GOAL, input="y\n")
+    out = _plain(result.output)
+    assert "Build against these checks" in out and left.criteria[0].description in out  # they are shown before the question
+    assert [c.id for c in ContractStore(project).list()] == [left.id] and NEW_GOAL in prompt
+
+    declined, _ = stopped(NEW_GOAL, input="n\nn\n")  # no to the old checks, and no to the new draft
+    assert {c.id: c.status for c in ContractStore(project).list()} == {left.id: "approved", f"{left.id}-2": "draft"}
+    assert declined.exit_code == 2
+
+
+def test_a_contract_used_for_an_issue_says_its_goal_came_from_there(
+    project: Path, stopped: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The issue's words are quoted as data in every prompt, though the checks were approved for a typed goal."""
+    stopped("--yes", NEW_GOAL)
+    monkeypatch.setattr(run_cli, "plan_handoff", lambda *_a, **_k: SimpleNamespace(warnings=[], remote=None))
+    monkeypatch.setattr(run_cli, "_write_token_exposed", lambda *_a, **_k: None)
+    monkeypatch.setattr(run_cli, "issue_goal", lambda *_a, **_k: (NEW_GOAL, "issue-7-count"))
+
+    result, prompt = stopped("--yes", "--issue", "7")
+    assert result.exit_code == 130, result.output
+    [used] = ContractStore(project).list()
+    assert used.status == "approved" and "#7" in used.origin and "#7" in prompt
+
+
+def test_with_nobody_to_ask_and_no_yes_nothing_is_built(project: Path, stopped: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    stopped("--yes", NEW_GOAL)
+    monkeypatch.setattr(run_cli, "is_interactive", lambda: False)
+    result, prompt = stopped(NEW_GOAL)
+    assert result.exit_code == 2 and not prompt, result.output
+
+
+def test_json_says_which_approved_contract_a_run_left(project: Path, stopped: Any) -> None:
+    result, _ = stopped("--yes", "--json", NEW_GOAL)
+    end = json.loads(result.stdout.strip().splitlines()[-1])
+    [left] = ContractStore(project).list()
+    assert end["event"] == "end" and end["terminal"] == "cancelled" and end["contract_left"] == left.id
+
+
+# -- in a browser ----------------------------------------------------------------------------------------
+
+
+def _build(project: Path, built: Contract, app_js: str) -> RunOutcome:
+    controller = GraphController(project, ScriptedAgent([{"app.js": app_js}]), RunSettings(max_repair_rounds=0), runner=fast_runner())
+    return asyncio.run(controller.run(built, ContractStore(project).list()))
+
+
+def test_a_contract_that_passed_once_and_fails_now_is_still_already_failing(project: Path) -> None:
+    earlier = _approved_in_a_run(project, "count", NEW_GOAL, ["complete-decrements"])
+    built = _part(project, "add", OTHER_GOAL, ["add-shows-task"])
+    ContractStore(project).remove(CONTRACT_ID)
+
+    failed = _build(project, earlier, COUNT_BUG_JS)
+    assert failed.terminal != "succeeded"
+    assert never_passed(project, [earlier]) == [earlier]  # a run that did not pass changes nothing
+    assert _build(project, earlier, GOOD_JS).terminal == "succeeded"
+    assert never_passed(project, [earlier]) == []
+
+    (project / "app.js").write_text(COUNT_BUG_JS, encoding="utf-8")
+    outcome = _build(project, built, COUNT_BUG_JS + "\n// done\n")
+    assert outcome.stale == ["count/complete-decrements"]
+    assert "1 earlier check was already failing before this change" in outcome.reason
+
+
+def test_verify_replays_a_contract_that_never_passed_and_a_pass_there_counts(project: Path) -> None:
+    unbuilt = _approved_in_a_run(project, "count", NEW_GOAL, ["complete-decrements"])
+    ContractStore(project).remove(CONTRACT_ID)
+    verify = ["verify", "--dir", str(project), "--all"]
+
+    (project / "app.js").write_text(COUNT_BUG_JS, encoding="utf-8")
+    failing = CliRunner().invoke(cli, verify)
+    assert failing.exit_code == 1, failing.output  # the gate holds every approved contract, noted or not
+    assert never_passed(project, [unbuilt]) == [unbuilt]
+
+    (project / "app.js").write_text(GOOD_JS, encoding="utf-8")
+    passing = CliRunner().invoke(cli, verify)
+    assert passing.exit_code == 0, passing.output
+    assert never_passed(project, [unbuilt]) == []  # built by hand, say: it is an earlier behaviour from now on

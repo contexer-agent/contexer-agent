@@ -936,6 +936,20 @@ the baseline ran, the checks the change broke or that are not judged, and
 the files the change touched (at most 12 named). The run view says "broke"
 only of a check the state holds as a regression; another earlier check that
 fails is said to fail. No model takes part in any of it.
+An approved contract that never passed is no earlier contract to a run
+(#319). Approval comes before the first turn, so a stopped run leaves an
+approved contract for something nobody built. `contract/unproven.py` notes,
+outside the project and the contract's hash, each contract a run approves
+that nobody approved before (`GraphController._answer`, `run_cli._approve`).
+The note goes when a replay passes every check of it at that hash: at the end
+of a run, on the files it leaves (`GraphController._note_passed`), in
+`contexer verify`, and in the replay of the MCP server and the stop hook.
+`GraphController._others` leaves a noted contract out of the baseline, the
+prompts and the gate of the run, and says so once. A run of the same goal
+builds against it: with `--yes` at once, at a terminal when the person says
+yes (`cli/leftover.py`). No note means an earlier contract: one written or
+approved by hand, edited since, from an earlier version or another machine,
+or built by `contexer issue build`. The gate reads no note.
 `contexer verify`, `contexer replay`, the MCP server and the stop hook have no
 baseline, so a failing approved check fails there. Limits: a check that was
 stale at the baseline and is broken again later in the run stays stale; and
@@ -3128,6 +3142,7 @@ provider's own variable (`OPENROUTER_MODEL`, `OPENAI_MODEL`,
   it, whichever file is saved first (`home_dir`); on Windows the mode bits do nothing and the folder's access rules apply).
   `runs/<project hash>/<run id>.json` is each unfinished run's record of what a person approved and of the
   files that define done, which a resume checks the run folder against (`contract/runrecord.py`, §9 Resuming).
+  `unproven/<project hash>.json` names the contracts a run approved that have never passed (`contract/unproven.py`).
 - Both files are read with a byte-order mark allowed (Windows PowerShell 5.1
   writes one). A file that cannot be read gives no settings and every command
   still starts. `save_credential` writes `credentials.toml` whole from what it

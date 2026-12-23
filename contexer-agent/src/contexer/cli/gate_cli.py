@@ -31,6 +31,7 @@ from contexer.contract.models import (
     cannot_observe,
     unobservable_parts,
 )
+from contexer.contract.unproven import note_passed
 from contexer.evidence import RunDir, write_evidence
 from contexer.evidence.report import result_json
 from contexer.gate import GateDecision, RunResult
@@ -365,6 +366,7 @@ async def run_verification(
         result = session.result(None, [], decision, require_approval=not goal, error=str(exc))
         result.server_log_tail = exc.log_tail
 
+    note_passed(project, result.all_passed())  # built by hand, say: a later run holds it as earlier behaviour (#319)
     result.decision = held_for_base(result.decision, compared)  # before the evidence: it says what the exit code says
     write_evidence(result, run)
     render_result(console, result)

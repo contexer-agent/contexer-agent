@@ -28,6 +28,7 @@ from contexer.contract.lint import contract_flags, flagged_lines
 from contexer.contract.models import utc_now
 from contexer.contract.runrecord import RecordError, RunRecord, forget, keep_approval, read_record, record_path
 from contexer.contract.store import CONTEXER_DIR
+from contexer.contract.unproven import never_passed, not_a_promise_line, note_approval, note_passed
 from contexer.controller.models import RunOutcome, RunSettings
 from contexer.controller.prompts import implement_prompt
 from contexer.controller.shared import ContractGuard
@@ -98,7 +99,7 @@ class GraphController:
             raise ValueError(f"contract '{contract.id}' must be approved before a run ({contract.status})")
         ctx = self._context(RunDir.create(self.project))
         ctx.contract = contract
-        ctx.others = self._others(contract.id, others)
+        ctx.others = self._others(ctx, contract.id, others)
         state = self.initial_state(ctx, goal=contract.goal, contract_id=contract.id)
         state["approved_hash"] = contract.content_hash()
         self._keep_approval(ctx, contract.id, state["approved_hash"])
@@ -121,7 +122,7 @@ class GraphController:
             store.save(draft)
             contract_id = draft.id
         ctx = self._context(RunDir.create(self.project))
-        ctx.others = self._others(contract_id or "", others if others is not None else store.list())
+        ctx.others = self._others(ctx, contract_id or "", others if others is not None else store.list())
         state = self.initial_state(ctx, goal=goal, contract_id=contract_id or "", origin=origin)
         return await self._drive(ctx, state)
 
@@ -350,6 +351,7 @@ class GraphController:
                         self._stop_agents()
                         self.last_outcome = stopped_outcome(ctx)
                         self._count_repairs(ctx, self.last_outcome)
+                        self._note_passed(self.last_outcome)
                     if isinstance(exc, NodeCancelledError):
                         raise asyncio.CancelledError from exc
                     if stopped or getattr(exc, "stops_run", False):
@@ -366,6 +368,7 @@ class GraphController:
         if ctx.outcome is None:  # the graph ended without finalize; routing makes this unreachable
             raise RuntimeError("the run ended without an outcome")
         self._count_repairs(ctx, ctx.outcome)
+        self._note_passed(ctx.outcome)
         self.last_outcome = ctx.outcome
         return ctx.outcome
 
@@ -390,6 +393,7 @@ class GraphController:
                 shown = None  # the node finds the same problem and says it
             if shown is not None:
                 self._keep_approval(ctx, shown.id, shown.content_hash())
+                note_approval(self.project, shown)  # approved, and not built yet (#319)
         return answer
 
     def _ask_person(self, request: dict[str, Any]) -> dict[str, Any]:
@@ -517,7 +521,17 @@ class GraphController:
         except (OSError, ValueError, AttributeError):
             pass  # run.json stays as the run wrote it; the trace still has the calls
 
-    def _others(self, contract_id: str, others: list[Contract] | None) -> list[Contract]:
+    def _others(self, ctx: RunContext, contract_id: str, others: list[Contract] | None) -> list[Contract]:
+        """The earlier contracts this run must not break: approved, and not known to have never passed (#319)."""
         if not self.settings.replay_others:
             return []
-        return [c for c in (others or []) if c.id != contract_id and c.status == "approved"]
+        approved = [c for c in (others or []) if c.id != contract_id and c.status == "approved"]
+        unbuilt = never_passed(self.project, approved)
+        if unbuilt:
+            ctx.event("strategy", not_a_promise_line(unbuilt), never_passed=[c.id for c in unbuilt])
+        return [c for c in approved if c not in unbuilt]
+
+    def _note_passed(self, outcome: RunOutcome) -> None:
+        """A contract whose checks all pass on the files this run leaves is an earlier one from now on."""
+        if outcome.final is not None and outcome.terminal != "tampered":
+            note_passed(self.project, outcome.final.all_passed())

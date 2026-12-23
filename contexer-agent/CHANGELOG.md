@@ -4,6 +4,16 @@
 
 ### Fixed
 
+- **The contract of a run that was stopped is no longer an earlier promise (#319).** `contexer run --yes` approves
+  the checks before the coding agent starts, so a stopped run leaves an approved contract for something nobody
+  built. The next run replayed it, reported it as "already failing before this change" and told the coding agent it
+  "must keep working". A run now notes what it approved in `~/.contexer/unproven/<project hash>.json`, and the note
+  goes when every check of the contract passes, in a run, `contexer verify` or `contexer replay`. Until then other
+  runs leave the contract out and say so once, with how to build it or drop it. A run of the same goal uses it with
+  `--yes`, so one goal has one approved contract, and offers it at a terminal. A run that does not succeed says that
+  its approved contract is still in the project (`contract_left` in the last `--json` event). The merge gate still
+  replays every approved contract, and one with no note (written by hand, or from an earlier version) counts as an
+  earlier one, as before.
 - **Two goals that begin with the same words no longer share one intent (#328).** The id of an intent is the first
   six words of its goal, and that id alone decided whose it was: a second goal with the same start was drafted from
   the first goal's text, behaviours and checks, and its files replaced the first one's. The goal decides now. When

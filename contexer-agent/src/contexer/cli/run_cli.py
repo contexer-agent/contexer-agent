@@ -36,6 +36,7 @@ from contexer.cli.gate_cli import (
     try_draft,
     warn_if_weak_draft,
 )
+from contexer.cli.leftover import contract_left, left_line, use_leftover
 from contexer.cli.run_approval import (
     _ask_approval,
     _edit_contract,
@@ -84,6 +85,7 @@ from contexer.contract import Contract, ContractError, ContractStore
 from contexer.contract.lint import contract_flags, flagged_lines
 from contexer.contract.models import INSTEAD_OF_A_RUN, UNCHECKED_HEADING, UNOBSERVABLE_HEADING, unobservable_parts
 from contexer.contract.store import AUTOMATIC_APPROVAL, AUTOMATIC_APPROVAL_UNSEEN
+from contexer.contract.unproven import note_approval
 from contexer.controller import RunOutcome, RunSettings
 from contexer.crew.budget import Budget, unenforceable
 from contexer.evidence import RunDir
@@ -369,12 +371,15 @@ def run(
     seen: list[str] = []  # what was read of the pages a draft made here was grounded on
     if issue is not None:
         goal, draft_id = issue_goal(console, handoff_plan, issue, store)
+    if goal:  # checks an earlier run of this goal approved and never built are not approved a second time (#319)
+        found = use_leftover(console, store, goal, yes=yes, ask=is_interactive() and not json_output)
+        contract = _from_issue(store, found, issue) if found is not None else None
     if contract_id:
         try:
             contract = store.load(contract_id)
         except ContractError as exc:
             refuse(str(exc), "`contexer contract list` shows the contracts of this project.")
-    elif goal and model_for_crew is None:
+    elif goal and contract is None and model_for_crew is None:
         # No model for the Intent agent: the checks are drafted the 0.4 way, and approved before the run.
         check_free_quota(console, drafting, agent, yes)
         from_issue = ISSUE_ORIGIN.format(number=issue) if issue is not None else ""
@@ -423,7 +428,7 @@ def run(
     final = store.load(outcome.contract_id) if outcome.contract_id and store.exists(outcome.contract_id) else None
     _finish(
         console, outcome, final, handoff_plan, pr, issue, open_report, json_output,
-        screenshots=screenshots, yes=yes, draft_anyway=draft_anyway,
+        screenshots=screenshots, yes=yes, draft_anyway=draft_anyway, project=project,
     )  # fmt: skip
 
 
@@ -439,6 +444,7 @@ def _finish(
     screenshots: bool = False,
     yes: bool = False,
     draft_anyway: bool = False,
+    project: Path | None = None,
 ) -> None:
     """Hand the result off if asked, print it, and exit with the outcome's code."""
     handoff: Handoff | None = None
@@ -458,6 +464,9 @@ def _finish(
             except HandoffError as exc:
                 handoff_error = str(exc)
     _render(console, outcome, handoff, handoff_error, pr, next_step=issue is None)
+    left = left_line(project, outcome, contract) if project is not None else ""
+    if left:
+        term.fields(console, [("Contract", escape(left))])
     # Only when OTEL_EXPORTER_OTLP_ENDPOINT is set in the environment; a failure is a sentence, never an exit code.
     sent = export_trace(Path(outcome.run_dir, TRACE_FILE), run_id=outcome.run_id, terminal=outcome.terminal) if outcome.run_dir else ""
     if sent:
@@ -486,6 +495,8 @@ def _finish(
                 "disputed": outcome.disputed,
                 # The coding agent's tool calls that named a path under Contexer's own records (#301).
                 "records_read": outcome.records_read,
+                # The approved contract a run that did not succeed leaves in the project; null otherwise (#319).
+                "contract_left": contract_left(outcome, contract) or None,
                 "report": str(Path(outcome.run_dir, "report.html")),
                 "pull_request": handoff.url if handoff is not None else None,
                 "draft": handoff.draft if handoff is not None else None,
@@ -1079,6 +1090,7 @@ def _approve(
             print_checklist(console, contract, seen=seen)
             console.print()
             say_flagged(console, len(contract_flags(contract, seen)))
+    note_approval(store.project_dir, contract)  # approved, and not built yet (#319)
     approved = store.approve(contract.id, by=(AUTOMATIC_APPROVAL_UNSEEN if unseen else AUTOMATIC_APPROVAL) if yes else None)
     console.print(f"{term.mark('pass')} Approved [bold]{escape(approved.id)}[/]")
     return approved

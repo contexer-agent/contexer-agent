@@ -33,7 +33,7 @@ every node. Group: Runs (`docs/decisions/0004-where-code-lives.md`).
 
 ## Rules
 
-- A node says what happens next; a question about the state is a function in `facts.py`.
+- A question about the state is a function in `facts.py`.
 - Edges are pure: no model, no file, no clock. A terminal outcome goes to `finalize` and nowhere else.
 - `finalize` is the only node that ends a run, and it re-checks `succeeded`: that comes from the gate, never
   from a model or the coding agent.
@@ -44,8 +44,9 @@ every node. Group: Runs (`docs/decisions/0004-where-code-lives.md`).
   `finalize` finds ends the run as `tampered`.
 - A check the app stopped (429, signed out) is no regression, gets no repair (`facts.py: only_not_checked`), and
   is replayed once before a run ends on it.
-- State is plain data. A live object goes in `RunContext`.
-- Past about 600 lines a file is split along its tests' seam (decision 0004).
+- State is plain data; a live object goes in `RunContext`.
+- `ctx.others` has no contract that never passed.
+- Past some 600 lines a file is split (decision 0004).
 
 ## Tests
 
