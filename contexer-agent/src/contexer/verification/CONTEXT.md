@@ -37,7 +37,7 @@ Replays checks in a real browser and holds the check language. Group: Proof
   allowed (`allow_secret_names`) before a check may use it.
 - A result is masked where it is made (`CheckRunner.masker`): the `[auth]` values in `secrets`, the known keys,
   key-shaped text.
-- What `near.py` reads from a page is data: short lines, no field's value, masked.
+- Text from a page is data: short lines, no field's value, masked, then cut.
 - A trace keeps typed values, cookies and request bodies, so a signed-in check or one that types a `${NAME}`
   value is traced only with `--trace on`.
 - An `upload` value is a path inside the project and nothing else, whoever wrote the check: never a secret

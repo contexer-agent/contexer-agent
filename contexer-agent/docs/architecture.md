@@ -2732,7 +2732,11 @@ places.
 
 - What a check saw is masked where its result is made
   (`verification/runner.py: CheckRunner.masker`, applied in `finish`), and
-  the page as a replay first loaded it as `gate/session.py` keeps it. The
+  the page as a replay first loaded it as `gate/session.py` keeps it. A
+  text of the page that evidence shows a part of is masked before it is
+  cut (`checks.py: masked_first`, set by `_exercise` for its replay): cut
+  first, a secret that began before the cut was no longer whole, and its
+  first characters were shown. The
   runner is given the `[auth]` values by `VerificationSession` (and by the
   runners of `contexer test`). So every reader gets masked text:
   `contexer_verify` and the stop hook (`integrations/replay.py: verdict`),

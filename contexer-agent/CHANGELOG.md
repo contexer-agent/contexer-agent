@@ -22,6 +22,11 @@
   before the others", a drafted check pinned Beta and Gamma, left Alpha alone and expected ascending order. It
   is now flagged and goes back once, and the guide says how to prove "X comes first": act on the item that sorts
   first and leave the other alone. An answer is kept only with the same order expectation and the same control pressed.
+- **No part of a secret is left where evidence is cut.** What a failed check saw was cut to 60 to 320 characters and
+  masked afterwards, so a secret the page showed across the cut kept its first characters in the result, the
+  report and the repair prompt. It is masked first now: in the text of an element, an item, an attribute, a near
+  match, a dialog, an error and the sign-in page's message. A `count` also no longer shows text from a script or style
+  element, and cuts a tag's name to 30 characters.
 
 ## 0.11.0 — 2026-12-22
 

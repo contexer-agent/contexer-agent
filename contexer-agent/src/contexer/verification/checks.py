@@ -17,6 +17,7 @@ import json
 import math
 import re
 from collections.abc import Callable, Iterable, Sequence
+from contextvars import ContextVar
 from datetime import datetime
 from typing import Any, Literal
 
@@ -437,6 +438,21 @@ class Expectation(BaseModel):
         return " and ".join(parts)
 
 
+# What masks a text of the page before a part of it is shown; set for the length of a replay (`runner.py`).
+EVIDENCE_MASK: ContextVar[Callable[[str], str] | None] = ContextVar("evidence_mask", default=None)
+
+
+def masked_first(text: str) -> str:
+    """``text`` with every secret masked, for code that is about to cut it.
+
+    A result is masked when it is finished (``CheckResult.masked``), and by then a secret that began before the cut
+    is no longer whole: its first characters matched nothing and were shown. Whatever cuts a text from the page
+    calls this before it does. Outside a replay nothing is known to mask.
+    """
+    mask = EVIDENCE_MASK.get()
+    return mask(text) if mask is not None else text
+
+
 # How much of one item's text an `order` or a `count` with `within` shows in what it saw.
 MAX_ITEM_SHOWN = 80
 _NUMBER = re.compile(r"[-\u2212]?\d[\d,]*(?:\.\d+)?|[-\u2212]?\.\d+")
@@ -515,7 +531,7 @@ def only_by_name(target: Locator, said: str, item: str, typed: Sequence[str]) ->
 
 def show_item(text: str) -> str:
     """One item's text as evidence shows it: on one line, in quotes, cut at ``MAX_ITEM_SHOWN`` characters."""
-    flat = " ".join(text.split())
+    flat = " ".join(masked_first(text).split())
     return f'"{flat[:MAX_ITEM_SHOWN].rstrip()}…"' if len(flat) > MAX_ITEM_SHOWN else f'"{flat}"'
 
 
