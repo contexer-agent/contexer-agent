@@ -32,7 +32,7 @@ from typing import Any
 from contexer.evidence.rundir import TRACE_FILE
 from contexer.llm.base import sanitize_sensitive_text
 from contexer.llm.catalog import PROVIDERS
-from contexer.verification.checks import redact
+from contexer.verification.checks import MASK, redact
 
 AGENTS_DIR = "agents"
 # The OpenTelemetry semantic conventions release whose generative-AI names the trace uses.
@@ -48,6 +48,8 @@ _TOKEN_VARIABLES = (
 )
 # A credential worth masking is longer than this; shorter values would blank ordinary words.
 _MIN_SECRET_LENGTH = 6
+# A shorter piece of one, left where a text was cut, says little and is often an ordinary word.
+_MIN_PART_LENGTH = 4
 
 
 def environment_secrets(env: Mapping[str, str] | None = None) -> list[str]:
@@ -73,6 +75,18 @@ class Masker:
 
     def text(self, text: str) -> str:
         return sanitize_sensitive_text(redact(text, self.values))
+
+    def cut_text(self, text: str) -> str:
+        """``text`` that somebody else already cut, masked: also the start of a secret that the cut left behind.
+
+        A coding agent's adapter cuts what the agent said, a command it ran and an error, and knows no secret. A
+        value whose first characters end the text, or stand before the ``)``, ``;``, ``.`` or quote put after a cut, is masked.
+        """
+        masked = self.text(text)
+        for value in sorted({v for v in self.values if len(v) >= _MIN_SECRET_LENGTH}, key=len, reverse=True):
+            starts = "|".join(re.escape(value[:n]) for n in range(len(value) - 1, _MIN_PART_LENGTH - 1, -1))
+            masked = re.sub(rf"(?:{starts})(?=[).;\"'…]|\Z)", MASK, masked)
+        return masked
 
     def data(self, value: Any) -> Any:
         if isinstance(value, str):

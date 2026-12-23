@@ -40,6 +40,7 @@ from contexer.graph.cut_off import cut_off_turn, take_turn
 from contexer.graph.endings import crashed_outcome, stopped_outcome
 from contexer.graph.state import UNSCORED, LoopState
 from contexer.intent.store import IntentStore
+from contexer.verification.checks import masking
 from contexer.verification.runner import CheckRunner
 from contexer.workflow.inspector import RepositoryInspector
 
@@ -299,6 +300,11 @@ class GraphController:
     # -- the loop ----------------------------------------------------------------------------------
 
     async def _drive(self, ctx: RunContext, state: LoopState | None, *, reapprove: bool = False) -> RunOutcome:
+        # Whatever cuts a text during the run (a command's output, a diff, a file) masks it first.
+        with masking(Masker(ctx.secrets()).text):
+            return await self._to_the_end(ctx, state, reapprove=reapprove)
+
+    async def _to_the_end(self, ctx: RunContext, state: LoopState | None, *, reapprove: bool) -> RunOutcome:
         config: dict[str, Any] = {
             "configurable": {"thread_id": ctx.run.run_id},
             "recursion_limit": step_limit(self.settings.max_repair_rounds),

@@ -2664,8 +2664,8 @@ first call's `cache_read` beside `idle_seconds` says what the provider's
 cache still held; the `agent-done` event carries both. The rule that reads
 them is in `docs/production/cost.md` §7.
 
-**Masking** (`crew/transcript.py: Masker`): one masker is used in six
-places.
+**Masking** (`crew/transcript.py: Masker`): one masker is used
+everywhere.
 
 - What a check saw is masked where its result is made
   (`verification/runner.py: CheckRunner.masker`, applied in `finish`), and
@@ -2676,6 +2676,18 @@ places.
   the pull request's body, the commit message, the issue comment, the job
   summary, `result.json`, the report, the repair prompt and the fix prompt
   of `contexer test`.
+- A text that is cut is masked before it is cut (`checks.py: masked_first`):
+  cut first, a secret that began before the cut was no longer whole, and
+  its first characters were shown. The mask is a context variable, set for
+  a replay (`_exercise`), for an agent's work (`run_agent`), for a whole run
+  (`graph/engine.py: _drive`), and where a session reads a page or runs a
+  reset. A file quoted in part outside a run is masked by
+  `browser/tools.py: project_masker`. A coding agent's adapter cuts what
+  the agent said and knows no secret, so `coder_turn` masks the turn once,
+  with the start of a secret a cut left behind (`Masker.cut_text`), before
+  anything keeps it; `graph/turn_events.py` does the same for each tool call.
+  `redact` finds a value of 8 characters or longer through white space and
+  characters that show nothing.
 - Every prompt for the coding agent (the first instruction, a repair, a
   restated job) is masked in `coder_turn` before it is handed over
   (`controller/prompts.py: masked_for_agent`), and that same text is kept

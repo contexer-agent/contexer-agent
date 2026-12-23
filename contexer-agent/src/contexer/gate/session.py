@@ -32,7 +32,7 @@ from contexer.observer.models import BrowserObservation
 from contexer.observer.network import DEFAULT_NETWORK_ERRORS, NetworkErrors
 from contexer.observer.playwright import PlaywrightObserver
 from contexer.procutil import ProcessTree
-from contexer.verification.checks import DEV_SERVER_TIMEOUT_SCALE, RATE_LIMIT_WAIT, allow_secret_names
+from contexer.verification.checks import DEV_SERVER_TIMEOUT_SCALE, RATE_LIMIT_WAIT, allow_secret_names, masking
 from contexer.verification.routes import Route, RouteRefused, load_routes
 from contexer.verification.runner import ReplayProgress, SignInError
 from contexer.verification.verifier import Verifier
@@ -236,8 +236,10 @@ class VerificationSession:
         if app.kind == "dev":
             kwargs["timeout"] = DEV_SERVER_LOAD_TIMEOUT
         home = self._signed_in_home(app) if state is not None else ""
-        loaded = await self.observer.observe(urljoin(app.url, home) if home else app.url, **kwargs)
-        self.load = loaded.masked(self.verifier.runner.masker())  # it is kept in result.json, as a check's result is
+        mask = self.verifier.runner.masker()
+        with masking(mask):  # the observer cuts what it reads
+            loaded = await self.observer.observe(urljoin(app.url, home) if home else app.url, **kwargs)
+        self.load = loaded.masked(mask)  # it is kept in result.json, as a check's result is
         if home and self.load.ui_snapshot:
             # Seen on a real app: "/" was a public landing page even signed in, checks were drafted from
             # it, and the model never saw the app's own menu. The page shown is where sign-in lands, and
@@ -284,9 +286,10 @@ class VerificationSession:
             started: list[ProcessTree] = []
             began = time.monotonic()
             try:
-                problem = await asyncio.to_thread(
-                    run_reset, reset_command(template, app.url), self.project_dir, self._app_env, started=started
-                )
+                with masking(self.verifier.runner.masker()):  # what the command printed is cut to a few lines
+                    problem = await asyncio.to_thread(
+                        run_reset, reset_command(template, app.url), self.project_dir, self._app_env, started=started
+                    )
             except asyncio.CancelledError:
                 for tree in started:  # Ctrl+C: otherwise the worker thread, and the process, wait for the command
                     tree.kill(grace=0)

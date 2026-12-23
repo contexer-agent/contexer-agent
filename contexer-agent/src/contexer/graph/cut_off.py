@@ -204,7 +204,7 @@ async def continue_turn(
     # the work still is.
     ctx.shadow.restore(current)
     forget_turn(ctx.run.path)
-    why = " ".join(Masker(ctx.secrets()).text(turn.error or turn.status).split())[:_WHY_CHARS]
+    why = " ".join(Masker(ctx.secrets()).cut_text(turn.error or turn.status).split())[:_WHY_CHARS]
     if session.strayed:
         why = f"the agent opened another session, {session.strayed[:80]}, instead of going on in it"
     ctx.event(

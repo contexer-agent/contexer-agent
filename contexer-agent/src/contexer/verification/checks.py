@@ -16,8 +16,11 @@ from __future__ import annotations
 import json
 import math
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime
+from functools import lru_cache
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
@@ -437,6 +440,32 @@ class Expectation(BaseModel):
         return " and ".join(parts)
 
 
+# What masks a text before a part of it is shown or sent: set for the length of a replay (`runner.py`), of an agent's
+# work (`crew/base.py`) and of a whole run (`graph/engine.py`), by whoever knows the secrets.
+EVIDENCE_MASK: ContextVar[Callable[[str], str] | None] = ContextVar("evidence_mask", default=None)
+
+
+def masked_first(text: str) -> str:
+    """``text`` with every secret masked, for code that is about to cut it.
+
+    A result, a prompt and a log line are masked when they are finished, and by then a secret that began before the
+    cut is no longer whole: its first characters matched nothing and were shown. Whatever cuts a text from a
+    page, a file or a program's output calls this before it does. Where nothing set a mask, nothing is masked.
+    """
+    mask = EVIDENCE_MASK.get()
+    return mask(text) if mask is not None else text
+
+
+@contextmanager
+def masking(mask: Callable[[str], str]) -> Iterator[None]:
+    """``mask`` is what ``masked_first`` uses inside this block."""
+    before = EVIDENCE_MASK.set(mask)
+    try:
+        yield
+    finally:
+        EVIDENCE_MASK.reset(before)
+
+
 # How much of one item's text an `order` or a `count` with `within` shows in what it saw.
 MAX_ITEM_SHOWN = 80
 _NUMBER = re.compile(r"[-\u2212]?\d[\d,]*(?:\.\d+)?|[-\u2212]?\.\d+")
@@ -482,7 +511,7 @@ def whole_words(name: str) -> re.Pattern[str]:
 
 def show_item(text: str) -> str:
     """One item's text as evidence shows it: on one line, in quotes, cut at ``MAX_ITEM_SHOWN`` characters."""
-    flat = " ".join(text.split())
+    flat = " ".join(masked_first(text).split())
     return f'"{flat[:MAX_ITEM_SHOWN].rstrip()}…"' if len(flat) > MAX_ITEM_SHOWN else f'"{flat}"'
 
 
@@ -668,10 +697,26 @@ MASK = "••••••"
 _MIN_REDACTED_LENGTH = 3
 
 
+# A page can show a value in two blocks, or with a character in it that shows nothing, and the text read from it then
+# has that between its characters. A value this long is found all the same; a shorter one could be other words.
+_MIN_SPREAD_LENGTH = 8
+_SHOWS_NOTHING = r"[\s\x00-\x1f\x7f\u00ad\u034f\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufe00-\ufe0f\ufeff]"
+
+
+@lru_cache(maxsize=256)
+def _spread(value: str) -> re.Pattern[str] | None:
+    """``value`` with white space and characters that show nothing allowed inside it; None when it is short."""
+    seen = re.sub(_SHOWS_NOTHING, "", value)
+    return re.compile(f"{_SHOWS_NOTHING}*".join(map(re.escape, seen))) if len(seen) >= _MIN_SPREAD_LENGTH else None
+
+
 def redact(text: str, values: list[str]) -> str:
     """Replace every occurrence of a sensitive value with :data:`MASK`."""
     for value in sorted({v for v in values if len(v) >= _MIN_REDACTED_LENGTH}, key=len, reverse=True):
         text = text.replace(value, MASK)
+        spread = _spread(value)
+        if spread is not None:
+            text = spread.sub(MASK, text)
     return text
 
 

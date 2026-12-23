@@ -63,6 +63,7 @@ from contexer.crew.readtools import existing_files, project_tools
 from contexer.crew.review_check import REFUTED, ReviewCheck, repair_lines
 from contexer.crew.untrusted import untrusted
 from contexer.procutil import spawn_tree, without_agent_session
+from contexer.verification.checks import masked_first
 
 Severity = Literal["low", "medium", "high"]
 Category = Literal["security", "tests", "debug", "logic", "convention", "other"]
@@ -504,7 +505,7 @@ def prescan(diff: str) -> list[ReviewNote]:
             elif tests and _SKIPPED.search(text):
                 add(file.path, line, "medium", "tests", "A test is switched off with `skip`.")
             elif not tests and _DEBUG.search(text):
-                add(file.path, line, "low", "debug", f"Leftover debug code: `{text.strip()[:80]}`.")
+                add(file.path, line, "low", "debug", f"Leftover debug code: `{masked_first(text.strip())[:80]}`.")
         if not tests:
             asked_before = [(line, text) for line, text in file.removed if _CONFIRM.search(text)]
             asks_now = sum(1 for _line, text in file.added if _CONFIRM.search(text))
@@ -567,7 +568,7 @@ def _were(count: int) -> str:
 
 def _shown(lines: Sequence[tuple[int, str]]) -> str:
     """The first removed lines with their numbers in the file as it was. A line that holds a secret is numbered, not quoted."""
-    parts = [f"line {number}" if secret_kind(text) else f"line {number} `{text.strip()[:_MAX_SHOWN_CHARS]}`" for number, text in lines[:_MAX_SHOWN_LINES]]
+    parts = [f"line {number}" if secret_kind(text) else f"line {number} `{masked_first(text.strip())[:_MAX_SHOWN_CHARS]}`" for number, text in lines[:_MAX_SHOWN_LINES]]
     more = len(lines) - _MAX_SHOWN_LINES
     return ", ".join(parts) + (f" and {more} more" if more > 0 else "")
 
@@ -863,7 +864,7 @@ def _run(project_dir: Path, name: str, shown: str, argv: Sequence[str], timeout:
         command=shown,
         status=status,
         exit_code=code,
-        output_tail=text[-tail:],
+        output_tail=masked_first(text)[-tail:],
         seconds=round(time.monotonic() - started, 2),
         limit=timeout,
     )
@@ -1921,7 +1922,7 @@ def _shown_quote(text: str) -> str:
     """A line of the project as a note carries it: on one line, capped, and never one that holds a secret."""
     if secret_kind(text):
         return "(not shown: the line holds what looks like a secret)"
-    shown = flat(text)
+    shown = masked_first(flat(text))
     return shown if len(shown) <= MAX_QUOTE_SHOWN else shown[: MAX_QUOTE_SHOWN - 3].rstrip() + "..."
 
 

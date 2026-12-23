@@ -21,6 +21,7 @@ from urllib.parse import urlparse
 from contexer.appserver.detect import shell_argv
 from contexer.checkpoint.shadow import ignored_by_git, left_out
 from contexer.procutil import ProcessTree, child_env, run_tree
+from contexer.verification.checks import masked_first
 
 RESET_TIMEOUT_SECONDS = 120.0
 # Files the command names that are left out are named, this many of them.
@@ -101,6 +102,10 @@ def _file_parts(project: Path, command: str, left: list[int]) -> list[str]:
             continue
         shown = min(START_DATA_CHARS, left[0])
         left[0] -= min(shown, len(text))
+        if len(text) > shown:
+            from contexer.browser.tools import project_masker  # it imports the runner
+
+            text = project_masker(project)(text)
         cut = f"\n[cut: the first {shown} of {len(text)} characters]" if len(text) > shown else ""
         parts += ["", f"{name}, which the command names:", text[:shown].rstrip() + cut]
     return parts
@@ -175,6 +180,6 @@ def _first_lines(output: str, head: int = 2, tail: int = 2, chars: int = 200) ->
 
     Only the last 300 characters were kept, and npm's "Missing script" is its first line (REL-26).
     """
-    lines = [line.strip() for line in output.strip().splitlines() if line.strip()]
+    lines = [line.strip() for line in masked_first(output).strip().splitlines() if line.strip()]
     kept = lines if len(lines) <= head + tail else [*lines[:head], "...", *lines[-tail:]]
     return " | ".join(line if len(line) <= chars else line[: chars - 3] + "..." for line in kept)

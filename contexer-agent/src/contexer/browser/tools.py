@@ -37,7 +37,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from contexer.browser.launch import Guard, close_browser, start_chromium
 from contexer.browser.recorder import Recorder
-from contexer.config.project import with_app_values
+from contexer.config.project import ProjectConfigError, load_project_config, with_app_values
 from contexer.observer.network import DEFAULT_NETWORK_ERRORS, NetworkErrors, watch_requests
 from contexer.observer.playwright import capture_ui_snapshot, record_console_error
 from contexer.verification.checks import (
@@ -50,6 +50,7 @@ from contexer.verification.checks import (
     Step,
     StepAction,
     expand_secrets,
+    masking,
     redact,
 )
 from contexer.verification.routes import Route, install_routes
@@ -173,6 +174,7 @@ class BrowserSession:
         # The same rule for `no_errors` as the replay of what the agent records (`[checks] network_errors`).
         # And the same answers from fixture files (`[checks.routes]`): the agent explores what a replay will see.
         self._runner = CheckRunner(headless=headless, network_errors=network_errors, routes=list(routes or []))
+        self._runner.secrets = self.secrets  # the same list: a password typed later is masked in what it saw too
         self._runner.navigation_timeout *= timeout_scale
         self._runner.action_timeout *= timeout_scale
         self._runner.expect_timeout *= timeout_scale
@@ -265,7 +267,8 @@ class BrowserSession:
             return _closed()
         if not self._on_app(page.url) and page.url != "about:blank":  # a late redirect took it elsewhere
             return await self._brought_back(page)
-        return self._mask(f"Page: {page.url}\n{await capture_ui_snapshot(page)}")
+        with masking(self._runner.masker()):
+            return self._mask(f"Page: {page.url}\n{await capture_ui_snapshot(page)}")
 
     async def act(self, action: StepAction, target: Any = None, value: str | None = None) -> str:
         """Perform one step of the check language, and record it if it happened."""
@@ -286,7 +289,9 @@ class BrowserSession:
         try:
             await self._runner.perform(page, step, self.url)
         except Exception as exc:
-            return await self._brought_back(page) or await self._action_failed(page, step, exc)
+            left = await self._brought_back(page)
+            with masking(self._runner.masker()):
+                return left or await self._action_failed(page, step, exc)
         left = await self._brought_back(page)
         if left:
             return left
@@ -490,7 +495,7 @@ class BrowserSession:
         except Exception:
             texts = []
         refused = await self._refused_by_the_browser(page)
-        return [text[:200] for text in [*texts, refused] if text][:3]
+        return [self._mask(text)[:200] for text in [*texts, refused] if text][:3]
 
     async def _refused_by_the_browser(self, page: Page) -> str:
         """The browser's own "Please fill out this field", which is a bubble and not part of the page.
@@ -513,7 +518,7 @@ class BrowserSession:
             return ""
         if not found:
             return ""
-        label, message = (" ".join(str(part).split())[:80] for part in found)
+        label, message = (self._mask(" ".join(str(part).split()))[:80] for part in found)
         return f'the browser did not submit the form: "{label}" says "{message}"'
 
     def _on_app(self, url: str) -> bool:
@@ -607,6 +612,16 @@ def sign_in_secrets(auth: AuthSettings | None) -> list[str]:
     name that is not set is skipped.
     """
     return credential_secrets(auth.as_check(), with_app_values()) if auth is not None else []
+
+
+def project_masker(project: Path) -> Callable[[str], str]:
+    """What masks a file of ``project`` before a part of it is quoted: its ``[auth]`` values, the known keys, key-shaped text."""
+    from contexer.crew.transcript import Masker  # the masker is a helper used from below (decision 0004)
+
+    try:
+        return Masker(sign_in_secrets(load_project_config(project).auth)).text
+    except ProjectConfigError:
+        return Masker().text
 
 
 def _origin(url: str) -> tuple[str, str, int]:
