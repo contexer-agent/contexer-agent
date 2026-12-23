@@ -1585,14 +1585,28 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   goal does not use. *An order against the goal*: an order by text, over
   the role of the items the steps act inside, that wants an item left
   alone before one acted on, when a sentence of the goal that names the
-  control says `first`, `before` or `top` and the goal asks for no order
-  of its own (alphabetical, ascending, sorted by). Both go back in the
-  one round above. For the first, `settle` puts the names the answer
-  types into the draft (`renamed`) and then compares as for any check, so
-  the names are the one thing that can change; the second may come back
-  with other steps. Limits: a text looked for anywhere on the page is not
-  compared with what the check typed; an order over a test id is not
-  read; a name the check did not type is flagged and not sent back.
+  control gives a place in the list (`first`, `before the others`, `to
+  the top`), does not deny it ("last, not first"), and the goal speaks of
+  no order of its own in any words (`sorted`, `in order of name`, `listed
+  by name`, `A–Z`).
+  The first is mended by code, before the draft is tried or shown and in
+  both drafters (`neutral_names`): each word of the typed name that holds
+  what is looked for becomes a tag ("pin-entry-shows-pinned-state Alice"
+  is "q1 Alice") wherever the name stands in the check, and nothing else
+  changes. The tag is in nothing the drafts, the goal or the page say.
+  No model is asked: the first version let the drafting model answer with
+  new names, and a review showed it could also turn a quantity of 2 into
+  0, an invalid address into a valid one, or the name into one the page
+  already has. The check stays as it is, with its flag, where code is not
+  sure: it has an `order` expectation, the word is not letters, digits and
+  dashes, the goal or the page says the name, a part of the name is typed
+  or compared elsewhere, or a pattern might match one name and not the
+  other. The second goes back in the one round above and may come back
+  with other steps, but only with the same order expectation, the same
+  control pressed in one item, and another item left alone
+  (`keeps_the_order`). Limits: a text looked for anywhere on the page is
+  not compared with what the check typed; an order over a test id is not
+  read; a goal that uses "order" for a purchase gets no order flag.
 - **A check that cannot fail is flagged.** Code reads every check
   (`contract/lint.py: check_flags`) for three shapes. It only reads back
   what its own last `fill` or `select` on that control gave. Its steps

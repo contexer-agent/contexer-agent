@@ -13,10 +13,11 @@
   the names a check types, and an id is made of the goal's words: "exactly 1 × text Pinned" inside
   "pin-entry-shows-pinned-state Alice" counted the badge and the name, and no correct app passed. The guide now
   asks for a short neutral tag ("q7 alpha"). A `count`, `visible` or `hidden` whose text or role name is held by
-  the name of the item it reads is flagged, and goes back to the drafting model once; only the names may change.
-  When a replay shows that the whole name the check typed is the only reason it fails, no coding turn is spent on it and
-  the run ends needs human, as for the other checks no correct page can pass. The draft-time comparison of two
-  checks also knows a data tag that is not the check's id.
+  the name of the item it reads gets such a tag from code before the draft is tried or shown, and is flagged where
+  that is not safe. No model is asked for it.
+  When a replay shows that the whole name the check typed is the only reason it fails, no coding turn is spent on
+  it and the run ends needs human, as for the other checks no correct page can pass. The draft-time comparison of
+  two checks also knows a data tag that is not the check's id.
 - **An order that puts what the goal lists first after the rest is flagged (#322).** For "pinned entries are listed
   before the others", a drafted check pinned Beta and Gamma, left Alpha alone and expected ascending order. It
   is now flagged and goes back once, and the guide says how to prove "X comes first": act on the item that sorts

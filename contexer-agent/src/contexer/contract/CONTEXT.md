@@ -9,13 +9,13 @@ The acceptance contract: a goal, its criteria and their checks, approved at a co
 | --- | --- |
 | `models.py` | `Contract`, `Approval`, `Unchecked`, `Unobservable`: the hash, the approved or modified state, `slugify` |
 | `store.py` | `ContractStore` under `.contexer/contracts`: `save`, `load`, `approve`, `remove`; `ensure_contexer_dir` |
-| `history.py` | `contracts_at`, `file_at`: what a git commit holds, for the gate's base and the stop hook's last commit; `remote_branch` fetches a base not here |
+| `history.py` | `contracts_at`, `file_at`: what a git commit holds, for the gate and the stop hook; `remote_branch` fetches a base not here |
 | `keys.py` | `unknown_keys`: the keys a contract file may hold, so a misspelt key is an error |
 | `coverage.py` | `unchecked_sentences`, `hollow_checks`, `repeated_smoke_checks`: code tests whether checks expect what the goal quotes |
-| `lint.py` | `check_flags`, `contract_flags`, `flagged_lines`: what passes whatever the code does, or cannot pass or run. Shown, never a refusal |
+| `lint.py` | `check_flags`, `contract_flags`, `flagged_lines`: what passes whatever the code does, or cannot pass or run. Never a refusal |
 | `gaps.py` | `coverage_gaps`: what the checks together leave out: undo then reload, two items, empty state, a Cancel |
 | `filters.py` | Checks no correct app passes: two that contradict, a step inside an item a filter hides; a filter never read while on |
-| `owndata.py` | A check that finds its own test data, or an order against the goal; `renamed` |
+| `owndata.py` | A check that finds its own test data, or an order against the goal; `neutral_names` |
 | `sendback.py` | `notes`, `settle`: what goes back to the drafter once; what code keeps of it |
 | `runrecord.py` | A run's record outside the project (`~/.contexer/runs/`): the hashes a person approved and the guard's digest, which a resume checks |
 
@@ -33,7 +33,7 @@ The acceptance contract: a goal, its criteria and their checks, approved at a co
 
 ## Rules
 
-- Approval is recorded at the content hash. An edited contract is modified, never treated as approved
+- Approval is at the content hash. An edited contract is modified, never treated as approved
   (`docs/decisions/0003-what-defines-done-is-out-of-the-agents-reach.md`).
 - No tool a coding agent can call approves, edits or skips a check. Do not add one here or in a caller.
 - A file a person wrote is compared with the models before it is read: an unknown key is refused, not ignored.
@@ -48,5 +48,5 @@ The acceptance contract: a goal, its criteria and their checks, approved at a co
 
 `tests/test_contract_store.py`, `tests/test_contract_files.py`, `tests/test_resume_record.py`, `tests/test_hollow_checks.py`,
 `tests/test_hollow_false_positives.py`, `tests/test_intent_goal_coverage.py`, `tests/test_check_lint.py`,
-`tests/test_coverage_gaps.py`, `tests/test_contradictory_checks.py`, `tests/test_own_data_in_checks.py`.
+`tests/test_coverage_gaps.py`, `tests/test_contradictory_checks.py`, `tests/test_own_data_in_checks.py`, `tests/test_neutral_names.py`.
 Reference: `docs/architecture.md` (Contract).

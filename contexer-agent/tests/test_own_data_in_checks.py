@@ -25,7 +25,7 @@ import pytest
 from contexer.contract import Contract, ContractStore
 from contexer.contract.filters import CANNOT_BOTH, contradictions
 from contexer.contract.lint import check_flags, contract_flags
-from contexer.contract.owndata import HELD_BY_NAME, ORDER_AGAINST_GOAL
+from contexer.contract.owndata import HELD_BY_NAME, ORDER_AGAINST_GOAL, neutral_names
 from contexer.contract.sendback import ask_text, notes, settle
 from contexer.controller import RunSettings
 from contexer.crew.checkfacts import check_facts, suspected
@@ -482,9 +482,12 @@ async def test_the_live_contract_gets_one_coding_turn_and_a_person(tmp_path: Pat
 
 
 @pytest.mark.anyio
-async def test_the_same_contract_with_neutral_data_passes_on_the_same_code(tmp_path: Path) -> None:
-    tags = {f"q{n}": tag for n, tag in enumerate(("star-and-unstar-task", "unstarred-state-persists-after-reload", "star-two-tasks"), 1)}
-    outcome, agent = await _run(tmp_path, _live("star-own-name", **tags), [_turn(_labelled(star_js()))])
+async def test_the_same_contract_with_the_names_code_gives_it_passes_on_the_same_code(tmp_path: Path) -> None:
+    live = _live("star-own-name")
+    named = neutral_names(live.goal, [(c.id, c.description, c.check) for c in live.criteria if c.check is not None])
+    checks = {name: check for name, _d, check in named}
+    mended = live.model_copy(update={"criteria": [c.model_copy(update={"check": checks.get(c.id)}) for c in live.criteria]})
+    outcome, agent = await _run(tmp_path, mended, [_turn(_labelled(star_js()))])
     assert len(agent.prompts) == 1 and outcome.terminal == "succeeded", outcome.reason
 
 

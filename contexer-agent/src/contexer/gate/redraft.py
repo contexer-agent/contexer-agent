@@ -34,6 +34,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 
 from contexer.contract import Contract
+from contexer.contract.owndata import neutral_names
 from contexer.contract.sendback import Drafted, ask_text, notes, settle
 from contexer.gate.models import RunResult
 from contexer.verification.checks import Check, CheckResult, Locator
@@ -224,7 +225,7 @@ async def _flags_once(
         answered = await analyzer.answer_flags(contract.goal, ask_text(asked, drafts), ui_snapshot, secrets, origin)
     except Exception:  # noqa: BLE001 - no answer is no correction; the first draft stands
         answered = []
-    settled = settle(contract.goal, drafts, answered, seen)
+    settled = neutral_names(contract.goal, settle(contract.goal, drafts, answered, seen), seen)
     left = len(notes(contract.goal, settled, seen))
     if left >= len(asked):
         return _not_kept(contract, preview, said, "the model gave nothing that takes a flag away without weakening a check")

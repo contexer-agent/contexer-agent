@@ -18,9 +18,10 @@ The model is asked; it is not trusted. What it returns is kept only as far as co
   check expects gone after the same steps) cannot be mended with the same steps. It may come back with
   others, and is taken when that leaves fewer such findings, no more flags and gaps than before, and a
   check that reads no fewer elements of the page.
-- A check whose own data holds the word it looks for (``owndata.py``, #321) needs other names and nothing else.
-  It is compared with the draft after the draft's names are replaced by the ones it types, so the names are the
-  one thing that can change. An order against the goal (#322) needs other steps, as above.
+- An order against the goal (``owndata.py``, #322) needs other steps, as above.
+
+A check whose own data holds the word it looks for (#321) is not sent back: only its names have to change, and
+code does that (``owndata.py: neutral_names``).
 
 What is still flagged afterwards is printed as before. Nothing here refuses a draft or an approval.
 """
@@ -33,7 +34,7 @@ from dataclasses import dataclass
 from contexer.contract.filters import HIDDEN_ASK, contradictions, hidden_item_flags
 from contexer.contract.gaps import coverage_gaps
 from contexer.contract.lint import HELD_BEFORE, HELD_ELSEWHERE, cannot_fail, check_flags, scoped_count
-from contexer.contract.owndata import ORDER_ASK, RENAME_ASK, held_by_own_name, order_flags, own_name_flags, renamed
+from contexer.contract.owndata import ORDER_ASK, order_flags
 from contexer.verification.checks import Check, Locator
 
 # A drafted check as both drafters hold it: its id, what it is said to prove, and the check.
@@ -56,8 +57,6 @@ class Note:
     ask: str
     # The check cannot pass as it is: it may come back with other steps.
     rewrite: bool = False
-    # The check looks for a word of its own data: it may come back with other names, and is otherwise the same.
-    rename: bool = False
 
 
 def _others(drafts: Sequence[Drafted]) -> list[Locator]:
@@ -78,9 +77,6 @@ def notes(goal: str, drafts: Sequence[Drafted], seen: str | None = None) -> list
             found.append(Note(check_id, flag, SAY_WHERE.format(form=scoped_count(text)) if held else SAY_WHAT_THE_APP_DID))
         found += [Note(check_id, flag, HIDDEN_ASK, rewrite=True) for flag in hidden_item_flags(check, goal)]
         found += [Note(check_id, flag, ORDER_ASK, rewrite=True) for _e, flag in order_flags(check, goal)]
-        # Said once of a check: one new tag answers all of them. A name the check did not type is only flagged.
-        named = own_name_flags([held for held in held_by_own_name(check, goal) if held.typed])
-        found += [Note(check_id, " And ".join(named), RENAME_ASK, rename=True)] if named else []
     gaps = coverage_gaps(goal, [(check_id, check) for check_id, _d, check in drafts], seen)
     return found + [Note(gap.check_id, gap.flag, gap.ask, rewrite=bool(gap.check_id)) for gap in gaps]
 
@@ -88,7 +84,7 @@ def notes(goal: str, drafts: Sequence[Drafted], seen: str | None = None) -> list
 def _cannot_pass(goal: str, drafts: Sequence[Drafted]) -> int:
     """How many findings say a check of ``drafts`` cannot pass on a correct app."""
     pairs = contradictions([(check_id, check) for check_id, _d, check in drafts])
-    alone = [len(hidden_item_flags(check, goal)) + len(order_flags(check, goal)) + sum(h.impossible for h in held_by_own_name(check, goal)) for _id, _d, check in drafts]
+    alone = [len(hidden_item_flags(check, goal)) + len(order_flags(check, goal)) for _id, _d, check in drafts]
     return len(pairs) + sum(alone)
 
 
@@ -112,7 +108,6 @@ def settle(goal: str, drafts: Sequence[Drafted], answered: Sequence[Drafted], se
     asked = notes(goal, drafts, seen)
     said_of = {note.check_id for note in asked if note.check_id}
     rewritable = {note.check_id for note in asked if note.rewrite}
-    renamable = {note.check_id for note in asked if note.rename}
     known = {check_id for check_id, _d, _c in drafts}
     others = _others(drafts)
     for check_id, _description, check in answered:
@@ -121,9 +116,8 @@ def settle(goal: str, drafts: Sequence[Drafted], answered: Sequence[Drafted], se
         position = next(n for n, (name, _d, _c) in enumerate(kept) if name == check_id)
         _name, description, old = kept[position]
         could_not_fail = [e for e, _flag in cannot_fail(old, description, seen=seen, goal=goal, others=others)]
-        as_named = renamed(old, check) if check_id in renamable else old
-        same_shape = (as_named.steps, old.login, old.data) == (check.steps, check.login, check.data)
-        nothing_lost = all(now in check.expect for e, now in zip(old.expect, as_named.expect, strict=True) if e not in could_not_fail)
+        same_shape = (old.steps, old.login, old.data) == (check.steps, check.login, check.data)
+        nothing_lost = all(e in check.expect for e in old.expect if e not in could_not_fail)
         candidate = [*kept[:position], (check_id, description, check), *kept[position + 1 :]]
         if same_shape and nothing_lost and _flags(goal, candidate, check_id, seen) < _flags(goal, kept, check_id, seen):
             kept = candidate
@@ -149,17 +143,11 @@ def ask_text(asked: Sequence[Note], drafts: Sequence[Drafted]) -> str:
     """The round as both drafters send it: the checks something is said of, as they were written, and what is missing."""
     checks = {check_id: check for check_id, _d, check in drafts}
     parts: list[str] = []
-    of_checks = [note for note in asked if note.check_id and not (note.rewrite or note.rename)]
+    of_checks = [note for note in asked if note.check_id and not note.rewrite]
     if of_checks:
         parts += ["Expectations that cannot fail. Return each of these checks whole, with the same id, the same steps, and every other expectation as it is:", ""]
         for note in of_checks:
             parts += [f"- {note.check_id}: {note.flag}", f"  {note.ask}.", f"  you wrote: {checks[note.check_id].model_dump_json(exclude_none=True)}"[:1500]]
-        parts.append("")
-    renames = [note for note in asked if note.rename]
-    if renames:
-        parts += ["Checks that look for a word of their own data. Return each of these whole, with the same id and other names for what it adds:", ""]
-        for note in renames:  # nothing but the names may change, so the check is shown longer than the others
-            parts += [f"- {note.check_id}: {note.flag}", f"  {note.ask}.", f"  you wrote: {checks[note.check_id].model_dump_json(exclude_none=True)}"[:4000]]
         parts.append("")
     rewrites = [note for note in asked if note.rewrite]
     if rewrites:
@@ -175,7 +163,7 @@ def ask_text(asked: Sequence[Note], drafts: Sequence[Drafted]) -> str:
         parts.append("")
     parts.append(
         "A program compares what you return with the draft. It keeps a changed check only when its steps are the same and "
-        "nothing that could fail was taken out, a check with other names only when nothing but the names changed, a check no correct app can pass only when its new steps leave it unflagged and "
+        "nothing that could fail was taken out, a check no correct app can pass only when its new steps leave it unflagged and "
         "it reads no less, and a new check only when it closes one of the lines above. Return only the "
         "checks you change or add; where the goal gives no way to do what a line asks, return nothing for it."
     )

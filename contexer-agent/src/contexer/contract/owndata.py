@@ -12,16 +12,17 @@ Each repair turn spent on such a check changes code that was right. Two rules, r
   A flag says what it depends on: a text is counted where the page shows the item's name as text, a role only
   where another such element is labelled with that name. Whether that is so is seen during the replay
   (``ExpectationOutcome.by_own_name``), and only then does a run stop repairing for it (``crew/checkfacts.py``).
+- ``neutral_names``: a name the check typed that is held so gets a neutral tag in place of the word, by code, before
+  anybody sees the draft. No model is asked: what a check types is what it tests, and an answer that changed it
+  could make a check weaker in ways code cannot see (a quantity, an address, a name the page already has).
 - ``order_flags``: an order by text that puts an item the check leaves alone before one it acts on, under a goal
   that says what is acted on comes first.
-
-``renamed`` is how the round of ``sendback.py`` tells the same check with other data from another check.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Collection, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -30,10 +31,6 @@ from contexer.verification.checks import Check, Expectation, Locator, holds, ord
 
 HELD_BY_NAME = "the item's own name holds"
 NEUTRAL = 'start what the check types with a short tag that shares no word with the goal, such as "q7 alpha"'
-RENAME_ASK = (
-    'keep the check and change only the text the check types: start each name with a short tag that shares no word with the goal, '
-    'a letter and a digit no other check uses ("q7 alpha", "q7 beta"), and write the new name everywhere the old one stands'
-)
 ORDER_AGAINST_GOAL = "the goal puts what is acted on first"
 ORDER_ASK = (
     "no correct app can pass this order. Make two items, act on the one that sorts first in the alphabet and leave the "
@@ -195,33 +192,118 @@ def _starts(name: str, typed: str) -> bool:
     return f"{_folded(name)} ".startswith(f"{_folded(typed)} ")
 
 
-def renamed(old: Check, new: Check) -> Check:
-    """``old`` with what it types replaced, everywhere it stands, by what ``new`` types in the same steps.
+# The keys of a check whose words are the language's or the page's code, never a name the check made up.
+_NOT_DATA = frozenset({"action", "kind", "role", "css", "test_id", "attribute", "property", "by", "direction", "data"})
+# Where a value is compared or typed: a part of a name there means something of its own.
+_VALUES = frozenset({"value", "equals", "contains", "matches"})
+_TAGS = tuple(f"{letter}{number}" for number in range(1, 10) for letter in "qkzx")
+_PLAIN_WORD = re.compile(r"(?=.*[a-z])[a-z0-9]+(?:-[a-z0-9]+)*", re.IGNORECASE)
+_MAX_WORD = 60
+# In a pattern: what may match a name without saying it.
+_LOOSE = re.compile(r"\[|\{|\\[DdSsWw]")
 
-    ``old`` itself when the two do not have the same steps to type in: then ``new`` is another check, and is
-    compared as one.
+
+def neutral_names(goal: str, drafts: Sequence[tuple[str, str, Check]], seen: str | None = None, *, keep: Collection[str] = ()) -> list[tuple[str, str, Check]]:
+    """``drafts`` with a neutral tag for each word of a typed name that holds what the check looks for in that item (#321).
+
+    "pin-shows-pinned Al" is "q1 Al" wherever it stands in the check, and nothing else is changed. The tag is
+    chosen here: nothing in the drafts, the goal or the page (``seen``) has it. A check whose name cannot be
+    changed without a doubt is left as it is, with its flag; so is one of ``keep``.
     """
-    if len(old.steps) != len(new.steps) or [s.action for s in old.steps] != [s.action for s in new.steps]:
-        return old
-    swaps: dict[str, str] = {}
-    for was, now in zip(old.steps, new.steps, strict=True):
-        if was.action == "fill" and (was.value or "").strip() and (now.value or "").strip() and was.target == now.target:
-            if swaps.setdefault(was.value or "", now.value or "") != now.value:
-                return old  # one name became two
-    if len(set(swaps.values())) != len(swaps) or all(was == now for was, now in swaps.items()):
-        return old
-    words = "|".join(re.escape(was) for was in sorted(swaps, key=len, reverse=True))
-    whole = re.compile(rf"(?<![\w-])(?:{words})(?![\w-])")
+    kept = list(drafts)
+    for position, (check_id, description, check) in enumerate(kept):
+        if check_id in keep:
+            continue
+        taken = "\n".join([goal, seen or "", *(other.model_dump_json() for _id, _d, other in kept)]).casefold()
+        free = [tag for tag in _TAGS if tag not in taken]
+        kept[position] = (check_id, description, _neutral(check_id, check, goal, seen or "", free))
+    return kept
+
+
+def _neutral(check_id: str, check: Check, goal: str, seen: str, free: Sequence[str]) -> Check:
+    """``check`` with neutral names, or ``check`` itself where that is not sure to leave it the same check."""
+    held = [own for own in held_by_own_name(check, goal) if own.typed]
+    if not held or any(e.kind == "order" for e in check.expect):  # another first letter is another place in the order
+        return check
+    words: dict[str, None] = {}  # each word that holds what is looked for, in the order they stand
+    names: dict[str, list[str]] = {}
+    for own in held:
+        target = own.expectation.target
+        scope = own.expectation.within or (target.within if target is not None else None)
+        if target is None or scope is None:
+            continue
+        item = _folded(scope.name or scope.text or "")
+        for value in _typed(check):
+            if not holds(target, value) or _folded(value) not in item:
+                continue
+            found = [word for word in value.split() if holds(target, word)]
+            known = _folded(value) in _folded(goal) or _folded(value) in _folded(seen)  # not a name this check made up
+            if not found or known or _folded(value) == _folded(target.name or target.text or "") or not all(_is_plain(word) for word in found):
+                return check
+            words.update(dict.fromkeys(found))
+            names.setdefault(value, []).extend(word for word in found if word not in names.get(value, []))
+    slugs = {word for word in words if word.count("-") >= 2 or ("-" in word and word.casefold() == check_id.casefold())}
+    if not words or any(len(name.split()) < 2 and name not in slugs for name in names):
+        return check
+    while len(free) >= len(words):
+        tags = dict(zip(words, free, strict=False))
+        free = free[len(words) :]
+        renamed = {name: " ".join(tags[word] if word in found else word for word in name.split()) for name, found in names.items()}
+        # A slug is nobody's word but the check's, so it is replaced wherever it stands; another word only as part of its name.
+        swaps = {word: tags[word] for word in slugs} | {name: now for name, now in renamed.items() if not slugs.issuperset(names[name])}
+        new = _swapped(check, swaps)
+        if _same_check(check, new, words, slugs, renamed):
+            return new if not [own for own in held_by_own_name(new, goal) if own.typed] else check
+    return check
+
+
+def _is_plain(word: str) -> bool:
+    """Whether another word can stand for this one: letters, digits and dashes, not an address, a number or a pattern."""
+    return len(word) <= _MAX_WORD and _PLAIN_WORD.fullmatch(word) is not None
+
+
+def _swapped(check: Check, swaps: dict[str, str]) -> Check:
+    """``check`` with each name of ``swaps`` replaced where it stands whole; in a pattern also as it is escaped there."""
+    ways = {**{re.escape(was): re.escape(now) for was, now in swaps.items()}, **swaps}
+    names = "|".join(re.escape(was) for was in sorted(ways, key=len, reverse=True))
+    whole = re.compile(rf"(?<![\w-])(?:{names})(?![\w-])")
 
     def put(value: Any) -> Any:
         if isinstance(value, dict):
             return {key: item if key in _NOT_DATA else put(item) for key, item in value.items()}
         if isinstance(value, list):
             return [put(item) for item in value]
-        return whole.sub(lambda m: swaps[m.group()], value) if isinstance(value, str) else value
+        return whole.sub(lambda found: ways[found.group()], value) if isinstance(value, str) else value
 
-    return Check.model_validate(put(old.model_dump(mode="json", by_alias=True, exclude_none=True)))
+    return Check.model_validate(put(check.model_dump(mode="json", by_alias=True, exclude_none=True)))
 
 
-# The keys of a check whose words are the language's or the page's code, never a name the check made up.
-_NOT_DATA = frozenset({"action", "kind", "role", "css", "test_id", "attribute", "property", "by", "direction", "data"})
+def _strings(value: Any, key: str = "") -> Iterator[tuple[str, str]]:
+    if isinstance(value, dict):
+        for name, item in value.items():
+            yield from _strings(item, name)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _strings(item, key)
+    elif isinstance(value, str) and key not in ("action", "kind", "role", "by", "direction"):
+        yield key, value
+
+
+def _same_check(old: Check, new: Check, words: Collection[str], slugs: Collection[str], names: dict[str, str]) -> bool:
+    """Whether ``new`` asks of the app what ``old`` asks: no part of an old name is left, and no new one is found by anything else."""
+    was_said = _strings(old.model_dump(mode="json", exclude_none=True))
+    for (key, before), (_key, said) in zip(was_said, _strings(new.model_dump(mode="json", exclude_none=True)), strict=True):
+        flat = _folded(said)
+        for word in words:
+            if word in slugs and (word.casefold() in flat or re.escape(word).casefold() in flat):
+                return False
+            in_a_name = len(flat.split()) > 1 and any(flat in _folded(name) or _folded(name) in flat for name in names)
+            if word not in slugs and (key in _VALUES or in_a_name) and whole_words(word).search(said) is not None:
+                return False
+        for was, now in names.items():
+            if key == "matches":
+                if _LOOSE.search(said) is not None or bool(re.search(before, was)) != bool(re.search(said, now)):
+                    return False
+            elif flat and flat in _folded(now) and flat not in _folded(was) and flat != _folded(now):
+                return False
+    return True
