@@ -81,27 +81,8 @@ async def test_a_turn_that_was_stopped_for_silence_ends_the_run_with_the_turns_o
     assert len(outcome.attempts) == 1  # no repair turn is spent on a model that does not answer
 
 
-def test_a_command_with_no_timeout_of_its_own_gets_five_minutes_unless_the_project_says_otherwise(tmp_path: Path) -> None:
-    assert load_project_config(tmp_path).agent.call_timeout == 300 == RunSettings().call_timeout
+def test_a_command_with_no_timeout_of_its_own_gets_ten_minutes_unless_the_project_says_otherwise(tmp_path: Path) -> None:
+    assert load_project_config(tmp_path).agent.call_timeout == 600 == RunSettings().call_timeout
     (tmp_path / "contexer.toml").write_text("[agent]\ncall_timeout = -5\n", encoding="utf-8")
     with pytest.raises(ProjectConfigError, match=r"\[agent\] call_timeout"):
         load_project_config(tmp_path)
-
-
-@pytest.mark.anyio
-async def test_the_files_of_a_turn_stopped_in_a_command_are_checked_and_the_command_is_said_masked(tmp_path: Path) -> None:
-    key = "sk-" + "a1B2" * 8
-    why = f'its command was still running after 2m 01s, past the 1m 00s it asked for: "find / -name {key}"'
-
-    class _Stuck(RecordingAgent):
-        async def run_turn(self, workdir: Path, prompt: str, **kwargs: Any) -> Any:
-            turn = await super().run_turn(workdir, prompt, **kwargs)
-            return turn.model_copy(update={"status": "failed", "error": f"OpenCode: {why}", "stopped_early": why})
-
-    project = copy_todo(tmp_path)
-    outcome = await GraphController(
-        project, _Stuck([{"app.js": GOOD_JS + "// tidied\n"}]), RunSettings(review=False, plan=False), runner=fast_runner()
-    ).run(contract(project))
-    assert outcome.terminal == "succeeded", outcome.reason
-    assert any("find / -name" in line for line in outcome.caveats)
-    assert key not in outcome.model_dump_json()

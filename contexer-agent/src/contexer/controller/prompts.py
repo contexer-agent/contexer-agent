@@ -228,6 +228,31 @@ def failure_report(result: RunResult) -> str:
     return "\n\n".join([*(_bundle(cid, r, said) for cid, r in _failing(result)), *([limited] if limited else [])])
 
 
+def stopped_commands_note(commands: list[str]) -> str:
+    """Said once in every prompt after a turn was stopped in a command that did not end (#324).
+
+    ``commands`` are masked, one line each and cut (``agents/base.py: quoted_command``). The agent wrote them.
+    """
+    named = "\n".join(f'- "{command}"' for command in commands)
+    return (
+        "An earlier turn was stopped because a command in it did not end. Do not run it again, and do the work "
+        f"without it:\n{named}"
+    )
+
+
+def go_on_prompt(prompt: str) -> str:
+    """``prompt`` again, for a turn that was stopped before it changed a file: the same job, in the same session.
+
+    The whole of it: a resumed run may have to send it to a session that knows nothing of the job.
+    """
+    keep = "" if KEEP_THE_GOAL in prompt else f"\n\n{KEEP_THE_GOAL}"
+    said = "" if _GO_ON in prompt else f"{_GO_ON}\n\n"
+    return f"{said}{prompt}{keep}"
+
+
+_GO_ON = "Your last turn was stopped before it changed a file. Go on with the task, which is the same:"
+
+
 def restated_prompt(contract: Contract, others: list[Contract], correction: str, *, start: str = "") -> str:
     """The whole job again, after the person changed what done means in the middle of a run."""
     return "\n\n".join(

@@ -98,6 +98,12 @@ class LoopState(_Always, total=False):
     # began (None: the turn started a session). A provider's cache lives for minutes: `facts.py: session_cost`.
     turn_ended: float
     turn_idle: float | None
+    # The commands turns were stopped in because they did not end (#324), masked and cut, the last ones: every
+    # prompt after that names them once.
+    stopped_commands: list[str]
+    # The attempt whose turn was stopped in a command before it changed a file: there is nothing to check, and
+    # `guard_snapshot` leads back to `coder_turn`, which uses a repair round.
+    go_on_after: int
     changed: list[str]
     # Files no snapshot holds that changed during a coding turn, over the whole run (checkpoint/outside.py).
     outside_changes: list[str]

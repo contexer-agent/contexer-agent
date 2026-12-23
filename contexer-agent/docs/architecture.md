@@ -898,7 +898,7 @@ model adds, and waiting, stopping and resuming, follow under
 | `budget_usd` | none | `--budget`, `[agent] budget_usd` |
 | `turn_timeout` | 900 s | `[agent] turn_timeout` |
 | `silence_timeout` | 240 s | `[agent] silence_timeout` (0 turns it off; acted on by OpenCode only) |
-| `call_timeout` | 300 s | `[agent] call_timeout` (0 turns it off; acted on by OpenCode only) |
+| `call_timeout` | 600 s | `[agent] call_timeout` (0 turns it off; acted on by OpenCode only) |
 | `escalate_after` | 2, or rounds − 1 when that is less | `[agent] escalate_after` (used only with `[agent] escalate_model`) |
 | `command_timeout` | 600 s | `[review] command_timeout` (each of the project's own commands in the review) |
 | `wall_clock` | 3600 s | — |
@@ -1373,6 +1373,8 @@ own commands have not been run (`baseline_commands` is not in the state).
 After that `plan` leads to `coder_turn`. Checks approved again after work began go from `approve` straight to
 `coder_turn`. `diagnose` leads to `score` and not to `coder_turn` when the failing checks
 passed on the replay it makes for a cause that is not in the code (`replay_passed` in the state).
+`guard_snapshot` leads back to `coder_turn` when the turn was stopped in a command that did not end and had
+changed nothing (`go_on_after`), while a repair round is left.
 
 | Node | Does | Asks a model |
 | --- | --- | --- |
@@ -2314,26 +2316,46 @@ where it can tell a silent model from an agent at work:
   turn.
 
 **A command that does not end** (`run_turn(call_timeout=)`, from `[agent]
-call_timeout`, 300 s; 0 turns it off; #324). Seen on 2026-12-23 on
+call_timeout`, 600 s; 0 turns it off; #324). Seen on 2026-12-23 on
 OpenCode 1.4.3 on Windows: `find / -name ...` with a timeout of 60 s ran
 for 700, until `turn_timeout`. The timeout a command asks for is in the
 session: a `bash` part's `state.input.timeout`, in milliseconds, there
-from the moment the call runs. `_ToolWatch` notes when it first sees a
-call running, by its own clock (the part's start time is written anew
-when a call ends), and ends the turn a minute (`CALL_GRACE`) after the
-timeout the command asked for. A command that named none, or a value that
-is no positive number, and any other tool's call get `call_timeout`; a
-`task` call is a sub-agent at work and is left to `turn_timeout`.
+from the moment the call runs. `_ToolWatch` adds up the time it sees a
+command running, look by look, by its own clock (the part's start time is written anew when a call ends),
+and ends the turn a minute (`CALL_GRACE`) after the timeout the command
+asked for. One look adds at most 10 s (`_LOOK_CAP`), so a machine that
+slept does not end an install. A command that named no timeout, or a value
+that is no positive number, gets `call_timeout`. That is a backstop:
+OpenCode ends such a command itself at 120 s, so ten minutes is reached
+only when that failed, or when a person raised OpenCode's own default.
+Only shell commands are timed: an MCP call, a `batch` and a `task` (a
+sub-agent at work) are left to `turn_timeout`.
 OpenCode has no way to end one call, so the turn is `failed` with:
 "OpenCode's command was still running after 2m 01s, past the 1m 00s it
-asked for, so the turn was stopped: "find / ..."." The session is
-aborted first; then the server Contexer started is ended with every
+asked for, so the turn was stopped. The command: "find / ..."." The
+adapter gives the command whole and on its own
+(`AgentTurn.stopped_command`); the run masks it, then cuts it, because a
+masker knows a secret only whole. The session is aborted first; then the
+server Contexer started is ended with every
 process under it (`procutil.ProcessTree`), because the command had
 outlived OpenCode's own limit on it. The next turn starts a server and
 continues the session, which OpenCode keeps on disk. The same is done
-when `turn_timeout` ends a turn inside a command. Files the turn had
-changed are kept and checked. A server the person started
-(`OPENCODE_SERVER_URL`) is only told to abort. Claude Code and Codex are
+when `turn_timeout` ends a turn inside a tool call. On macOS and Linux
+OpenCode starts a command in a process group of its own, so the groups
+below the server are listed (`ps`) before it is told to stop, and are ended too
+(`ProcessTree.ends_detached`); a process whose parent had ended already is
+not found, nor is any when Contexer is killed outright. A server the
+person started (`OPENCODE_SERVER_URL`) is only told to abort, and the
+message says that the command may still be running.
+
+Files the turn had changed are kept and checked. A turn that had changed
+none uses a repair round: `guard_snapshot` leads back to `coder_turn`
+(`go_on_after`), which sends the job again in the same session; with no
+round left the run ends `agent_error`. Every later prompt names the last
+three such commands once and says not to run them again
+(`stopped_commands`, `prompts.py: stopped_commands_note`).
+
+Claude Code and Codex are
 left to `turn_timeout`.
 
 **Nothing OpenCode asks a person may wait for an answer**
@@ -3797,7 +3819,7 @@ provider's bare error.
 | `[agent] budget_usd` | none | Stop when the agent has spent this much |
 | `[agent] turn_timeout` | 900 | Seconds per agent turn |
 | `[agent] silence_timeout` | 240 | Seconds a turn may go with nothing at all from the agent before it is ended early, with the model and the time in the reason. 0 turns it off. Acted on by OpenCode; Claude Code and Codex are left to `turn_timeout` ([adapters](#11-coding-agent-adapters)) |
-| `[agent] call_timeout` | 300 | Seconds one command (or other tool call, a sub-agent's excepted) may run when it named no timeout; a command that did gets that and a minute more. Past it the turn is ended, with the command in the reason. 0 turns both off. Acted on by OpenCode ([adapters](#11-coding-agent-adapters)) |
+| `[agent] call_timeout` | 600 | Seconds one shell command may run when it named no timeout; one that did gets that and a minute more. Other tool calls are left to `turn_timeout`. Past it the turn is ended, with the command in the reason. 0 turns both off. Acted on by OpenCode ([adapters](#11-coding-agent-adapters)) |
 | `[agent] lean` | `false` | A lean coding turn: for the run, the coding agent goes without MCP servers and its tools for skills, to-do lists, sub-agents and web fetching. `--lean` and `--no-lean` win; a resumed run keeps what it was started with. Read by `run` and `issue build` ([adapters](#11-coding-agent-adapters)) |
 | `[agent] keep_mcp` | `[]` | MCP servers a lean turn keeps, by the names the coding agent's configuration gives them |
 | `[agent] escalate_model` | none | A stronger model for what `model` could not fix ([the run loop](#9-the-run-loop)) |

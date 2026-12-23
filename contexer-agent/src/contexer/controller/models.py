@@ -38,7 +38,7 @@ class RunSettings(BaseModel):
     # ([agent] silence_timeout); 0: only turn_timeout ends a turn.
     silence_timeout: float = 240.0
     # Seconds one command of the coding agent may run when it named no timeout ([agent] call_timeout); 0: not timed.
-    call_timeout: float = 300.0
+    call_timeout: float = 600.0
     wall_clock: float = 3600.0
     judged_policy: JudgedPolicy = "advisory"
     # [gate] flaky: "fail" ends a run whose checks all pass, one of them only on a second replay, as failed.
