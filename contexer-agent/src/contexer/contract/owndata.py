@@ -34,7 +34,8 @@ NEUTRAL = 'start what the check types with a short tag that shares no word with 
 ORDER_AGAINST_GOAL = "the goal puts what is acted on first"
 ORDER_ASK = (
     "no correct app can pass this order. Make two items, act on the one that sorts first in the alphabet and leave the "
-    "other alone, so that ascending order is what the goal asks for; add them so that they are not in that order before the step"
+    "other alone, so that ascending order is what the goal asks for; add them so that they are not in that order before the step. "
+    "Keep this order expectation as it is, and press the same control"
 )
 
 
@@ -121,10 +122,20 @@ def _own_name_flag(expectation: Expectation, target: Locator, said: str, item: s
     return f"{begins}: {claim}; {NEUTRAL if own else 'read an item whose name does not hold it'}"
 
 
-# A goal that says what is acted on goes before the rest, and one that asks for an order of its own.
-_FIRST = re.compile(r"\b(first|before|top)\b", re.IGNORECASE)
+# A goal that says what is acted on goes before the rest: "first", "before the others", "move to the top". Not every
+# "before" or "top" is a place in the list: "ask before archiving", "shows a counter at the top".
+_FIRST = re.compile(
+    r"\bfirst\b|\b(?:before|above)\s+(?:(?:all|every\w*)\b|(?:the\s+|all\s+)*(?:others?|rest|remaining|un\w+ed)\b)"
+    r"|\b(?:mov|go|com|jump|ris|ros|float|stay|list|kept|pin|shown|displayed|placed)\w*\s+(?:\w+\s+){0,2}(?:to|at|on)\s+(?:the\s+)?(?:very\s+)?top\b",
+    re.IGNORECASE,
+)
+_NOT_FIRST = re.compile(r"\b(?:not|never|no longer|last|bottom|instead of|rather than)\b|n['’]t\b", re.IGNORECASE)
+# A goal that speaks of an order of its own in any way ("in order of name", "keep the order they had", "listed by
+# name", "A–Z") may want what the check wants: nothing is said then.
 _SORTED_BY = re.compile(
-    r"\balphabet\w*|\b(?:ascending|descending)\b|\ba\s*(?:-|–|to)\s*z\b|\b(?:sort\w*|order(?:s|ed)?|arrange\w*)\s+(?:\w+\s+){0,3}by\b", re.IGNORECASE
+    r"\balphabet\w*|\b(?:ascending|descending)\b|\ba\s*(?:-|–|—|to)\s*z\b|\b(?:sort|order|arrang|rank)\w*"
+    r"|\bby\s+(?:\w+\s+){0,2}(?:name|title|author|date|time|day|age|priority|number|size|price|rating)s?\b",
+    re.IGNORECASE,
 )
 _SAID_AGAIN = re.compile(r"\b(it|they|them|these|those|ones)\b", re.IGNORECASE)
 _SENTENCE = re.compile(r"(?<=[.!?;])\s+|\n+")
@@ -137,7 +148,7 @@ def _puts_first(goal: str, control: str) -> bool:
     before = ""
     for sentence in _SENTENCE.split(goal):
         about = f"{before} {sentence}" if _SAID_AGAIN.search(sentence) else sentence
-        if _FIRST.search(sentence) and alike_words(control, about):
+        if _FIRST.search(sentence) and not _NOT_FIRST.search(sentence) and alike_words(control, about):
             return True
         before = sentence
     return False
@@ -190,6 +201,18 @@ def _left_alone(check: Check, scope: Locator, acted: Sequence[Locator]) -> list[
 
 def _starts(name: str, typed: str) -> bool:
     return f"{_folded(name)} ".startswith(f"{_folded(typed)} ")
+
+
+def keeps_the_order(old: Check, new: Check, goal: str) -> bool:
+    """Whether ``new`` still proves the order ``old`` was flagged for: the same expectation, over an item the same
+    control was pressed in and one that was left alone."""
+    for expectation, _flag in order_flags(old, goal):
+        role = expectation.target.role if expectation.target is not None else None
+        controls = {control for scope, control in acted_on(old) if scope.role == role and _puts_first(goal, control)}
+        pressed = [scope for scope, control in acted_on(new) if scope.role == role and scope.name and control in controls]
+        if expectation not in new.expect or not any(_left_alone(new, scope, pressed) for scope in pressed):
+            return False
+    return True
 
 
 # The keys of a check whose words are the language's or the page's code, never a name the check made up.

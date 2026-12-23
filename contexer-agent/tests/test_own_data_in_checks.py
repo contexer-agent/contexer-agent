@@ -581,7 +581,18 @@ def test_an_order_is_flagged_only_against_a_goal_that_puts_what_is_acted_on_firs
         "Let me pin an entry. The first name is shown in bold.",
     ):
         assert _order("q7 Beta", goal=goal) == [], goal
-    for goal in ("Pinned entries move to the top.", "Let me pin an entry. It is then shown first."):
+    for goal in (
+        "Ask for confirmation before pinning. Entries stay in order of name.",
+        "Clicking 'Pin' pins a contact and shows a counter at the top. Contacts are listed by name.",
+        "Clicking 'Pin' pins a contact and shows a counter at the top. Contacts keep their A–Z order.",
+        "Clicking 'Pin' marks the entry. Entries keep the order they had before. The list is always in name order.",
+        "Pinned entries go last, not first.",
+        "Pinned entries are never listed first.",
+        "Ask for confirmation before pinning.",
+        "Clicking 'Pin' shows a counter at the top.",
+    ):
+        assert _order("q7 Beta", goal=goal) == [], goal
+    for goal in ("Pinned entries move to the top.", "Pinned entries are shown at the top of the list.", "Pinned entries come before all others.", "Pinned entries go first.", "Let me pin an entry. It is then shown first."):
         assert _order("q7 Beta", goal=goal), goal
 
 
@@ -594,7 +605,19 @@ def test_the_order_check_goes_back_and_one_that_acts_on_the_first_is_kept() -> N
     [note] = [n for n in notes(PIN_GOAL, first) if ORDER_AGAINST_GOAL in n.flag]
     assert note.rewrite and "sorts first in the alphabet" in ask_text([note], first)
     assert settle(PIN_GOAL, first, _drafts({"first": pins("q7 Alpha")}))[0][2] == pins("q7 Alpha")
-    assert settle(PIN_GOAL, first, _drafts({"first": pins("q7 Beta", {"kind": "title", "contains": "x"})})) == first
+    listed = {"kind": "visible", "target": {"role": "list"}}
+    order = {"kind": "order", "target": {"role": "listitem"}}
+    raw = pins("q7 Alpha").model_dump(mode="json", exclude_none=True)
+    for weaker in (
+        pins("q7 Beta", {"kind": "title", "contains": "x"}),
+        pins("q7 Alpha", listed),  # nothing reads the order
+        pins("q7 Alpha", {**order, "target": {"role": "option"}}),
+        pins("q7 Alpha", {**order, "direction": "descending"}),
+        Check.model_validate({**raw, "steps": raw["steps"][:-1]}),  # nothing is pinned
+        Check.model_validate({**raw, "steps": [*raw["steps"][:-1], _press("q7 Alpha", "Delete")]}),  # another control
+        Check.model_validate({**raw, "steps": [*raw["steps"], _press("q7 Beta", "Pin")]}),  # nothing is left alone
+    ):
+        assert settle(PIN_GOAL, first, _drafts({"first": weaker})) == first, weaker.describe_lines()
 
 
 def test_the_field_is_not_written_where_there_is_nothing_to_say() -> None:

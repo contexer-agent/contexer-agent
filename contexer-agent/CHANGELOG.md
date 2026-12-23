@@ -21,7 +21,7 @@
 - **An order that puts what the goal lists first after the rest is flagged (#322).** For "pinned entries are listed
   before the others", a drafted check pinned Beta and Gamma, left Alpha alone and expected ascending order. It
   is now flagged and goes back once, and the guide says how to prove "X comes first": act on the item that sorts
-  first and leave the other alone.
+  first and leave the other alone. An answer is kept only with the same order expectation and the same control pressed.
 
 ## 0.11.0 — 2026-12-22
 
