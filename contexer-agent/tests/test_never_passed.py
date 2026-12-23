@@ -24,11 +24,12 @@ from typer.testing import CliRunner
 from contexer.agents import ScriptedAgent
 from contexer.cli import app as cli
 from contexer.cli import run_cli
-from contexer.contract import Contract, ContractStore
-from contexer.contract.unproven import never_passed, note_approval, note_passed, notes_path, same_goal
+from contexer.contract import Contract, ContractStore, unproven
+from contexer.contract.unproven import never_passed, note_approval, note_passed, note_path, same_goal
 from contexer.controller import RunOutcome, RunSettings
 from contexer.gate.grounding import Grounding
 from contexer.graph import GraphController, nodes
+from contexer.intent.store import IntentStore
 from tests.fakes import AgentScript, submit
 from tests.loop_helpers import CONTRACT_ID, COUNT_BUG_JS, GOOD_JS, contract, contract_checks, copy_todo, fast_runner
 
@@ -71,7 +72,7 @@ def test_a_contract_a_run_approved_has_never_passed_until_its_checks_all_pass(pr
     assert [c.id for c in never_passed(project, contracts)] == ["count"]  # the fixture's own has no note
     assert same_goal(project, contracts, f"  {NEW_GOAL}\n") == built
     assert same_goal(project, contracts, OTHER_GOAL) is None
-    assert project not in notes_path(project).parents  # not where the coding agent works
+    assert project not in note_path(project, "count").parents  # not where the coding agent works
     assert "unproven" not in ContractStore(project).path_for("count").read_text(encoding="utf-8")
 
     note_passed(project, contracts)
@@ -82,10 +83,10 @@ def test_a_contract_with_no_note_counts_as_an_earlier_one(project: Path) -> None
     contracts = ContractStore(project).list()
     assert never_passed(project, contracts) == []
     note_passed(project, contracts)
-    assert not notes_path(project).exists()  # nothing to say, so nothing is written (a CI job's home stays as it is)
+    assert not note_path(project, CONTRACT_ID).parent.exists()  # nothing to say, so nothing is written (a CI job's home stays as it is)
 
     _approved_in_a_run(project, "count", NEW_GOAL, ["add-shows-task"])
-    notes_path(project).write_text("[half a fil", encoding="utf-8")
+    note_path(project, "count").write_text("[half a fil", encoding="utf-8")
     assert never_passed(project, ContractStore(project).list()) == []
 
 
@@ -106,6 +107,84 @@ def test_a_contract_a_person_changed_by_hand_counts_as_an_earlier_one(project: P
     noted = _approved_in_a_run(project, "count", NEW_GOAL, ["add-shows-task"])
     by_hand = noted.model_copy(update={"goal": OTHER_GOAL}).approved_by("a person")
     assert never_passed(project, [by_hand]) == []
+
+
+def test_a_pass_that_cannot_be_recorded_is_said(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    built = _approved_in_a_run(project, "count", NEW_GOAL, ["add-shows-task"])
+    real, tries = Path.unlink, []
+
+    def held(self: Path, *args: Any, **kwargs: Any) -> None:
+        if self == note_path(project, "count"):
+            tries.append(self)
+            if len(tries) != 7:
+                raise PermissionError("another program has it open")
+        real(self, *args, **kwargs)
+
+    monkeypatch.setattr(unproven, "WAIT", 0.0)
+    monkeypatch.setattr(Path, "unlink", held)
+    said = note_passed(project, [built])
+    assert "count" in said and str(note_path(project, "count")) in said and len(tries) == 5
+    assert note_passed(project, [built]) == ""  # the second try of this one works
+    assert never_passed(project, [built]) == []
+
+
+def test_two_programs_at_once_lose_no_note(project: Path) -> None:
+    """Each contract has its own file, so a pass of one cannot be written over by the approval of another."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    drafts = [_part(project, f"c{n}", f"Goal {n}", ["add-shows-task"], approved=False) for n in range(20)]
+    for draft in drafts[:10]:
+        note_approval(project, draft)
+    with ThreadPoolExecutor(8) as pool:
+        passes = [pool.submit(note_passed, project, [d.approved_by("t")]) for d in drafts[:10]]
+        notes = [pool.submit(note_approval, project, d) for d in drafts[10:]]
+        assert [p.result() for p in passes] == [""] * 10 and [n.result() for n in notes] == [None] * 10
+    approved = [d.approved_by("t") for d in drafts]
+    assert [c.id for c in never_passed(project, approved)] == [d.id for d in drafts[10:]]
+    assert not list(note_path(project, "c0").parent.glob("*.tmp"))
+
+
+# -- `contexer contract approve` -------------------------------------------------------------------------
+
+
+def _git(project: Path, *args: str) -> None:
+    import subprocess
+
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=project, check=True, capture_output=True)
+
+
+def _approve(project: Path, cid: str) -> list[str]:
+    result = CliRunner().invoke(cli, ["contract", "approve", cid, "--dir", str(project), "--by", "t"])
+    assert result.exit_code == 0, result.output
+    return [c.id for c in never_passed(project, ContractStore(project).list())]
+
+
+def test_a_first_approval_by_hand_of_a_drafted_contract_is_noted(project: Path) -> None:
+    store = ContractStore(project)
+    drafted = _part(project, "count", NEW_GOAL, ["add-shows-task"], approved=False).model_copy(update={"source": "llm"})
+    store.save(drafted)
+    assert _approve(project, "count") == ["count"]
+
+    note_passed(project, store.list())
+    assert _approve(project, "count") == []  # approved again: it may have passed
+    store.save(store.load("count").model_copy(update={"goal": OTHER_GOAL}))
+    assert _approve(project, "count") == []
+
+
+def test_a_contract_written_by_hand_is_not_noted_when_approved_by_hand(project: Path) -> None:
+    ContractStore(project).save(_part(project, "count", NEW_GOAL, ["add-shows-task"], approved=False).model_copy(update={"source": "user"}))
+    assert _approve(project, "count") == []
+
+
+def test_a_contract_the_last_commit_holds_approved_is_not_noted(project: Path) -> None:
+    store = ContractStore(project)
+    drafted = _part(project, "count", NEW_GOAL, ["add-shows-task"]).model_copy(update={"source": "llm"})
+    store.save(drafted)
+    _git(project, "init", "-q")
+    _git(project, "add", "-f", ".contexer/contracts/count.json")
+    _git(project, "commit", "-qm", "approved")
+    store.save(drafted.model_copy(update={"approval": None}))
+    assert _approve(project, "count") == []
 
 
 # -- a run beside one, stopped in its first turn: no browser -------------------------------------------
@@ -214,7 +293,7 @@ def test_the_same_goal_after_a_stopped_yes_run_has_one_approved_contract(project
     assert len(stopped.script.seen["intent"]) == 1  # the checks there were used, not drafted again
     out = _plain(again.output)
     assert "already failing" not in out and "Every other check" not in out
-    assert f"Using the checks of {left.id}" in out
+    assert f"Using the checks of {left.id}" in out and out.count(f"contexer contract remove {left.id}") == 2
     assert NEW_GOAL in prompt and "must keep working" not in prompt
 
 
@@ -233,14 +312,43 @@ def test_at_a_terminal_the_contract_that_never_passed_is_offered(
     [left] = ContractStore(project).list()
     monkeypatch.setattr(run_cli, "is_interactive", lambda: True)
 
-    result, prompt = stopped(NEW_GOAL, input="y\n")
+    result, prompt = stopped(NEW_GOAL, input="y\ny\n")  # the second y: they were drafted without seeing the app
     out = _plain(result.output)
-    assert "Build against these checks" in out and left.criteria[0].description in out  # they are shown before the question
+    assert "Build against these checks" in out and "nobody read them" in out and left.criteria[0].description in out  # they are shown before the question
     assert [c.id for c in ContractStore(project).list()] == [left.id] and NEW_GOAL in prompt
 
-    declined, _ = stopped(NEW_GOAL, input="n\nn\n")  # no to the old checks, and no to the new draft
+    assert ContractStore(project).load(left.id).approval.by != left.approval.by  # type: ignore[union-attr]
+
+    declined, _ = stopped(NEW_GOAL, input="\nn\n")  # Enter is a no to the old checks; and no to the new draft
     assert {c.id: c.status for c in ContractStore(project).list()} == {left.id: "approved", f"{left.id}-2": "draft"}
     assert declined.exit_code == 2
+
+
+def test_checks_nobody_read_need_the_second_yes(project: Path, stopped: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    stopped("--yes", NEW_GOAL)
+    [left] = ContractStore(project).list()
+    monkeypatch.setattr(run_cli, "is_interactive", lambda: True)
+    stopped(NEW_GOAL, input="y\nn\nn\n")
+    assert ContractStore(project).load(left.id).approval == left.approval
+    assert len(stopped.script.seen["intent"]) == 2  # not taken, so new ones were drafted
+
+
+def test_a_goal_corrected_since_is_drafted_again_and_replaces_the_old_contract(project: Path, stopped: Any) -> None:
+    stopped("--yes", NEW_GOAL)
+    [left] = ContractStore(project).list()
+    intents = IntentStore(project)
+    intents.append_correction(intents.find(NEW_GOAL).id, "The count says 'left', not 'remaining'")  # type: ignore[union-attr]
+
+    result, prompt = stopped("--yes", NEW_GOAL)
+    out = _plain(result.output)
+    assert "drafted again" in out and "Using the checks of" not in out
+    assert len(stopped.script.seen["intent"]) == 2
+    [now] = ContractStore(project).list()
+    assert now.id != left.id and now.status == "approved" and never_passed(project, [now]) == [now]
+    assert not note_path(project, left.id).exists() and NEW_GOAL in prompt
+
+    stopped("--yes", NEW_GOAL)  # corrected no more: these checks are used
+    assert ContractStore(project).list() == [now] and len(stopped.script.seen["intent"]) == 2
 
 
 def test_a_contract_used_for_an_issue_says_its_goal_came_from_there(

@@ -7,10 +7,13 @@
 - **The contract of a run that was stopped is no longer an earlier promise (#319).** `contexer run --yes` approves
   the checks before the coding agent starts, so a stopped run leaves an approved contract for something nobody
   built. The next run replayed it, reported it as "already failing before this change" and told the coding agent it
-  "must keep working". A run now notes what it approved in `~/.contexer/unproven/<project hash>.json`, and the note
-  goes when every check of the contract passes, in a run, `contexer verify` or `contexer replay`. Until then other
-  runs leave the contract out and say so once, with how to build it or drop it. A run of the same goal uses it with
-  `--yes`, so one goal has one approved contract, and offers it at a terminal. A run that does not succeed says that
+  "must keep working". The first approval of a contract, in a run or, for one Contexer drafted, with
+  `contexer contract approve`, now leaves a note in `~/.contexer/unproven/`, and the note goes when every check of
+  the contract passes, in a run, `contexer verify` or `contexer replay`. Until then other runs leave the contract out
+  and say so once, with how to build it or drop it. A run of the same goal uses it with `--yes`; at a terminal it
+  shows the checks and asks, and a yes to checks that only `--yes` had approved approves them in your name. When the
+  goal's intent changed since, the checks are drafted again, and approving them removes the old contract, so one goal
+  has one approved contract. Notes are of one machine and one project folder. A run that does not succeed says that
   its approved contract is still in the project (`contract_left` in the last `--json` event). The merge gate still
   replays every approved contract, and one with no note (written by hand, or from an earlier version) counts as an
   earlier one, as before.

@@ -82,10 +82,11 @@ from contexer.config.project import (
     load_project_env,
 )
 from contexer.contract import Contract, ContractError, ContractStore
+from contexer.contract.history import approved_in_last_commit
 from contexer.contract.lint import contract_flags, flagged_lines
 from contexer.contract.models import INSTEAD_OF_A_RUN, UNCHECKED_HEADING, UNOBSERVABLE_HEADING, unobservable_parts
 from contexer.contract.store import AUTOMATIC_APPROVAL, AUTOMATIC_APPROVAL_UNSEEN
-from contexer.contract.unproven import note_approval
+from contexer.contract.unproven import drop_replaced, note_approval
 from contexer.controller import RunOutcome, RunSettings
 from contexer.crew.budget import Budget, unenforceable
 from contexer.evidence import RunDir
@@ -113,6 +114,7 @@ from contexer.github.issues import issue_goal as shown_issue_goal
 from contexer.github.status import summarize_stop
 from contexer.graph import GraphController, ResumeError
 from contexer.graph.context import RunEvent
+from contexer.intent.store import IntentStore
 from contexer.llm import discovery
 from contexer.riskscan import scan_project
 from contexer.verification.runner import CheckRunner
@@ -1090,7 +1092,9 @@ def _approve(
             print_checklist(console, contract, seen=seen)
             console.print()
             say_flagged(console, len(contract_flags(contract, seen)))
-    note_approval(store.project_dir, contract)  # approved, and not built yet (#319)
+    if not approved_in_last_commit(store.project_dir, contract.id):  # approved, and not built yet (#319)
+        note_approval(store.project_dir, contract, IntentStore(store.project_dir).digest(contract.goal))
+    drop_replaced(store, contract)
     approved = store.approve(contract.id, by=(AUTOMATIC_APPROVAL_UNSEEN if unseen else AUTOMATIC_APPROVAL) if yes else None)
     console.print(f"{term.mark('pass')} Approved [bold]{escape(approved.id)}[/]")
     return approved

@@ -82,6 +82,22 @@ def file_at(project_dir: str | Path, ref: str, name: str) -> bytes | None:
     return shown.stdout if shown.returncode == 0 else None
 
 
+def approved_in_last_commit(project_dir: str | Path, contract_id: str) -> bool:
+    """Whether the last commit holds this contract with an approval, or may: what cannot be read counts as a yes."""
+    project = Path(project_dir).resolve()
+    if git_root(project) is None:
+        return any((folder / ".git").exists() for folder in (project, *project.parents))
+    if not has_commit(project, "HEAD"):
+        return False
+    held = file_at(project, "HEAD", ContractStore(project).path_for(contract_id).relative_to(project).as_posix())
+    if held is None:
+        return False
+    try:
+        return bool(json.loads(held.decode("utf-8-sig")).get("approval"))
+    except (ValueError, AttributeError):
+        return True
+
+
 def contracts_at(project_dir: str | Path, ref: str) -> dict[str, Contract]:
     """The readable contracts in the project's contracts folder at ``ref``, by file name (``todo-basics.json``).
 

@@ -125,8 +125,10 @@ async def replay(project: Path, contracts: list[Contract], runner: CheckRunner, 
         decision = GateDecision(outcome="error", reasons=[str(exc)])
         result = session.result(None, [], decision, require_approval=True, error=str(exc))
         result.server_log_tail = exc.log_tail
+    unrecorded = note_passed(project, result.all_passed())  # a later run holds what passed here as earlier behaviour (#319)
+    if unrecorded:
+        result.decision.caveats.append(unrecorded)
     write_evidence(result, run)
-    note_passed(project, result.all_passed())  # proven here: a later run holds it as earlier behaviour (#319)
     return result
 
 

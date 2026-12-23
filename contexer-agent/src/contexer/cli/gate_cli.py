@@ -22,7 +22,7 @@ from contexer.browser.tools import sign_in_secrets
 from contexer.cli import term
 from contexer.cli.term import escape
 from contexer.contract import Contract, ContractError, ContractStore
-from contexer.contract.history import contracts_at
+from contexer.contract.history import approved_in_last_commit, contracts_at
 from contexer.contract.lint import FLAG_LABEL, check_flags, contract_flags, contract_gaps, named_targets
 from contexer.contract.models import (
     INSTEAD_OF_A_RUN,
@@ -31,7 +31,7 @@ from contexer.contract.models import (
     cannot_observe,
     unobservable_parts,
 )
-from contexer.contract.unproven import note_passed
+from contexer.contract.unproven import note_approval, note_passed
 from contexer.evidence import RunDir, write_evidence
 from contexer.evidence.report import result_json
 from contexer.gate import GateDecision, RunResult
@@ -42,6 +42,7 @@ from contexer.gate.models import FlakyPolicy
 from contexer.gate.redraft import redraft_once
 from contexer.gate.session import VerificationSession
 from contexer.integrations.replay import probe as probe_access
+from contexer.intent.store import IntentStore
 from contexer.llm.base import LLMProvider, same_model
 from contexer.verification.access import AccessReport
 from contexer.verification.runner import CheckRunner
@@ -366,8 +367,10 @@ async def run_verification(
         result = session.result(None, [], decision, require_approval=not goal, error=str(exc))
         result.server_log_tail = exc.log_tail
 
-    note_passed(project, result.all_passed())  # built by hand, say: a later run holds it as earlier behaviour (#319)
+    unrecorded = note_passed(project, result.all_passed())  # a later run holds what passed here as earlier behaviour (#319)
     result.decision = held_for_base(result.decision, compared)  # before the evidence: it says what the exit code says
+    if unrecorded:  # true of the result without deciding it
+        result.decision.caveats.append(unrecorded)
     write_evidence(result, run)
     render_result(console, result)
     if access is not None:
@@ -816,6 +819,10 @@ def contract_approve(
         term.note(console, "warn", f"\\[{escape(criterion)}] {FLAG_LABEL}{escape('; '.join(flags))}")
     for gap in contract_gaps(_load_or_exit(store, contract_id)):
         term.note(console, "warn", f"{FLAG_LABEL}{escape(gap)}")
+    before = _load_or_exit(store, contract_id)
+    if before.approval is None and before.source != "user" and not approved_in_last_commit(store.project_dir, before.id):
+        # The first approval of checks Contexer drafted: nothing was built against them yet (#319).
+        note_approval(store.project_dir, before, IntentStore(store.project_dir).digest(before.goal))
     contract = store.approve(contract_id, by)
     assert contract.approval is not None
     console.print(
