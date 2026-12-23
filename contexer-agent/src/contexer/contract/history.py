@@ -12,16 +12,21 @@ import json
 import os
 import subprocess
 from pathlib import Path
+from typing import Any
 
 from contexer.contract.models import Contract
 from contexer.contract.store import ContractStore
+
+# git writes paths as UTF-8 on every system. Python reads a program's output in the system's own code page, which on
+# Windows is another: a folder named `José` was then one that does not exist. Bytes that are not UTF-8 stay a path.
+_UTF_8: dict[str, Any] = {"text": True, "encoding": "utf-8", "errors": "surrogateescape"}
 
 
 def git_root(project_dir: str | Path) -> Path | None:
     """The top of the git work tree that holds ``project_dir``; None when it is not in one or git is missing."""
     try:
         top = subprocess.run(
-            ["git", "rev-parse", "--show-toplevel"], cwd=Path(project_dir), capture_output=True, text=True, timeout=30
+            ["git", "rev-parse", "--show-toplevel"], cwd=Path(project_dir), capture_output=True, timeout=30, **_UTF_8
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -32,7 +37,7 @@ def has_commit(project_dir: str | Path, ref: str) -> bool:
     """Whether ``ref`` names a commit this checkout holds."""
     try:
         found = subprocess.run(
-            ["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], cwd=Path(project_dir), capture_output=True, text=True, timeout=30
+            ["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], cwd=Path(project_dir), capture_output=True, timeout=30, **_UTF_8
         )
     except (OSError, subprocess.SubprocessError):
         return False
@@ -54,7 +59,7 @@ def remote_branch(project_dir: str | Path, branch: str, remote: str = "origin") 
     if has_commit(root, ref):
         return ref
     try:
-        shallow = subprocess.run(["git", "rev-parse", "--is-shallow-repository"], cwd=root, capture_output=True, text=True, timeout=30)
+        shallow = subprocess.run(["git", "rev-parse", "--is-shallow-repository"], cwd=root, capture_output=True, timeout=30, **_UTF_8)
         depth = ["--depth=1"] if shallow.stdout.strip() == "true" else []
         subprocess.run(
             ["git", "fetch", "--quiet", "--no-tags", *depth, remote, f"+refs/heads/{branch}:{ref}"],

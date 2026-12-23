@@ -221,6 +221,42 @@ def test_in_a_subfolder_the_workflow_goes_to_the_top_of_the_repository(tmp_path:
     assert issues["jobs"]["build"]["steps"][-1]["with"]["working-directory"] == "apps/my web #1"
 
 
+@pytest.mark.parametrize("folder", ["José", "Íñigo", "日本"])  # one a Western code page misreads, one it cannot read
+def test_a_folder_with_letters_beyond_ascii_is_found_in_its_repository(tmp_path: Path, folder: str) -> None:
+    root = tmp_path / folder
+    root.mkdir()
+    web = _repository(root) / "wéb"
+    _package(web)
+    _init(web, "--ci")
+    assert _gate(root)["steps"][-1]["with"]["working-directory"] == "wéb"
+
+
+def test_a_workspace_folder_takes_the_package_manager_of_its_repository(tmp_path: Path) -> None:
+    web = _repository(tmp_path) / "apps" / "web"
+    _package(web)
+    (tmp_path / "pnpm-lock.yaml").write_text("", encoding="utf-8")
+    (tmp_path / "pnpm-workspace.yaml").write_text("packages: ['apps/*']\n", encoding="utf-8")
+    out = _init(web, "--ci")
+    assert _runs(tmp_path) == ["corepack enable"]
+    assert "pnpm install --frozen-lockfile" in out and "apps/web" in out.replace("\\", "/") and "whole workspace" in out
+
+
+@pytest.mark.parametrize("name, hint", [("Pipfile", "pipenv"), ("setup.py", "pip install .")])
+def test_other_python_projects_are_told_about_their_dependencies(tmp_path: Path, name: str, hint: str) -> None:
+    (tmp_path / name).write_text("", encoding="utf-8")
+    out = _init(tmp_path, "--ci", "--repo-root", str(tmp_path))
+    assert "Python dependencies" in out and hint in (tmp_path / ".github" / "workflows" / "contexer.yml").read_text(encoding="utf-8")
+
+
+def test_the_issue_workflow_gets_no_sign_in_and_init_says_why(tmp_path: Path) -> None:
+    """Its build job runs the coding agent and the code it writes, and both could read the job's environment."""
+    _site(tmp_path, AUTH % ("${CONTEXER_TEST_EMAIL}", "${CONTEXER_TEST_PASSWORD}"))
+    out = _init(tmp_path, "--issues", "--repo-root", str(tmp_path))
+    text = (tmp_path / ".github" / "workflows" / "contexer-issues.yml").read_text(encoding="utf-8")
+    assert "CONTEXER_TEST_PASSWORD" not in text
+    assert "CONTEXER_TEST_EMAIL, CONTEXER_TEST_PASSWORD" in out and "coding agent" in out
+
+
 def test_repo_root_wins_over_the_repository(tmp_path: Path) -> None:
     web = _repository(tmp_path) / "sub" / "web"
     _package(web)

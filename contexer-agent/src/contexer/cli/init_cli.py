@@ -69,10 +69,17 @@ PYTHON_SETUP = """\
       # - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       #   with:
       #     python-version: "3.12"
-      # - run: pip install -r requirements.txt
+      # - run: {install}
       #   working-directory: {working_directory}
 """
-_PYTHON_FILES = ("requirements.txt", "pyproject.toml", "manage.py")
+# What says a project is Python, and the install its comment shows for it. The first one there wins.
+_PYTHON_INSTALLS = {
+    "requirements.txt": "pip install -r requirements.txt",
+    "Pipfile": "pip install pipenv && pipenv install --system",
+    "pyproject.toml": "pip install .",
+    "setup.py": "pip install .",
+    "manage.py": "pip install -r requirements.txt",
+}
 # Names YAML can read as a value of their own (`NO: ...`): written in quotes.
 _YAML_WORDS = frozenset({"y", "n", "yes", "no", "on", "off", "true", "false", "null"})
 
@@ -174,14 +181,14 @@ def gate_workflow(project: Path, app: AppSettings, working_directory: str, secre
     setup = ""
     node = node_install(project)
     if node is not None:
-        manager, install = node
+        manager, install, _ = node
         setup += NODE_SETUP
         if manager in _MANAGER_SETUP:
             setup += f"      - run: {_MANAGER_SETUP[manager]}\n"
         if not app.install:  # Contexer was told not to, so the job does
             setup += f"      - run: {install}\n        working-directory: {working_directory}\n"
-    if _has_python(project):
-        setup += PYTHON_SETUP.format(working_directory=working_directory)
+    if python := _python_install(project):
+        setup += PYTHON_SETUP.format(working_directory=working_directory, install=python)
     env = ""
     if secrets:
         lines = [f"      {json.dumps(n) if n.lower() in _YAML_WORDS else n}: ${{{{ secrets.{n} }}}}\n" for n in secrets]
@@ -189,8 +196,9 @@ def gate_workflow(project: Path, app: AppSettings, working_directory: str, secre
     return WORKFLOW.format(env=env, setup=setup, working_directory=working_directory)
 
 
-def _has_python(project: Path) -> bool:
-    return any((project / name).is_file() for name in _PYTHON_FILES)
+def _python_install(project: Path) -> str | None:
+    """An example of the install a Python project needs; None when the project is not one."""
+    return next((install for name, install in _PYTHON_INSTALLS.items() if (project / name).is_file()), None)
 
 
 def _yaml_folder(folder: str) -> str:
@@ -254,14 +262,22 @@ def init(
             term.note(console, "warn", escape(str(exc)))
             _write_config_template(project, console)
 
+    node = node_install(project)
+    if node is not None and node[2] != project and config.app.install:
+        manager, install, top = node
+        console.print(
+            f"  [dim]{manager} is the package manager of {escape(term.path(top))}. When node_modules is missing here, Contexer runs "
+            f"`{install}` in {escape(term.path(project))}, which in a workspace installs the whole workspace[/]"
+        )
+
     if ci or issues:
         root = _workflow_root(project, repo_root)
         try:
             working_directory = _yaml_folder(project.relative_to(root).as_posix())
         except ValueError:
             raise typer.BadParameter(f"{project} is not inside the repository root {root}") from None
+        secrets, refused = ci_secret_names(config.auth)
         if ci:
-            secrets, refused = ci_secret_names(config.auth)
             wrote = _write_workflow(console, root / WORKFLOW_PATH, gate_workflow(project, config.app, working_directory, secrets))
             _say_what_the_gate_needs(console, project, secrets, refused, wrote=wrote)
         if issues:
@@ -270,6 +286,13 @@ def init(
                 "  [dim]Add your model key as a repository secret and allow Actions to create pull requests; "
                 "the file says how.[/]"
             )
+            if secrets:
+                term.note(
+                    console,
+                    "warn",
+                    f"The issue workflow is not given {', '.join(secrets)}: its build job runs the coding agent and the code it writes, "
+                    "which could read them. Its signed-in checks cannot pass there",
+                )
 
     if agent is not None:
         _set_up_agent(console, project, agent)
@@ -298,7 +321,7 @@ def _say_what_the_gate_needs(console: Console, project: Path, secrets: list[str]
             f"{escape('[auth]')} uses {', '.join(refused)}, which the gate cannot be given as a repository secret; "
             f"use a name of its own there, such as CONTEXER_TEST_PASSWORD",
         )
-    if wrote and _has_python(project):
+    if wrote and _python_install(project):
         term.note(console, "warn", "The gate does not install this project's Python dependencies: add that step where the workflow file says")
 
 
