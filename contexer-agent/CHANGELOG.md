@@ -12,6 +12,13 @@
   own values. A filter is asked for the empty case also when no pair of opposite buttons makes its state. Each
   goes back to the drafting model once with the others and is a `flag:` line when it stays. A field read after
   its edit was opened is no longer flagged as reading back what the check typed.
+- **A goal that says "private" no longer ends as if it were all checked (#327).** A part of the goal that says
+  who may see something (private, only me, my own orders, per user) needs a second user, and every check runs
+  as one. That part is now listed under "Stated in the goal, checked by nothing" at approval, in `contexer
+  contract approve`, the issue comment and the pull request, and is named in the last line of a run that
+  succeeded and in `run.json` (`unchecked`). `contract approve` now also lists the quoted sentences no check
+  expects. The verdict, the exit code and existing approvals are unchanged. The Reviewer is given every part of
+  the goal no check covers and told to read the code for each; its benchmark has a planted and a clean case for it.
 
 ## 0.11.0 — 2026-12-22
 

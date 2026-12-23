@@ -942,6 +942,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             ctx.model_for("reviewer"),
             intent=quoted_goal(contract.goal, contract.origin),
             checks=[c.description for c in contract.criteria],
+            uncovered=[*contract.unchecked_lines(), *contract.unobservable_lines()],
             behaviours=ctx.behaviours(state),  # what a note may quote as the goal's, beside the goal and the checks (#314)
             sources=ctx.sources(state) if ctx.model_for("reviewer") is not None else (),
             # Where the work was said to be: the files named here are the ones the change was expected to touch.
@@ -1311,8 +1312,11 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             terminal, reason = "needs_human", f"{reason} {refuted}".strip()
         # "Every check proven" is about the checks. What the goal states and no check expects is said next to it.
         left_out = [u.sentence for u in ctx.contract.still_unchecked()] if ctx.contract is not None else []
+        # So is what the goal claims and no check can show ("private"), by name: it is worked out, not drafted (#327).
+        claims = ctx.contract.unshown_claims() if ctx.contract is not None else []
+        left_out += [claim.part for claim in claims]
         if left_out and terminal == "succeeded":
-            reason = f"{reason} {unchecked_line(len(left_out))}".strip()
+            reason = " ".join([reason, unchecked_line(len(left_out)), *(f"Not checked: {claim.line()}." for claim in claims)]).strip()
         # The same for the parts of the goal that were never checks, because nothing in the app shows them.
         not_shown = ctx.contract.unobservable_lines() if ctx.contract is not None else []
         if not_shown and terminal == "succeeded":

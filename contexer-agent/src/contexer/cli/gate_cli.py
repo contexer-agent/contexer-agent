@@ -814,6 +814,8 @@ def contract_approve(
         term.note(console, "warn", f"\\[{escape(criterion)}] {FLAG_LABEL}{escape('; '.join(flags))}")
     for gap in contract_gaps(_load_or_exit(store, contract_id)):
         term.note(console, "warn", f"{FLAG_LABEL}{escape(gap)}")
+    for line in _load_or_exit(store, contract_id).unchecked_lines():  # approving these checks approves leaving this out
+        term.note(console, "warn", f"{UNCHECKED_HEADING} {escape(line)}")
     contract = store.approve(contract_id, by)
     assert contract.approval is not None
     console.print(

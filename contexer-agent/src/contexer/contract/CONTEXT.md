@@ -10,11 +10,12 @@ The acceptance contract: a goal, its criteria and their checks, approved at a co
 | `models.py` | `Contract`, `Approval`, `Unchecked`, `Unobservable`: the hash, the approved or modified state, `slugify` |
 | `store.py` | `ContractStore` under `.contexer/contracts`: `save`, `load`, `approve`, `remove`; `ensure_contexer_dir` |
 | `history.py` | `contracts_at`, `file_at`: what a git commit holds, for the gate and the stop hook; `remote_branch` fetches a base not here |
-| `keys.py` | `unknown_keys`: the keys a contract file may hold, so a misspelt key is an error |
-| `coverage.py` | `unchecked_sentences`, `hollow_checks`, `repeated_smoke_checks`: code tests whether checks expect what the goal quotes |
+| `keys.py` | `unknown_keys`: the keys a contract file may hold |
+| `coverage.py` | `unchecked_sentences`, `hollow_checks`, `repeated_smoke_checks`: whether checks expect what the goal quotes |
+| `claims.py` | `unshown_claims`: a part of the goal no check shows ("private"); worked out, never stored |
 | `lint.py` | `check_flags`, `contract_flags`, `flagged_lines`: checks and expectations that pass whatever the code does, or cannot pass or run. Shown, never a refusal |
 | `gaps.py` | `coverage_gaps`: what the checks together leave out: undo, toggle off, two items, empty state, Cancel, edit |
-| `filters.py` | Checks no correct app passes (two that contradict, a step in a hidden item); a filter never read while on |
+| `filters.py` | Checks no correct app passes; a filter never read while on |
 | `sendback.py` | `notes`, `settle`: what goes back to the drafter once; what code keeps of it |
 | `runrecord.py` | A run's record outside the project (`~/.contexer/runs/`): the hashes a person approved and the guard's digest, which a resume checks |
 
@@ -22,7 +23,7 @@ The acceptance contract: a goal, its criteria and their checks, approved at a co
 
 - `verification/checks.py` and `verification/models.py` (the check language and criteria), shared data types.
 - The project folder; the person's name for an approval comes from `current_user`.
-- `config/user.py` for the per-user folder (`CONTEXER_HOME`) that holds the run records.
+- `config/user.py` for the per-user folder (`CONTEXER_HOME`) of the run records.
 
 ## Outputs
 
@@ -37,9 +38,9 @@ The acceptance contract: a goal, its criteria and their checks, approved at a co
 - No tool a coding agent can call approves, edits or skips a check. Do not add one here or in a caller.
 - A file a person wrote is compared with the models before it is read: an unknown key is refused, not ignored.
   Of a draft, only a target's keys are.
-- A second draft of one goal gets a numbered id; it is never written over the first. An id is a name, never a path.
-- Coverage is decided by code, not a model, and is strict: a sentence is expected only when a check cannot
-  pass unless the page shows it.
+- A second draft of one goal gets a numbered id. An id is a name, never a path.
+- Coverage is decided by code, not a model, and is strict: a sentence is expected only when a check
+  cannot pass without it.
 - What is in the project can be rewritten by the agent's code. A resume trusts a run's approval only as far as
   the record outside the project agrees; a test points `CONTEXER_HOME` at its `tmp_path`.
 
@@ -47,5 +48,5 @@ The acceptance contract: a goal, its criteria and their checks, approved at a co
 
 `tests/test_contract_store.py`, `tests/test_contract_files.py`, `tests/test_resume_record.py`, `tests/test_hollow_checks.py`,
 `tests/test_hollow_false_positives.py`, `tests/test_intent_goal_coverage.py`, `tests/test_check_lint.py`,
-`tests/test_coverage_gaps.py`, `tests/test_edit_and_item_gaps.py`, `tests/test_contradictory_checks.py`.
+`tests/test_coverage_gaps.py`, `tests/test_edit_and_item_gaps.py`, `tests/test_unshown_claims.py`, `tests/test_contradictory_checks.py`.
 Reference: `docs/architecture.md` (Contract).

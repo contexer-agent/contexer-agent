@@ -1523,6 +1523,25 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   only") makes the match. A filter over the data the app starts with is
   still left alone. The field of an edit that was opened after the check
   typed into it is not a read-back (`lint.py`): the app filled it.
+- **A claim of the goal no check can show is named**
+  (#327, `contract/claims.py: unshown_claims`). A live run's "private
+  note" was kept under one `localStorage` key for every user of the
+  browser, and the run ended Succeeded: each check runs as one user. Code
+  reads the goal for words that say who may see something (`private`,
+  `only me`, `only the owner can see`, `nobody else can see`, `hidden from
+  other users`, `my own` where it is seen, listed or kept, `their own` of
+  users, `per user`). Not `my` alone, nor `add my own tags`, a private key
+  or method, a name in quotes, or `orders per user` as a number. A claim
+  is shown by a check that types something, signs out, signs in again and
+  expects it gone. Otherwise that part of the goal, in its own words, is
+  one more line under "Stated in the goal, checked by nothing"
+  (`Contract.unchecked_lines`): at approval, in `contexer contract
+  approve`, the issue comment and the pull request, and by name in the
+  last line of a run that succeeded. It is worked out from the goal and
+  the checks each time and is not in the contract file, so no approval
+  changes. It is not sent back to the drafting model, which has no second
+  account to write the check with. `KINDS` holds one entry for each sort
+  of claim: its words, what check shows it, and why the others do not.
 - **Checks no correct app can pass, and a filter nothing reads, are
   flagged** (#312, `contract/filters.py`). Seen in three live drafts in
   a row; in one the repair loop changed a correct filter until the
@@ -1745,7 +1764,9 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   - the Reviewer agent, when a model is configured: `read_file`, `grep`
     and `list_changed_files`, all read-only. Its notes must name a file
     the diff touches, are capped at 20 notes, and repeat nothing the
-    scan found. Once its calls have carried
+    scan found. It is given the parts of the goal no check covers
+    (`Contract.unchecked_lines` and `unobservable_lines`, quoted as data)
+    and told to read the code for each (#327). Once its calls have carried
     `REVIEWER_HAND_IN_TOKENS` (60,000) its next call offers only
     `submit`, as at its step cap; its prompt, like the Planner's, says
     to ask for the reads it already knows it needs in one reply.
@@ -3886,8 +3907,8 @@ raises is recorded as `error` and the benchmark goes on. Results:
 
 **Reviewer suite** (`bench/reviewer.py`, `contexer bench --suite reviewer
 --agent scan|reviewer`): `bench/reviewer/<case>/` has `before/`, `after/`
-and `case.json`. Twelve cases have one planted issue (its file, the
-categories a note may carry, whether a scan can see it); twelve are clean
+and `case.json`. Thirteen cases have one planted issue (its file, the
+categories a note may carry, whether a scan can see it); thirteen are clean
 changes, some written to look suspicious. A planted issue is **flagged**
 when a note points at its file with a fitting category; the wording is not
 judged. A **false high** is a high-severity note on a clean diff. `scan`
