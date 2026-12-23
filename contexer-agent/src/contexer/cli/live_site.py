@@ -134,8 +134,9 @@ def unapproved_refusal(url: str | None, allow_remote: bool, contracts: Sequence[
     named = ", ".join(f"{c.id} ({c.status})" for c in waiting)
     return (
         f"Not started: {host} is not on this machine or a private network, and not every contract is approved as it is now: "
-        f"{named}. Its steps would click, type and submit there for real. Next: read it, then "
-        f"`contexer contract approve {waiting[0].id}`; or add --allow-remote if this is a site you may test freely."
+        f"{named}. Its steps would click, type and submit there for real. Next: read it, "
+        f"approve it with `contexer contract approve {waiting[0].id}` and commit the file. Or, at a terminal and on a site you "
+        "may test freely, add --allow-remote."
     )
 
 

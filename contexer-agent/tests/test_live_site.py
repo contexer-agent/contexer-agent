@@ -172,7 +172,8 @@ def test_a_contract_not_approved_as_it_is_now_is_refused_by_name(project: Path, 
     code, out = _call(project, *command, "--url", LIVE)
     assert code == 2 and reached.opened == [], out
     assert "heading" in out and status in out and "shop.example.com" in out and "--allow-remote" in out
-    assert "contract approve" in out and "hunter2" not in out
+    assert "contract approve heading" in out and "commit" in out and "hunter2" not in out
+    assert out.index("contract approve") < out.index("--allow-remote")  # the gate in CI has no such flag to add
 
 
 @REPLAYS
