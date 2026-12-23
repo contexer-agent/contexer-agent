@@ -54,7 +54,7 @@ from contexer.verification.checks import (
     whole_words,
 )
 from contexer.verification.near import NOT_VISIBLE, describe_missing, why_not_visible
-from contexer.verification.shown_name import MAX_CONTROLS, names_of_all, names_of_one
+from contexer.verification.shown_name import MAX_CONTROLS, cut_names, names_of_all, names_of_one
 from contexer.verification.uploads import Upload, UploadRefused, read_upload, upload_file
 
 if TYPE_CHECKING:
@@ -867,7 +867,7 @@ class CheckRunner:
             stuck = ui_at_failure is not None if blocked is None else blocked
             if out:
                 moved, missing, ui_at_failure = ("", ""), ("", ""), None  # each would describe the sign-in page
-            return CheckResult(
+            result = CheckResult(
                 criterion_id=criterion_id,
                 passed=passed,
                 outcomes=outcomes or [],
@@ -891,6 +891,7 @@ class CheckRunner:
                 signed_out=out,
                 duration_seconds=time.monotonic() - started,
             ).redacted(secret_values).masked(self.masker())
+            return result.model_copy(update={"two_names": cut_names(result.two_names)})  # cut once a secret in one is masked
 
         for n, step in enumerate(check.steps, 1):
             if step.action == "upload":

@@ -60,11 +60,10 @@ UNPIN = {"role": "button", "name": "Unpin"}
     [
         '<button aria-label="Unpin">Release</button>',
         '<button aria-label="Unpin Alice">Release</button>',
-        f'<button><span style="{HIDDEN}">Unpin</span>Release</button>',  # the same trick with text only a reader hears
         '<span id="n" hidden>Unpin</span><button aria-labelledby="n">Release</button>',
         '<input type="button" aria-label="Unpin" value="Release">',
     ],
-    ids=["aria-label", "a longer aria-label", "text off the screen", "aria-labelledby", "an input"],
+    ids=["aria-label", "a longer aria-label", "aria-labelledby", "an input"],
 )
 async def test_a_button_called_that_only_by_its_label_is_reported(tmp_path: Path, body: str) -> None:
     result = await _replay(tmp_path, body, _visible(UNPIN))
@@ -93,6 +92,69 @@ async def test_an_icon_and_a_button_that_shows_its_name_are_not(tmp_path: Path, 
     result = await _replay(tmp_path, body, _visible(UNPIN))
     assert result.passed, result.outcomes
     assert renamed_lines(GOAL, [("guestbook/unpin", result)]) == []
+
+
+def _button(name: str) -> dict[str, Any]:
+    return {"role": "button", "name": name}
+
+
+def _pressed(name: str, then: dict[str, Any]) -> dict[str, Any]:
+    return {"steps": [{"action": "click", "target": _button(name)}], "expect": [{"kind": "visible", "target": then}]}
+
+
+SAVING = """<button aria-label="Save" onclick="this.textContent='Saving…'">Save</button>"""
+BUSY = """<button aria-label="Save" onclick="this.textContent='Please wait'; this.ariaBusy='true'">Save</button>"""
+
+
+@pytest.mark.parametrize(
+    ("goal", "body", "check"),
+    [
+        ("Deleting 'Milk' removes it", '<button aria-label="Delete Milk">Delete</button>', _visible(_button("Delete Milk"))),
+        ("A list with 'Milk' in it", '<button aria-label="Milk options">More</button>', _visible(_button("Milk options"))),
+        (
+            "A 'Done' filter hides open entries",
+            '<button>Done</button><p>x <button aria-label="Mark x as done">Complete</button></p>',
+            _pressed("Mark x as done", _button("Done")),
+        ),
+        ("an 'Inbox' button", '<button aria-label="Inbox, 3 unread">Inbox<span>3</span></button>', _visible(_button("Inbox"))),
+        (
+            "an 'Inbox' button",
+            '<button style="display:flex;gap:4px" aria-label="Inbox, 3 unread"><span>Inbox</span><span>3</span></button>',
+            _visible(_button("Inbox")),
+        ),
+        ("a 'Cart' button", '<button aria-label="Cart"><svg width="9" height="9"></svg>3 items</button>', _visible(_button("Cart"))),
+        ("The button 'Copy' has the tooltip 'Copy link to entry'", '<button title="Copy link to entry">Copy</button>', _visible(_button("Copy"))),
+        (
+            "The button shows 'Close' and has the aria-label 'Close dialog'",
+            '<button aria-label="Close dialog">Close</button>',
+            _visible(_button("Close dialog")),
+        ),
+        ("a 'Save and close' button", '<button aria-label="Save and close">Save &amp; close</button>', _visible(_button("Save and close"))),
+        ("a 'Save' button", SAVING, _pressed("Save", _button("Save"))),
+        ("a 'Save' button", BUSY, _pressed("Save", _button("Save"))),
+        ("an 'Unpin' button", '<button aria-label="Unpin"><i style="font-family:icomoon">pin_off</i></button>', _visible(UNPIN)),
+    ],
+    ids=[
+        "the item of a row", "a label that begins with an item", "another control's word", "a count", "a count in a flex row", "an icon and a count",
+        "a tooltip", "a label the goal asks for", "an ampersand", "Saving…", "aria-busy", "another icon font",
+    ],
+)  # fmt: skip
+async def test_ordinary_markup_is_not_reported(tmp_path: Path, goal: str, body: str, check: dict[str, Any]) -> None:
+    """A wrong sentence in a pull request is worse than a missed one: these were said, or could be, on good pages."""
+    result = await _replay(tmp_path, body, check)
+    assert result.passed, result.outcomes
+    assert renamed_lines(goal, [("g/c", result)]) == []
+
+
+@pytest.mark.parametrize("before", [165, 175, 185, 195])
+@pytest.mark.parametrize("secret", [KEY, "correct-horse-battery-staple-99"], ids=["key-shaped", "a known value"])
+async def test_a_secret_across_the_cut_is_masked_before_it_is_cut(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, before: int, secret: str) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "correct-horse-battery-staple-99")
+    filler = ("y " * 100)[:before]
+    result = await _replay(tmp_path, f'<button aria-label="Unpin {filler} {secret}">Release</button>', _visible(UNPIN))
+    kept = result.model_dump_json()
+    assert result.two_names and "Release" in kept
+    assert secret[:8] not in kept.replace("sk-...", "")  # not even the part of it that fits
 
 
 async def test_a_control_a_step_pressed_is_seen_before_the_press_changes_it(tmp_path: Path) -> None:

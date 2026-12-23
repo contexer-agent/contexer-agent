@@ -8,13 +8,13 @@ Replays checks in a real browser and holds the check language. Group: Proof
 | File | What it holds |
 | --- | --- |
 | `checks.py` | The closed check language: `Locator`, `Step`, `Expectation`, `Check`, `CheckResult`, `${NAME}` |
-| `models.py` | `AcceptanceCriterion`, `GoalAnalysis`, `CriterionResult`, `VerificationResult`, `format_contract` |
+| `models.py` | `AcceptanceCriterion`, `CriterionResult`, `VerificationResult`, `format_contract` |
 | `runner.py` | `CheckRunner`: runs a check in a fresh Chromium context |
 | `verifier.py` | `Verifier`: runs one goal's criteria, judges those with no check |
-| `near.py` | `describe_missing`: the closest elements to a target not found; `why_not_visible` |
+| `near.py` | The closest elements to a target not found; `why_not_visible` |
 | `shown_name.py` | A control the goal quotes, under other words |
 | `access.py` | The access probe: signed-in `GET`s asked again with no session |
-| `routes.py` | `[checks.routes]`: `load_routes`, `install_routes` answer browser requests from fixture files |
+| `routes.py` | `[checks.routes]`: browser requests answered from fixture files |
 | `uploads.py` | The file an `upload` step may set |
 
 ## Inputs
@@ -24,13 +24,13 @@ Replays checks in a real browser and holds the check language. Group: Proof
 
 ## Outputs
 
-- `gate/`, `browser/`, `graph/`, `crew/` and `cli/` call `CheckRunner`. `contract/`, `intent/`, `skills/`,
-  `evidence/` and `config/project.py` import `checks.py` and `models.py` as shared data types (allowed upward).
+- `gate/`, `browser/`, `graph/`, `crew/` and `cli/` call `CheckRunner`. Lower packages import `checks.py` and
+  `models.py` as shared data types (allowed upward).
 - A run gives `CheckResult` rows: what each expectation saw, a screenshot, the page text.
 
 ## Rules
 
-- The vocabulary is closed. A step or expectation outside it fails validation; never half-run.
+- The vocabulary is closed: a step or expectation outside it fails validation; never half-run.
 - A verdict comes from the running app. A step that could not run is "not found", never "broken".
 - A replay the app's 429s or a lost session stopped is made once more (a wait or sign-in). Stopped again:
   unverified, or failed when the check had failed before that (#295).
@@ -38,7 +38,7 @@ Replays checks in a real browser and holds the check language. Group: Proof
   allowed (`allow_secret_names`) before a check may use it.
 - A result is masked where it is made (`CheckRunner.masker`): the `[auth]` values in `secrets`, the known keys,
   key-shaped text.
-- What `near.py` and `shown_name.py` read from a page is data: short lines, no field's value, masked.
+- What `near.py` and `shown_name.py` read from a page is data: short, masked, no field's value.
 - A trace keeps typed values, cookies and request bodies, so a signed-in check or one that types a `${NAME}`
   value is traced only with `--trace on`.
 - An `upload` value is a path inside the project and nothing else, whoever wrote the check: never a secret

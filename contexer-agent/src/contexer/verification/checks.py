@@ -729,6 +729,8 @@ class TwoNames(BaseModel):
 
     label: str
     shown: str
+    # `shown` with a space between the pieces of its markup, where that differs: "Inbox 3" for `Inbox<b>3</b>`.
+    spaced: str = ""
 
 
 class CheckResult(BaseModel):
@@ -971,7 +973,7 @@ class CheckResult(BaseModel):
                 "signed_out": mask(self.signed_out),
                 "second_replay_stopped": mask(self.second_replay_stopped),
                 "near": mask(self.near),
-                "two_names": [TwoNames(label=mask(t.label), shown=mask(t.shown)) for t in self.two_names],
+                "two_names": [TwoNames(label=mask(t.label), shown=mask(t.shown), spaced=mask(t.spaced)) for t in self.two_names],
                 "outcomes": [
                     o.model_copy(update={"actual": mask(o.actual), "description": mask(o.description)}) for o in self.outcomes
                 ],

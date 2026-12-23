@@ -7,10 +7,19 @@ The replay reads the two names of each control a check uses, at the moment it us
 only then is the page there to be read; it does not know the goal. The comparison with the goal is made here,
 where the result is put into words. It is a line for a person: no verdict, score or repair reads it.
 
-Not such a case: a control with no words to see (an icon, an emoji, one letter, the text of an icon font), and
-one whose visible words are in the goal's quote, whatever its label adds ("Unpin Alice" on "Unpin").
+A wrong sentence in a pull request is worse than a missed one, so in doubt nothing is said. Not such a case:
 
-Both names are text from the page, so they are data: one line, cut, and masked with the rest of the result.
+* a control with no words to see: an icon, an emoji, one letter, the text of an icon font, a count;
+* one whose label holds the words a person sees ("Delete Milk" on "Delete"): the label adds to them;
+* one whose visible words begin as the goal's do ("Saving…" for 'Save'), or that is busy;
+* a quote that is not the label or its beginning, or only its beginning where the goal does not use it for a
+  control: 'Milk' is an item, not the button "Milk options".
+
+So a label written to hold both words ("Unpin Release" on "Release") is missed. A `title` is not looked at: a
+tooltip beside visible text is no other name.
+
+Both names are text from the page, so they are data. They are kept whole until the result is masked, then cut to
+one line (``cut_names``): a masker knows a secret only whole.
 """
 
 from __future__ import annotations
@@ -37,6 +46,9 @@ _KEPT_CHARS = 200
 # Seconds the read of an expectation's controls may take: a page that stops answering must not hold a check for a remark.
 _READ_SECONDS = 2.0
 
+# A label longer than this names nothing, and is not read: it cannot be cut before it is masked.
+_LONGEST_LABEL = 2000
+
 # One element: what its label says and what a person can read on it; null for anything that is not a control a
 # person reads (a field, a list, a card with a long text). Text that is there for a screen reader only (clipped to a
 # pixel, transparent, not drawn) and the ligatures of an icon font are not something a person reads. A typed value
@@ -46,7 +58,7 @@ _NAMES_JS = """(el) => {
   const control = 'button, a[href], summary, input[type="button"], input[type="submit"], input[type="reset"],'
     + '[role="button"], [role="link"], [role="tab"], [role="switch"], [role="option"],'
     + '[role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]';
-  if (!el.matches(control) || el.getClientRects().length === 0) return null;
+  if (!el.matches(control) || el.getClientRects().length === 0 || el.closest('[aria-busy="true"]')) return null;
   const unseen = (node) => {
     const range = document.createRange();
     range.selectNodeContents(node);
@@ -54,7 +66,7 @@ _NAMES_JS = """(el) => {
     for (let n = node.parentElement; n; n = n.parentElement) {
       const style = getComputedStyle(n);
       if (style.visibility !== "visible" || style.opacity === "0") return true;
-      if (/material (icons|symbols)/i.test(style.fontFamily)) return true;
+      if (/icon|icomoon|material symbols|awesome|glyph/i.test(style.fontFamily.split(",")[0])) return true;
       const box = n.getBoundingClientRect();
       if (style.overflowX !== "visible" && (box.width <= 1 || box.height <= 1)) return true;
       if (/^inset\\((50|100)%/.test(style.clipPath)) return true;
@@ -74,10 +86,10 @@ _NAMES_JS = """(el) => {
   const shown = flat(caption !== null ? caption : seen.length === texts.length ? el.innerText : seen.join(" "));
   const by = (el.getAttribute("aria-labelledby") || "").split(/\\s+/).filter(Boolean)
     .map((id) => document.getElementById(id)).filter(Boolean).map((n) => n.textContent).join(" ");
-  const label = flat(by || el.getAttribute("aria-label") || (seen.length < texts.length ? texts.join(" ") : "")
-    || el.getAttribute("title"));
-  return label && shown && shown.length <= 200 ? { label, shown } : null;
-}"""
+  const label = flat(by || el.getAttribute("aria-label") || (seen.length < texts.length ? texts.join(" ") : ""));
+  const spaced = caption !== null ? shown : flat(seen.join(" "));
+  return label && shown && shown.length <= 200 && label.length <= LONGEST ? { label, shown, spaced } : null;
+}""".replace("LONGEST", str(_LONGEST_LABEL))
 
 
 async def names_of_one(target: PWLocator, timeout: float) -> list[TwoNames]:
@@ -110,18 +122,29 @@ async def names_of_all(looked_up: Awaitable[PWLocator]) -> list[TwoNames]:
 
 
 def _apart(read: Iterable[Any]) -> list[TwoNames]:
-    """The controls whose visible words leave out something their label says; the comparison is made before anything is cut."""
+    """The controls whose visible words and label do not hold one another, whole: nothing is cut before it is masked."""
     out: list[TwoNames] = []
     for names in read:
         if not isinstance(names, Mapping):
             continue
         label, shown = _text(names.get("label")), _text(names.get("shown"))
-        if sum(ch.isalpha() for ch in shown) < 2 or _holds(shown, label):
+        spaced = _text(names.get("spaced")) or shown
+        if sum(ch.isalpha() for ch in shown) < 2 or any(word.isdecimal() for word in _words(spaced).split()):
             continue
-        two = TwoNames(label=_one_line(label, _KEPT_CHARS), shown=_one_line(shown, _KEPT_CHARS))
+        if any(_holds(seen, label) or _holds(label, seen) for seen in (shown, spaced)):
+            continue
+        two = TwoNames(label=label, shown=shown, spaced=spaced if spaced != shown else "")
         if two not in out:
             out.append(two)
     return out[:MAX_CONTROLS]
+
+
+def cut_names(names: Iterable[TwoNames]) -> list[TwoNames]:
+    """``names`` as one short line each. For names that are masked already."""
+    return [
+        TwoNames(label=_one_line(n.label, _KEPT_CHARS), shown=_one_line(n.shown, _KEPT_CHARS), spaced=_one_line(n.spaced, _KEPT_CHARS))
+        for n in names
+    ]
 
 
 # What a goal puts in quotes. A straight single quote inside a word is an apostrophe (don't, Alice's).
@@ -132,6 +155,33 @@ def quoted_names(goal: str) -> list[str]:
     """The words a goal puts in quotes, once each, in its order; a quote with no letter in it (``'×'``) names nothing."""
     found = (next(part for part in match.groups() if part is not None).strip() for match in _QUOTED.finditer(goal))
     return list(dict.fromkeys(name for name in found if any(ch.isalpha() for ch in name)))
+
+
+# The goal uses a quote for a control: "an 'Unpin' button", "the button 'Copy'", "click 'Undo'".
+_CONTROL = r"(?:button|link|tab|menu|option|filter|toggle|switch|control)s?"
+_CONTROL_AFTER = re.compile(rf"\W?\s*(?:\w+\s+)?{_CONTROL}\b", re.IGNORECASE)
+_CONTROL_BEFORE = re.compile(rf"\b(?:{_CONTROL}|(?:click|press|tap)(?:s|ed|ing)?)\s+(?:\w+\s+)?\W?$", re.IGNORECASE)
+
+
+def _for_a_control(goal: str, name: str) -> bool:
+    return any(
+        _CONTROL_AFTER.match(goal, match.end()) or _CONTROL_BEFORE.search(goal[: match.start()])
+        for match in _QUOTED.finditer(goal)
+        if name in (part.strip() for part in match.groups() if part is not None)
+    )
+
+
+def _is_the_label(goal: str, name: str, label: str) -> bool:
+    """Whether the goal's quote is this label, or its beginning where the goal uses the quote for a control."""
+    quoted, said = _words(name), _words(label)
+    return said == quoted or (said.startswith(f"{quoted} ") and _for_a_control(goal, name))
+
+
+def _same_start(name: str, shown: str) -> bool:
+    """Whether the visible words are the goal's in another form: "Saving…" and "Saved" for "Save", "Info" for "Information"."""
+    first, seen = _words(name).split()[0], (_words(shown).split() or [""])[0]
+    stem = first[:-1] if first.endswith("e") else first
+    return len(stem) >= 3 and seen.startswith(stem) or len(seen) >= 3 and first.startswith(seen)
 
 
 def renamed_lines(goal: str, results: Iterable[tuple[str, CheckResult]]) -> list[str]:
@@ -145,7 +195,11 @@ def renamed_lines(goal: str, results: Iterable[tuple[str, CheckResult]]) -> list
     for label, result in results:
         for two in result.two_names:
             for name in quoted:
-                if _holds(two.label, name) and not _holds(two.shown, name):
+                if (
+                    _is_the_label(goal, name, two.label)
+                    and not _same_start(name, two.shown)
+                    and not any(_holds(seen, name) for seen in (two.shown, two.spaced))
+                ):
                     checks = used.setdefault((name, _one_line(two.shown, MAX_NAME_CHARS)), [])
                     if label not in checks:
                         checks.append(label)

@@ -445,15 +445,19 @@ before and after at 120 characters each.
   link, tab, menu item, switch or option a check acts on or finds,
   because only then is the page there; it does not know the goal.
   `renamed_lines` then compares them with the words the goal puts in
-  quotes, as whole words: a line is said when the label holds them and
-  the visible text does not. Text clipped to a pixel, transparent or
-  not drawn is not visible text. An icon is not such a case (no visible
-  text, fewer than two letters, or a Material icon font), nor is a
-  label that adds to the text ("Unpin Alice" on "Unpin"). The line is a
+  quotes, as whole words: a line is said when the quote is the label, or
+  the label's beginning where the goal uses the quote for a control ("an
+  'Unpin' button"), and the visible text does not hold it. Text clipped to
+  a pixel, transparent or not drawn is not visible text. In doubt nothing
+  is said: an icon (no visible text, fewer than two letters, an icon
+  font), a count, a label that holds the visible words ("Delete Milk" on
+  "Delete"), the goal's word in another form ("Saving…"), a busy control
+  and a `title` are not such a case. The line is a
   caveat of the gate's decision (`gate/decision.py: renamed_controls`)
   and of a run, or part of the reason of a run that did not succeed. It
   is a report and changes no verdict: a team may mean it. Both names are
-  text from the page: one line, cut, masked. What it cannot see: a
+  text from the page: masked, then one line, cut. What it cannot see: a
+  label written to hold both words ("Unpin Release" on "Release"), a
   control no check uses, a goal that names the control without quotes,
   text hidden by its colour or behind another element, and other icon
   fonts that draw words.
