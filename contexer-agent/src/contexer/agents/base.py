@@ -262,6 +262,7 @@ class CodingAgentAdapter(ABC):
         budget_usd: float | None = None,
         on_progress: ProgressFn | None = None,
         silence_timeout: float = 0.0,
+        call_timeout: float = 0.0,
     ) -> AgentTurn:
         """Run ``prompt``; continue ``session_id`` if given, else start fresh.
 
@@ -269,6 +270,8 @@ class CodingAgentAdapter(ABC):
         agent sends nothing at all: after that many seconds with no sign of it the turn may be ended early,
         with an error that names the model and the time (0: never). An adapter acts on it only where it can
         tell a silent model from an agent inside a long command; one that cannot leaves the turn to ``timeout``.
+        ``call_timeout`` is the seconds one tool call may run when it names no timeout of its own (0: tool calls
+        are not timed). An adapter acts on it only where it sees a call begin and end and what it asked for.
         """
 
     def describe(self) -> str:

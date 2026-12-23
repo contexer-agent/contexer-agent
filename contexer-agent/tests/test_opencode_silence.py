@@ -5,13 +5,17 @@ the run ended "Execution timed out after 900.0 seconds" with no word about the m
 once the session has gained nothing for ``[agent] silence_timeout`` seconds, and the error names the model,
 the time, and what the server said when it said something (a rate limit, a refused key).
 
-An agent inside a command it announced, and a model that has begun to answer, are not silent.
+An agent inside a command it announced, and a model that has begun to answer, are not silent. A command that
+runs well past the timeout it was started with is ended all the same (#324): seen on 2026-12-23, a `find /`
+given 60 seconds ran for 700, until the turn's own limit.
 """
 
 from __future__ import annotations
 
 import asyncio
 import re
+import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -29,6 +33,7 @@ from contexer.opencode.models import (
     OpenCodePart,
     OpenCodeSessionStatus,
 )
+from contexer.procutil import spawn_tree
 
 pytestmark = pytest.mark.anyio
 
@@ -50,7 +55,7 @@ def _part(part_id: str, kind: str, **fields: Any) -> OpenCodePart:
     return OpenCodePart.model_validate({"id": part_id, "type": kind, **fields})
 
 
-def _tool(part_id: str, tool: str, status: str, **params: str) -> OpenCodePart:
+def _tool(part_id: str, tool: str, status: str, **params: Any) -> OpenCodePart:
     return _part(part_id, "tool", callID=f"call_{part_id}", tool=tool, state={"status": status, "input": params})
 
 
@@ -223,3 +228,98 @@ async def test_a_watcher_is_not_told_twice_what_was_said_before_the_silence(tmp_
         _agent(server).run_turn(tmp_path, "Add delete buttons", timeout=60, silence_timeout=0.3, on_progress=TurnWatcher(seen.append)), 10
     )
     assert [p for p in seen if p.kind == "message"] == [Progress("message", "I'll look at the list first.")]
+
+
+# -- a command that does not end (#324) ----------------------------------------------------------------
+
+FIND = 'find / -name "cockatiel*" -not -path "*/node_modules/*" 2>/dev/null | head'
+
+
+def _running(seconds: float, *parts: OpenCodePart) -> Any:
+    """A turn that begins ``parts`` and is inside them for ``seconds``; what ran is then over."""
+
+    async def turn(server: _Server) -> None:
+        server.parts.extend(parts)
+        await asyncio.sleep(seconds)
+
+    return turn
+
+
+async def test_a_command_well_past_the_timeout_it_asked_for_ends_the_turn_and_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(module, "CALL_GRACE", 0.5)
+    edit = _tool("c0", "edit", "completed", filePath=str(tmp_path / "app.js"))
+    # The shape OpenCode 1.4.3 stores: the bash tool's own `timeout`, in milliseconds, beside its command.
+    server = _Server(_running(30, edit, _tool("c1", "bash", "running", command=FIND, timeout=200, description="Look for it")))
+    turn = await asyncio.wait_for(_agent(server).run_turn(tmp_path, "Add", timeout=60, silence_timeout=0.3, call_timeout=60), 10)
+    assert turn.status == "failed" and turn.duration_seconds < 8
+    assert re.fullmatch(
+        r"OpenCode's command was still running after \d+s, past the 0s it asked for, so the turn was stopped: \"find / -name 'cockatiel.*head\"\.",
+        turn.error or "",
+    ), turn.error
+    assert "find / -name" in turn.stopped_early
+    assert server.aborted == ["ses_1"] and server.given_up
+    assert turn.files_touched == ["app.js"] and turn.tool_calls == 2  # what the turn did before it is kept
+
+
+def test_the_sentence_about_a_command_as_a_person_reads_it() -> None:
+    over = module._Overrun(FIND + "\n" + "x" * 500, 121.0, 60.0, asked=True)
+    assert over.said().startswith("command was still running after 2m 01s, past the 1m 00s it asked for")
+    assert "\n" not in over.command() and len(over.command()) <= module._MAX_COMMAND_CHARS
+    assert "past the 5m 00s a command may take ([agent] call_timeout)" in module._Overrun(FIND, 301.0, 300.0, asked=False).said()
+
+
+async def test_a_long_command_within_its_own_timeout_is_left_alone(tmp_path: Path) -> None:
+    server = _Server(_running(1.0, _tool("c1", "bash", "running", command="npm run build", timeout=600_000)))
+    turn = await _agent(server).run_turn(tmp_path, "Add", timeout=60, silence_timeout=0.3, call_timeout=0.3)
+    assert turn.status == "completed" and not server.aborted  # its own timeout is what counts, not the project's
+
+
+@pytest.mark.parametrize("asked", [None, 0, -1, "soon", True, float("nan"), float("inf")])
+async def test_a_command_with_no_usable_timeout_gets_the_projects_limit(tmp_path: Path, asked: Any) -> None:
+    given = {} if asked is None else {"timeout": asked}  # a model writes this value: nonsense is no way past the limit
+    server = _Server(_running(30, _tool("c1", "bash", "running", command="npm test", **given)))
+    turn = await asyncio.wait_for(_agent(server).run_turn(tmp_path, "Add", timeout=60, call_timeout=0.4), 10)
+    assert turn.status == "failed" and "[agent] call_timeout" in (turn.error or "") and "npm test" in (turn.error or "")
+
+
+async def test_commands_one_after_another_are_each_timed_on_their_own(tmp_path: Path) -> None:
+    async def turn(server: _Server) -> None:
+        for n in range(4):
+            server.parts.append(_tool(f"c{n}", "bash", "running", command="npm test"))
+            await asyncio.sleep(0.4)
+            server.parts[-1] = _tool(f"c{n}", "bash", "completed", command="npm test")
+
+    server = _Server(turn)
+    assert (await _agent(server).run_turn(tmp_path, "Add", timeout=60, call_timeout=1.0)).status == "completed"
+
+
+@pytest.mark.parametrize(("tool", "limit"), [("task", 0.3), ("bash", 0.0)], ids=["a sub-agent", "a limit of zero"])
+async def test_what_the_limit_is_not_for(tmp_path: Path, tool: str, limit: float) -> None:
+    server = _Server(_running(1.0, _tool("c1", tool, "running", command="x")))
+    assert (await _agent(server).run_turn(tmp_path, "Add", timeout=60, call_timeout=limit)).status == "completed"
+
+
+async def test_the_commands_process_is_ended_with_the_turn_and_the_next_turn_starts_a_server(tmp_path: Path) -> None:
+    beat = tmp_path / "beat.txt"
+    child = f"import time\nwhile True:\n    open({str(beat)!r}, 'a').write('x')\n    time.sleep(0.05)\n"
+    parent = f"import subprocess, sys, time\nsubprocess.Popen([sys.executable, '-c', {child!r}])\ntime.sleep(120)\n"
+    tree = spawn_tree([sys.executable, "-c", parent], tmp_path)  # a server, and a command its abort does not end
+    try:
+        until = time.monotonic() + 30
+        while not beat.exists() and time.monotonic() < until:
+            await asyncio.sleep(0.05)
+        assert beat.exists()
+        server = _Server(_running(30, _tool("c1", "bash", "running", command=FIND)))
+        agent = _agent(server)
+        agent._server, agent._adapter = tree, server  # type: ignore[assignment]
+        turn = await asyncio.wait_for(agent.run_turn(tmp_path, "Add", timeout=60, call_timeout=0.3), 25)
+        assert turn.status == "failed" and server.aborted == ["ses_1"]
+        assert tree.poll() is not None
+        size = beat.stat().st_size
+        await asyncio.sleep(0.5)
+        assert beat.stat().st_size == size  # nothing writes into the project while the checks run
+        assert agent._server is None and agent._adapter is None  # the next turn does not talk to a server that is gone
+    finally:
+        tree.kill(grace=2)

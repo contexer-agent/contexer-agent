@@ -48,19 +48,19 @@ def test_a_run_hands_the_projects_limit_to_the_coding_agent_with_every_turn(tmp_
     original = ScriptedAgent.run_turn
 
     async def noting(self: ScriptedAgent, workdir: Path, prompt: str, **kwargs: Any) -> AgentTurn:
-        given.append((kwargs.get("timeout"), kwargs.get("silence_timeout")))
+        given.append((kwargs.get("timeout"), kwargs.get("silence_timeout"), kwargs.get("call_timeout")))
         return await original(self, workdir, prompt, **kwargs)
 
     monkeypatch.setattr(ScriptedAgent, "run_turn", noting)
     project = copy_todo(tmp_path)
-    (project / "contexer.toml").write_text("[agent]\nturn_timeout = 420\nsilence_timeout = 75\n", encoding="utf-8")
+    (project / "contexer.toml").write_text("[agent]\nturn_timeout = 420\nsilence_timeout = 75\ncall_timeout = 45\n", encoding="utf-8")
     turns = tmp_path / "turns.json"
     turns.write_text(json.dumps([{"app.js": GOOD_JS + "// tidied\n"}]), encoding="utf-8")
     result = CliRunner().invoke(
         cli, ["run", "--dir", str(project), "--agent", "scripted", "--model", str(turns), "--contract", CONTRACT_ID, "--plain", "--no-review"]
     )
     assert result.exit_code == 0, result.output
-    assert given == [(420, 75)]
+    assert given == [(420, 75, 45)]
 
 
 @pytest.mark.anyio
@@ -79,3 +79,29 @@ async def test_a_turn_that_was_stopped_for_silence_ends_the_run_with_the_turns_o
     done = next(e for e in seen if e.kind == "agent-done")
     assert done.data["status"] == "failed" and SILENT in done.message
     assert len(outcome.attempts) == 1  # no repair turn is spent on a model that does not answer
+
+
+def test_a_command_with_no_timeout_of_its_own_gets_five_minutes_unless_the_project_says_otherwise(tmp_path: Path) -> None:
+    assert load_project_config(tmp_path).agent.call_timeout == 300 == RunSettings().call_timeout
+    (tmp_path / "contexer.toml").write_text("[agent]\ncall_timeout = -5\n", encoding="utf-8")
+    with pytest.raises(ProjectConfigError, match=r"\[agent\] call_timeout"):
+        load_project_config(tmp_path)
+
+
+@pytest.mark.anyio
+async def test_the_files_of_a_turn_stopped_in_a_command_are_checked_and_the_command_is_said_masked(tmp_path: Path) -> None:
+    key = "sk-" + "a1B2" * 8
+    why = f'its command was still running after 2m 01s, past the 1m 00s it asked for: "find / -name {key}"'
+
+    class _Stuck(RecordingAgent):
+        async def run_turn(self, workdir: Path, prompt: str, **kwargs: Any) -> Any:
+            turn = await super().run_turn(workdir, prompt, **kwargs)
+            return turn.model_copy(update={"status": "failed", "error": f"OpenCode: {why}", "stopped_early": why})
+
+    project = copy_todo(tmp_path)
+    outcome = await GraphController(
+        project, _Stuck([{"app.js": GOOD_JS + "// tidied\n"}]), RunSettings(review=False, plan=False), runner=fast_runner()
+    ).run(contract(project))
+    assert outcome.terminal == "succeeded", outcome.reason
+    assert any("find / -name" in line for line in outcome.caveats)
+    assert key not in outcome.model_dump_json()

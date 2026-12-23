@@ -9,11 +9,18 @@
   label, and a caveat now says what the page shows. In a run's summary and pull request, and in
   `contexer verify`; `result.json` has it per check (`two_names`). An icon button is not such a case. No verdict
   or exit code changes (#323).
+- **`[agent] call_timeout`** (300 s, 0 turns it off): how long one command of the coding agent may run when it
+  named no timeout. Acted on by OpenCode (#324).
 
 ### Fixed
 
+- **A command of OpenCode that runs past its own timeout ends the turn.** A minute after the timeout the command
+  asked for, or at `[agent] call_timeout`, the turn ends, names the command and ends its processes with
+  Contexer's OpenCode server; the files the turn changed are checked. Seen live: a `find /` given 60 s ran for
+  700. The coding agent is now told not to search the disk outside the project (#324).
 - **Every repair is told to keep what the goal asks for**, not only one with a check in doubt: also the repair a
   review asks for and a job restated after a correction. The Diagnoser may not suggest otherwise (#323).
+- A secret in a coding turn's error is masked before it is kept in `run.json`.
 
 ## 0.11.0 — 2026-12-22
 

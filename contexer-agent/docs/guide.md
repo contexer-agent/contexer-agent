@@ -816,12 +816,18 @@ is not silent.
 [agent]
 turn_timeout = 900       # seconds one turn may take, whatever the agent is doing
 silence_timeout = 240    # seconds with nothing at all from the agent; 0 turns it off
+call_timeout = 300       # seconds one command may run when it named no timeout; 0 turns the limit off
 ```
 
 Raise `silence_timeout` for a model that thinks for minutes before it
 sends anything. Claude Code and Codex are not ended early (their streams
 cannot tell a model that is writing a long file from one that is gone), so
 there only `turn_timeout` ends a turn.
+
+With OpenCode, a command that is still running a minute after the timeout the
+agent gave it, or after `call_timeout` when it gave none, ends the turn. The
+run names the command, ends its processes and checks the files the turn had
+changed.
 
 **OpenCode's permission questions.** OpenCode can stop a tool call and ask
 whether it may go on (a path outside the project, the same call three

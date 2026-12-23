@@ -530,6 +530,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 budget_usd=remaining,
                 on_progress=told.watcher,
                 silence_timeout=ctx.settings.silence_timeout,
+                call_timeout=ctx.settings.call_timeout,
             )
 
         turn: AgentTurn | None = None
@@ -552,13 +553,17 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         # The turn's first and last model call, as the adapter reported them on the way (issue 241, step 5).
         # And how many of its tool calls named a path under Contexer's own records (#301): counted from what the
         # adapter reported, so it is there for every agent and for a call that was refused.
+        masker = Masker(ctx.secrets())
         turn = turn.model_copy(
             update={
+                # Both can quote a command the agent ran (#324), and are kept and shown as they are here.
+                "error": masker.text(turn.error) if turn.error else turn.error,
+                "stopped_early": masker.text(turn.stopped_early),
                 "first_call": turn.first_call or told.calls.first,
                 "last_call": turn.last_call or told.calls.last,
                 "records_read": max(turn.records_read, told.records_read),
                 # What it said that doubts a check, while it worked and at the end (#250): shown, never a verdict.
-                "doubts": turn_doubts(told.doubts, Masker(ctx.secrets()).text(turn.summary)),
+                "doubts": turn_doubts(told.doubts, masker.text(turn.summary)),
             }
         )
         if turn.records_read:
@@ -1329,13 +1334,13 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         # read: the verdict above was made without them, and stays.
         doubted = state.get("doubted") or {}
         doubts = [rule_doubt_line(doubted, succeeded=terminal == "succeeded", reason=reason), *agent_doubt_lines(attempts)]
+        # And a control the goal names that a person sees under other words, on the files that are handed over (#323).
+        doubts += renamed_controls(left.contracts) if left is not None else []
         doubts = [line for line in doubts if line] if terminal != "tampered" else []
         if terminal == "succeeded":
             caveats += doubts
         elif doubts:
             reason = f"{reason} {' '.join(doubts)}".strip()
-        # And a control the goal names that a person sees under other words, on the files that are handed over (#323).
-        doubts += renamed_controls(left.contracts) if left is not None else []
         if caveats:
             reason = f"{reason} {' '.join(caveats)}".strip()
         # The Diagnoser's last lead doubted the check: a person reads that beside the failure. It is a model's

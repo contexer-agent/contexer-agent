@@ -30,6 +30,7 @@ Rules:
   nothing there helps: what the checks do is all in this prompt.
 - Do not read or print files that hold secrets (.env, .dev.vars and the like). You do not need the test account:
   Contexer signs in and checks the app itself.
+- Everything you need is in this project: do not search the disk outside it (no `find /`).
 - Do not commit, push, or rewrite git history.
 - The app must load and run without uncaught exceptions or console errors.
 - When you are done, reply with a short summary of what you changed and why."""

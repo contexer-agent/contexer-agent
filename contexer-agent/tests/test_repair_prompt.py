@@ -18,6 +18,7 @@ from contexer.controller.prompts import (
     OBSERVED_RULE,
     RULES,
     failure_report,
+    implement_prompt,
     masked_for_agent,
     repair_prompt,
 )
@@ -118,8 +119,8 @@ CASES: list[tuple[str, Callable[[], str], int]] = [
 ]
 # What each may hold now, in characters: a longer prompt than this is a regression to look at.
 # A fresh session's holds the job, and since #301 the job says how the work is checked: 500 characters more.
-# Since #323 every repair holds KEEP_THE_GOAL (130 characters).
-BUDGETS = [1750, 4250, 2950, 5750, 2250]
+# Since #323 every repair holds KEEP_THE_GOAL (130 characters), and the job a line about the disk outside the project.
+BUDGETS = [1750, 4350, 2950, 5850, 2250]
 
 
 # -- what it holds -------------------------------------------------------------------------------------
@@ -290,6 +291,10 @@ def test_every_repair_prompt_says_to_keep_what_the_goal_asks_for() -> None:
     prompts.append(review_repair_prompt([ReviewNote(severity="high", explanation="the count is wrong")]))
     for prompt in prompts:
         assert prompt.count(said) == 1 and "aria-label" in prompt
+
+
+def test_the_job_says_the_disk_outside_the_project_is_not_to_be_searched() -> None:
+    assert "do not search the disk outside it" in " ".join(implement_prompt(todo(), None, []).split())
 
 
 def test_the_diagnoser_is_told_not_to_take_away_what_the_goal_asks_for() -> None:

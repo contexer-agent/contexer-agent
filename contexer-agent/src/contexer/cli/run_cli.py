@@ -306,6 +306,7 @@ def run(
         budget_usd=budget if budget is not None else config.agent.budget_usd,
         turn_timeout=config.agent.turn_timeout,
         silence_timeout=config.agent.silence_timeout,
+        call_timeout=config.agent.call_timeout,
         command_timeout=config.review.command_timeout,
         prove_notes=config.review.prove_notes,
         judged_policy=config.gate.judged,
