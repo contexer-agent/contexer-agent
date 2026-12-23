@@ -14,7 +14,8 @@ The model is asked; it is not trusted. What it returns is kept only as far as co
 - A check nothing was said about is never replaced, whatever comes back under its id.
 - A new check is taken only when it closes a gap. One that closes nothing is dropped; a gap that only its new
   names reveal ("Edit") does not count against it (#326). Dropped too is one that cannot pass together with a
-  check of the draft (#312: seen live, the round added exactly that).
+  check of the draft (#312: seen live, the round added exactly that). There are never more new checks than gaps
+  that were asked about and gaps the checks kept for those reveal.
 - A check no correct app can pass (``filters.py``: it acts inside an item a filter hides, or on what another
   check expects gone after the same steps) cannot be mended with the same steps. It may come back with
   others, and is taken when that leaves fewer such findings, no more flags than before, no gap that the
@@ -127,14 +128,18 @@ def settle(goal: str, drafts: Sequence[Drafted], answered: Sequence[Drafted], se
                 kept = candidate
         said_of.discard(check_id)  # the first answer for a check is the answer
     if any(not note.check_id for note in asked):
-        # Twice: a check may close a gap that only a later one of the same answer reveals.
-        for check_id, description, check in [*answered, *answered]:
-            if check_id in known or any(name == check_id for name, _d, _c in kept):
-                continue
-            candidate = [*kept, (check_id, description, check)]
-            closes = _gaps(goal, kept, seen) - _gaps(goal, candidate, seen) and _cannot_pass(goal, candidate) <= _cannot_pass(goal, kept)
-            if closes and not _flags(goal, candidate, check_id, seen):
-                kept = candidate
+        # First for the gaps that were asked about, then for those the checks kept so far reveal ("Edit"). A gap lets in
+        # one check and is then off the list, also when a later check opens it again: an answer cannot grow the draft without end.
+        asked_about = _gaps(goal, drafts, seen)
+        for first in (True, False):
+            wanted = asked_about if first else _gaps(goal, kept, seen) - asked_about
+            for check_id, description, check in answered:
+                if check_id in known or any(name == check_id for name, _d, _c in kept):
+                    continue
+                candidate = [*kept, (check_id, description, check)]
+                closes = (_gaps(goal, kept, seen) - _gaps(goal, candidate, seen)) & wanted
+                if closes and _cannot_pass(goal, candidate) <= _cannot_pass(goal, kept) and not _flags(goal, candidate, check_id, seen):
+                    kept, wanted = candidate, wanted - closes
     return kept
 
 
