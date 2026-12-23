@@ -110,11 +110,12 @@ pull request before it:
    measurement stay those of the run that measured it.
    `python -m pytest tests/test_docs_claims.py` names each guide that is
    behind, and CI fails until none is.
-3. Run the gates that need a model key
-   ([bench/README.md](contexer-agent/bench/README.md#release-gates)).
-4. When the pull request is merged and CI has passed on that commit, tag it
-   (`v` and the version) and push the tag. `.github/workflows/release.yml`
-   checks its gates and publishes.
+3. Merge the pull request, and wait until CI has passed on the merged commit.
+4. On the merged commit, before the tag, run the gates that need a model key
+   ([bench/README.md](contexer-agent/bench/README.md#release-gates)). One
+   that does not hold stops the release.
+5. Tag that commit (`v` and the version) and push the tag.
+   `.github/workflows/release.yml` checks its gates and publishes.
 
 ## Reporting security problems
 

@@ -85,3 +85,14 @@ def test_the_limits_do_not_say_the_checkers_check_stays_on_this_machine() -> Non
 def test_a_guide_that_lists_the_dollar_limit_says_which_agent_keeps_it() -> None:
     limits = (PACKAGE / "docs" / "guide.md").read_text(encoding="utf-8").split("Limits you set:", 1)[1].split("\n\n", 1)[0]
     assert "--max-usd" in limits and "Claude Code" in limits
+
+
+def test_the_guide_says_that_an_approval_by_yes_counts_on_a_live_address() -> None:
+    section = (PACKAGE / "docs" / "usage.md").read_text(encoding="utf-8").split("## Check an app that already runs", 1)[1].split("\n## ", 1)[0]
+    assert "an earlier `--yes`" in " ".join(section.split())
+
+
+def test_the_release_steps_run_the_model_gates_on_the_merged_commit_before_the_tag() -> None:
+    steps = (PACKAGE.parent / "CONTRIBUTING.md").read_text(encoding="utf-8").split("## Making a release", 1)[1].split("\n## ", 1)[0]
+    merged, gates, tag = steps.index("Merge the pull request"), steps.index("need a model key"), steps.index("push the tag")
+    assert merged < gates < tag and "merged commit" in " ".join(steps.split())

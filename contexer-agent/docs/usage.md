@@ -856,6 +856,9 @@ one the address seems to name.
 | `verify` or `replay` with a contract that is a draft or changed since its approval | Refused, naming the contract; nothing is opened |
 | `verify` or `replay` with approved contracts; `run` whose checks you approve when asked | Goes on, and says that the checks act for real |
 
+A contract that an earlier `--yes` approved counts as approved for `verify` and
+`replay`, because committed contracts are what gates a preview address.
+
 A run's review may have one check drafted from a note (`[review] prove_notes`)
 and replay it once, before anyone has read it. It runs on the address the run
 was given, which you allowed by approving that run's checks or with
@@ -886,8 +889,10 @@ git repository (`--repo-root PATH` puts it elsewhere), with
 `working-directory` set to the project's folder in it:
 
 - With a `package.json` it sets up Node and makes pnpm, yarn or bun available
-  when the lockfile or `packageManager` names it, in the project's folder or
-  the nearest one above it in the repository. Contexer installs the
+  when the lockfile or `packageManager` names it. In a folder that a workspace
+  above it lists (`workspaces` in `package.json`, `packages` in
+  `pnpm-workspace.yaml`), the workspace's own is used, and its install can
+  change files above the project folder. Contexer installs the
   packages itself, unless `[app] install = false`: then the job has a step
   for it.
 - For each `${NAME}` that `[auth]` types it writes an `env:` line that reads
