@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Security
+
+- **The merge gate no longer holds its token where the pull request's app runs.** The replay step had
+  `GITHUB_TOKEN` in the environment of the process that starts the app. The app's own environment did not have it,
+  but on Linux a process can read the environment of another one of the same user, so a pull request's code could
+  take the token and post a passing `contexer/acceptance`. `contexer init --ci` now writes two jobs: the one that
+  runs the app can only read, and a second one, which runs nothing of the project, posts the status with the new
+  `status` action. **A workflow you already have keeps working and is only partly protected**: its replay step
+  holds no token and a later step posts, but a process the app leaves running can still reach a token of that job.
+  Run `contexer init --ci` again (move the old file away first) or copy the two jobs from `docs/usage.md`. In both
+  forms the verdict is made on the machine the app ran on, so code written to deceive the gate can still falsify
+  its own result.
+- **A gate that crashed, was cancelled or never ran is posted as an error.** Before, nothing was posted, and an
+  older passing status on the same commit stayed. The gate action has a new output, `description`.
+
 ## 0.11.0 — 2026-12-22
 
 Read the Security entries first. One closes an advisory (GHSA-cvq9-cfw4-2637): checks drafted from an issue's

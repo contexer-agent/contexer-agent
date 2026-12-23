@@ -24,7 +24,7 @@ def test_init_node_project_with_ci_writes_a_valid_workflow(tmp_path: Path) -> No
     assert steps[-1]["uses"] == f"contexer-agent/contexer-agent@v{__version__}"  # the release this Contexer is, never a branch
     assert steps[-1]["with"]["working-directory"] == "apps/web"
     assert any(s.get("run") == "npm ci" for s in steps)
-    assert workflow["permissions"]["statuses"] == "write"
+    assert workflow["permissions"] == {"contents": "read"}  # the job that runs the app; "status" posts (test_gate_token.py)
 
 
 def test_init_static_site_needs_no_node_setup(tmp_path: Path) -> None:

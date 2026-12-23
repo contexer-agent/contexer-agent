@@ -13,7 +13,7 @@ gate in CI (`action.yml`) and from GitHub issues (`issue/action.yml`).
 | `contexer-agent/tests/` | The suite: real Chromium, real git, no network, no model. See its `CONTEXT.md` |
 | `contexer-agent/docs/` | Reference: `architecture.md`, `decisions/`, `data-and-limits.md`, `usage.md` |
 | `contexer-agent/bench/` | Seeded-bug benchmark apps and `RESULTS.md` |
-| `action.yml`, `issue/` | The GitHub Actions for the merge gate and the issue workflow |
+| `action.yml`, `status/`, `issue/` | The GitHub Actions for the merge gate, its commit status and the issue workflow |
 | `.github/workflows/` | CI, release and the acceptance gate on this repository |
 
 ## Read down, and stop when you have enough

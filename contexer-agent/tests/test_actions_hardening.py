@@ -83,7 +83,7 @@ def test_no_script_has_an_input_or_event_value_written_into_it(name: str) -> Non
 def test_the_action_files_still_parse_and_pass_their_inputs_as_environment() -> None:
     gate = yaml.safe_load((REPO / "action.yml").read_text(encoding="utf-8"))
     replay = next(step for step in gate["runs"]["steps"] if step.get("id") == "gate")
-    assert replay["env"]["CONTEXER_URL"] == "${{ inputs.url }}" and replay["env"]["POST_STATUS"] == "${{ inputs.post-status }}"
+    assert replay["env"]["CONTEXER_URL"] == "${{ inputs.url }}"
     assert '"$CONTEXER_URL"' in replay["run"]
     issue = yaml.safe_load((REPO / "issue" / "action.yml").read_text(encoding="utf-8"))
     for step in issue["runs"]["steps"]:

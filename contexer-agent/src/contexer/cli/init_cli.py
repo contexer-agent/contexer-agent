@@ -28,6 +28,10 @@ WORKFLOW = """\
 # In a pull request the gate also compares the contracts and contexer.toml with the base
 # branch, which it fetches itself: a change to what defines done is named and needs action.
 # (With `persist-credentials: false` in a private repository, add `fetch-depth: 0`.)
+#
+# Two jobs. "gate" runs the app, with a token that can only read. "status" holds the token that posts the
+# status and runs nothing of this repository. The result still comes from the job the app ran in, so code
+# written to deceive the gate can falsify it: review the change as well.
 name: Contexer acceptance gate
 
 on:
@@ -37,10 +41,12 @@ on:
 
 permissions:
   contents: read
-  statuses: write
 
 jobs:
   gate:
+    outputs:
+      outcome: ${{{{ steps.contexer.outputs.outcome }}}}
+      description: ${{{{ steps.contexer.outputs.description }}}}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -48,6 +54,22 @@ jobs:
 {node_setup}      - uses: contexer-agent/contexer-agent@__REF__
         with:
           working-directory: {working_directory}
+          post-status: "false"
+        id: contexer
+
+  status:
+    needs: gate
+    if: always()  # a gate that crashed or was cancelled is posted as an error
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      statuses: write
+    steps:
+      - uses: contexer-agent/contexer-agent/status@__REF__
+        with:
+          result: ${{{{ needs.gate.result }}}}
+          outcome: ${{{{ needs.gate.outputs.outcome }}}}
+          description: ${{{{ needs.gate.outputs.description }}}}
 """.replace("__REF__", ACTION_REF)
 
 NODE_SETUP = """\
