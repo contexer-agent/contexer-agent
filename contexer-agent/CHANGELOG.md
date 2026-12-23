@@ -18,7 +18,8 @@
 - **A command of OpenCode that runs past its own timeout ends the turn.** A minute after the timeout the command
   asked for, or at `[agent] call_timeout`, the turn ends, names the command and ends its processes with
   Contexer's OpenCode server; the files the turn changed are checked. When it had changed none, a repair round is
-  used to go on in the same session. Every later prompt says not to run that command again. Seen live:
+  used to go on in the same session. Every later prompt says not to run that command again in the
+  same way. Seen live:
   a `find /` given 60 s ran for 700. The coding agent is now told not to search the disk outside the project (#324).
 - **Every repair is told to keep what the goal asks for**, not only one with a check in doubt: also the repair a
   review asks for and a job restated after a correction. The Diagnoser may not suggest otherwise (#323).

@@ -828,7 +828,7 @@ With OpenCode, a command that is still running a minute after the timeout the
 agent gave it, or after `call_timeout` when it gave none, ends the turn. The
 run names the command, ends its processes and checks the files the turn had
 changed. When it had changed none, the agent goes on in a repair round and is
-told not to run that command again. With a server you started yourself
+told not to run that command again in the same way. With a server you started yourself
 (`OPENCODE_SERVER_URL`) the command may go on running, and the run says so.
 
 **OpenCode's permission questions.** OpenCode can stop a tool call and ask

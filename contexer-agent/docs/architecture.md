@@ -2264,7 +2264,8 @@ calls. `AgentTurn.usage`, and `Progress.usage` while the turn runs, hold
 `cache_read`, `cache_write`, `output` (reasoning included) and `calls` (the
 model calls they are of; null where the agent does not say). No part is
 inside another, so the four add up to `tokens`, which is what it always was.
-`usage` is null when the agent said nothing, and in a `run.json` from before
+`usage` is null when the agent said nothing, when a turn was stopped during
+its only model call (no count had arrived yet), and in a `run.json` from before
 it was recorded. The agents count differently, and each adapter brings its
 agent's count to this one:
 
@@ -2344,7 +2345,8 @@ when `turn_timeout` ends a turn inside a tool call. On macOS and Linux
 OpenCode starts a command in a process group of its own, so the groups
 below the server are listed (`ps`) before it is told to stop, and are ended too
 (`ProcessTree.ends_detached`); a process whose parent had ended already is
-not found, nor is any when Contexer is killed outright. A server the
+not found, nor is any when Contexer is killed outright. Where `ps` is
+missing (slim containers), a detached command is not ended. A server the
 person started (`OPENCODE_SERVER_URL`) is only told to abort, and the
 message says that the command may still be running.
 
@@ -2352,8 +2354,9 @@ Files the turn had changed are kept and checked. A turn that had changed
 none uses a repair round: `guard_snapshot` leads back to `coder_turn`
 (`go_on_after`), which sends the job again in the same session; with no
 round left the run ends `agent_error`. Every later prompt names the last
-three such commands once and says not to run them again
-(`stopped_commands`, `prompts.py: stopped_commands_note`).
+three such commands once and says not to run them again in the same way
+(`stopped_commands`, `prompts.py: stopped_commands_note`), quoted as
+untrusted text.
 
 Claude Code and Codex are
 left to `turn_timeout`.
