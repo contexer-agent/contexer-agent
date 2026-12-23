@@ -6,7 +6,7 @@ tested, and where it is weak. Read parts 1 to 4 to use it. Read parts 5 to 9
 to understand or change it. Part 10 is a checklist for a friend who is
 trying it for you.
 
-Written for version 0.9.2 (2026-12-06) and the fixes on `main` since, listed
+For version 0.11.0 (2026-12-22) and the fixes on `main` since, listed
 under "Unreleased" in the [changelog](../CHANGELOG.md). Every
 claim about what was measured links to where the number comes from. Where
 something has not been tried, it says so.
@@ -955,7 +955,7 @@ From [bench/RESULTS.md](../bench/RESULTS.md) and [status.md](status.md):
 
 | What | Result |
 | --- | --- |
-| Replaying hand-written checks on apps with planted bugs | 40 of 40 caught, no false failure |
+| Replaying hand-written checks on apps with planted bugs | 46 of 46 caught, no false failure (0.11.0, 2026-12-22) |
 | The Tester, from a one-line intent | 25 of 40 found; 3 of 6 on an app written afterwards |
 | A coding agent driven by Contexer (OpenCode, `gpt-5.4`) | 46 of 46 planted bugs fixed |
 | The Reviewer | 10 of 10 planted problems flagged; 1 false high-severity note on 10 clean diffs |

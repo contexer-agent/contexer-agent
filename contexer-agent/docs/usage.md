@@ -947,9 +947,10 @@ base is held until it is updated. Outside a pull request (a push to `main`,
 `contexer init --issues` adds a workflow that takes GitHub issues to proven
 pull requests:
 
-1. **Label an issue `contexer`.** Contexer drafts the checks from the issue,
-   tries each one on the app as it is, and posts them as a comment. Someone
-   with write access can edit the checks right in that comment.
+1. **Label an issue `contexer`.** Contexer reads the app as it is, drafts the
+   checks from the issue and posts them as a comment. They are not run: anyone
+   can write an issue, so no step of such a draft runs before it is approved.
+   Someone with write access can edit the checks right in that comment.
 2. **Reply `/contexer approve`.** Contexer approves the checks in your name, the
    coding agent builds it, and Contexer proves every check in Chromium,
    repairing if needed. One comment on the issue reports the run when it has

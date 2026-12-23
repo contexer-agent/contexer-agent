@@ -120,7 +120,7 @@ LeanOption = typer.Option(
     None,  # `contexer run` and `contexer issue build` take it; unset, `[agent] lean` in contexer.toml decides
 
     "--lean/--no-lean",
-    help="For this run, the coding agent goes without what its turn cannot use: MCP servers (but [agent] keep_mcp) "
+    help="For this run, the coding agent goes without what its turn cannot use: MCP servers (but \\[agent] keep_mcp) "
     "and its tools for skills, to-do lists, sub-agents and web fetching. Fewer tokens at every step. Off unless asked for.",
 )
 

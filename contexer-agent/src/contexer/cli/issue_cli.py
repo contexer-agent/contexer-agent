@@ -176,7 +176,7 @@ def draft(
             # The Intent agent writes what it understood, the checks, and its questions.
             answers = _answers(client, number)
             discussion = _discussion(console, client, number, origin)
-            with console.status("[dim]Drafting the checks from the issue, then trying them on the app as it is...[/dim]"):
+            with console.status("[dim]Drafting the checks from the issue...[/dim]"):
                 contract, preview, result = asyncio.run(
                     _draft_with_intent(project, store, issue_goal(issue), origin, contract_id, url, model, answers, discussion)
                 )

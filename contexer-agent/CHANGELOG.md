@@ -19,6 +19,11 @@
   passed from `secrets.NAME` and named in the output, never its value. The file goes to the top of the git
   repository, not to the folder `init` ran in (`--repo-root` still wins). `init` reads `contexer.toml`: it shows
   the `[app] start` command, and a file that cannot be read stops it with exit code 3.
+- **The README, the guides and the help text say what 0.11.0 does (#331).** The stop hook lets a stop through
+  after three failed tries in a row; the budget in dollars works with Claude Code only; checks drafted from an
+  issue are not run before approval; Codex has not been run against a real account. The benchmark numbers are
+  those of 0.11.0 (46 of 46, 0 of 326), each with its date and version, and the macOS runs are recorded.
+  `--help` no longer drops names in square brackets such as `[hook]` and `[agent]`.
 
 ## 0.11.0 — 2026-12-22
 
