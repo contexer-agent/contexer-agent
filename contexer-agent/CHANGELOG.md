@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Fixed
+
+- **Two goals that begin with the same words no longer share one intent (#328).** The id of an intent is the first
+  six words of its goal, and that id alone decided whose it was: a second goal with the same start was drafted from
+  the first goal's text, behaviours and checks, and its files replaced the first one's. The goal decides now. When
+  the id is another goal's, the next free one is used (`<id>-2`), as contracts do. An intent file says which goal it
+  was made for, so one whose goal you edited is still found by the goal you run. Files written by earlier versions
+  are found by their goal, or by their title when the goal was edited.
+
 ## 0.11.0 — 2026-12-22
 
 Read the Security entries first. One closes an advisory (GHSA-cvq9-cfw4-2637): checks drafted from an issue's

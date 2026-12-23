@@ -2801,6 +2801,12 @@ flowchart LR
   Markdown file a person can edit: the goal, the behaviours derived from it,
   dated corrections, and assumptions taken without asking. `as_text()` is
   what the agents read; corrections are marked as overriding the rest.
+  Its id is the first six words of the goal, numbered when another goal has
+  it, and the goal says whose it is (`IntentStore.find`, `id_for`): the
+  file's marker holds a hash of the goal it was made for (`for=`), so an
+  edited goal is still found, and a second goal with the same first words is
+  given nothing of the first (#328). A file of 0.11 or earlier has no `for=`
+  and is found by its goal or, when that was edited, by its title.
   `run_intent` gives the Intent agent the goal, the stored intent, the
   project summary and the page, and takes back behaviours, draft checks and
   questions. Code keeps these rules: a correction is written into the intent

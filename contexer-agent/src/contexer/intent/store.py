@@ -9,12 +9,16 @@ it; whatever is in the file is what the next run tests against.
 Next to it, ``<feature>.checks.json`` holds the feature's checks: drafts from
 the Intent agent, and the ones a ``contexer test`` run confirmed by replay.
 
+A feature's id is made from the first words of its goal, so two goals can want the same one: the second is
+numbered, as a contract's is. Whose file it is, the goal says (``IntentStore.find``), never the id.
+
 An ``index.md`` lists the features. Like contracts, intent files say what
 "done" means, so the tamper guard covers them while a coding agent works.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -36,6 +40,8 @@ _SECTION = re.compile(r"^##\s+(.+?)\s*$")
 _BULLET = re.compile(r"^\s*[-*]\s+(.*)$")
 _DATED = re.compile(r"^(\d{4}-\d{2}-\d{2}):\s*(.*)$")
 _MARKER = re.compile(r"<!--\s*contexer:intent\b.*?-->", re.DOTALL)
+# The marker line of a file and the goal it was made for (`goal_key`). Files of 0.11 and earlier have no `for=`.
+_MADE_FOR = re.compile(r"^<!-- contexer:intent [^\n]*\bfor=([0-9a-f]{16}) -->", re.MULTILINE)
 
 
 class IntentError(Exception):
@@ -57,6 +63,8 @@ class IntentSpec(BaseModel):
     behaviours: list[str] = Field(default_factory=list)
     corrections: list[Correction] = Field(default_factory=list)
     assumptions: list[str] = Field(default_factory=list)
+    # `goal_key` of the goal this was made for, kept when a person edits the goal in the file. '' until it is saved.
+    made_for: str = ""
 
     def with_correction(self, text: str, on: str | None = None) -> IntentSpec:
         """A copy with one more correction, dated today unless ``on`` says otherwise."""
@@ -76,11 +84,11 @@ class IntentSpec(BaseModel):
         return "\n".join(parts)
 
     def to_markdown(self) -> str:
-        title = self.goal.strip().splitlines()[0][:80] if self.goal.strip() else self.id
+        title = _title(self.goal) or self.id
         lines = [
             f"# {title}",
             "",
-            f"<!-- contexer:intent id={self.id} -->",
+            f"<!-- contexer:intent id={self.id} for={self.made_for or goal_key(self.goal)} -->",
             "",
             "What this feature should do. Edit it freely: Contexer tests against what is written here.",
             "",
@@ -105,17 +113,8 @@ class IntentSpec(BaseModel):
     @classmethod
     def from_markdown(cls, intent_id: str, text: str) -> IntentSpec:
         """Read a file a person may have edited: sections by heading, one item per bullet."""
-        sections: dict[str, list[str]] = {}
-        title, current = "", None
-        for raw in _MARKER.sub("", text).splitlines():
-            heading = _SECTION.match(raw)
-            if heading:
-                current = heading.group(1).strip().lower()
-                sections.setdefault(current, [])
-            elif current is not None:
-                sections[current].append(raw)
-            elif raw.startswith("# ") and not title:
-                title = raw[2:].strip()
+        title, sections = _parts(text)
+        made_for = _MADE_FOR.search(text)
         goal = " ".join(" ".join(sections.get("goal", [])).split()) or title
         corrections = []
         for item in _bullets(sections.get("corrections", [])):
@@ -127,6 +126,7 @@ class IntentSpec(BaseModel):
             behaviours=_bullets(sections.get("behaviours", [])),
             corrections=corrections,
             assumptions=_bullets(sections.get("assumptions", [])),
+            made_for=made_for.group(1) if made_for else "",
         )
 
 
@@ -149,7 +149,18 @@ class IntentStore:
         self.root = self.project_dir / ".contexer" / INTENT_DIR
 
     def id_for(self, goal: str) -> str:
-        return slugify(goal)
+        """The id of this goal's intent: the one it has, else the next that no other goal's files use (#328).
+
+        Checks whose intent file is gone keep their id taken too: nothing says which goal they were written for.
+        """
+        found = self.find(goal)
+        if found is not None:
+            return found.id
+        base = slugify(goal)
+        candidate, n = base, 2
+        while self.exists(candidate) or self.checks_path(candidate).is_file():
+            candidate, n = f"{base}-{n}", n + 1
+        return candidate
 
     def path_for(self, intent_id: str) -> Path:
         return self.root / f"{intent_id}.md"
@@ -176,9 +187,17 @@ class IntentStore:
         return self._read(path)
 
     def find(self, goal: str) -> IntentSpec | None:
-        """The stored intent for this goal, if a run already wrote one."""
-        intent_id = self.id_for(goal)
-        return self.load(intent_id) if self.exists(intent_id) else None
+        """The stored intent for this goal, if a run already wrote one. Another goal's is never returned (#328).
+
+        Only the files whose id this goal could have are read: the words of the goal, numbered or not.
+        """
+        numbered = re.compile(rf"{re.escape(slugify(goal))}(?:-(\d+))?")
+        named = [(int(match.group(1) or 1), path) for path in self._files() if (match := numbered.fullmatch(path.stem))]
+        for _, path in sorted(named):
+            spec = self._read(path)
+            if _is_of(spec, path, goal):
+                return spec.model_copy(update={"made_for": spec.made_for or goal_key(goal)})
+        return None
 
     def latest(self) -> IntentSpec | None:
         """The intent that was saved last: what ``--again`` and ``--correct`` refer to."""
@@ -239,6 +258,48 @@ class IntentStore:
             goal = " ".join(spec.goal.split())
             lines.append(f"- [{spec.id}]({spec.id}.md): {goal}")
         (self.root / INDEX_FILE).write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+
+
+def goal_key(goal: str) -> str:
+    """What says that two goals are one: a hash of the words as they were given, however they are spaced."""
+    return hashlib.sha256(" ".join(goal.split()).encode("utf-8")).hexdigest()[:16]
+
+
+def _is_of(spec: IntentSpec, path: Path, goal: str) -> bool:
+    """Whether the intent in ``path`` is the one of ``goal``: made for it, or a person wrote that goal into it."""
+    if spec.goal == " ".join(goal.split()):
+        return True
+    if spec.made_for:
+        return spec.made_for == goal_key(goal)
+    # A file of 0.11 or earlier does not say what it was made for. Its goal is compared as such a file holds it
+    # (it ends at a heading), and when a person edited it, the title above still has the first line it was made from.
+    if spec.goal == IntentSpec.from_markdown(spec.id, IntentSpec(id=spec.id, goal=goal).to_markdown()).goal:
+        return True
+    title, sections = _parts(path.read_text(encoding="utf-8"))
+    edited = title != _title("\n".join(sections.get("goal", [])))
+    return edited and title == _title(goal)
+
+
+def _title(goal: str) -> str:
+    """The title of a goal's file: its first line, cut."""
+    lines = goal.strip().splitlines()
+    return lines[0][:80].strip() if lines else ""
+
+
+def _parts(text: str) -> tuple[str, dict[str, list[str]]]:
+    """An intent file's title, and the lines under each of its headings."""
+    sections: dict[str, list[str]] = {}
+    title, current = "", None
+    for raw in _MARKER.sub("", text).splitlines():
+        heading = _SECTION.match(raw)
+        if heading:
+            current = heading.group(1).strip().lower()
+            sections.setdefault(current, [])
+        elif current is not None:
+            sections[current].append(raw)
+        elif raw.startswith("# ") and not title:
+            title = raw[2:].strip()
+    return title, sections
 
 
 def _bullets(lines: list[str]) -> list[str]:
