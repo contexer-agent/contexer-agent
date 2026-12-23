@@ -1989,8 +1989,15 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   `core.longpaths=true`, `gc.auto=0`. `info/exclude`: `/.contexer/`,
   `node_modules/`, `.next/`, `.nuxt/`, `.svelte-kit/`, `.turbo/`, `.vercel/`,
   `.cache/`, `dist/`, `coverage/`, `.venv/`, `venv/`, `__pycache__/`, `*.log`.
-  The project's own `.gitignore` files apply too, so `.env` is never
-  snapshotted or restored.
+  The project's own `.gitignore` files apply too.
+- A file that holds secrets by name (`secretfiles.py: is_secret_file`) is
+  never snapshotted, diffed or restored, whether or not git ignores it. That
+  is decided for each path before `git add` (`_stage`), not by a pattern: a
+  `!.env.production` in a `.gitignore` would win over one. So a revert
+  neither deletes, nor writes over, nor brings back such a file. A turn that
+  changed one is named (`checkpoint/outside.py`) and the pull request is a
+  draft. A snapshot from before this rule may hold one: every diff and
+  restore reads it without those files (`_without_secrets`).
 - The work tree is the project folder, so the snapshot repository reads only
   the ignore files inside it. At each snapshot the person's own repository,
   when the project is in one, is asked what it ignores in the project folder
@@ -2153,7 +2160,8 @@ session, the blocks in a row (the stop goes through after `--max-blocks`,
 else `[hook] max_blocks` in `contexer.toml`, else three, with a message to
 the person; a `contexer.toml` that cannot be used leaves three, and the
 replay says what is wrong with the file), and a fingerprint of the
-project's files (the snapshot repository's tree id) and approved contracts,
+project's files (the snapshot repository's tree id, and the size and time of
+the secret files it leaves out) and approved contracts,
 so nothing is replayed when nothing changed since a pass. It always exits
 0, and an exception inside Contexer lets the stop through. Claude Code and
 Codex parse the hook's whole output as one object when it ends, so the hook
@@ -3250,7 +3258,10 @@ tampered or cancelled, and only when files changed:
    created during the run is not in that list and is committed; one that
    an earlier turn of a resumed run made is in it, and is known as the
    run's by `RunOutcome.created_files` (what the first snapshot did not
-   hold, `ShadowRepo.created_paths`). The
+   hold, `ShadowRepo.created_paths`). A file that holds secrets by name is
+   in no snapshot, so it is not in the commit; one the agent staged itself is
+   taken out of the index and named (`_unstage_secret_files`), and one it
+   committed itself stops the push (`crew/reviewer.py: prescan`). The
    untracked files that remain and that the commit is beside or names
    (`left_behind.py`: the folder of a committed file, a quoted path or a
    Python import on an added line) are named in the note and in the pull

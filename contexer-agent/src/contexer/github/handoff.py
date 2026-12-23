@@ -49,6 +49,7 @@ from contexer.github.left_behind import checks_need_note, config_files, left_beh
 from contexer.github.left_behind import listed as _listed
 from contexer.github.runs_in_ci import CiFile, runs_in_ci
 from contexer.procutil import REPOSITORY_TOKENS, run_to_the_end
+from contexer.secretfiles import is_secret_file
 
 if TYPE_CHECKING:
     from contexer.controller.models import RunOutcome
@@ -392,6 +393,7 @@ def hand_off(
     _git_or_fail(plan.root, *quiet, "switch", "--quiet", "-c", branch)
     try:
         _git_or_fail(plan.root, *quiet, "add", "--all", "--", *paths)
+        note += _unstage_secret_files(plan)
     except HandoffError as exc:
         raise HandoffError(f"{exc}\n{_back_to_base(plan, branch, quiet)}") from exc
     # What is scanned is the whole index against the commit the run started from, all of it: the commit below takes
@@ -618,6 +620,26 @@ def _ignored(root: Path, paths: list[str]) -> list[str]:
     return [path for path in paths if path in found]
 
 
+def _unstage_secret_files(plan: HandoffPlan) -> str:
+    """Take the files that hold secrets (``secretfiles.py``) out of what is staged; the sentence that names them, or ''.
+
+    The run's snapshots hold none, so ``changed_files`` names none. The agent has a shell, and `git add -A` in it
+    stages them for the commit that takes the whole index. The files stay as they are on disk, and a file
+    that is in git keeps the content it has there. One in a commit of the agent's own is for the scan before the push.
+    """
+    prefix = plan.project.relative_to(plan.root)
+    secret = [path for _mode, _blob, path in _staged_entries(plan.root, "HEAD") or [] if is_secret_file(path)]
+    if not secret:
+        return ""
+    data = "\0".join(f":(top,literal){path}" for path in secret).encode("utf-8", errors="surrogateescape")
+    _raw_or_fail(plan.root, "reset", "--quiet", "HEAD", "--pathspec-from-file=-", "--pathspec-file-nul", data=data)
+    one = len(secret) == 1
+    return (
+        f"Not committed: {_listed([_in_project(path, prefix) for path in secret])} ({'it holds' if one else 'they hold'} secrets by "
+        f"{'its name' if one else 'their names'}). If {'it belongs' if one else 'they belong'} in the repository, commit {'it' if one else 'them'} yourself. "
+    )
+
+
 def _back_to_base(plan: HandoffPlan, branch: str, quiet: tuple[str, ...]) -> str:
     """Undo the start of a hand-over that stopped before its commit. A sentence that says where the checkout is.
 
@@ -694,7 +716,7 @@ def make_patch(plan: HandoffPlan, outcome: RunOutcome, contract: Contract) -> by
     prefix = plan.project.relative_to(plan.root)
     paths = [(prefix / p).as_posix() for p in outcome.changed_files]
     ignored = _ignored(plan.root, paths)
-    paths = [p for p in paths if p not in ignored]
+    paths = [p for p in paths if p not in ignored and not is_secret_file(p)]
     if not paths:  # the repository ignores everything the run changed
         return None
     mine = own_work(plan, outcome)
@@ -1643,8 +1665,8 @@ def _git_raw(
         return None
 
 
-def _raw_or_fail(cwd: Path, *args: str, index: Path | None = None) -> bytes:
-    out = _git_raw(cwd, *args, index=index)
+def _raw_or_fail(cwd: Path, *args: str, data: bytes | None = None, index: Path | None = None) -> bytes:
+    out = _git_raw(cwd, *args, data=data, index=index)
     verb = next((a for a in args if not a.startswith("-") and "=" not in a), args[0])
     if out is None:
         raise HandoffError(f"git {verb} could not be run")

@@ -8,8 +8,9 @@ its work tree, so it:
 * captures edits however they were made (agent tools, shell commands,
   package installs), because it reads the files, not an agent's log.
 
-Restoring never deletes ignored files (``.env``, ``node_modules``): they are
-never part of a snapshot. Files created after the snapshot that are *not*
+Restoring never deletes ignored files (``node_modules``) or files that hold
+secrets (``secretfiles.is_secret_file``, ignored or not): they are never part of
+a snapshot. Files created after the snapshot that are *not*
 ignored are removed, which is what makes a revert a real revert.
 
 The repository is a folder in the project, so the coding agent can write to it.
@@ -37,9 +38,9 @@ from contexer.secretfiles import is_secret_file
 
 SHADOW_DIR = Path(".contexer") / "shadow.git"
 
-# Env files, as git ignore patterns: what is kept out of a snapshot even in a project that ignores nothing, and
-# what OpenCode is told to refuse. Which files hold secrets is decided by ``secretfiles.is_secret_file``, of
-# which these are a part; ``left_out`` asks both.
+# Env files, as git ignore patterns, and what OpenCode is told to refuse. They do not decide what a snapshot may
+# hold: ``secretfiles.is_secret_file`` does, for every path, before each `git add` (``ShadowRepo._stage``). A
+# pattern cannot say that rule, and a project's own `.gitignore` wins over a pattern (`!.env.production`).
 SECRET_FILES = (".env", ".env.local", ".env.*.local", ".dev.vars")
 # Folders that a coding agent's own tools write into a project, at any depth. None is the agent's work, and each
 # can hold what a signed-in page showed, so none reaches a snapshot, a diff, a revert or a hand-over.
@@ -159,6 +160,7 @@ class ShadowRepo:
         self.work_tree = Path(project_dir).resolve()
         self.git_dir = self.work_tree / SHADOW_DIR
         self._format = "sha1"  # the object format, as `git init` chose it (`_seal`)
+        self._clean: dict[str, str] = {}  # snapshot -> the same with no secret file in it (`_without_secrets`)
 
     # -- public API ---------------------------------------------------------------
 
@@ -179,12 +181,12 @@ class ShadowRepo:
         return self._git("write-tree").strip()
 
     def restore(self, commit: str) -> None:
-        """Make the work tree match ``commit`` (ignored files are left alone)."""
+        """Make the work tree match ``commit`` (ignored files and secret files are left alone)."""
         self._ensure()
         # Index the current state first so files created since the snapshot
         # are known to git and get removed by the reset.
         self._stage()
-        self._git("read-tree", "-u", "--reset", commit)
+        self._git("read-tree", "-u", "--reset", self._without_secrets(commit))
 
     def resolve(self, ref: str) -> str | None:
         """The commit a snapshot ref (``<run>/<n>``) points to, if it exists."""
@@ -196,11 +198,13 @@ class ShadowRepo:
             return None
 
     def changed_paths(self, a: str, b: str) -> list[str]:
+        a, b = self._without_secrets(a), self._without_secrets(b)
         out = self._git("diff", "--no-ext-diff", "--no-textconv", "--name-only", "--no-renames", a, b)
         return [line for line in out.splitlines() if line]
 
     def created_paths(self, a: str, b: str) -> list[str]:
         """The files ``b`` holds that ``a`` did not: what was made between the two snapshots."""
+        a, b = self._without_secrets(a), self._without_secrets(b)
         out = self._git("diff", "--no-ext-diff", "--no-textconv", "--name-only", "--no-renames", "--diff-filter=A", a, b)
         return [line for line in out.splitlines() if line]
 
@@ -208,8 +212,10 @@ class ShadowRepo:
         """The text of ``path`` as snapshot ``commit`` recorded it; None when it was not a file there, or is larger.
 
         For what must be read as it was before a coding agent's turn, whatever the agent wrote since.
-        A link is not followed: the snapshot holds where it points, not a file.
+        A link is not followed: the snapshot holds where it points, not a file. A secret file is None too.
         """
+        if is_secret_file(path):
+            return None
         try:
             listed = self._git("ls-tree", "-l", commit, "--", path).strip()
             mode, kind, blob, size = listed.split("\t")[0].split()
@@ -220,6 +226,7 @@ class ShadowRepo:
             return None
 
     def diff(self, a: str, b: str, max_chars: int = 200_000) -> str:
+        a, b = self._without_secrets(a), self._without_secrets(b)
         text = self._git("diff", "--no-ext-diff", "--no-textconv", "--no-color", "--stat", "--patch", a, b)
         return cut_diff(text, max_chars)
 
@@ -251,6 +258,8 @@ class ShadowRepo:
                 self._git("config", "--local", "--unset-all", _PRUNE_PROGRAM)
             if self._configured(_PRUNE_PROGRAM):
                 raise SnapshotError(f"{_PRUNE_PROGRAM} is set in your git configuration; nothing was collected")
+        # The index keeps what it names from being pruned, and one an earlier version wrote may name a secret file.
+        self._forget(self._secret_paths("--cached"))
         self._git("gc", "--prune=now", "--quiet")
 
     def _configured(self, key: str) -> bool:
@@ -354,9 +363,51 @@ class ShadowRepo:
         return proc.stdout if proc.returncode == 0 else None
 
     def _stage(self) -> None:
-        """Put the files as they are now into the index, except what is left out."""
+        """Put the files as they are now into the index, except what is left out.
+
+        A secret file (``secretfiles.is_secret_file``) is left out by its path, whatever an ignore file says and
+        whether or not the person's own git has it. One an earlier version recorded is forgotten, not deleted.
+        """
         self._freeze_ignored()
-        self._git("add", "--all", "--", ".")
+        secret = self._secret_paths("--cached", "--others", "--exclude-standard")
+        self._forget(secret)
+        self._git_on(["add", "--all"], [".", *(f":(exclude,literal){path}" for path in secret)])
+
+    def _secret_paths(self, *which: str) -> list[str]:
+        """The files that hold secrets among those `git ls-files` names with ``which``."""
+        listed = self._git("ls-files", *which, "-z", errors="surrogateescape").split("\0")
+        # A folder here is a repository of its own (git names no other), and is recorded without its files.
+        return sorted({p for p in listed if p and is_secret_file(p) and not (p.endswith("/") or (self.work_tree / p).is_dir())})
+
+    def _forget(self, paths: Sequence[str], index: Path | None = None) -> None:
+        """Take ``paths`` out of the index, where they are in it. The files on disk are not touched."""
+        if paths:
+            self._git_on(["rm", "--cached", "--force", "--quiet", "--ignore-unmatch"], [f":(literal){path}" for path in paths], index)
+
+    def _git_on(self, args: Sequence[str], pathspecs: Sequence[str], index: Path | None = None) -> None:
+        """A git call on many paths: they go in on its input, because a command line has a length limit."""
+        self._git(*args, "--pathspec-from-file=-", "--pathspec-file-nul", given="\0".join(pathspecs), index=index, errors="surrogateescape")
+
+    def _without_secrets(self, commit: str) -> str:
+        """``commit``, or its files as a tree with no secret file when an earlier version recorded one in it.
+
+        Every diff and restore reads a snapshot through this. A run that an update interrupts compares a snapshot
+        that holds such a file with one that does not: the diff would show the whole file as deleted, and a
+        restore would write its old text over the one on disk. The snapshot itself is left as it is.
+        """
+        if commit not in self._clean:
+            listed = self._git("ls-tree", "-r", "-z", commit, errors="surrogateescape")
+            entries = (entry.partition("\t") for entry in listed.split("\0") if entry)
+            secret = [path for about, _, path in entries if about.split()[1] == "blob" and is_secret_file(path)]
+            clean = commit
+            if secret:
+                with tempfile.TemporaryDirectory(prefix="contexer-") as scratch:
+                    index = Path(scratch) / "index"
+                    self._git("read-tree", commit, index=index)
+                    self._forget(secret, index)
+                    clean = self._git("write-tree", index=index).strip()
+            self._clean[commit] = clean
+        return self._clean[commit]
 
     def _refresh_excludes(self, known: frozenset[str]) -> None:
         """Give a snapshot repository that an earlier version made the list of today (``DEFAULT_EXCLUDES``).
@@ -429,11 +480,15 @@ class ShadowRepo:
         names = {key[len("filter.") : key.rindex(".")] for key in proc.stdout.decode("utf-8", errors="replace").split("\0") if key.count(".") >= 2}
         return [arg for name in sorted(names) for key in ("clean=", "smudge=", "process=", "required=false") for arg in ("-c", f"filter.{name}.{key}")]
 
-    def _git(self, *args: str) -> str:
+    def _git(self, *args: str, given: str | None = None, index: Path | None = None, errors: str = "replace") -> str:
+        """What git prints. ``given`` is its input, ``index`` an index other than the repository's own, and
+        ``errors`` is ``surrogateescape`` where a file name that is not UTF-8 goes back to git."""
         made = (self.git_dir / "HEAD").is_file()
         if made:
             self._seal()
         env = self._env()
+        if index is not None:
+            env["GIT_INDEX_FILE"] = str(index)
         # The person's own attributes file (`~/.config/git/attributes` when none is set) is not read either.
         sealed = ["-c", f"core.attributesFile={os.devnull}", *(self._no_filters(env) if made else ())]
         try:
@@ -442,10 +497,11 @@ class ShadowRepo:
                 ["git", *_NO_PROGRAMS, *sealed, *args],
                 cwd=self.work_tree,
                 env=env,
+                input=given,
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
-                errors="replace",
+                errors=errors,
                 timeout=300,
             )
         except (OSError, subprocess.TimeoutExpired) as exc:

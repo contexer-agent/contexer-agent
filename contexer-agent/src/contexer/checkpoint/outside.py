@@ -1,6 +1,6 @@
 """What the app can load that no snapshot holds: a fingerprint of it, taken around each coding turn (#227).
 
-Snapshots leave out installed packages, env files and local databases (``shadow.py: DEFAULT_EXCLUDES``, and
+Snapshots leave out installed packages, files that hold secrets and local databases (``shadow.py: DEFAULT_EXCLUDES``, and
 what the repository ignores), so a change there is in no diff, no review and no commit. A feature patched into
 ``node_modules/<dep>``, a flag set in ``.env`` or ``prisma db push`` can make the checks pass on files the pull
 request leaves out. The fingerprint is cheap: the path, size and modification time of each file, never its
@@ -14,7 +14,7 @@ import os
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 
-from contexer.secretfiles import EXAMPLE_ENDINGS
+from contexer.secretfiles import EXAMPLE_ENDINGS, is_secret_file
 
 # Folders that hold no file the app loads at run time, or that a snapshot holds: not walked.
 _NOT_WALKED = frozenset(
@@ -29,15 +29,23 @@ _MAX_NAMED = 6
 
 
 def loadable(name: str) -> bool:
-    """An env file (``.env``, ``.env.production``, ``.dev.vars``) or a local database, by its name."""
+    """A file that holds secrets (``.env``, ``.npmrc``, a key), another env file or a local database, by its name."""
+    if is_secret_file(name):
+        return True
     low = name.lower()
     if low.endswith(EXAMPLE_ENDINGS):
         return False
     return low.startswith((".env", ".dev.vars")) or low.endswith(_DATABASES)
 
 
-def fingerprint(project: str | Path) -> dict[str, str]:
-    """Path in the project -> ``size:mtime`` of each env file and database, and ``node_modules/<package>`` ->
+def secret_files(project: str | Path) -> dict[str, str]:
+    """The part of :func:`fingerprint` that is about files that hold secrets, for the stop hook: a snapshot's id
+    does not change when one of them does."""
+    return {path: seen for path, seen in fingerprint(project, packages=False).items() if is_secret_file(path)}
+
+
+def fingerprint(project: str | Path, packages: bool = True) -> dict[str, str]:
+    """Path in the project -> ``size:mtime`` of each secret file and database, and (with ``packages``) ``node_modules/<package>`` ->
     a digest of its files' paths, sizes and times. Folders whose name starts with a dot inside ``node_modules``
     (``.bin``, ``.vite``, ``.cache``, ``.pnpm``) are a tool's, not a package, and are left out."""
     root = Path(project)
@@ -50,7 +58,7 @@ def fingerprint(project: str | Path) -> dict[str, str]:
             continue
         for entry in entries:
             if entry.name == "node_modules" and _is_dir(entry):
-                for name, package in _packages(Path(entry.path), f"{rel}node_modules/"):
+                for name, package in _packages(Path(entry.path), f"{rel}node_modules/") if packages else ():
                     found[name] = _digest(package, budget)
             elif loadable(entry.name) and _is_file(entry):
                 try:
@@ -73,7 +81,8 @@ def outside_line(paths: Sequence[str]) -> str:
     named = ", ".join(paths[:_MAX_NAMED]) + (f" and {len(paths) - _MAX_NAMED} more" if len(paths) > _MAX_NAMED else "")
     return (
         f"The checks may rest on files this change leaves out: {named} changed during the coding agent's turns, and "
-        "no snapshot, diff or commit holds them. A clean checkout with a fresh install may not pass."
+        "no snapshot, diff or commit holds them, so they are not put back when an attempt is undone. A clean checkout "
+        "with a fresh install may not pass."
     )
 
 

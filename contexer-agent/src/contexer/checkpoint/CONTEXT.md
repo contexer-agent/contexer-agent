@@ -14,7 +14,7 @@ Group: Records (`docs/decisions/0004-where-code-lives.md`).
 ## Inputs
 
 - The project folder as the work tree; `procutil.py` for running git; `secretfiles.py` for which files hold
-  secrets (`left_out` asks it). `shadow.py` imports `ensure_contexer_dir`
+  secrets (each snapshot, `left_out` and `outside.py` ask it). `shadow.py` imports `ensure_contexer_dir`
   from `contract/store.py` when it needs the folder.
 
 ## Outputs
@@ -32,13 +32,14 @@ Group: Records (`docs/decisions/0004-where-code-lives.md`).
   switched off, because what an agent left in a repository must not run inside Contexer's git.
 - The agent can write to `shadow.git`, so before each call its config is written again and `info/attributes`
   removed. No filter driver runs, whatever an attributes file says, and git gets no repository token.
-- Secret files (`.env`, `.env.local`, `.dev.vars`), databases and the agent tools' leftover folders never reach a
-  snapshot, a diff, a prompt or a pull request.
+- Secret files (`secretfiles.py`: ignored by git or not), databases and the agent tools' leftover folders never
+  reach a snapshot, a diff, a prompt or a pull request. A restore leaves a secret file as it is on disk; a change
+  to one is named by `outside.py`. An older snapshot that holds one is read through `_without_secrets`.
 - A home folder or a drive root is refused as a work tree.
 - The lock names the holder by process id and start time. A dead holder's lock is taken over; of two runs that
   start together exactly one gets it. Do not weaken it: a second run's revert would wipe the first one's work.
 
 ## Tests
 
-`tests/test_checkpoint.py`, `tests/test_ignored_above.py`, `tests/test_diff_order.py`,
+`tests/test_checkpoint.py`, `tests/test_snapshot_secrets.py`, `tests/test_ignored_above.py`, `tests/test_diff_order.py`,
 `tests/test_agent_leftovers.py`, `tests/test_runs_prune.py`. Reference: `docs/architecture.md` (snapshots).

@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### Security
+
+- **A file that holds secrets by its name is in no snapshot, diff or hand-over, ignored by git or not.** The
+  snapshots of `contexer run` left out `.env`, `.env.local`, `.env.*.local` and `.dev.vars`, and otherwise what
+  git ignored. A file such as `.env.production`, `.npmrc`, `*.pem` or `id_rsa` that git did not ignore was
+  copied into `.contexer/shadow.git`, and when the coding agent created, changed or deleted it, its lines were in
+  the run's diff: sent to the Reviewer's and the Diagnoser's model, written to `result.json`, `run.json` and
+  `report.html` (which the Actions upload), and committed by `--pr`. The scan before the push stopped
+  `.env.*` and known key shapes, not an `.npmrc` password or a certificate file. The snapshots now
+  ask the rule every other place asks (`secretfiles.py`), and so do the scan and the hand-over. An ignore file that
+  says `!.env` no longer brings the file in. A snapshot made by an earlier version is read without such files;
+  `contexer runs prune --keep 0` removes what `.contexer/shadow.git` still holds of them.
+- **This changes what a revert does.** A secret file is left as the agent left it: not put back, deleted or
+  written over. When a turn changes one, the run's verdict, the report and the pull request name it and the pull
+  request is a draft, as for `.env` before. To commit a change to such a file (a tracked `.npmrc`), commit
+  it yourself. `.env.template` counts as an example, like `.env.example` and `.env.sample`.
+
 ## 0.11.0 — 2026-12-22
 
 Read the Security entries first. One closes an advisory (GHSA-cvq9-cfw4-2637): checks drafted from an issue's

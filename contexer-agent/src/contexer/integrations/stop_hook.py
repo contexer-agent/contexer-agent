@@ -41,6 +41,7 @@ from pathlib import Path
 from typing import Any
 
 from contexer.checkpoint.lock import LOCK_FILE, RunLocked, run_lock
+from contexer.checkpoint.outside import secret_files
 from contexer.checkpoint.shadow import ShadowRepo, SnapshotError
 from contexer.config.user import contexer_home, home_dir
 from contexer.contract import Contract, ContractError, ContractStore
@@ -391,6 +392,7 @@ def _fingerprint(project: Path, approved: list[Contract], held: list[str] | None
     except SnapshotError:
         return ""
     digest = hashlib.sha256(tree.encode())
+    digest.update(json.dumps(secret_files(project), sort_keys=True).encode())  # in no snapshot, and the app reads them
     for item in approved:  # `.contexer/` is outside the tree, and a newly approved contract must be replayed
         digest.update(json.dumps(item.to_file_dict(), sort_keys=True, ensure_ascii=False).encode())
     for reason in held or []:  # none: the same id as before there was anything to hold

@@ -63,6 +63,7 @@ from contexer.crew.readtools import existing_files, project_tools
 from contexer.crew.review_check import REFUTED, ReviewCheck, repair_lines
 from contexer.crew.untrusted import untrusted
 from contexer.procutil import spawn_tree, without_agent_session
+from contexer.secretfiles import is_secret_file
 
 Severity = Literal["low", "medium", "high"]
 Category = Literal["security", "tests", "debug", "logic", "convention", "other"]
@@ -485,10 +486,8 @@ def prescan(diff: str) -> list[ReviewNote]:
             if tests:
                 add(file.path, 0, "medium", "tests", "A test file was deleted. Tests are removed only when what they test is removed.")
             continue
-        name = file.path.rsplit("/", 1)[-1]
-        if name == ".env" or name.startswith(".env."):
-            if not name.endswith((".example", ".sample", ".template")):
-                add(file.path, 0, "high", "security", "An environment file is part of the change. They hold secrets and do not belong in a commit.")
+        if is_secret_file(file.path):
+            add(file.path, 0, "high", "security", "A file that holds secrets by its name is part of the change. It does not belong in a commit.")
             continue
         for line, text in file.added:
             found = secret_kind(text)
