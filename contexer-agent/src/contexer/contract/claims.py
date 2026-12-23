@@ -25,8 +25,8 @@ import re
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 
-from contexer.contract.gaps import saves
-from contexer.verification.checks import Check, Expectation, Step
+from contexer.contract.gaps import plain
+from contexer.verification.checks import Check, Expectation, Step, whole_words
 
 _MAX_PART = 160
 
@@ -61,18 +61,20 @@ _USERS = r"(?:users?|members?|customers?|people|person|visitors?|shoppers?|patie
 _KEPT_THINGS = (
     r"(?:notes?|notebooks?|journals?|diar(?:y|ies)|entr(?:y|ies)|drafts?|messages?|chats?|comments?|posts?|lists?|tasks?|to-?dos?|bookmarks?"
     r"|favou?rites|documents?|docs?|files?|folders?|photos?|albums?|recipes?|wish\s?lists?|collections?|boards?|reminders?|records?|orders?"
-    r"|invoices?|expenses?|budgets?|goals|bookings|appointments?|results|scores|grades?|history|data)"
+    r"|invoices?|expenses?|budgets?|goals|bookings|appointments?|results|scores|grades?|history|data|logs?|memos?|highlights?|annotations?|playlists?|feedback)"
 )
 # "A badge on private posts" and "a filter for private notes" are about a mark or a view.
 _MARK = r"(?:badges?|labels?|icons?|tags?|tabs?|filters?|toggles?|counts?|number|price|cost)"
 # "See my own avatar" says whose it is, not that nobody else sees it.
 _NOT_OURS_ALONE = r"(?!\s+(?:avatars?|profile|pictures?|photos?|names?|colou?rs?|pace|ways?|words|devices?)\b)"
 _PRIVATE = re.compile(
-    rf"(?<!not )(?<!no longer )(?<!non-)\bprivate\s+(?:(?!or\b|and\b)\w+\s+)?{_KEPT_THINGS}\b(?!\s+{_MARK}\b)"
+    rf"(?<!not )(?<!no longer )(?<!non-)\bprivate\s+(?:(?!or\b|and\b)\w+\s+)?{_KEPT_THINGS}\b(?!\s+(?:{_MARK}|forms?|pages?)\b)"
     r"|\b(?:is|are|be|stays?|remains?|(?:keeps?|kept|makes?|marks?|marked)(?:\s+(?!not\b|no\b)[\w'’]+){0,4})\s+private(?:ly)?(?=\s*(?:$|[,.()!?-]|(?:to|and|so|from|for|by|until|unless)\b))"
     rf"|\b(?:only|just)\s+(?:to|for|by)\s+me\b|\bonly\s+me\b"
     rf"|\bonly\s+(?:I|the\s+(?:owner|author|creator|(?:user|person|member)\s+who\s+\w+(?:\s+\w+)?))\s+(?:can|may|should|could)\s+{_SEE}\b"
     rf"|\b(?:(?:no\s*body|no\s+one)\s+else|no\s+other\s+\w+)\s+(?:can|may|should|could)\s+{_SEE}\b"
+    rf"|\b(?:no\s*body|no\s+one)\s+else\s+{_SEE}\b"
+    r"|\b(?:visible|shown|available)\s+only\s+to\s+the\s+(?:owner|author|creator|(?:user|person|member)\s+who)\b"
     rf"|\b(?:{_OTHERS})\s+(?:can\s*not|can['’]?t|must\s+not|may\s+not|should\s+not|shouldn['’]?t|do\s+not|don['’]?t|never)\s+(?:be\s+able\s+to\s+)?{_SEE}\b"
     rf"|\b(?:hidden|kept|invisible)\s+(?:from|to)\s+(?:{_OTHERS})\b|\b(?:not|never)\s+(?:be\s+)?(?:visible|shown|accessible)\s+to\s+(?:{_OTHERS})\b"
     rf"|\b(?:can\s*not|can['’]?t|must\s+not|may\s+not|should\s+not|never)\s+{_SEE}\s+(?:another|other)\s+{_USERS}['’]"
@@ -111,6 +113,9 @@ def _says_private(clause: str) -> re.Match[str] | None:
 
 _SIGNS_OUT = re.compile(r"\b(?:sign|log)\s*-?\s*(?:out|off)\b", re.IGNORECASE)
 _SIGNS_IN = re.compile(r"\b(?:(?:sign|log)\s*-?\s*(?:in|up)|register|create\s+(?:an?\s+)?account)\b", re.IGNORECASE)
+# Presses that keep a text, by name. Strict here: an unknown name leaves the line on the list, which costs nothing.
+_SAVES = re.compile(r"\b(?:save|add|create|submit|post|send|done|ok|update|publish|store|keep|confirm|record|insert|finish)\b|^\W*\+", re.IGNORECASE)
+_TAKES_AWAY = re.compile(r"\b(?:delete|remove|clear|discard|erase|undo|archive|trash|cancel)\b", re.IGNORECASE)
 _SECRET = re.compile(r"\b(?:password|passcode|pin|code)\b", re.IGNORECASE)
 
 
@@ -124,6 +129,10 @@ def _folded(value: str | None) -> str:
 
 def _named(step: Step) -> str:
     return " ".join(str(v) for v in (step.target.name, step.target.text, step.target.label, step.target.placeholder) if v) if step.target is not None else ""
+
+
+def _keeps(step: Step) -> bool:
+    return (step.action == "press" and _folded(step.value) == "enter") or (step.action == "click" and _SAVES.search(_named(step)) is not None)
 
 
 def _second_user_misses_it(check: Check) -> bool:
@@ -150,9 +159,12 @@ def _second_user_misses_it(check: Check) -> bool:
     if not first or entered[-1][0] < out or entered[-1][1] & first[-1][1]:
         return False
     since = check.steps[first[-1][0] + 1 : out]
-    saved = [_folded(s.value) for at, s in enumerate(since) if s.action == "fill" and _folded(s.value) and any(saves(later) for later in since[at + 1 :])]
+    if any(step.action == "click" and _TAKES_AWAY.search(_named(step)) for step in since):
+        return False  # it may be gone for the first user too
+    saved = [_folded(s.value) for at, s in enumerate(since) if s.action == "fill" and any(_keeps(later) for later in since[at + 1 :])]
     gone = [_folded(e.target.text or e.target.name) for e in check.expect if e.target is not None and _gone(e)]
-    return any(value in text for value in saved for text in gone)
+    # Whole words of the text, and long enough to be this text and no other: "1" is in "Error 401".
+    return any(value == text or (len(value) > 2 and whole_words(value).search(text)) for value in saved if value for text in gone)
 
 
 KINDS = (
@@ -187,7 +199,7 @@ def unshown_claims(goal: str, checks: Iterable[Check | None]) -> list[Claim]:
     for kind in KINDS:
         if any(kind.shown(check) for check in held):
             continue
-        for clause in _CLAUSE_ENDS.split(goal.replace("\r\n", "\n")):
+        for clause in _CLAUSE_ENDS.split(plain(goal).replace("\r\n", "\n")):
             clause = " ".join(clause.split()).rstrip(".!?;:, ")
             # A name in quotes is a label the page shows. Blanked, not cut, so a match keeps its place. The word "private"
             # alone in quotes is read as the word: what stands around it says whether it is a label.

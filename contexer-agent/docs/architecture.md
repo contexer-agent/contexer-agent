@@ -1461,7 +1461,9 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   steps, with every expectation that could fail still in it, and with
   fewer flags. A check nothing was said about is never replaced. A new
   check is taken only when it closes a gap (one that only its new
-  names reveal does not count against it, #326) and it has no
+  names reveal does not count against it, #326; and never more new
+  checks than gaps asked about plus gaps those checks reveal, so an
+  answer cannot grow the draft without end) and it has no
   flag of its own; a gap is closed only by a check that reads an
   element, so one that expects `no_errors` or an address closes
   nothing. `tests/test_coverage_gaps.py` scripts a model that ignores
@@ -1526,9 +1528,17 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   filter, a control named like what it keeps ("Add note", "With notes
   only") makes the match. A filter over the data the app starts with is
   still left alone. A field is not a read-back (`lint.py`), and is
-  read as the opened edit, only when a press that saves (`Save`, `Add`,
-  Enter) lies between the typing and the edit, the field is no search
-  field, and the edit is not of something else ("Edit profile").
+  read as the opened edit, only when a press that may save lies between the
+  typing and the edit (Enter, or a click on anything but a switch, a
+  cancel or an edit) and the field is not for searching or sorting. The
+  names are not judged: "Track" may save, and "Edit profile" may be the
+  edit of a bio, and a good check that is flagged is dropped. Known
+  limits: a check that types, presses "Add photo" or "New folder" and
+  opens an edit with nothing saved is not flagged, nor one that saves a
+  note, presses "Edit address" and reads the note; before #326 both
+  were. And a gap can close because a check made its rule unsure: a
+  check that presses "Edit applied" beside "Mark applied" and "Undo
+  applied" ends the pair, as it did before.
 - **A claim of the goal no check can show is named**
   (#327, `contract/claims.py: unshown_claims`). A live run's "private
   note" was kept under one `localStorage` key for every user of the
@@ -1542,7 +1552,8 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   prints. Not `my` alone, nor `add my own tags`, a name in quotes, or
   `orders per user` as a number. A claim is shown by a check that signs
   in, saves something, signs out, signs in under another name and expects
-  it gone. Otherwise that part of the goal, in its own words, is
+  it gone, with nothing deleted in between and a text long enough to be
+  that text. The marks of Markdown emphasis are not read. Otherwise that part of the goal, in its own words, is
   one more line under "Stated in the goal, checked by nothing"
   (`Contract.unchecked_lines`): at approval, in `contexer contract
   approve`, the issue comment and the pull request, and by name in the

@@ -171,6 +171,8 @@ def _as(who: str) -> list[dict[str, Any]]:
         "Show a private/public label next to each repository",
         "Plans are billed per user",
         "Offer private lessons with a booking form",
+        "Add a private feedback form to the contact page",
+        "Show 3 * 4 and a_private_key in the code sample",
         "Add a filter for private rooms",
         "List our private dining options",
         "Show the private tour price",
@@ -188,10 +190,16 @@ def test_ordinary_uses_of_private_are_no_claim(goal: str) -> None:
         "Show patients their own appointments only",
         "Users can only access their own invoices",
         "My drafts must not be visible to anyone else",
+        "Expenses should be visible only to the person who added them",
+        "Make each account's bookmarks separate so nobody else sees them",
+        "Keep a private workout log",
+        "Let me write private memos",
+        "Save private highlights in a book",
+        "Leave private feedback on a talk",
         "A customer must not see another customer's orders",
     ],
 )
-def test_other_ways_to_say_who_may_see_it_are_parts(goal: str) -> None:
+def test_other_ways_to_say_who_may_see_it_are_claims(goal: str) -> None:
     assert _parts(goal) == [goal]
 
 
@@ -210,6 +218,31 @@ def test_only_a_check_that_signs_in_as_two_different_users_shows_a_private_claim
 @pytest.mark.parametrize("goal", ['Notes are "private"', "Notes are `private`", "Keep a ‘private’ note on each card", "Keep a 'private' note"])
 def test_a_quoted_private_is_still_a_claim(goal: str) -> None:
     assert _parts(goal) == [goal]
+
+
+@pytest.mark.parametrize(
+    ("goal", "part"),
+    [
+        ("Keep a **private** note", "Keep a private note"),
+        ("Notes must be **private**", "Notes must be private"),
+        ("Notes are *private*", "Notes are private"),
+        ("Notes are __private__ and short", "Notes are private and short"),
+        ("- Notes are ***private***", "- Notes are private"),
+        ("Notes that **nobody else** can see", "Notes that nobody else can see"),
+    ],
+)
+def test_markdown_emphasis_does_not_hide_it(goal: str, part: str) -> None:
+    assert _parts(goal) == [part]
+
+
+def test_a_note_that_was_deleted_or_a_text_too_short_to_tell_shows_nothing_about_another_user() -> None:
+    goal = "Notes are private"
+    first, second = _as("a@example.test"), _as("b@example.test")
+    deleted = {"steps": [*first, *SAVED[:2], _click("Delete"), SAVED[2], *second], "expect": [GONE]}
+    short = {"steps": [*first, _fill("Note", "1"), *SAVED[1:], *second], "expect": [{"kind": "hidden", "target": {"text": "Error 401"}}]}
+    inside = {"steps": [*first, _fill("Note", "log"), *SAVED[1:], *second], "expect": [{"kind": "hidden", "target": {"text": "Login failed"}}]}
+    for check in (deleted, short, inside):
+        assert _parts(goal, check) == [goal], check
 
 
 def test_a_quoted_label_is_still_a_label() -> None:

@@ -18,6 +18,7 @@ from contexer.contract.gaps import (
     NOT_OPENED_WITH,
     NOT_REPLACED,
     coverage_gaps,
+    open_gaps,
 )
 from contexer.contract.lint import READS_BACK, check_flags
 from contexer.contract.sendback import settle
@@ -135,6 +136,29 @@ def test_a_check_that_only_joins_the_list_in_a_gap_closes_nothing() -> None:
     assert _kept(STAR_GOAL, {"first": first}, {"more": more}) == ["first"]
 
 
+def test_a_check_of_a_profile_edit_can_close_its_gap() -> None:
+    goal = "Users can fill in a bio, and an 'Edit profile' button opens it again"
+    bio = {"label": "Bio"}
+    saves = {"steps": [_fill("I paint", bio), _click("Save")], "expect": [_shows("I paint")]}
+    opened = {"steps": [*saves["steps"], _click("Edit profile")], "expect": [_holds("I paint", bio)]}
+    assert NOT_OPENED_WITH in _edit_gaps(goal, saves)
+    assert _kept(goal, {"saves": saves}, {"opened": opened}) == ["saves", "opened"]
+
+
+def test_the_new_checks_are_no_more_than_the_gaps_asked_about_and_those_first_revealed() -> None:
+    # Each closes the gap the one before it opened and opens another: 30 came back, and 30 were kept.
+    grown: dict[str, dict[str, Any]] = {}
+    for n in range(30):
+        name = f"Tag{n} only"
+        on = {"action": "click", "target": {"role": "checkbox", "name": name}}
+        before = {"action": "click", "target": {"role": "checkbox", "name": f"Tag{n - 1} only"}}
+        grown[f"c{n}"] = {"steps": [*SAVED, *([before, before] if n else [_click("Edit"), _fill("new one"), _click("Save")]), on], "expect": REPLACED["expect"]}
+    asked = coverage_gaps(GOAL, [("saves", Check.model_validate(SAVES))])
+    first = open_gaps(GOAL, [("saves", Check.model_validate(SAVES)), ("c0", Check.model_validate(grown["c0"]))])
+    kept = _kept(GOAL, {"saves": SAVES}, grown)
+    assert "c0" in kept and len(kept) - 1 <= len(asked) + sum(first.values()) < 10
+
+
 # -- 3: silence where the goal does not need it --------------------------------------------------------------------
 
 
@@ -157,7 +181,7 @@ def test_ordinary_uses_of_edit_get_no_gap(goal: str) -> None:
     assert _edit_gaps(goal, SAVES) == []
 
 
-@pytest.mark.parametrize("goal", ["Comments can be edited for 5 minutes", "Add, edit and delete recipes", "Each row has an Edit link", "Each contact has a 'Edit contact' link", "When editing a note, the old text is there"])
+@pytest.mark.parametrize("goal", ["Comments can be edited for 5 minutes", "Add, edit and delete recipes", "Each row has an Edit link", "Add a way to edit an event's date in the calendar", "Users can **edit** notes", "Each contact has a 'Edit contact' link", "When editing a note, the old text is there"])
 def test_other_ways_to_say_a_user_edits_get_the_gap(goal: str) -> None:
     assert NOT_REPLACED in _edit_gaps(goal, SAVES)
 
@@ -186,7 +210,7 @@ SEARCH = {"label": "Search"}
         ([_fill("milk", SEARCH), _click("Edit milk")], _holds("milk", SEARCH)),
         ([_fill("milk", SEARCH), {"action": "press", "value": "Enter"}, _click("Edit milk")], _holds("milk", SEARCH)),
         ([_fill("kept"), _click("Edit profile")], _holds("kept")),
-        ([_fill("kept"), _click("Save"), _click("Edit profile")], _holds("kept")),  # saved, and another thing is edited
+        ([{"action": "select", "target": {"label": "Sort by"}, "value": "date"}, _click("Add item"), _click("Edit item")], _holds("date", {"label": "Sort by"})),
         ([_fill("kept"), _click("Edit note")], _holds("kept")),  # never saved
         ([_fill("kept"), _click("Cancel"), _click("Edit note")], _holds("kept")),
     ],
@@ -203,6 +227,11 @@ def test_a_field_no_saved_edit_filled_is_the_check_reading_itself_back(steps: li
         [_fill("kept"), _click("Save"), _click("Edit note")],
         [_fill("kept"), _click("Add"), _click("Edit")],
         [_fill("kept"), {"action": "press", "value": "Enter"}, _click("Edit kept")],
+        [_fill("kept"), _click("Save"), _click("Edit profile")],
+        [_fill("kept"), _click("Create"), _click("Edit team")],
+        [_fill("kept"), _click("Track"), _click("Edit")],
+        [_fill("kept"), _click("Schedule"), _click("Edit page")],
+        [_fill("kept"), _click("Share"), _click("Rename")],
     ],
 )
 def test_a_saved_field_opened_again_by_its_own_edit_is_read(steps: list[dict[str, Any]]) -> None:

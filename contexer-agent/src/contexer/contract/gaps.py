@@ -411,6 +411,14 @@ def open_gaps(goal: str, checks: Sequence[tuple[str, Check]], seen: str | None =
     return Counter(next((marker for marker in _SAME_GAP if marker in flag), _ROLE_OF.sub("", _CHECK_ID.sub("", flag.split(": ")[0]))) for flag in said)
 
 
+_EMPHASIS = re.compile(r"\*{2,3}|(?<=\S)\*|\*(?=\S)|(?<!\w)_{1,3}(?=\w)|(?<=\w)_{1,3}(?!\w)")
+
+
+def plain(goal: str) -> str:
+    """``goal`` without the marks of Markdown emphasis: an issue writes "must be **private**"."""
+    return _EMPHASIS.sub("", goal)
+
+
 # -- editing a saved value, and items that keep their own (#326) ----------------------------------------------------
 
 _EDIT_NAME = re.compile(r"^\W*(?:edit|rename)\b", re.IGNORECASE)
@@ -424,7 +432,7 @@ _BEFORE = 100  # characters read before the word, so a long goal is read once
 _CLAUSE = re.compile(r"[.!?;:]\s|\n\s*(?:\n|[-*+•]\s|\d+[.)]\s)")
 _NEGATED = re.compile(rf"\b{_NOT_WORDS}(?:\s+[\w'’]+){{0,3}}\s+[\"'`“‘]?$", re.IGNORECASE)
 _WITH_EDIT = r"(?:add|create|make|write|post|view|see|read|open|save|delete|remove|archive|rename|reorder|share|update|list)"
-_MAY = r"(?:can|could|may|able\s+to|(?:lets?|allows?)\s+(?:\w+\s+){1,2}?(?:to\s+)?|(?:want|wants|like)\s+to)"
+_MAY = r"(?:can|could|may|able\s+to|(?:lets?|allows?)\s+(?:\w+\s+){1,2}?(?:to\s+)?|(?:want|wants|like|way|ability|option)\s+to)"
 _A_USER_EDITS = re.compile(
     rf"(?<!who )\b{_MAY}\s*(?:(?:also|then|only|later|always|still|quickly|easily)\s+)?$"
     rf"|\b{_MAY}\b.*(?:,|/|&|\band|\bor|\bthen)\s*(?:(?:also|then|later)\s+)?$"
@@ -487,44 +495,35 @@ def opens_an_edit(step: Step) -> bool:
     return step.action == "click" and step.target is not None and _EDIT_NAME.search(step.target.name or step.target.text or "") is not None
 
 
-# A press that keeps what was typed. Only named ones count: "Bold" or a tab saves nothing.
-_SAVES = re.compile(
-    r"\b(?:save|add|create|submit|post|send|done|ok|update|publish|store|keep|confirm|apply|log|record|book|register|new|insert|finish)\b|^\W*\+", re.IGNORECASE
-)
-_LOOKS_FOR = re.compile(r"\b(?:search|filter|find|look\s+up|query)\b", re.IGNORECASE)
-# What an edit control may open that is not the thing just saved. Tied to the field again when the names share a word.
-_ELSEWHERE = re.compile(r"\b(?:profile|account|settings?|preferences?|page|layout|theme|dashboard|password|team|organi[sz]ation|workspace)\b", re.IGNORECASE)
+# A field that keeps its text whatever is pressed: it looks for things, or orders them.
+_STAYS_FILLED = re.compile(r"\b(?:search|filter|find|look\s+up|query|sort(?:ed)?\s+by|group\s+by)\b", re.IGNORECASE)
+_SWITCHES = ("checkbox", "switch", "radio", "tab", "option")
 
 
 def _called(target: Locator | None) -> str:
     return " ".join(v for v in (target.name, target.label, target.text, target.placeholder, target.test_id) if v) if target is not None else ""
 
 
-def saves(step: Step) -> bool:
-    """Whether ``step`` is a press named for keeping what was typed, or Enter."""
+def _may_save(step: Step) -> bool:
+    """Whether ``step`` may keep what was typed: Enter, or a click on anything but a switch, a cancel or an edit."""
     if step.action == "press":
         return _folded(step.value or "") == "enter"
-    name = _called(step.target)
-    return step.action == "click" and not opens_an_edit(step) and _CANCEL_NAME.search(name) is None and _SAVES.search(name) is not None
+    if step.action != "click" or step.target is None or step.target.role in _SWITCHES:
+        return False
+    return not opens_an_edit(step) and _CANCEL_NAME.search(_called(step.target)) is None
 
 
 def opened_after_a_save(steps: Sequence[Step], typed_at: int) -> bool:
-    """Whether what step ``typed_at`` typed was saved and an edit of it opened after that: the app filled the field then.
+    """Whether what step ``typed_at`` typed may have been saved and an edit opened after that, so the app filled the field.
 
-    Not a search field, which keeps its text whatever is pressed, and not the edit of another thing ("Edit profile").
+    A button can be named anything ("Track", "Share"), and "Edit profile" may be the edit of a bio or of something
+    else, so neither name is judged: a good check that is flagged is dropped, and its gap can then never close. The
+    price is a hollow check with any other press before the edit ("Add photo"), which is not flagged.
     """
     opened = next((at for at in range(len(steps) - 1, typed_at, -1) if opens_an_edit(steps[at])), None)
-    field = _called(steps[typed_at].target)
-    if opened is None or _LOOKS_FOR.search(field):
+    if opened is None or _STAYS_FILLED.search(_called(steps[typed_at].target)):
         return False
-    pressed = [step for step in steps[typed_at + 1 : opened] if saves(step)]
-    if not pressed:
-        return False
-    edits = _called(steps[opened].target)
-    if not _ELSEWHERE.search(edits):
-        return True
-    known = " ".join([field, steps[typed_at].value or "", *(_called(step.target) for step in pressed)])
-    return any(word.lower() in _folded(known).split() for word in _ELSEWHERE.findall(edits))
+    return any(_may_save(step) for step in steps[typed_at + 1 : opened])
 
 
 def _typed(steps: Sequence[Step]) -> list[str]:
@@ -636,6 +635,7 @@ def _edit_in_goal(goal: str) -> str | None:
 
 def _edits(goal: str, checks: Sequence[tuple[str, Check]]) -> list[Gap]:
     """The gaps of an edit the goal or a check names: the new value for the old, the box that opens with it, and the cancel."""
+    goal = plain(goal)
     in_goal = _edit_in_goal(goal)
     if in_goal is None and (_HIDES_IT.search(goal) or not any(_typed(check.steps) for _id, check in checks)):
         return []  # the goal takes the control away, or no check types a value that could be edited
