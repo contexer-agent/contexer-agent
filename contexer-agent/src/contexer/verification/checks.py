@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from datetime import datetime
 from typing import Any, Literal
 
@@ -480,6 +480,10 @@ def whole_words(name: str) -> re.Pattern[str]:
     return re.compile(f"{before}{body}{after}", re.IGNORECASE)
 
 
+def _folded(text: str) -> str:
+    return " ".join(text.split()).casefold()
+
+
 def holds(target: Locator, said: str) -> bool:
     """Whether an element that says ``said`` is found by ``target``: a role's name as whole words, a text as any part, whatever the case.
 
@@ -492,24 +496,21 @@ def holds(target: Locator, said: str) -> bool:
     return bool(text) and text in " ".join(said.split()).lower()
 
 
-def only_by_name(target: Locator, said: str, item: str) -> bool:
-    """Whether an element that says ``said`` holds what ``target`` looks for only in the name of the item it is in (#321).
+def only_by_name(target: Locator, said: str, item: str, typed: Sequence[str]) -> bool:
+    """Whether an element that says ``said`` holds what ``target`` looks for only in the name ``typed`` gave its item (#321).
 
-    "Delete star-two gamma" is a button "Star" only by the name "star-two gamma"; "Star star-two gamma" is one
-    anyway, and so is an element that says the target and nothing else.
+    It has to show all of a text the check typed for the item, as it was typed: "Delete star-two gamma" is a button
+    "Star" only by the name "star-two gamma". "☆ Star" in the item "Star the report" shares a word with the name and
+    is the app's own, and so is an element that says the target and nothing else. Of texts inside one another the
+    longest is the name; the word that is looked for, typed alone, is no name.
     """
-    if " ".join(said.split()).lower() == " ".join((target.name or target.text or "").split()).lower():
-        return False
-    words, name = said.split(), item.split()
-    longest = (0, 0)  # where in `words` the longest run of the item's name begins and ends
-    for start in range(len(words)):
-        for at in range(len(name)):
-            size = 0
-            while start + size < len(words) and at + size < len(name) and words[start + size] == name[at + size]:
-                size += 1
-            if size > longest[1] - longest[0]:
-                longest = (start, start + size)
-    return holds(target, said) and not holds(target, " ".join(words[: longest[0]] + words[longest[1] :]))
+    wanted, flat = _folded(target.name or target.text or ""), " ".join(said.split())
+    name = _folded(item)
+    values = [value for value in (" ".join(v.split()) for v in typed) if _folded(value) != wanted and _folded(value) in name and holds(target, value)]
+    whole = [value for value in values if not any(value != other and _folded(value) in _folded(other) for other in values)]
+    if not holds(target, said) or target.role and _folded(said).startswith(f"{wanted} "):
+        return False  # "Star report" on a button is "Star" and what it stars, as much as the item's name
+    return any((rest := re.sub(rf"(?<![\w-]){re.escape(value)}(?![\w-])", " ", flat)) != flat and not holds(target, rest) for value in whole)
 
 
 def show_item(text: str) -> str:

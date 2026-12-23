@@ -30,7 +30,6 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
-from contexer.contract.filters import data_tags
 from contexer.contract.owndata import held_by_own_name
 from contexer.verification.checks import Check, CheckResult, Expectation, Locator, Step
 
@@ -43,7 +42,7 @@ _ONLY = re.compile(r"\bonly\b", re.IGNORECASE)
 # What a control that filters a list is, when it has a role at all.
 _CONTROL_ROLES = {"checkbox", "switch", "button", "radio", "tab", "menuitemcheckbox", "menuitemradio", "option", "link"}
 _FAILED_STEP = re.compile(r"^step (\d+) '")
-_OWN = "\N{WHITE SQUARE}"  # stands for a check's own data tag inside its names: drafted data is prefixed with it
+_OWN = "\N{WHITE SQUARE}"  # stands for a check's own id inside its names
 # An id shorter than this is not taken out of a name: "a" or "add" is in too many words.
 _MIN_ID_CHARS = 4
 
@@ -74,19 +73,17 @@ class Sibling:
     lines: list[str]
 
 
-def _own_tags(check_id: str, check: Check) -> tuple[str, ...]:
-    """What the names of a check's data begin with: its id, and the tag it typed where that is another one."""
-    return tuple(dict.fromkeys([*([check_id] if len(check_id) >= _MIN_ID_CHARS else []), *data_tags(check_id, check)]))
+def _said(text: str, own: str) -> str:
+    """``text`` with the check's own id taken out, so two checks that differ only by the names of their data compare equal.
+
+    The id and nothing else: another word two checks type differently ("q1" and "q2" into a search field, two
+    dates) may be what they are about, and a real failure would be blamed on the check. The draft-time rule
+    (``contract/filters.py: data_tag``) may guess more, because a person reads its flag.
+    """
+    return re.sub(rf"(?<![\w-]){re.escape(own)}(?![\w-])", _OWN, text) if len(own) >= _MIN_ID_CHARS else text
 
 
-def _said(text: str, own: Sequence[str]) -> str:
-    """``text`` with the check's own tags taken out, so two checks that differ only by their data compare equal."""
-    for tag in own:
-        text = re.sub(rf"(?<![\w-]){re.escape(tag)}(?![\w-])", _OWN, text)
-    return text
-
-
-def _steps(check: Check, own: Sequence[str]) -> list[str]:
+def _steps(check: Check, own: str) -> list[str]:
     return [_said(step.describe(), own) for step in check.steps]
 
 
@@ -106,12 +103,12 @@ def shared_steps(a: Sequence[str], b: Sequence[str]) -> int:
 
 def siblings(check_id: str, check: Check, others: Mapping[str, Check]) -> list[Sibling]:
     """The checks that begin as ``check`` does, the longest shared beginning first: at most :data:`MAX_SIBLINGS`."""
-    mine = _steps(check, _own_tags(check_id, check))
+    mine = _steps(check, check_id)
     found: list[Sibling] = []
     for other_id, other in others.items():
         if other_id == check_id:
             continue
-        shared = shared_steps(mine, _steps(other, _own_tags(other_id, other)))
+        shared = shared_steps(mine, _steps(other, other_id))
         if shared:
             lines = [line if len(line) <= MAX_LINE_CHARS else line[:MAX_LINE_CHARS].rstrip() + "..." for line in other.describe_lines()]
             left = len(lines) - MAX_SIBLING_LINES
@@ -180,7 +177,7 @@ def _hidden_by_only(check: Check) -> list[CheckFact]:
     return facts
 
 
-def _expects_gone(expectation: Expectation, item: Locator, own: Sequence[str], other: Sequence[str]) -> bool:
+def _expects_gone(expectation: Expectation, item: Locator, own: str, other: str) -> bool:
     """Whether a sibling's expectation says ``item`` is not on the page: it is hidden, or there is none of its kind."""
     target = expectation.target
     if target is None or target.within is not None or expectation.within is not None:
@@ -193,17 +190,15 @@ def _expects_gone(expectation: Expectation, item: Locator, own: Sequence[str], o
 
 
 def _sibling_hidden(check_id: str, check: Check, others: Mapping[str, Check]) -> list[CheckFact]:
-    own = _own_tags(check_id, check)
-    mine = _steps(check, own)
+    mine = _steps(check, check_id)
     facts: list[CheckFact] = []
     for n, step in enumerate(check.steps, 1):
         if step.target is None or step.target.within is None or n == 1:
             continue
         for other_id, other in others.items():
-            theirs = _own_tags(other_id, other)
-            if other_id == check_id or _steps(other, theirs) != mine[: n - 1]:
+            if other_id == check_id or _steps(other, other_id) != mine[: n - 1]:
                 continue
-            gone = [e for e in other.expect if _expects_gone(e, step.target.within, own, theirs)]
+            gone = [e for e in other.expect if _expects_gone(e, step.target.within, check_id, other_id)]
             if gone:
                 item = _item(step.target.within)
                 facts.append(
@@ -224,20 +219,18 @@ _OPPOSITE = {"visible": "hidden", "hidden": "visible"}
 
 
 def _contradicts(check_id: str, check: Check, others: Mapping[str, Check]) -> list[CheckFact]:
-    own = _own_tags(check_id, check)
-    mine = _steps(check, own)
+    mine = _steps(check, check_id)
     facts: list[CheckFact] = []
     for expectation in check.expect:
         if expectation.kind not in _OPPOSITE or expectation.target is None or not mine:
             continue
-        wanted = _said(expectation.target.describe(), own)
+        wanted = _said(expectation.target.describe(), check_id)
         for other_id, other in others.items():
-            theirs = _own_tags(other_id, other)
-            if other_id == check_id or _steps(other, theirs) != mine:
+            if other_id == check_id or _steps(other, other_id) != mine:
                 continue
             against = [
                 e for e in other.expect
-                if e.kind == _OPPOSITE[expectation.kind] and e.target is not None and _said(e.target.describe(), theirs) == wanted
+                if e.kind == _OPPOSITE[expectation.kind] and e.target is not None and _said(e.target.describe(), other_id) == wanted
             ]  # fmt: skip
             if against:
                 facts.append(

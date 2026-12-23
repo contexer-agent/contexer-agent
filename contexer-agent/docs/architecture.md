@@ -1144,13 +1144,19 @@ hidden, or none of its kind (`sibling_hidden`); another check has the same
 steps and expects hidden what this one expects visible (`contradicts`);
 and an expectation counts, inside an item, what the item's own name holds
 (`own_name`, #321, section 9). Two checks are compared with each one's
-data tag taken out of its names (`contract/filters.py: data_tags`: its id,
-a slug of three parts or more, or "q7"), because drafted data is prefixed
-with it. `own_name` is the failure only when the replay found it so
-(`ExpectationOutcome.by_own_name`: without the elements that hold the text
-only in the item's name, the count holds) for every expectation that
-failed: a badge that is still there, or a button that is missing, is
-repaired as before. A fact is the failure
+id taken out of its names, because drafted data was often prefixed
+with it. The id and nothing else: two checks that type "q1" and "q2", or two
+dates, into a search field differ in what they ask, and a review of the first
+version saw a real failure of the second blamed on the check. Setting a check
+aside is meant to be hard: where code is not sure, the run repairs as before.
+`own_name` is the failure only when the replay found it so
+(`ExpectationOutcome.by_own_name`) for every expectation that failed:
+without the elements that show all of a text the check typed for the item,
+and hold what is looked for in nothing else, the count holds
+(`verification/checks.py: only_by_name`). A badge that is still there, a
+"☆ Star" button in the item "Star the report", a button that is missing,
+or a page that shows the name as a link's label (which a text count leaves
+out, so a right page passes) is repaired as before. A fact is the failure
 (`checkfacts.suspected`) only when the replay stopped at that very step
 because the page did not have the item, and for `hidden_by_only` the
 item's name is nowhere in what the page offered; a check that passed
@@ -1525,10 +1531,13 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   or `shows only` something (also `lists`, `displays`, `keeps`,
   `leaves`). *Two checks that cannot both pass*: the steps of one are
   the first steps of the other, compared with each check's own data
-  tag taken out (a word of what it types that is its id or a slug of
-  three parts or more), it expects an element `hidden` or counted as
+  tag taken out, it expects an element `hidden` or counted as
   none there, and the other's next step acts on or inside that
-  element. The line names both and begins `across these checks`.
+  element. The tag is its id, or else (`data_tag`) the one short tag
+  ("q7") or slug of three words with no digit it types, where every
+  such name begins with it and goes on; the element that is gone then
+  has to be named with it, because "q1" may also be what the app is
+  asked for. The line names both and begins `across these checks`.
   *A step inside an item the filter hides*: one check, no sibling: a
   step acts `within` an item while a filter the check turned on is
   still on, and no earlier step of that check did anything inside the

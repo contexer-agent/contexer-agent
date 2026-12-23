@@ -10,7 +10,7 @@ import os
 import re
 import time
 import weakref
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
@@ -1009,9 +1009,10 @@ class CheckRunner:
             # Behavioural expectations first (they poll); error accounting last
             # so exceptions thrown asynchronously by the interaction are counted.
             outcomes: dict[int, ExpectationOutcome] = {}
+            typed = [step.value for step in check.steps if step.action == "fill" and step.value]  # as written: ${NAME} stays a name
             for i, exp in enumerate(check.expect):
                 if exp.kind != "no_errors":
-                    outcomes[i] = await self._evaluate(page, exp, baselines.get(i))
+                    outcomes[i] = await self._evaluate(page, exp, baselines.get(i), typed)
             if any(exp.kind == "no_errors" for exp in check.expect):
                 await self._wait_for_quiet(page)
             for i, exp in enumerate(check.expect):
@@ -1117,7 +1118,7 @@ class CheckRunner:
 
     # -- expectations ---------------------------------------------------------
 
-    async def _evaluate(self, page: Page, exp: Expectation, before: str | None) -> ExpectationOutcome:
+    async def _evaluate(self, page: Page, exp: Expectation, before: str | None, typed: Sequence[str] = ()) -> ExpectationOutcome:
         deadline = time.monotonic() + self.expect_timeout
         while True:
             passed, actual = await self._probe(page, exp, before)
@@ -1125,7 +1126,7 @@ class CheckRunner:
                 if not passed and actual == NOT_VISIBLE and exp.target is not None:  # what the element is says why (#284)
                     why = await why_not_visible(await _found(page, exp.target), exp.target)
                     actual = f"{actual}: {why}" if why else actual
-                by_name = not passed and await _by_own_name(page, exp)
+                by_name = not passed and await _by_own_name(page, exp, typed)
                 return ExpectationOutcome(description=exp.describe(), passed=passed, actual=actual, by_own_name=by_name)
             await asyncio.sleep(0.1)
 
@@ -1248,7 +1249,7 @@ _OWN_TEXT_JS = """(found, [text, labelled, limit]) => {
   const short = (s) => String(s || "").slice(0, limit);
   const shows = (el) => {
     if (el.matches("input[type=button], input[type=submit], input[type=reset]")) return el.value;
-    return el.matches("input, textarea, select") ? "" : el.innerText || el.textContent;
+    return el.matches("input, textarea, select") || el.isContentEditable ? "" : el.innerText || el.textContent;
   };
   return counted.map((el) => [el.tagName.toLowerCase(), short(el.getAttribute("aria-label")), short(shows(el))]);
 }"""
@@ -1293,11 +1294,13 @@ async def _named_elements(scope: Page | PWLocator, target: Locator, count: int) 
     return f": {', '.join(said)}{more}"
 
 
-async def _by_own_name(page: Page, exp: Expectation) -> bool:
+async def _by_own_name(page: Page, exp: Expectation, typed: Sequence[str]) -> bool:
     """Whether ``exp`` failed only because the item it reads inside is called what it looks for (``ExpectationOutcome.by_own_name``).
 
-    Said when, without the elements that hold the target only in the item's name, the expectation holds in every
-    item it failed in. One mark too many beside the name is the code's, and so is a mark that is missing.
+    Said when, without the elements that hold the target only in the name the check ``typed`` for the item, the
+    expectation holds in every item it failed in. One mark too many beside the name is the code's, and so is a mark
+    that is missing. So is all of it where a link or a button is labelled with the name: a text there is not
+    counted, so a page that shows the name once passes, and what was counted is something else.
     """
     target = exp.target
     scope = exp.within or (target.within if target is not None else None)
@@ -1307,11 +1310,17 @@ async def _by_own_name(page: Page, exp: Expectation) -> bool:
 
     def own(element: list[str]) -> bool:
         says = [said for said in element[1:] if holds(target, said)]
-        return bool(says) and all(only_by_name(target, said, item) for said in says)
+        return bool(says) and all(only_by_name(target, said, item, typed) for said in says)
+
+    async def in_a_label(inside: Page | PWLocator) -> bool:
+        labels = await inside.locator(_LABELLED).all_inner_texts() if target.text else []
+        return any(" ".join(label.split()) == " ".join(value.split()) for label in labels for value in typed)
 
     try:
         if exp.kind == "hidden":
             inside, _problem, _gone = await _within(page, target)
+            if inside is not None and await in_a_label(inside):
+                return False
             shown = await _visible(_locate(inside, target)) if inside is not None else []
             read = [(await el.evaluate_all(_OWN_TEXT_JS, ["", _LABELLED, _ORDER_ITEM_CHARS]))[0] for el in shown]
             return bool(read) and all(own(element) for element in read)
@@ -1326,6 +1335,8 @@ async def _by_own_name(page: Page, exp: Expectation) -> bool:
                 continue
             left = sum(1 for element in found if not own(element))
             if left == len(found) or not (exp.min or 0) <= left <= exp.max:
+                return False
+            if await in_a_label(items.nth(i)):
                 return False
             only_names = True
         return only_names

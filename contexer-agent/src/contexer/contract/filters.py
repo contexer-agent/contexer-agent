@@ -11,7 +11,9 @@ Three things are read here, from the checks and the goal, by code:
 - ``contradictions``: two checks that cannot both pass. The steps of one are the first steps of the other,
   it expects something hidden (or a count of none) there, and the other's next step acts on or inside it.
   Steps are compared with each check's own data tag taken out: a check names what it makes after itself
-  ("star-while-filtered alpha", "starred-only-empty alpha"), and that is the only difference allowed.
+  ("star-while-filtered alpha", "starred-only-empty alpha"), and that is the only difference allowed. A tag that
+  is not the check's id may be a value the app is asked about ("q1", "2026-01-01"): ``data_tag`` says when it is
+  taken for one, and then the item the two disagree on has to hold it.
 - ``hidden_item_flags``: one check, no sibling needed. A step acts inside an item while a filter the check
   turned on is still on, and no earlier step of the check did anything inside that item that was not taken
   back. Nothing gave the item what the filter keeps, so a filter that works hides it. Said only where a
@@ -59,8 +61,9 @@ _FILTER_ROLES = ("checkbox", "switch", "button", "radio", "tab")
 _SHOWS_ONLY = r"(?:shows?|lists?|displays?|keeps?|leaves?)\s+(?:just|only)\b"
 _QUOTE = r"""["'`“”‘’]?"""
 # A data tag: the check's own id, a slug of three parts or more, or the short one the guide asks for ("q7"), as a
-# word of what the check types.
+# word of what the check types. A slug with a digit in it may be a date or a version, and is only a tag as an id.
 _SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)+")
+_WORDY_SLUG = re.compile(r"[a-z]+(?:-[a-z]+){2,}")
 _SHORT_TAG = re.compile(r"[a-z]{1,2}\d{1,3}")
 
 
@@ -276,11 +279,25 @@ def unread_filters(goal: str, checks: Sequence[tuple[str, Check]]) -> list[Gap]:
     return gaps
 
 
-def data_tags(check_id: str, check: Check) -> list[str]:
-    """The words of what ``check`` types that are its own data tag: its id, a slug of three parts or more, or "q7"."""
-    words = {word for step in check.steps if step.action == "fill" for word in (step.value or "").lower().split()}
-    slugs = {w for w in words if _SLUG.fullmatch(w) and (w == check_id.lower() or w.count("-") >= 2)}
-    return sorted(slugs | {w for w in words if _SHORT_TAG.fullmatch(w)}, key=lambda w: (-len(w), w))
+def _typed_words(check: Check) -> list[list[str]]:
+    return [(step.value or "").lower().split() for step in check.steps if step.action == "fill"]
+
+
+def id_tag(check_id: str, check: Check) -> list[str]:
+    """The id of ``check`` where it types it: the one tag that is surely its own."""
+    return [check_id.lower()] if _SLUG.fullmatch(check_id.lower()) and any(check_id.lower() in words for words in _typed_words(check)) else []
+
+
+def data_tag(check_id: str, check: Check) -> list[str]:
+    """The one other word ``check`` starts its names with, "q7" or a slug of three words; none when that is not sure.
+
+    Only where it is the only such word the check types, every time as the first of several: "q1" typed into a
+    search field alone, "Plan q1", or "q1 plans" beside "q2 plans" are values the app is asked about.
+    """
+    typed = _typed_words(check)
+    found = {word for words in typed for word in words if word != check_id.lower() and (_SHORT_TAG.fullmatch(word) or _WORDY_SLUG.fullmatch(word))}
+    begins = all(len(words) > 1 and not found & set(words[1:]) for words in typed if found & set(words))
+    return sorted(found) if len(found) == 1 and begins else []
 
 
 def _canon(part: Step | Locator, tags: Sequence[str]) -> str:
@@ -295,6 +312,14 @@ def _one_of(wanted: Locator, target: Locator) -> bool:
     ways = wanted.model_dump(exclude_none=True, exclude={"within"})
     has = target.model_dump(exclude_none=True, exclude={"within"})
     return bool(ways) and all(_folded(str(has.get(key, ""))) == _folded(str(value)) for key, value in ways.items())
+
+
+def _same_start(first: Sequence[Step], second: Sequence[Step], theirs: Sequence[str], mine: Sequence[str]) -> bool:
+    return [_canon(step, mine) for step in second[: len(first)]] == [_canon(step, theirs) for step in first]
+
+
+def _holds_tag(expectation: Expectation, tags: Sequence[str]) -> bool:
+    return any(part is not None and "§" in _canon(part, tags) for part in (expectation.target, expectation.within))
 
 
 def _acts_on(step: Step, expectation: Expectation, mine: Sequence[str], theirs: Sequence[str]) -> str:
@@ -322,16 +347,19 @@ def contradictions(checks: Sequence[tuple[str, Check]]) -> list[Gap]:
     for first_id, first in checks:
         if not first.steps:
             continue
-        theirs = data_tags(first_id, first)
-        prefix = [_canon(step, theirs) for step in first.steps]
         for second_id, second in checks:
             if second_id == first_id or len(second.steps) <= len(first.steps) or (first.login, first.data) != (second.login, second.data):
                 continue
-            mine = data_tags(second_id, second)
-            if [_canon(step, mine) for step in second.steps[: len(first.steps)]] != prefix:
-                continue
+            theirs, mine = id_tag(first_id, first), id_tag(second_id, second)
+            by_id = _same_start(first.steps, second.steps, theirs, mine)
+            if not by_id:
+                theirs, mine = theirs + data_tag(first_id, first), mine + data_tag(second_id, second)
+                if not _same_start(first.steps, second.steps, theirs, mine):
+                    continue
             step = second.steps[len(first.steps)]
             for expectation in first.expect:
+                if not by_id and not _holds_tag(expectation, theirs):
+                    continue  # the two are alike only without their tags, and this says nothing of what is named with one
                 where = _acts_on(step, expectation, mine, theirs) if _gone(expectation) else ""
                 if not where:
                     continue
