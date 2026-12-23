@@ -7,6 +7,7 @@ here and not in any one command. Nothing in this module starts a run.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 from collections.abc import Callable
 from pathlib import Path
@@ -350,6 +351,7 @@ def agent_line(agent: CodingAgentAdapter, origin: str) -> str:
     return escape(agent.describe()) + (f" [dim]· {escape(origin)}[/]" if origin else "")
 
 
+_GOAL_IN_REASON = re.compile(r'Not checked: "[^\n]*?" \(|«[^»]*»')
 _RATE_LIMITED = ("rate limit", "too many requests", "429")
 
 
@@ -434,7 +436,9 @@ def escalation_agent(project: AgentSettings, name: str, first: CodingAgentAdapte
 
 def agent_hint(outcome: RunOutcome) -> str | None:
     """What to do when the coding agent itself could not run (no credit, not logged in)."""
-    reason = " ".join([outcome.reason, *(a.agent.error or "" for a in outcome.attempts)]).lower()
+    # The reason may quote the goal ("Not checked: ...", «...»): its words are not what the provider said (#327).
+    said = _GOAL_IN_REASON.sub(" ", outcome.reason)
+    reason = " ".join([said, *(a.agent.error or "" for a in outcome.attempts)]).lower()
     again = f"`contexer run --contract {outcome.contract_id}`"
     if "free-models-per-day" in reason:
         return (

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +19,7 @@ from typer.testing import CliRunner
 
 from contexer.cli import app as cli
 from contexer.cli import run_cli
+from contexer.cli.run_resources import agent_hint
 from contexer.contract import Contract, ContractStore
 from contexer.contract.claims import unshown_claims
 from contexer.controller.models import RunOutcome
@@ -131,7 +133,7 @@ def _fill(label: str, value: str) -> dict[str, Any]:
     return {"action": "fill", "target": {"label": label}, "value": value}
 
 
-WRITES = [_fill("Note", "only mine"), _click("Save"), _click("Sign out")]
+WRITES = [_fill("Email", "first@example.test"), _click("Sign in"), _fill("Note", "only mine"), _click("Save"), _click("Sign out")]
 SECOND = [_fill("Email", "second@example.test"), _click("Sign in")]
 GONE = {"kind": "hidden", "target": {"text": "only mine"}}
 
@@ -146,12 +148,94 @@ def test_a_check_that_signs_in_as_a_second_user_and_expects_it_gone_shows_it() -
         {"steps": WRITES, "expect": [GONE]},  # signed out: no second user
         {"steps": [*WRITES, *SECOND], "expect": [{"kind": "no_errors"}]},
         {"steps": [*WRITES, *SECOND], "expect": [{"kind": "hidden", "target": {"role": "button", "name": "Sign in"}}]},
-        {"steps": WRITES[:2], "expect": [{"kind": "visible", "target": {"text": "only mine"}}]},
+        {"steps": WRITES[:4], "expect": [{"kind": "visible", "target": {"text": "only mine"}}]},
         {"login": False, "steps": [], "expect": [GONE]},
     ],
 )
 def test_a_check_that_does_less_does_not(check: dict[str, Any]) -> None:
     assert _parts("Notes are private", check) == ["Notes are private"]
+
+
+# -- what a review found (#327) -------------------------------------------------------------------------------------
+
+SAVED = WRITES[2:]  # typed, saved, signed out
+
+
+def _as(who: str) -> list[dict[str, Any]]:
+    return [_fill("Email", who), _fill("Password", "$TEST_PASSWORD"), _click("Sign in")]
+
+
+@pytest.mark.parametrize(
+    "goal",
+    [
+        "Show a private/public label next to each repository",
+        "Plans are billed per user",
+        "Offer private lessons with a booking form",
+        "Add a filter for private rooms",
+        "List our private dining options",
+        "Show the private tour price",
+        "Say on the about page that we keep your data private",
+    ],
+)
+def test_ordinary_uses_of_private_are_no_claim(goal: str) -> None:
+    assert _parts(goal) == []
+
+
+@pytest.mark.parametrize(
+    "goal",
+    [
+        "Teachers see only their own classes",
+        "Show patients their own appointments only",
+        "Users can only access their own invoices",
+        "My drafts must not be visible to anyone else",
+        "A customer must not see another customer's orders",
+    ],
+)
+def test_other_ways_to_say_who_may_see_it_are_parts(goal: str) -> None:
+    assert _parts(goal) == [goal]
+
+
+def test_only_a_check_that_signs_in_as_two_different_users_shows_a_private_claim() -> None:
+    goal = "Notes are private"
+    assert _parts(goal, {"steps": [*_as("a@example.test"), *SAVED, *_as("b@example.test")], "expect": [GONE]}) == []
+    same = {"steps": [*_as("a@example.test"), *SAVED, *_as("A@example.test ")], "expect": [GONE]}
+    unknown_first = {"steps": [*SAVED, *_as("b@example.test")], "expect": [GONE]}  # the configured account may be b
+    no_name = {"steps": [*_as("a@example.test"), *SAVED, _click("Sign in")], "expect": [GONE]}
+    unsaved = {"steps": [*_as("a@example.test"), SAVED[0], SAVED[2], *_as("b@example.test")], "expect": [GONE]}
+    only_the_name = {"steps": [*_as("a@example.test"), *SAVED, *_as("b@example.test")], "expect": [{"kind": "hidden", "target": {"text": "a@example.test"}}]}
+    for check in (same, unknown_first, no_name, unsaved, only_the_name):
+        assert _parts(goal, check) == [goal], check
+
+
+@pytest.mark.parametrize("goal", ['Notes are "private"', "Notes are `private`", "Keep a ‘private’ note on each card", "Keep a 'private' note"])
+def test_a_quoted_private_is_still_a_claim(goal: str) -> None:
+    assert _parts(goal) == [goal]
+
+
+def test_a_quoted_label_is_still_a_label() -> None:
+    for goal in ("A 'Private' badge is shown on locked rooms", "Add a `private` tag to the list", "The card is labelled 'Private'"):
+        assert _parts(goal) == [], goal
+
+
+def test_a_line_break_inside_the_words_does_not_hide_them() -> None:
+    assert _parts("Keep notes that no one\nelse can see") == ["Keep notes that no one else can see"]
+    assert _parts("Add notes\r\n- a title\n- notes are\n  private\n\nThen a footer") == ["- notes are private"]
+
+
+def test_the_words_of_the_goal_are_not_read_as_the_agents_rate_limit() -> None:
+    part = "Keep a private note on each rate limit and 429 error"
+    run = {"run_id": "r", "contract_id": "c", "agent": "scripted"}
+    succeeded = RunOutcome(**run, terminal="succeeded", reason=f'Every check proven. Not checked: "{part}" (one user).', unchecked=[part])
+    assert agent_hint(succeeded) is None
+    stopped = RunOutcome(**run, terminal="needs_human", reason="AI_APICallError: 429 Too Many Requests")
+    assert "rate-limiting" in (agent_hint(stopped) or "")
+
+
+@pytest.mark.parametrize("unit", ["not a private ", "keep it x ", "\n", "private "])
+def test_a_long_goal_is_read_in_a_moment(unit: str) -> None:
+    began = time.perf_counter()
+    unshown_claims(unit * (40_000 // len(unit)), [])
+    assert time.perf_counter() - began < 5
 
 
 # -- said wherever the checks are read ------------------------------------------------------------------------------

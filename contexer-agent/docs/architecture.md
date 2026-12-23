@@ -1460,7 +1460,8 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   an expectation is taken back under the same id only with the same
   steps, with every expectation that could fail still in it, and with
   fewer flags. A check nothing was said about is never replaced. A new
-  check is taken only when fewer gaps are left with it and it has no
+  check is taken only when it closes a gap (one that only its new
+  names reveal does not count against it, #326) and it has no
   flag of its own; a gap is closed only by a check that reads an
   element, so one that expects `no_errors` or an address closes
   nothing. `tests/test_coverage_gaps.py` scripts a model that ignores
@@ -1504,9 +1505,12 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   text `hidden` (or counted as none).
   Four more came from a run where five seeded bugs passed eight checks
   (#326). *An edit*: the checks name a control that begins `Edit` or
-  `Rename`, or the goal says a user edits (not "Edit the header so
-  that ...", an order to the coding agent, nor "cannot be edited", nor a
-  link to edit a page on GitHub). Asked for: a check that saves another
+  `Rename` (not one a check expects gone) and some check types a value,
+  or the goal gives the edit to a user ("can edit", "add, edit and
+  delete", "when editing a note") or puts the control on the page ("an
+  'Edit' button"). "edit" in other words gets nothing: an order to the
+  coding agent, "cannot be edited", an edit form, date or history, a
+  control that is hidden or removed. Asked for: a check that saves another
   value and expects the new one there and the old one gone; one that
   opens the edit and reads the saved text as the field's `value`; and,
   where the goal or a check names a control that cancels, one that types
@@ -1521,8 +1525,10 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   seen. And *the empty state* no longer needs an opposite pair: for a
   filter, a control named like what it keeps ("Add note", "With notes
   only") makes the match. A filter over the data the app starts with is
-  still left alone. The field of an edit that was opened after the check
-  typed into it is not a read-back (`lint.py`): the app filled it.
+  still left alone. A field is not a read-back (`lint.py`), and is
+  read as the opened edit, only when a press that saves (`Save`, `Add`,
+  Enter) lies between the typing and the edit, the field is no search
+  field, and the edit is not of something else ("Edit profile").
 - **A claim of the goal no check can show is named**
   (#327, `contract/claims.py: unshown_claims`). A live run's "private
   note" was kept under one `localStorage` key for every user of the
@@ -1530,10 +1536,13 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   reads the goal for words that say who may see something (`private`,
   `only me`, `only the owner can see`, `nobody else can see`, `hidden from
   other users`, `my own` where it is seen, listed or kept, `their own` of
-  users, `per user`). Not `my` alone, nor `add my own tags`, a private key
-  or method, a name in quotes, or `orders per user` as a number. A claim
-  is shown by a check that types something, signs out, signs in again and
-  expects it gone. Otherwise that part of the goal, in its own words, is
+  users, `saved per user`). `private` counts after "is" or "keep it", or
+  before something a user writes or keeps (a note, a list, an order), and
+  not in a private room, lesson or key, a badge or filter, or words a page
+  prints. Not `my` alone, nor `add my own tags`, a name in quotes, or
+  `orders per user` as a number. A claim is shown by a check that signs
+  in, saves something, signs out, signs in under another name and expects
+  it gone. Otherwise that part of the goal, in its own words, is
   one more line under "Stated in the goal, checked by nothing"
   (`Contract.unchecked_lines`): at approval, in `contexer contract
   approve`, the issue comment and the pull request, and by name in the

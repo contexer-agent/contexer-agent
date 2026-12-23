@@ -14,7 +14,8 @@ show should have a gap as well, beside its entry here.
 
 Words are read strictly, because a warning on a goal that does not need it teaches people to skip it. "my
 list" is how people talk about any list. "my own" counts where it is seen, listed or kept, not where it is
-chosen or added ("add my own tags"). A name in quotes is a label. "Per user" beside a number is a statistic.
+chosen or added ("add my own tags"). "Private" counts of what a user writes or keeps, not of a room or a key. A
+name in quotes is a label, but the word "private" alone in quotes is read. "Billed per user" is a price.
 Its limit is the price: a claim in other words ("confidential", "each salesperson's leads") is not seen.
 """
 
@@ -24,7 +25,8 @@ import re
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 
-from contexer.verification.checks import Check, Expectation
+from contexer.contract.gaps import saves
+from contexer.verification.checks import Check, Expectation, Step
 
 _MAX_PART = 160
 
@@ -54,64 +56,103 @@ class Kind:
 _SEE = r"(?:see|sees|view|views|read|reads|open|opens|access|find|finds)"
 _OTHERS = r"(?:other|another|different)\s+(?:users?|people|persons?|members?|customers?|accounts?|visitors?)|others|(?:any|every)(?:one|body)\s+else"
 _USERS = r"(?:users?|members?|customers?|people|person|visitors?|shoppers?|patients?|students?|(?:every|any)(?:one|body))"
-# What "private" is said of in code and in tools. None of these is a thing a user keeps from another user.
-_CODE_NOUNS = (
-    r"(?:keys?|methods?|functions?|class(?:es)?|fields?|propert(?:y|ies)|members?|variables?|constants?|constructors?|modules?|packages?"
-    r"|registr(?:y|ies)|repo(?:s|sitory|sitories)?|branch(?:es)?|apis?|endpoints?|networks?|subnets?|ips?|beta|equity|browsing|windows?)"
+# What a user writes or keeps. "Private" before one of these is about who may see it; before a room, a lesson, a tour
+# or a key it is another word, so only these count (silence when it is not sure).
+_KEPT_THINGS = (
+    r"(?:notes?|notebooks?|journals?|diar(?:y|ies)|entr(?:y|ies)|drafts?|messages?|chats?|comments?|posts?|lists?|tasks?|to-?dos?|bookmarks?"
+    r"|favou?rites|documents?|docs?|files?|folders?|photos?|albums?|recipes?|wish\s?lists?|collections?|boards?|reminders?|records?|orders?"
+    r"|invoices?|expenses?|budgets?|goals|bookings|appointments?|results|scores|grades?|history|data)"
 )
+# "A badge on private posts" and "a filter for private notes" are about a mark or a view.
+_MARK = r"(?:badges?|labels?|icons?|tags?|tabs?|filters?|toggles?|counts?|number|price|cost)"
 # "See my own avatar" says whose it is, not that nobody else sees it.
 _NOT_OURS_ALONE = r"(?!\s+(?:avatars?|profile|pictures?|photos?|names?|colou?rs?|pace|ways?|words|devices?)\b)"
 _PRIVATE = re.compile(
-    rf"(?<!not )(?<!not be )(?<!no longer )(?<!non-)(?<!n't )(?<!n’t )\bprivate(?:ly)?\b(?!\s+{_CODE_NOUNS}\b)"
+    rf"(?<!not )(?<!no longer )(?<!non-)\bprivate\s+(?:(?!or\b|and\b)\w+\s+)?{_KEPT_THINGS}\b(?!\s+{_MARK}\b)"
+    r"|\b(?:is|are|be|stays?|remains?|(?:keeps?|kept|makes?|marks?|marked)(?:\s+(?!not\b|no\b)[\w'’]+){0,4})\s+private(?:ly)?(?=\s*(?:$|[,.()!?-]|(?:to|and|so|from|for|by|until|unless)\b))"
     rf"|\b(?:only|just)\s+(?:to|for|by)\s+me\b|\bonly\s+me\b"
     rf"|\bonly\s+(?:I|the\s+(?:owner|author|creator|(?:user|person|member)\s+who\s+\w+(?:\s+\w+)?))\s+(?:can|may|should|could)\s+{_SEE}\b"
     rf"|\b(?:(?:no\s*body|no\s+one)\s+else|no\s+other\s+\w+)\s+(?:can|may|should|could)\s+{_SEE}\b"
     rf"|\b(?:{_OTHERS})\s+(?:can\s*not|can['’]?t|must\s+not|may\s+not|should\s+not|shouldn['’]?t|do\s+not|don['’]?t|never)\s+(?:be\s+able\s+to\s+)?{_SEE}\b"
-    rf"|\b(?:hidden|kept|invisible)\s+(?:from|to)\s+(?:{_OTHERS})\b|\bnot\s+(?:visible|shown)\s+to\s+(?:{_OTHERS})\b"
+    rf"|\b(?:hidden|kept|invisible)\s+(?:from|to)\s+(?:{_OTHERS})\b|\b(?:not|never)\s+(?:be\s+)?(?:visible|shown|accessible)\s+to\s+(?:{_OTHERS})\b"
+    rf"|\b(?:can\s*not|can['’]?t|must\s+not|may\s+not|should\s+not|never)\s+{_SEE}\s+(?:another|other)\s+{_USERS}['’]"
+    # "Only their own" says it of anybody: teachers, patients.
+    rf"|\b{_SEE}\s+only\s+(?:their|his|her|my)\s+own\b{_NOT_OURS_ALONE}"
+    rf"|\bonly\s+{_SEE}\s+(?:their|his|her|my)\s+own\b{_NOT_OURS_ALONE}"
+    rf"|\bshow(?:s|n)?\s+(?:\w+\s+)?(?:only\s+their\s+own\b{_NOT_OURS_ALONE}|their\s+own\s+{_KEPT_THINGS}\s+only\b)"
     # Whose own: seen, listed or kept. "Add my own tags" is a choice of words, not of who sees them.
     rf"|\b(?:see|view|show|shows|list|lists|keep|keeps|have|has|only|just)\s+(?:(?:me|us)\s+)?(?:(?:only|just)\s+)?my\s+own\b{_NOT_OURS_ALONE}"
     rf"|\b{_USERS}\s+(?:(?:can|may|should|must|will|to)\s+)?(?:only\s+)?(?:see|sees|view|views|have|has|keep|keeps|get|gets)\s+(?:only\s+)?(?:their|his|her)\s+own\b{_NOT_OURS_ALONE}"
     r"|\b(?:kept|saved|stored|separate(?:ly)?|scoped)\s+(?:separately\s+)?(?:per|by|for\s+(?:each|every))[ -](?:user|account|member|person)\b"
-    r"|\bper[ -](?:user|account)\b",
+    rf"|\b(?:{_KEPT_THINGS}|is|are)\s+per[ -](?:user|account)\b"
+    rf"|\b(?:an?|own|separate)\s+per-(?:user|account)\s+(?!\w+\s+{_MARK}\b)(?:theme|settings?|{_KEPT_THINGS})\b",
     re.IGNORECASE,
 )
 # "Orders per user" beside one of these is a number, and "at most 5 per user" a limit.
 _COUNTED = re.compile(r"\b(?:numbers?|counts?|totals?|sum|averages?|mean|limit\w*|max\w*|most|least|than|charts?|graph|reports?|statistics|usage|cost|price\w*|\d+)\b", re.IGNORECASE)
 _NEAR = 25  # characters: "average session length per user"
-_PER = re.compile(r"per[ -](?:user|account)", re.IGNORECASE)
+_PER = re.compile(r"\bper[ -](?:user|account)\b", re.IGNORECASE)
+# What stands before "private" when the clause is about a mark, a view, or words the page prints.
+_ABOUT_A_MARK = re.compile(rf"\b{_MARK}\s+(?:\w+\s+){{0,2}}$", re.IGNORECASE)
+_PRINTED = re.compile(r"\b(?:says?|saying|states?|stating|explains?|explaining|mentions?|promis\w+|tells?|reads)\b", re.IGNORECASE)
 
 
 def _says_private(clause: str) -> re.Match[str] | None:
     for found in _PRIVATE.finditer(clause):
-        if _PER.fullmatch(found.group()) and _COUNTED.search(clause[max(0, found.start() - _NEAR) : found.start()]):
+        before = clause[max(0, found.start() - 4 * _NEAR) : found.start()]
+        per = _PER.search(clause, found.start(), found.end())
+        if per is not None and _COUNTED.search(clause[max(0, per.start() - _NEAR) : per.start()]):
+            continue
+        if "private" in found.group().lower() and (_ABOUT_A_MARK.search(before) or _PRINTED.search(before)):
             continue
         return found
     return None
 
 
 _SIGNS_OUT = re.compile(r"\b(?:sign|log)\s*-?\s*(?:out|off)\b", re.IGNORECASE)
-_SIGNS_IN = re.compile(r"\b(?:sign|log)\s*-?\s*in\b", re.IGNORECASE)
+_SIGNS_IN = re.compile(r"\b(?:(?:sign|log)\s*-?\s*(?:in|up)|register|create\s+(?:an?\s+)?account)\b", re.IGNORECASE)
+_SECRET = re.compile(r"\b(?:password|passcode|pin|code)\b", re.IGNORECASE)
 
 
 def _gone(expectation: Expectation) -> bool:
     return expectation.kind == "hidden" or (expectation.kind == "count" and expectation.max == 0)
 
 
-def _second_user_misses_it(check: Check) -> bool:
-    """Whether ``check`` types something, signs out, signs in again and expects what it typed to be gone.
+def _folded(value: str | None) -> str:
+    return " ".join((value or "").lower().split())
 
-    Signed in again as the same user a correct app still shows it, so such a check can only pass as another.
+
+def _named(step: Step) -> str:
+    return " ".join(str(v) for v in (step.target.name, step.target.text, step.target.label, step.target.placeholder) if v) if step.target is not None else ""
+
+
+def _second_user_misses_it(check: Check) -> bool:
+    """Whether ``check`` signs in, saves something, signs out, signs in as somebody else and expects what it saved to be gone.
+
+    Both names have to be typed by the check and differ. For the same user a correct app still shows it, and who
+    the first user was is not known here when the check starts signed in, so neither shows anything about another user.
     """
-    names = [
-        " ".join(str(v) for v in (step.target.name, step.target.text, step.target.label) if v) if step.target is not None and step.action == "click" else ""
-        for step in check.steps
-    ]
-    out = next((at for at, name in enumerate(names) if _SIGNS_OUT.search(name)), None)
-    if out is None or not any(_SIGNS_IN.search(name) for name in names[out + 1 :]):
+    entered: list[tuple[int, frozenset[str]]] = []  # each sign-in: its place, and what was typed for it but the password
+    typed: list[str] = []
+    out: int | None = None
+    for at, step in enumerate(check.steps):
+        name = _named(step)
+        if step.action == "fill" and _folded(step.value) and not _SECRET.search(name):
+            typed.append(_folded(step.value))
+        elif step.action == "click" and _SIGNS_OUT.search(name):
+            out, typed = (at if entered else out), []
+        elif step.action == "click" and _SIGNS_IN.search(name) and typed:
+            entered.append((at, frozenset(typed)))
+            typed = []
+    if out is None or len(entered) < 2:
         return False
-    typed = [" ".join(step.value.lower().split()) for step in check.steps[:out] if step.action == "fill" and (step.value or "").strip() and step.value]
-    gone = [" ".join((e.target.text or e.target.name or "").lower().split()) for e in check.expect if e.target is not None and _gone(e)]
-    return any(value in text for value in typed for text in gone)
+    first = [one for one in entered if one[0] < out]
+    if not first or entered[-1][0] < out or entered[-1][1] & first[-1][1]:
+        return False
+    since = check.steps[first[-1][0] + 1 : out]
+    saved = [_folded(s.value) for at, s in enumerate(since) if s.action == "fill" and _folded(s.value) and any(saves(later) for later in since[at + 1 :])]
+    gone = [_folded(e.target.text or e.target.name) for e in check.expect if e.target is not None and _gone(e)]
+    return any(value in text for value in saved for text in gone)
 
 
 KINDS = (
@@ -120,7 +161,9 @@ KINDS = (
 
 # -- the parts of a goal -------------------------------------------------------------------------------------------
 
-_CLAUSE_ENDS = re.compile(r"(?<=[.!?])\s+|[;:]\s+|\n+")
+# A line break alone does not end a clause: an issue wraps its lines. A blank line, a list mark or a capital after it does.
+_CLAUSE_ENDS = re.compile(r"(?<=[.!?])\s+|[;:]\s+|\n(?=[ \t]{0,20}(?:\n|[-*+•#]|\d{1,3}[.)]|[A-Z][a-z]))")
+_QUOTED_PRIVATE = re.compile(r"""["'`“‘](private)["'`”’]""", re.IGNORECASE)
 _IN_QUOTES = re.compile(r"""(?<!\w)["'`“‘][^"'`“”‘’\n]{1,60}["'`”’](?!\w)""")
 
 
@@ -144,10 +187,12 @@ def unshown_claims(goal: str, checks: Iterable[Check | None]) -> list[Claim]:
     for kind in KINDS:
         if any(kind.shown(check) for check in held):
             continue
-        for clause in _CLAUSE_ENDS.split(goal):
+        for clause in _CLAUSE_ENDS.split(goal.replace("\r\n", "\n")):
             clause = " ".join(clause.split()).rstrip(".!?;:, ")
-            # A name in quotes is a label the page shows. Blanked, not cut, so a match keeps its place.
-            match = kind.said(_IN_QUOTES.sub(lambda quoted: " " * len(quoted.group()), clause))
+            # A name in quotes is a label the page shows. Blanked, not cut, so a match keeps its place. The word "private"
+            # alone in quotes is read as the word: what stands around it says whether it is a label.
+            bare = _QUOTED_PRIVATE.sub(lambda quoted: f"{quoted.group(1)}  ", clause)
+            match = kind.said(_IN_QUOTES.sub(lambda quoted: " " * len(quoted.group()), bare))
             claim = Claim(_part(clause, match), kind.why) if match is not None else None
             if claim is not None and claim not in found:
                 found.append(claim)
