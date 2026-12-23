@@ -52,7 +52,7 @@ from contexer.crew.budget import Budget
 from contexer.crew.context_sources import ContextSource, quoted_sources
 from contexer.crew.untrusted import quoted_goal, untrusted
 from contexer.intent.store import IntentSpec, SavedCheck
-from contexer.verification.checks import Check
+from contexer.verification.checks import Check, knows_secrets
 from contexer.workflow.criteria import CHECK_DSL_GUIDE, parse_check
 
 MAX_QUESTIONS = 3
@@ -146,6 +146,7 @@ def intent_prompt() -> str:
     return _PROMPT.read_text(encoding="utf-8").replace("{check_language}", CHECK_DSL_GUIDE.rstrip())
 
 
+@knows_secrets
 async def run_intent(
     goal: str,
     model: BaseChatModel,

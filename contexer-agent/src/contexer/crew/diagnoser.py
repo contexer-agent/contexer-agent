@@ -34,7 +34,7 @@ from contexer.crew.checkfacts import MAX_SIBLINGS, Sibling
 from contexer.crew.proofs import quoted_in
 from contexer.crew.readtools import existing_files, project_tools
 from contexer.crew.untrusted import untrusted
-from contexer.verification.checks import Check, CheckResult
+from contexer.verification.checks import Check, CheckResult, knows_secrets, masked_first
 
 if TYPE_CHECKING:
     from contexer.browser.freeze import Confirmed
@@ -264,6 +264,7 @@ def _seen(result: CheckResult) -> str:
     return "\n".join(lines)
 
 
+@knows_secrets
 async def diagnose(
     failures: Sequence[Failure],
     model: BaseChatModel,
@@ -320,7 +321,7 @@ async def diagnose(
         named = "\n".join([*(line for f in failures for line in (*f.check.describe_lines(), _seen(f.result))), server_log])
         parts += ["## The latest diff", untrusted("diff", cut_diff(diff.strip(), _MAX_DIFF_CHARS, named)), ""]
     if server_log.strip():
-        parts += ["## The end of the server log", untrusted("server-log", server_log.strip()[-_MAX_LOG_CHARS:]), ""]
+        parts += ["## The end of the server log", untrusted("server-log", masked_first(server_log.strip())[-_MAX_LOG_CHARS:]), ""]
     parts += tried_section(tried)
     parts.append("Find the likely cause and hand in the brief.")
     ran = await run_agent(

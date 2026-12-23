@@ -41,7 +41,7 @@ from contexer.crew.base import AgentResult, AgentSpec, run_agent
 from contexer.crew.budget import Budget
 from contexer.crew.readtools import project_tools
 from contexer.crew.untrusted import untrusted
-from contexer.verification.checks import NOTE_KEYS, Check, CheckResult, Expectation, Locator, Step
+from contexer.verification.checks import NOTE_KEYS, Check, CheckResult, Expectation, Locator, Step, knows_secrets
 from contexer.workflow.criteria import CHECK_DSL_GUIDE, parse_check
 
 if TYPE_CHECKING:
@@ -283,6 +283,7 @@ def _cut(text: str) -> str:
 Replay = Callable[[Check], Awaitable[CheckResult | None]]
 
 
+@knows_secrets
 async def prove_in_browser(
     notes: Sequence[ReviewNote],
     model: BaseChatModel,

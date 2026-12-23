@@ -50,8 +50,9 @@ from contexer.verification.checks import (
     Step,
     StepAction,
     expand_secrets,
+    mask_here,
+    masked_first,
     masking,
-    redact,
 )
 from contexer.verification.routes import Route, install_routes
 from contexer.verification.runner import CheckRunner, any_visible, describe_failed_action, locate_in_scope, short_error
@@ -159,6 +160,7 @@ class BrowserSession:
         timeout_scale: float = 1.0,
         network_errors: NetworkErrors = DEFAULT_NETWORK_ERRORS,
         routes: Sequence[Route] | None = None,
+        secrets: Sequence[str] = (),
     ) -> None:
         self.url = url
         self._origin = _origin(url)
@@ -168,8 +170,9 @@ class BrowserSession:
         self.storage_state = storage_state
         self.reset_command = reset
         self.recorder = Recorder()
-        # Values typed into password fields. The caller masks them wherever text is kept.
-        self.secrets: list[str] = []
+        # What the caller knows to be secret, and the values typed into password fields. The page is cut, so they
+        # are masked here, and by the caller wherever text is kept.
+        self.secrets: list[str] = [value for value in secrets if value]
         self.closed = False
         # The same rule for `no_errors` as the replay of what the agent records (`[checks] network_errors`).
         # And the same answers from fixture files (`[checks.routes]`): the agent explores what a replay will see.
@@ -267,7 +270,7 @@ class BrowserSession:
             return _closed()
         if not self._on_app(page.url) and page.url != "about:blank":  # a late redirect took it elsewhere
             return await self._brought_back(page)
-        with masking(self._runner.masker()):
+        with masking(self.secrets):
             return self._mask(f"Page: {page.url}\n{await capture_ui_snapshot(page)}")
 
     async def act(self, action: StepAction, target: Any = None, value: str | None = None) -> str:
@@ -290,7 +293,7 @@ class BrowserSession:
             await self._runner.perform(page, step, self.url)
         except Exception as exc:
             left = await self._brought_back(page)
-            with masking(self._runner.masker()):
+            with masking(self.secrets):
                 return left or await self._action_failed(page, step, exc)
         left = await self._brought_back(page)
         if left:
@@ -573,7 +576,8 @@ class BrowserSession:
         return (kind or "").lower() == "password"
 
     def _mask(self, text: str) -> str:
-        return redact(text, self.secrets) if self.secrets else text
+        with masking(self.secrets):
+            return masked_first(text)
 
 
 _SECRET_FIELD = re.compile(r"pass|secret|token|otp|pin\b|one.?time|code\b|pwd", re.IGNORECASE)
@@ -616,12 +620,12 @@ def sign_in_secrets(auth: AuthSettings | None) -> list[str]:
 
 def project_masker(project: Path) -> Callable[[str], str]:
     """What masks a file of ``project`` before a part of it is quoted: its ``[auth]`` values, the known keys, key-shaped text."""
-    from contexer.crew.transcript import Masker  # the masker is a helper used from below (decision 0004)
-
     try:
-        return Masker(sign_in_secrets(load_project_config(project).auth)).text
+        secrets = sign_in_secrets(load_project_config(project).auth)
     except ProjectConfigError:
-        return Masker().text
+        secrets = []
+    with masking(secrets):
+        return mask_here()
 
 
 def _origin(url: str) -> tuple[str, str, int]:

@@ -16,12 +16,12 @@ from __future__ import annotations
 import json
 import math
 import re
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Coroutine, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime
-from functools import lru_cache
-from typing import Any, Literal
+from functools import lru_cache, wraps
+from typing import Any, Literal, ParamSpec, TypeVar, cast
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
@@ -440,9 +440,13 @@ class Expectation(BaseModel):
         return " and ".join(parts)
 
 
-# What masks a text before a part of it is shown or sent: set for the length of a replay (`runner.py`), of an agent's
-# work (`crew/base.py`) and of a whole run (`graph/engine.py`), by whoever knows the secrets.
-EVIDENCE_MASK: ContextVar[Callable[[str], str] | None] = ContextVar("evidence_mask", default=None)
+_P = ParamSpec("_P")
+_T = TypeVar("_T")
+
+# The secrets known to whatever is under way: a replay (`runner.py`), an agent's work (`crew/base.py`), a whole run
+# (`graph/engine.py`). Each adds the list it has, and the lists are read when a text is masked, because a password
+# typed later joins one.
+_KNOWN_SECRETS: ContextVar[tuple[Sequence[str], ...]] = ContextVar("known_secrets", default=())
 
 
 def masked_first(text: str) -> str:
@@ -450,20 +454,45 @@ def masked_first(text: str) -> str:
 
     A result, a prompt and a log line are masked when they are finished, and by then a secret that began before the
     cut is no longer whole: its first characters matched nothing and were shown. Whatever cuts a text from a
-    page, a file or a program's output calls this before it does. Where nothing set a mask, nothing is masked.
+    page, a file or a program's output calls this before it does. The keys and tokens in the environment and
+    key-shaped text are masked always; the other secrets are those of every ``masking`` this runs inside.
     """
-    mask = EVIDENCE_MASK.get()
-    return mask(text) if mask is not None else text
+    return mask_here()(text)
+
+
+def mask_here() -> Callable[[str], str]:
+    """``masked_first`` as it is here, for code that runs elsewhere: an event of the page has no context of ours."""
+    known = _KNOWN_SECRETS.get()
+
+    def mask(text: str) -> str:
+        from contexer.crew.transcript import Masker  # the masker is a helper used from below (decision 0004)
+
+        # All the values at once, the longest first: one after the other, a value that is the start of another
+        # one would leave the rest of that one behind.
+        return Masker([value for values in known for value in values]).text(text)
+
+    return mask
 
 
 @contextmanager
-def masking(mask: Callable[[str], str]) -> Iterator[None]:
-    """``mask`` is what ``masked_first`` uses inside this block."""
-    before = EVIDENCE_MASK.set(mask)
+def masking(secrets: Sequence[str]) -> Iterator[None]:
+    """``masked_first`` masks ``secrets`` too inside this block, with what it masks around it."""
+    before = _KNOWN_SECRETS.set((*_KNOWN_SECRETS.get(), secrets))
     try:
         yield
     finally:
-        EVIDENCE_MASK.reset(before)
+        _KNOWN_SECRETS.reset(before)
+
+
+def knows_secrets(agent: Callable[_P, Coroutine[Any, Any, _T]]) -> Callable[_P, Coroutine[Any, Any, _T]]:
+    """An agent's function that is given ``secrets=``: they are masked while it writes its task too, before it runs."""
+
+    @wraps(agent)
+    async def run(*args: _P.args, **kwargs: _P.kwargs) -> _T:
+        with masking(cast("Sequence[str]", kwargs.get("secrets") or ())):
+            return await agent(*args, **kwargs)
+
+    return run
 
 
 # How much of one item's text an `order` or a `count` with `within` shows in what it saw.

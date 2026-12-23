@@ -301,7 +301,7 @@ class GraphController:
 
     async def _drive(self, ctx: RunContext, state: LoopState | None, *, reapprove: bool = False) -> RunOutcome:
         # Whatever cuts a text during the run (a command's output, a diff, a file) masks it first.
-        with masking(Masker(ctx.secrets()).text):
+        with masking(ctx.secrets()):
             return await self._to_the_end(ctx, state, reapprove=reapprove)
 
     async def _to_the_end(self, ctx: RunContext, state: LoopState | None, *, reapprove: bool) -> RunOutcome:

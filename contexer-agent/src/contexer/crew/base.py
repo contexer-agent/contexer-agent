@@ -82,7 +82,7 @@ from contexer.llm.capabilities import capabilities_of
 from contexer.llm.catalog import PROVIDERS, is_azure
 from contexer.llm.chat import agent_cache_key, clean_error, describe_model, effort_refused, tool_calling_error
 from contexer.llm.structured import CALL_ARGUMENT_KEYS, parse_json_object, parse_printed_call, strict_parameters
-from contexer.verification.checks import masking
+from contexer.verification.checks import masked_first, masking
 
 AgentStatus = Literal["ok", "step_limit", "timeout", "invalid_output", "model_error", "budget_exhausted"]
 
@@ -222,9 +222,9 @@ async def run_agent(
     run = _Run(spec, model, tools, Transcript(run_dir, spec.name, masker), budget, Trace(run_dir, masker))
     started = time.monotonic()
     try:
-        with masking(masker.text):  # what a tool cuts (a line of a file, the page) is masked first
+        with masking(masker.secrets):  # what a tool cuts (a line of a file, the page) is masked first
             async with asyncio.timeout(spec.timeout):
-                await run.loop(user_input)
+                await run.loop(masked_first(user_input))
     except TimeoutError:
         run.result.status = "timeout"
         run.result.error = f"{spec.name} did not finish within {spec.timeout:g} seconds"
@@ -361,7 +361,7 @@ class _Run:
             except Exception as exc:
                 refused = tool_calling_error(exc, self.model)
                 result.status = "model_error"
-                result.error = str(refused) if refused else clean_error(exc)
+                result.error = str(refused) if refused else clean_error(exc, masked_first)
                 self.transcript.write(
                     "model", step=result.steps, seconds=_elapsed(called), error=result.error
                 )
@@ -777,8 +777,8 @@ class _Run:
         try:
             value = await tool.ainvoke(args)
         except Exception as exc:  # the model gets the error; the run goes on
-            return f"Error: {type(exc).__name__}: {clean_error(exc, self.transcript.masker.text)}", "error"
-        return _as_text(value, self.transcript.masker.text), "success"
+            return f"Error: {type(exc).__name__}: {clean_error(exc, masked_first)}", "error"
+        return _as_text(value, masked_first), "success"
 
     def _trace_model(self, called: float, reply: AIMessage | None, error: str = "") -> None:
         """One model call in the run's trace: who was asked, what it used and what it cost. No text."""

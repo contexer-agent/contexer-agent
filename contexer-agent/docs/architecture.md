@@ -2678,10 +2678,15 @@ everywhere.
   of `contexer test`.
 - A text that is cut is masked before it is cut (`checks.py: masked_first`):
   cut first, a secret that began before the cut was no longer whole, and
-  its first characters were shown. The mask is a context variable, set for
-  a replay (`_exercise`), for an agent's work (`run_agent`), for a whole run
-  (`graph/engine.py: _drive`), and where a session reads a page or runs a
-  reset. A file quoted in part outside a run is masked by
+  its first characters were shown. What it masks is always the keys and
+  tokens in the environment and key-shaped text, also where nothing was set,
+  and the secrets of every `masking(...)` it runs inside: a replay
+  (`_exercise`), an agent's work (`run_agent`) and the writing of its task
+  (`knows_secrets` on the agent's function), a whole run (`graph/engine.py:
+  _drive`), `contexer test` (`cli/test_cli.py`), and where a session reads a
+  page or runs a reset. One inside another adds to it. The values are masked
+  together, the longest first, and an event of the page is given
+  `mask_here()`, because it runs outside that context. A file quoted in part outside a run is masked by
   `browser/tools.py: project_masker`. A coding agent's adapter cuts what
   the agent said and knows no secret, so `coder_turn` masks the turn once,
   with the start of a secret a cut left behind (`Masker.cut_text`), before

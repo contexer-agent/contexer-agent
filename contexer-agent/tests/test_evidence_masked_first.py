@@ -14,7 +14,6 @@ from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 import pytest
 
-from contexer.crew.transcript import Masker
 from contexer.verification.checks import MASK, Check, CheckResult, masking, order_problem, redact, show_item
 from contexer.verification.runner import CheckRunner, SignInError, short_error
 
@@ -157,7 +156,7 @@ def test_a_value_is_found_through_white_space_and_characters_that_show_nothing_o
 
 
 def test_an_error_is_masked_before_its_first_line_is_cut(monkeypatch: pytest.MonkeyPatch) -> None:
-    with masking(Masker([TOKEN]).text):
+    with masking([TOKEN]):
         said = short_error(RuntimeError("x" * 190 + TOKEN + "\nmore"))
     assert said.startswith("x" * 190) and [part for part in PARTS if part in said] == []
 

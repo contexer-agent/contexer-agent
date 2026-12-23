@@ -21,6 +21,7 @@ import pytest
 from langchain_core.messages import AIMessage
 from langchain_core.tools import tool
 from pydantic import BaseModel
+from typer.testing import CliRunner
 
 from contexer.agents import claude_code, codex_agent
 from contexer.agents.base import AgentTurn, Progress, TurnWatcher, tell
@@ -29,10 +30,12 @@ from contexer.appserver import RunningApp
 from contexer.appserver.reset import starting_data
 from contexer.browser.tools import BrowserSession
 from contexer.checkpoint.shadow import cut_diff
+from contexer.cli import app as cli
 from contexer.contract import ContractStore
 from contexer.controller import RunSettings
 from contexer.crew import AgentSpec, reviewer, run_agent
 from contexer.crew.context_sources import MAX_FILE_CHARS
+from contexer.crew.diagnoser import Failure, diagnose
 from contexer.crew.readtools import project_tools
 from contexer.crew.transcript import Masker
 from contexer.evidence.rundir import RunDir
@@ -43,8 +46,8 @@ from contexer.graph.turn_events import TurnEvents
 from contexer.llm import agent_cli
 from contexer.observer.network import RateLimits
 from contexer.verification import checks
-from contexer.verification.checks import Check
-from contexer.verification.runner import CheckRunner
+from contexer.verification.checks import Check, CheckResult
+from contexer.verification.runner import CheckRunner, SignInError
 from contexer.workflow.inspector import SOURCE_EXCERPT_MAX_CHARS, RepositoryInspector
 from tests.fakes import AgentScript, ScriptedChatModel, calls, submit
 from tests.loop_helpers import GOOD_JS, RecordingAgent, contract, copy_todo, fast_runner
@@ -234,7 +237,7 @@ def test_no_part_of_a_secret_is_left_where_a_commands_output_or_a_diff_is_cut(tm
     printed = "start " + TOKEN + " " + "z" * (1500 - 11)  # the tail that is kept begins inside the token
     (tmp_path / "say.py").write_text(f"print({printed!r})\n", encoding="utf-8")
     diff = "diff --git a/a.js b/a.js\n--- a/a.js\n+++ b/a.js\n+" + at(1000 - 47) + "\n" + "+more\n" * 200
-    with checks.masking(Masker().text):
+    with checks.masking([]):
         ran = reviewer._run(tmp_path, "test", "say", [sys.executable, "say.py"], 30.0)
         shown = cut_diff(diff, 1000, "a.js")
         plain = cut_diff(at(1000) + "more " * 10, 1000)
@@ -335,6 +338,104 @@ def test_a_rate_limited_request_with_no_mask_is_cut_as_before() -> None:
     seen = RateLimits()
     seen.saw("GET", "http://localhost/" + "a" * 200, 429, None, "http://localhost/")
     assert seen.requests == ["GET /" + "a" * 115]
+
+
+# -- outside a run, where nobody set a mask, and one mask inside another -------------------------------
+
+
+LONG = "correct-horse-battery-staple-made-up-0123456789"
+
+
+def _prompts(model: AgentScript) -> str:
+    return "\n".join(str(message.content) for conversations in model.seen.values() for said in conversations for message in said)
+
+
+async def test_a_diagnosis_masks_the_diff_before_it_cuts_it(tmp_path: Path) -> None:
+    failed = CheckResult(criterion_id="c", passed=False, failed_step="step 1")
+    failure = Failure(title="It works", check=Check.model_validate({"steps": [], "expect": [{"kind": "no_errors"}]}), result=failed)
+    diff = "diff --git a/a.js b/a.js\n--- a/a.js\n+++ b/a.js\n+" + f"{LONG} " * 2000
+    model = AgentScript()
+    await diagnose([failure], model, tmp_path, diff=diff, server_log=f"{LONG} " * 500, secrets=[LONG])
+    said = _prompts(model)
+    assert "a.js" in said and checks.MASK in said and left(said, LONG) == []
+
+
+def test_contexer_test_masks_the_page_before_it_cuts_it(members: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for file in members.iterdir():
+        if file.suffix in (".js", ".toml", ".html"):
+            file.write_text(file.read_text(encoding="utf-8").replace(PASSWORD, LONG), encoding="utf-8")
+    page = members / "index.html"
+    page.write_text(page.read_text(encoding="utf-8").replace("</body>", f"<p>{f'{LONG} ' * 200}</p></body>"), encoding="utf-8")
+    model = AgentScript(tester=[submit(summary="Tested.")])
+    monkeypatch.setattr("contexer.cli.test_cli.build_model", lambda *_a, **_k: model)
+    done = CliRunner().invoke(cli, ["test", "Members see a dashboard", "--dir", str(members), "--yes"])
+    said = _prompts(model)
+    assert {"intent", "tester"} <= set(model.seen), done.output
+    assert "Dashboard" in said and checks.MASK in said and left(said, LONG) == []
+
+
+async def test_a_mask_inside_another_adds_to_it(url: str, tmp_path: Path) -> None:
+    """The browser tools know the passwords their agent typed; the agent's run knows the others."""
+    async with BrowserSession(url) as browser:
+        page = browser._page
+        assert page is not None
+        await page.evaluate("(said) => { document.body.innerHTML = `<p>${said}</p>` }", "lorem " * 4 + f"{LONG} " * 200)
+
+        @tool
+        async def look() -> str:
+            """The page."""
+            return await browser.snapshot()
+
+        class Done(BaseModel):
+            ok: bool
+
+        model = ScriptedChatModel(calls(("look", {})), submit(ok=True))
+        ran = await run_agent(AgentSpec(name="a", system_prompt="s", output_schema=Done), model, [look], "Go.", run_dir=None, secrets=[LONG])
+    said = "\n".join(str(message.content) for message in ran.messages)
+    assert "(truncated)" in said and left(said, LONG) == []
+
+
+def test_with_no_mask_set_the_keys_of_the_environment_are_masked_all_the_same() -> None:
+    assert "lorem" in checks.show_item(at(80)) and left(checks.show_item(at(80))) == []
+
+
+async def test_a_replay_leaves_nothing_of_its_mask_behind(url: str) -> None:
+    check = Check.model_validate({"steps": [], "expect": [{"kind": "title", "equals": "t"}]})
+    await CheckRunner(secrets=[PASSWORD]).run(url, [("c", check)])
+    assert checks.show_item(PASSWORD) == f'"{PASSWORD}"'  # another project's page may say this word
+
+
+async def test_a_value_that_begins_another_one_leaves_nothing_of_it(url: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CONTEXER_TEST_NAME", PASSWORD)
+    steps = [{"action": "fill", "target": {"label": "Password"}, "value": "${CONTEXER_TEST_NAME}"}]
+    check = Check.model_validate({"steps": steps, "expect": [{"kind": "text", "target": {"test_id": "card"}, "equals": LONG}]})
+    [result] = await CheckRunner(secrets=[LONG], expect_timeout=0.3, replay_failed=False).run(url, [("c", check)])
+    said = result.model_dump_json()
+    assert not result.passed and checks.MASK in said and "battery" not in said
+
+
+async def test_no_part_of_a_token_is_left_in_what_a_page_told_the_tester_or_a_sign_in(url: str) -> None:
+    async with BrowserSession(url) as browser:
+        page = browser._page
+        assert page is not None
+        said = await browser._visible_messages(page)
+        assert "lorem" in str(said) and left(str(said)) == []
+    flow = Check.model_validate({"steps": [], "expect": [{"kind": "title", "equals": "no"}]})
+    with pytest.raises(SignInError) as failed:
+        await CheckRunner(expect_timeout=0.3).sign_in(url, "/", flow)
+    assert "lorem" in str(failed.value) and left(str(failed.value)) == []
+
+
+async def test_no_part_of_a_token_is_left_in_why_a_model_could_not_answer() -> None:
+    class Refuses(ScriptedChatModel):
+        async def _agenerate(self, *_args: Any, **_kwargs: Any) -> Any:
+            raise RuntimeError(at(500))
+
+    class Done(BaseModel):
+        ok: bool
+
+    ran = await run_agent(AgentSpec(name="a", system_prompt="s", output_schema=Done), Refuses(), [], "Go.", run_dir=None)
+    assert ran.status == "model_error" and "lorem" in ran.error and left(ran.error) == []
 
 
 # -- a model's command line ---------------------------------------------------------------------------

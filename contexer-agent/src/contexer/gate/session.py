@@ -32,7 +32,13 @@ from contexer.observer.models import BrowserObservation
 from contexer.observer.network import DEFAULT_NETWORK_ERRORS, NetworkErrors
 from contexer.observer.playwright import PlaywrightObserver
 from contexer.procutil import ProcessTree
-from contexer.verification.checks import DEV_SERVER_TIMEOUT_SCALE, RATE_LIMIT_WAIT, allow_secret_names, masking
+from contexer.verification.checks import (
+    DEV_SERVER_TIMEOUT_SCALE,
+    RATE_LIMIT_WAIT,
+    allow_secret_names,
+    mask_here,
+    masking,
+)
 from contexer.verification.routes import Route, RouteRefused, load_routes
 from contexer.verification.runner import ReplayProgress, SignInError
 from contexer.verification.verifier import Verifier
@@ -192,7 +198,7 @@ class VerificationSession:
                     except Exception as exc:
                         # The browser closing, a timeout outside a step, a page that will not load: to the run they
                         # are all "could not sign in", and it goes on to say so instead of ending in a traceback.
-                        problem = f"{type(exc).__name__}: {clean_error(exc)}"
+                        problem = f"{type(exc).__name__}: {clean_error(exc, self.verifier.runner.masker())}"
                 self.sign_in_error = problem
                 return None
             finally:
@@ -236,8 +242,8 @@ class VerificationSession:
         if app.kind == "dev":
             kwargs["timeout"] = DEV_SERVER_LOAD_TIMEOUT
         home = self._signed_in_home(app) if state is not None else ""
-        mask = self.verifier.runner.masker()
-        with masking(mask):  # the observer cuts what it reads
+        with masking(self.verifier.runner.secrets):  # the observer cuts what it reads
+            mask = mask_here()
             loaded = await self.observer.observe(urljoin(app.url, home) if home else app.url, **kwargs)
         self.load = loaded.masked(mask)  # it is kept in result.json, as a check's result is
         if home and self.load.ui_snapshot:
@@ -286,7 +292,7 @@ class VerificationSession:
             started: list[ProcessTree] = []
             began = time.monotonic()
             try:
-                with masking(self.verifier.runner.masker()):  # what the command printed is cut to a few lines
+                with masking(self.verifier.runner.secrets):  # what the command printed is cut to a few lines
                     problem = await asyncio.to_thread(
                         run_reset, reset_command(template, app.url), self.project_dir, self._app_env, started=started
                     )

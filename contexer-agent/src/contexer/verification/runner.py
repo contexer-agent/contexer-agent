@@ -27,7 +27,6 @@ from contexer.observer.network import (
 from contexer.observer.playwright import capture_ui_snapshot, record_console_error
 from contexer.verification.checks import (
     DIALOG_ACTIONS,
-    EVIDENCE_MASK,
     EXPECT_TIMEOUT,
     RATE_LIMIT_WAIT,
     RATE_LIMIT_WAIT_LIMIT,
@@ -45,11 +44,11 @@ from contexer.verification.checks import (
     allow_secret_names,
     bounded_wait,
     expand_secrets,
+    mask_here,
     masked_first,
     masking,
     order_problem,
     rate_limit_total,
-    redact,
     request_parts,
     secret_allowed,
     show_item,
@@ -737,7 +736,8 @@ class CheckRunner:
                     problem = [result.summary()]
                     if page is not None:
                         problem.append(f"the browser ended on {page.url}")
-                        alerts = redact(await _alert_text(page), _typed_values(flow))[:200]  # masked, then cut
+                        with masking(self.secrets), masking(_typed_values(flow)):
+                            alerts = masked_first(await _alert_text(page))[:200]
                         if alerts:
                             problem.append(f'the page says "{alerts}"')
                         if screenshot is not None:
@@ -746,7 +746,8 @@ class CheckRunner:
                                 await page.screenshot(path=str(screenshot), type="jpeg", quality=70, timeout=5000)
                             except Exception as exc:
                                 logger.debug("Sign-in screenshot skipped: %s", exc)
-                    raise SignInError(redact("; ".join(problem), _typed_values(flow)))
+                    with masking(self.secrets), masking(_typed_values(flow)):
+                        raise SignInError(masked_first("; ".join(problem)))
                 # Where the app put the person it just signed in: the page checks are drafted from.
                 self.signed_in_url = page.url if page is not None else ""
                 return cast(dict[str, Any], await context.storage_state())
@@ -832,6 +833,22 @@ class CheckRunner:
         signed_in: bool | None = None,
         quiet_first: bool = False,
     ) -> tuple[CheckResult, Page | None]:
+        """One replay. What cuts a text of the page inside it masks it first, and nothing of that outlives it."""
+        typed: list[str] = []  # expanded ${NAME} values, each from when it is typed
+        with masking(self.secrets), masking(typed):
+            return await self._steps_and_expectations(context, url, criterion_id, check, stay_on_app, signed_in, quiet_first, typed)
+
+    async def _steps_and_expectations(
+        self,
+        context: BrowserContext,
+        url: str,
+        criterion_id: str,
+        check: Check,
+        stay_on_app: bool,
+        signed_in: bool | None,
+        quiet_first: bool,
+        secret_values: list[str],
+    ) -> tuple[CheckResult, Page | None]:
         started = time.monotonic()
         page: Page | None = None
         opened = ""  # the page the check last opened itself
@@ -839,19 +856,10 @@ class CheckRunner:
         page_errors: list[str] = []
         console_errors: list[str] = []
         network_errors: list[str] = []  # requests to the app that count, as "GET /api/boom 500"
-        # Expanded ${NAME} values; masked in everything the result records.
-        secret_values: list[str] = []
         dialogs: list[str] = []
         armed: list[str] = []  # how to answer the next dialogs, in order
         stubbed: list[str] = []  # the routes that answered a request of this check from a fixture
-        keep_out = self.masker()
-
-        def hidden(text: str) -> str:
-            return keep_out(redact(text, secret_values))  # with the values known by the time it is called
-
-        # What cuts a text of the page masks it first (`checks.py: masked_first`). The page's events (a request, a
-        # dialog) run outside this context, so they are given the mask.
-        EVIDENCE_MASK.set(hidden)
+        hidden = mask_here()  # for the page's events (a request, a dialog), which run outside this context
         limits = RateLimits(mask=hidden)  # the requests the app's own server answered 429
 
         def finish(
@@ -895,7 +903,7 @@ class CheckRunner:
                 retry_after=limits.retry_after,
                 signed_out=out,
                 duration_seconds=time.monotonic() - started,
-            ).redacted(secret_values).masked(keep_out)
+            ).masked(hidden)
 
         for n, step in enumerate(check.steps, 1):
             if step.action == "upload":
@@ -1060,7 +1068,7 @@ class CheckRunner:
 
     async def evaluate(self, page: Page, exp: Expectation, before: str | None = None) -> ExpectationOutcome:
         """Evaluate one expectation on ``page``, retrying until it holds or the expectation timeout passes."""
-        with masking(self.masker()):
+        with masking(self.secrets):
             return await self._evaluate(page, exp, before)
 
     async def _perform(self, page: Page, step: Step, base_url: str) -> None:

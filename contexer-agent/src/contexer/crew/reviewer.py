@@ -63,7 +63,7 @@ from contexer.crew.readtools import existing_files, project_tools
 from contexer.crew.review_check import REFUTED, ReviewCheck, repair_lines
 from contexer.crew.untrusted import untrusted
 from contexer.procutil import spawn_tree, without_agent_session
-from contexer.verification.checks import masked_first
+from contexer.verification.checks import knows_secrets, masked_first
 
 Severity = Literal["low", "medium", "high"]
 Category = Literal["security", "tests", "debug", "logic", "convention", "other"]
@@ -1390,6 +1390,7 @@ class _NoArgs(BaseModel):
     pass
 
 
+@knows_secrets
 async def review(
     diff: str,
     project_dir: Path,
@@ -1536,6 +1537,7 @@ def referee_prompt() -> str:
     return _REFEREE_PROMPT.read_text(encoding="utf-8")
 
 
+@knows_secrets
 async def referee_tests(
     notes: Sequence[ReviewNote],
     model: BaseChatModel,
@@ -1577,7 +1579,7 @@ async def referee_tests(
             "The test:",
             untrusted("test", proof.code.strip()),
             "What it printed when it failed:",
-            untrusted("command-output", note.evidence.strip()[-_MAX_SHOWN_OUTPUT:]),
+            untrusted("command-output", masked_first(note.evidence.strip())[-_MAX_SHOWN_OUTPUT:]),
             "",
         ]
     parts.append("Decide each test and hand in your verdicts.")
@@ -1679,6 +1681,7 @@ def existing_tests(project_dir: Path, limit: int = _MAX_LISTED_TESTS) -> list[st
     return found[:limit]
 
 
+@knows_secrets
 async def ask_for_tests(
     notes: Sequence[ReviewNote],
     project_dir: Path,

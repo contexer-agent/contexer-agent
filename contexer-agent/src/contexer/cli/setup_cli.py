@@ -30,6 +30,7 @@ from contexer.llm.capabilities import ModelCapabilities, model_capabilities, sav
 from contexer.llm.catalog import PROVIDERS, ProviderSpec, is_azure, normalize_endpoint, provider_spec
 from contexer.llm.chat import ModelChoice, ToolCallingError, chat_model_from, check_tool_calling, clean_error
 from contexer.llm.discovery import DiscoveryError, ModelInfo, ProviderUnreachable, check_key, list_models, try_model
+from contexer.verification.checks import masked_first
 
 AGENT_BINARIES = {"claude-code": "claude", "codex": "codex", "opencode": "opencode"}
 # Other names people type for an agent: `claude` is what `contexer doctor` lists and `run --agent` takes.
@@ -194,7 +195,7 @@ def _capabilities(
             "need tool calling: `contexer test` will refuse it and `contexer run` will decide by fixed rules."
         )
     except Exception as exc:
-        console.print(f"[yellow]![/] Tool calling could not be measured ({escape(clean_error(exc))}); it stays assumed.")
+        console.print(f"[yellow]![/] Tool calling could not be measured ({escape(clean_error(exc, masked_first))}); it stays assumed.")
         return record
     else:
         save_measurement(spec.id, endpoint, model, native_tools=True)
