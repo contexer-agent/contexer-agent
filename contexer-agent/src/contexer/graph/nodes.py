@@ -189,6 +189,9 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         intent_id = state.get("intent_id") or ""
         stored = ctx.intents.load(intent_id) if intent_id and ctx.intents.exists(intent_id) else ctx.intents.find(goal)
         spec = stored or IntentSpec(id=ctx.intents.id_for(goal), goal=goal.strip())
+        old_file = ctx.intents.old_file_line(goal) if stored is None else ""
+        if old_file:
+            ctx.event("strategy", old_file)
         known = _saved_checks(existing) if existing is not None else ctx.intents.load_checks(spec.id)
         ctx.event("phase-quiet", "Redrafting the checks for your correction" if correction else "Drafting checks from the goal", **_crew(ctx, "intent"))
         start_data, data_names = _start_data(ctx)

@@ -18,8 +18,10 @@
   six words of its goal, and that id alone decided whose it was: a second goal with the same start was drafted from
   the first goal's text, behaviours and checks, and its files replaced the first one's. The goal decides now. When
   the id is another goal's, the next free one is used (`<id>-2`), as contracts do. An intent file says which goal it
-  was made for, so one whose goal you edited is still found by the goal you run. Files written by earlier versions
-  are found by their goal, or by their title when the goal was edited.
+  was made for, so one whose goal you edited is still found by the goal you run. A file written by an
+  earlier version is found by its goal, or by its title when you edited the goal and no run has saved the file since.
+  When an earlier version did save it after the edit, nothing in it says which goal it was made for: the goal gets a
+  new intent, and the run names the old file so that you can copy your corrections over.
 
 ## 0.11.0 — 2026-12-22
 

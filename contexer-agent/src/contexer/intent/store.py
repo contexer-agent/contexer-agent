@@ -40,8 +40,11 @@ _SECTION = re.compile(r"^##\s+(.+?)\s*$")
 _BULLET = re.compile(r"^\s*[-*]\s+(.*)$")
 _DATED = re.compile(r"^(\d{4}-\d{2}-\d{2}):\s*(.*)$")
 _MARKER = re.compile(r"<!--\s*contexer:intent\b.*?-->", re.DOTALL)
-# The marker line of a file and the goal it was made for (`goal_key`). Files of 0.11 and earlier have no `for=`.
-_MADE_FOR = re.compile(r"^<!-- contexer:intent [^\n]*\bfor=([0-9a-f]{16}) -->", re.MULTILINE)
+# The marker line of a file and the goal it was made for. Files of 0.11 and earlier have no `for=`.
+_MADE_FOR = re.compile(r"^<!-- contexer:intent [^\n]*\bfor=((?:held-|title-)?[0-9a-f]{16}) -->", re.MULTILINE)
+# What a file with no `for=` still says of its first goal, kept when it is saved (`_first_identity`): the goal as
+# the file holds it, or, when a person edited that, the title above it.
+_HELD, _TITLED = "held-", "title-"
 
 
 class IntentError(Exception):
@@ -63,7 +66,8 @@ class IntentSpec(BaseModel):
     behaviours: list[str] = Field(default_factory=list)
     corrections: list[Correction] = Field(default_factory=list)
     assumptions: list[str] = Field(default_factory=list)
-    # `goal_key` of the goal this was made for, kept when a person edits the goal in the file. '' until it is saved.
+    # The goal this was made for, kept when a person edits the goal in the file: its `goal_key`, or what a file of
+    # 0.11 or earlier still says of it. '' until it is saved.
     made_for: str = ""
 
     def with_correction(self, text: str, on: str | None = None) -> IntentSpec:
@@ -126,7 +130,7 @@ class IntentSpec(BaseModel):
             behaviours=_bullets(sections.get("behaviours", [])),
             corrections=corrections,
             assumptions=_bullets(sections.get("assumptions", [])),
-            made_for=made_for.group(1) if made_for else "",
+            made_for=made_for.group(1) if made_for else _first_identity(title, sections, goal),
         )
 
 
@@ -195,9 +199,33 @@ class IntentStore:
         named = [(int(match.group(1) or 1), path) for path in self._files() if (match := numbered.fullmatch(path.stem))]
         for _, path in sorted(named):
             spec = self._read(path)
-            if _is_of(spec, path, goal):
-                return spec.model_copy(update={"made_for": spec.made_for or goal_key(goal)})
+            if _made_for(spec, goal):
+                return spec.model_copy(update={"made_for": goal_key(goal)})
+            if spec.goal == " ".join(goal.split()):  # a person wrote this goal into the file: it keeps its first one too
+                return spec
         return None
+
+    def old_file_line(self, goal: str) -> str:
+        """What to tell a person whose ``goal`` gets a new intent beside a file of 0.11 or earlier; '' when nothing.
+
+        Such a file whose goal was edited, and that 0.11 then saved, looks like another goal's. Only a person can
+        tell, and what they had corrected there would be left behind without a word.
+        """
+        path = self.path_for(slugify(goal))
+        if not path.is_file() or self.find(goal) is not None or not self._read(path).made_for.startswith(_HELD):
+            return ""
+        return (
+            f"This goal gets an intent of its own, {self.id_for(goal)}: {path} was written by an earlier version for a "
+            "goal that begins with the same words. If it is this goal's, copy its corrections into the new file."
+        )
+
+    def digest(self, goal: str) -> str:
+        """A hash of what is written about ``goal`` now, to see later whether that changed. '' when nothing can be read."""
+        try:
+            spec = self.find(goal)
+        except IntentError:
+            return ""
+        return hashlib.sha256(spec.as_text().encode("utf-8")).hexdigest() if spec is not None else ""
 
     def latest(self) -> IntentSpec | None:
         """The intent that was saved last: what ``--again`` and ``--correct`` refer to."""
@@ -265,19 +293,20 @@ def goal_key(goal: str) -> str:
     return hashlib.sha256(" ".join(goal.split()).encode("utf-8")).hexdigest()[:16]
 
 
-def _is_of(spec: IntentSpec, path: Path, goal: str) -> bool:
-    """Whether the intent in ``path`` is the one of ``goal``: made for it, or a person wrote that goal into it."""
-    if spec.goal == " ".join(goal.split()):
-        return True
-    if spec.made_for:
-        return spec.made_for == goal_key(goal)
-    # A file of 0.11 or earlier does not say what it was made for. Its goal is compared as such a file holds it
-    # (it ends at a heading), and when a person edited it, the title above still has the first line it was made from.
-    if spec.goal == IntentSpec.from_markdown(spec.id, IntentSpec(id=spec.id, goal=goal).to_markdown()).goal:
-        return True
-    title, sections = _parts(path.read_text(encoding="utf-8"))
-    edited = title != _title("\n".join(sections.get("goal", [])))
-    return edited and title == _title(goal)
+def _made_for(spec: IntentSpec, goal: str) -> bool:
+    """Whether ``spec`` was made for ``goal``, by what its file kept of its first goal."""
+    if spec.made_for.startswith(_TITLED):
+        return spec.made_for == _TITLED + goal_key(_title(goal))
+    if spec.made_for.startswith(_HELD):  # such a file holds a goal up to its first heading
+        held = IntentSpec.from_markdown(spec.id, IntentSpec(id=spec.id, goal=goal).to_markdown()).goal
+        return spec.made_for == _HELD + goal_key(held)
+    return spec.made_for == goal_key(goal)
+
+
+def _first_identity(title: str, sections: dict[str, list[str]], goal: str) -> str:
+    """What a file with no ``for=`` says of the goal it was made for: its title when the goal under it was edited."""
+    edited = bool(title) and title != _title("\n".join(sections.get("goal", [])))
+    return _TITLED + goal_key(title) if edited else _HELD + goal_key(goal)
 
 
 def _title(goal: str) -> str:

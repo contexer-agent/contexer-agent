@@ -2820,7 +2820,10 @@ flowchart LR
   file's marker holds a hash of the goal it was made for (`for=`), so an
   edited goal is still found, and a second goal with the same first words is
   given nothing of the first (#328). A file of 0.11 or earlier has no `for=`
-  and is found by its goal or, when that was edited, by its title.
+  and is found by its goal or, when that was edited, by its title; saving it
+  keeps that mark (`for=held-...`, `for=title-...`). When 0.11 rewrote the
+  title after an edit, the file cannot be told from another goal's: the goal
+  gets a new intent and the command names the old file (`old_file_line`).
   `run_intent` gives the Intent agent the goal, the stored intent, the
   project summary and the page, and takes back behaviours, draft checks and
   questions. Code keeps these rules: a correction is written into the intent

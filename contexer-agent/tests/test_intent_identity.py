@@ -135,6 +135,65 @@ def test_an_intent_file_of_an_earlier_version_with_headings_in_its_goal_is_found
     assert store.find(goal) is not None
 
 
+def test_an_edited_old_file_saved_through_latest_is_still_found_by_the_first_goal(tmp_path: Path) -> None:
+    """`contexer test --correct` and `--again` name no goal: they save the file that was saved last."""
+    store = IntentStore(tmp_path)
+    edited = f"{FIRST}, with a button for each"
+    _old_file(store, edited, title=FIRST)
+
+    for _ in range(2):
+        store.save(store.latest().with_correction("Deleting asks first"))  # type: ignore[union-attr]
+    for goal in (edited, FIRST, edited):  # running the edited goal does not make the file forget the first
+        found = store.find(goal)
+        assert found is not None and found.id == SLUG
+        store.save(found)
+    assert store.find(SECOND) is None
+
+
+def test_an_old_file_with_headings_saved_through_latest_is_still_found(tmp_path: Path) -> None:
+    store = IntentStore(tmp_path)
+    goal = "Users can add, complete and delete tasks\n\n## Problem\n\nThey cannot."
+    _old_file(store, goal, title=goal.splitlines()[0])
+    store.save(store.latest())  # type: ignore[arg-type]
+    assert store.find(goal) is not None
+
+
+def test_an_old_file_that_may_be_this_goals_is_named(tmp_path: Path) -> None:
+    """0.11 rewrote the title of an edited file, so it looks like another goal's: a person has to say."""
+    store = IntentStore(tmp_path)
+    edited = f"{FIRST}, with a button for each"
+    _old_file(store, edited, title=edited)
+
+    said = store.old_file_line(FIRST)
+    assert str(store.path_for(SLUG)) in said and f"{SLUG}-2" in said
+    assert store.old_file_line(edited) == ""  # it is that goal's
+    store.save(IntentSpec(id=store.id_for(FIRST), goal=FIRST))
+    assert store.old_file_line(FIRST) == ""  # said once: the goal has its own file now
+
+
+async def test_a_run_says_which_old_file_it_did_not_use(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def nothing_read(*_a: Any, **_k: Any) -> Grounding:
+        return Grounding()
+
+    monkeypatch.setattr(nodes, "_grounding", nothing_read)
+    store = IntentStore(tmp_path)
+    edited = f"{FIRST}, with a button for each"
+    _old_file(store, edited, title=edited)
+    said: list[str] = []
+    checks = [{"id": "milk", "description": "The page shows Milk", "check": _check("Milk")}]
+    script = AgentScript(intent=[submit(behaviours=[], checks=checks) for _ in range(2)])
+    for _ in range(2):
+        controller = GraphController(tmp_path, ScriptedAgent([]), RunSettings(), model=script, on_event=lambda _k, m: said.append(m))
+        await controller.run_goal(FIRST, others=[])
+    assert len([m for m in said if str(store.path_for(SLUG)) in m]) == 1
+
+
+def test_a_file_that_says_whose_it_is_is_not_named(tmp_path: Path) -> None:
+    store = IntentStore(tmp_path)
+    _keep(store, FIRST, "Milk")
+    assert store.old_file_line(SECOND) == ""
+
+
 async def test_drafting_a_second_goal_is_given_nothing_of_the_first(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The reproduction of #328, through the run's own intent node. No browser: nothing is approved."""
 
