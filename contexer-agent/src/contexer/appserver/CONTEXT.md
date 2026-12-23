@@ -8,7 +8,7 @@ Gets the target app running for a verification, and puts its data back. Group: P
 | File | What it holds |
 | --- | --- |
 | `app.py` | `open_app`, `RunningApp`: an explicit URL, a static site, or a dev server Contexer starts |
-| `detect.py` | `plan_start`, `StartPlan`: how to start the project (`[app].start`, then `package.json`), `free_port` |
+| `detect.py` | `plan_start`, `StartPlan`: how to start the project (`[app].start`, then `package.json`), `node_install`, `free_port` |
 | `devserver.py` | `DevServer`: starts it, waits until ready, masks its log, stops its tree |
 | `listener.py` | `listener_in_tree`: whether a process the dev server started owns a port |
 | `services.py` | `[[app.services]]`: `running_services` starts the other processes an app needs before it, waits, masks their logs, stops them |

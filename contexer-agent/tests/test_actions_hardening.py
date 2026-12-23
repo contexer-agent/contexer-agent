@@ -37,7 +37,7 @@ _OWN = re.compile(r"^contexer-agent/contexer-agent(/[\w/-]+)?@v\d+\.\d+\.\d+$")
 
 def _templates() -> dict[str, str]:
     return {
-        "WORKFLOW": init_cli.WORKFLOW.format(node_setup=init_cli.NODE_SETUP.format(working_directory="."), working_directory="."),
+        "WORKFLOW": init_cli.WORKFLOW.format(env="", setup=init_cli.NODE_SETUP + init_cli.PYTHON_SETUP.format(working_directory="."), working_directory="."),
         "ISSUES_WORKFLOW": init_cli.ISSUES_WORKFLOW.format(working_directory="."),
     }
 

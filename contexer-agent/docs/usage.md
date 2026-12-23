@@ -849,6 +849,25 @@ another account's data.
 
 ## Gate merges in CI
 
+`contexer init --ci` writes this workflow for your project, at the top of the
+git repository (`--repo-root PATH` puts it elsewhere), with
+`working-directory` set to the project's folder in it:
+
+- With a `package.json` it sets up Node and makes pnpm, yarn or bun available
+  when the lockfile or `packageManager` names it. Contexer installs the
+  packages itself, unless `[app] install = false`: then the job has a step
+  for it.
+- For each `${NAME}` that `[auth]` types it writes an `env:` line that reads
+  `secrets.NAME`, and prints the names. Add those as repository secrets.
+  GitHub gives secrets to no pull request from a fork, so signed-in checks
+  cannot pass there. A repository token, a model key or a name such as
+  `PATH` is not passed; `init` says so.
+- Contexer does not install a Python project's dependencies. The file has a
+  commented step for it; fill it in, on the same Python the gate uses (3.12
+  unless you set `python-version`).
+
+A workflow that is already there is left as it is.
+
 ```yaml
 # .github/workflows/acceptance.yml
 name: Acceptance gate

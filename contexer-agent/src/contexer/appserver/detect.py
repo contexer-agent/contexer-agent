@@ -185,6 +185,18 @@ def _install_argv(manager: str, project: Path) -> list[str]:
     return [exe, "install"]
 
 
+def node_install(project: Path) -> tuple[str, str] | None:
+    """The package manager of ``project`` and the command that installs what its lockfile pins; None with no package.json."""
+    if not (project / "package.json").is_file():
+        return None
+    try:
+        pkg = _read_package_json(project)
+    except StartPlanError:  # said where the start is planned; the lockfile still names the manager
+        pkg = None
+    manager = package_manager(project, pkg)
+    return manager, " ".join([manager, *_install_argv(manager, project)[1:]])
+
+
 def _resolve(executable: str) -> str:
     """Full path to an executable (``npm`` is ``npm.cmd`` on Windows)."""
     return shutil.which(executable) or executable

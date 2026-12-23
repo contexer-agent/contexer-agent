@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Fixed
+
+- **`contexer init --ci` writes a gate that fits the project (#329).** It added `npm ci` for every app that was
+  not a static site, so the job of a pnpm, Python or lockfile-less project stopped before the gate ran. Node is
+  now set up only with a `package.json`, with pnpm, yarn or bun made available, and Contexer does the install;
+  with `[app] install = false` the job runs the install the lockfile names. Each `${NAME}` that `[auth]` types is
+  passed from `secrets.NAME` and named in the output, never its value. The file goes to the top of the git
+  repository, not to the folder `init` ran in (`--repo-root` still wins). `init` reads `contexer.toml`: it shows
+  the `[app] start` command, and a file that cannot be read stops it with exit code 3.
+
 ## 0.11.0 — 2026-12-22
 
 Read the Security entries first. One closes an advisory (GHSA-cvq9-cfw4-2637): checks drafted from an issue's
