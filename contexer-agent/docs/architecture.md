@@ -668,8 +668,9 @@ always stopped on exit.
   --strictPort --host 127.0.0.1`), CRA and others (environment only). npm puts
   `--` before the flags. Environment: `PORT`, `BROWSER=none`,
   `HOST=127.0.0.1`, plus `[app] env`.
-- Package manager, from the nearest folder that names one, the project's or one above it
-  in its git repository: the `packageManager` field, else the lockfile (`pnpm`,
+- Package manager, from the project's folder, else from the top of a workspace in its git
+  repository that lists the project (`appserver/workspaces.py`; a list with patterns it cannot
+  read is no list): the `packageManager` field, else the lockfile (`pnpm`,
   `yarn`, `bun`), else npm. Install: `npm ci` with `package-lock.json`, `pnpm
   install --frozen-lockfile` with `pnpm-lock.yaml`, else `<manager> install`;
   only when `[app] install` is true.

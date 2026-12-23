@@ -265,9 +265,12 @@ def init(
     node = node_install(project)
     if node is not None and node[2] != project and config.app.install:
         manager, install, top = node
-        console.print(
-            f"  [dim]{manager} is the package manager of {escape(term.path(top))}. When node_modules is missing here, Contexer runs "
-            f"`{install}` in {escape(term.path(project))}, which in a workspace installs the whole workspace[/]"
+        term.note(
+            console,
+            "warn",
+            f"This app is in the {manager} workspace of {escape(term.path(top))}. When node_modules is missing, Contexer runs "
+            f"`{install}` in {escape(term.path(project))}. That installs the whole workspace and can change files above the "
+            "project folder, which Contexer does not put back",
         )
 
     if ci or issues:

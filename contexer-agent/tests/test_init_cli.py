@@ -239,6 +239,7 @@ def test_a_workspace_folder_takes_the_package_manager_of_its_repository(tmp_path
     out = _init(web, "--ci")
     assert _runs(tmp_path) == ["corepack enable"]
     assert "pnpm install --frozen-lockfile" in out and "apps/web" in out.replace("\\", "/") and "whole workspace" in out
+    assert "can change files above" in out
 
 
 @pytest.mark.parametrize("name, hint", [("Pipfile", "pipenv"), ("setup.py", "pip install .")])

@@ -14,9 +14,11 @@
 - **More addresses count as local, and one with a backslash is refused (#330).** `localhost.`, `127.1`, `*.lan`,
   `100.64.0.0/10` and a name of one word (`http://web:3000`) need no `--allow-remote`. A browser reads
   `http://a.example\@localhost/` as `a.example`, so such an address is refused with or without the flag.
-- **A folder of a workspace uses the package manager of its repository (#329).** The lockfile or `packageManager`
-  is looked for upwards to the top of the git repository, so an app in a pnpm, yarn or bun workspace is no longer
-  installed and started with npm.
+- **A folder of a workspace uses the package manager of that workspace (#329).** When `workspaces` in a
+  `package.json` above the app, or `packages` in a `pnpm-workspace.yaml`, lists its folder, the lockfile or
+  `packageManager` there names the package manager, and the app is no longer installed and started with npm. A
+  lockfile above a folder that no workspace lists changes nothing. `init` says that a workspace's install can change
+  files above the project folder.
 
 ### Fixed
 

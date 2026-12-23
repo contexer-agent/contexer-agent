@@ -17,6 +17,7 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from contexer.appserver.workspaces import PNPM_WORKSPACE, lists_folder
 from contexer.config.project import AppSettings
 
 HOST = "127.0.0.1"
@@ -165,30 +166,40 @@ _LOCKFILES = (
 
 
 def package_manager(project: Path, pkg: dict | None) -> str:
-    """The package manager of ``project``: what ``packageManager`` or a lockfile names in the nearest folder that has one."""
+    """The package manager of ``project``: what its ``packageManager`` or lockfile names, or its workspace's; else npm."""
     return _manager(project, pkg)[0]
 
 
 def _manager(project: Path, pkg: dict | None) -> tuple[str, Path]:
-    """The package manager, and the folder that names it: the project, or one above it in its repository.
+    """The package manager, and the folder that names it: the project, or the top of the workspace that lists it.
 
     A workspace has one lockfile and one ``packageManager``, at its top. npm in a folder of a pnpm or yarn
-    workspace fails on what only they read (``workspace:*``), or installs versions nobody pinned.
+    workspace fails on what only they read (``workspace:*``), or installs versions nobody pinned. A lockfile above a
+    folder that no workspace lists says nothing of it: the repository's tooling can have one of its own.
     """
-    for folder in _up_to_the_repository(project):
-        declared = str(((pkg if folder == project else _package_json_above(folder)) or {}).get("packageManager") or "")
-        named = next((name for name in ("pnpm", "yarn", "bun", "npm") if declared.startswith(name)), None)
-        named = named or next((name for file, name in _LOCKFILES if (folder / file).exists()), None)
-        if named:
+    if own := _named_by(project, pkg):
+        return own, project
+    for folder in _above_in_the_repository(project):
+        above = _package_json_above(folder)
+        named = _named_by(folder, above)
+        if named and lists_folder(folder, above, named, project):
             return named, folder
+        if named == "pnpm" and (folder / PNPM_WORKSPACE).exists():
+            break  # pnpm looks no further up than this file
     return "npm", project
 
 
-def _up_to_the_repository(project: Path) -> list[Path]:
-    """``project`` and the folders above it up to the one that holds ``.git``; the project alone when none does."""
+def _named_by(folder: Path, pkg: dict | None) -> str | None:
+    declared = str((pkg or {}).get("packageManager") or "")
+    named = next((name for name in ("pnpm", "yarn", "bun", "npm") if declared.startswith(name)), None)
+    return named or next((name for file, name in _LOCKFILES if (folder / file).exists()), None)
+
+
+def _above_in_the_repository(project: Path) -> list[Path]:
+    """The folders above ``project`` up to the one that holds ``.git``; none when no folder does."""
     folders = [project, *project.parents]
     top = next((n for n, folder in enumerate(folders) if (folder / ".git").exists()), 0)
-    return folders[: top + 1]
+    return folders[1 : top + 1]
 
 
 def _package_json_above(folder: Path) -> dict | None:
@@ -208,14 +219,13 @@ def _run_script_argv(manager: str, script: str, extra: list[str]) -> list[str]:
 def _install_argv(manager: str, project: Path, named_in: Path) -> list[str]:
     """Install exactly what the lockfile pins, as CI does, and never rewrite it.
 
-    It runs in ``project``. In a folder of a workspace pnpm, yarn and bun find the workspace's top themselves and
-    install all of it. pnpm does so only below a ``pnpm-workspace.yaml``; without one it wants a lockfile in the folder.
+    It runs in ``project``. In a folder its workspace lists, the package manager finds the top itself and installs
+    all of it, so what is above the project can change too. ``named_in``: that top, or the project (``_manager``).
     """
     exe = _resolve(manager)
     if manager == "npm" and (project / "package-lock.json").exists():
         return [exe, "ci"]
-    pinned_above = (named_in / "pnpm-lock.yaml").exists() and (named_in / "pnpm-workspace.yaml").exists()
-    if manager == "pnpm" and ((project / "pnpm-lock.yaml").exists() or pinned_above):
+    if manager == "pnpm" and (named_in / "pnpm-lock.yaml").exists():
         return [exe, "install", "--frozen-lockfile"]
     return [exe, "install"]
 
