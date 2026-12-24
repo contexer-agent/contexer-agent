@@ -15,6 +15,7 @@ import _thread
 import ast
 import asyncio
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -82,6 +83,8 @@ if script.exists():
             if how == "tries":
                 break
         time.sleep(0.2)
+if (root / "says.txt").exists():  # what a script of a package prints, which npm repeats in lines of its own
+    sys.exit(os.path.expandvars((root / "says.txt").read_text()))
 if (root / "fails.txt").exists():
     sys.exit("prepare: husky was not found")
 """
@@ -244,7 +247,7 @@ def test_an_app_that_runs_without_what_failed_is_started_and_the_failure_is_said
     """A `prepare` script that never works, with every package in place."""
     (clone / "fails.txt").write_text("x", encoding="utf-8")
     said = _opened(clone)
-    assert [m for m in said if "The install failed" in m and "husky was not found" in m]
+    assert [m for m in said if "The install failed (`npm install` exited with code 1)" in m]
     assert not [m for m in _opened(clone) if "nstall" in m] and _installs(clone) == 1
 
 
@@ -253,7 +256,7 @@ def test_an_install_that_fails_over_packages_that_are_there_does_not_stop_the_ap
     """The first turn touched `package.json`: 0.11.0 started this project without an install."""
     from contexer.appserver import devserver
 
-    monkeypatch.setattr(devserver, "_INSTALL_TIMEOUT", 2.0)
+    monkeypatch.setattr(devserver, "_INSTALL_TIMEOUT", 8.0)  # the stand-in has to be up by then, also on a busy machine
     _app_needs_its_package(clone)
     (clone / "node_modules" / "a").mkdir(parents=True)
     (clone / "node_modules" / "a" / "index.js").write_text("1", encoding="utf-8")
@@ -274,7 +277,7 @@ def test_what_does_not_start_after_a_failed_install_is_the_installs_error(clone:
     (clone / "denied.txt").write_text("x", encoding="utf-8")
     with pytest.raises(AppStartError) as info, open_app(clone):
         pass
-    assert str(info.value).startswith("`npm install` exited with code 1: npm error code E401")
+    assert str(info.value).startswith("`npm install` exited with code 1: E401. ")
     assert "Unable to authenticate" in info.value.log_tail and "Cannot find module a" in info.value.log_tail
     assert isinstance(info.value, ServiceStartError) == (needs_it == "a service")  # a run ends before a turn is paid for
     if isinstance(info.value, ServiceStartError):
@@ -286,7 +289,7 @@ def test_an_install_that_failed_half_way_is_the_error_of_the_next_start_too(clon
     _with_a_service(clone)
     (clone / "denied-half-way.txt").write_text("x", encoding="utf-8")
     for start in (1, 2):
-        with pytest.raises(ServiceStartError, match="^`npm install` exited with code 1: npm error code E401"), open_app(clone):
+        with pytest.raises(ServiceStartError, match="^`npm install` exited with code 1: E401"), open_app(clone):
             pass
         assert (clone / "node_modules" / "a").is_dir() and _installs(clone) == start
 
@@ -357,7 +360,7 @@ def test_a_package_json_that_installs_nothing_is_installed_once_and_not_at_every
 
 # -- who is told of an install that failed --------------------------------------------------------------------------------
 
-FAILED = "husky was not found"
+FAILED = "The install failed (`npm install` exited with code 1"
 
 
 @pytest.fixture
@@ -382,10 +385,45 @@ def test_a_replay_that_passes_after_a_failed_install_names_it(clone: Path, appro
     result = asyncio.run(replay(clone, [approved], _runner()))
     assert result.decision.outcome == "pass" and result.decision.reasons == []
     assert FAILED in result.install_problem and result.decision.caveats == [result.install_problem]
+    assert "server.log says why" in result.install_problem and "husky was not found" in Path(result.run_dir, "server.log").read_text(encoding="utf-8")
     said = verdict(result, then="Call contexer_verify again.")
     assert FAILED in said and "Every approved check passed" in said
     for name in ("result.json", "report.html"):
         assert FAILED in (Path(result.run_dir) / name).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("said", ["Error: cannot connect to {}", "npm error code 1\\nnpm error Error: the key {} was refused", "npm error code {}"])
+def test_what_an_install_printed_is_in_no_result(clone: Path, approved: Contract, monkeypatch: pytest.MonkeyPatch, said: str) -> None:
+    """The sentence goes into a pull request, a commit message and the job summary. A script prints what it connects
+    to, and only a mask that knows every secret of the project could show a line of that."""
+    monkeypatch.setenv("SHOP_DATABASE", "postgresql://app:hunter2-7f3a@db.example/app")
+    held = "%SHOP_DATABASE%" if sys.platform == "win32" else "$SHOP_DATABASE"
+    (clone / "fails.txt").unlink()
+    (clone / "says.txt").write_text(said.format(held).replace("\\n", "\n"), encoding="utf-8")
+    result = asyncio.run(replay(clone, [approved], _runner()))
+    assert result.install_problem.startswith(f"{FAILED}; server.log says why). ")
+    assert "hunter2-7f3a" not in "".join(path.read_text(encoding="utf-8") for path in Path(result.run_dir).rglob("*") if path.is_file())
+
+
+@pytest.mark.parametrize(
+    ("line", "code"),
+    [
+        ("npm error code ERESOLVE", "ERESOLVE"),
+        ("npm ERR! code E401", "E401"),
+        ("npm error code UNABLE_TO_VERIFY_LEAF_SIGNATURE", "UNABLE_TO_VERIFY_LEAF_SIGNATURE"),
+        ("\x1b[41m ERR_PNPM_OUTDATED_LOCKFILE \x1b[0m Cannot install with frozen-lockfile", "ERR_PNPM_OUTDATED_LOCKFILE"),
+        ("\u27a4 YN0028: \u2502 The lockfile would have been modified by this install", "YN0028"),
+        ("npm error code 1", ""),
+        ("npm error code sk_live_4242", ""),
+        ("npm error code E401 for hunter2", ""),
+        ("error: ERR_PNPM_ is no code", ""),
+        ("", ""),
+    ],
+)
+def test_the_package_managers_own_code_is_named(line: str, code: str) -> None:
+    from contexer.appserver.devserver import install_error_code
+
+    assert install_error_code(["added 3 packages", line, "npm error code ELATER"] if code else [line]) == code
 
 
 def test_a_replay_that_fails_after_a_failed_install_names_it_too(clone: Path, approved: Contract) -> None:
@@ -430,7 +468,7 @@ def test_an_install_that_works_later_is_not_held_against_the_app(clone: Path, ap
 
 def test_a_measurement_does_not_go_on_without_its_packages(clone: Path, approved: Contract) -> None:
     """`contexer bench` would count what a missing package does as a bug that was found, or a false alarm."""
-    with pytest.raises(AppStartError, match=FAILED), open_app(clone, strict=True):
+    with pytest.raises(AppStartError, match=re.escape(FAILED)), open_app(clone, strict=True):
         pass
     sources = [ast.parse(path.read_text(encoding="utf-8")) for path in Path(bench.__file__).parent.glob("*.py")]
     opened = [n for tree in sources for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "open_app"]
@@ -708,6 +746,9 @@ def test_no_first_start_installs_through_a_link(clone: Path, tmp_path: Path) -> 
     with open_app(clone, on_status=said.append, needs_install=True) as app:
         assert "is a link" in app.install_problem  # a dependency changed, and nothing was installed for it
         app.restart()
+        app.needs_install = True  # by a coding turn: `npm ci` was made through the link then
+        app.restart()
+        assert "is a link" in app.install_problem and not app.needs_install
     assert _installs(clone) == 0 and (shared / "a" / "index.js").exists()
     assert "is a link" in said[0] and str(shared.resolve()) in said[0]
 

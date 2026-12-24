@@ -25,6 +25,9 @@ _HEAD = re.compile(r"\s*(?:(?:[a-z][a-z0-9+.-]*:)?[/\\]{2,}|(?:https?|wss?|ftps?
 _HOST = re.compile(r"(?:\[[0-9a-f:.]+(?:%[\w.~%-]+)?\]|[^\s:@\[\]\\]+)(?::\d*)?", re.IGNORECASE)
 # In a text: up to the last `@` before the host ends. Only web addresses: the user of `ssh://git@host` is no secret.
 _IN_TEXT = re.compile(r"""((?:https?|wss?):(?:\\?/){2})[^\s/?#"<>`]*@""", re.IGNORECASE)
+# A database's or a queue's (`postgresql://app:password@host`): only the password is a secret, and it is replaced and not
+# dropped, so that whoever reads a change still sees that there is one in it. A place for one (`${DB_PASSWORD}`) is none.
+_PASSWORD_IN_TEXT = re.compile(r"""(:(?:\\?/){2})([^\s/?#"<>`:@]*):(?!\$?\{|\$[A-Z_][A-Z0-9_]*@|%s@|%\()([^\s/?#"<>`]+)@""")
 # The same inside another address (`/login?next=https%3A%2F%2Fname%3Apassword%40host`), encoded once or more often.
 _ENCODED_IN_TEXT = re.compile(
     r"""((?:https?|wss?)(?::|%(?:25)*3a)%(?P<deep>(?:25)*)2f%(?P=deep)2f)"""
@@ -95,9 +98,21 @@ def credential_values(address: str) -> list[str]:
     return [*(s for s in dict.fromkeys((secret, unquote(secret))) if len(s) >= _SHORTEST_SECRET and s not in known), pair]
 
 
+def _with_password_masked(found: re.Match[str]) -> str:
+    head, user, password = found.groups()
+    if password in (user, "password"):  # what an example or a database on this machine has: it lets nobody in
+        return found.group()
+    return f"{head}{user}:[MASKED]@"
+
+
 def without_credentials_in(text: str) -> str:
-    """``text`` with every web address in it as :func:`without_credentials` gives it, encoded ones too."""
-    return _ENCODED_IN_TEXT.sub(r"\1", _IN_TEXT.sub(r"\1", text)) if text else text
+    """``text`` with every web address in it as :func:`without_credentials` gives it, encoded ones too.
+
+    An address of another kind keeps its user name, and has "[MASKED]" for its password.
+    """
+    if "@" not in text and "40" not in text:
+        return text
+    return _PASSWORD_IN_TEXT.sub(_with_password_masked, _ENCODED_IN_TEXT.sub(r"\1", _IN_TEXT.sub(r"\1", text)))
 
 
 # A field of a result that is written to a file: an address, kept without its user name and password.

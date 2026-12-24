@@ -55,9 +55,10 @@ _OWN_ASSETS = ("script", "stylesheet")
 _CANCELLED = ("net::ERR_ABORTED", "NS_BINDING_ABORTED", "cancelled")
 
 
-# In a path: what comes after one of these words lets its reader in, and 20 characters with a digit are an id.
-_GIVES_ACCESS = re.compile(r"invit|reset|magic|verify|token|confirm", re.IGNORECASE)
-_OPAQUE = re.compile(r"(?=.*\d)[\w-]{20,}")
+# In a path: what comes after one of these words lets its reader in; 20 characters with a digit are an id, and a
+# signed token begins with "eyJ" and has dots in it.
+_GIVES_ACCESS = re.compile(r"invit|reset|magic|verify|token|confirm|activat|otp|passcode|one-?time|recover|unsubscri", re.IGNORECASE)
+_OPAQUE = re.compile(r"(?=.*\d)[\w-]{20,}|eyJ[\w-]*\.[\w.-]*")
 _PLAIN = re.compile(r"[\w.~*+=-]*")
 _MASKED = re.compile("•+")  # nothing but the mask of a secret (verification/checks.py: MASK)
 
@@ -86,9 +87,10 @@ def without_tokens(path: str) -> str:
     A segment that is a masked secret and nothing else stays: it lets nobody in, and says that a secret was sent there.
     """
     said: list[str] = []
+    gives_access = False  # from one of the words on, all of it: `/verify/email/<code>`
     for name in path.split("/"):
-        after = said[-1] if said else ""
-        hidden = _GIVES_ACCESS.search(after) or _OPAQUE.fullmatch(name) or not _PLAIN.fullmatch(unquote(name))
+        hidden = gives_access or _OPAQUE.fullmatch(name) or not _PLAIN.fullmatch(unquote(name))
+        gives_access = gives_access or bool(_GIVES_ACCESS.search(name))
         said.append("…" if name and hidden and not _MASKED.fullmatch(name) else name)
     return "/".join(said)
 

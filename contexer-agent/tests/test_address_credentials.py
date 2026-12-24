@@ -108,12 +108,20 @@ def test_an_address_without_its_user_name_and_password(address: str, clean: str)
         ("see https://unpkg.com/@scope/pkg, or write to me@example.com", "see https://unpkg.com/@scope/pkg, or write to me@example.com"),
         ("git@github.com:a/b.git ssh://git@github.com/a/b", "git@github.com:a/b.git ssh://git@github.com/a/b"),
         ("http://localhost:3000?mail=me@example.com", "http://localhost:3000?mail=me@example.com"),
+        # A database's: who signs in stays, so that a reader of a diff still sees that a password is in it.
+        ("cannot connect to postgresql://app:p@ss!w0rd@db.example:5432/app?a=1", "cannot connect to postgresql://app:[MASKED]@db.example:5432/app?a=1"),
+        ('"mongodb+srv://app:pw@host/x", "redis://:pw@cache:6379"', '"mongodb+srv://app:[MASKED]@host/x", "redis://:[MASKED]@cache:6379"'),
+        (r'{"db": "mysql:\/\/app:pw@host\/x"}', r'{"db": "mysql:\/\/app:[MASKED]@host\/x"}'),
+        # No secret: a place for one, and what every example has.
+        ("db://app:${DB_PASSWORD}@h db://a:$DB_PW@h db://a:%s@h db://a:{pw}@h", "db://app:${DB_PASSWORD}@h db://a:$DB_PW@h db://a:%s@h db://a:{pw}@h"),
+        ("postgres://postgres:postgres@localhost db://user:password@host", "postgres://postgres:postgres@localhost db://user:password@host"),
+        ("postgres://app@host/x postgres://host:5432/x@y vite://a:b", "postgres://app@host/x postgres://host:5432/x@y vite://a:b"),
         ("?next=https%3A%2F%2Fhost%2Fx%40y", "?next=https%3A%2F%2Fhost%2Fx%40y"),
         ("", ""),
     ],
 )
 def test_every_address_in_a_text(text: str, clean: str) -> None:
-    assert without_credentials_in(text) == clean
+    assert without_credentials_in(text) == clean == without_credentials_in(clean)
 
 
 # -- the app's address: refused, printed, kept ------------------------------------------------------------

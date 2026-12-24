@@ -20,7 +20,7 @@ from typing import Any
 
 import pytest
 
-from contexer.observer.network import RateLimits, failure_error, response_error
+from contexer.observer.network import RateLimits, failure_error, response_error, without_tokens
 from contexer.verification.checks import MASK, Check, CheckResult
 from contexer.verification.runner import CheckRunner
 
@@ -410,6 +410,20 @@ def test_a_one_time_link_in_a_path_is_not_quoted() -> None:
     ]
     assert said == ["GET /account/reset/… 500", "GET /account/reset/… failed (net::ERR_EMPTY_RESPONSE)", "GET /account/reset/…"]
     assert response_error("GET", app + "/api/notes/12", 500, app, "own-5xx") == "GET /api/notes/12 500"
+
+
+@pytest.mark.parametrize(
+    ("path", "shown"),
+    [
+        ("/verify/email/483920", "/verify/…/…"),
+        ("/activate/kXpQ", "/activate/…"),
+        ("/otp/483920/check", "/otp/…/…"),
+        ("/s/eyJhbGciOi.eyJzdWIi.c2ln", "/s/…"),
+        ("/assets/vendor-3.6.0.min.js", "/assets/vendor-3.6.0.min.js"),
+    ],
+)
+def test_all_that_follows_a_word_of_a_one_time_link_is_hidden(path: str, shown: str) -> None:
+    assert without_tokens(path) == shown
 
 
 def test_a_secret_with_a_word_of_a_one_time_link_in_it_is_masked_whole() -> None:

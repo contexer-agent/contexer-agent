@@ -382,6 +382,7 @@ before you approve (#350, #351, #371). That is the work for the next version.
 - **An install that fails no longer ends the command when the app runs without it.** The status line says why it
   failed, and the app is started. Before, the first start failed and the second one worked, because `node_modules`
   was there by then. When the app or a service does not start either, the error is the install's, with its log.
+  It names the package manager's code (`E401`) and never a line of the output, which can hold a secret.
   Whoever reads only the result is told too: a caveat of the decision (terminal, `result.json`, `report.html`, job
   summary; the commit status names it too) and of a run's reason, a sentence in what `contexer_verify` and the stop
   hook say, also on a pass, a warning of `contexer doctor --start`, and a line above a draft that is to be approved.
@@ -391,8 +392,10 @@ before you approve (#350, #351, #371). That is the work for the next version.
   half-filled `node_modules` was taken for a complete one. It is made again until one works, or until you install by
   hand (with Bun, once more after that). An empty `node_modules` counts as missing. A second Contexer in the same
   project waits for an install that runs, and not for one that ended badly while its own Contexer lives on
-  (`contexer mcp`, a long run). Ctrl+C ends a running install. When `node_modules` is a link to another folder, a
-  first start installs nothing through it and says so: `npm ci` would empty that folder.
+  (`contexer mcp`, a long run). Ctrl+C ends a running install. One that hangs is ended after 15 minutes, at each
+  start that makes it.
+- **Nothing is installed through a `node_modules` that is a link to another folder.** `npm ci` would empty that folder,
+  which may be another checkout's. Contexer says so instead, at a first start and after a change of the dependencies.
 - **An app that first starts after a coding turn has the packages of that turn installed,** and a resumed run makes
   an install that was still due. A project whose install makes no `node_modules` has it once in a run, not at each
   start.
@@ -454,9 +457,12 @@ before you approve (#350, #351, #371). That is the work for the next version.
   that adds a secret read the same shapes; they missed the new form, and `ghr_`.
 - **Every repair is told to keep what the goal asks for**, not only one with a check in doubt: also the repair a
   review asks for and a job restated after a correction. The Diagnoser may not suggest otherwise (#323).
-- **A one-time link in the path of a request is not quoted.** A request that failed, was limited or changed something is
-  named in the report, `result.json`, a prompt and the pull request. Its query was never shown; its path was, and a
-  reset link or an invitation carries its key there. It now reads `POST /reset/… 500`, as a page's address does.
+- **The key of a one-time link in the path of a request is hidden where it can be told.** A request that failed, was
+  limited or changed something is named in the report, `result.json`, a prompt and the pull request. Its query was
+  never shown; its path was. All that follows a word such as `reset`, `invite`, `verify` or `otp`, a long id and a
+  signed token now read "…" (`POST /reset/… 500`), as in a page's address. A short key after another word still shows.
+- **The password in the address of a database is masked.** `postgresql://app:password@host`, and the like of any other
+  scheme, reads `postgresql://app:[MASKED]@host` in logs, results and prompts; only web addresses were covered.
 - `contexer bench --suite tester` closes every browser it opens. It started two for each variant and closed one, so
   a run of 50 variants could use up the memory of the machine. `contexer test` was not affected.
 
