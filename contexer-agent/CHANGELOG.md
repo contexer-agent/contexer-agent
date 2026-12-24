@@ -242,7 +242,7 @@
   its checks. When `package.json` or a lockfile changed, the app is stopped and the install runs beside the
   services, since a `postinstall` may need one (a migration of the database); then the services and the app start
   again. An install that fails at once is made once more with the services stopped too: on Windows a program that
-  runs holds its files. One that failed is made again by the next attempt, whatever its turn changed.
+  runs holds its files. One that failed is made again by the next attempt that changed a file.
   An app that was ready earlier in the run and answers only server errors for 15 seconds after a restart counts as
   running, so the checks say what is wrong with a change that broke its first page. 502, 503 and 504 say that it is
   still starting (Nuxt answers 503 while it builds): it is waited for up to `[app] ready_timeout`, as a first start
@@ -251,9 +251,39 @@
   **One limit:** the app gets the values Contexer read from `.env` when it started. A name added to `.env` during
   a run reaches the app; a changed value of a name that was there already does not, in an app where a set variable
   wins over the file (dotenv, Vite, Next.js). Start the run again after such a change.
+- **`contexer setup --browser` repairs a browser that is there and does not start (#365).** Playwright's install
+  sees the browser's folder and downloads nothing, so the command changed nothing and then gave itself as the
+  advice. It now downloads Chromium again in that case, once. If the browser still does not start, it names the
+  folder and what the browser answered. Missing system libraries on Linux, and a start that ran out of time, lead
+  to no new download. `contexer doctor` tells the cases apart too.
+- **A fresh clone starts at the first try when its services need its packages (#360).** The `[[app.services]]`
+  were started before the app's `node_modules` was installed, so a worker run from there ended the command. When a
+  service does not start and an install is due, the packages are now installed beside the services that did start,
+  in whatever order they are written, and then that service and the app start. The services still come first: an
+  install script may need one, such as a `postinstall` that migrates the database. An install that ends with an
+  error while a service was missing is made once more when all of them run.
+- **An install that fails no longer ends the command when the app runs without it.** The status line says why it
+  failed, and the app is started. Before, the first start failed and the second one worked, because `node_modules`
+  was there by then. When the app or a service does not start either, the error is the install's, with its log.
+  Whoever reads only the result is told too: a caveat of the decision (terminal, `result.json`, `report.html`, job
+  summary; the commit status names it too) and of a run's reason, a sentence in what `contexer_verify` and the stop
+  hook say, also on a pass, a warning of `contexer doctor --start`, and a line above a draft that is to be approved.
+  `contexer bench` still stops there.
+- **An install that did not finish is made again at the next start (#360).** That is one ended by Ctrl+C, its time
+  limit, a kill or a power cut, and one that failed half way, also over packages that were there. Before, the
+  half-filled `node_modules` was taken for a complete one. It is made again until one works, or until you install by
+  hand (with Bun, once more after that). An empty `node_modules` counts as missing. A second Contexer in the same
+  project waits for an install that runs, and not for one that ended badly while its own Contexer lives on
+  (`contexer mcp`, a long run). Ctrl+C ends a running install. When `node_modules` is a link to another folder, a
+  first start installs nothing through it and says so: `npm ci` would empty that folder.
+- **An app that first starts after a coding turn has the packages of that turn installed,** and a resumed run makes
+  an install that was still due. A project whose install makes no `node_modules` has it once in a run, not at each
+  start.
 - **No attempt is judged on an app that a failed restart left without an answer.** When a restart before a replay
   timed out, its server was still running, so the next attempt took it for the app if its turn changed no file, and
   every check failed on it. The app is now started again first.
+- **A fault in Contexer while the app starts again ends the run as one.** It was taken for an app that did not
+  start, and the coding agent was asked to repair it.
 - **A port that is taken ends the run instead of buying repair turns.** When the port the app or a service needs is
   taken, the error asks you to stop what is running on it. The coding agent was sent the same words, once for each
   turn left, and then the change was put back. No change of the code frees a port, so the run now ends as "needs
@@ -266,7 +296,7 @@
   changed is not taken for a fix, since the running app writes it by itself: the check is named flaky as before, and
   the reason now names the database, so that you can tell a migration from chance.
 - **Ctrl+C while a run waits for the app or a service to start ends that wait.** Before, the run stopped only when
-  the wait was over, which can take all of `ready_timeout`. An install that is running is still waited for. A
+  the wait was over, which can take all of `ready_timeout`. An install that is running is ended too. A
   further press says that the run is still stopping, and no longer that it is putting the project back already.
 - **A draft names the page the browser ended on (#342).** Checks for `/dashboard/profile` were made from the
   `/onboarding` form the app sent the test account to, under "Drafted from: /dashboard/profile". Both pages are now

@@ -235,6 +235,7 @@ def run_tree(
     *,
     timeout: float,
     started: list[ProcessTree] | None = None,
+    look: Callable[[], None] | None = None,
 ) -> subprocess.CompletedProcess[bytes]:
     """``subprocess.run`` for a command that starts others: at the limit the whole tree is ended.
 
@@ -243,13 +244,24 @@ def run_tree(
     with no limit, and on POSIX it goes on running behind the caller. Here the limit ends everything the
     command started, and ``subprocess.TimeoutExpired`` carries what was printed until then.
 
-    ``started`` is given the tree as soon as it runs, so a caller that stops waiting can end it.
+    ``started`` is given the tree as soon as it runs, so a caller that stops waiting can end it. ``look`` is called
+    twice a second while the command runs, and what it raises ends the command: ``leave_if_stopping``, for a wait
+    that holds the loop. The wait is in short pieces without it too: on Windows Python answers Ctrl+C only between them.
     """
+    over = time.monotonic() + timeout
     tree = spawn_tree(argv, cwd, env)
     if started is not None:
         started.append(tree)
     try:
-        output, _ = tree.proc.communicate(timeout=timeout)
+        while True:
+            try:
+                output, _ = tree.proc.communicate(timeout=max(0.0, min(0.5, over - time.monotonic())))
+                break
+            except subprocess.TimeoutExpired:  # asked again, it goes on reading where it was
+                if look is not None:
+                    look()
+                if time.monotonic() >= over:
+                    raise
     except subprocess.TimeoutExpired:
         tree.kill(grace=3)
         try:

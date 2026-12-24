@@ -365,7 +365,7 @@ async def replay(work: Path, contract: Contract) -> Replayed:
     """``contract`` replayed on the app in ``work`` as the gate replays one, with no model."""
     run_dir = RunDir.create(work)
     session = VerificationSession(work, run_dir, verifier=Verifier(llm_provider=None, runner=CheckRunner()))
-    with open_app(work, log_path=run_dir.server_log) as app:
+    with open_app(work, log_path=run_dir.server_log, strict=True) as app:
         result = await session.verify(app, [contract.approved_by("bench")])
     if result.decision.outcome == "error":
         raise _NotScored(f"the checks could not be replayed: {'; '.join(result.decision.reasons)}")

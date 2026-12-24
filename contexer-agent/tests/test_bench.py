@@ -116,7 +116,7 @@ def _node_fixture(root: Path) -> Path:
     app = root / "greeter" / "app"
     app.mkdir(parents=True)
     (app / "package.json").write_text(json.dumps({"name": "greeter", "scripts": {"dev": "node server.js"}}), "utf-8")
-    (app / "node_modules").mkdir()
+    (app / "node_modules" / ".bin").mkdir(parents=True)  # nothing to install
     (app / "server.js").write_text(NODE_SERVER_JS, encoding="utf-8")
     (app / "page.html").write_text("<!doctype html><meta charset=utf-8><h1>Hello</h1>", encoding="utf-8")
     check = {"expect": [{"kind": "visible", "target": {"role": "heading", "name": "Hello"}}]}

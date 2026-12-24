@@ -20,7 +20,8 @@ contexer test "Users can add tasks and complete them, and the remaining count st
 
 The last command is your first result: the bugs a replay confirmed, and a
 fix prompt. A new install has no browser yet; the demo offers to download
-Chromium, and `contexer setup --browser` does it on its own.
+Chromium, and `contexer setup --browser` does it on its own. The same command
+downloads Chromium again when it is there and does not start.
 
 The package is [on PyPI](https://pypi.org/project/contexer-agent/). For the newest
 code before a release, install from GitHub:
@@ -803,8 +804,26 @@ this). Start the run again after such a change.
 When `package.json` or a lockfile changed, the app is stopped, the
 dependencies are installed while the services still run (a `postinstall` may
 need the database), and then the services and the app start again. An install
-that fails at once is made once more with the services stopped too. One that
-failed is made again by the next attempt.
+that fails at once is made once more with the services stopped too. If it
+fails again, the status line says why and the app is started without it. What
+was seen then may rest on packages that are missing or old, so the result
+says it as well, on a pass too: a caveat of `contexer verify` and of the run,
+a sentence in the answer of `contexer_verify` and of the stop hook, and a
+warning of `contexer doctor --start`. The
+next attempt that changes a file makes it again, once if it ends with the same
+error, and so does a resume.
+
+The first start of a command installs when `node_modules` is missing or
+empty. The services start before that install. When one of them does not
+start, because it runs from the packages, the others stay up, the install is
+made beside them, and that service is started again; if the install fails, it
+is made once more when all of them run. A database that itself runs from
+`node_modules` is not there yet for a script of the first install. Ctrl+C
+ends an install. One that did not finish is
+made again at the next start, until one works or you install by hand;
+Contexer notes that in `~/.contexer`, not in your project. When
+`node_modules` is a link to another project's folder, a first start installs
+nothing through it and says so.
 
 The `[[app.services]]` are restarted with it. Data that a service holds only
 in memory is lost each time, so put it back in `[app] reset`, or have the

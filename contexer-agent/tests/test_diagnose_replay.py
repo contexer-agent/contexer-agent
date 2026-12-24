@@ -31,7 +31,7 @@ from contexer.graph.facts import _failures, _passing
 from contexer.graph.routing import EDGES, TARGETS
 from contexer.verification.checks import CheckResult, ExpectationOutcome
 from contexer.verification.models import CriterionResult
-from tests.fakes import AgentScript, calls, submit
+from tests.fakes import AgentScript, StandInServer, calls, submit
 from tests.loop_helpers import CONTRACT_ID, COUNT_BUG_JS, GOOD_JS, RecordingAgent, contract, copy_todo, fast_runner
 from tests.test_repair_prompt import _refuted, run_result
 
@@ -181,17 +181,21 @@ async def test_a_cause_in_the_code_or_an_unknown_one_starts_no_replay(project: P
 # -- the restart ---------------------------------------------------------------------------------------------
 
 
-class _Server:
-    def __init__(self, fails: int = 0, quick: bool = False) -> None:
-        self.restarts = 0
-        self.fails = fails
-        self.quick = quick
+class _Server(StandInServer):
+    """One whose first ``fails`` restarts do not work."""
 
-    def restart(self) -> str:
-        self.restarts += 1
-        if self.restarts <= self.fails:
-            raise DevServerError("port 5173 is taken", quick=self.quick)
-        return "http://127.0.0.1:5999"
+    def __init__(self, fails: int = 0, quick: bool = False) -> None:
+        super().__init__("port 5173 is taken")
+        self.fails, self.quick = fails, quick
+
+    def restart(self, install: bool = True) -> str:
+        if self.restarts >= self.fails:
+            self.problem = ""
+        try:
+            return super().restart(install)
+        except DevServerError as exc:
+            exc.quick = self.quick
+            raise
 
 
 async def test_only_a_server_contexer_started_is_restarted_and_a_failed_restart_means_no_replay(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

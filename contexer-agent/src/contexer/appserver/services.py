@@ -2,8 +2,8 @@
 
 An app whose API routes proxy to a worker took one start command, so the worker was started by hand before
 every run; a run without it failed with errors that looked like bugs in the app. A service is started here,
-before the app, and stopped after it, on every way out of :func:`running_services`: the end of the command,
-an app that did not start, an error, Ctrl+C.
+before the app, and stopped after it, on every way out of ``app.py: open_app``: the end of the command, an app
+that did not start, an error, Ctrl+C.
 
 Each service is a process tree of its own, started and ended as the dev server's is (``procutil.spawn_tree``:
 a kill-on-close job object on Windows, a session of its own and the watcher on POSIX). What it prints is
@@ -24,8 +24,7 @@ import collections
 import re
 import threading
 import time
-from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO
@@ -274,14 +273,29 @@ class Services:
     def __init__(self, services: list[Service]) -> None:
         self.services = services
 
-    def start(self) -> None:
-        """Start each and wait for it; when one fails, the ones before it are stopped and the error names it."""
+    def start(self, go_on: bool = False) -> ServiceError | None:
+        """Start each that does not run, and wait for it. When one fails, all are stopped and the error names it.
+
+        ``go_on``: then the others are started all the same, and the first error is given back. An install may need a
+        service that runs (a migration and its database) beside one that needs the install (a worker), in any order (#360).
+        """
+        first: ServiceError | None = None
         try:
             for service in self.services:
-                service.start()
+                if service.is_alive():
+                    continue
+                service.stop()  # what is left of one that ended
+                try:
+                    service.start()
+                except ServiceError as exc:
+                    if not go_on:
+                        raise
+                    service.stop()
+                    first = first or exc
         except BaseException:  # Ctrl+C during a wait included
             self.stop()
             raise
+        return first
 
     def stop(self) -> None:
         for service in reversed(self.services):
@@ -307,8 +321,7 @@ class Services:
                 service.start()
 
 
-@contextmanager
-def running_services(
+def services_of(
     project: Path,
     settings: Sequence[ServiceSettings],
     *,
@@ -316,19 +329,14 @@ def running_services(
     on_status: Callable[[str], None] | None = None,
     secrets: Sequence[str] = (),
     started: StartedServices | None = None,
-) -> Iterator[Services]:
-    """Start ``settings`` in order and yield them running; all are stopped on every way out.
+) -> Services:
+    """The services ``settings`` name, not started yet.
 
     ``started`` is what the caller's run knows of services it started before, and is told of these.
     """
-    services = Services(
+    return Services(
         [
             Service(project, each, log_dir / service_log_name(each.name) if log_dir is not None else None, on_status, secrets, started)
             for each in settings
         ]
     )
-    try:
-        services.start()
-        yield services
-    finally:
-        services.stop()
