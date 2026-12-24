@@ -33,7 +33,7 @@ from contexer.agents.base import AgentTurn
 from contexer.appserver import AppStartError, ServiceStartError, open_app
 from contexer.appserver.reset import starting_data
 from contexer.checkpoint.outside import changed as changed_outside
-from contexer.checkpoint.outside import fingerprint, outside_line
+from contexer.checkpoint.outside import databases, fingerprint, keep_databases, outside_line
 from contexer.config.project import (
     CONFIG_FILE,
     AuthSettings,
@@ -538,6 +538,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         ended = state.get("turn_ended")
         idle = None if fresh or ended is None else round(max(0.0, time.time() - ended), 1)
         before_turn[n] = await asyncio.to_thread(fingerprint, ctx.project)  # what no snapshot holds (#227)
+        keep_databases(ctx.run.path, before_turn[n], began=n)  # what a `contexer restore` compares with (#373)
         quiet = asyncio.create_task(told.say_when_quiet())
         try:
             if cut is not None and cut.n == n:
@@ -587,6 +588,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         tampered = ctx.guard.restore_if_changed()
         snapshot = ctx.shadow.snapshot(f"{ctx.run.run_id}/{n}", f"attempt {n}")
         changed = ctx.shadow.changed_paths(state["current"], snapshot)
+        keep_databases(ctx.run.path, await asyncio.to_thread(databases, ctx.project))  # as the turn left them (#373)
         # The pass a review set aside to ask for this turn, when the turn did not end as a turn should (#281).
         accepted = state.get("review_passed")
         unfinished_repair = accepted is not None and (not turn.ok or bool(turn.stopped_early))

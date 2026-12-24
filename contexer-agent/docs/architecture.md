@@ -2031,6 +2031,17 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
 Refs per run: `<run>/0` (baseline), `<run>/<n>` (attempts), `<run>/stopped`,
 `<run>/undo` (before a `contexer restore`), `<run>/before-resume`.
 
+A snapshot holds no part of a local database: not `app.db`, and not the
+`-wal`, `-shm` or `-journal` beside it. An older `-wal` put back beside a
+newer database hides every row written since, and on Windows a restore fails
+on one the app has open (#373). `checkpoint/outside.py` compares a database by
+what SQLite reads from it, the main file with the newest committed copy of
+each page in the `-wal` over it: a commit changes only the `-wal` while the
+app has the database open, and a reader that closes last changes the main
+file. A run writes down what its databases held as each coding turn began and
+ended (`databases.jsonl`), and `contexer restore` names those the turns
+changed since the snapshot.
+
 ### Pruning (`contexer runs prune`, `cli/runs_cli.py: prune`)
 
 Nothing else removes run folders or snapshots, and `gc.auto` is 0, so both
@@ -3156,6 +3167,8 @@ checks/<contract>/     per-check screenshots (and traces when kept)
 attempt-<n>/           contexer run: the same, per attempt (plus run-result.json, and prompt.md:
                        what the coding agent was sent, secrets masked; it can quote the app's pages)
 checkpoint.sqlite      contexer run: the state after every node; what --resume reads
+databases.jsonl        contexer run: a digest of each local database as every coding turn began and ended;
+                       what `contexer restore` compares with
 turn.json              contexer run: the coding turn under way (attempt, adapter, the agent's session id),
                        written when the agent says its session and removed when the turn ends; left by a
                        stop or a kill, and then a resume reads it once and removes it

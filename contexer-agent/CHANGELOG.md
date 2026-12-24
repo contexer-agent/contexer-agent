@@ -7,6 +7,17 @@
 - **The coding agent is told the project's own name (#377).** The first instruction named the project after the
   last file Contexer saw in it ("Project: route.ts"). It is the folder's name again, and so is what the Intent
   agent and `contexer test` are told.
+- **A change to a local SQLite database is named while the app has it open (#373).** In WAL mode a commit goes to
+  the `-wal` beside the database and the database itself stays as it was, so a migration the coding agent ran under
+  a running dev server was named nowhere. A run now compares what a program would read from the database. A database
+  that was only opened and read is not named any more either, when that made SQLite copy the `-wal` into it.
+  **A run that said nothing before can now name a database, and its pull request then opens as a draft.**
+- **`contexer restore` says which local databases it did not put back (#373)**: those that coding turns changed since
+  that snapshot. Runs made by an earlier version kept no record of it, and nothing is said of them.
+- **A snapshot no longer holds the `-wal`, `-shm` and `-journal` files of a database (#373).** In a project whose
+  `.gitignore` does not name them, a run's diff did, and a restore or a run's own revert put an older `-wal` back:
+  every row written since was gone from the database. With the app running on Windows the restore, or the revert of a
+  run stopped with Ctrl+C, failed instead.
 
 ## 0.11.0 — 2026-12-22
 

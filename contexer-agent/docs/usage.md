@@ -425,7 +425,9 @@ named at the top of the pull request and in what Contexer prints.
 Stopped a run with Ctrl+C? The agent is stopped at once, the project goes back
 to the best attempt (or to how it was), and the unfinished work is kept:
 `contexer restore <run> --stopped` brings it back, `--attempt N` any attempt,
-and `--undo` reverses a restore.
+and `--undo` reverses a restore. A restore puts files back and no local
+database (`*.db`, `*.sqlite`): when the agent's turns changed one since then, a
+migration for instance, it is named, and undoing that is up to you.
 
 `contexer run --resume <run>` continues it. Everything that finished is kept:
 the approved checks, every attempt with its snapshot and verdict, what was

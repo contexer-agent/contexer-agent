@@ -28,6 +28,7 @@ from rich.text import Text
 
 from contexer.checkpoint import ShadowRepo, SnapshotError
 from contexer.checkpoint.lock import RunLocked, run_lock
+from contexer.checkpoint.outside import changed_since, some
 from contexer.cli import measure_cli as _measure
 from contexer.cli import term
 from contexer.cli.term import escape
@@ -826,12 +827,16 @@ def restore(
     before_resume: bool = typer.Option(False, "--before-resume", help="The files as they were when the run was last resumed."),
     project_dir: Path = typer.Option(Path("."), "--dir", "-d", help="Project directory.", file_okay=False),
 ) -> None:
-    """Put the files back to a snapshot a run took. Ignored files such as .env and node_modules are not touched."""
+    """Put the files back to a snapshot a run took. Ignored files such as .env and node_modules are not touched.
+
+    Nor is a local database (*.db, *.sqlite): one that a coding turn changed since that snapshot is named.
+    """
     if sum((attempt is not None, stopped, undo, before_resume)) != 1:
         raise typer.BadParameter("choose one of --attempt N, --stopped, --before-resume or --undo")
     console = Console()
     name = "stopped" if stopped else "undo" if undo else "before-resume" if before_resume else str(attempt)
-    shadow = ShadowRepo(project_dir.resolve())
+    project = project_dir.resolve()
+    shadow = ShadowRepo(project)
     commit = shadow.resolve(f"{run_id}/{name}")
     if commit is None:
         console.print(f"[red]No snapshot '{escape(name)}' for run {escape(run_id)}.[/] `contexer runs` lists the runs.")
@@ -839,3 +844,11 @@ def restore(
     shadow.snapshot(f"{run_id}/undo", "before a restore")  # so the restore itself can be undone
     shadow.restore(commit)
     console.print(f"[green]✓[/] Files restored to {escape(run_id)} {escape(name)}. Undo: `contexer restore {escape(run_id)} --undo`")
+    left = changed_since(project, project / CONTEXER_DIR / RUNS_DIR, run_id, attempt, shadow.taken_at(commit))
+    if left:
+        term.note(
+            console,
+            "warn",
+            f"Not put back: {escape(some(left))}. No snapshot holds a local database, and the coding agent's turns changed "
+            "what is in there since then.",
+        )
