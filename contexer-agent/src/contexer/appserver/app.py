@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
@@ -9,6 +10,7 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 
+from contexer.addresses import without_credentials
 from contexer.appserver.detect import StartPlanError, plan_start
 from contexer.appserver.devserver import DevServer, DevServerError
 from contexer.appserver.services import ServiceError, Services, running_services
@@ -39,7 +41,7 @@ class ServiceStartError(AppStartError):
 
 @dataclass
 class RunningApp:
-    url: str
+    url: str = field(repr=False)  # what a page is opened at, with the user name and password a person gave in it
     kind: AppKind
     repo_context: RepositoryContext | None = None
     log_tail: Callable[[], str] = field(default=lambda: "")
@@ -86,6 +88,11 @@ class RunningApp:
         self.files_changed = False
         return self.url
 
+    @property
+    def shown_url(self) -> str:
+        """The address for a screen, a file or a prompt: without a user name and password."""
+        return without_credentials(self.url)
+
     def ensure_running(self) -> str:
         """Bring a crashed dev server back, and a service that ended; other kinds are left to their owner."""
         try:
@@ -128,9 +135,10 @@ def open_app(
         raise AppStartError(str(exc)) from exc
 
     if url:
-        address = urlsplit(url.strip())
-        if address.scheme not in ("http", "https") or not address.netloc:
-            raise AppStartError(f"--url must be the address of a running app, such as http://localhost:3000; it is {url!r}.")
+        if not _is_web_address(url.strip()):
+            shown = without_credentials(url)
+            hint = "" if shown == url else " A character such as / ? # @ or a space in its user name or password is written encoded (%2F, %3F, %23, %40, %20)."
+            raise AppStartError(f"--url must be the address of a running app, such as http://localhost:3000; it is {shown!r}.{hint}")
         if app_settings.services and on_status is not None:
             names = ", ".join(service.name for service in app_settings.services)
             on_status(f"With --url the app is yours to run, and so is what it needs: [[app.services]] ({names}) is not started")
@@ -183,6 +191,17 @@ def open_app(
             )
         finally:
             server.stop()
+
+
+def _is_web_address(url: str) -> bool:
+    """Whether ``url`` is an http address that this code and a browser read alike. A password with a ``/`` typed as
+    it is ends the host for both: the page would not load, and what is left of it would be shown as a path."""
+    try:
+        address = urlsplit(url)
+        _ = address.port  # raises for one that is no number
+    except ValueError:
+        return False
+    return address.scheme in ("http", "https") and bool(address.hostname) and not re.search(r"[\s\\\"<>`]", address.netloc)
 
 
 def _sign_in_secrets(project: Path) -> list[str]:

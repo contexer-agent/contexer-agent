@@ -18,6 +18,7 @@ from typing import Any
 
 from langchain_core.language_models.chat_models import BaseChatModel
 
+from contexer.addresses import credential_values
 from contexer.agents.base import CodingAgentAdapter
 from contexer.appserver import RunningApp
 from contexer.browser.tools import sign_in_secrets
@@ -163,7 +164,7 @@ class RunContext:
         """
         config = self.config()
         typed = sign_in_secrets(config.auth) if config is not None else []
-        return [*typed, *environment_secrets()]
+        return [*typed, *credential_values(self.url or ""), *environment_secrets()]
 
     def config(self) -> ProjectConfig | None:
         """``contexer.toml`` as the guard keeps it, the one every replay of this run uses; None when it is not valid.

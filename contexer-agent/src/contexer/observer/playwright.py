@@ -11,6 +11,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
+from contexer.addresses import without_credentials_in
 from contexer.browser.launch import chromium
 from contexer.observer.models import BrowserObservation
 from contexer.observer.network import DEFAULT_NETWORK_ERRORS, NetworkErrors, _own, page_address, watch_requests
@@ -387,7 +388,7 @@ class PlaywrightObserver:
             return BrowserObservation(
                 url=url,
                 success=False,
-                error=f"Playwright navigation failed: {exc}",
+                error=f"Playwright navigation failed: {without_credentials_in(str(exc))}",
                 console_errors=console_errors,
                 page_errors=page_errors,
                 network_errors=network_errors,
@@ -396,7 +397,7 @@ class PlaywrightObserver:
             return BrowserObservation(
                 url=url,
                 success=False,
-                error=f"Observer error: {exc}",
+                error=f"Observer error: {without_credentials_in(str(exc))}",
                 console_errors=console_errors,
                 page_errors=page_errors,
                 network_errors=network_errors,

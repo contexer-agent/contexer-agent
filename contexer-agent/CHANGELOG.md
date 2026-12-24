@@ -25,6 +25,15 @@
   **What to do:** upgrade. A run folder, a CI artifact, a pull request or an issue comment made by an earlier
   version keeps what it held: where one may show a secret or the start of one, change that secret, and delete the
   old folders in `.contexer/runs/` and the artifacts CI kept.
+- **A user name and password in an address are no longer shown or kept.** With `--url https://name:password@host`
+  they were printed by `contexer test`'s refusal and by the App line, quoted by "Application unreachable" and by
+  the refusal of an address, sent in prompts, and written to `result.json` and `report.html`, which the Actions
+  upload. Every such place now shows the address without them (`addresses.py`), also where a browser's error or a
+  page quotes it. The browser still opens the address with them, and a check's `goto` or `request` to a path of the app
+  now keeps them (it was refused). The password, or a token that stands alone (`https://TOKEN@host`), is masked
+  where the app prints it without the address, too. No trace is kept for such an address unless `--trace on` asks
+  for one. An address whose password has a `/`, `?`, `#` or a space typed as it is is refused with the way to write
+  it. If a report of an earlier version was uploaded or shared, change that password.
 
 ### Changed
 

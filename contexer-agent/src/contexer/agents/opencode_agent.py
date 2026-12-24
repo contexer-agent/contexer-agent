@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
+from contexer.addresses import without_credentials
 from contexer.agents.base import AgentTurn, CodingAgentAdapter, Progress, ProgressFn, TokenCounts, span, tell
 from contexer.agents.claude_code import agent_env
 from contexer.agents.lean import Lean, nothing_off
@@ -207,7 +208,7 @@ class OpenCodeAgent(CodingAgentAdapter):
             self.base_url = f"http://127.0.0.1:{_free_port()}"
         if self._own_server or not _healthy(self.base_url):
             if not self.start_server:
-                raise RuntimeError(f"no OpenCode server at {self.base_url}")
+                raise RuntimeError(f"no OpenCode server at {without_credentials(self.base_url)}")
             exe = shutil.which("opencode")
             if exe is None:
                 raise RuntimeError("the opencode CLI is not installed")

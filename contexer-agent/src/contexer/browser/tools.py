@@ -35,6 +35,7 @@ from urllib.parse import urljoin, urlparse
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from contexer.addresses import without_credentials, without_credentials_in
 from contexer.browser.launch import Guard, close_browser, start_chromium
 from contexer.browser.recorder import Recorder
 from contexer.config.project import ProjectConfigError, load_project_config, with_app_values
@@ -210,8 +211,10 @@ class BrowserSession:
         try:
             self._playwright, self._browser = await start_chromium(manager, self._runner.headless)
             await self._open_page(signed_in=self.storage_state is not None)
-        except BaseException:
+        except BaseException as exc:
             await self.close()
+            if isinstance(exc, Exception) and (said := without_credentials_in(str(exc))) != str(exc):
+                raise RuntimeError(said) from None  # Playwright quotes the address, and this is printed and kept
             raise
 
     async def close(self) -> None:
@@ -259,7 +262,7 @@ class BrowserSession:
             return
         if url.endswith(_IGNORED_REQUESTS):
             return
-        self._failed_requests.append(f"{problem} {url}")
+        self._failed_requests.append(f"{problem} {without_credentials(url)}")
 
     # -- the tools ------------------------------------------------------------
 

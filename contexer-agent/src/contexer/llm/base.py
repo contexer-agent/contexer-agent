@@ -7,6 +7,8 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any
 
+from contexer.addresses import without_credentials_in
+
 
 def _mask_api_key_match(match: re.Match[str]) -> str:
     val = match.group(0)
@@ -32,11 +34,11 @@ _API_KEY_PATTERNS = [
 
 
 def sanitize_sensitive_text(text: str, sensitive_values: list[str] | None = None) -> str:
-    """Mask known API key patterns and explicit secret values from text."""
+    """Mask known API key patterns and explicit secret values from text, and drop the user and password of a web address."""
     if not text:
         return text
 
-    sanitized = text
+    sanitized = without_credentials_in(text)
     for pattern in _API_KEY_PATTERNS:
         sanitized = pattern.sub(_mask_api_key_match, sanitized)
 

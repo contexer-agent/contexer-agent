@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 from urllib.parse import urljoin, urlsplit
 
+from contexer.addresses import credential_values, has_credentials, without_credentials
 from contexer.browser.launch import chromium, close_browser
 from contexer.observer.network import (
     DEFAULT_NETWORK_ERRORS,
@@ -459,7 +460,7 @@ class CheckRunner:
         try:
             async with chromium(self.headless) as browser:
                 name, version = _identity(browser)
-                _tell(on_progress, ReplayProgress("browser", total=total, url=url, headless=self.headless, browser=name, version=version))
+                _tell(on_progress, ReplayProgress("browser", total=total, url=without_credentials(url), headless=self.headless, browser=name, version=version))
                 results: list[CheckResult] = []
                 # Checks whose first replay did not find its target: position -> the seconds spent so far. Their
                 # second replay waits until every check has run once (`_settle_held`, #261).
@@ -759,8 +760,8 @@ class CheckRunner:
                 if not result.passed:
                     problem = [result.summary()]
                     if page is not None:
-                        problem.append(f"the browser ended on {page.url}")
-                        with masking(self.secrets), masking(_typed_values(flow)):
+                        problem.append(f"the browser ended on {without_credentials(page.url)}")
+                        with masking(self.secrets), masking(credential_values(base_url)), masking(_typed_values(flow)):
                             alerts = masked_first(await _alert_text(page))[:200]
                         if alerts:
                             problem.append(f'the page says "{alerts}"')
@@ -770,7 +771,7 @@ class CheckRunner:
                                 await page.screenshot(path=str(screenshot), type="jpeg", quality=70, timeout=5000)
                             except Exception as exc:
                                 logger.debug("Sign-in screenshot skipped: %s", exc)
-                    with masking(self.secrets), masking(_typed_values(flow)):
+                    with masking(self.secrets), masking(credential_values(base_url)), masking(_typed_values(flow)):
                         raise SignInError(_without_queries(masked_first("; ".join(problem))))
                 # Where the app put the person it just signed in: the page checks are drafted from.
                 self.signed_in_url = page.url if page is not None else ""
@@ -802,8 +803,9 @@ class CheckRunner:
         await context.add_init_script(_PENDING_TIMERS_SCRIPT)
         # A trace keeps what each step typed, every input's value in its snapshots, and the requests with their
         # headers and bodies: a signed-in check's session cookie, and a ${NAME} value a check types to sign in
-        # by its own steps. CI uploads the run folder. Only an explicit --trace on records those checks.
-        nothing_secret = not signed_in and not check.secrets()
+        # by its own steps. CI uploads the run folder. Only an explicit --trace on records those checks. The same
+        # for an address with a password in it: each request carries it.
+        nothing_secret = not signed_in and not check.secrets() and not has_credentials(url)
         tracing = self.trace != "off" and artifacts_dir is not None and (nothing_secret or self.trace == "on")
         try:
             if tracing:
@@ -815,11 +817,11 @@ class CheckRunner:
         finally:
             await close_browser(context)  # bounded: a cancelled check must not wait on its page forever
 
-    def masker(self) -> Callable[[str], str]:
-        """What masks a result: ``secrets``, the keys and tokens in the environment, and key-shaped text."""
+    def masker(self, url: str = "") -> Callable[[str], str]:
+        """What masks a result: ``secrets``, the password in the app's address ``url``, the keys and tokens in the environment, and key-shaped text."""
         from contexer.crew.transcript import Masker  # the masker is a helper used from below (decision 0004)
 
-        return Masker(self.secrets).text
+        return Masker([*self.secrets, *credential_values(url)]).text
 
     async def _capture_evidence(
         self,
@@ -860,7 +862,7 @@ class CheckRunner:
     ) -> tuple[CheckResult, Page | None]:
         """One replay. What cuts a text of the page inside it masks it first, and nothing of that outlives it."""
         typed: list[str] = []  # expanded ${NAME} values, each from when it is typed
-        with masking(self.secrets), masking(typed):
+        with masking(self.secrets), masking(credential_values(url)), masking(typed):
             return await self._steps_and_expectations(context, url, criterion_id, check, stay_on_app, signed_in, quiet_first, first_load, typed)
 
     async def _steps_and_expectations(
@@ -987,7 +989,7 @@ class CheckRunner:
             try:
                 await page.goto(url, wait_until="load", timeout=self.navigation_timeout * 1000)
             except Exception as exc:
-                return finish(False, failed_step=f"navigation to {url} ({_short(exc)})"), page
+                return finish(False, failed_step=f"navigation to {without_credentials(url)} ({_short(exc)})"), page
             if quiet_first:
                 try:
                     await page.wait_for_load_state("networkidle", timeout=SIGN_IN_QUIET_SECONDS * 1000)
@@ -1084,7 +1086,7 @@ class CheckRunner:
             ordered = [outcomes[i] for i in range(len(check.expect))]
             return finish(all(o.passed for o in ordered), ordered, missing=await _first_missing(page, check, ordered)), page
         except Exception as exc:
-            logger.debug("Check %s aborted: %s", criterion_id, exc)
+            logger.debug("Check %s aborted: %s", criterion_id, _short(exc))
             return finish(False, failed_step=f"check execution ({_short(exc)})"), page
 
     async def _wait_for_quiet(self, page: Page) -> None:
@@ -1242,7 +1244,7 @@ class CheckRunner:
 
     async def _read(self, page: Page, exp: Expectation, scope: Page | PWLocator | None = None) -> str | None:
         if exp.kind == "url":
-            return page.url
+            return without_credentials(page.url)
         if exp.kind == "title":
             return await page.title()
         assert exp.target is not None
@@ -1899,7 +1901,8 @@ def _plain_address(base_url: str, value: str) -> str:
 
     Python and a browser do not parse every address alike: a browser treats ``\\`` as ``/`` and drops tabs and
     newlines, so ``http://other\\@app/`` is ``app`` here and ``other`` there. Such an address is refused, as
-    is one with a user name in it, and one with ``${NAME}`` in it: a secret is typed into a field, never
+    is one with a user name of its own in it (the app's address may have one, and a path of the app keeps
+    it), and one with ``${NAME}`` in it: a secret is typed into a field, never
     put where it would be sent.
     """
     if "${" in value:
@@ -1907,7 +1910,7 @@ def _plain_address(base_url: str, value: str) -> str:
     if "\\" in value or any(ord(ch) < 0x20 or ch == "\x7f" for ch in value):
         raise ValueError("a goto address may not contain a backslash or a control character")
     address = urljoin(base_url, value)
-    if "@" in urlsplit(address).netloc:
+    if "@" in (site := urlsplit(address).netloc) and (site != urlsplit(base_url).netloc or "@" in urlsplit(value).netloc):
         raise ValueError("a goto address may not contain a user name")
     return address
 
@@ -1923,7 +1926,7 @@ def _redirect(opened: str, now: str, base_url: str, check: Check, signed_in: boo
     if not opened:
         return "", ""
     asked, landed = urlsplit(urljoin(base_url, opened)), urlsplit(now)
-    if asked.netloc != landed.netloc or (asked.path.rstrip("/") or "/") == (landed.path.rstrip("/") or "/"):
+    if asked.netloc.rpartition("@")[2] != landed.netloc.rpartition("@")[2] or (asked.path.rstrip("/") or "/") == (landed.path.rstrip("/") or "/"):
         return "", ""
     advice = ""
     if check.login is None and signed_in is False:

@@ -674,7 +674,11 @@ use), and `result`.
 `appserver/app.py: open_app` is a context manager that yields a `RunningApp`
 (`url`, `kind`, `repo_context`, `log_tail`, `command`, `server`):
 
-1. `--url` → `external`: used as is.
+1. `--url` → `external`: used as is. A user name and password in it
+   (`https://name:password@host`) sign the browser in and are shown nowhere:
+   `RunningApp.url` is what is opened, `RunningApp.shown_url` what is printed,
+   kept or sent (`addresses.py`). An address no browser would read the same
+   way, such as one with a `/` typed as it is in the password, is refused.
 2. A static site without `[app] start` → `static`: `workflow/app_server.py`,
    a threaded HTTP server on `127.0.0.1`, OS-assigned port,
    `Cache-Control: no-store`. A static site has an `index.html` and no
@@ -2876,7 +2880,12 @@ What it replaces is exactly this, and nothing else:
    `${NAME}` whose name does (`browser/tools.py: credential_secrets`). They
    are named for the agents of `contexer run` (`graph/context.py:
    RunContext.secrets`), of `contexer test` and of `contexer issue draft`,
-   for check drafting without tools and for the server log. The benchmark
+   for check drafting without tools and for the server log. With a password
+   in `--url`, or a token alone (`https://TOKEN@host`): that secret, as typed
+   and decoded, and what a Basic `Authorization` header holds of it
+   (`addresses.py: credential_values`), in the agents' prompts and in every
+   check result; one under six characters or the same as the user name is
+   masked only in its address and that header. The benchmark
    (`bench/`) names them for its Tester only. The email or user name of the
    test account is never masked: an agent may need to see it;
 2. the exact values of the provider keys Contexer knows by variable name
@@ -3217,7 +3226,7 @@ wants (`tests/test_guardrails.py`). The plan is in
 | --- | --- |
 | Report a bug that is not there | `browser/freeze.py`: a finding that does not reproduce on replay is never shown. `crew/challenger.py`: a second look at each confirmed bug can set it aside as the tester's doing (the steps skipped a condition the intent states, or the app said why it refused); it can only remove, needs a reason, and what it removes is listed with that reason |
 | Spend without limit | `crew/budget.py`: one `Budget` per run, shared by every agent, checked before each model call (`[limits] tokens`, `--max-tokens`, default 1,500,000). At most 25 tool calls run from one reply, and the same call four times in a row is refused |
-| A replayed check leaves the app | `verification/runner.py`: a `goto` to another site is refused, and so is an address with a backslash, a control character, a user name or `${NAME}` in it (a browser and Python do not read every address alike). A check stops at the first step after the page has left the app's origin; the `[auth]` sign-in may pass through another site. `[auth]` cannot name a repository token, a model key or a tracing key |
+| A replayed check leaves the app | `verification/runner.py`: a `goto` to another site is refused, and so is an address with a backslash, a control character, a user name of its own or `${NAME}` in it (a browser and Python do not read every address alike). A check stops at the first step after the page has left the app's origin; the `[auth]` sign-in may pass through another site. `[auth]` cannot name a repository token, a model key or a tracing key |
 | Leave the app and act elsewhere | `browser/tools.py`: `goto` to another origin is refused; an action that leaves the origin is undone, not recorded, and marks the recording unreliable; pop-ups are closed |
 | Click and type on a live site | `cli/live_site.py`: `test`, `verify GOAL`, `contract draft`, `run GOAL` with no crew model, `run --yes` and a replay of a contract that is not approved as it is now need `--allow-remote` for a `--url` that is not this machine or a private network (`docs/usage.md` lists what counts). A replay of approved contracts there goes on and says that its steps are real. The Checker's one check is replayed on the address the run was given, with no further question |
 | Change the project | No agent has a write tool (the table below, enforced by a test); a full run leaves every file outside `.contexer/` unchanged |

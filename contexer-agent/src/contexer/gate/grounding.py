@@ -29,6 +29,7 @@ from html.parser import HTMLParser
 from typing import Any
 from urllib.parse import urljoin, urlsplit
 
+from contexer.addresses import credential_values
 from contexer.appserver import RunningApp
 from contexer.gate.landing import SIGN_IN, about, below, place, same_page, same_site, step
 from contexer.gate.session import DEV_SERVER_LOAD_TIMEOUT, VerificationSession
@@ -229,7 +230,7 @@ async def read_goal_pages(session: VerificationSession, app: RunningApp, goal: s
     if load is None or not load.success or not load.ui_snapshot.strip():
         return Grounding()
     state = await session.signed_in_state(app)
-    with masking(session.verifier.runner.secrets):
+    with masking(session.verifier.runner.secrets), masking(credential_values(app.url)):
         mask = mask_here()
     began, home = session.opened  # compared as they are: a masked value can be a word of a path
     # A path in the goal is a path of the app, as before; a link's address is where the page itself says it leads.
@@ -247,7 +248,7 @@ async def read_goal_pages(session: VerificationSession, app: RunningApp, goal: s
     read = [(place(began, app.url, mask), began, home)]
     for path, url in [] if first_only else opening[:MAX_GOAL_PAGES]:
         try:
-            with masking(session.verifier.runner.secrets):  # the observer cuts what it reads
+            with masking(session.verifier.runner.secrets), masking(credential_values(app.url)):  # the observer cuts what it reads
                 page = await session.observer.observe(url, screenshot=False, patient=True, **extra)
         except Exception:  # one page that will not load is not a reason to draft blind on the others
             continue
