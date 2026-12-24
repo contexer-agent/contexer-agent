@@ -692,7 +692,7 @@ before and after at 120 characters each.
   when it failed on something else, or with the same words and a request that broke ("failed the same
   way, with GET /api/loans 500"), and `other_line()` says it in `summary()`, `failure_report()`, the
   repair prompt, the fix prompt, `report.html` and the draft preview. What a replay in doubt saw
-  (`in_doubt`: `held_before`, section 9) is not quoted, only that it needs a person, why, and its
+  (`in_doubt`: `held_before`, `not_told`, section 9) is not quoted, only that it needs a person, why, and its
   requests: a coding agent that reads of it changes a page that may be right. Signatures come from the result
   alone, so the same two failures in the other order are the same failure to Triage.
 - A replay the app signs out (#290, `verification/runner.py:
