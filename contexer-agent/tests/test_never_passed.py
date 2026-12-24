@@ -580,6 +580,14 @@ def test_one_replaced_in_the_middle_of_a_run_is_guarded_no_more(project: Path, r
     replays.failing = {COMPLETES, "heading/loads-clean"}
     agent = RecordingAgent([{"app.js": f"{GOOD_JS}\n// turn {n}\n"} for n in range(2)])
     checks = [c for c in contract_checks() if c["id"] == "add-clears-input"]
+    typed = ["Clear the field."]
+
+    def corrections() -> str | None:
+        if len(replays.asked) < 2 or not typed:  # once, after the first attempt was replayed
+            return None
+        replays.failing.clear()
+        return typed.pop()
+
     controller = GraphController(
         project,
         agent,
@@ -587,11 +595,12 @@ def test_one_replaced_in_the_middle_of_a_run_is_guarded_no_more(project: Path, r
         runner=fast_runner(),
         model=AgentScript(intent=[submit(behaviours=[], checks=checks)]),
         ask=lambda _request: {"approve": True},
-        corrections=lambda: "Clear the field." if len(agent.prompts) == 1 and not replays.failing.clear() else None,
+        corrections=corrections,
     )
-    asyncio.run(controller.run(built, ContractStore(project).list()))
+    outcome = asyncio.run(controller.run(built, ContractStore(project).list()))
+    assert outcome.terminal == "succeeded", outcome.reason
     assert [c.id for c in ContractStore(project).list()] == ["heading"]
-    assert ADDS in replays.asked[1] and replays.asked[-1] == ["heading/add-clears-input"]
+    assert ADDS in replays.asked[1] and replays.asked[2:] == [["heading/loads-clean", "heading/add-clears-input"]]
     assert ADDS_IN_WORDS not in agent.prompts[1] and "must keep working" not in agent.prompts[1]
 
 
