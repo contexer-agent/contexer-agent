@@ -232,7 +232,7 @@ UNSEEN: list[Shape] = [
     # a row in another state was told to be gone
     Shape("the row asks a question that does not name it", LIST, "Saved loans", doubted=["Car loan"], act=FIRST + ".innerHTML = '<p>Are you sure?</p><button>Yes</button><button>No</button>'"),
     Shape("the same, with a button of the rows", LIST, "Saved loans", doubted=["Car loan"], act=FIRST + ".innerHTML = '<p>Delete it?</p><button>Yes</button><button>Edit</button>'"),
-    Shape("a <tr> gets fields, and the name in one is changed", TABLE, "Saved loans", doubted=["Car loan"], act=FIRST + ".innerHTML = '<td><input value=Auto></td><td><input value=8></td><td><button>Save</button></td>'"),
+    Shape("a <tr> gets fields, and the name in one is changed", TABLE, "Saved loans", ["Car loan"], act=FIRST + ".innerHTML = '<td><input value=Auto></td><td><input value=8></td><td><button>Save</button></td>'"),
     Shape("a <tr> says what went wrong", TABLE, "Saved loans", doubted=["Car loan"], act=FIRST + ".innerHTML = '<td colspan=2>Could not save it</td><td><button>Edit</button></td>'"),
     Shape("the row, folded, says only its kind", LIST, "Saved loans", doubted=["Car loan"], act=FIRST + ".innerHTML = '<p>Loan</p><button>Edit</button>'"),
     Shape("a list in a box that scrolls and draws what is in view (Virtuoso)", f"<h2>Saved loans</h2><div style='height:200px;overflow:auto'><div style='padding-bottom:4000px'>{CAR}{STU}</div></div>", "Saved loans", doubted=["Boat loan"]),
@@ -290,5 +290,4 @@ KNOWN: list[Shape] = [
     # The row is not drawn, and nothing in the page says that rows are missing.
     Shape("a list that loads more at its end", f"<h2>Saved loans</h2><div class=list>{CAR}{STU}</div>", "Saved loans", doubted=["Boat loan"]),
     Shape("a group that is folded, and only its look says so", f"<h2>Saved loans</h2><button>Paid (1)</button><button>Open (2)</button><div class=list>{CAR}{STU}</div>", "Saved loans", doubted=["Boat loan"]),
-    Shape("an error in place of the row, drawn like a row", "<h2>Loans</h2>" + each("<div class=row><p>N</p><button>Edit</button></div>"), "Loans", doubted=["Car loan"], act=FIRST + ".innerHTML = '<p>Could not load</p><button>Edit</button>'"),
 ]

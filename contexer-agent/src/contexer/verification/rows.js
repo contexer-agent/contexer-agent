@@ -13,6 +13,9 @@
 //  no       The target is in a block that SURELY is another row, and nothing but rows is in that list.
 //  missing  The list is there, all of it, no row of it may hold rows itself, and no line of it says X.
 //
+// The answer "one" comes with what its list said then. A caller that gives it back asks what became of that row, and the
+// other rows tell: all of them are there and it is not (missing), or fields stand where it stood (one).
+//
 // Everything else is not told. Nothing here depends on where things are on the screen or on the language of the page,
 // and nothing is written to it.
 (() => {
@@ -513,6 +516,61 @@
     }
   }
 
+  // -- what the page told before --------------------------------------------------------------------------------------
+  // It is words and numbers that the caller keeps, so the page holds nothing of it and it outlives a reload. No element is
+  // in it: an app may show the next row in the element of the one that was deleted.
+  const wordsOf = (text) => norm(text).split(" ").map((word) => word.replace(/[^\p{L}\d]/gu, "")).filter(Boolean);
+  const countFields = (el) => find(el, FIELD).filter(isShown).length;
+  const blocksOf = (row, head) => [row, ...stretch(row, head)].sort((a, b) => (before(a, b) ? -1 : 1));
+  // All that `block` says in the element that `path` leads to, or nothing: a header, a wheel. Of a name in pieces ("Report"
+  // and "2") the first would not do: another row that begins alike would pass for this one.
+  function nameIn(block, path) {
+    const el = [block, ...find(block, "*")].find((n) => way(block, n) === path);
+    return el ? leaves(el) : [];
+  }
+  const namesOf = (blocks, path) => blocks.map((b) => nameIn(b, path).map((l) => l.text).join(" "));
+  function listOf({ outer, place }, head) {
+    const blocks = blocksOf(outer, head), path = way(outer, place.el);
+    const words = leaves(outer).filter(isText).flatMap((l) => wordsOf(l.text));
+    return { tag: tagOf(outer), path, names: namesOf(blocks, path), at: blocks.indexOf(outer), fields: countFields(outer), words };
+  }
+  // Whether the fields in `el` were filled from the row: one shows what the row said, "8000" for "$8,000". A form to add
+  // a row is empty.
+  function isFilledFrom(el, words) {
+    const shown = find(el, FIELD).map((f) => wordsOf(f.value));
+    return shown.some((said) => said.length > 0 && said.every((word) => words.includes(word)));
+  }
+  const without = (list, at) => list.filter((_, i) => i !== at);
+  // The list as it is now, found by another name of it that stands in a block as it did then.
+  function listAgain({ tag, path, names, at }, head, top) {
+    const others = without(names, at).filter(Boolean), tried = new Set();
+    for (const l of partUnder(head, top)) {
+      for (let el = l.el; el && !tried.has(el) && !contains(el, head); el = parentOf(el)) {
+        tried.add(el);
+        if (tagOf(el) !== tag || !others.includes(namesOf([el], path)[0])) continue;
+        if (!notUnder(head, { el, outer: el, levels: [], place: placeOf(nameIn(el, path)[0]) })) return blocksOf(el, head);
+      }
+    }
+    return null;
+  }
+  // What became of the row: { rows } when it is gone from them, { row } when it shows a form, or why it is not told. A
+  // name that was not there before may have pushed it to another page of the list.
+  function sinceSeen(seen, name, head, top) {
+    const blocks = listAgain(seen, head, top);
+    if (!blocks) return { why: "none of the rows that were beside it are there" };
+    const now = namesOf(blocks, seen.path), others = without(seen.names, seen.at), el = blocks[seen.at];
+    const areOthers = (names) => names.length === others.length && names.every((text, i) => text === others[i]);
+    if (areOthers(now)) {
+      const isItsForm = (block) => isFilledFrom(block, seen.words); // opened below the row, which then went
+      return blocks.some(isItsForm) ? { why: "fields there show what the row said" } : { rows: blocks.filter((_, i) => now[i]) };
+    }
+    if (!areOthers(without(now, seen.at))) return { why: "more has changed in its list than this row" };
+    if (countFields(el) <= seen.fields || !(seen.isForm || isFilledFrom(el, seen.words))) return { why: "where it stood is something else now" };
+    const said = [...leaves(el).map((l) => l.text), ...find(el, FIELD).map((f) => norm(f.value))];
+    if (said.some((text) => text && others.some((other) => mentions(other, text)))) return { why: "the fields where it stood say the name of another row" };
+    return { row: { el, inner: el, others: [], seen: { ...seen, isForm: true } } };
+  }
+
   // -- the answers ----------------------------------------------------------------------------------------------------
   const untold = (why) => ({ state: "untold", why });
 
@@ -542,10 +600,12 @@
     const places = [...rows, ...others];
     if (!head && places.length > 1) return untold(`${places.length} places say "${want.row}", and no heading was asked for: ${whereAre(places)}`);
     if (rows.length && against) return untold(`one row, and another place that says it: ${against.why}`);
-    if (rows.length) return { state: "one", ...rows[0], others: otherRows(rows[0], head) || [] };
+    if (rows.length) return { state: "one", ...rows[0], head, others: otherRows(rows[0], head) || [] };
     if (against) return untold(against.why);
     if (isSaid) return untold("it is only said over the page, or by what announces something");
-    const doubt = doubtOfGone(name, head, top);
+    const since = want.seen && head ? sinceSeen(JSON.parse(want.seen), name, head, top) : {};
+    if (since.row) return { state: "one", ...since.row };
+    const doubt = since.why || doubtOfGone(name, head, top, since.rows);
     return doubt ? untold(doubt) : { state: "missing", why: `no row is called "${want.row}"` };
   }
   function rowsCalled(name, head, top) {
@@ -602,14 +662,15 @@
   }
 
   // "There is no such row" is told when its list is there, all of it, and says nothing of the name. What keeps that from
-  // being told, or ''. An empty list says it with a text, and so does a page that failed to load it.
-  function doubtOfGone(name, head, top) {
+  // being told, or ''. An empty list says it with a text, and so does a page that failed to load it. `known` are the rows
+  // that were beside it: all of them are there and nothing else is, so no button has to be asked whether it brings more.
+  function doubtOfGone(name, head, top, known) {
     if (!head) return "nothing says it, and no heading was asked for that tells in which list it would be";
-    const part = partUnder(head, top);
+    const part = partUnder(head, top).filter((l) => !known || !isIn(known, l.el));
     if (part.some((l) => mentions(l.text, name) || mentions(l.seen || "", name))) return "a line there says the name and more";
     if (part.some((l) => /(\u2026|\.\.\.)$/.test(l.text))) return "a text there is cut, or says that something is not finished";
-    const { rows, why } = wholeList(name, head, top);
-    return why || partDrawn(rows, head, top) || bringsMore(rows, part) || unreadSaying(name, head, top);
+    const { rows, why } = known ? { rows: known } : wholeList(name, head, top);
+    return why || partDrawn(rows, head, top) || (known ? "" : bringsMore(rows, part)) || unreadSaying(name, head, top);
   }
   // The rows of the list under `head`, or why one of its blocks may be the row that is looked for.
   function wholeList(name, head, top) {
@@ -756,7 +817,8 @@
     const row = resolve(want), isFound = row.state === "one";
     if (want.ask === "row") return isFound ? [row.inner] : [];
     if (want.ask === "holds") return answer({ says: isFound ? holds(row, root) : "untold", why: row.why });
-    return answer({ state: row.state, why: row.why });
+    const seen = isFound ? row.seen || listOf(row, row.head) : null;
+    return answer({ state: row.state, why: row.why, seen: seen ? JSON.stringify(seen) : "" });
   }
   return {
     queryAll(root, body) {

@@ -390,6 +390,7 @@ language and `CheckRunner` do not ask it yet.
 | `resolve(page, RowName("Car loan", "Saved loans"))` | `one`, `missing`, `several` or `untold`, with a reason |
 | `holds(row, element)` | `yes`, `no` or `untold`: whether a Playwright locator's one element is in the row |
 | `row.selector()` | For `page.locator`: the block that surely is the row's, or nothing when the row is not told. Clicks, waiting and names stay Playwright's |
+| `row.after(resolved)` | The same row for the next question, with the names its list had when it was found |
 | `inventory(page)` | The page as headings, their rows and what is in no row. A row has a name only when `resolve` finds it again by that name; at most 30 rows of a list, and how many more there are |
 
 `untold` means that the page can be read in two ways. It is no "no": a
@@ -428,8 +429,20 @@ caller must not pass a check on it, nor start a repair.
    told. A button beside them may be the row's ("Edit") or the list's ("Add
    one"), in the same markup, so it is told only when it says the name.
 
+8. **After a step.** A row that was found before (`row.after`) is `missing`
+   when all the other names of its list are there, in their order, and nothing
+   else is; then no button behind the list matters. It is `one`, and a form,
+   when fields stand between the same rows and one shows what the row said.
+   A name is compared with all its pieces ("Report" and "2"). Another name,
+   several rows gone at once, a wheel, a question or an error in its place:
+   untold. So is a list whose only row was deleted.
+
 What is told falsely all the same is listed as `KNOWN` in
 `tests/row_attacks.py`: two pages with the same markup and another meaning.
+
+The script keeps nothing between two questions. What was told before is in the
+question, so it outlives a reload, and a Playwright error that quotes the
+selector quotes those names.
 
 The script is a selector engine that `browser/launch.py` registers with each
 Playwright it starts, as a content script: it runs in Playwright's own world

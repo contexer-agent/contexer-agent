@@ -21,7 +21,9 @@ from contexer.browser.launch import chromium
 from contexer.verification import rows
 from contexer.verification.rows import RowName, holds, inventory, resolve
 from tests.row_attacks import ATTACKS, KNOWN
-from tests.row_pages import ASK_ALL, GIVES, INSTEAD, PUT, SHAPES, RandomPage, Shape, gives
+from tests.row_attacks import CAR as CAR_ROW
+from tests.row_pages import ASK_ALL, CHANGE, CHANGES, GIVES, INSTEAD, PUT, SHAPES, RandomPage, Shape, gives
+from tests.row_steps import STEPS, THREE
 
 pytestmark = pytest.mark.anyio
 PROJECT = Path(__file__).resolve().parents[1]
@@ -43,26 +45,30 @@ async def show(page: Any, body: str) -> None:
     await page.set_content(f"<!doctype html><html><body>{body}</body></html>")
 
 
-async def ask_all(page: Any, asks: list[tuple[str, str]]) -> list[dict[str, Any]]:
+async def ask_all(page: Any, asks: list[tuple[str, ...]]) -> list[dict[str, Any]]:
     return await page.evaluate(ASK_ALL, [rows.script(), [list(ask) for ask in asks]])
 
 
 async def ask_shape(page: Any, shape: Shape) -> dict[str, dict[str, Any]]:
-    """What is told of each name of the shape, after what the steps do to the page."""
+    """What is told of each name of the shape, after what the steps do to the page.
+
+    A check asks for its rows before each step and after it, and says what it was told the last time it found them.
+    """
     await show(page, shape.html)
     names = [*shape.names, *shape.gone, *shape.doubted]
-    asks = [(name, shape.under) for name in names]
+    asks: list[tuple[str, ...]] = [(name, shape.under, "") for name in names]
     told = await ask_all(page, asks)
     for act in [shape.act] if isinstance(shape.act, str) else shape.act:
         if act:
             await page.evaluate(f"(() => {{ {act} }})()")
-            told = await ask_all(page, asks)  # a check looks for its rows before each step and after it
+            asks = [(ask[0], shape.under, answer["seen"] or ask[-1]) for ask, answer in zip(asks, told)]
+            told = await ask_all(page, asks)
     return dict(zip(names, told))
 
 
 async def test_a_page_with_one_reading_is_answered(page: Any) -> None:
     less = []
-    for shape in [shape for shape in SHAPES + ATTACKS if shape.gives]:
+    for shape in [shape for shape in SHAPES + ATTACKS + STEPS if shape.gives]:
         told = await ask_shape(page, shape)
         less += [f"{shape.what}: {n}: {told[n]}" for n in shape.names if GIVES.index(gives(told[n])) < GIVES.index(shape.gives)]
         less += [f"{shape.what}: {n} is not there: {told[n]}" for n in shape.gone if told[n]["state"] != "missing"]
@@ -81,18 +87,25 @@ async def told_of(page: Any, shapes: list[Shape]) -> dict[str, tuple[str, dict[s
 async def test_nothing_false_is_told(page: Any) -> None:
     """The number that counts: a row whose told answer is false is worse than one that is refused.
 
-    Over every shape, every page that once fooled the rule, and random pages with seeds the rule was not changed for,
-    as they are and with one row in another state.
+    Over every shape, every page that once fooled the rule, what steps do to a list, and random pages with seeds the
+    rule was not changed for: as they are, after a step, and with one row in another state.
     What is refused or told in part is printed (`pytest -s`) and may not become an assertion: a refusal turned into a
     guess would make that number better and the checks worse.
     """
-    told = await told_of(page, SHAPES + ATTACKS)
+    told = await told_of(page, SHAPES + ATTACKS + STEPS)
     for seed in range(90_000, 90_040):
         made = RandomPage(seed)
         await show(page, made.html)
-        told |= {f"seed {seed}: {ask}": (gives(answer), answer) for ask, answer in zip(made.asks, await ask_all(page, made.asks))}
+        first = dict(zip(made.asks, await ask_all(page, made.asks)))
+        told |= {f"seed {seed}: {ask}": (gives(answer), answer) for ask, answer in first.items()}
         choose = random.Random(seed)
-        ask, instead = choose.choice(made.asks), choose.choice(INSTEAD)
+        ask, instead, change = choose.choice(made.asks), choose.choice(INSTEAD), choose.choice(CHANGES)
+        there = dict.fromkeys(CHANGES, True) | {"delete": False, "next page": None}
+        for step in (change, "next page") if first[ask]["state"] == "one" else ():  # else no check on it is approved
+            await page.evaluate(CHANGE, [list(ask), step])
+            [answer] = await ask_all(page, [(*ask, first[ask]["seen"])])
+            told[f"seed {seed}: {ask} after {step}"] = (gives(answer, there[step]), answer)
+            await show(page, made.html)
         await page.evaluate(PUT, [list(ask), instead])
         [answer] = await ask_all(page, [ask])
         told[f"seed {seed}: {ask} as {instead}"] = (gives(answer), answer)
@@ -109,6 +122,43 @@ async def test_what_is_told_falsely_is_known_by_name(page: Any) -> None:
     taken = [row for row, (_, answer) in told.items() if answer["taken"]]
     print(f"\nknown to be told falsely: {len(told)} rows, {len(taken)} of them given another row's text or control: {taken}")
     assert not {row: answer for row, (given, answer) in told.items() if given != "false"}, "no longer false: move it to the other pages"
+
+
+# -- what was told before ----------------------------------------------------------------------------------
+
+CAR = RowName("Car loan", "Saved loans")
+DELETE = "document.querySelector('.row').remove()"
+
+
+async def test_a_row_is_asked_again_with_what_was_told_of_it(page: Any) -> None:
+    """The button behind the list could bring more rows. That the others are still there tells that the row is gone."""
+    await show(page, THREE)
+    found = await resolve(page, CAR)
+    await page.evaluate(DELETE)
+    assert (await resolve(page, CAR)).state == "untold"
+    again = await resolve(page, CAR.after(found))
+    assert again.state == "missing"
+    assert CAR.after(found).after(again) == CAR.after(found), "an answer that finds no row takes nothing away"
+
+
+async def test_what_was_told_outlives_a_reload(page: Any) -> None:
+    """An app that takes the row away and does not save it: only a reload shows that."""
+    await show(page, THREE)
+    car = CAR.after(await resolve(page, CAR))
+    await show(page, THREE.replace(CAR_ROW, ""))
+    assert (await resolve(page, car)).state == "missing"
+    await show(page, THREE)
+    assert (await resolve(page, car)).state == "one"
+
+
+async def test_a_step_acts_in_the_form_that_stands_where_the_row_stood(page: Any) -> None:
+    await show(page, THREE)
+    car = CAR.after(await resolve(page, CAR))
+    await page.evaluate("document.querySelector('.row').innerHTML = '<label>Balance <input value=8000></label><button>Save</button>'")
+    assert await page.locator(CAR.selector()).count() == 0
+    car = car.after(await resolve(page, car))
+    await page.locator(car.selector()).get_by_label("Balance").fill("700", timeout=2_000)
+    assert (await holds(car, page.get_by_label("Balance"))).says == "yes", "still its form, with a new value in it"
 
 
 # -- one item in two lists -------------------------------------------------------------------------------

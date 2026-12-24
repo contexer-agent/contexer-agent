@@ -30,7 +30,7 @@ class Shape:
     gives: str = ""
     gone: list[str] = field(default_factory=list)  # no row there, and the page says so
     doubted: list[str] = field(default_factory=list)  # no row may be read, and the page does not say that there is none
-    act: str | list[str] = ""  # what the steps of a check do to the page; every name is looked up before each
+    act: str | list[str] = ""  # what the steps of a check do to the page; every name is asked before each and after
 
 
 def loan(name: str, amount: str, more: str = "", cls: str = "row", buttons: str = "<button>Edit</button>") -> str:
@@ -277,7 +277,7 @@ class RandomPage:
 # Asks the engine, for each name, of EVERY element with a text of its own and every control: is it in that row?
 ASK_ALL = """([source, asks]) => {
   const engine = window.__rows || (window.__rows = eval(source));
-  const said = (ask, [row, under], root) => JSON.parse(engine.queryAll(root || document, JSON.stringify({ ask, row, under }))[0].textContent);
+  const said = (ask, [row, under, seen], root) => JSON.parse(engine.queryAll(root || document, JSON.stringify({ ask, row, under, seen }))[0].textContent);
   const hasText = (el) => Array.from(el.childNodes).some((n) => n.nodeType === 3 && n.nodeValue.trim());
   const read = Array.from(document.body.querySelectorAll("*")).filter((el) => !el.matches("option") && el.checkVisibility() && (hasText(el) || el.matches("button,input,select")));
   return asks.map((ask) => {
@@ -301,6 +301,26 @@ INSTEAD = ("<i class=wheel></i>", "<p>Could not load</p>", "<p>Are you sure?</p>
 PUT = """([[name, under], html]) => {
   const row = Array.from(document.querySelectorAll("[data-t]")).find((el) => el.dataset.t === name && el.dataset.l === under);
   row.innerHTML = row.matches("tr") ? `<td>${html}</td>` : html;
+}"""
+
+
+# What a step does to a row of a random page: [[name, heading], what].
+CHANGES = ("delete", "last", "form", "bare form", "renamed")
+CHANGE = """([[name, under], what]) => {
+  const row = Array.from(document.querySelectorAll("[data-t]")).find((el) => el.dataset.t === name && el.dataset.l === under);
+  const value = (row.textContent.match(/\\d[\\d,]*/) || ["80"])[0];
+  const field = (label, value) => `<label>${label} <input value="${value}"></label>`;
+  const form = (title) => `<div class=form>${title ? field("Title", title) : ""}${field("Amount", value)}<button>Save</button><button>Cancel</button></div>`;
+  const show = (html) => { row.innerHTML = row.matches("tr") ? `<td>${html}</td>` : html; };
+  if (what === "delete" || what === "next page") row.remove();
+  if (what === "next page") { // the names beside it are others now, and begin as they did: "Report 1" is "Report 17"
+    const lastIn = (el) => (el.lastElementChild ? lastIn(el.lastElementChild) : el);
+    for (const n of document.querySelectorAll(`[data-l="${under}"] .n`)) lastIn(n).textContent += "7";
+  }
+  if (what === "last") row.parentElement.append(row);
+  if (what === "form") show(form(name));
+  if (what === "bare form") show(form(""));
+  if (what === "renamed") show(form(`${name} B2`));
 }"""
 
 

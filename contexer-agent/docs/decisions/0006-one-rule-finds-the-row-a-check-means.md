@@ -2,8 +2,8 @@
 
 ## Status
 
-Accepted on 2026-12-24. The rule is built; the check language does not use it
-yet (#350, #351).
+Accepted on 2026-12-24. The rule and what it is told of before are built; the
+check language does not use them yet (#350, #351).
 
 ## Context
 
@@ -41,6 +41,18 @@ tell*. Each of the first two needs evidence of its own:
 Everything else is not told. That never passes a check and never starts a
 repair: a person decides.
 
+A step changes the page, and then the rows beside this one are the evidence. So
+an answer that finds a row comes with the names of its list, and the caller
+gives them back with the next question (`RowName.after`):
+
+| Told after a step | Only when |
+| --- | --- |
+| The row is gone | All the other rows are there, in their order, and nothing else came |
+| This form is the row | It stands between the same rows as the row did, and a field shows what the row said |
+
+A name that was not there before may have pushed the row to the next page of
+the list, so then neither is told.
+
 The script is a Playwright selector engine and runs in Playwright's own world
 of the page. It writes nothing to the page and the page cannot reach it.
 
@@ -59,6 +71,9 @@ of the page. It writes nothing to the page and the page cannot reach it.
   changes with the size of the window and the fonts. Of the style only what
   takes a block out of the page's flow is read: `display`, `position` and
   whether a box scrolls.
+- **Remembering the row's element in the page** (the first form of the memory).
+  Apps draw the next row into the element of the one that was deleted, and a
+  reload loses it. The names of the list are words that the caller keeps.
 - **Word lists ("Add", "Next", "Loading") to tell the list's buttons from the
   row's.** They work in one language and fail without a sign in the others.
 - **A model that says which block is the row.** Its answer would become proof,
@@ -70,10 +85,14 @@ of the page. It writes nothing to the page and the page cannot reach it.
 - Many rows a person sees at once are not told: under a title that is no
   heading, in a grid with nothing around a row, behind a label that only some
   rows have. A check on one needs an app that says more, or a person's eye.
-- "There is no such row" is told rarely. It is never enough for a check alone.
+- That the only row of a list was deleted is not told: a text for an empty list
+  and one for an error look the same. A check on a delete needs a second row.
+- "There is no such row" is never enough for a check alone, and is asked again
+  after a reload.
 - The rule can still be wrong where two different pages have the same markup.
   Those are listed by name as `KNOWN` in `tests/row_attacks.py`, each with its
   HTML, and any other false answer fails the suite. What is refused is counted
   and never asserted, so that nobody turns a refusal into a guess.
 - A change to the rule can change what an approved check means. The pages in
-  `tests/row_pages.py` and `tests/row_attacks.py` are there to show it.
+  `tests/row_pages.py`, `tests/row_attacks.py` and `tests/row_steps.py` are
+  there to show it.

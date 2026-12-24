@@ -17,7 +17,7 @@ the page's own world either. What the page can still do is say something false i
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cache
 from importlib.resources import files
 from typing import TYPE_CHECKING, Any, Literal
@@ -36,10 +36,22 @@ Says = Literal["yes", "no", "untold"]
 
 @dataclass(frozen=True)
 class RowName:
-    """How a check says which row it means. ``under`` is the heading over the list, '' when the page has one such row."""
+    """How a check says which row it means. ``under`` is the heading over the list, '' when the page has one such row.
+
+    ``seen`` is what the page told when the row was last found, see :meth:`after`: the names of its list, as they were.
+    """
 
     name: str
     under: str = ""
+    seen: str = ""
+
+    def after(self, found: Resolved) -> RowName:
+        """The same row for the next question, which then can tell more: the rows beside it say what became of it.
+
+        That it is gone is told when all of them are there and nothing else is. A form is the row when it stands where
+        the row stood and shows what the row said. It is the caller who keeps this, so it holds after a reload too.
+        """
+        return replace(self, seen=found.seen or self.seen)
 
     def selector(self) -> str:
         """For ``page.locator``: the block that surely belongs to the row, or nothing when the row is not told.
@@ -54,10 +66,12 @@ class Resolved:
     """What the page says about a :class:`RowName`. ``why`` is a line for a person, and holds text from the page.
 
     ``missing`` is told of the page as it is now: its list is there, all of it, and no line says the name.
+    ``seen`` is for :meth:`RowName.after`, and '' when no row was found.
     """
 
     state: RowState
     why: str = ""
+    seen: str = ""
 
 
 @dataclass(frozen=True)
@@ -115,7 +129,7 @@ async def inventory(page: Page) -> list[Section]:
 
 
 def _question(ask: str, row: RowName) -> str:
-    return f"{ENGINE}={json.dumps({'ask': ask, 'row': row.name, 'under': row.under})}"
+    return f"{ENGINE}={json.dumps({'ask': ask, 'row': row.name, 'under': row.under, 'seen': row.seen})}"
 
 
 async def _answer(asked: Locator) -> Any:
