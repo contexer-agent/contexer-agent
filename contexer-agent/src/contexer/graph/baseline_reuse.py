@@ -25,6 +25,7 @@ import json
 import os
 import re
 import subprocess
+from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -83,11 +84,7 @@ def baseline_key(project: Path, others: list[Contract], config: bytes | str | No
 def find_reusable(project: Path, key: str, own_run: str) -> Reusable | None:
     """The newest earlier run whose baseline has ``key``, with the checks that passed in it; None when there is none."""
     root = project / CONTEXER_DIR / RUNS_DIR
-    try:
-        runs = sorted((entry.name for entry in root.iterdir() if _RUN_ID.fullmatch(entry.name) and entry.name != own_run), reverse=True)
-    except OSError:
-        return None
-    for run in runs[:MAX_RUNS]:
+    for run in earlier_runs(root, own_run)[:MAX_RUNS]:
         try:
             kept = json.loads((root / run / BASELINE_DIR / REUSE_FILE).read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -98,6 +95,40 @@ def find_reusable(project: Path, key: str, own_run: str) -> Reusable | None:
         if isinstance(passed, list) and passed and all(isinstance(label, str) for label in passed):
             return Reusable(run=run, commit=str(kept.get("commit") or ""), passed=list(passed))
     return None
+
+
+def not_judged_since(project: Path, labels: Collection[str], own_run: str) -> dict[str, str]:
+    """Those of ``labels``, which fail before a first turn, that an earlier run could not judge -> that run (#370).
+
+    Read from each run's ``run.json``, newest first (``RunOutcome.not_judged_since``). The search for a check ends at the
+    first run that says anything of it, or that saw it pass before its own first turn. A run folder that is gone, as
+    in a new checkout or in CI, says nothing.
+    """
+    root, open_still, found = project / CONTEXER_DIR / RUNS_DIR, set(labels), {}
+    for run in earlier_runs(root, own_run)[:MAX_RUNS]:
+        if not open_still:
+            break
+        try:
+            held = json.loads((root / run / "run.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(held, dict):
+            continue
+        said, before = held.get("not_judged_since"), held.get("baseline")
+        said = said if isinstance(said, dict) else {}
+        passed = before.get("passed") if isinstance(before, dict) else None
+        # The records are in the project, where anything may write: a run is named only when it looks like one.
+        found.update({label: since for label in open_still & set(said) if isinstance(since := said[label], str) and _RUN_ID.fullmatch(since)})
+        open_still -= set(said) | {label for label in (passed if isinstance(passed, list) else []) if isinstance(label, str)}
+    return found
+
+
+def earlier_runs(root: Path, own_run: str = "") -> list[str]:
+    """The names of the run folders in ``root`` but ``own_run``, newest first."""
+    try:
+        return sorted((entry.name for entry in root.iterdir() if _RUN_ID.fullmatch(entry.name) and entry.name != own_run), reverse=True)
+    except OSError:
+        return []
 
 
 def keep_for_reuse(folder: Path, key: str, commit: str, passed: list[str]) -> None:

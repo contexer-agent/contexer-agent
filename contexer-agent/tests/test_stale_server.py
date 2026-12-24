@@ -101,9 +101,11 @@ class _HttpRunner(CheckRunner):
         ask = f"{cid}:{type(self).asked.count(cid)}"
         if ask in type(self).limited:
             return CheckResult(criterion_id=cid, passed=False, rate_limited=[f"GET /{cid}"])
-        said = "HTTP 500" if ask in type(self).failing else httpx.get(url.rstrip("/") + f"/{cid}").text.strip()
+        answer = None if ask in type(self).failing else httpx.get(url.rstrip("/") + f"/{cid}")
+        said = "HTTP 500" if answer is None else answer.text.strip()
         seen = ExpectationOutcome(description=f"{cid} says new", passed=said == "new", actual=said)
-        return CheckResult(criterion_id=cid, passed=seen.passed, outcomes=[seen])
+        broke = [f"GET /{cid} {answer.status_code}"] if answer is not None and answer.status_code >= 500 else []
+        return CheckResult(criterion_id=cid, passed=seen.passed, outcomes=[seen], server_trouble=broke)
 
     async def run(self, url: str, checks: Any, artifacts_dir: Any = None, storage_state: Any = None, before_each: Any = None, **_: Any) -> list[CheckResult]:
         results = []
@@ -114,6 +116,8 @@ class _HttpRunner(CheckRunner):
                 result = self._ask(url, cid)
                 if first is not None and result.passed:
                     result.flaky, result.first_failure = True, first.summary()
+                elif first is not None:
+                    result.numbers = result.numbers_since(first)
                 first = result
                 if result.passed or result.limited or last:
                     break

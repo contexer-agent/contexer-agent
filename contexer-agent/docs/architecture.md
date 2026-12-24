@@ -975,8 +975,8 @@ repair turns changed nine unrelated files until they passed. Limit: with no
 baseline, an earlier check the first attempt really broke is listed as not
 judged and not repaired; the person reads its name in the pull request.
 
-A check that passed there and fails now may fail on the data and not on the
-change (`graph/found_code.py`, #370). Contexer's own checks store rows, and
+A check that passed there and fails now may fail without the change as well
+(`graph/found_code.py`, #370). Contexer's own checks store rows, and
 `[app] reset` may not clear them. Seen on a live run: two checks of another
 page failed on such rows, the attempt that proved the whole goal was undone
 for them, and the coding agent deleted every row of two tables. So the
@@ -985,53 +985,79 @@ the attempt (`ask_the_found_code`):
 
 - **Which checks**: those of other contracts that passed before the first
   turn, failed in this attempt and were not asked about in this run.
-- **When**: only when the answer decides something (`_decides`). The attempt
-  passes without them, or a repair is due next, or whether the attempt is
-  kept hangs on them. On the last attempt with nothing to go back to and a
-  failing goal, nothing is asked.
 - **How**: the attempt's files are kept as `refs/contexer/<run>/asked`, the
-  files of `<run>/0` are put into the project, the app is restarted (with an
-  install when a dependency file differs), and the checks are replayed alone,
-  with a second try. An attempt with no changed file is that code already:
-  what it showed is the answer, and nothing is started.
-- **Afterwards** the attempt's files are put back in a `finally`, so also on
-  an error and on Ctrl+C. The next replay restarts the app, as after any
-  change of files; an install, and an `[app] reset` that does not ask the
-  running app, are run again on the attempt's files at once. When the process
-  is killed in between, the project holds the code as it was found: the
-  attempt's files are in its snapshot, and `contexer restore RUN --attempt N`
-  (printed before the files are changed) or `contexer run --resume RUN` puts
-  them back.
+  app and its services are stopped (`RunningApp.stop`: on Windows a file one
+  of them holds open cannot be replaced), the files of `<run>/0` are put into
+  the project, the app is started (with an install when a dependency file
+  differs), and the checks are replayed alone, with a second try. An attempt
+  with no changed file is that code already: what it showed is the answer,
+  and nothing is started.
+- **Afterwards** the app is stopped again and the attempt's files are put
+  back in a `finally`, so also on an error and on Ctrl+C. The next replay
+  starts the app, as after any change of files; an install, and an
+  `[app] reset` that does not ask the running app, are run again on the
+  attempt's files at once. When the files of `<run>/0` cannot be put in, the
+  code could not be asked. When the attempt's cannot be put back, the run
+  ends on that and names `contexer restore RUN --attempt N`.
+- **A kill in between** leaves the project on the code as it was found, and
+  `asking.json` in the run's folder, which is written before the files are
+  changed and removed when they are back. `contexer run` and `runs show`
+  read it and name the command (`resume_point.py: asking_line`), and a
+  resume puts the files back and says so.
 - **The answer**: only a check that fails there in the same way is not
   judged. The same way is the same step, failed expectations with what they
-  saw, first exception and failed requests (`facts.py: same_failure`). Other
-  numbers make another failure, "0 rows" and "13 rows" too, unless the number
-  moved between the attempt's own replays of the check (`CheckResult.
-  numbers_moved`): each replay may store one more row. The status of a
-  request always counts. It is then
-  handled as any check that is not judged, with a reason of its own
-  (`GateDecision.fails_as_found`), in this attempt and in each later one that
-  fails it in the same way; there a number may also have become more, as each
-  attempt's checks store their rows, and never less. One that passes there stays a regression, and the
-  repair prompt says that the data is not why. So does one that fails there
-  for another reason, and one that could not be asked: an app at `--url`, an
-  app that does not start on that code, a check the app stopped, and a run
-  whose coding turn changed an `.env` or a package, which no snapshot holds.
+  saw, closest elements, first exception and failed requests
+  (`facts.py: same_failure`). Other numbers make another failure, "0 rows"
+  and "13 rows" too, unless they also changed between the attempt's own
+  replays of the check (`CheckResult.numbers`); then none may have become
+  less. The status of a request always counts. One that passes there stays a
+  regression for the rest of the run, whatever the data becomes, and the
+  repair prompt says that the data is not why (not when files the app wrote
+  in the project went back with the code: then that is not known). So does
+  one that fails there for another reason, one under which the app's server
+  failed there, and one that could not be asked: an app at `--url`, an app
+  that does not start on that code, a check the app stopped, and a run whose
+  coding turn changed an `.env` or a package, which no snapshot holds.
+- **A later attempt** is compared with what the check showed then, on the
+  attempt and on the code as it was found (`facts.py: _fails_as_found`): one
+  that repaired what the attempt before it broke, and fails now only as that
+  code did, is not charged for it.
 
-Data explains a failure here and never a pass. A check that was set aside and
-passes in a later attempt counts as any that ran, and a run that succeeds
-names it in a caveat: its pass may rest on data that has changed since. One
-that passes after a turn that changed no file is flaky, as before
-(`_flaky_on_the_same_files`), and one that fails and then passes on the code
-as it was found counts as passing there, so it stays a regression.
+**What the run makes of it.** That a check fails on both codes does not say
+why. A migration that renames a column and forgets a page does that, and so
+do a table made again without its rows, a row the new form stores that the
+old page cannot show, and rows a coding turn deleted. So the gate leaves the
+check out (`GateDecision.fails_as_found`), the attempt that proved the goal
+is kept, and `finalize` ends the run as `needs_human`, with the check, what
+it saw on both codes and what to look at (`GateDecision.to_judge_line`).
+There is one exception, and it is something that ran: the second replay on
+the code as it was found saw a larger count than the first, and nothing else
+changed (`numbers == "more"`; a time, a date and a number in a name are not
+counts). Then the replays store what is counted, and the run succeeds beside
+the check. The attempt's own replays are no such evidence: the change may be
+what stores the rows. Either way the pull request is a draft with the check
+at the top (`handoff.py: fails_on_both`).
+
+**The next run** finds the check failing before its first turn, so it is
+stale there. `RunOutcome.not_judged_since` says which run could not judge it,
+the baseline reads that from the earlier runs' `run.json`
+(`baseline_reuse.py: not_judged_since`), and every place that lists the check
+as already failing says since when it is not judged. Without that folder (a
+new checkout, CI) nothing is known of it.
+
+A check that was set aside and passes in a later attempt counts as any that
+ran, and a run that succeeds names it in a caveat: its pass may rest on data
+that has changed since. One that passes after a turn that changed no file is
+flaky, as before (`_flaky_on_the_same_files`), and one that fails and then
+passes on the code as it was found counts as passing there, so it stays a
+regression.
 
 The cost is one start of the app and one replay of those checks, once for a
 check in a run. Limits: a check the change broke that also fails in the same
-way on the code as it was found is named as not judged and not repaired. That
-can be a coincidence of the data, or data that the changed code or the coding
-turn itself wrote or deleted. It is never a pass, and a person reads its name.
-Data in a file git tracks goes back with the code, so such a check passes
-there and stays a regression.
+way on the code as it was found is not repaired, and a second fault of the
+change in a count that grows by itself (one row too many) is not seen. Data
+in a file git tracks goes back with the code, so such a check passes there
+and stays a regression.
 
 Triage and the Diagnoser are told what code knows of the change
 (`crew/triage.py: _known`, `crew/diagnoser.py: known_of_the_change`): the
@@ -3354,6 +3380,8 @@ turn.json              contexer run: the coding turn under way (attempt, adapter
                        stop or a kill, and then a resume reads it once and removes it
 stopped.ref            contexer run: the snapshot of the unfinished work of a run stopped in order;
                        a resume reads it once and removes it
+asking.json            contexer run: only while the project holds the code as it was found, the attempt whose
+                       files belong there; left by a kill, and removed by a resume or `contexer restore`
 agents/<name>.jsonl    one transcript per Contexer agent (crew/), secrets masked
 trace.jsonl            every run event, model call and tool call in order; no prompts or page content,
                        but one line of each thing the coding agent said (secrets masked)

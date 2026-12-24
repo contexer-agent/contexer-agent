@@ -71,6 +71,10 @@ NOTE_KEYS = ("_", "$", "//")
 MAX_WAIT_MS = 10_000
 
 
+# How the numbers of a failure changed since the replay before it (``CheckResult.numbers``).
+Numbers = Literal["", "more", "other"]
+
+
 class Locator(BaseModel):
     """How to find an element: exactly one strategy (``name`` refines ``role``), and what it is inside.
 
@@ -719,7 +723,19 @@ def _and(names: list[str]) -> str:
 
 # How much of the other failure of a check that failed twice is quoted beside its result (#353).
 _MAX_OTHER_CHARS = 240
-_NUMBER = re.compile(r"\d+")
+# A word with a digit in it, as a page shows it, and the unit of time or the percent sign after it. Only a word that is
+# all digits is a count: a time, a date, a price with cents and a name such as order-17 move for reasons of their own.
+_WITH_A_NUMBER = re.compile(
+    r"(?<![\w#.,:/+-])[\w#.,:/+-]*\d[\w#.,:/+-]*"
+    r"(\s*(?:%|(?:ms|s|secs?|seconds?|mins?|minutes?|h|hrs?|hours?|days?|weeks?|months?|years?)\b))?",
+    re.IGNORECASE,
+)
+
+
+def _grew(old: re.Match[str], new: re.Match[str]) -> bool:
+    """Whether a word with a number in it is a count, and a larger one than before."""
+    before, after = old[0].rstrip(".,:"), new[0].rstrip(".,:")
+    return not new[1] and before.isdecimal() and after.isdecimal() and int(after) > int(before)
 
 
 class ExpectationOutcome(BaseModel):
@@ -832,6 +848,10 @@ class CheckResult(BaseModel):
     other_replay: str = ""
     failed_twice: bool = False
     other_stalled: bool = False
+    # A failed check only: how its numbers changed from one replay to the next on the same files, when both failed in the
+    # same words (`numbers_since`). "more": counts that only grew, as when each replay stores a row (#370). "other": any
+    # other change. "": none, or other words.
+    numbers: Numbers = ""
 
     def server_failed(self) -> bool:
         """Whether the app's server answered 5xx, gave no answer or was gone; an answer that only came late is none of these."""
@@ -886,13 +906,24 @@ class CheckResult(BaseModel):
         self.other_stalled = other.only_stalled() and (self.other_stalled or not self.other_replay)
         self.quote(f"failed differently: {said}" + (f" ({', '.join(requests)})" if requests else ""))
 
-    def numbers_moved(self) -> bool:
-        """Whether another replay on the same files failed in the same words with other numbers: "4 rows" after "3 rows".
+    def numbers_since(self, first: CheckResult) -> Numbers:
+        """How the numbers of this failure changed since ``first``, an earlier replay on the same files: see ``numbers``.
 
-        Then the numbers are the data's, which each replay may add to, and not what the code makes of it (#370).
+        Read from what the expectations saw and from the closest elements of the page (``near``): seen on a live run, a
+        check that looks for "1 symptom" finds no such element, and "9 symptoms" is only named as the closest one (#370).
         """
-        mine = _NUMBER.sub("#", " ".join(self._what_happened().split())[: _MAX_OTHER_CHARS - 20])
-        return bool(mine) and f"failed differently: {mine}" in _NUMBER.sub("#", self.other_replay)
+        if self.passed or first.passed:
+            return ""
+        then, now = first._seen(), self._seen()
+        if then == now or _WITH_A_NUMBER.sub("\0", then) != _WITH_A_NUMBER.sub("\0", now):  # no page has a \0
+            return ""
+        pairs = zip(_WITH_A_NUMBER.finditer(then), _WITH_A_NUMBER.finditer(now), strict=True)
+        return "more" if all(_grew(old, new) for old, new in pairs if old[0] != new[0]) else "other"
+
+    def _seen(self) -> str:
+        """What a failure is about in one text, the closest elements included."""
+        step, missed, error = self.failed_on()
+        return "\n".join([step, *(part for pair in missed for part in pair), error, self.near]).replace("\0", "")
 
     def takes_over(self, was: CheckResult) -> None:
         """Be the result in place of ``was``, an earlier failure of this check on the same files, and quote it.

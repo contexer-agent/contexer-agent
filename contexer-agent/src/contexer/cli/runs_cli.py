@@ -451,6 +451,7 @@ def show(
     data = _load(project / CONTEXER_DIR / RUNS_DIR / run / "run.json") if _RUN_ID.fullmatch(run) else None
     # A run that was killed wrote no run.json; its checkpoint is what is left, and what a resume reads.
     resumes = _resume_line(project, run, data) if _RUN_ID.fullmatch(run) and not diff else ""
+    left = _asking_line(project, run) if _RUN_ID.fullmatch(run) and not diff else ""
     if data is None and not resumes:
         _stop(console, f"No agent run named {escape(run)} in this project. `contexer runs` lists them.")
     data = data or {}
@@ -470,6 +471,8 @@ def show(
             console.print(f"  [dim]Time · {escape(where)}[/]")
         for line in _not_found_lines(folder, attempts):
             console.print(f"  [dim]{escape(line)}[/]")
+        if left:  # its files are not in the project (#370)
+            term.note(console, "warn", escape(left if data else f"If it is not running: {left}"))
         if resumes:
             term.note(console, "info", escape(resumes if data else f"If it is not running: {resumes}"))
         if attempts:
@@ -492,6 +495,13 @@ def _resume_line(project: Path, run: str, data: dict[str, Any] | None) -> str:
     from contexer.graph.resume_point import resume_point  # the graph and its checkpoint, only when asked
 
     return resume_point(project, run)
+
+
+def _asking_line(project: Path, run: str) -> str:
+    """That this run was killed while the project held the code as it was found, and how to undo that; '' for any other."""
+    from contexer.graph.resume_point import asking_line  # as above
+
+    return asking_line(project, run)
 
 
 def _stop(console: Console, sentence: str) -> None:
@@ -838,4 +848,8 @@ def restore(
         raise typer.Exit(code=1)
     shadow.snapshot(f"{run_id}/undo", "before a restore")  # so the restore itself can be undone
     shadow.restore(commit)
+    if not undo and _RUN_ID.fullmatch(run_id):
+        from contexer.graph.context import ASKING_FILE
+
+        (project_dir.resolve() / CONTEXER_DIR / RUNS_DIR / run_id / ASKING_FILE).unlink(missing_ok=True)  # they are put back now
     console.print(f"[green]✓[/] Files restored to {escape(run_id)} {escape(name)}. Undo: `contexer restore {escape(run_id)} --undo`")

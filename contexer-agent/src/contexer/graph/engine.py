@@ -35,9 +35,19 @@ from contexer.crew.budget import Budget
 from contexer.crew.transcript import Masker, Trace, repaired_calls
 from contexer.evidence.rundir import RUNS_DIR, RunDir, write_whole
 from contexer.graph.build import CHECKPOINT_FILE, build_graph, step_limit
-from contexer.graph.context import STOPPED_FILE, AskFn, DetailFn, EventFn, RunContext, RunEvent, guard_digest
+from contexer.graph.context import (
+    ASKING_FILE,
+    STOPPED_FILE,
+    AskFn,
+    DetailFn,
+    EventFn,
+    RunContext,
+    RunEvent,
+    guard_digest,
+)
 from contexer.graph.cut_off import cut_off_turn, take_turn
 from contexer.graph.endings import crashed_outcome, stopped_outcome
+from contexer.graph.resume_point import asking_attempt
 from contexer.graph.state import UNSCORED, LoopState
 from contexer.intent.store import IntentStore
 from contexer.verification.runner import CheckRunner
@@ -278,6 +288,13 @@ class GraphController:
         # Whatever a cut-off turn left behind was kept above; the files go back to the state the next node expects.
         put_back = ctx.shadow.changed_paths(found, current)
         ctx.shadow.restore(current)
+        asking = asking_attempt(ctx.run.path)
+        (ctx.run.path / ASKING_FILE).unlink(missing_ok=True)
+        if asking is not None:
+            ctx.event(
+                "revert",
+                f"This run was ended while the project held the code as it was found, to replay an earlier check on it. The files of attempt {asking} are back.",
+            )
         said = ""
         if put_back:
             # It may be what a cut-off turn left, or what the person changed since. Code cannot tell which, so it

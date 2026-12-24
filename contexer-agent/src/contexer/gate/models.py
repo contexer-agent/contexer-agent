@@ -30,8 +30,25 @@ class ContractOutcome(BaseModel):
         return self.contract.status
 
 
-# Why a check of ``GateDecision.fails_as_found`` could not be judged; every place that names one says it in these words.
-AS_FOUND = "now {verb} the same way on the code as it was found"
+# What is known of a check of ``GateDecision.fails_as_found``; every place that names one says it in these words. Not why:
+# a migration that forgets a page fails its check on both codes too, and so does a table a coding turn emptied.
+AS_FOUND = "also {verb} on the code as it was found, with the data as it is now"
+WHOSE_DATA = "That data may be rows the checks stored, or what this change (a migration, say) or a coding turn wrote, changed or removed."
+# What a person is asked to look at, when nothing shows which of them it is.
+LOOK_AT = (
+    "Look at what the change does to the data (a migration, a table made again, a row its form stores that this page cannot show), "
+    "at what a coding turn did outside the project, and at the rows there are now."
+)
+
+
+class AsFound(BaseModel):
+    """What an earlier check saw that passed before the run and fails now, on the changed code and on the code as it was found (#370)."""
+
+    here: str = ""
+    there: str = ""
+    # Two replays on the code as it was found, one after the other, saw counts that only grew: the replays store some of
+    # what the check counts. The only evidence there is that such a failure is not the change's.
+    stored: bool = False
 
 
 class GateDecision(BaseModel):
@@ -47,14 +64,17 @@ class GateDecision(BaseModel):
     # Checks of earlier contracts ("contract/check") that already failed before the run and fail now. They did
     # not count toward the outcome, and they are not proven. Only a run has a baseline to know this from.
     stale: list[str] = Field(default_factory=list)
+    # Those of `stale` that an earlier run could not judge, and the run (#370): "already failing before this change" is
+    # true of them, and leaves out that the change of that run may be why.
+    stale_since: dict[str, str] = Field(default_factory=dict)
     # Checks of earlier contracts ("contract/check") that fail in a run whose replay before the first turn did
     # not run (#304). Nothing says whether they passed before: they do not count toward the outcome, nobody is
     # asked to repair them, and they are not proven. `not_judged_why` is why that replay did not run.
     not_judged: list[str] = Field(default_factory=list)
     not_judged_why: str = ""
     # Those of `not_judged` that passed before the run and fail now, and fail in the same way on the code as it was
-    # found, on the data as it is now (#370): the data is what changed. `fails_as_found_why` is what is likely in it.
-    fails_as_found: list[str] = Field(default_factory=list)
+    # found, on the data as it is now (#370), with what each saw. `fails_as_found_why` is what is known of that data.
+    fails_as_found: dict[str, AsFound] = Field(default_factory=dict)
     fails_as_found_why: str = ""
     # Checks ("contract/check") that failed once and then passed on the same code. Under `[gate] flaky = "pass"`
     # they count as verified and change no outcome; each has a caveat, so the terminal, the report, the job
@@ -129,7 +149,7 @@ class GateDecision(BaseModel):
                 f"{len(self.stale)} earlier check{' was' if one else 's were'} already failing before this change "
                 f"and {'is' if one else 'are'} not proven: {named}{more}"
             )
-        for labels, why in ((self.no_baseline, "not replayed before this change"), (self.fails_as_found, AS_FOUND)):
+        for labels, why in ((self.no_baseline, "not replayed before this change"), (list(self.fails_as_found), AS_FOUND)):
             if not labels:
                 continue
             one = len(labels) == 1
@@ -149,14 +169,25 @@ class GateDecision(BaseModel):
         return "; ".join(parts)
 
     def stale_line(self) -> str:
-        """One sentence for the checks that were failing before the run, or '' when there are none."""
+        """What is said of the checks that were failing before the run, or '' when there are none."""
         if not self.stale:
             return ""
         one = len(self.stale) == 1
-        return (
+        line = (
             f"{len(self.stale)} earlier check{' was' if one else 's were'} already failing before this change "
             f"and {'is' if one else 'are'} not proven: {', '.join(self.stale)}."
         )
+        return " ".join([line, *(f"{label}: {since}." for label in self.stale if (since := self.since(label)))])
+
+    def since(self, label: str) -> str:
+        """For a check of ``stale`` that an earlier run could not judge, since when; '' for any other."""
+        run = self.stale_since.get(label)
+        return f"not judged since run {run}, whose own change may be why" if run else ""
+
+    @property
+    def to_judge(self) -> list[str]:
+        """Those of ``fails_as_found`` nothing shows the reason of: code cannot tell, so a person decides."""
+        return [label for label, seen in self.fails_as_found.items() if not seen.stored]
 
     @property
     def no_baseline(self) -> list[str]:
@@ -179,10 +210,34 @@ class GateDecision(BaseModel):
             why = f" ({self.fails_as_found_why.rstrip('.')})" if self.fails_as_found_why else ""
             said.append(
                 f"{len(self.fails_as_found)} earlier check{' fails and' if one else 's fail and'} could not be judged: "
-                f"{'it' if one else 'they'} passed before this change and {AS_FOUND.format(verb='fails' if one else 'fail')}, so the data is what "
-                f"changed{why}. {'It is' if one else 'They are'} not counted against the change, and not proven: {', '.join(self.fails_as_found)}."
+                f"{'it' if one else 'they'} passed before this change, and {'it' if one else 'they'} {AS_FOUND.format(verb='fails' if one else 'fail')}{why}. "
+                f"{WHOSE_DATA} {'The check is' if one else 'The checks are'} not counted against the change, and not proven: {', '.join(self.fails_as_found)}."
             )
+            said += [line for line in (self.to_judge_line(), self.stored_line()) if line]
         return " ".join(said)
+
+    def to_judge_line(self) -> str:
+        """What a person has to decide, with what each check saw on both codes and where to look, or ''."""
+        if not self.to_judge:
+            return ""
+        saw = " ".join(
+            f"{label} saw, on the change: {seen.here.rstrip('.')}; on the code as it was found: {seen.there.rstrip('.')}."
+            for label, seen in self.fails_as_found.items()
+            if not seen.stored
+        )
+        one = len(self.to_judge) == 1
+        return (
+            f"{'An earlier check fails' if one else 'Earlier checks fail'} on both codes and nothing shows why: a person has to decide about "
+            f"{', '.join(self.to_judge)}. {saw} {LOOK_AT}"
+        )
+
+    def stored_line(self) -> str:
+        """The evidence that lets a run succeed beside such a check, or ''."""
+        stored = {label: seen for label, seen in self.fails_as_found.items() if seen.stored}
+        if not stored:
+            return ""
+        saw = "; ".join(f"{label}: {seen.there.rstrip('.')}" for label, seen in stored.items())
+        return f"A second replay on that code counted more than the first, so the replays store some of what is counted: {saw}."
 
 
 class AttemptRow(BaseModel):

@@ -19,7 +19,7 @@ from contexer.crew.triage import TriageDecision
 from contexer.evidence.rundir import write_whole
 from contexer.evidence.test_report import AgentUsage
 from contexer.graph.context import STOPPED_FILE, RunContext
-from contexer.graph.facts import _attempts, _crew_cost, left_by_a_stop
+from contexer.graph.facts import _attempts, _crew_cost, left_by_a_stop, left_unjudged
 from contexer.graph.state import LoopState
 from contexer.llm.chat import clean_error
 
@@ -138,6 +138,7 @@ def _cut_short(ctx: RunContext, terminal: Any, reason: Callable[[str, str], str]
     if outcome.final is not None:
         outcome.stale, outcome.regressions = list(outcome.final.decision.stale), dict(outcome.final.decision.regressions)
         outcome.not_judged = list(outcome.final.decision.not_judged)
+    outcome.not_judged_since = left_unjudged(state, ctx.run.run_id, outcome.final)
     outcome.diff = ctx.shadow.diff(snapshots["0"], target)
     outcome.changed_files = ctx.shadow.changed_paths(snapshots["0"], target)
     outcome.created_files = ctx.shadow.created_paths(snapshots["0"], target)

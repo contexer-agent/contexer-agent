@@ -1,4 +1,4 @@
-"""Whether the change broke an earlier check, or the data did: the code as it was found is asked, once (#370).
+"""Whether an earlier check fails only since the change: the code as it was found is asked, once (#370).
 
 A check that passed before the first turn and fails now was called broken by the change, whatever had changed in between.
 Contexer's own checks store rows, and ``[app] reset`` may not clear them. Seen on a live run: two checks of another page
@@ -7,50 +7,65 @@ two tables to make them pass.
 
 So such a check is replayed once on the code as it was found, on the data as it is now. The rules:
 
-* Only when the answer decides something: before a repair is asked for the check, or an attempt is undone for it. Once for
-  a check in a run. It costs one start of the app and one replay of those checks alone.
+* Once for a check in a run. It costs one start of the app and one replay of those checks alone, and a later attempt is
+  compared with what was seen then (``facts.py: _fails_as_found``).
 * Only a check that fails there in the same way (``facts.py: same_failure``) is taken off the change's account. It is
   then not judged: named, never proven, and nobody is asked to repair it. One that passes there, that fails there for
-  another reason or with other numbers, or that could not be asked stays a regression.
+  another reason or with other numbers, whose server failed there, or that could not be asked stays a regression.
+* That it fails on both codes does not say why. A migration that forgets a page does that, and so does a table a coding
+  turn emptied. So the attempt is kept, and a person decides (``nodes.py: finalize``), unless two replays there saw counts
+  that only grew: then the replays store what is counted.
 * The project holds the code as it was found only while it is asked. The attempt's files are a snapshot before that, and
-  are put back whatever happens in between, Ctrl+C too. After a kill they are in the attempt's own snapshot: a resume
-  starts from it, and ``contexer restore RUN --attempt N`` puts it back.
+  are put back whatever happens in between, Ctrl+C too. After a kill they are in the attempt's own snapshot, and a file in
+  the run's folder says so (``context.py: ASKING_FILE``): ``contexer run`` and ``runs show`` name the command that puts
+  them back, and a resume does it.
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Collection
 from pathlib import Path
 from typing import Any
 
+from contexer.appserver import RunningApp
+from contexer.checkpoint import SnapshotError
 from contexer.checkpoint.outside import is_database
-from contexer.controller.shared import DEPENDENCY_FILES, kept_over
-from contexer.gate.models import RunResult
+from contexer.controller.shared import DEPENDENCY_FILES
+from contexer.evidence.rundir import write_whole
+from contexer.gate.models import WHOSE_DATA, RunResult
 from contexer.gate.session import VerificationSession
-from contexer.graph.context import RunContext
-from contexer.graph.facts import FAILS_THERE, _contract, _contracts, _regressions, failure_words, same_failure
+from contexer.graph.context import ASKING_FILE, RunContext
+from contexer.graph.facts import (
+    FAILS_OTHERWISE,
+    FAILS_THERE,
+    _contract,
+    _regressions,
+    failure_words,
+    same_failure,
+    what_it_saw,
+)
 from contexer.graph.replays import _decide_again, _replay_only, _replays_so_far, _restart, _told, _verdicts
-from contexer.graph.state import CARRIED_SCORE, LoopState
+from contexer.graph.state import LoopState
 from contexer.verification.models import CriterionResult
 
-# What came of the question, for one check. The first (``facts.py: FAILS_THERE``) is the only one that sets a check aside.
-_PASSES, _OTHERWISE, _NO_ANSWER = "passes", "fails for another reason", "no answer"
-# As much of a failure as a line of the run's log quotes.
-_EVIDENCE_CHARS = 200
+# What else can come of the question, for one check (``facts.py``: FAILS_THERE, FAILS_OTHERWISE).
+_PASSES, _SERVER_FAILED, _NO_ANSWER = "passes", "its server failed", "no answer"
 
 
 async def ask_the_found_code(ctx: RunContext, state: LoopState, result: RunResult, start: Callable[[], str | None]) -> dict[str, Any]:
     """In the ``score`` node, before ``result`` is scored: settle whose failure an earlier check is. What the state gets.
 
-    A check the data fails is set aside in ``result``, which is decided again and saved. Empty: nothing was asked.
+    A check that fails on both codes is set aside in ``result``, which is decided again and saved. Empty: nothing was asked.
     ``start`` starts the app and answers why it did not: a run that was resumed in this node has none yet.
     """
     asked = state.get("asked_as_found") or {}
     failing = _to_ask(ctx, state, result, asked)
-    if not failing or not _decides(ctx, state, result, set(failing)):
+    if not failing:
         return {}
     n, problem = state["n"], _why_not(ctx, state)
     rows: dict[str, CriterionResult] = {}
+    went_back: list[str] = []
     if not problem:
         found = state["snapshots"]["0"]
         held = ctx.shadow.snapshot(f"{ctx.run.run_id}/asked", "before the code as it was found was asked")
@@ -61,22 +76,24 @@ async def ask_the_found_code(ctx: RunContext, state: LoopState, result: RunResul
         elif ctx.app is None and (why := start()) is not None:
             problem = f"the app did not start: {why.splitlines()[0]}"
         else:
+            # Files the app wrote since the turn, its data among them, are in the snapshots and go back with the code.
+            went_back = ctx.shadow.changed_paths(state["snapshots"].get(str(n), held), held)
             rows, problem = await _on_the_found_code(ctx, n, set(failing), found, held, changed)
 
     came = {label: _answer(was, rows.get(label)) for label, was in failing.items()}
-    new = {label: {"n": n, "came": how, "failure": failure_words(failing[label]), "moves": _moves(failing[label])} for label, how in came.items()}
+    new = {label: _kept(n, how, failing[label], rows.get(label)) for label, how in came.items()}
     updates: dict[str, Any] = {"asked_as_found": {**asked, **new}}
-    _say(ctx, came, rows, problem or "the app stopped the replay")
+    _say(ctx, came, new, rows, problem or "the app stopped the replay", went_back)
     if FAILS_THERE in came.values():
         now: LoopState = {**state, **updates}  # type: ignore[typeddict-item]
         _decide_again(ctx, now, result)
         result.decision.regressions = _regressions(now, result)
         ctx.save_result(n, result)
-    # What the coding agent is told of this attempt's replays: nothing of a check the data fails, and of one the change
-    # broke that the data is not why. Seen live, it took the rows for the reason and deleted them.
+    # What the coding agent is told of this attempt's replays: nothing of a check that is set aside, and of one the change
+    # broke that the data is not why, when it is known. Seen live, it took the rows for the reason and deleted them.
     so_far, aside = _replays_so_far(state, result), set(result.decision.fails_as_found)
     told = list(so_far["told"])
-    if passes := sorted(label for label, how in came.items() if how == _PASSES):
+    if (passes := sorted(label for label, how in came.items() if how == _PASSES)) and not went_back:
         text = f"{', '.join(passes)} {_verb(passes, 'passes', 'pass')} on the code as it was found, on the data as it is now, so the data is not why."
         told.append({"text": text})
     updates["replayed"] = {**so_far, "said": " ".join(line for replay in told if (line := _told(replay, aside))), "told": told}
@@ -95,28 +112,6 @@ def _to_ask(ctx: RunContext, state: LoopState, result: RunResult, asked: Collect
         for label, r in _verdicts(result).items()
         if label in passed and not label.startswith(own) and r.verdict != "verified" and not r.limited and r.check_result is not None
     }
-
-
-def _decides(ctx: RunContext, state: LoopState, result: RunResult, labels: set[str]) -> bool:
-    """Whether the run goes on in another way when the checks in ``labels`` are not the change's."""
-    n = state["n"]
-    without = result.model_copy()
-    _decide_again(ctx, state, without, also=labels)
-    if without.decision.outcome == "pass":
-        return True
-    if str(state.get("review_passed")) in state.get("snapshots", {}):
-        return False  # the repair a review asked for, undone for what else fails
-    if n <= ctx.settings.max_repair_rounds:
-        return True  # a repair is asked for next, and it names every check that counts against the change
-    before = state.get("before_score") or {}
-    standing = before if before.get("n") == n else state
-    best = standing.get("best")
-    kept = ctx.result(best) if best is not None and best != n and standing.get("best_score", 0) > CARRIED_SCORE else None
-    if kept is None:
-        return False
-    checks = {f"{c.id}/{k.id}" for c in _contracts(ctx) for k in c.criteria if k.check}
-    stands, would = (kept_over(seen, kept, _contract(ctx).id, checks) in ("better", "later") for seen in (result, without))
-    return stands != would
 
 
 def _why_not(ctx: RunContext, state: LoopState) -> str:
@@ -139,9 +134,9 @@ async def _on_the_found_code(
 ) -> tuple[dict[str, CriterionResult], str]:
     """Replay ``labels`` on the files of ``found`` and put those of ``held`` back. The verdicts, and why there are none.
 
-    The app is not started again afterwards: whatever needs it next starts it on the files there are then
-    (``RunningApp.files_changed``), as after any other change of files. Packages are different: nothing would install
-    those of the attempt again when the run ends here, so that is done at once.
+    The app is stopped for each change of the files and not started again after the last: whatever needs it next starts it
+    on the files there are then (``RunningApp.files_changed``). Packages are different: nothing would install those of the
+    attempt again when the run ends here, so that is done at once.
     """
     app = ctx.app
     assert app is not None
@@ -149,27 +144,27 @@ async def _on_the_found_code(
     rows: dict[str, CriterionResult] = {}
     problem = ""
     count = f"{len(labels)} earlier check{'' if len(labels) == 1 else 's'}"
-    # Printed, so it is on the screen when the process is killed before the `finally` below: nothing else can say it then.
     ctx.event(
         "strategy",
         f"{count} that passed before this change {_verb(labels, 'fails', 'fail')}: replayed once on the code as it was found, then the files of attempt {n} "
         f"are put back. If this run is killed meanwhile, `contexer restore {ctx.run.run_id} --attempt {n}` puts them back.",
     )
     ctx.event("phase-quiet", f"Replaying {count} on the code as it was found", actor="chromium")
+    write_whole(ctx.run.path / ASKING_FILE, json.dumps({"attempt": n}))
     try:
-        ctx.shadow.restore(found)
-        app.files_changed, app.needs_install = True, due
-        if app.restartable:
+        problem = _put_in(ctx, app, found)
+        app.needs_install = due
+        if not problem and app.restartable:
             try:
                 _restart(ctx, app, "on the code as it was found")
             except Exception as exc:  # DevServerError carries the server's log
-                problem = f"the app did not start on it: {str(exc).splitlines()[0] if str(exc) else type(exc).__name__}"
+                problem = f"the app did not start on it: {_first_line(exc)}"
         if not problem:
             rows = await _replay_only(ctx, n, labels, twice=True)
     finally:
-        ctx.shadow.restore(held)
-        app.files_changed, app.needs_install = True, app.needs_install or due
+        app.needs_install = app.needs_install or due
         ctx.app_is_new = False
+        _put_back(ctx, app, n, held)
     if due:
         try:
             _restart(ctx, app, f"on the files of attempt {n}")
@@ -181,12 +176,47 @@ async def _on_the_found_code(
     return rows, problem or ("" if rows else "nothing could be replayed on it")
 
 
+def _put_in(ctx: RunContext, app: RunningApp, found: str) -> str:
+    """Put the files of ``found`` into the project; why that did not work, or ''.
+
+    The app and its services are stopped first: on Windows a file that one of them holds open cannot be replaced.
+    """
+    app.stop()
+    try:
+        ctx.shadow.restore(found)
+    except SnapshotError as exc:
+        return f"its files could not be put into the project: {_first_line(exc)}"
+    return ""
+
+
+def _put_back(ctx: RunContext, app: RunningApp, n: int, held: str) -> None:
+    """Put the files of ``held`` back, and take away the file that says they are not there.
+
+    When it fails the run ends on it, and that file stays: the project holds code nobody left there on purpose.
+    """
+    try:
+        app.stop()
+    finally:
+        try:
+            ctx.shadow.restore(held)
+        except SnapshotError as exc:
+            raise SnapshotError(
+                f"The project holds the code as it was found, and the files of attempt {n} could not be put back: {_first_line(exc)}. Close "
+                f"what holds them open, then run `contexer restore {ctx.run.run_id} --attempt {n}`."
+            ) from exc
+        (ctx.run.path / ASKING_FILE).unlink(missing_ok=True)
+
+
+def _first_line(exc: Exception) -> str:
+    return str(exc).splitlines()[0].rstrip(".") if str(exc) else type(exc).__name__
+
+
 async def _reset_on_these_files(ctx: RunContext) -> None:
     """Run ``[app] reset`` once more, with the attempt's files back in the project.
 
     A reset may build the tables and not only empty them. The code as it was found ran it last, so a person who opens the
     app next would have the old tables under the new code. One that asks the running app (``{url}``, ``{port}``) builds
-    none, and that app may still be the other code's.
+    none, and that app does not run then.
     """
     session = VerificationSession(ctx.project, ctx.run, config=ctx.config())
     if ctx.app is None or not session.reset or "{url}" in session.reset or "{port}" in session.reset:
@@ -198,39 +228,64 @@ async def _reset_on_these_files(ctx: RunContext) -> None:
 
 
 def _answer(was: CriterionResult, there: CriterionResult | None) -> str:
-    """What the failure ``was`` came to on the code as it was found."""
+    """What the failure ``was`` came to on the code as it was found.
+
+    A server that failed there answered nothing: a row the change stored may be what the page of before cannot show, and
+    a 500 is the same on both codes whatever is behind it.
+    """
     if there is None or there.check_result is None or there.limited or there.check_result.second_replay_stopped:
         return _NO_ANSWER
     if there.verdict == "verified":
         return _PASSES
-    return FAILS_THERE if same_failure(failure_words(was), failure_words(there), _moves(was)) else _OTHERWISE
+    if there.check_result.server_failed():
+        return _SERVER_FAILED
+    before, after = failure_words(was), failure_words(there)
+    # Another number is another failure ("0 rows" each time here, "13 rows" there), unless it moves on one code too.
+    moves = was.check_result is not None and bool(was.check_result.numbers)
+    return FAILS_THERE if before == after or (moves and same_failure(before, after)) else FAILS_OTHERWISE
 
 
-def _moves(r: CriterionResult) -> bool:
-    return r.check_result is not None and r.check_result.numbers_moved()
+def _kept(n: int, how: str, was: CriterionResult, there: CriterionResult | None) -> dict[str, Any]:
+    """What the state keeps of one check that was asked about (``state.py: asked_as_found``)."""
+    kept: dict[str, Any] = {"n": n, "came": how, "failure": failure_words(was)}
+    if how in (FAILS_THERE, FAILS_OTHERWISE) and there is not None and there.check_result is not None:
+        kept.update(there=failure_words(there), saw=what_it_saw(there), stored=there.check_result.numbers == "more")
+    return kept
 
 
 def _verb(labels: Collection[str], one: str, more: str) -> str:
     return one if len(labels) == 1 else more
 
 
-def _say(ctx: RunContext, came: dict[str, str], rows: dict[str, CriterionResult], problem: str) -> None:
+def _say(
+    ctx: RunContext, came: dict[str, str], kept: dict[str, dict[str, Any]], rows: dict[str, CriterionResult], problem: str, went_back: list[str]
+) -> None:
     """Say what came of the question, and what the run makes of it: one line for the checks that came to the same."""
     alike: dict[str, list[str]] = {}
     for label, how in sorted(came.items()):
         alike.setdefault(how, []).append(label)
+    data = "with the data as it is now"
+    if went_back:
+        data = f"with the data as it is now, except what is in {', '.join(went_back[:3])}{' and more' if len(went_back) > 3 else ''}, which went back with the code"
     for how, labels in alike.items():
-        named, it = ", ".join(labels), _verb(labels, "it", "they")
+        named, it, them = ", ".join(labels), _verb(labels, "it", "they"), _verb(labels, "it", "them")
+        counts = f"so {it} {_verb(labels, 'counts', 'count')} as broken by the change"
+        fails = _verb(labels, "fails", "fail")
         if how == FAILS_THERE:
+            open_still = [label for label in labels if not kept[label]["stored"]]
+            who = f" Nothing shows which it is for {', '.join(open_still)}: if the goal is proven, a person decides." if open_still else ""
             said = (
-                f"{named} passed before this change and {_verb(labels, 'fails', 'fail')} now, in the same way on the code as it was found, on the "
-                f"data as it is now. The change is not why: {it} {_verb(labels, 'is', 'are')} not judged, and nobody is asked to repair {_verb(labels, 'it', 'them')}."
+                f"{named} passed before this change and {fails} now, and {it} also {fails} on the code as it was found, {data}. {WHOSE_DATA} "
+                f"Not judged, and nobody is asked to repair {them}.{who}"
             )
         elif how == _PASSES:
-            said = f"{named} {_verb(labels, 'passes', 'pass')} on the code as it was found, on the data as it is now: the change broke {_verb(labels, 'it', 'them')}."
-        elif how == _OTHERWISE:
-            saw = "; ".join(rows[label].evidence[:_EVIDENCE_CHARS] for label in labels)
-            said = f"{named} {_verb(labels, 'fails', 'fail')} for another reason on the code as it was found ({saw}), so {it} still {_verb(labels, 'counts', 'count')} as broken by the change."
+            said = f"{named} {_verb(labels, 'passes', 'pass')} on the code as it was found, {data}: the change broke {them}."
+        elif how == FAILS_OTHERWISE:
+            saw = "; ".join(kept[label]["saw"] for label in labels)
+            said = f"{named} {fails} for another reason on the code as it was found ({saw}), {counts}."
+        elif how == _SERVER_FAILED:
+            broke = "; ".join(dict.fromkeys(seen.server_trouble[0] for label in labels if (seen := rows[label].check_result) and seen.server_trouble))
+            said = f"On the code as it was found the app's server failed under {named} ({broke}). That is no answer, {counts}."
         else:
-            said = f"Whether {named} {_verb(labels, 'fails', 'fail')} on the code as it was found too could not be asked ({problem}), so {it} {_verb(labels, 'counts', 'count')} as broken by the change."
+            said = f"Whether {named} {fails} on the code as it was found too could not be asked ({problem}), {counts}."
         ctx.event("strategy", said)

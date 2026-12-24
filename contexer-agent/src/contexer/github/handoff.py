@@ -52,7 +52,7 @@ from contexer.procutil import REPOSITORY_TOKENS, run_to_the_end
 
 if TYPE_CHECKING:
     from contexer.controller.models import RunOutcome
-    from contexer.gate.models import RunResult
+    from contexer.gate.models import GateDecision, RunResult
     from contexer.intent.store import IntentSpec
 
 PROJECT_URL = "https://github.com/contexer-agent/contexer-agent"
@@ -431,7 +431,8 @@ def hand_off(
         note += f"{names} {was} in the project before the run and not in git; all of {it} is in the commit, as you answered. "
     automatic = contract.approval is not None and approved_automatically(contract.approval.by)
     flaky = flaky_checks(outcome)
-    held = holds_pull_request(outcome.review) or automatic or bool(flaky) or bool(outcome.outside_changes)
+    unjudged = fails_on_both(outcome)
+    held = holds_pull_request(outcome.review) or automatic or bool(flaky) or bool(unjudged) or bool(outcome.outside_changes)
     succeeded = outcome.terminal == "succeeded" and not held
     # Why a draft, said as done only once a pull request was opened (#300); until then it is what is left to do.
     why_draft: list[str] = []
@@ -446,6 +447,11 @@ def hand_off(
             why_draft.append(
                 f"{', '.join(flaky)} failed on the first replay and passed on the second (flaky). "
                 "An intermittent bug looks the same. "
+            )
+        if unjudged:  # #370
+            why_draft.append(
+                f"{', '.join(unjudged)} passed before this change and could not be judged: {'it fails' if len(unjudged) == 1 else 'they fail'} "
+                "on the code as it was found too. "
             )
     opened_note = note + "".join(f"Opened as a draft: {why}" for why in why_draft)
     note += "".join(f"Open it as a draft: {why}" for why in why_draft)
@@ -816,7 +822,13 @@ def publish_patch(
     message = _commit_message(outcome, shown)
     commit = _raw_or_fail(plan.root, *who, "commit-tree", "--no-gpg-sign", "-p", "HEAD", "-m", message, tree).decode().strip()
     automatic = shown.approval is not None and approved_automatically(shown.approval.by)
-    drafted = holds_pull_request(outcome.review) or automatic or bool(flaky_checks(outcome)) or bool(outcome.outside_changes)
+    drafted = (
+        holds_pull_request(outcome.review)
+        or automatic
+        or bool(flaky_checks(outcome))
+        or bool(fails_on_both(outcome))
+        or bool(outcome.outside_changes)
+    )
     succeeded = outcome.terminal == "succeeded" and not drafted
     branch = _free_branch(plan, f"contexer/{contract.id}")
     # Pushed by its id: no local branch, no checkout, and no hook of the repository.
@@ -983,6 +995,12 @@ def flaky_checks(outcome: RunOutcome) -> list[str]:
     return found
 
 
+def fails_on_both(outcome: RunOutcome) -> list[str]:
+    """The earlier checks of the final result that passed before the run and fail on both codes: nobody could judge them (#370)."""
+    final = _final(outcome)
+    return list(final.decision.fails_as_found) if final is not None else []
+
+
 # -- the pull request ---------------------------------------------------------------------
 
 
@@ -1025,10 +1043,10 @@ def pull_request_body(
         if decision.stale or decision.not_judged:
             # Never "all": an earlier approved check was failing before the run, or fails and could not be judged.
             lines += [f"✅ **{decision.verified} checks proven in a real browser.**"]
-            if decision.stale:
-                lines += ["", f"⚠️ {_md(decision.stale_line())} See \"Already failing before this change\" below."]
             if decision.not_judged:
                 lines += ["", f"⚠️ {_md(decision.not_judged_line())} See \"Not judged\" below."]
+            if decision.stale:
+                lines += ["", f"⚠️ {_md(decision.stale_line())} See \"Already failing before this change\" below."]
         elif decision.verified != decision.total:
             # Never "all" here either: a check that a model judged counts for nothing, and it is not proven.
             lines += [
@@ -1062,6 +1080,12 @@ def pull_request_body(
                 "first replay and passed on the second. A slow page and an intermittent bug look the same; a person "
                 "should look before this is merged.",
             ]
+        if decision.fails_as_found:  # #370: which, and what is known of it, is said right under the count
+            lines += [
+                "",
+                "⚠️ **Opened as a draft: an earlier check could not be judged.** It fails on the code as it was found too, which "
+                "a migration in this change can cause as well as rows the checks stored. A person should look before this is merged.",
+            ]
     elif outcome.terminal == "succeeded":
         # Never "not done yet" for a run that ended as succeeded, and never "proven" without the result that says so.
         lines.append(
@@ -1069,7 +1093,7 @@ def pull_request_body(
             "so what was proven cannot be listed here."
         )
     else:
-        lines += [*_refuted_check_lines(outcome), *_not_done_lines(outcome, contract)]
+        lines += [*_refuted_check_lines(outcome), *_to_judge_lines(decision), *_not_done_lines(outcome, contract)]
     if contract.approval is not None and approved_automatically(contract.approval.by):
         unseen = contract.approval.by == AUTOMATIC_APPROVAL_UNSEEN
         lines += [
@@ -1174,6 +1198,19 @@ def _refuted_check_lines(outcome: RunOutcome) -> list[str]:
     ]
 
 
+def _to_judge_lines(decision: GateDecision | None) -> list[str]:
+    """The top of the text for a run that leaves an earlier check to a person, with what it saw on both codes; none otherwise (#370)."""
+    if decision is None or not decision.to_judge:
+        return []
+    count = f"{len(decision.to_judge)} earlier check{'' if len(decision.to_judge) == 1 else 's'}"
+    return [
+        f"⚠️ **Not done yet: a person has to decide about {count}.** See \"Not judged\" below.",
+        "",
+        f"⚠️ {_md(decision.not_judged_line())}",
+        "",
+    ]
+
+
 def _not_done_lines(outcome: RunOutcome, contract: Contract) -> list[str]:
     """The top of the text for a run that did not succeed: one sentence with the count, then what the run said, folded (#310).
 
@@ -1246,13 +1283,15 @@ def _earlier_lines(final: RunResult | None) -> list[str]:
             "result above, nobody was asked to repair them, and they are not proven:",
             "",
         ]
-        lines += [f"- ❔ {_md(described.get(label, label))} (`{_code(label)}`)" for label in final.decision.stale]
+        for label in final.decision.stale:
+            since = final.decision.since(label)  # an earlier run could not judge it (#370)
+            lines.append(f"- ❔ {_md(described.get(label, label))} (`{_code(label)}`)" + (f": {_md(since)}" if since else ""))
         lines.append("")
     if final.decision.not_judged:
-        from contexer.gate.models import AS_FOUND
+        from contexer.gate.models import AS_FOUND, WHOSE_DATA
 
         lines += ["### Not judged", ""]
-        likely = f" ({_md(final.decision.fails_as_found_why)})" if final.decision.fails_as_found_why else ""
+        known = f" ({_md(final.decision.fails_as_found_why)})" if final.decision.fails_as_found_why else ""
         for labels, why in (
             (
                 final.decision.no_baseline,
@@ -1260,7 +1299,7 @@ def _earlier_lines(final: RunResult | None) -> list[str]:
             ),
             (
                 final.decision.fails_as_found,
-                f"they passed before this change and {AS_FOUND.format(verb='fail')}, so the data is what changed{likely}",
+                f"they passed before this change, and {AS_FOUND.format(verb='fail')}{known}. {WHOSE_DATA[:-1]}",
             ),
         ):
             if not labels:
@@ -1270,7 +1309,10 @@ def _earlier_lines(final: RunResult | None) -> list[str]:
                 "the result above, nobody was asked to repair them, and they are not proven:",
                 "",
             ]
-            lines += [f"- ❔ {_md(described.get(label, label))} (`{_code(label)}`)" for label in labels]
+            for label in labels:
+                seen = final.decision.fails_as_found.get(label)
+                saw = f": on the change {_md(seen.here)}; on the code as it was found {_md(seen.there)}" if seen is not None else ""
+                lines.append(f"- ❔ {_md(described.get(label, label))} (`{_code(label)}`){saw}")
             lines.append("")
     return lines
 

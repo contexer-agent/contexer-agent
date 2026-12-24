@@ -5,8 +5,9 @@ page failed on rows that Contexer's own checks had stored. In the turn before, t
 two tables to make them pass.
 
 So: before such a check has a repair asked for it, or an attempt undone, the code as it was found is asked once, on the
-data as it is now. When the check fails there in the same way the change is not why: it is named as not judged. In every
-other case (it passes there, it fails for another reason, or the question cannot be put) it is a regression, as before.
+data as it is now. When the check fails there in the same way nothing says that the change is why: it is named as not
+judged. In every other case (it passes there, it fails for another reason, or the question cannot be put) it is a
+regression, as before. Who decides about such a check, and what is said of it: tests/test_left_to_a_person.py.
 
 The app is a real process that keeps its rows outside the project, as a database does. The checks are asked over HTTP by
 a runner with no browser; the server, the snapshots, the gate and the graph are real.
@@ -15,6 +16,7 @@ a runner with no browser; the server, the snapshots, the gate and the graph are 
 from __future__ import annotations
 
 import asyncio
+import html
 import http.server
 import io
 import json
@@ -40,6 +42,7 @@ from contexer.controller.shared import kept_over, score, signatures
 from contexer.crew.diagnoser import known_of_the_change
 from contexer.crew.triage import AttemptView, Situation, triage_task
 from contexer.gate import ContractOutcome, RunResult, decide
+from contexer.gate.models import AsFound
 from contexer.github.handoff import pull_request_body
 from contexer.graph import GraphController, facts
 from contexer.graph.context import RunEvent
@@ -152,9 +155,11 @@ async def _run(
     url: str | None = None,
     review: bool = False,
     stop: _CtrlC | None = None,
+    agent: ScriptedAgent | None = None,
+    base: type[_Asks] = _Asks,
 ) -> SimpleNamespace:
     named: dict[str, Any] = {"asked": [], "on_disk": [], "project": project, "before": staticmethod(before)}
-    runner = type("_Runner", (_Asks,), {**named, "limited": limited or set(), "failing": failing or set()})
+    runner = type("_Runner", (base,), {**named, "limited": limited or set(), "failing": failing or set()})
     details: list[RunEvent] = []
 
     def on_detail(event: RunEvent) -> None:
@@ -165,7 +170,7 @@ async def _run(
         said.append(message)
 
     said: list[str] = []
-    agent = ScriptedAgent(turns)
+    agent = agent or ScriptedAgent(turns)
     controller = GraphController(
         project, agent, RunSettings(max_repair_rounds=rounds, review=review), runner=runner(), url=url, on_event=on_event, on_detail=on_detail
     )
@@ -184,7 +189,7 @@ async def _run(
     )
 
 
-# -- the data is why: named, and nothing is spent or undone for it ------------------------------------------------------------
+# -- it fails on both codes: named, and nothing is spent or undone for it ------------------------------------------------------------
 
 
 @pytest.mark.anyio
@@ -198,11 +203,11 @@ async def test_the_attempt_that_proves_the_goal_is_kept_when_an_earlier_check_fa
     assert len(ran.prompts) == 1 and _text(project) == "new"
     # Named, not counted against the change, and never proven.
     decision = _result(ran.outcome, 1).decision
-    assert ran.outcome.not_judged == [KEEPS] == decision.not_judged == decision.fails_as_found
+    assert ran.outcome.not_judged == [KEEPS] == decision.not_judged == list(decision.fails_as_found) and decision.to_judge == []
     assert ran.outcome.regressions == {} and (decision.verified, decision.refuted, decision.total) == (1, 0, 2)
     assert not _check(_result(ran.outcome, 1), KEEPS).passed and ran.outcome.attempts[0].signatures == []
     assert "Every other check proven" in ran.outcome.reason and KEEPS in ran.outcome.reason
-    for why in ("the same way on the code as it was found", "[app] reset", "not proven"):
+    for why in ("also fails on the code as it was found", "no [app] reset is set", "a migration", "not proven"):
         assert why in ran.outcome.reason, why
     assert "were not replayed before" not in ran.outcome.reason  # they were: that is another reason
     assert "may rest on it" not in ran.outcome.reason  # that is said of a check that passed
@@ -320,7 +325,7 @@ async def test_a_guarded_check_the_change_breaks_is_not_excused_beside_one_the_d
     ran = await _run(project, (*contracts, noted), [{"greets.txt": "new", "adds.txt": "broken"}, {"adds.txt": "new"}])
 
     first = _result(ran.outcome, 1).decision
-    assert first.regressions == {"noted/adds": 1} and first.not_judged == first.fails_as_found == [KEEPS] and first.outcome == "fail"
+    assert first.regressions == {"noted/adds": 1} and first.not_judged == list(first.fails_as_found) == [KEEPS] and first.outcome == "fail"
     assert "noted/adds passes on the code as it was found" in ran.prompts[1] and KEEPS not in ran.prompts[1]
     assert ran.outcome.terminal == "succeeded" and ran.outcome.not_judged == [KEEPS] and _text(project, "adds.txt") == "new"
     assert ran.starts == 1 + 2 + 1  # one start and one replay for both
@@ -359,16 +364,6 @@ async def test_an_app_that_limits_the_question_gives_no_answer(tmp_path: Path) -
 
 
 # -- when it is not asked ------------------------------------------------------------------------------------------------------
-
-
-@pytest.mark.anyio
-async def test_nothing_is_asked_when_the_answer_decides_nothing(tmp_path: Path) -> None:
-    """The goal's own check fails, no round is left and no attempt is there to go back to."""
-    project, contracts = _app(tmp_path)
-    ran = await _run(project, contracts, [{"greets.txt": "wrong"}], rounds=0)
-
-    assert ran.outcome.terminal == "failed_checks" and ran.found == []
-    assert ran.starts == 1 + 1 and ran.asked.count("keeps") == 1 + IN_AN_ATTEMPT
 
 
 @pytest.mark.anyio
@@ -495,7 +490,7 @@ async def test_the_reset_the_code_as_it_was_found_ran_is_run_again_on_the_files_
 
     assert ran.outcome.terminal == "succeeded" and ran.outcome.not_judged == [KEEPS], ran.outcome.reason
     assert dict(schemas)[f"keeps:{2 + IN_AN_ATTEMPT}"] == "old" and _text(tmp_path, "schema") == "new"
-    assert "[app] reset does not clear" in ran.outcome.reason
+    assert "[app] reset ran before each check" in ran.outcome.reason
 
 
 # -- an attempt that proved more of the goal and is undone -------------------------------------------------------------------------
@@ -516,7 +511,7 @@ async def test_an_attempt_that_proved_more_of_the_goal_and_is_undone_is_said_at_
 
 
 @pytest.mark.anyio
-async def test_that_attempt_is_kept_when_it_is_the_data(tmp_path: Path) -> None:
+async def test_that_attempt_is_kept_when_the_check_fails_on_both_codes(tmp_path: Path) -> None:
     """The live run: attempt 1 leaves the earlier check alone, the rows come with attempt 2, which proves the goal but for one check."""
     server = STORES.replace('if self.path == "/greets" or', 'if (self.path == "/greets" and body == b"new") or')
     project, contracts = _app(tmp_path, server=server, goal=("greets", "adds"))
@@ -545,7 +540,8 @@ def _outcome(contract_id: str, actual: dict[str, str], **seen: Any) -> ContractO
 
 def _decided(goal: dict[str, str], keeps: str, as_found: bool = False) -> RunResult:
     outcomes = [_outcome(NEW, goal), _outcome(EARLIER, {"keeps": keeps})]
-    decision = decide(outcomes, as_found={KEEPS} if as_found else (), as_found_why="likely rows")
+    seen = {KEEPS: AsFound(there="4 rows", stored=True)} if as_found else {}
+    decision = decide(outcomes, as_found=seen, as_found_why="no reset")
     return RunResult(run_id="r", project_dir="p", started_at="now", contracts=outcomes, decision=decision)
 
 
@@ -553,11 +549,11 @@ def test_the_gate_leaves_out_such_a_check_and_says_why_in_words_of_its_own() -> 
     result = _decided({"greets": "new"}, "3 rows", as_found=True)
     decision = result.decision
 
-    assert decision.outcome == "pass" and decision.not_judged == decision.fails_as_found == [KEEPS] and decision.reasons == []
+    assert decision.outcome == "pass" and decision.not_judged == list(decision.fails_as_found) == [KEEPS] and decision.reasons == []
     assert decision.proven_count() == "1 of 2 checks" and "1 not judged" in decision.headline()
     for said in (decision.not_judged_line(), decision.not_proven()):
-        assert "the same way on the code as it was found" in said and KEEPS in said and "not replayed before" not in said
-    assert "likely rows" in decision.not_judged_line()
+        assert "also fails on the code as it was found" in said and KEEPS in said and "not replayed before" not in said
+    assert "no reset" in decision.not_judged_line()
     assert score(result, NEW) == 1 and signatures(result) == set()
     # One that passes ran, and counts; and nobody else than a run says such a thing.
     assert _decided({"greets": "new"}, "new", as_found=True).decision.not_judged == []
@@ -585,31 +581,15 @@ def _failure(said: str, **seen: Any) -> CriterionResult:
 
 
 @pytest.mark.parametrize(
-    ("then", "now", "moves", "same"),
+    ("then", "now", "same"),
     [
-        ("not visible", "not visible", False, True),
-        ("3 rows", "3 rows", False, True),
-        ("3 rows", "14 rows", True, True),  # each replay stores one more
-        ("0 rows", "13 rows", False, False),  # the same number each time on one code, and another on the other
-        ("3 rows", "broken", True, False),
-        ("GET /api/loans/7 500", "GET /api/loans/12 500", True, True),
-        ("GET /api/loans 404", "GET /api/loans 500", True, False),  # a status is not a number of rows
+        ("GET /api/loans/7 500", "GET /api/loans/12 500", True),
+        ("GET /api/loans 404", "GET /api/loans 500", False),  # a status is not a number of rows
     ],
 )
-def test_a_failure_is_the_same_one_with_other_numbers_only_when_they_move_on_one_code(then: str, now: str, moves: bool, same: bool) -> None:
+def test_a_status_is_no_number_that_may_become_more(then: str, now: str, same: bool) -> None:
     [was, seen] = [facts.failure_words(_failure(said)) for said in (then, now)]
-    assert facts.same_failure(was, seen, moves) is same
-
-
-def test_numbers_move_when_another_replay_on_the_same_files_said_the_same_with_others() -> None:
-    def beside(now: str, other: str) -> CheckResult:
-        [mine, theirs] = [_failure(said).check_result for said in (now, other)]
-        assert mine is not None and theirs is not None
-        mine.beside(theirs)
-        return mine
-
-    assert beside("4 rows", "3 rows").numbers_moved()
-    assert not beside("4 rows", "4 rows").numbers_moved() and not beside("4 rows", "broken").numbers_moved()
+    assert facts.same_failure(was, seen) is same
 
 
 def test_what_the_apps_server_did_is_part_of_a_failure() -> None:
@@ -647,6 +627,6 @@ async def test_the_view_the_report_and_the_pull_request_give_that_reason(tmp_pat
 
     report = (Path(ran.outcome.run_dir) / "report.html").read_text(encoding="utf-8")
     body = pull_request_body(ran.outcome, contracts[0])
-    for text in (report, body[body.index("### Not judged") :]):
-        assert "the same way on the code as it was found" in text and "The app keeps" in text and "likely" in text
+    for text in map(html.unescape, (report, body[body.index("### Not judged") :])):
+        assert "also fail on the code as it was found" in text and "The app keeps" in text and "no [app] reset is set" in text
         assert "were not replayed before the first turn" not in text

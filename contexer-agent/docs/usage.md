@@ -382,12 +382,21 @@ the run does not count: it is listed in the pull request as not proven. So
 is one that fails when the earlier checks could not be replayed before the
 first turn ("Not judged"): nothing says whether this change broke it. And so
 is one that passed before the run and fails now on the code as it was found
-too: then the data is what changed, for example rows the checks stored that
-`[app] reset` does not clear. A run asks that once for a check, and only when
-the answer decides something. It puts the files as they were found into the
-project, restarts the app, replays the check, and puts the attempt's files
-back. An app at `--url` cannot be asked, so there such a check counts as
-broken by the change. The
+too, with the data as it is now. That does not say why. It may be rows the
+checks stored that `[app] reset` does not clear. It may as well be this
+change: a migration that renames or drops what an earlier page reads fails
+that page on the old code too, and it is the likeliest way a real regression
+ends up here. So the attempt that proved the goal is kept, and the run ends
+Needs human with the check, what it saw on both codes and what to look at.
+It succeeds beside such a check only when two replays on the code as it was
+found saw a count that only grew, which shows that the replays store what is
+counted. In both cases the pull request is a draft, with the check at the
+top. A run asks once for a check: it stops the app, puts the files as they
+were found into the project, starts the app, replays the check, and puts the
+attempt's files back. If the run is killed in between, the next `contexer
+run` and `contexer runs show RUN` say so and name the `contexer restore`
+command that puts them back. An app at `--url` cannot be asked, so there such
+a check counts as broken by the change. The
 commit holds only the files the run changed
 plus the approved contract, never other work in your checkout. A file that was
 in the project and not in git before the run is your own work, and `git add`

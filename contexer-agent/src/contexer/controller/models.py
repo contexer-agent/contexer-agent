@@ -166,8 +166,11 @@ class RunOutcome(BaseModel):
     regressions: dict[str, int] = Field(default_factory=dict)
     # Earlier checks that fail in that state and could not be judged: the replay before the first turn did not
     # run (`baseline["why"]`), so nothing says whether they passed before; or they passed then and fail now on the
-    # code as it was found too, because of the data (#370; `reason` says which). Not counted, not repaired, not proven.
+    # code as it was found too (#370; `reason` says which). Not counted, not repaired, not proven.
     not_judged: list[str] = Field(default_factory=list)
+    # For the next run: each check of the second kind -> the run that could not judge it, this one or an earlier one. ''
+    # for one that passes now (graph/facts.py: left_unjudged).
+    not_judged_since: dict[str, str] = Field(default_factory=dict)
     # Seconds of the run spent in each phase of the work: "baseline" (the earlier contracts, before the first
     # turn), "turns" (the coding agent), "replays" (the checks, in a browser) and "review". A phase that did
     # not happen is absent; what is left of `duration_seconds` is everything else. Empty in an older run.json.

@@ -572,10 +572,12 @@ What makes this more than "run tests in a loop":
   If that replay cannot run (the app does not start, Contexer cannot sign
   in), the run says why, and an earlier check that fails is **not judged**:
   not blamed on this change, not repaired, and never called proven.
-- **Is it the data?** A check that passed then and fails later may fail on
-  rows the checks left. Before a repair is asked for it, or an attempt is
-  undone for it, it is replayed once on the code as it was found. If it
-  fails there in the same way it is **not judged** either.
+- **Does it fail without the change?** A check that passed then and fails
+  later may fail on rows the checks left. Before a repair is asked for it, or
+  an attempt is undone for it, it is replayed once on the code as it was
+  found. If it fails there in the same way it is **not judged** either: a
+  migration in the change does that as well as leftover rows, so a person
+  decides, and the attempt is kept.
 - **Snapshots.** Every attempt is saved in a private git repository
   (`.contexer/shadow.git`) that never touches your own git history.
 - **Keep the best.** Each attempt is scored (+1 per check of this contract

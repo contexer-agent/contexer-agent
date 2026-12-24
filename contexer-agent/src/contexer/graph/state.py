@@ -132,9 +132,13 @@ class LoopState(_Always, total=False):
     replayed: dict[str, Any] | None
     # The earlier checks that passed before the first turn, failed after a turn, and were asked about on the code as it
     # was found (graph/found_code.py, #370), each once in a run: "contract/check" -> the attempt it was asked in ("n"),
-    # what "came" of it, the "failure" it was asked about, and whether its numbers "moves" from one replay to the next on
-    # the same files. One that failed there in the same way counts against no attempt that fails it so.
+    # what "came" of it, the "failure" it was asked about, and of one that failed there too: that failure ("there"), its
+    # evidence ("saw"), and whether two replays there saw counts that only grew ("stored"). An attempt that fails the
+    # check as that code did is not charged for it (facts.py: _fails_as_found).
     asked_as_found: dict[str, dict[str, Any]]
+    # The earlier checks that were failing before the first turn and that an earlier run could not judge -> that run
+    # (graph/baseline_reuse.py: not_judged_since). "Already failing before this change" is not all that is known of them.
+    not_judged_since: dict[str, str]
     # How often the checks the app stopped were replayed once more before the run ended on them (nodes.py:
     # NOT_CHECKED_REPLAYS). Absent: never.
     not_checked_replays: int

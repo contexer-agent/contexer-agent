@@ -10,17 +10,17 @@ every node. Group: Runs (`docs/decisions/0004-where-code-lives.md`).
 | `engine.py` | `GraphController`: `run`, `run_goal` and `resume`; the budget, the transcripts, the stop file |
 | `build.py` | `build_graph()`: the nodes, the edges from `routing.py` and the checkpointer; `step_limit` |
 | `nodes.py` | `make_nodes()`: the nodes. Each does one thing and returns what it changed |
-| `replays.py` | What is replayed after an attempt's own replay, on which app, and what that changes |
-| `found_code.py` | Whether the change or the data broke an earlier check: asks the code as it was found, once |
+| `replays.py` | What is replayed after an attempt's own replay, and what that changes |
+| `found_code.py` | An earlier check that fails: asks the code as it was found, once |
 | `routing.py` | Every edge, as a pure function of the state, and `settle` |
 | `facts.py` | Every read-only question about the state and results (`escalation_due`) |
 | `endings.py` | A run that does not reach its own end: `stopped_outcome`, `crashed_outcome` |
 | `state.py` | `LoopState`: plain data only, kept in the checkpoint |
 | `context.py` | `RunContext`: the live objects (dev server, agent, models) a checkpoint cannot hold |
-| `turn_events.py` | `TurnEvents`: a coding turn as events |
+| `turn_events.py` | A coding turn as events |
 | `cut_off.py` | A cut-off coding turn: `turn.json`, and continuing it on a resume |
-| `baseline_reuse.py` | An unchanged commit's baseline: only its passes are reused |
-| `resume_point.py` | `resume_point()`: where a resume continues from |
+| `baseline_reuse.py` | What earlier runs say: a baseline's passes, a check not judged |
+| `resume_point.py` | Where a resume continues; a run killed on the found code |
 | `doubt.py` | A check a rule doubts gets no repair; the coding agent's doubt is shown |
 
 ## Inputs
@@ -54,4 +54,5 @@ every node. Group: Runs (`docs/decisions/0004-where-code-lives.md`).
 `tests/test_turn_events.py`, `tests/test_run_stop.py`, `tests/test_repair_session.py`,
 `tests/test_diagnose_replay.py`, `tests/test_late_config_change.py`, `tests/test_baseline_reuse.py`,
 `tests/test_commands_before.py`, `tests/test_check_never_seen.py`, `tests/test_kept_attempt.py`, `tests/test_check_doubted.py`,
-`tests/test_stale_server.py`, `tests/test_server_trouble.py`, `tests/test_false_regression.py`. Reference: `docs/architecture.md`.
+`tests/test_stale_server.py`, `tests/test_server_trouble.py`, `tests/test_false_regression.py`,
+`tests/test_left_to_a_person.py`. Reference: `docs/architecture.md`.

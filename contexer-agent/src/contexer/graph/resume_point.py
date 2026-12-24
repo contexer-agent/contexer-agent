@@ -8,6 +8,7 @@ left them; the resume decides when it runs (``engine.py: _prepare_resume``).
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -15,8 +16,9 @@ from typing import Any
 from contexer.checkpoint import ShadowRepo, SnapshotError
 from contexer.contract.store import CONTEXER_DIR
 from contexer.evidence.rundir import RUNS_DIR
+from contexer.graph.baseline_reuse import earlier_runs
 from contexer.graph.build import CHECKPOINT_FILE, shape_only
-from contexer.graph.context import STOPPED_FILE
+from contexer.graph.context import ASKING_FILE, STOPPED_FILE
 from contexer.graph.cut_off import read_turn
 
 # The step a resume begins with, by the node that is next. ``{n}`` is the attempt the state has reached.
@@ -62,6 +64,37 @@ def resume_point(project: Path, run_id: str) -> str:
     if tuple(snapshot.next) != ("coder_turn",):
         return f"{command} continues after the last step that finished, with {step}."
     return f"{command} {_coding_turn(project, path, run_id, values, n + 1)}"
+
+
+def asking_attempt(run_dir: Path) -> int | None:
+    """The attempt whose files a killed run left out of the project, which holds the code as it was found; None for none (#370)."""
+    try:
+        held = json.loads((run_dir / ASKING_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    n = held.get("attempt") if isinstance(held, dict) else None
+    return n if isinstance(n, int) and n > 0 else None
+
+
+def asking_line(project: Path, run_id: str) -> str:
+    """What to know of a run that was killed while the project held the code as it was found, or '' for any other."""
+    n = asking_attempt(project / CONTEXER_DIR / RUNS_DIR / run_id)
+    if n is None:
+        return ""
+    return (
+        f"Run {run_id} was ended while the project held the code as it was found, to replay an earlier check on it. The files of attempt "
+        f"{n} were not put back: `contexer restore {run_id} --attempt {n}` does that."
+    )
+
+
+def left_asking(project: Path) -> str:
+    """The same of the newest run that changed files here, for a run that is about to start on them, or ''.
+
+    An older one is not named: the run after it took the files as they were.
+    """
+    root = project / CONTEXER_DIR / RUNS_DIR
+    newest = next((run for run in earlier_runs(root) if (root / run / CHECKPOINT_FILE).is_file()), None)
+    return asking_line(project, newest) if newest else ""
 
 
 def started_lean(project: Path, run_id: str) -> dict[str, Any] | None:

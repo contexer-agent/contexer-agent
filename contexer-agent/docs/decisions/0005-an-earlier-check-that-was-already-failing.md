@@ -30,11 +30,19 @@ first turn (`graph/nodes.py: baseline`).
 
 Changed on 2026-12-24 (#370): a check that passed then and fails now is a
 regression only when the code as it was found does not fail it in the same
-way on the data as it is now. The run asks that once for a check, before it
-asks for a repair or undoes an attempt because of it
+way with the data as it is now. The run asks that once for a check, before
+it asks for a repair or undoes an attempt because of it
 (`graph/found_code.py`). A check that fails there too is **not judged**: out
 of the verdict as a stale one is, named, and not proven. One that could not
 be asked stays a regression.
+
+That it fails on both codes does not say why: a migration in the change that
+forgets a page does that, and so do rows the checks stored. Code cannot tell
+them apart, so a person decides. The attempt that proved the goal is kept, the
+run ends Needs human, and the pull request is a draft with the check at the
+top. The one exception is evidence that ran: two replays on the code as it
+was found saw a count that only grew, so the replays store what is counted.
+Then the run succeeds, and the pull request is a draft too.
 
 ## Alternatives considered
 
@@ -51,7 +59,11 @@ be asked stays a regression.
   Every place that shows a result has to say so, and a new place that shows
   results has to as well.
 - A check the change broke that fails in the same way on the code as it was
-  found, by a coincidence of the data, is named as not judged and not
-  repaired. The run can succeed beside it.
+  found is named as not judged and not repaired. A migration is the likeliest
+  way. The run ends Needs human beside it, or succeeds when the check's own
+  count is seen to grow on that code.
+- The next run finds such a check failing before its first turn. It is stale
+  there, and named as not judged since the run that could not judge it, for
+  as long as that run's folder is there.
 - A check that fails at the baseline only because it is flaky stays stale
   for the whole run.

@@ -284,9 +284,9 @@ def kept_over(result: RunResult, kept: RunResult, target_id: str, checks: Collec
 
     ``better`` and ``later`` both make ``result`` the kept attempt; only ``better`` is progress (what the
     switch to a second model waits for). ``worse`` puts the files back to the kept attempt; ``neither``
-    leaves them. ``checks`` is every check of the run, as ``contract/check``. One that the data fails in either
+    leaves them. ``checks`` is every check of the run, as ``contract/check``. One that is set aside in either
     attempt (``decision.fails_as_found``, #370) says nothing in 3 and 4: a pass of it in the other attempt is no
-    more than luck. In 1 and 2 it is left out only of the attempt the data fails: one that breaks it is held to it.
+    more than luck. In 1 and 2 it is left out only of the attempt it is set aside in: one that breaks it is held to it.
     """
     mine, theirs = not_passed(result, checks), not_passed(kept, checks)
     own = f"{target_id}/"

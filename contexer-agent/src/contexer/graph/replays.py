@@ -123,16 +123,14 @@ def _verdicts(result: RunResult) -> dict[str, CriterionResult]:
     }
 
 
-def _decide_again(
-    ctx: RunContext, state: LoopState, result: RunResult, n: int | None = None, *, also: Collection[str] = (), flaky: FlakyPolicy = "pass"
-) -> None:
+def _decide_again(ctx: RunContext, state: LoopState, result: RunResult, n: int | None = None, *, flaky: FlakyPolicy = "pass") -> None:
     """Decide ``result`` (attempt ``n``; the latest unless given) again from its verdicts, with what the baseline says.
 
     The checks that were failing before the first turn are left out; with no baseline, an earlier check that
     fails is left out as not judged (``facts.py: _unjudged``). So is one that fails on the code as it was found too
-    (``_fails_as_found``), and those of ``also``, to see what would come of it.
+    (``_fails_as_found``).
     """
-    as_found = _fails_as_found(state, result) | set(also)
+    as_found = _fails_as_found(state, result)
     result.decision = decide(
         result.contracts,
         require_approval=result.require_approval,
@@ -142,6 +140,7 @@ def _decide_again(
         unjudged_why=no_baseline_why(state),
         as_found=as_found,
         as_found_why=as_found_why(ctx, state) if as_found else "",
+        stale_since=state.get("not_judged_since"),
         flaky=flaky,
     )
 
@@ -250,6 +249,9 @@ def _later_failure(was: CriterionResult, now: CriterionResult) -> CriterionResul
     before, after = was.check_result, now.check_result
     if before is None or after is None:
         return now
+    # On one code and the same files: a count that grew here too is seen, and one change of another kind is enough to doubt it.
+    moved = {before.numbers, after.numbers, after.numbers_since(before)}
+    before.numbers = after.numbers = "other" if "other" in moved else "more" if "more" in moved else ""
     if before.reached()[:3] > after.reached()[:3]:
         before.beside(after)
         was.evidence = before.summary()
