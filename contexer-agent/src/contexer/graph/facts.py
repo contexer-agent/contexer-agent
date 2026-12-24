@@ -11,9 +11,11 @@ from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from contexer.checkpoint.outside import is_database
 from contexer.config.project import AuthSettings
 from contexer.contract import Contract
 from contexer.controller.models import Attempt
+from contexer.controller.prompts import port_held
 from contexer.controller.shared import sig_label, signatures
 from contexer.crew.checkfacts import check_facts, siblings, suspected
 from contexer.crew.diagnoser import Failure, Tried
@@ -173,7 +175,18 @@ def _flaky_caveats(attempts: list[Attempt], best: int | None) -> list[str]:
     if not flaky:
         return []
     named = ", ".join(flaky)
-    return [f"{named} failed once and then passed on the same files (flaky), so {'it is' if len(flaky) == 1 else 'they are'} proven less firmly than the rest."]
+    line = f"{named} failed once and then passed on the same files (flaky), so {'it is' if len(flaky) == 1 else 'they are'} proven less firmly than the rest."
+    return [f"{line} {only_a_database_line(kept)}".strip()]
+
+
+def only_a_database_line(attempt: Attempt | None) -> str:
+    """For a person who judges a flaky check of ``attempt``: its turn changed a local database and nothing else; else ''."""
+    if attempt is None or attempt.changed_files or not attempt.outside_changes or not all(map(is_database, attempt.outside_changes)):
+        return ""
+    return (
+        f"The turn of attempt {attempt.n} changed no file but a local database ({', '.join(attempt.outside_changes)}). The app may have "
+        "written that itself; if it was a migration, that may be the fix."
+    )
 
 
 def _check_rows(result: RunResult, contract_id: str) -> list[dict[str, Any]]:
@@ -749,6 +762,41 @@ def could_not_sign_in(result: RunResult, *, signed_in_before: bool) -> str:
         "The same steps signed in before the first turn, and the change touched no file that names the sign-in, so this is "
         "not held against the change. No repair turn was sent for it. Look at sign-in.jpg in the attempt's folder, then run "
         "again; if the change did break the sign-in, it did so from a file whose path and changed lines do not name it."
+    )
+
+
+def port_taken_line(error: str, contract_id: str) -> str:
+    """How a run ends when ``error`` says that a port it needs is taken; '' for any other error.
+
+    No coding turn can free a port, and each was told not to touch what holds it: three were paid for that, and then
+    the change was put back (a review of #341). The attempt could not be checked, as in ``could_not_sign_in``.
+    """
+    if not port_held(error):
+        return ""
+    return (
+        f"Could not be checked, because the app did not start: {error.splitlines()[0].rstrip('.')}. That is not held against the "
+        "change. No repair turn was sent for it, since no change of the code frees a port. When the port is free, "
+        f"`contexer verify --contract {contract_id}` checks the files as they are now."
+    )
+
+
+def port_taken(result: RunResult) -> str:
+    """``port_taken_line`` of an attempt that ended on it, read back from its ``result``; else ''."""
+    reason = result.decision.reasons[0] if result.decision.reasons and not result.contracts else ""
+    return reason if result.decision.outcome == "needs_action" and port_held(reason) else ""
+
+
+def kept_services_line(attempts: Sequence[Attempt], best: int | None) -> str:
+    """The services that ran as they were before the change in the attempt that stands (or the last one); '' when none did."""
+    stands = next((a for a in attempts if a.n == best), attempts[-1] if attempts else None)
+    if stands is None or not stands.kept_services:
+        return ""
+    one = len(stands.kept_services) == 1
+    named = " and ".join(f'"{name}"' for name in stands.kept_services)
+    return (
+        f"The service{'' if one else 's'} {named} could not be started again for attempt {stands.n}: {'it goes' if one else 'they go'} on "
+        f"when {'its command is' if one else 'their commands are'} stopped, as a container does. So {'it' if one else 'they'} may run "
+        "code from before the change."
     )
 
 

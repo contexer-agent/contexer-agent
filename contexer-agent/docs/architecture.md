@@ -756,10 +756,17 @@ always stopped on exit.
   such an app is waited for up to `ready_timeout`. So is a first start, and an
   app that had moved to another port.
 - An error of a start is `quick` when a process ended or the port was held,
-  and not when a wait ran out. Only a quick one is tried again in a run. The
-  error of a held port tells the person to stop what runs there; a repair
-  prompt says only that the program there is not part of the task and must not
-  be stopped (`controller/prompts.py: _PORT_HELD`).
+  and not when a wait ran out. Only a quick one is tried again in a run.
+- A held port is an error at a restart too, also when the app itself left
+  something there (`docker compose up web`): checks on it would prove the old
+  code. No coding turn can free a port, so a run ends on it as "needs human"
+  (`controller/prompts.py: port_held`, `graph/facts.py: port_taken_line`):
+  before the first turn when an earlier start met it (`_port_problem`), before
+  a later one when the last restart did (`RunningApp.problem`, tried once
+  more), else after the attempt, whose decision is `needs_action` and whose
+  files stay, as when Contexer cannot sign in. The error tells the person to
+  stop what runs there; should a repair prompt ever carry it, it says only
+  that the program there is not part of the task and must not be stopped.
 - A server that moved to another port is found through an address its log
   names, and such an address is not proof that it is the app's (a proxy
   target, an API or a database tool started beside the app). It is tried only
@@ -779,7 +786,9 @@ always stopped on exit.
   process of the started tree is the one listening there
   (`appserver/listener.py`: `GetExtendedTcpTable` with the job object, or
   `/proc`; macOS is not asked). The status line says when such an address is
-  used.
+  used. A restart looks there at once, as soon as the given port says what it
+  said then (`DevServer._found`); a port that is still held after the stop is
+  refused there too.
 - The run loop restarts with a reinstall when an attempt (or a revert)
   changes `package.json` or a lockfile (`DEPENDENCY_FILES`). Every restart
   of a run is `RunningApp.restart`: the dev server stops; when an install is
@@ -811,6 +820,19 @@ MCP server, the stop hook, the benchmark).
   `ready_timeout` (60 s). A port that already takes connections before the
   start is an error: a worker left running by hand would be used by this run
   and gone for the next.
+- A service can outlive its command. `docker compose up db` is a client: its
+  process tree is ended, and the container keeps the port. A run remembers
+  which services it had ready (`StartedServices`, held by `RunContext`, since
+  the app may be opened twice). When the port of one of those is still held
+  5 s after its command was stopped, it is kept as it is: a status line says
+  so once, it must be ready as at a start, `ensure_running` does not take it
+  for one that ended, and a later restart starts it again if it is gone.
+  `Attempt.kept_services` names it, and the result says that it may run code
+  from before the change: a caveat of a success, a sentence of any other
+  reason. The other services start again as usual. When the run ends, a
+  status line names each service that still answers, with its port. Nothing is
+  ended by its port. A resumed run is a new process and knows no earlier
+  service: it refuses the port, as at any first start.
 - A service that exits, or is not ready in time, raises `ServiceStartError`
   (an `AppStartError`) with its name and its last log lines. Nothing is
   started after it and the ones before it are stopped. `contexer run` asks
@@ -1152,7 +1174,9 @@ Per attempt *n*:
    before the run: a repair that fixes the failing check and has another
    check rate limited is kept over the attempt it repaired (#292). A worse
    attempt is reverted to the kept one (`shadow.restore`), reinstalling if
-   the revert changes dependencies. An app that did not run is never kept.
+   the revert changes dependencies. An app that did not run is never kept,
+   but for a port that was taken: that says nothing of the change, and the run
+   ends with its files in place.
 8. **Signatures** (`_signatures`): for each proven, not-verified check,
    SHA-1 (10 hex) of the verdict, the failed expectations with their actual
    values, the failed step and the first page error. If a signature survives
@@ -3230,12 +3254,16 @@ flowchart LR
   `RunningApp.needs_install`, which only an install that worked clears, so a failed one is
   made again by the next attempt. A restart that fails at once (`quick`) is tried once more
   with everything stopped; one that ran out of time is not, since the second wait would be
-  as long. That failure is the attempt's result, as for any app that does not start, and
-  the mark stays, so a service that came back does not hide that the app did not. The app
+  as long. That failure is the attempt's result, as for any app that does not start (a port
+  that is taken ends the run: "Dev server" above; a service that outlived its command does
+  not: "Services"), and the mark stays, so a service that came back does not hide that the app did not. The app
   gets the values of `.env` that Contexer read when it started (`procutil.child_env`), so a
   restart brings it a new name and not the new value of an old one, unless it reads the
   file itself. `Attempt.outside_changes` keeps what a turn changed outside the snapshots: a
-  pass after such a turn is a fix and not flaky (`_flaky_on_the_same_files`). There is no
+  pass after a turn that changed `.env` or a package is a fix and not flaky
+  (`_flaky_on_the_same_files`). A local database alone (`outside.py: is_database`) does not
+  count as one, since the running app writes it by itself: the check is flaky, and the reason
+  names the database, because a migration can be the fix. There is no
   restart when nothing changed, for an app at `--url`, or for a static site with no
   services. The first sign-in on a dev server gets `DEV_SERVER_TIMEOUT_SCALE`, as its
   checks do: that page is compiled then too. A flaky check stays flaky: no failure is a

@@ -20,6 +20,7 @@ from langchain_core.language_models.chat_models import BaseChatModel
 
 from contexer.agents.base import CodingAgentAdapter
 from contexer.appserver import RunningApp
+from contexer.appserver.services import StartedServices
 from contexer.browser.tools import sign_in_secrets
 from contexer.checkpoint import ShadowRepo
 from contexer.config.project import (
@@ -142,6 +143,8 @@ class RunContext:
     app_error: str = ""
     # Why a service of `[[app.services]]` did not get ready when the app was last started; '' when all did.
     service_error: str = ""
+    # The services this run had ready so far: what one left on its port is the run's own when it is found again.
+    services_started: StartedServices = field(default_factory=StartedServices)
     outcome: RunOutcome | None = None
     # The state as the last finished node left it; what a stopped run is reported from.
     mirror: dict[str, Any] = field(default_factory=dict)
@@ -349,6 +352,8 @@ class RunContext:
     def close_app(self) -> None:
         self.stack.close()
         self.app = None
+        for line in self.services_started.left_running():
+            self.event("app", line)
 
 
 def guard_digest(guard: ContractGuard) -> dict[str, str]:

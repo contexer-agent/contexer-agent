@@ -12,6 +12,10 @@ masked line by line as it is recorded, as ``devserver.py`` does, and kept in ``s
 
 Ready means the port takes a connection, or ``ready_url`` answers as the app's ready path must (a 2xx, 3xx or
 400-403). A service that exits, or is not ready in time, is an error that names it: nothing is started after it.
+
+A service can outlive its command: ending `docker compose up db` ends the client, and the container keeps the port.
+When that is found at a restart, the run goes on with what is there and says so (:class:`StartedServices`). Nothing
+is ever ended by its port.
 """
 
 from __future__ import annotations
@@ -22,6 +26,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO
 from urllib.parse import urlsplit
@@ -29,7 +34,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from contexer.appserver.detect import shell_argv
-from contexer.appserver.devserver import port_in_use
+from contexer.appserver.devserver import port_in_use, still_held
 from contexer.config.project import ServiceSettings
 from contexer.crew.transcript import Masker
 from contexer.procutil import ProcessTree, child_env, leave_if_stopping, spawn_tree
@@ -54,6 +59,26 @@ class ServiceError(Exception):
         self.service = service
         self.log_tail = log_tail
         self.quick = quick
+
+
+@dataclass
+class StartedServices:
+    """What one run knows of the services it started, by name. The run holds it: it opens the app again when the first
+    start failed, and what the first one left on a port is then still the run's own and no stranger's program."""
+
+    ready: dict[str, int] = field(default_factory=dict)  # the port of each that got ready in this run
+    kept: set[str] = field(default_factory=set)  # those that outlived their command and are used as they are
+
+    def left_running(self) -> list[str]:
+        """What still answers once the run has stopped its services, a sentence each. Told once: the next run is refused the port."""
+        ready, self.ready = self.ready, {}
+        return [
+            f"The service \"{name}\" still runs on port {port}: its command was stopped, and what that started goes on without it, "
+            "as a container does. Contexer ends no program by its port. Stop it yourself, or the next run is refused the port."
+            for name, port in ready.items()
+            # Asked while the run ends: Ctrl+C must not cut it short, and what was kept has nothing left to wait for.
+            if (port_in_use(port) if name in self.kept else still_held(port, while_waiting=lambda: None))
+        ]
 
 
 def service_folder(project: Path, settings: ServiceSettings) -> Path:
@@ -101,9 +126,11 @@ class Service:
         log_path: Path | None = None,
         on_status: Callable[[str], None] | None = None,
         secrets: Sequence[str] = (),
+        started: StartedServices | None = None,
     ) -> None:
         self.project = project
         self.settings = settings
+        self.started = started if started is not None else StartedServices()
         self.name = settings.name
         self.display = service_command(settings)
         self.log_path = log_path
@@ -122,19 +149,25 @@ class Service:
             self.log_path.parent.mkdir(parents=True, exist_ok=True)
             self._log_file = open(self.log_path, "a", encoding="utf-8")  # noqa: SIM115 - closed in stop()
         port = self._port()
-        # Something already there would be taken for the service: a worker started by hand, used by this run
-        # and gone for the next.
-        deadline = time.monotonic() + 5  # a service just stopped may hold the port for a moment
-        while port is not None and port_in_use(port):
-            leave_if_stopping()
-            if time.monotonic() > deadline:
+        if self.is_kept() or (port is not None and still_held(port)):
+            # Something already there would be taken for the service: a worker started by hand, used by this run and
+            # gone for the next. Not so when this run had the service ready before: it is what its command left.
+            if self.name not in self.started.ready:
                 raise ServiceError(
-                    f"The service \"{self.name}\" ({SECTION}) cannot start: port {port} is already in use. "
-                    "Stop what is running on it (the same service, started by hand?) and run again.",
+                    f"The service \"{self.name}\" ({SECTION}) cannot start: port {port} is already in use. Stop what is "
+                    "running on it (the same service, started by hand or left by an earlier run?) and run again.",
                     self.name,
                     quick=True,
                 )
-            time.sleep(0.25)
+            if self.name not in self.started.kept:
+                self.started.kept.add(self.name)
+                self.on_status(
+                    f"The service \"{self.name}\" goes on without its command: that has ended, and port {port} still answers, as "
+                    "with a container. Contexer keeps using it as it is. It may run code from before the change."
+                )
+            self._wait_until_ready()
+            return
+        self.started.kept.discard(self.name)
         self.on_status(f"Starting the service \"{self.name}\" (`{self.display}`)")
         self._record(f"$ {self.display}")
         env = child_env({**({"PORT": str(self.settings.port)} if self.settings.port is not None else {}), **self.settings.env})
@@ -147,6 +180,8 @@ class Service:
         self._reader = threading.Thread(target=self._pump, args=(self._proc,), name=f"contexer-service-{self.name}", daemon=True)
         self._reader.start()
         self._wait_until_ready()
+        if port is not None:
+            self.started.ready[self.name] = port
 
     def stop(self) -> None:
         """End the whole tree; safe to call more than once."""
@@ -161,7 +196,13 @@ class Service:
             self._log_file = None
 
     def is_alive(self) -> bool:
+        """Whether its command runs: what ``stop`` ends."""
         return self._proc is not None and self._proc.poll() is None
+
+    def is_kept(self) -> bool:
+        """Whether it outlived its command, is used as it is, and still answers."""
+        port = self._port()
+        return self.name in self.started.kept and port is not None and port_in_use(port)
 
     def log_tail(self, lines: int = 40) -> str:
         with self._lock:
@@ -217,8 +258,9 @@ class Service:
                 if self._ready(client):
                     return
                 if time.monotonic() >= deadline:
+                    what = f"`{self.display}`" if self._proc is not None else f"what `{self.display}` left running"
                     raise ServiceError(
-                        f"The service \"{self.name}\" ({SECTION}) did not get ready: `{self.display}` did not answer at "
+                        f"The service \"{self.name}\" ({SECTION}) did not get ready: {what} did not answer at "
                         f"{where} within {self.settings.ready_timeout:.0f}s.",
                         self.name,
                         self.log_tail(),
@@ -248,14 +290,18 @@ class Services:
             except Exception:  # one that cannot be ended must not leave the others running
                 continue
 
+    def kept(self) -> list[str]:
+        """Those that outlived their command and are used as they are, by name."""
+        return [service.name for service in self.services if service.name in service.started.kept]
+
     def is_alive(self) -> bool:
-        """Whether one of them runs."""
+        """Whether the command of one of them runs."""
         return any(service.is_alive() for service in self.services)
 
     def ensure_running(self) -> None:
         """Start again a service that ended since (its own crash, or a coding turn that ended it)."""
         for service in self.services:
-            if not service.is_alive():
+            if not service.is_alive() and not service.is_kept():
                 service.on_status(f"The service \"{service.name}\" is not running; restarting it")
                 service.stop()
                 service.start()
@@ -269,11 +315,15 @@ def running_services(
     log_dir: Path | None = None,
     on_status: Callable[[str], None] | None = None,
     secrets: Sequence[str] = (),
+    started: StartedServices | None = None,
 ) -> Iterator[Services]:
-    """Start ``settings`` in order and yield them running; all are stopped on every way out."""
+    """Start ``settings`` in order and yield them running; all are stopped on every way out.
+
+    ``started`` is what the caller's run knows of services it started before, and is told of these.
+    """
     services = Services(
         [
-            Service(project, each, log_dir / service_log_name(each.name) if log_dir is not None else None, on_status, secrets)
+            Service(project, each, log_dir / service_log_name(each.name) if log_dir is not None else None, on_status, secrets, started)
             for each in settings
         ]
     )
