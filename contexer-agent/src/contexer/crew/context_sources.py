@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from contexer.crew.untrusted import untrusted
 from contexer.github.issues import Discussion, visible_text
 from contexer.intent.store import IntentSpec
+from contexer.verification.checks import masked_first
 
 INSTRUCTION_FILES = ("AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md")
 MAX_FILE_CHARS = 6_000
@@ -56,7 +57,7 @@ def instruction_sources(read: Callable[[str], str | None]) -> list[ContextSource
         if not text:
             continue
         note = _cut(MAX_FILE_CHARS) if len(text) > MAX_FILE_CHARS else ""
-        sources.append(ContextSource("instructions", name, text[:MAX_FILE_CHARS], note))
+        sources.append(ContextSource("instructions", name, masked_first(text)[:MAX_FILE_CHARS], note))
     return sources
 
 
@@ -73,7 +74,7 @@ def issue_source(origin: str, discussion: Discussion) -> ContextSource | None:
     if len(text) > MAX_ISSUE_CHARS:
         notes.append(_cut(MAX_ISSUE_CHARS))
     name = f"{count} comment{'' if count == 1 else 's'} on {origin.strip()}"
-    return ContextSource("issue", name, text[:MAX_ISSUE_CHARS], "; ".join(notes))
+    return ContextSource("issue", name, masked_first(text)[:MAX_ISSUE_CHARS], "; ".join(notes))
 
 
 def intent_source(spec: IntentSpec | None) -> ContextSource | None:
@@ -82,7 +83,7 @@ def intent_source(spec: IntentSpec | None) -> ContextSource | None:
         return None
     text = visible_text(spec.as_text())
     note = _cut(MAX_INTENT_CHARS) if len(text) > MAX_INTENT_CHARS else ""
-    return ContextSource("intent", f"the intent '{spec.id}'", text[:MAX_INTENT_CHARS], note)
+    return ContextSource("intent", f"the intent '{spec.id}'", masked_first(text)[:MAX_INTENT_CHARS], note)
 
 
 def quoted_sources(sources: Sequence[ContextSource], only: Sequence[str] | None = None) -> list[str]:

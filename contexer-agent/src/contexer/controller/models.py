@@ -37,6 +37,8 @@ class RunSettings(BaseModel):
     # Seconds a turn may go with nothing from the coding agent before it is ended early
     # ([agent] silence_timeout); 0: only turn_timeout ends a turn.
     silence_timeout: float = 240.0
+    # Seconds one command of the coding agent may run when it named no timeout ([agent] call_timeout); 0: not timed.
+    call_timeout: float = 600.0
     wall_clock: float = 3600.0
     judged_policy: JudgedPolicy = "advisory"
     # [gate] flaky: "fail" ends a run whose checks all pass, one of them only on a second replay, as failed.
@@ -71,6 +73,10 @@ class Attempt(BaseModel):
     agent: AgentTurn
     snapshot: str
     changed_files: list[str] = Field(default_factory=list)
+    # What this attempt's turn changed that no snapshot holds, by name (checkpoint/outside.py). The run's list is on RunOutcome.
+    outside_changes: list[str] = Field(default_factory=list)
+    # The [[app.services]] that outlived their command and ran as they were before the restart for this attempt, by name.
+    kept_services: list[str] = Field(default_factory=list)
     outcome: str
     verified: int = 0
     refuted: int = 0

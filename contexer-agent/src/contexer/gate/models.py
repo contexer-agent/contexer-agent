@@ -6,6 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from contexer.addresses import ShownAddress
 from contexer.contract.models import Contract, ContractStatus
 from contexer.observer.models import BrowserObservation
 from contexer.verification.models import CriterionResult, VerificationResult
@@ -56,8 +57,11 @@ class GateDecision(BaseModel):
     # They count as verified, and prove the app against the fixture only; each has a caveat (#265).
     stubbed: list[str] = Field(default_factory=list)
     flaky_fails: bool = False
-    # What is true of a decision without having decided it: a flaky pass. Never in `reasons`, which say why the
-    # outcome is what it is, and which the MCP server, the stop hook and a repair prompt read as what to fix.
+    # The app ran though its install failed or was not made; the sentence is in `caveats`. For the one line of a commit status.
+    install_unfinished: bool = False
+    # What is true of a decision without having decided it: a flaky pass, an install that failed. Never in `reasons`,
+    # which say why the outcome is what it is, and which the MCP server, the stop hook and a repair prompt read as
+    # what to fix.
     caveats: list[str] = Field(default_factory=list)
     # Checks of earlier contracts that passed before the run and fail now -> the attempt that broke them.
     regressions: dict[str, int] = Field(default_factory=dict)
@@ -304,7 +308,7 @@ class RunResult(BaseModel):
 
     run_id: str
     project_dir: str
-    app_url: str = ""
+    app_url: ShownAddress = ""
     started_at: str
     duration_seconds: float = 0.0
     # Gate mode requires approved contracts; ad-hoc mode (a fresh goal) does not.
@@ -330,6 +334,33 @@ class RunResult(BaseModel):
     # The browser the checks were replayed in. None: no check was replayed (the app did not start), or the
     # result was written before 0.11.
     browser: BrowserUsed | None = None
+    # The app ran though its install failed (`RunningApp.install_problem`), as a sentence; '' when it did not.
+    install_problem: str = ""
+
+    def told(self, decision: GateDecision) -> GateDecision:
+        """``decision`` with what this result knows and no verdict says, as a caveat: an install that failed (#360).
+
+        Every decision made from a result's verdicts goes through here, the ones made again later too.
+        """
+        if not self.install_problem or self.install_problem in decision.caveats:
+            return decision
+        return decision.model_copy(update={"caveats": [*decision.caveats, self.install_problem], "install_unfinished": True})
+
+    def all_passed(self) -> list[Contract]:
+        """The contracts of which every check ran in a browser and passed: nothing is said of one with no check.
+
+        A criterion a model judges is no check and does not hold a contract back. A check that passed only on its
+        second replay does where the project counts that as failed.
+        """
+        flaky = set(self.decision.flaky) if self.decision.flaky_fails else set()
+        passed: list[Contract] = []
+        for outcome in self.contracts:
+            rows = outcome.verification.criteria_results if outcome.verification is not None else []
+            held = {r.criterion_id for r in rows if r.proven and r.verdict == "verified"}
+            checks = [c.id for c in outcome.contract.criteria if c.check is not None]
+            if checks and all(cid in held and f"{outcome.contract.id}/{cid}" not in flaky for cid in checks):
+                passed.append(outcome.contract)
+        return passed
 
     def rate_limited(self) -> list[tuple[str, CriterionResult]]:
         """The checks of :meth:`not_checked` that the app's rate limit stopped (HTTP 429 during the replay) (#283)."""

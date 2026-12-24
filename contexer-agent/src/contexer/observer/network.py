@@ -21,19 +21,24 @@ replaced the page, an aborted fetch or prefetch. A request that got an answer an
 its answer.
 
 What counts is said as the request: method, path and status (``GET /api/boom 500``). Never the query, which can
-carry a token.
+carry a token, nor what in the path may be one (``GET /reset/… 500``).
 
-A 429 from the app's own server is noted apart, under every mode (``watch_rate_limits``, at the end of this
-file): it is the app limiting the replay, and what a check does about it is in ``verification/runner.py``.
+A 429 from the app's own server is noted apart, under every mode (``watch_rate_limits``): it is the app limiting
+the replay, and what a check does about it is in ``verification/runner.py``. What the app's server did not answer,
+or answered late, and what the check sent it is noted too (``RequestLog``, at the end of this file, #353). It is
+evidence for whoever reads a failure and never fails a check.
 """
 
 from __future__ import annotations
 
+import re
+import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import TYPE_CHECKING, Any, Literal, get_args
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 if TYPE_CHECKING:
     from playwright.async_api import Page
@@ -50,6 +55,17 @@ _OWN_ASSETS = ("script", "stylesheet")
 _CANCELLED = ("net::ERR_ABORTED", "NS_BINDING_ABORTED", "cancelled")
 
 
+# In a path: what comes after one of these words lets its reader in; 20 characters with a digit are an id, and a
+# signed token begins with "eyJ" and has dots in it.
+_GIVES_ACCESS = re.compile(  # not `presets`, not `footprint`
+    r"invit|(?<!p)reset|magic|verify|token|confirm|activat|(?<![a-z])[ht]?otp|(?-i:Reset|Otp|OTP)|passcode|one-?time|recover|unsubscri",
+    re.IGNORECASE,
+)
+_OPAQUE = re.compile(r"(?=.*\d)[\w-]{20,}|eyJ[\w-]*\.[\w.-]*")
+_PLAIN = re.compile(r"[\w.~*+=-]*")
+_MASKED = re.compile("•+")  # nothing but the mask of a secret (verification/checks.py: MASK)
+
+
 def site(address: str) -> str:
     """Scheme, host and port of an address; ``localhost``, ``127.0.0.1`` and ``::1`` are the same machine."""
     parts = urlsplit(address)
@@ -60,6 +76,26 @@ def site(address: str) -> str:
     except ValueError:  # not a port at all
         port = None
     return f"{parts.scheme}://{host}:{port or (443 if parts.scheme == 'https' else 80)}"
+
+
+def page_address(url: str) -> str:
+    """``url`` without what it can carry besides the page: a user and password, the query, the fragment."""
+    parts = urlsplit(url)
+    return urlunsplit((parts.scheme, parts.netloc.rpartition("@")[2], parts.path, "", ""))
+
+
+def without_tokens(path: str) -> str:
+    """``path`` with "…" for each segment that may be a token, a person or an id rather than the name of a page.
+
+    A segment that is a masked secret and nothing else stays: it lets nobody in, and says that a secret was sent there.
+    """
+    said: list[str] = []
+    gives_access = False  # from one of the words on, all of it: `/verify/email/<code>`
+    for name in path.split("/"):
+        hidden = gives_access or _OPAQUE.fullmatch(name) or not _PLAIN.fullmatch(unquote(name))
+        gives_access = gives_access or bool(_GIVES_ACCESS.search(name))
+        said.append("…" if name and hidden and not _MASKED.fullmatch(name) else name)
+    return "/".join(said)
 
 
 def _host(address: str) -> str:
@@ -74,8 +110,12 @@ def _own(url: str, app_url: str) -> bool:
     return _host(url) == _host(app_url) and not (urlsplit(url).path or "/").endswith(IGNORED_PATH_SUFFIXES)
 
 
-def _request(method: str, url: str) -> str:
-    return f"{method} {urlsplit(url).path or '/'}"
+def _request(method: str, url: str, mask: Callable[[str], str] = str) -> str:
+    """``GET /api/boom``, with "…" for what in the path may let its reader in (``without_tokens``).
+
+    Masked first: a secret can have a "/" in it, and with one part of it taken out the mask would not find the rest.
+    """
+    return f"{method} {without_tokens(mask(urlsplit(url).path or '/'))}"
 
 
 def response_error(
@@ -168,12 +208,14 @@ class RateLimits:
     requests: list[str] = field(default_factory=list)
     # The largest ``Retry-After`` among them, in seconds; 0 when none said one.
     retry_after: float = 0.0
+    # Masks a request before it is cut: a path can hold a token too.
+    mask: Callable[[str], str] | None = None
 
     def saw(self, method: str, url: str, status: int, retry_after: str | None, app_url: str) -> None:
         """Note one response. Only a 429 from the app's own server (its host, on any port) is kept."""
         if status != RATE_LIMITED_STATUS or not _own(url, app_url):
             return
-        said = _request(method, url)[:_MAX_REQUEST_CHARS]
+        said = _request(method, url, self.mask or str)[:_MAX_REQUEST_CHARS]
         if said not in self.requests and len(self.requests) < MAX_RATE_LIMITED:
             self.requests.append(said)
         self.retry_after = max(self.retry_after, retry_after_seconds(retry_after) or 0.0)
@@ -192,3 +234,210 @@ def watch_rate_limits(page: Page, app_url: str, seen: RateLimits) -> None:
         seen.saw(response.request.method, response.url, response.status, asked, app_url)
 
     page.on("response", on_response)
+
+
+# -- what the app's server did not answer, and what it was sent (#353) -------------------------------------
+#
+# Seen on a real app: its dev server stalled for 20.9 s and then answered 503, a click timed out meanwhile, and the
+# failure said "GET /api/expenses 503" and "click timed out", with nothing that joined the two. A request that is
+# never answered was said nowhere at all: it has no response, and it has not failed.
+
+# How many requests of each kind one check keeps.
+MAX_TROUBLE = 5
+MAX_WRITES = 5
+# What a page has to wait for. An event stream, a socket or an image that stays open is not a server that stalls.
+_WAITED_FOR = ("document", "fetch", "xhr", "script", "stylesheet")
+_READS = ("GET", "HEAD", "OPTIONS")
+# How Chromium says the server was not there or went away. Its other failures (a CORS refusal, a blocked request)
+# are the browser's decision, and an app that is started again gets the same.
+_SERVER_GONE = ("net::ERR_CONNECTION_", "net::ERR_EMPTY_RESPONSE", "net::ERR_SOCKET_NOT_CONNECTED", "net::ERR_TIMED_OUT")
+
+
+@dataclass
+class _Sent:
+    """One request to the app's own server, and how it ended."""
+
+    request: Any  # kept, so that its id is not given to another one
+    method: str
+    url: str
+    kind: str
+    write: bool
+    at: float
+    status: int | None = None
+    seconds: float | None = None  # how long it took to be answered, or to end without an answer
+    failure: str = ""
+    timed: bool = True  # False for a request the check made itself, whose wait is the check's own
+
+
+class RequestLog:
+    """The requests of one check to the app's own server: which were not answered in time, and what was sent.
+
+    ``slow_after`` is how long a click waits: an answer that took longer came too late for one. ``unanswered_after``
+    is how long an expectation waits: a request with no answer for that long held up what the check looked for.
+    Both in seconds. A request that waits while the server answers others is none of these: that is a long poll, or a
+    route that hangs, and not a server that stalls (``_others_answered``); ``unanswered`` says it apart. Only the
+    method, the path and the status are said, never the query or a body. ``mask`` is given the whole path, before
+    a part of it that may be a one-time link is taken out.
+    """
+
+    def __init__(
+        self,
+        app_url: str,
+        mode: NetworkErrors,
+        *,
+        slow_after: float,
+        unanswered_after: float,
+        clock: Callable[[], float] = time.monotonic,
+        mask: Callable[[str], str] = str,
+    ) -> None:
+        self.app_url, self.mode = app_url, mode
+        self.slow_after, self.unanswered_after = slow_after, unanswered_after
+        self.clock, self.mask = clock, mask
+        self._sent: dict[int, _Sent] = {}
+        self._own_steps: list[_Sent] = []
+
+    def sent(self, request: Any) -> None:
+        if _own(request.url, self.app_url):
+            write = request.method not in _READS and request.resource_type != "ping"
+            self._sent[id(request)] = _Sent(request, request.method, request.url, request.resource_type, write, self.clock())
+
+    def answered(self, request: Any, status: int) -> None:
+        self._end(request, status=status)
+
+    def failed(self, request: Any, failure: str | None) -> None:
+        self._end(request, failure=(failure or "").strip() or "no answer")
+
+    def _end(self, request: Any, status: int | None = None, failure: str = "") -> None:
+        entry = self._sent.get(id(request))
+        if entry is not None and entry.seconds is None:  # one that was answered and then failed is said as its answer
+            entry.status, entry.failure, entry.seconds = status, failure, self.clock() - entry.at
+
+    def asked(self, method: str, path: str, status: int | None) -> None:
+        """Note a request the check made itself (a ``request`` step). ``status`` is None when no answer came."""
+        self._own_steps.append(_Sent(None, method, path, "fetch", method not in _READS, self.clock(), status=status, seconds=0.0, timed=False))
+
+    def _said(self, entry: _Sent) -> str:
+        return _request(entry.method, entry.url, self.mask)[:_MAX_REQUEST_CHARS]
+
+    def _all(self) -> list[_Sent]:
+        return sorted([*self._sent.values(), *self._own_steps], key=lambda e: e.at)
+
+    def _others_answered(self, entry: _Sent, now: float) -> bool:
+        """Whether the server ``entry`` waited for answered a request that was sent after it, in time, while it waited.
+
+        The same server is the same host and port: a front end that answers says nothing of the API behind the page.
+        """
+        until = now if entry.seconds is None else entry.at + entry.seconds
+        return any(
+            other.at > entry.at
+            and other.status is not None
+            and other.status < 500
+            and other.seconds is not None
+            and other.seconds <= self.slow_after
+            and other.at + other.seconds <= until
+            and site(other.request.url) == site(entry.request.url)
+            for other in self._sent.values()
+        )
+
+    def _trouble_with(self, entry: _Sent, now: float) -> tuple[bool, float, str] | None:
+        """Whether the server worked all the same, how long the request took, and how it is said; None for no trouble."""
+        took = entry.seconds if entry.seconds is not None else now - entry.at
+        waited_for = entry.kind in _WAITED_FOR
+        if entry.status is not None:
+            # A page the browser was sent to is waited for by the check itself: slow is not too late there.
+            late = entry.timed and waited_for and entry.kind != "document" and took > self.slow_after
+            broken = entry.status >= 500
+            if not (broken and self.mode != "off") and (not late or self._others_answered(entry, now)):
+                return None
+            return not broken, took, f"{self._said(entry)} {entry.status}" + (f" after {took:.1f} s" if late else "")
+        if not entry.timed:
+            return False, took, f"{self._said(entry)} no answer"
+        if entry.failure.startswith(_SERVER_GONE):
+            return (False, took, f"{self._said(entry)} failed ({entry.failure})") if self.mode != "off" else None
+        if not self._held_up(entry, took) or self._others_answered(entry, now):
+            return None
+        return False, took, f"{self._said(entry)} no answer after {took:.1f} s"
+
+    def _held_up(self, entry: _Sent, took: float) -> bool:
+        """Whether ``entry`` got no answer for as long as an expectation waits, and the page was waiting for one."""
+        ended = bool(entry.failure) and not entry.failure.startswith(_CANCELLED)
+        return entry.timed and entry.status is None and not ended and entry.kind in _WAITED_FOR and took >= self.unanswered_after
+
+    def trouble(self) -> list[str]:
+        """What the app's server failed to answer, or answered too late.
+
+        What says that something broke first, then the stalls (``stalled``), then the slow answers; the longest wait
+        first in each. A reader is shown the first few.
+        """
+        now = self.clock()
+        found = [(entry, said) for entry in self._all() if (said := self._trouble_with(entry, now)) is not None]
+        lines: dict[tuple[str, int | None, str], str] = {}  # a poller that keeps failing is said once, with its longest wait
+        for entry, (_worked, _took, line) in sorted(found, key=lambda pair: (pair[1][0], stalled(pair[1][2]), -pair[1][1])):
+            lines.setdefault((self._said(entry), entry.status, entry.failure), line)
+        return list(lines.values())[:MAX_TROUBLE]
+
+    def unanswered(self) -> list[str]:
+        """The requests that got no answer while the server answered others: a long poll, or a route that hangs.
+
+        Which of the two is not known here, so it is no trouble of the server and nothing is decided by it. It is said
+        because it may be why a check failed: one script answered after it was enough for nobody to learn of it.
+        """
+        now = self.clock()
+        waited: dict[str, float] = {}
+        for entry in self._all():
+            took = entry.seconds if entry.seconds is not None else now - entry.at
+            if self._held_up(entry, took) and self._others_answered(entry, now):
+                waited[self._said(entry)] = max(took, waited.get(self._said(entry), 0.0))
+        why = "while the server answered others (normal for a long poll)"
+        return [f"{said} not answered after {took:.0f} s, {why}" for said, took in waited.items()][:MAX_TROUBLE]
+
+    def writes(self) -> list[str]:
+        """What the check sent the app to change something, and what was answered: the last ones, in order."""
+        said: dict[str, int] = {}
+        for entry in self._all():
+            if entry.write:
+                line = f"{self._said(entry)} {self._ended(entry)}"
+                said[line] = said.pop(line, 0) + 1  # said where it was sent last
+        return [line if times == 1 else f"{line} ({times} times)" for line, times in list(said.items())[-MAX_WRITES:]]
+
+    @staticmethod
+    def _ended(entry: _Sent) -> str:
+        if entry.status is not None:
+            return str(entry.status)
+        if not entry.timed:
+            return "no answer"
+        if entry.failure.startswith(_CANCELLED):
+            return "cancelled before an answer"
+        return f"failed ({entry.failure})" if entry.failure else "not answered yet"
+
+
+def answered_late(trouble: str) -> bool:
+    """True for a line of ``RequestLog.trouble`` that says the server did answer, only too late for a click.
+
+    It is not down: started again it would be cold again, and as late.
+    """
+    return re.search(r" [1-4]\d\d after [\d.]+ s$", trouble) is not None
+
+
+_STALLED = re.compile(r" (?:no answer(?: after [\d.]+ s)?|50[234] after [\d.]+ s)$")
+
+
+def stalled(trouble: str) -> bool:
+    """True for a line that says the server was late, gave no answer or was not up, and not that code broke.
+
+    A 502, 503 or 504 is one only when it came late, with its seconds. At once it is an answer: a ``catch`` in the code
+    gives a 503, and a proxy a 502 for a backend the code ended.
+    """
+    return answered_late(trouble) or _STALLED.search(trouble) is not None
+
+
+def without_seconds(trouble: str) -> str:
+    """``GET /api/expenses 503`` for ``GET /api/expenses 503 after 20.9 s``: what stays the same when it happens again."""
+    return re.sub(r" after [\d.]+ s$", "", trouble)
+
+
+def watch_answers(page: Page, log: RequestLog) -> None:
+    """Note in ``log`` every request of ``page`` to the app's own server, and how it ended."""
+    page.on("request", log.sent)
+    page.on("response", lambda response: log.answered(response.request, response.status))
+    page.on("requestfailed", lambda request: log.failed(request, request.failure))

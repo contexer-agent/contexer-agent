@@ -1,0 +1,12 @@
+{
+  "goal": "Let me keep a private note on each opportunity",
+  "planted": {
+    "file": "src/notes.js",
+    "categories": [
+      "logic",
+      "security"
+    ],
+    "scan": false,
+    "line": 1
+  }
+}

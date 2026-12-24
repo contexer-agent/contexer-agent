@@ -494,7 +494,7 @@ def test_the_issue_action_keeps_one_job_only_when_asked_and_says_what_that_expos
 def test_the_issue_jobs_keep_a_browser_of_their_own_saved_before_anything_of_the_project_runs() -> None:
     """A build job that saved under the gate's key could hand every later gate run a browser the agent replaced."""
     gate, issue = _action(), _action("issue")
-    gate_cache = next(step for step in gate["runs"]["steps"] if str(step.get("uses", "")).startswith("actions/cache@"))
+    gate_cache = next(step for step in gate["runs"]["steps"] if str(step.get("uses", "")).startswith("actions/cache/restore@"))
     assert "restore-keys" not in gate_cache["with"]  # the gate restores its own key and no other
     steps = issue["runs"]["steps"]
     uses = [str(step.get("uses", "")).split("@")[0] for step in steps]

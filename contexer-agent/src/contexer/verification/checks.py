@@ -16,12 +16,17 @@ from __future__ import annotations
 import json
 import math
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Coroutine, Iterable, Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime
-from typing import Any, Literal
+from functools import lru_cache, wraps
+from typing import Any, Literal, ParamSpec, TypeVar, cast
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
+from contexer.observer.network import answered_late, stalled
+from contexer.verification.under import ITEM_ROLES
 from contexer.verification.uploads import upload_value
 
 # Roles accepted by Playwright's ``get_by_role``.
@@ -76,6 +81,9 @@ class Locator(BaseModel):
     ``within`` is another locator, one level deep: the one element this one is looked for in (#308). A key
     this model does not have is refused, by name. It used to be ignored, and a target says which element is
     meant: a draft that scoped every click to its card was approved, and replayed, without the scope.
+
+    ``under`` belongs to a ``within`` that names one item of a list: the heading the item is under, for a page that
+    has an item of that name in two lists (#350; ``under.py``).
     """
 
     model_config = ConfigDict(extra="ignore", coerce_numbers_to_str=True)
@@ -92,6 +100,7 @@ class Locator(BaseModel):
     test_id: str | None = None
     css: str | None = None
     within: Locator | None = None
+    under: str | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -122,6 +131,10 @@ class Locator(BaseModel):
             raise ValueError(f"unknown ARIA role '{self.role}'")
         if self.within is not None and self.within.within is not None:
             raise ValueError("'within' is one level deep: the element a target is inside has no 'within' of its own")
+        if self.under is not None:
+            self.under = " ".join(self.under.split())
+            if not (self.under and self.name and self.role in ITEM_ROLES):
+                raise ValueError(f"'under' takes the text of a heading, beside the 'name' of one item: a {', '.join(ITEM_ROLES)}")
         return self
 
     def describe(self) -> str:
@@ -133,7 +146,8 @@ class Locator(BaseModel):
     def alone(self) -> str:
         """What is looked for, without where."""
         if self.role:
-            return f'{self.role} "{self.name}"' if self.name else f"any {self.role}"
+            under = f' under "{self.under}"' if self.under else ""
+            return f'{self.role} "{self.name}"{under}' if self.name else f"any {self.role}"
         if self.text:
             return f'text "{self.text}"'
         if self.label:
@@ -143,6 +157,15 @@ class Locator(BaseModel):
         if self.test_id:
             return f'[data-testid="{self.test_id}"]'
         return f"css `{self.css}`"
+
+    def bare(self) -> Locator:
+        """The same item wherever it is on the page: without its ``under``."""
+        return self.model_copy(update={"under": None})
+
+    def refuse_under(self) -> None:
+        """A target is not ``under`` a heading itself: that says which item a target is inside."""
+        if self.under is not None:
+            raise ValueError("'under' says which item a target is inside: it goes in the 'within' of the target")
 
 
 StepAction = Literal[
@@ -204,6 +227,8 @@ class Step(BaseModel):
     def _validate_shape(self) -> Step:
         if self.action in _TARGET_REQUIRED and self.target is None:
             raise ValueError(f"'{self.action}' needs a target")
+        if self.target is not None:
+            self.target.refuse_under()
         if self.action in _VALUE_REQUIRED and self.value is None:
             raise ValueError(f"'{self.action}' needs a value")
         if self.action == "wait":
@@ -321,6 +346,8 @@ class Expectation(BaseModel):
         if self.kind in _NEEDS_TARGET and self.target is None:
             raise ValueError(f"'{self.kind}' expectation needs a target")
         self._one_place_for_within()
+        if self.target is not None:
+            self.target.refuse_under()
         if self.kind == "attribute" and not self.attribute:
             raise ValueError("'attribute' expectation needs an attribute name")
         if self.kind == "css" and not self.css_property:
@@ -437,6 +464,61 @@ class Expectation(BaseModel):
         return " and ".join(parts)
 
 
+_P = ParamSpec("_P")
+_T = TypeVar("_T")
+
+# The secrets known to whatever is under way: a replay (`runner.py`), an agent's work (`crew/base.py`), a whole run
+# (`graph/engine.py`). Each adds the list it has, and the lists are read when a text is masked, because a password
+# typed later joins one.
+_KNOWN_SECRETS: ContextVar[tuple[Sequence[str], ...]] = ContextVar("known_secrets", default=())
+
+
+def masked_first(text: str) -> str:
+    """``text`` with every secret masked, for code that is about to cut it.
+
+    A result, a prompt and a log line are masked when they are finished, and by then a secret that began before the
+    cut is no longer whole: its first characters matched nothing and were shown. Whatever cuts a text from a
+    page, a file or a program's output calls this before it does. The keys and tokens in the environment and
+    key-shaped text are masked always; the other secrets are those of every ``masking`` this runs inside.
+    """
+    return mask_here()(text)
+
+
+def mask_here() -> Callable[[str], str]:
+    """``masked_first`` as it is here, for code that runs elsewhere: an event of the page has no context of ours."""
+    known = _KNOWN_SECRETS.get()
+
+    def mask(text: str) -> str:
+        from contexer.crew.transcript import Masker  # the masker is a helper used from below (decision 0004)
+
+        # All the values at once, the longest first: one after the other, a value that is the start of another
+        # one would leave the rest of that one behind.
+        return Masker([value for values in known for value in values]).text(text)
+
+    return mask
+
+
+@contextmanager
+def masking(secrets: Sequence[str]) -> Iterator[None]:
+    """``masked_first`` masks ``secrets`` too inside this block, with what it masks around it."""
+    before = _KNOWN_SECRETS.set((*_KNOWN_SECRETS.get(), secrets))
+    try:
+        yield
+    finally:
+        _KNOWN_SECRETS.reset(before)
+
+
+def knows_secrets(agent: Callable[_P, Coroutine[Any, Any, _T]]) -> Callable[_P, Coroutine[Any, Any, _T]]:
+    """An agent's function that is given ``secrets=``: they are masked while it writes its task too, before it runs."""
+
+    @wraps(agent)
+    async def run(*args: _P.args, **kwargs: _P.kwargs) -> _T:
+        with masking(cast("Sequence[str]", kwargs.get("secrets") or ())):
+            return await agent(*args, **kwargs)
+
+    return run
+
+
 # How much of one item's text an `order` or a `count` with `within` shows in what it saw.
 MAX_ITEM_SHOWN = 80
 _NUMBER = re.compile(r"[-\u2212]?\d[\d,]*(?:\.\d+)?|[-\u2212]?\.\d+")
@@ -486,9 +568,42 @@ def whole_words(name: str) -> re.Pattern[str]:
     return re.compile(f"{before}{body}{after}", re.IGNORECASE)
 
 
+def _folded(text: str) -> str:
+    return " ".join(text.split()).casefold()
+
+
+def holds(target: Locator, said: str) -> bool:
+    """Whether an element that says ``said`` is found by ``target``: a role's name as whole words, a text as any part, whatever the case.
+
+    The rule ``runner.py: _locate`` gives the browser, for code that reads a check with no page (#321). A target
+    with neither a text nor a name holds nothing: it is not found by what an element says.
+    """
+    if target.role:
+        return bool(target.name) and whole_words(target.name or "").search(said) is not None
+    text = " ".join((target.text or "").split()).lower()
+    return bool(text) and text in " ".join(said.split()).lower()
+
+
+def only_by_name(target: Locator, said: str, item: str, typed: Sequence[str]) -> bool:
+    """Whether an element that says ``said`` holds what ``target`` looks for only in the name ``typed`` gave its item (#321).
+
+    It has to show all of a text the check typed for the item, as it was typed: "Delete star-two gamma" is a button
+    "Star" only by the name "star-two gamma". "☆ Star" in the item "Star the report" shares a word with the name and
+    is the app's own, and so is an element that says the target and nothing else. Of texts inside one another the
+    longest is the name; the word that is looked for, typed alone, is no name.
+    """
+    wanted, flat = _folded(target.name or target.text or ""), " ".join(said.split())
+    name = _folded(item)
+    values = [value for value in (" ".join(v.split()) for v in typed) if _folded(value) != wanted and _folded(value) in name and holds(target, value)]
+    whole = [value for value in values if not any(value != other and _folded(value) in _folded(other) for other in values)]
+    if not holds(target, said) or target.role and _folded(said).startswith(f"{wanted} "):
+        return False  # "Star report" on a button is "Star" and what it stars, as much as the item's name
+    return any((rest := re.sub(rf"(?<![\w-]){re.escape(value)}(?![\w-])", " ", flat)) != flat and not holds(target, rest) for value in whole)
+
+
 def show_item(text: str) -> str:
     """One item's text as evidence shows it: on one line, in quotes, cut at ``MAX_ITEM_SHOWN`` characters."""
-    flat = " ".join(text.split())
+    flat = " ".join(masked_first(text).split())
     return f'"{flat[:MAX_ITEM_SHOWN].rstrip()}…"' if len(flat) > MAX_ITEM_SHOWN else f'"{flat}"'
 
 
@@ -674,11 +789,43 @@ MASK = "••••••"
 _MIN_REDACTED_LENGTH = 3
 
 
+# A page can show a value in two blocks, or with a character in it that shows nothing, and the text read from it then
+# has that between its characters. A value this long is found all the same; a shorter one could be other words.
+_MIN_SPREAD_LENGTH = 8
+_SHOWS_NOTHING = r"[\s\x00-\x1f\x7f\u00ad\u034f\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufe00-\ufe0f\ufeff]"
+
+
+@lru_cache(maxsize=256)
+def _spread(value: str) -> re.Pattern[str] | None:
+    """``value`` with white space and characters that show nothing allowed inside it; None when it is short."""
+    seen = re.sub(_SHOWS_NOTHING, "", value)
+    return re.compile(f"{_SHOWS_NOTHING}*".join(map(re.escape, seen))) if len(seen) >= _MIN_SPREAD_LENGTH else None
+
+
 def redact(text: str, values: list[str]) -> str:
-    """Replace every occurrence of a sensitive value with :data:`MASK`."""
+    """Replace every occurrence of a sensitive value with :data:`MASK`, also as an address writes it.
+
+    A form sent as GET puts what was typed in the query: ``p@ss w0rd!`` as ``p%40ss+w0rd%21`` (#337). An address
+    inside an address is escaped again: ``p%2540ss``.
+    """
     for value in sorted({v for v in values if len(v) >= _MIN_REDACTED_LENGTH}, key=len, reverse=True):
-        text = text.replace(value, MASK)
+        text = re.sub(_as_written(value), MASK, text)
+        spread = _spread(value)
+        if spread is not None:
+            text = spread.sub(MASK, text)
     return text
+
+
+def _as_written(value: str) -> str:
+    """A pattern for ``value`` as it is, or with any of its characters escaped the way an address escapes them."""
+    return "".join(_character(c) for c in value)
+
+
+def _character(c: str) -> str:
+    if c.isascii() and (c.isalnum() or c in "-._"):  # what no encoder escapes
+        return re.escape(c)
+    escaped = "".join(f"%(?:25)*{byte:02X}" for byte in c.encode("utf-8", "surrogatepass"))
+    return f"(?:{re.escape(c)}|(?i:{escaped}){'|[+]|(?i:%(?:25)*2B)' if c == ' ' else ''})"
 
 
 # Seconds an `expect:` is retried before it counts as not met (`CheckRunner.expect_timeout`), and what every
@@ -722,15 +869,34 @@ def _and(names: list[str]) -> str:
     return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
 
 
+# How much of the other failure of a check that failed twice is quoted beside its result (#353).
+_MAX_OTHER_CHARS = 240
+
+
 class ExpectationOutcome(BaseModel):
     """What the browser observed for one expectation."""
 
     description: str
     passed: bool
     actual: str = ""
+    # It failed, and only because what the item is called holds the text that is looked for: without the elements
+    # that show the item's own name it holds. The check's data is the cause and not the app's code (#321).
+    by_own_name: bool = False
     # A failed "it is gone" only: all that keeps it from holding is an older element with a longer name, and the check
     # may be about another one, which is gone (runner.py: _held_before, #346). Such a check is doubted (crew/checkfacts.py).
     held_before: bool = False
+    # A failed one only: its item is named ``under`` a heading the page has, and the page does not tell which item that
+    # is (runner.py: _not_told, #350). Such a check is doubted too: the page may be right.
+    not_told: bool = False
+
+
+class TwoNames(BaseModel):
+    """A control a check used whose label holds words its visible text does not. Both are text from the page."""
+
+    label: str
+    shown: str
+    # `shown` with a space between the pieces of its markup, where that differs: "Inbox 3" for `Inbox<b>3</b>`.
+    spaced: str = ""
 
 
 class CheckResult(BaseModel):
@@ -759,6 +925,10 @@ class CheckResult(BaseModel):
     # "api.example.com answered from tests/fixtures/search.json". A check with one is weaker proof: it shows the
     # app against the fixture, not against the live service, and every reader of the result is told (#265).
     stubbed: list[str] = Field(default_factory=list)
+    # The controls the check used that a person reads under other words than their label's (#323):
+    # `<button aria-label="Unpin">Release</button>`. A check passes on either. No verdict reads this; the lines a
+    # person reads are made from it and the goal (verification/shown_name.py). Short, one line each, masked.
+    two_names: list[TwoNames] = Field(default_factory=list)
     duration_seconds: float = 0.0
     # Evidence files, when the runner was given an artifacts directory.
     screenshot: str | None = None
@@ -769,8 +939,10 @@ class CheckResult(BaseModel):
     # gate's decision lists it with a reason, which the job summary and the commit status carry. The previews
     # of a draft before it is approved (`contract draft`, an issue's checks) count it among those that pass.
     flaky: bool = False
-    # What the first replay saw, when ``flaky``.
+    # What the first replay saw, when ``flaky``, and how it came to pass when that was not on the second replay:
+    # "failed twice, then passed after a restart of the app" (graph/replays.py).
     first_failure: str = ""
+    flaky_how: str = ""
     # A failed check only: the app moved the browser off the page the check opened before the check
     # did anything there ("from /app to /login"), and what that usually means for this project.
     redirect: str = ""
@@ -780,6 +952,11 @@ class CheckResult(BaseModel):
     # page does have (verification/near.py, #257). `near` is text from the page: short, one line, masked.
     missing_target: str = ""
     near: str = ""
+    # As `ExpectationOutcome.not_told`, for the step that could not act.
+    not_told: bool = False
+    # The item, named with the heading it is ``under``, that a step was refused for; `near` then says why (#350). Not
+    # `missing_target`: a step with that goes back to the drafting model (gate/redraft.py), which would guess again.
+    refused_item: str = ""
     # The requests of this replay that the app's own server answered 429, as "GET /auth/me" (at most
     # observer/network.py: MAX_RATE_LIMITED), and the longest Retry-After it gave, in seconds (#283). A check
     # that failed with one is `limited`: the app's rate limit stopped the replay, and nothing was proven.
@@ -812,6 +989,121 @@ class CheckResult(BaseModel):
     # how, in the words of `stopped_how`. Everything else here is the first replay's: the check ran and failed
     # once, so it is failed, never "could not be checked" and never flaky (#295).
     second_replay_stopped: str = ""
+    # How far this replay got: 0 when the app's page did not open or the check could not start, n when it ended
+    # at step n (1 for the first), one more than its steps when it carried out all of them and ended before the
+    # expectations were looked at (a dialog that never opened), two more when every expectation was looked at.
+    got_to: int = 0
+    # What the app's own server did not answer, answered too late for a click, or answered 5xx, as
+    # "GET /api/expenses 503 after 20.9 s", and what the check sent it to change something, as
+    # "POST /api/loans 200" (observer/network.py: RequestLog; a few of each, no query, no body). Kept for a check
+    # that passed too. Evidence only: neither fails a check, and neither is in what two attempts are compared by.
+    server_trouble: list[str] = Field(default_factory=list)
+    writes: list[str] = Field(default_factory=list)
+    # The requests that got no answer while the server answered others, as "GET /api/loans not answered after 14 s,
+    # while the server answered others (normal for a long poll)", or why the check failed. Told, and nothing is
+    # decided by it.
+    unanswered: list[str] = Field(default_factory=list)
+    # A failed check only: what another replay of it on the same files ended with, when that was something else,
+    # as "failed differently: ...". `reached` says which of the two is the result (#353). `failed_twice`: a second
+    # replay was made and failed too, for the same reason or for another. `other_stalled`: all that other replay
+    # had to show was a server that stalled.
+    other_replay: str = ""
+    failed_twice: bool = False
+    other_stalled: bool = False
+
+    def server_failed(self) -> bool:
+        """Whether the app's server answered 5xx, gave no answer or was gone; an answer that only came late is none of these."""
+        return any(not answered_late(said) for said in self.server_trouble)
+
+    def reached(self) -> tuple[int, bool, bool, int]:
+        """How far a replay that failed got, to compare two of one check: the larger is the result (#353).
+
+        First ``got_to``. Then, at one step, a target that was found and did nothing before a target that was not
+        found: the first was seen, the second is no proof of anything. Then a replay whose server answered before one
+        whose server failed, and only then how many expectations held: "is hidden" holds on an error page too. The
+        rule never hides a failure: both replays failed, and the other one is quoted beside the result.
+        """
+        return self.got_to, not self.failed_step, not self.server_failed(), sum(o.passed for o in self.outcomes)
+
+    def failed_on(self) -> tuple[str, tuple[tuple[str, str], ...], str]:
+        """What this failure is about, to tell two apart: the step, the expectations that did not hold, the exception."""
+        failed = tuple((o.description, o.actual) for o in self.outcomes if not o.passed)
+        return self.failed_step or "", failed, self.page_errors[0] if self.page_errors else ""
+
+    def only_stalled(self) -> bool:
+        """Whether the app's server was late, silent or not up while this ran, and no request says that anything broke.
+
+        ``unanswered`` is not asked: an app that polls has one open in every replay, a stalled one too.
+        """
+        lines = [*self.server_trouble, *self._other_errors()]
+        return bool(lines) and all(stalled(line) for line in lines)
+
+    def in_doubt(self) -> str:
+        """Why this failure may be the check's own and the page right, as the runner saw it; '' for any other failure.
+
+        No coding turn is spent on such a failure (``crew/checkfacts.py: suspected``). The text holds nothing of the page.
+        """
+        failed = [o for o in self.outcomes if not o.passed]
+        if self.not_told or any(o.not_told for o in failed):
+            return "the page does not tell which item the check means"
+        if failed and not self.failed_step and all(o.held_before for o in failed):
+            return "what still holds a name it expects to be gone was there before its steps"
+        return ""
+
+    def quote(self, said: str) -> None:
+        """Say what another replay came to (``other_replay``), after what is quoted already."""
+        if said not in self.other_replay:
+            self.other_replay = f"{self.other_replay}. Another {said}" if self.other_replay else said
+
+    def beside(self, other: CheckResult) -> None:
+        """Quote ``other``, another replay of this check that failed too, when it failed for another reason.
+
+        The same words can have another reason: "not found" is what a page shows after a 500, and with nothing to show.
+        What a doubted replay saw (``in_doubt``) is not quoted: a coding agent that is told of it changes a page that may
+        be right (#346).
+        """
+        if self.passed or other.passed or other.limited:
+            return
+        self.failed_twice = True
+        if other.failed_on() == self.failed_on():
+            mine = self.request_lines()
+            broke = [line for line in other.server_trouble if not stalled(line) and line not in mine]
+            if broke:
+                self.other_stalled = False
+                self.quote(f"failed the same way, with {', '.join(broke[:2])}")
+            return
+        doubt = other.in_doubt()
+        said = " ".join((f"{other._what_happened()}; {other.near}" if other.near else other._what_happened()).split())
+        said = said if len(said) <= _MAX_OTHER_CHARS else said[:_MAX_OTHER_CHARS].rstrip() + "..."
+        requests = [*other.server_trouble, *other.unanswered][:2]
+        self.other_stalled = other.only_stalled() and (self.other_stalled or not self.other_replay)
+        how = f"failed in a way only a person can judge: {doubt}" if doubt else f"failed differently: {said}"
+        self.quote(how + (f" ({', '.join(requests)})" if requests else ""))
+
+    def takes_over(self, was: CheckResult) -> None:
+        """Be the result in place of ``was``, an earlier failure of this check on the same files, and quote it.
+
+        A page that crashes while nothing is stored fails otherwise once a row is there, and the crash is still in the
+        code. What was only a stall is left out: it says nothing of the code, and a coding agent that is told of it
+        repairs the stall (#353). The same goes for what ``was`` quoted itself.
+        """
+        held = "" if was.other_stalled else was.other_replay
+        self.failed_twice = True
+        if not was.only_stalled():
+            self.beside(was)
+        if held:
+            self.quote(held)
+
+    def other_line(self) -> str:
+        """For a failure whose other replay ended differently, one line that says how; '' for any other check."""
+        return f"Its other replay {self.other_replay}" if self.other_replay and not self.passed else ""
+
+    def request_lines(self) -> list[str]:
+        """The requests behind a failure, each said once: what the server did, what it left open, the others that count as errors."""
+        return [*self.server_trouble, *self.unanswered, *self._other_errors()]
+
+    def _other_errors(self) -> list[str]:
+        return [e for e in self.network_errors if not any(t == e or t.startswith(f"{e} ") for t in self.server_trouble)]
 
     @property
     def limited(self) -> bool:
@@ -909,7 +1201,7 @@ class CheckResult(BaseModel):
         if self.passed and self.limit_line():
             return f"{self._what_happened()} ({self.limit_line()})"
         happened = self._what_happened() if self.passed or not self.near else f"{self._what_happened()}; {self.near}"
-        once = f". {self.once_line()}" if self.once_line() else ""
+        once = "".join(f". {line}" for line in (self.once_line(), self.other_line()) if line)
         if self.passed or not self.redirect:
             return happened + once
         told = f"{happened} (the app sent the browser {self.redirect} before the check did anything there"
@@ -925,7 +1217,7 @@ class CheckResult(BaseModel):
             if self.stubbed:
                 proven += f" (with stubbed responses, not the live service: {', '.join(self.stubbed)})"
             if self.flaky:
-                return f"{proven} (flaky: the first replay failed, the second passed. First: {self.first_failure})"
+                return f"{proven} (flaky: {self.flaky_how or 'the first replay failed, the second passed'}. First: {self.first_failure})"
             return proven
         failed = [o for o in self.outcomes if not o.passed]
         return "; ".join(f"expected {o.description}, got {o.actual}" for o in failed)
@@ -944,7 +1236,7 @@ class CheckResult(BaseModel):
         if not self.flaky:
             return ""
         first = " ".join(self.first_failure.split()) or "not recorded"
-        return f"It failed once and then passed on the same code. First failure: {first}"
+        return f"It {self.flaky_how or 'failed once and then passed'} on the same code. First failure: {first}"
 
     def redacted(self, values: list[str]) -> CheckResult:
         """A copy with sensitive values (expanded ``${NAME}`` secrets) masked in every text field."""
@@ -965,10 +1257,16 @@ class CheckResult(BaseModel):
                 "dialogs": [mask(d) for d in self.dialogs],
                 "redirect": mask(self.redirect),
                 "missing_target": mask(self.missing_target),
+                "refused_item": mask(self.refused_item),
                 "rate_limited": [mask(r) for r in self.rate_limited],
                 "signed_out": mask(self.signed_out),
                 "second_replay_stopped": mask(self.second_replay_stopped),
+                "server_trouble": [mask(r) for r in self.server_trouble],
+                "writes": [mask(w) for w in self.writes],
+                "unanswered": [mask(r) for r in self.unanswered],
+                "other_replay": mask(self.other_replay),
                 "near": mask(self.near),
+                "two_names": [TwoNames(label=mask(t.label), shown=mask(t.shown), spaced=mask(t.spaced)) for t in self.two_names],
                 "outcomes": [
                     o.model_copy(update={"actual": mask(o.actual), "description": mask(o.description)}) for o in self.outcomes
                 ],
@@ -987,13 +1285,17 @@ class CheckResult(BaseModel):
             lines.append(f"  could not perform {self.failed_step}")
         if self.near:
             lines.append(f"  {self.near}")
-        if self.ui_at_failure:
-            lines.append("  the page offered instead:")
-            lines.extend(f"    {line}" for line in self.ui_at_failure.splitlines()[:20])
         for o in self.outcomes:
             if not o.passed:
                 lines.append(f"  expected: {o.description}")
                 lines.append(f"  actual:   {o.actual}")
+        if self.other_line():
+            lines.append(f"  {self.other_line()}")
+        shown = [o.actual for o in self.outcomes if not o.passed]  # `no_errors` names the requests it counted itself
+        asked = [*self.server_trouble[:3], *self.unanswered[:2]]
+        lines.extend(f"  request: {said}" for said in asked if not any(said in actual for actual in shown))
+        if self.writes:
+            lines.append(f"  sent to the app: {', '.join(self.writes)}")
         for err in self.page_errors[:3]:
             lines.append(f"  uncaught exception: {err}")
         if self.uploads:
@@ -1010,6 +1312,10 @@ class CheckResult(BaseModel):
         if self.once_line():
             lines.append(f"  {self.once_line()}")
         lines.extend(self.dialog_lines())
+        if self.ui_at_failure:
+            # Last: it is long, and `contexer verify` prints the first lines of this report.
+            lines.append("  the page offered instead:")
+            lines.extend(f"    {line}" for line in self.ui_at_failure.splitlines()[:20])
         return "\n".join(lines)
 
     def dialog_lines(self) -> list[str]:

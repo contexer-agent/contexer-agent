@@ -11,7 +11,7 @@
 | [Developer guide](../README.md) | Setup, every command, `contexer.toml`, tests |
 | [Changelog](../CHANGELOG.md) | What changed in each release |
 
-## How it works today (0.9)
+## How it works today
 
 | Document | Covers |
 | --- | --- |

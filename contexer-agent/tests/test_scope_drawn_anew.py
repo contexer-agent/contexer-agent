@@ -121,7 +121,9 @@ def items(*said: str, row: str = "<li>{said} {button}</li>") -> str:
 
 
 def after_the_first_look(monkeypatch: pytest.MonkeyPatch, page: Any, script: str) -> None:
-    """``script`` runs in the page as soon as something was looked up in it once, however slow the computer is."""
+    """``script`` runs in the page as soon as something was looked up in it once, however slow the computer is.
+
+    ``page`` is None for the page a whole check opens."""
     looked = runner_module._within
     looks = 0
 
@@ -130,7 +132,7 @@ def after_the_first_look(monkeypatch: pytest.MonkeyPatch, page: Any, script: str
         looks += 1
         seen = await looked(*args, **kwargs)
         if looks == 1:
-            await page.evaluate(script)
+            await (page or args[0]).evaluate(script)
         return seen
 
     monkeypatch.setattr(runner_module, "_within", within)
@@ -615,6 +617,92 @@ async def test_of_two_rows_the_one_that_is_drawn_first_is_not_taken(runner: Chec
     await later(page, 300, "row.append(second)")
     exc, _took = await failed(runner, page, step("click", EDIT))
     assert await did(page) == [] and isinstance(exc, ScopeNotOne) and not exc.missing
+
+
+# -- an item under a heading (#350) --------------------------------------------------------------------
+
+UNDER = {"role": "listitem", "name": "Milk", "under": "To buy"}
+DONE = {"role": "button", "name": "Edit", "within": UNDER}
+
+
+def two_lists(bought: str, to_buy: str) -> str:
+    return f"<section><h2>Bought</h2><ul>{bought}</ul></section><section><h2>To buy</h2><ul id=buy>{to_buy}</ul></section>"
+
+
+async def test_an_item_under_a_heading_is_found_again_when_it_is_drawn_anew(runner: CheckRunner, page: Any) -> None:
+    """The form stands in the item while the app saves. The item of that name in the other list is never taken."""
+    await page.evaluate("(drawn) => { list.innerHTML = drawn; }", two_lists(items("Milk"), "<li>Milk <input></li>"))
+    await later(page, 300, "document.getElementById('buy').innerHTML = `<li>Milk <button onclick=\"did.push('to buy')\">Edit</button></li>`")
+    await runner.perform(page, step("click", DONE), "http://127.0.0.1")
+    assert await did(page) == ["to buy"]
+
+
+async def test_the_same_words_twice_in_the_other_list_do_not_keep_a_step_from_the_item(runner: CheckRunner, page: Any) -> None:
+    """They are two rows of one list that the name fits, and not of the list the check names."""
+    await page.evaluate("(drawn) => { list.innerHTML = drawn; }", two_lists(items("Milk", "Milk"), items("Milk")))
+    await runner.perform(page, step("click", DONE), "http://127.0.0.1")
+    assert await did(page) == ["Milk"]
+
+
+@pytest.mark.parametrize("beside", ["Milk shake", "Milk"])
+async def test_the_item_that_is_left_under_the_heading_is_not_taken_for_the_one_that_went(
+    runner: CheckRunner, page: Any, monkeypatch: pytest.MonkeyPatch, beside: str
+) -> None:
+    await page.evaluate("(drawn) => { list.innerHTML = drawn; }", two_lists("", items("Milk", beside)))
+    after_the_first_look(monkeypatch, page, "document.querySelector('#buy li').remove()")
+    exc, _took = await failed(runner, page, step("click", DONE))
+    assert await did(page) == [] and isinstance(exc, ScopeNotOne) and exc.missing is (beside != "Milk")
+
+
+async def test_one_that_is_left_of_two_under_the_heading_is_a_check_in_doubt(
+    tmp_path: Path, runner: CheckRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The check never said which of the two it means, so no repair is asked for, whatever the page shows by then."""
+    (tmp_path / "index.html").write_text(HEAD + two_lists("", items("Milk", "Milk")) + "</body></html>", encoding="utf-8")
+    after_the_first_look(monkeypatch, None, "document.querySelector('#buy li').remove()")
+    check = Check.model_validate({"steps": [{"action": "click", "target": DONE}], "expect": [{"kind": "visible", "target": {"text": "To buy"}}]})
+    with StaticAppServer(tmp_path) as server:
+        [result] = await runner.run(server.url, [("left", check)])
+    assert not result.passed and result.not_told and result.refused_item
+
+
+async def test_a_first_value_in_an_item_under_a_heading_is_waited_for(runner: CheckRunner, page: Any) -> None:
+    await page.evaluate("(drawn) => { list.innerHTML = drawn; }", two_lists("", ""))
+    await later(page, 300, "document.getElementById('buy').innerHTML = '<li>Milk <b data-testid=left>2 l</b></li>'")
+    changed = Expectation.model_validate({"kind": "text", "target": {"test_id": "left", "within": UNDER}, "changed": True})
+    assert await runner._read_or_none(page, changed) == "2 l"
+
+
+# -- what main reads and waits for beside a step ----------------------------------------------------------
+
+
+async def test_a_control_in_a_row_says_under_which_other_words_a_person_reads_it(tmp_path: Path, runner: CheckRunner) -> None:
+    """A step inside an element is read for that like any other (shown_name.py)."""
+    (tmp_path / "index.html").write_text(HEAD + "<div>Car loan <button aria-label='Edit loan'>Change</button></div></body></html>", encoding="utf-8")
+    click = {"action": "click", "target": {"role": "button", "name": "Edit loan", "within": CAR}}
+    check = Check.model_validate({"steps": [click], "expect": [{"kind": "visible", "target": {"text": "Car loan"}}]})
+    with StaticAppServer(tmp_path) as server:
+        [result] = await runner.run(server.url, [("named", check)])
+    assert result.passed and [(two.label, two.shown) for two in result.two_names] == [("Edit loan", "Change")]
+
+
+@pytest.mark.parametrize("cold", [True, False])
+@pytest.mark.parametrize("action", ["click", "press"])
+async def test_a_step_in_a_row_does_not_wait_for_the_page_of_a_cold_server(
+    runner: CheckRunner, page: Any, monkeypatch: pytest.MonkeyPatch, action: str, cold: bool
+) -> None:
+    told: list[bool] = []
+    act = runner_module._act
+
+    async def acts(*args: Any, **options: Any) -> None:
+        told.append(options["cold"])
+        await act(*args, **options)
+
+    monkeypatch.setattr(runner_module, "_act", acts)
+    runner.cold = cold
+    await page.evaluate(f'draw("{BUTTON}")')
+    await runner.perform(page, step(action, EDIT, "Enter" if action == "press" else None), "http://127.0.0.1")
+    assert told == [cold] and await did(page) == ["click"]
 
 
 # -- what an expectation reads ----------------------------------------------------------------------
