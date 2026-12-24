@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-## 0.11.1 — 2026-12-24
+## 0.11.1 — 2026-12-25
 
 **If you use the merge gate, replace its workflow file:** move `.github/workflows/contexer.yml` away and run
 `contexer init --ci` again. The old file keeps working and is only partly protected: a pull request's code runs in

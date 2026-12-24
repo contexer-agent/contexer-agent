@@ -6,7 +6,7 @@ tested, and where it is weak. Read parts 1 to 4 to use it. Read parts 5 to 9
 to understand or change it. Part 10 is a checklist for a friend who is
 trying it for you.
 
-For version 0.11.1 (2026-12-24) and the fixes on `main` since, listed
+For version 0.11.1 (2026-12-25) and the fixes on `main` since, listed
 under "Unreleased" in the [changelog](../CHANGELOG.md). Every
 claim about what was measured links to where the number comes from. Where
 something has not been tried, it says so.
