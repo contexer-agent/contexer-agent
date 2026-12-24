@@ -98,6 +98,17 @@ SIGN_IN_EXPECT_SECONDS = 20.0
 # A sign-in that is tried again (gate/session.py: SIGN_IN_TRIES) first waits this long, at most, for the page
 # to go quiet: no request under way, as after a dev server has compiled the page it just restarted for (#286).
 SIGN_IN_QUIET_SECONDS = 10.0
+# Seconds between two looks at a sign-in page a dev server is still compiling (`_first_page`).
+_FIRST_PAGE_POLL = 0.2
+# Whether a page shows anything yet: a text, or something a person could see or use.
+_SHOWS_SCRIPT = """
+() => {
+  const body = document.body;
+  if (!body) return false;
+  if ((body.innerText || "").trim()) return true;
+  return [...body.querySelectorAll("input,button,select,textarea,img,svg,canvas")].some((el) => el.getClientRects().length > 0);
+}
+"""
 # A check that failed while the app answered 429 is replayed once more, alone, after the Retry-After the app
 # gave (#283). With no Retry-After it waits this default, in seconds. The wait is what the app asked for or
 # none at all (#293): `limit_wait`, and verification/checks.py for what one check and one replay wait at most.
@@ -704,6 +715,7 @@ class CheckRunner:
         screenshot: Path | None = None,
         timeout_scale: float = 1.0,
         quiet_first: bool = False,
+        first_load: float = 0.0,
     ) -> dict[str, Any]:
         """Run the login flow once and return the signed-in browser state.
 
@@ -714,6 +726,8 @@ class CheckRunner:
 
         ``timeout_scale`` stretches every wait, and ``quiet_first`` waits for the page to go quiet before the
         first step (at most ``SIGN_IN_QUIET_SECONDS``): for a sign-in that is tried again (#286).
+        ``first_load`` is how long, in seconds, the sign-in page may take to load and show itself on a dev
+        server that has not compiled it yet (`_first_page`); no step waits longer for it (#337).
         """
         allow_secret_names(flow.secrets())  # the sign-in steps come from contexer.toml, which the person wrote
 
@@ -723,11 +737,11 @@ class CheckRunner:
                 # A copy with more patience: the checks that follow wait as they always did.
                 patient = copy.copy(self)
                 patient.expect_timeout = max(self.expect_timeout, SIGN_IN_EXPECT_SECONDS)
-                patient.navigation_timeout *= timeout_scale
+                patient.navigation_timeout = max(patient.navigation_timeout * timeout_scale, first_load)
                 patient.action_timeout *= timeout_scale
                 patient.expect_timeout *= timeout_scale
                 result, page = await patient._exercise(
-                    context, urljoin(base_url, path), "sign-in", flow, stay_on_app=False, quiet_first=quiet_first
+                    context, urljoin(base_url, path), "sign-in", flow, stay_on_app=False, quiet_first=quiet_first, first_load=first_load
                 )
                 if not result.passed:
                     problem = [result.summary()]
@@ -827,6 +841,7 @@ class CheckRunner:
         stay_on_app: bool = True,
         signed_in: bool | None = None,
         quiet_first: bool = False,
+        first_load: float = 0.0,
     ) -> tuple[CheckResult, Page | None]:
         started = time.monotonic()
         page: Page | None = None
@@ -962,6 +977,9 @@ class CheckRunner:
                     # clicked there: a check proves the app it was started on. The sign-in from contexer.toml
                     # is the person's own and may pass through a login page elsewhere.
                     return finish(False, failed_step=f"step {n} '{step.describe()}' (the page left the app for {elsewhere}; a check stays on the app under test)"), page
+                if first_load and step.target is not None:
+                    await _first_page(page, step.target, first_load - (time.monotonic() - started))
+                    first_load = 0.0  # the page is there: every step from here waits as it always did
                 try:
                     await self._perform(page, step, url)
                     opened, acted = (step.value or "", False) if step.action == "goto" else (opened, True)
@@ -1394,6 +1412,40 @@ async def _found(page: Page, loc: Locator) -> PWLocator:
     """Every element ``loc`` names, inside what it is ``within``; none when that is not one element."""
     scope, _problem, _missing_scope = await _within(page, loc)
     return _locate(scope, loc) if scope is not None else page.locator(_NOWHERE)
+
+
+async def _target_shows(page: Page, loc: Locator) -> bool:
+    """Whether a person could see an element ``loc`` names on the page now."""
+    found = await _found(page, loc)
+    return await _any_visible(found, await found.count())
+
+
+async def _first_page(page: Page, target: Locator, seconds: float) -> None:
+    """Wait until a page that a dev server is still compiling shows ``target``, at most ``seconds`` (#337).
+
+    Seen on a real app: ``load`` had fired, the page was blank until its modules were compiled, and the
+    sign-in gave up on its first field after a step's 3 s. Only a page that is still coming is waited for, so
+    that broken steps are said soon: one that shows something and has no request under way is there, and after
+    ``SIGN_IN_QUIET_SECONDS`` either of the two is enough (a page that polls, a page that stays blank).
+    Nothing is decided here: the step that follows finds its element or fails as it would have.
+    """
+    started = time.monotonic()
+    quiet = asyncio.ensure_future(page.wait_for_load_state("networkidle", timeout=max(seconds, 0.001) * 1000))
+    try:
+        while (waited := time.monotonic() - started) < seconds and not page.is_closed():
+            try:
+                if await _target_shows(page, target):
+                    return
+                shows = bool(await page.evaluate(_SHOWS_SCRIPT))
+            except Exception:  # noqa: BLE001 - the page is being loaded again, as Vite does after it compiled
+                shows = False
+            silent = quiet.done() and quiet.exception() is None
+            if (shows and silent) or (waited >= SIGN_IN_QUIET_SECONDS and (shows or silent)):
+                return
+            await asyncio.sleep(_FIRST_PAGE_POLL)
+    finally:
+        quiet.cancel()
+        await asyncio.gather(quiet, return_exceptions=True)
 
 
 async def _missing(page: Page, loc: Locator) -> tuple[str, str]:

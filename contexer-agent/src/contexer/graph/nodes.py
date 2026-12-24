@@ -104,7 +104,7 @@ from contexer.evidence.rundir import PROMPT_FILE, RunDir, write_whole
 from contexer.gate.decision import decide
 from contexer.gate.grounding import Grounding, read_goal_pages
 from contexer.gate.models import ContractOutcome, GateDecision, RunResult, records_read_line
-from contexer.gate.session import SIGN_IN_TRIES, VerificationSession
+from contexer.gate.session import FIX_THE_SIGN_IN, SIGN_IN_TRIES, VerificationSession
 from contexer.graph.baseline_reuse import baseline_key, find_reusable, keep_for_reuse
 from contexer.graph.context import CutOffTurn, RunContext
 from contexer.graph.cut_off import TurnSession, continue_turn, continued_prompt, forget_turn, say_put_back
@@ -1645,8 +1645,7 @@ async def _sign_in_problem(ctx: RunContext) -> str | None:
         return None
     return (
         f"Could not sign in with the [auth] flow in contexer.toml: {session.sign_in_error}. Nothing was built and "
-        "nothing was spent on the coding agent. Fix the [auth] steps or the test account, then run again "
-        "(what the browser showed: sign-in.jpg in the run folder)."
+        f"nothing was spent on the coding agent. {FIX_THE_SIGN_IN} What the browser showed: sign-in.jpg in the run folder."
     )
 
 
@@ -1689,7 +1688,9 @@ async def _grounding(ctx: RunContext, goal: str = "") -> Grounding:
         return Grounding()
     session = VerificationSession(ctx.project, ctx.run, config=ctx.config())
     try:
-        await session.observe(ctx.app)
+        # The sign-in worked a moment ago (`_sign_in_problem`); one that fails now is said, and nothing is read signed out.
+        session.sign_in_tries = SIGN_IN_TRIES if ctx.signed_in_before else 1
+        await session.observe_to_draft(ctx.app)
     except Exception as exc:  # a page that will not load must not stop the drafting
         ctx.event("app", f"The app could not be read before drafting: {exc}")
         return Grounding()

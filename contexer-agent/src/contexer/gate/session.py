@@ -53,9 +53,23 @@ SIGN_IN_RETRY_PAUSE = 2.0
 # password; still, one that fails is the last, and a check asks for one once.
 SIGN_IN_AGAIN_MAX = 2
 DEV_SERVER_LOAD_TIMEOUT = 60.0
+# What to do about a sign-in that fails before anything is drafted, in every command that drafts. A goal that
+# builds the sign-in has steps that cannot work yet, and is drafted and built without them.
+FIX_THE_SIGN_IN = (
+    "Fix the [auth] steps or the test account, then run this again. If the goal is to build or repair the sign-in "
+    "itself, take [auth] out of contexer.toml until it works."
+)
 
 # Who watches a replay: told the contract's id with each thing the runner reports.
 CheckWatcher = Callable[[str, ReplayProgress], None]
+
+
+class SignInFailed(Exception):
+    """The ``[auth]`` sign-in failed before a draft, so nothing is drafted: its text says why (#337)."""
+
+    def __init__(self, why: str, screenshot: Path | None = None) -> None:
+        super().__init__(why)
+        self.screenshot = screenshot
 
 
 class ResetBeforeEach(Protocol):
@@ -181,6 +195,8 @@ class VerificationSession:
                             screenshot=self.run.path / "sign-in.jpg",
                             timeout_scale=max(SIGN_IN_RETRY_SCALE, self.sign_in_scale) if again else self.sign_in_scale,
                             quiet_first=again,
+                            # A dev server compiles the sign-in page when it is first asked for (#337).
+                            first_load=DEV_SERVER_LOAD_TIMEOUT if app.kind == "dev" else 0.0,
                         )
                         # From here a check that ends on this address was signed out, and may be replayed after
                         # a new sign-in (verification/runner.py: on_sign_in_page, _replay_signed_out).
@@ -192,7 +208,7 @@ class VerificationSession:
                     except Exception as exc:
                         # The browser closing, a timeout outside a step, a page that will not load: to the run they
                         # are all "could not sign in", and it goes on to say so instead of ending in a traceback.
-                        problem = f"{type(exc).__name__}: {clean_error(exc)}"
+                        problem = self.verifier.runner.masker()(f"{type(exc).__name__}: {clean_error(exc)}")
                 self.sign_in_error = problem
                 return None
             finally:
@@ -224,6 +240,38 @@ class VerificationSession:
         finally:
             self.sign_in_seconds += time.monotonic() - started
         return self._signed_in_state
+
+    @property
+    def sign_in_screenshot(self) -> Path | None:
+        """What the browser showed when the sign-in failed; None when there is no picture of it."""
+        shot = self.run.path / "sign-in.jpg"
+        return shot if shot.is_file() else None
+
+    def sign_in_failure(self, app: RunningApp) -> str:
+        """The failed sign-in as a person is told of it: what was tried, why it failed, and where the app was opened."""
+        tried = f" ({self.sign_in_tried} tries)" if self.sign_in_tried > 1 else ""
+        said = (
+            f"Could not sign in with the [auth] flow in contexer.toml{tried}: {self.sign_in_error}. "
+            "Check the test credentials and the [auth] steps"
+        )
+        if app.kind == "dev":
+            # Seen on a real app: it refused the sign-in because of the address, not the password.
+            said += (
+                f". Contexer opened the app at {app.url}; if the app only lets people sign in from one "
+                "address, set that address's `host` and `port` under [app] in contexer.toml"
+            )
+        if self.sign_in_screenshot is not None:
+            said += " (screenshot: sign-in.jpg in the run folder)"
+        return said + "."
+
+    async def observe_to_draft(self, app: RunningApp) -> BrowserObservation:
+        """``observe`` for a draft: raises ``SignInFailed`` where the signed-out site would be read instead (#337).
+
+        Checks drafted from the signed-out site name what its pages do not have, and look like any others.
+        """
+        if self.routes_error is None and await self.signed_in_state(app) is None and self.sign_in_error is not None:
+            raise SignInFailed(self.sign_in_failure(app), self.sign_in_screenshot)
+        return await self.observe(app)
 
     async def observe(self, app: RunningApp) -> BrowserObservation:
         """Load the app once (signed in, if configured): reachability, page errors, UI vocabulary."""
@@ -372,21 +420,8 @@ class VerificationSession:
             why = " ".join(str(load.error or "").split("Call log")[0].split())
             app_error = browser_problem(load.error) or f"Application unreachable at {app.url}: {why}"
         elif self.sign_in_error is not None:
-            tried = f" ({self.sign_in_tried} tries)" if self.sign_in_tried > 1 else ""
-            app_error = (
-                f"Could not sign in with the [auth] flow in contexer.toml{tried}: {self.sign_in_error}. "
-                "Check the test credentials and the [auth] steps"
-            )
+            app_error = self.sign_in_failure(app)
             sign_in_failed = self.sign_in_error
-            if app.kind == "dev":
-                # Seen on a real app: it refused the sign-in because of the address, not the password.
-                app_error += (
-                    f". Contexer opened the app at {app.url}; if the app only lets people sign in from one "
-                    "address, set that address's `host` and `port` under [app] in contexer.toml"
-                )
-            if (self.run.path / "sign-in.jpg").is_file():
-                app_error += " (screenshot: sign-in.jpg in the run folder)"
-            app_error += "."
         else:
             state = await self.signed_in_state(app)
             before_each = self.reset_before_each(app)

@@ -297,6 +297,7 @@ contexer init --ci     # detect how the app starts; add the GitHub merge-gate wo
 #    with fewer steps that could not run is kept, and one line says so ("Redrafted once: ...").
 #    "Drafted from: /, /reports" above the checks names the pages it read: the first page,
 #    pages the goal names by path, and pages behind a link whose name is in the goal.
+#    When the checks could not be tried, a line says so and why ("The checks were not tried ...").
 contexer contract draft "Users can add a task and complete it, and the count updates"
 
 # 2. Read the checklist and lock it in. Commit .contexer/contracts/.
@@ -517,7 +518,7 @@ environment (CI secrets) or the project's `.env`. They are never written to
 contracts, and typed secrets and password fields are masked in reports and in
 what the coding agent sees.
 
-Three things real projects ran into:
+What real projects ran into:
 
 - **The app only lets people sign in from one address.** Many do: a list of
   trusted origins, an OAuth callback, a cookie set for one host. Contexer
@@ -531,6 +532,19 @@ Three things real projects ran into:
   ```
 
   A sign-in that fails says where the app was opened and what the page said.
+- **The sign-in fails before checks are drafted.** Checks drafted from the
+  signed-out site name what its pages do not have, so nothing is drafted and
+  no model is called. `contexer contract draft`, `contexer verify "GOAL"` and
+  `contexer issue draft` stop with exit code 3 and `contexer run` with exit
+  code 2, with the reason and where `sign-in.jpg` is. On a dev server
+  Contexer started, the sign-in page has up to 60 s to load and show the
+  first field, because the first visit compiles it; a page that is there
+  without the field is reported within seconds.
+
+  When the goal is to build or repair the sign-in itself, its steps cannot
+  work yet: take `[auth]` out of `contexer.toml`, draft and build, and put it
+  back once the sign-in works. A goal about a sign-in page that works needs
+  nothing of this.
 - **When the sign-in fails after a coding turn.** `contexer run` signs in once
   before the first turn; if that fails the run ends there, with nothing built.
   When the same steps fail after a coding turn, the sign-in is tried again

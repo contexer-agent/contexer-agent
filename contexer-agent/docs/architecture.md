@@ -617,7 +617,14 @@ before the first turn (#304; there the first try also gets
 one before, waits for the page to go quiet first (`networkidle`, at most
 `SIGN_IN_QUIET_SECONDS`, 10 s) and gives every wait `SIGN_IN_RETRY_SCALE`
 (2.5) times as long. Everywhere else one try stands: a wrong password typed
-three times can lock a test account. `RunResult` keeps `sign_in_tries`, and
+three times can lock a test account. That one try is patient on a dev server
+(#337): with `first_load` (`DEV_SERVER_LOAD_TIMEOUT`, 60 s) the page may take
+that long to load, and `_first_page` waits, before the first step that names
+an element, until the element is there. It stops earlier when the page shows
+something and has no request under way, and after `SIGN_IN_QUIET_SECONDS` when
+either holds, so wrong steps are not slow to report. Whatever drafts reads the
+app with `observe_to_draft`, which raises `SignInFailed` where `observe` would
+read the signed-out site. `RunResult` keeps `sign_in_tries`, and
 `sign_in_failed` when the sign-in is why no check ran (#286).
 
 ### Observation (`observer/playwright.py`)

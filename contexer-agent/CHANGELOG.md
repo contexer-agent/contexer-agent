@@ -4,6 +4,18 @@
 
 ### Fixed
 
+- **A sign-in that fails before a draft is said, and nothing is drafted from the signed-out site (#337).**
+  `contract draft` and `verify "GOAL"` drafted from whatever the signed-out app showed and did not mention it.
+  Both now stop before a model is called, with the reason, the path of the screenshot and **exit code 3**. So
+  does `contexer issue draft`, which says it on the issue, and `run "GOAL"` with no crew model, which paid for
+  the draft first (exit code 2, as every run that cannot sign in). For a goal that builds the sign-in itself,
+  the message says to take `[auth]` out of `contexer.toml` until it works.
+- **The first sign-in on a dev server waits for the page to be compiled (#337).** A cold Vite app shows a blank
+  page after it has loaded, and the first step gave up after 3 s. The page now has up to 60 s to load and show
+  the first field. A page that is there without that field, or stays blank with nothing under way, is still
+  reported within seconds, and the password is typed once.
+- **A draft whose checks were not tried says so, and why (#337).** The section "Tried on the app as it is now"
+  was left out without a word when the trial ended in an error.
 - **`contexer verify ID` and `contexer run ID` no longer draft a new contract (#339).** What stands there is a
   goal, so the id of a saved contract was sent to a model, which drafted checks about something else, saved
   them as `ID-2` and tested those. Text that is exactly the id of a contract of the project (spaces around it

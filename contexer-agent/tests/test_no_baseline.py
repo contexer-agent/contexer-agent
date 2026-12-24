@@ -370,7 +370,7 @@ async def test_a_session_gives_the_first_sign_in_try_the_scale_it_is_told_and_on
         session.sign_in_tries = 2
         if scale is not None:
             session.sign_in_scale = scale
-        assert await session.signed_in_state(SimpleNamespace(url="http://127.0.0.1:9")) is None  # type: ignore[arg-type]
+        assert await session.signed_in_state(SimpleNamespace(url="http://127.0.0.1:9", kind="external")) is None  # type: ignore[arg-type]
         return scales
 
     assert await tried(None) == [1.0, session_module.SIGN_IN_RETRY_SCALE]  # as before #304

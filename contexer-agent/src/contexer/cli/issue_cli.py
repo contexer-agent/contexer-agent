@@ -58,7 +58,7 @@ from contexer.crew.intent import IntentResult, Question, run_intent
 from contexer.evidence import RunDir
 from contexer.gate import RunResult
 from contexer.gate.decision import flaky_policy, running_in_ci
-from contexer.gate.session import VerificationSession
+from contexer.gate.session import FIX_THE_SIGN_IN, SignInFailed, VerificationSession
 from contexer.github.api import GitHubClient, GitHubError, github_token, repo_of
 from contexer.github.handoff import (
     MAX_PATCH_BYTES,
@@ -177,9 +177,12 @@ def draft(
             answers = _answers(client, number)
             discussion = _discussion(console, client, number, origin)
             with console.status("[dim]Drafting the checks from the issue, then trying them on the app as it is...[/dim]"):
-                contract, preview, result = asyncio.run(
-                    _draft_with_intent(project, store, issue_goal(issue), origin, contract_id, url, model, answers, discussion)
-                )
+                try:
+                    contract, preview, result = asyncio.run(
+                        _draft_with_intent(project, store, issue_goal(issue), origin, contract_id, url, model, answers, discussion)
+                    )
+                except SignInFailed as exc:  # a build would stop on it too (#337)
+                    _stop(console, client, number, f"{exc} Nothing was drafted. {FIX_THE_SIGN_IN}", 3, hand_over, "draft")
             note = ""
             if result.status != "ok":
                 note = f"The Intent agent did not finish ({result.error or result.status}). Reply `/contexer draft` to try again."
@@ -193,7 +196,10 @@ def draft(
             )  # fmt: skip
         else:
             drafting = compiler_llm(project)
-            contract, preview, analyzer = _draft(console, project, store, issue_goal(issue), url, drafting, contract_id, origin)
+            try:
+                contract, preview, analyzer = _draft(console, project, store, issue_goal(issue), url, drafting, contract_id, origin)
+            except SignInFailed as exc:
+                _stop(console, client, number, f"{exc} Nothing was drafted. {FIX_THE_SIGN_IN}", 3, hand_over, "draft")
             contract = contract.model_copy(update={"origin": origin})
             if not contract.nothing_tests_the_goal():  # as `_draft` leaves it: what a build would refuse is not written
                 store.save(contract)
@@ -648,7 +654,7 @@ async def _draft_with_intent(
 
     try:
         with open_app(project, url) as app:
-            seen = await session.observe(app)
+            seen = await session.observe_to_draft(app)
             summary = app.repo_context.format_summary() if app.repo_context is not None else ""
             contract, result = await drafted(seen.ui_snapshot, summary)
             preview = await preview_draft(session, app, contract)
