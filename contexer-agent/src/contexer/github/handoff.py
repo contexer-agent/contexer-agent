@@ -38,10 +38,11 @@ from contexer.checkpoint.shadow import TOOL_LEFTOVERS, left_out
 from contexer.config.project import ProjectConfigError, load_project_config
 from contexer.contract import Contract
 from contexer.contract.models import UNCHECKED_HEADING, unchecked_line, unobservable_line
-from contexer.contract.reading import PASSED_FOR
+from contexer.contract.reading import PASSED_FOR, first_of, read_words
 from contexer.contract.store import AUTOMATIC_APPROVAL_UNSEEN, CONTEXER_DIR, CONTRACTS_DIR, approved_automatically
 from contexer.crew.review_check import refuted_note
 from contexer.crew.reviewer import DISPUTED, found_by, holds_pull_request, prescan
+from contexer.crew.to_read import shorten
 from contexer.crew.triage import MOVE_LABELS
 from contexer.evidence.rundir import write_whole
 from contexer.evidence.screenshots import CheckScreenshot, check_screenshots
@@ -1026,6 +1027,10 @@ def pull_request_body(
         # The checks below are for the smaller of two readings of the goal, and nobody said which is meant (#371).
         for reading in outcome.narrowed:
             lines += [f"⚠️ **{PASSED_FOR}:** {_md(reading.line())} Nobody said which is meant: decide it before merging.", ""]
+    if outcome.terminal == "succeeded" and outcome.read_first:
+        # What a person has to read, named before what was proven (#355). The notes are under Review.
+        said = "Read before merging" if lines else f"Checks passed · {read_words(outcome.read_first)}"
+        lines += [f"⚠️ **{said}:** {_md(first_of(outcome.read_first))}. See Review below.", ""]
     if outcome.terminal == "succeeded" and decision is not None:
         if decision.stale or decision.not_judged:
             # Never "all": an earlier approved check was failing before the run, or fails and could not be judged.
@@ -1395,7 +1400,7 @@ def _review_lines(outcome: RunOutcome) -> list[str]:
 def _title(outcome: RunOutcome, contract: Contract, limit: int = 100) -> str:
     """The goal's first line, shortened and then made plain: a goal that says "closes #12" closes nothing."""
     title = contract.goal.strip().splitlines()[0].strip() if contract.goal.strip() else contract.id
-    return _plain(_shorten(title, limit))
+    return _plain(shorten(title, limit))
 
 
 def _pull_title(outcome: RunOutcome, contract: Contract, limit: int = 100) -> str:
@@ -1411,14 +1416,6 @@ def _pull_title(outcome: RunOutcome, contract: Contract, limit: int = 100) -> st
     failing = total - passed
     mark = f"[{failing} of {total} check{'' if total == 1 else 's'} failing] " if failing else "[not done] "
     return mark + _title(outcome, contract, limit - len(mark))
-
-
-def _shorten(text: str, limit: int) -> str:
-    """Cut at a word boundary, so a subject never ends mid-word."""
-    if len(text) <= limit:
-        return text
-    cut = text[: limit - 1].rsplit(" ", 1)[0].rstrip(" ,;:-")
-    return f"{cut}…"
 
 
 def _commit_message(outcome: RunOutcome, contract: Contract) -> str:

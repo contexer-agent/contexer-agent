@@ -501,6 +501,8 @@ def _finish(
                 # and the other choices of the draft. Empty for none; neither changes the exit code (#371).
                 "narrowed": [reading.model_dump() for reading in outcome.narrowed],
                 "assumed": outcome.assumed,
+                # What a person has to read before merging, one short line each; empty for nothing (#355).
+                "read_first": outcome.read_first,
                 # The coding agent's tool calls that named a path under Contexer's own records (#301).
                 "records_read": outcome.records_read,
                 # The approved contract a run that did not succeed leaves in the project; null otherwise (#319).
@@ -1196,6 +1198,20 @@ def attempts_line(outcome: RunOutcome) -> str:
     return line
 
 
+def _review_rows(outcome: RunOutcome) -> list[tuple[str, str]]:
+    """What reading the diff found: the notes themselves, the ones that need a person first."""
+    order = {"high": 0, "medium": 1, "low": 2}
+    rows: list[tuple[str, str]] = []
+    for index, note in enumerate(sorted(outcome.review, key=lambda n: order.get(n.severity, 3))[:4]):
+        where = f"{note.file}:{note.line}" if note.file and note.line else note.file
+        style = "red" if note.severity == "high" else "yellow" if note.severity == "medium" else "dim"
+        text = f"[{style}]{note.severity}[/] {escape(where)} [dim]·[/] {escape(note.explanation)}" if where else f"[{style}]{note.severity}[/] {escape(note.explanation)}"
+        rows.append(("Review" if index == 0 else " ", text))
+    if len(outcome.review) > 4:
+        rows.append((" ", f"[dim]and {len(outcome.review) - 4} more in the report[/]"))
+    return rows
+
+
 def _render(
     console: Console,
     outcome: RunOutcome,
@@ -1216,8 +1232,8 @@ def _render(
         # The checks passed, and Contexer's own review says a sentence of the goal is not met. A model's word:
         # the exit code is the checks'. The first words are not "Succeeded" (#314).
         style, mark, title = "yellow", "warn", outcome.dispute_line
-    # The checks passed for one reading of the goal and nobody said which is meant (#371). That is the line; what
-    # was proven comes under it, so that neither is read past.
+    # The checks passed for one reading of the goal and nobody said which is meant (#371), or something has to be
+    # read before merging (#355). That is the line; what was proven comes under it, so that neither is read past.
     alone = not outcome.dispute_line and outcome.passed_line
     if alone:
         style, mark, title = "yellow", "warn", outcome.passed_line
@@ -1229,6 +1245,9 @@ def _render(
         # The first line names the first reading that was taken, when it is there; every other is named here.
         said = reading.also_means() if alone and index == 0 else reading.line()
         rows.append(("Left open" if index == 0 else " ", escape(said if index else f"{said} {IF_THE_OTHER}")))
+    review = _review_rows(outcome)
+    if outcome.passed_line and outcome.read_first:
+        rows += review  # right under the line that counts them
     if outcome.assumed:
         count = len(outcome.assumed)
         rows.append(("Assumed", f"[dim]{count} smaller choice{'' if count == 1 else 's'} the goal does not settle, listed in the report[/]"))
@@ -1263,15 +1282,8 @@ def _render(
         rows.append(("Pull request", f"[red]not opened:[/] {escape(handoff_error)}"))
     elif pr and outcome.terminal not in _NO_HANDOFF:
         rows.append(("Pull request", "[dim]none: the run left no changes[/]"))
-    # What reading the diff found: the notes themselves, the ones that need a person first.
-    order = {"high": 0, "medium": 1, "low": 2}
-    for index, note in enumerate(sorted(outcome.review, key=lambda n: order.get(n.severity, 3))[:4]):
-        where = f"{note.file}:{note.line}" if note.file and note.line else note.file
-        style = "red" if note.severity == "high" else "yellow" if note.severity == "medium" else "dim"
-        text = f"[{style}]{note.severity}[/] {escape(where)} [dim]·[/] {escape(note.explanation)}" if where else f"[{style}]{note.severity}[/] {escape(note.explanation)}"
-        rows.append(("Review" if index == 0 else " ", text))
-    if len(outcome.review) > 4:
-        rows.append((" ", f"[dim]and {len(outcome.review) - 4} more in the report[/]"))
+    if not (outcome.passed_line and outcome.read_first):
+        rows += review
     # The browser check a model drafted from a note, and what became of it: shown, so a person can judge it (#314).
     for note in outcome.review:
         if note.check is not None:

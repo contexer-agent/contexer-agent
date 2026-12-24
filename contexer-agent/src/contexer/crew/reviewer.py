@@ -454,6 +454,11 @@ def changed_files(diff: str) -> list[str]:
     return list(dict.fromkeys(f.path for f in _parse(diff) if f.path))
 
 
+def changed_lines(diff: str) -> list[tuple[str, list[str], list[str]]]:
+    """Each changed file with the lines it gained and the lines it lost."""
+    return [(f.path, [text for _n, text in f.added], [text for _n, text in f.removed]) for f in _parse(diff) if f.path]
+
+
 def secret_kind(line: str) -> str:
     """What kind of secret ``line`` holds, or ''. The value itself is never returned."""
     for label, pattern in _KNOWN_SECRETS:
@@ -1436,6 +1441,7 @@ async def review(
     commands_before: Sequence[CommandRun] = (),
     behaviours: Sequence[str] = (),
     assumed: Sequence[str] = (),
+    known: Sequence[ReviewNote] = (),
 ) -> ReviewResult:
     """Review ``diff`` (the change from the baseline to the project as it is now in ``project_dir``).
 
@@ -1453,11 +1459,13 @@ async def review(
     the Reviewer is shown them, so a sentence it quotes from them counts as one the goal states (#314).
     ``assumed`` is what the draft took without asking (``contract/reading.py``). The checks passed for that
     reading, so the Reviewer is asked what the goal says and the change does not do (#371).
+    ``known`` is what a program found in the run before this (``crew/to_read.py: taken_out``): the Reviewer is
+    shown it with the rest, and it comes back among the notes.
     """
     result = ReviewResult()
     if not diff.strip():
         return result
-    result.notes = prescan(diff) + scope_notes(diff, project_dir, intent, checks, plan)
+    result.notes = [*known, *prescan(diff), *scope_notes(diff, project_dir, intent, checks, plan)]
     if lookup is not None and dependency_lookup:
         result.notes += dependency_notes(diff, project_dir, lookup)
     if run_project_commands:

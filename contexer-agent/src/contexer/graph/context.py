@@ -228,6 +228,12 @@ class RunContext:
         spec = self._intent(state.get("intent_id") or "")
         return list(spec.behaviours) if spec is not None else []
 
+    def asked_for(self, state: Mapping[str, Any]) -> list[str]:
+        """What the person asked for, in their words: the goal and every correction. Nothing a model drafted."""
+        spec = self._intent(state.get("intent_id") or "")
+        goal = [self.contract.goal] if self.contract is not None else []
+        return goal + ([correction.text for correction in spec.corrections] if spec is not None else [])
+
     def assumed(self, state: Mapping[str, Any]) -> list[str]:
         """What the draft took without asking and leaves nothing of the goal out; what does is ``contract.narrowed`` (#371)."""
         spec = self._intent(state.get("intent_id") or "")

@@ -161,6 +161,9 @@ class RunOutcome(BaseModel):
     # left open, or an older run.json. `assumed` are the other choices of the draft, which leave nothing out.
     narrowed: list[Narrowed] = Field(default_factory=list)
     assumed: list[str] = Field(default_factory=list)
+    # What a person has to read before merging a run that succeeded, one short line each, facts first
+    # (crew/to_read.py: to_read). It is in `passed_line` too, and changes no verdict and no exit code.
+    read_first: list[str] = Field(default_factory=list)
     # The earlier contracts replayed before the first turn: whether that ran, and the checks ("contract/check")
     # that passed and failed then. None: there was no earlier contract, so nothing was replayed.
     baseline: dict[str, Any] | None = None
@@ -191,8 +194,8 @@ class RunOutcome(BaseModel):
 
     @property
     def passed_line(self) -> str:
-        """What stands in place of "Succeeded" when a run that succeeded left a reading of the goal open; '' otherwise."""
-        return passed_line(self.narrowed) if self.terminal == "succeeded" else ""
+        """What stands in place of "Succeeded" when a run that succeeded left something for a person to know first; '' otherwise."""
+        return passed_line(self.narrowed, self.read_first) if self.terminal == "succeeded" else ""
 
     @property
     def records_read(self) -> int:

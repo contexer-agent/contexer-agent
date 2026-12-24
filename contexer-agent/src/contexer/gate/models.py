@@ -280,6 +280,8 @@ class AgentRunSummary(BaseModel):
     # The readings of the goal nobody chose between (contract/reading.py), and the other choices of the draft.
     narrowed: list[Narrowed] = Field(default_factory=list)
     assumed: list[str] = Field(default_factory=list)
+    # What a person has to read before merging a run that succeeded, one short line each (crew/to_read.py).
+    read_first: list[str] = Field(default_factory=list)
     # Whether the earlier contracts were replayed before the first turn. None: there were none to replay.
     baseline_ran: bool | None = None
     # Why they were not, in the words of what failed (#304); '' when they were, or in an older record.

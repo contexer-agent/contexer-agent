@@ -56,6 +56,7 @@ def write_run_evidence(project: Path, outcome: RunOutcome, run: RunDir) -> None:
         disputed=outcome.disputed,
         narrowed=list(outcome.narrowed),
         assumed=list(outcome.assumed),
+        read_first=list(outcome.read_first),
         records_read=outcome.records_read,
         baseline_ran=outcome.baseline["ran"] if outcome.baseline else None,
         baseline_why=str(outcome.baseline.get("why") or "") if outcome.baseline else "",

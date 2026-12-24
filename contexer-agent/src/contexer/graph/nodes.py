@@ -98,6 +98,7 @@ from contexer.crew.reviewer import (
     sign_in_repair_notes,
 )
 from contexer.crew.session_cost import session_choice
+from contexer.crew.to_read import RepairTurn, taken_out, to_read
 from contexer.crew.transcript import Masker
 from contexer.crew.triage import DEFAULT_MAX_STEPS as DEFAULT_TRIAGE_STEPS
 from contexer.crew.triage import MOVE_LABELS, AttemptView, Situation, TriageDecision, legal_moves, triage
@@ -989,14 +990,17 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         passed = snapshots[str(n)]
         contract = _contract(ctx)
         ctx.event("phase-quiet", "Reading the change before it is handed over", **_crew(ctx, "reviewer"))
+        change = ctx.shadow.diff(snapshots["0"], passed, max_chars=_REVIEW_DIFF_CHARS)
         found = await review(
-            ctx.shadow.diff(snapshots["0"], passed, max_chars=_REVIEW_DIFF_CHARS),
+            change,
             ctx.project,
             ctx.model_for("reviewer"),
             intent=quoted_goal(contract.goal, contract.origin),
             checks=[c.description for c in contract.criteria],
             behaviours=ctx.behaviours(state),  # what a note may quote as the goal's, beside the goal and the checks (#314)
             assumed=[*(reading.line() for reading in contract.narrowed), *ctx.assumed(state)],
+            # A text of the app that a repair took out after a failure that named it: by code, for a person (#355).
+            known=taken_out(_repair_turns(ctx, state), change, ctx.asked_for(state)),
             sources=ctx.sources(state) if ctx.model_for("reviewer") is not None else (),
             # Where the work was said to be: the files named here are the ones the change was expected to touch.
             plan="\n".join([state.get("brief", ""), *(" ".join(lead.values()) for lead in state.get("leads", {}).values())]),
@@ -1427,6 +1431,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         # For which reading of the goal all of the above is, and what else was taken without asking (#371).
         outcome.narrowed = list(ctx.contract.narrowed) if ctx.contract is not None else []
         outcome.assumed = ctx.assumed(state)
+        outcome.read_first = to_read(outcome.review) if terminal == "succeeded" else []
         # What was flagged in the checks the run was built against, as the approval showed it (#312).
         outcome.approved_flags = approval_flags(ctx.contract, state.get("drafted_seen")) if ctx.contract is not None else []
         outcome.unobservable = not_shown
@@ -1913,6 +1918,21 @@ def _announce_checks(ctx: RunContext) -> None:
 
 
 _SHOWN_NOTE_CHARS = 160
+
+
+def _repair_turns(ctx: RunContext, state: LoopState) -> list[RepairTurn]:
+    """Each repair turn whose files were kept, with the failure it was sent for and its own diff."""
+    attempts, snapshots = _attempts(state), state.get("snapshots", {})
+    turns: list[RepairTurn] = []
+    for before, after in zip(attempts, attempts[1:], strict=False):
+        # After a revert the turn began with an earlier attempt's files, and was shown that attempt's failures.
+        stood = before.reverted_to if before.reverted_to is not None else before.n
+        shown = ctx.result(stood)
+        if after.reverted_to is not None or shown is None or str(stood) not in snapshots:
+            continue
+        failure = masked_for_agent(failure_report(shown), ctx.secrets())
+        turns.append(RepairTurn(after.n, failure, ctx.shadow.diff(snapshots[str(stood)], after.snapshot, max_chars=_REVIEW_DIFF_CHARS)))
+    return turns
 
 
 def _first_sentence(text: str) -> str:

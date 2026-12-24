@@ -304,12 +304,13 @@ def _status(project: Path, contract: str) -> str:
 
 
 def _left_open(run: dict[str, object]) -> list[str]:
-    """For which reading of the goal a run's checks passed, and the other one, as its last screen said it (#371)."""
+    """What a run's last screen said first: for which reading of the goal the checks passed, and what to read (#371, #355)."""
     try:
         narrowed = [Narrowed.model_validate(reading) for reading in cast(list[Any], run.get("narrowed") or [])]
+        read_first = [str(item) for item in cast(list[Any], run.get("read_first") or [])]
     except (TypeError, ValueError):
         return []  # run.json is a file in the project
-    first = passed_line(narrowed) if run.get("terminal") == "succeeded" else ""
+    first = passed_line(narrowed, read_first) if run.get("terminal") == "succeeded" else ""
     return [*([f"{first}."] if first else []), *(reading.also_means() for reading in narrowed)]
 
 

@@ -22,6 +22,7 @@ READING_HEADING = "These checks are for one reading of the goal:"
 # What a run says first when its checks passed and nobody said which reading of the goal is meant.
 PASSED_FOR = "Checks passed for this reading of the goal"
 IF_THE_OTHER = "If you meant that, say so in the goal and run it again."
+MAX_NAMED = 2  # things the first line names: the reading of the goal is one of them. A longer line is not read
 
 _ASSUMED = " (assumed without asking"
 _CHOSEN = " (your answer to: "
@@ -91,12 +92,28 @@ def is_answered(question: str, said: Iterable[str]) -> bool:
     return bool(asked) and any(asked in _same(text) for text in said)
 
 
-def passed_line(narrowed: Sequence[Narrowed]) -> str:
-    """What a run whose checks all passed says in place of "Succeeded"; '' when nothing of the goal was left open."""
-    if not narrowed:
-        return ""
-    more = f" (and {len(narrowed) - 1} more)" if len(narrowed) > 1 else ""
-    return f"{PASSED_FOR}: {narrowed[0].taken.rstrip(' .')}{more}"
+def passed_line(narrowed: Sequence[Narrowed], read_first: Sequence[str] = ()) -> str:
+    """What a run whose checks all passed says in place of "Succeeded"; '' when there is nothing a person has to know first.
+
+    ``read_first`` is what they have to read before merging (``crew/to_read.py``), the most important first.
+    """
+    line = ""
+    if narrowed:
+        more = f" (and {len(narrowed) - 1} more)" if len(narrowed) > 1 else ""
+        line = f"{PASSED_FOR}: {narrowed[0].taken.rstrip(' .')}{more}"
+    if not read_first:
+        return line
+    return f"{line or 'Checks passed'} · {read_words(read_first)}: {first_of(read_first, MAX_NAMED - bool(narrowed))}"
+
+
+def read_words(read_first: Sequence[str]) -> str:
+    return f"read {len(read_first)} thing{'' if len(read_first) == 1 else 's'} before merging"
+
+
+def first_of(items: Sequence[str], most: int = MAX_NAMED) -> str:
+    """The first ``most`` of ``items`` in one line, and how many more there are."""
+    more = len(items) - most
+    return "; ".join(items[:most]) + (f" and {more} more" if more > 0 else "")
 
 
 def _sentence(text: str) -> str:

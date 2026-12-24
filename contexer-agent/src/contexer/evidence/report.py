@@ -13,7 +13,7 @@ import html
 import json
 from pathlib import Path
 
-from contexer.contract.reading import passed_line
+from contexer.contract.reading import first_of, passed_line
 from contexer.evidence.rundir import PROMPT_FILE, RunDir, write_whole
 from contexer.evidence.screenshots import image_in_run
 from contexer.gate.models import AgentRunSummary, CommandRow, ContractOutcome, RunResult, records_read_line
@@ -344,8 +344,9 @@ def _agent_run_section(result: RunResult) -> str:
         label = f"{d.proven_count()} proven"
     if run.terminal == "succeeded" and run.caveats:
         cls = "warn"  # proven, and the reason under it says what was not finished: not the colour of "all is well"
-    if run.terminal == "succeeded" and run.narrowed:
-        label, cls = passed_line(run.narrowed), "warn"  # for which reading of the goal, before the count (#371)
+    first = passed_line(run.narrowed, run.read_first) if run.terminal == "succeeded" else ""
+    if first:  # for which reading of the goal, and what to read before merging: before the count (#371, #355)
+        label, cls = first, "warn"
     if run.terminal == "succeeded" and run.disputed:
         # The run's own review says a sentence of the goal is not met: a model's word, said before the count (#314).
         label, cls = f"Checks passed; the review disputes: «{run.disputed}»", "warn"
@@ -381,6 +382,8 @@ def _agent_run_section(result: RunResult) -> str:
     read = records_read_line(run.records_read)
     records = f"<p class='warn'>{_e(read)}</p>" if read else ""
     readings = "".join(f"<p class='warn'>{_e(reading.line())}</p>" for reading in run.narrowed)
+    if run.disputed and run.read_first:  # the first line is the dispute's
+        readings += f"<p class='warn'>Read before merging: {_e(first_of(run.read_first))}</p>"
     diff = (
         f"<details><summary>Final diff</summary><pre class='log'>{_e(run.diff)}</pre></details>"
         if run.diff.strip()

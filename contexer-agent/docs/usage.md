@@ -194,6 +194,22 @@ Each run also writes a self-contained `report.html`. It contains:
 - Playwright traces for failures;
 - for `contexer run`, every attempt the agent made and the final diff.
 
+The first line of a run whose checks passed says what to do with it:
+
+| First line | What it means |
+| --- | --- |
+| `Succeeded · Every check proven in the browser.` | Nothing was found that you have to read first |
+| `Checks passed for this reading of the goal: ...` | Your goal can also mean more than was built and checked; what, is under it |
+| `Checks passed · read 2 things before merging: ...` | The review has medium or high notes; the first two are named, all are under it |
+| `Checks passed; the review disputes: «...»` | A model read the change and says it does not do that sentence of your goal |
+
+In all four the run succeeded, and the exit code is 0. "A model's reading" in
+front of a note means that no program checked it. A note without it is what a
+program saw: a project command that fails, for example, or a text of your app
+that a repair turn removed after a failure that named it, when your goal does not
+mention that text (a button renamed so that a check passes). `--no-review` turns
+the review off, and with it these notes.
+
 ## A lean coding turn
 
 A coding agent sends the descriptions of all its tools with every model

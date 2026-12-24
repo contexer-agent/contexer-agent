@@ -1902,7 +1902,24 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   so what code looks for is the words of the goal it names: found, it is
   a medium note for a person (`for_person`: no repair, and no test is
   asked for it); not found, it is low. At most 3 (`MAX_NOT_DONE`).
-  Two things are said at the end beside that decision (#314). A
+  Before that, code looks for a text of the app that a repair took out
+  so that a check passes (#355, `crew/to_read.py: taken_out`). A text in
+  double quotes in the failure a repair turn was sent for, that stood
+  whole in a source file before the run, that the turn's diff removes and
+  the run's diff does not put back anywhere, and that neither the goal
+  nor a correction names, is a medium note for a person (`for_person`),
+  and the Reviewer is given it. A test file does not count, and neither
+  does an attribute's value such as "true" or an id. A text the app
+  builds from parts, or keeps outside its source, is not found.
+  Three things are said at the end beside that decision (#314, #355).
+  Medium and high notes that are still open are what a person has to
+  read: `to_read` makes one short line of each, facts first, a model's
+  marked "a model's reading". The first line of a run that succeeded is
+  then "Checks passed · read 2 things before merging: ..." and names at
+  most two, where an open reading of the goal is one of them; all of
+  them are `read_first` in `run.json`, `result.json` and the `--json` end
+  event. A note that its own test or browser check answered, and a
+  project command that did not finish, are not among them. A
   `high` note of the model's that quotes a sentence of the goal, with
   nothing that ran against it, makes the run a **disputed success**
   (`crew/reviewer.py: disputing_note`): still `succeeded`, exit code

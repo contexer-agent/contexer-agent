@@ -15,6 +15,14 @@
   event (`narrowed`, `assumed`) say it too. The contract keeps the open reading, so a later run of the same
   checks says it as well. The Reviewer is given what was assumed and says which part of the goal the change does
   not do. Exit codes are unchanged, and a run in which nothing was assumed ends as before.
+- **The first line of a run says what a person has to read before merging (#355).** To pass a check, a repair turn
+  renamed a button the goal never mentioned; the run said "Succeeded" and only the diff showed it. After a repair
+  turn code now looks for a text of the app that the failure named, that is gone from the source and that the goal
+  does not name, and notes it. The review's open notes of medium or high severity count too, each marked as a
+  model's reading. A run with any of them begins "Checks passed · read 2 things before merging: ...", names at most
+  two, and has the notes right under it; the pull request, the report, the issue comment, the MCP status and the
+  last `--json` event (`read_first`) say the same. Such a note starts no repair, and exit codes are unchanged. A
+  run with nothing to read ends as before.
 - **The contract of a run that was stopped is no longer an earlier promise (#319).** `contexer run --yes` approves
   the checks before the coding agent starts, so a stopped run leaves an approved contract for something nobody
   built. The next run replayed it, reported it as "already failing before this change" and told the coding agent it
