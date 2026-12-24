@@ -1,6 +1,7 @@
 """`contexer init` prepares a project and optionally writes the gate workflow."""
 
 import json
+import re
 from pathlib import Path
 
 import yaml
@@ -61,4 +62,6 @@ def test_init_writes_the_issue_workflow(tmp_path: Path) -> None:
 
 def test_the_usage_guide_names_the_same_release_as_init() -> None:
     usage = (Path(__file__).parent.parent / "docs" / "usage.md").read_text(encoding="utf-8")
-    assert f"uses: contexer-agent/contexer-agent@v{__version__}" in usage and "@main" not in usage
+    own = re.findall(r"uses:\s*(contexer-agent/contexer-agent[\w/-]*)@(\S+)", usage)
+    assert {name for name, _ in own} >= {"contexer-agent/contexer-agent", "contexer-agent/contexer-agent/status"}
+    assert {ref for _, ref in own} == {f"v{__version__}"}  # every line: a release that bumps only one is caught here

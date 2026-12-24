@@ -8,6 +8,9 @@ init --ci`` writes, in a later step of the same job for a workflow with one job.
 
 from __future__ import annotations
 
+import contextlib
+import http.client
+import importlib.util
 import json
 import os
 import re
@@ -15,7 +18,9 @@ import shutil
 import subprocess
 import sys
 import threading
+import urllib.error
 from collections.abc import Iterator
+from email.message import Message
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any
@@ -49,35 +54,81 @@ def _step(name: str) -> dict[str, Any]:
 
 # -- the action: which step holds the token --------------------------------------------------------------
 
+SHA = "${{ github.event.pull_request.head.sha || github.sha }}"  # the head of a pull request, not its merge commit
+
+
+def _without_description(inputs: dict[str, Any]) -> dict[str, Any]:
+    return {name: {k: v for k, v in one.items() if k != "description"} for name, one in inputs.items()}
+
 
 def test_the_step_that_replays_holds_no_token_and_posts_nothing() -> None:
-    replay = next(step for step in _steps() if step.get("id") == "gate")
-    assert "token" not in json.dumps(replay["env"]).lower()
-    assert "--github" not in replay["run"]
+    replay = dict(next(step for step in _steps() if step.get("id") == "gate"))
+    script = replay.pop("run")
+    assert "--github" not in script and "${{" not in script
+    assert replay == {  # whole: a `continue-on-error` here would make a refused replay a green job
+        "name": "Replay approved contracts",
+        "id": "gate",
+        "shell": "bash",
+        "working-directory": "${{ inputs.working-directory }}",
+        # Empty, not left out: a token set for the whole job or workflow would be inherited.
+        "env": {"GITHUB_TOKEN": "", "GH_TOKEN": "", "CONTEXER_GITHUB_TOKEN": "", "CONTEXER_URL": "${{ inputs.url }}"},
+    }
 
 
-def test_only_the_step_that_posts_is_given_the_token_and_it_comes_after_the_replay() -> None:
+def test_the_step_that_posts_is_the_only_one_given_the_token_and_always_runs_after_the_replay() -> None:
     steps = _steps()
     holders = [i for i, step in enumerate(steps) if "github-token" in json.dumps(step) or "github.token" in json.dumps(step)]
     replay = next(i for i, step in enumerate(steps) if step.get("id") == "gate")
-    assert [steps[i]["name"] for i in holders] == ["Post the commit status"]
-    assert holders[0] > replay
+    assert len(holders) == 1 and holders[0] > replay
+    post = dict(steps[holders[0]])
+    lines = post.pop("run").strip().splitlines()
+    assert lines[-1] == '"$python" -I "${{ github.action_path }}/status/post.py"'
+    assert post == {
+        "name": "Post the commit status",
+        "if": "always() && inputs.post-status == 'true'",
+        "shell": "bash",
+        "env": {
+            "GITHUB_TOKEN": "${{ inputs.github-token }}",
+            "CONTEXER_OUTCOME": "${{ steps.gate.outputs.outcome }}",
+            "CONTEXER_DESCRIPTION": "${{ steps.gate.outputs.description }}",
+            "CONTEXER_RESULT": "${{ steps.gate.outcome }}",  # the runner's own word, not a file
+            "CONTEXER_SHA": SHA,
+            "BASH_ENV": "",  # a script the app named there would run in this step
+        },
+    }
 
 
-def test_the_status_is_posted_after_a_replay_that_failed_crashed_or_never_ran() -> None:
-    post = _step("Post the commit status")
-    assert post["if"] == "always() && inputs.post-status == 'true'"
-    assert post["env"]["CONTEXER_RESULT"] == "${{ steps.gate.outcome }}"  # the runner's own word, not a file
-    assert post["env"]["BASH_ENV"] == ""  # a script the app named there would run in this step
-
-
-def test_the_action_keeps_its_inputs_outputs_and_status_context() -> None:
+def test_the_action_keeps_its_inputs_and_its_outputs_never_say_pass_for_a_step_that_failed() -> None:
     action = _yaml(REPO / "action.yml")
-    assert set(action["inputs"]) == {
-        "working-directory", "url", "post-status", "github-token", "python-version", "upload-traces",
-    }  # fmt: skip
-    assert action["inputs"]["post-status"]["default"] == "true"
-    assert action["outputs"]["outcome"]["value"] == "${{ steps.gate.outputs.outcome }}"
+    assert _without_description(action["inputs"]) == {
+        "working-directory": {"default": "."},
+        "url": {"default": ""},
+        "post-status": {"default": "true"},
+        "github-token": {"default": "${{ github.token }}"},
+        "python-version": {"default": "3.12"},
+        "upload-traces": {"default": "false"},
+    }
+    # The app can write outcome=pass and kill the step's shell. With `continue-on-error` in the caller's workflow
+    # the job then ends well, so the output itself must not say pass.
+    forged = "steps.gate.outputs.outcome == 'pass' && steps.gate.outcome != 'success'"
+    assert {name: one["value"] for name, one in action["outputs"].items()} == {
+        "outcome": f"${{{{ ({forged}) && 'error' || steps.gate.outputs.outcome || 'error' }}}}",
+        "description": f"${{{{ !({forged}) && steps.gate.outputs.description || '' }}}}",
+    }
+
+
+def test_the_browser_is_cached_before_the_app_can_change_it() -> None:
+    steps = _steps()
+    names = [str(step.get("name")) for step in steps]
+    order = [names.index(n) for n in ("Restore Chromium", "Install Chromium", "Save Chromium", "Replay approved contracts")]
+    assert order == sorted(order)
+    restore, save = steps[order[0]], steps[order[2]]
+    assert restore["uses"].startswith("actions/cache/restore@") and save["uses"].startswith("actions/cache/save@")
+    assert save["if"] == "steps.chromium.outputs.cache-hit != 'true'" and restore["id"] == "chromium"
+    assert restore["with"] == save["with"]
+    # A key of its own: what the older action saved at the end of a job may have been changed by an app.
+    assert restore["with"]["key"].startswith("contexer-gate-chromium-")
+    assert not any(str(step.get("uses")).startswith("actions/cache@") for step in steps)
 
 
 # -- the replay step's script, run with a stand-in for contexer --------------------------------------------
@@ -105,7 +156,8 @@ def _replay(tmp_path: Path, contexer: str) -> tuple[int, dict[str, str], dict[st
     files = {name: tmp_path / name for name in ("GITHUB_OUTPUT", "GITHUB_ENV", "GITHUB_PATH")}
     for file in files.values():
         file.touch()
-    env = {k: v for k, v in os.environ.items() if k not in WRITERS}
+    env = dict(os.environ) | dict.fromkeys(WRITERS, "t0ken")  # set for the whole job, as a workflow can
+    env |= {k: v for k, v in _step("Replay approved contracts")["env"].items() if "${{" not in v}
     env |= {name: file.as_posix() for name, file in files.items()}
     env |= {"RUNNER_TEMP": tmp_path.as_posix(), "CONTEXER_URL": "", "PATH": str(bin_dir) + os.pathsep + env["PATH"]}
     done = subprocess.run(
@@ -145,6 +197,27 @@ def test_what_the_app_wrote_for_the_later_steps_is_dropped(tmp_path: Path) -> No
     code, outputs, later = _replay(tmp_path, attack + _said("fail", refuted=1) + "exit 1\n")
     assert code == 1 and outputs["outcome"] == "fail" and "forged" not in outputs["description"]
     assert later == {"GITHUB_ENV": "", "GITHUB_PATH": ""}
+
+
+def test_a_token_set_for_the_whole_job_does_not_reach_contexer(tmp_path: Path) -> None:
+    code, _, _ = _replay(tmp_path, 'env > seen.txt\n' + _said("pass", verified=1) + "exit 0\n")
+    seen = (tmp_path / "seen.txt").read_text(encoding="utf-8", errors="replace")
+    assert code == 0 and "RUNNER_TEMP=" in seen and "t0ken" not in seen
+
+
+@pytest.mark.parametrize("there", ["python", "python3"])
+def test_the_step_that_posts_finds_a_python(tmp_path: Path, there: str) -> None:
+    """When setting Python up failed there may be only the machine's python3, and an error is still to be posted."""
+    bash = _bash()
+    if bash is None or sys.platform == "win32":  # Git's bash adds folders of its own to the PATH
+        pytest.skip("needs a PATH with one folder")
+    (tmp_path / there).write_text(f'#!{bash}\necho "{there} $1"\n', encoding="utf-8", newline="\n")
+    (tmp_path / there).chmod(0o755)
+    done = subprocess.run(
+        [bash, "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", _step("Post the commit status")["run"].replace("${{ github.action_path }}", ".")],
+        env={"PATH": str(tmp_path)}, capture_output=True, text=True, timeout=60,
+    )  # fmt: skip
+    assert done.stdout.strip() == f"{there} -I", done.stderr
 
 
 def test_a_module_in_the_project_is_not_imported_by_the_step(tmp_path: Path) -> None:
@@ -242,6 +315,7 @@ def test_a_pass_of_a_replay_that_ended_well_is_a_success(api: _Api) -> None:
         ("error", "failure", "error"),
         ("pass", "failure", "error"),  # the outcome says pass and the replay's exit code does not
         ("pass", "cancelled", "error"),
+        ("pass", "skipped", "error"),
         ("pass", "", "error"),
         ("", "success", "error"),
         ("", "failure", "error"),  # crashed
@@ -286,11 +360,83 @@ def test_a_token_that_cannot_be_used_is_said_without_being_shown(api: _Api, toke
     assert "not posted" in done.stdout and "t0ken" not in done.stdout + done.stderr
 
 
+def test_what_cannot_be_printed_is_left_out_of_the_description(api: _Api) -> None:
+    script = _script()
+    assert script.decide("fail", "failure", "a\0b\x1b[31m c\nd\u2028e") == ("failure", "a b [31m c d e")
+
+
+def _script() -> Any:
+    spec = importlib.util.spec_from_file_location("gate_status_post", POST)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class _Line:
+    """A stand-in for the way to GitHub: what each try gets, and how long the script waited."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, *answers: int | Exception) -> None:
+        self.answers, self.timeouts, self.waits = list(answers), [], []
+        self.script = _script()
+        monkeypatch.setattr(self.script.time, "sleep", self.waits.append)
+        monkeypatch.setattr(self.script.urllib.request, "build_opener", lambda *_handlers: self)
+        for name, value in {
+            "GITHUB_TOKEN": "t0ken", "GITHUB_REPOSITORY": "acme/shop", "CONTEXER_SHA": "a" * 40,
+            "GITHUB_API_URL": "https://api.example", "CONTEXER_OUTCOME": "fail", "CONTEXER_RESULT": "failure",
+        }.items():  # fmt: skip
+            monkeypatch.setenv(name, value)
+
+    def open(self, request: Any, timeout: float | None = None) -> Any:
+        self.timeouts.append(timeout)
+        answer = self.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        if answer >= 300:
+            raise urllib.error.HTTPError(request.full_url, answer, "no", Message(), None)
+        return contextlib.nullcontext()
+
+
+@pytest.mark.parametrize("first", [500, 503, 429, urllib.error.URLError("reset"), TimeoutError(), http.client.RemoteDisconnected("")])
+def test_a_passing_trouble_is_tried_again(monkeypatch: pytest.MonkeyPatch, first: int | Exception) -> None:
+    line = _Line(monkeypatch, first, first, 201)
+    assert line.script.main() == 0
+    assert len(line.waits) == 2 and 0 < sum(line.waits) <= 15
+
+
+@pytest.mark.parametrize("trouble", [502, urllib.error.URLError("Bearer t0ken"), OSError("t0ken")])
+def test_after_three_tries_it_is_said_without_the_token(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], trouble: int | Exception
+) -> None:
+    line = _Line(monkeypatch, *[trouble] * 5)
+    assert line.script.main() == 1
+    said = "".join(capsys.readouterr())
+    assert len(line.timeouts) == 3 and "not posted" in said and "t0ken" not in said
+
+
+@pytest.mark.parametrize("answer", [401, 403, 404, 422])
+def test_a_refusal_is_not_tried_again(monkeypatch: pytest.MonkeyPatch, answer: int) -> None:
+    line = _Line(monkeypatch, answer)
+    assert line.script.main() == 1 and line.waits == []
+
+
+def test_each_try_has_a_time_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    line = _Line(monkeypatch, 201)
+    line.script.main()
+    [limit] = line.timeouts
+    assert limit is not None and 0 < limit <= 30
+
+
+@pytest.mark.parametrize("address", ["nonsense", "http://[bad", "http://a b"])
+def test_an_address_that_cannot_be_used_is_said_without_a_traceback(api: _Api, address: str) -> None:
+    done = _post(api, CONTEXER_OUTCOME="fail", CONTEXER_RESULT="failure", GITHUB_API_URL=address)
+    assert done.returncode == 1 and "not posted" in done.stdout and done.stderr == ""
+
+
 def test_the_script_and_contexer_agree_on_the_status() -> None:
     """post.py stands alone (the job that holds the token installs nothing), so it repeats these two."""
-    space: dict[str, Any] = {"__name__": "post"}
-    exec(compile(POST.read_text(encoding="utf-8"), str(POST), "exec"), space)
-    assert space["CONTEXT"] == STATUS_CONTEXT and space["STATES"] == reporting._STATES
+    script = _script()
+    assert script.CONTEXT == STATUS_CONTEXT and script.STATES == reporting._STATES
 
 
 # -- the workflow with two jobs ---------------------------------------------------------------------------
@@ -307,41 +453,71 @@ def _workflow(which: str, tmp_path: Path) -> dict[str, Any]:
     return _written(tmp_path) if which == "init" else _yaml(REPO / ".github" / "workflows" / "acceptance-gate.yml")
 
 
-@pytest.mark.parametrize("which", ["init", "own"])
-def test_the_job_that_runs_the_app_cannot_write_and_the_one_that_can_runs_no_app(which: str, tmp_path: Path) -> None:
-    workflow = _workflow(which, tmp_path)
-    gate, status = workflow["jobs"]["gate"], workflow["jobs"]["status"]
-    assert "write" not in json.dumps([workflow["permissions"], gate.get("permissions")])
-    assert gate["steps"][-1]["with"]["post-status"] == "false"
-    assert status["permissions"]["statuses"] == "write"
-    assert not any("run" in step for step in status["steps"])
-    assert status["steps"][-1]["uses"] == (f"contexer-agent/contexer-agent/status@v{__version__}" if which == "init" else "./status")
-
-
-@pytest.mark.parametrize("which", ["init", "own"])
-def test_the_status_job_always_runs_and_reads_the_gate_jobs_own_result(which: str, tmp_path: Path) -> None:
-    jobs = _workflow(which, tmp_path)["jobs"]
-    gate, status = jobs["gate"], jobs["status"]
-    assert status["needs"] == "gate" and status["if"] == "always()"
-    step = gate["steps"][-1]["id"]
-    assert gate["outputs"] == {name: f"${{{{ steps.{step}.outputs.{name} }}}}" for name in ("outcome", "description")}
-    assert status["steps"][-1]["with"] == {
-        "result": "${{ needs.gate.result }}",
-        "outcome": "${{ needs.gate.outputs.outcome }}",
-        "description": "${{ needs.gate.outputs.description }}",
+def _status_job(uses: str, *, checkout: bool) -> dict[str, Any]:
+    """The whole job: a step, a permission or a `continue-on-error` more is a difference."""
+    own = _yaml(REPO / ".github" / "workflows" / "acceptance-gate.yml")["jobs"]["gate"]["steps"][0]["uses"]
+    return {
+        "needs": "gate",
+        "if": "always()",
+        "runs-on": "ubuntu-latest",
+        "timeout-minutes": 5,
+        "permissions": {"contents": "read", "statuses": "write"} if checkout else {"statuses": "write"},
+        "steps": [
+            *([{"uses": own, "with": {"persist-credentials": False}}] if checkout else []),
+            {
+                "uses": uses,
+                "with": {
+                    "result": "${{ needs.gate.result }}",
+                    "outcome": "${{ needs.gate.outputs.outcome }}",
+                    "description": "${{ needs.gate.outputs.description }}",
+                },
+            },
+        ],
     }
+
+
+def test_the_job_that_can_write_runs_nothing_of_the_project(tmp_path: Path) -> None:
+    release = f"contexer-agent/contexer-agent/status@v{__version__}"
+    assert _workflow("init", tmp_path)["jobs"]["status"] == _status_job(release, checkout=False)
+    assert _workflow("own", tmp_path)["jobs"]["status"] == _status_job("./status", checkout=True)
+
+
+@pytest.mark.parametrize("which", ["init", "own"])
+def test_the_job_that_runs_the_app_can_only_read_and_fails_with_the_gate(which: str, tmp_path: Path) -> None:
+    workflow = _workflow(which, tmp_path)
+    gate = workflow["jobs"]["gate"]
+    assert set(workflow["jobs"]) == {"gate", "status"}
+    assert workflow["permissions"] == {"contents": "read"} and "permissions" not in gate
+    assert gate["outputs"] == {name: f"${{{{ steps.contexer.outputs.{name} }}}}" for name in ("outcome", "description")}
+    assert gate["steps"][-1]["id"] == "contexer" and gate["steps"][-1]["with"]["post-status"] == "false"
+    assert "continue-on-error" not in json.dumps(gate)
 
 
 def test_the_status_action_passes_its_inputs_as_environment_and_installs_nothing() -> None:
     action = _yaml(REPO / "status" / "action.yml")
-    [step] = action["runs"]["steps"]
-    assert step["env"] == {
-        "GITHUB_TOKEN": "${{ inputs.github-token }}",
-        "CONTEXER_OUTCOME": "${{ inputs.outcome }}",
-        "CONTEXER_DESCRIPTION": "${{ inputs.description }}",
-        "CONTEXER_RESULT": "${{ inputs.result }}",
-        "CONTEXER_SHA": "${{ github.event.pull_request.head.sha || github.sha }}",
+    assert _without_description(action["inputs"]) == {
+        "result": {"required": True},
+        "outcome": {"default": ""},
+        "description": {"default": ""},
+        "github-token": {"default": "${{ github.token }}"},
     }
-    assert re.findall(r"\$\{\{(.*?)\}\}", step["run"]) == [" github.action_path "]
+    assert action["runs"] == {
+        "using": "composite",
+        "steps": [
+            {
+                "name": "Post the commit status",
+                "shell": "bash",
+                "env": {
+                    "GITHUB_TOKEN": "${{ inputs.github-token }}",
+                    "CONTEXER_OUTCOME": "${{ inputs.outcome }}",
+                    "CONTEXER_DESCRIPTION": "${{ inputs.description }}",
+                    "CONTEXER_RESULT": "${{ inputs.result }}",
+                    "CONTEXER_SHA": SHA,
+                },
+                "run": 'python3 -I "${{ github.action_path }}/post.py"',
+            }
+        ],
+    }
+    assert POST == REPO / "status" / "post.py" and POST.is_file()  # beside that action.yml
     imports = set(re.findall(r"^(?:from|import) (\w+)", POST.read_text(encoding="utf-8"), re.MULTILINE))
     assert imports <= set(sys.stdlib_module_names)

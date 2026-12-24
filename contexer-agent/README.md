@@ -79,7 +79,7 @@ The same groups as `contexer --help`:
 | `contexer mcp` | Serve the approved checks to the coding agent you already work in, over MCP (see below) |
 | `contexer init --agent NAME` | Set up the coding agent you work in: the MCP server, a stop hook, a deny rule for `.contexer/` and its instructions (see below) |
 | **CI and GitHub** | |
-| `contexer replay [--github]` | `verify --all` for CI. `--github` posts a `contexer/acceptance` commit status. In a pull request's job it also compares the contracts and `contexer.toml` with the base branch: a change to what defines done is named and needs action (exit 2) |
+| `contexer replay [--github]` | `verify --all` for CI. `--github` posts a `contexer/acceptance` commit status, with the token in the process that starts the app: in a workflow use the action, which does not ([why](docs/usage.md#why-two-jobs-and-what-they-do-not-stop)). In a pull request's job it also compares the contracts and `contexer.toml` with the base branch: a change to what defines done is named and needs action (exit 2) |
 | `contexer issue draft N` / `build N --by LOGIN` / `event` | Post an issue's checks for approval; build them once approved; in Actions, act on the triggering event |
 | `contexer issue event --hand-over DIR` / `issue publish DIR` | The issue workflow in two jobs: the first builds with a token that cannot write and leaves the change as a patch in DIR; the second checks the patch, pushes it and opens the pull request, and runs nothing of the project |
 | **More** | |

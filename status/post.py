@@ -12,6 +12,7 @@ import http.client
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.request
 from typing import Any
@@ -20,6 +21,7 @@ from typing import Any
 CONTEXT = "contexer/acceptance"
 STATES = {"pass": "success", "fail": "failure", "needs_action": "failure", "error": "error"}
 LIMIT = 140  # characters in a description, GitHub's rule
+WAITS = (2, 5)  # seconds before the second and the third try
 
 
 def decide(outcome: str, result: str, description: str) -> tuple[str, str]:
@@ -28,7 +30,8 @@ def decide(outcome: str, result: str, description: str) -> tuple[str, str]:
         return "error", f"Could not verify: the gate gave no outcome (it ended: {result or 'unknown'})"
     if outcome == "pass" and result != "success":
         return "error", f"Could not verify: the gate's job did not end well (it ended: {result or 'unknown'})"
-    text = " ".join(description.split()) or f"Contexer acceptance gate: {outcome}"
+    printable = "".join(c if c.isprintable() else " " for c in description)
+    text = " ".join(printable.split()) or f"Contexer acceptance gate: {outcome}"
     return STATES[outcome], text if len(text) <= LIMIT else text[: LIMIT - 3] + "..."
 
 
@@ -51,26 +54,40 @@ def post(state: str, description: str) -> str | None:
     payload = {"state": state, "context": CONTEXT, "description": description}
     if run := os.environ.get("GITHUB_RUN_ID"):
         payload["target_url"] = f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com').rstrip('/')}/{repo}/actions/runs/{run}"
-    request = urllib.request.Request(
-        f"{api}/repos/{repo}/statuses/{sha}",
-        data=json.dumps(payload).encode(),
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Accept": "application/vnd.github+json",
-            "Content-Type": "application/json",
-            "User-Agent": "contexer-acceptance-gate",
-            "X-GitHub-Api-Version": "2022-11-28",
-        },
-        method="POST",
-    )
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "Content-Type": "application/json",
+        "User-Agent": "contexer-acceptance-gate",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    try:
+        request = urllib.request.Request(
+            f"{api}/repos/{repo}/statuses/{sha}", data=json.dumps(payload).encode(), headers=headers, method="POST"
+        )
+    except ValueError:
+        return "GITHUB_API_URL is not an address"
+    problem, again = _send(request)
+    for wait in WAITS:
+        if not again:
+            break
+        time.sleep(wait)
+        problem, again = _send(request)
+    return problem
+
+
+def _send(request: urllib.request.Request) -> tuple[str | None, bool]:
+    """One try: what went wrong (None when nothing did), and whether another try may help."""
     try:
         with urllib.request.build_opener(_NoRedirect).open(request, timeout=20):
-            return None
+            return None, False
     except urllib.error.HTTPError as exc:
         hint = " (the token needs statuses: write; a pull request from a fork never has it)" if exc.code in (403, 404) else ""
-        return f"GitHub answered {exc.code}{hint}"
-    except (OSError, http.client.HTTPException, ValueError) as exc:
-        return f"GitHub could not be reached ({type(exc).__name__})"
+        return f"GitHub answered {exc.code}{hint}", exc.code == 429 or exc.code >= 500
+    except (http.client.InvalidURL, ValueError):
+        return "GITHUB_API_URL is not an address", False
+    except (OSError, http.client.HTTPException) as exc:
+        return f"GitHub could not be reached ({type(exc).__name__})", True
 
 
 def main() -> int:

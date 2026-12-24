@@ -10,12 +10,20 @@
   take the token and post a passing `contexer/acceptance`. `contexer init --ci` now writes two jobs: the one that
   runs the app can only read, and a second one, which runs nothing of the project, posts the status with the new
   `status` action. **A workflow you already have keeps working and is only partly protected**: its replay step
-  holds no token and a later step posts, but a process the app leaves running can still reach a token of that job.
+  holds no token and a later step posts, but a process the app leaves running, or a file it changed, can still
+  reach a token of that job.
   Run `contexer init --ci` again (move the old file away first) or copy the two jobs from `docs/usage.md`. In both
   forms the verdict is made on the machine the app ran on, so code written to deceive the gate can still falsify
-  its own result.
-- **A gate that crashed, was cancelled or never ran is posted as an error.** Before, nothing was posted, and an
-  older passing status on the same commit stayed. The gate action has a new output, `description`.
+  its own result. Two jobs need runners that are not kept between jobs. `contexer replay --github` and `verify
+  --github` in a workflow of your own still put the token beside the app: post with the `status` action instead.
+- **A gate that crashed or was cancelled is posted as an error.** Before, nothing was posted, and an older passing
+  status on the same commit stayed. With two jobs this also holds for a gate that never started; with one job, not
+  when a step before the action failed. The gate action has a new output, `description`, and its `outcome` is
+  `error`, never `pass` or empty, when the replay step did not succeed without saying why.
+- **The gate's Chromium is cached before the app runs**, not at the end of the job, when the app could have changed
+  it. The cache has a new key, so the first run downloads the browser again.
+- **The app is not given the paths of the Actions runner's files** (`GITHUB_ENV`, `GITHUB_PATH`, `GITHUB_OUTPUT`,
+  `GITHUB_STATE`, `GITHUB_STEP_SUMMARY`), which set the environment and the outputs of later steps.
 
 ## 0.11.0 — 2026-12-22
 

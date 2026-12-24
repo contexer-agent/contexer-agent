@@ -31,7 +31,8 @@ WORKFLOW = """\
 #
 # Two jobs. "gate" runs the app, with a token that can only read. "status" holds the token that posts the
 # status and runs nothing of this repository. The result still comes from the job the app ran in, so code
-# written to deceive the gate can falsify it: review the change as well.
+# written to deceive the gate can falsify it: review the change as well. On runners of your own, use ones
+# that are thrown away after a job, and never put `continue-on-error` on the gate.
 name: Contexer acceptance gate
 
 on:

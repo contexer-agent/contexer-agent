@@ -913,11 +913,30 @@ that job's token, and with `statuses: write` it could post a passing
 only read, and a second job posts the status. If the gate crashes, is
 cancelled or never starts, the second job posts an error.
 
+- Use GitHub-hosted runners, or self-hosted ones that are thrown away after
+  each job. On a machine that is kept, what the app left there meets the
+  second job.
+- The first job's token still reads the whole repository, other branches
+  included, and the app can reach it. Give that job no more permissions, and
+  not `id-token: write`: every step of the job could then ask for an identity
+  token.
+- Do not put `continue-on-error` on the gate: its job would end green with
+  the checks refuted.
+
 A workflow with one job (`statuses: write` on the job, `post-status` left
 "true") still works. The replay no longer holds the token there, and a later
-step posts the status, but a process the app leaves running can still reach a
-token of that job. To split an existing workflow, copy the two jobs above, or
-move the file away and run `contexer init --ci` again.
+step posts the status, but a process the app leaves running, or a file it
+changed (the Python interpreter, the script that posts), can still reach a
+token of that job. When a step before the action fails, such as an install,
+nothing is posted, and an older status on that commit stays. An existing
+workflow does not become two jobs by itself: copy the two jobs above, or move
+the file away and run `contexer init --ci` again.
+
+`contexer replay --github` or `contexer verify --github` in a workflow of your
+own still puts the token beside the app. Leave out `--github` and the token,
+and post from a second job with the `status` action: its `outcome` is
+`decision.outcome` of the `--json` output, its `result` the first job's
+`needs.<job>.result`.
 
 Neither form makes the verdict safe from code written to deceive it: the app
 and Contexer run on the same machine, so such code can falsify the result the
