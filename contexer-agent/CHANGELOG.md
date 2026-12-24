@@ -8,13 +8,22 @@
   correct the values of a saved loan" can mean all values or only the amount. The draft assumed the smaller
   reading, said so among other lines before the approval, and the run ended "Succeeded" with a half-built form.
   The model that drafts the checks now marks a choice that asks for less than the goal's words can mean. At a
-  terminal `contexer run` asks about it before it shows the checks, and the answer changes the draft. With
-  `--yes`, without a terminal, or when the question is passed over with Enter, the first line of a run whose
-  checks passed is "Checks passed for this reading of the goal: ..." instead of "Succeeded", and the other
-  reading is under it. The report, the pull request, the issue comment, the MCP status and the last `--json`
-  event (`narrowed`, `assumed`) say it too. The contract keeps the open reading, so a later run of the same
-  checks says it as well. The Reviewer is given what was assumed and says which part of the goal the change does
-  not do. Exit codes are unchanged, and a run in which nothing was assumed ends as before.
+  terminal `contexer run` asks about it before it shows the checks: `2` or your own words change the draft, `1` or
+  Enter takes the smaller reading as your choice. Wherever checks are approved (a run, `contexer contract approve`,
+  an issue) the reading stands beside them, "covers: ..." and "does not cover: ...", and a person who approves them
+  settles it: the result then has one calm row, `Covers`. A later draft that does not mention a reading keeps it;
+  one that says your correction settled it is shown once before you approve. With `--yes` or without a terminal
+  nobody is asked. The first line of a run whose checks passed is then "Checks passed for a model's reading of the
+  goal: ..." instead of "Succeeded", with the other reading under it, and its pull request is a draft that says why,
+  until a person approves the contract. The report, the pull request, the issue comment, the MCP status and the last
+  `--json` event (`narrowed`, `approved_readings`, `assumed`) say the same. A choice between two readings that the
+  model did not mark is written out in the `Assumed` row. The Reviewer is given what was assumed and says which part
+  of the goal the change does not do. Exit codes are unchanged, and a run in which nothing was assumed ends as before.
+
+  **If a merge gate is pinned to an older version** (`uses: contexer-agent/contexer-agent@v0.11.1`, or an older
+  `contexer-agent` in the job): it refuses a contract that holds the new key `narrowed`, as it does any key it does
+  not know. Move the pin to this version before you commit such a contract. The key is written only when there is a
+  reading to say; every other contract stays readable for older versions.
 - **The first line of a run says what a person has to read before merging (#355).** To pass a check, a repair turn
   renamed a button the goal never mentioned; the run said "Succeeded" and only the diff showed it. After a repair
   turn code now looks for a text of the app that the failure named, that is gone from the source and that the goal
@@ -23,6 +32,10 @@
   two, and has the notes right under it; the pull request, the report, the issue comment, the MCP status and the
   last `--json` event (`read_first`) say the same. Such a note starts no repair, and exit codes are unchanged. A
   run with nothing to read ends as before.
+- **No control or direction character reaches a pull request, an issue comment or the MCP answer (#371).** What an
+  app, a model or a file wrote could hold ESC sequences and characters that show the rest of a line backwards. They
+  are taken out where such text is made harmless for GitHub and for MCP; the terminal shows a direction character as
+  its code, as it does for control characters.
 - **The contract of a run that was stopped is no longer an earlier promise (#319).** `contexer run --yes` approves
   the checks before the coding agent starts, so a stopped run leaves an approved contract for something nobody
   built. The next run replayed it, reported it as "already failing before this change" and told the coding agent it

@@ -51,6 +51,7 @@ from contexer.cli.term import escape
 from contexer.config.project import ProjectConfigError, load_project_config, load_project_env
 from contexer.contract import Contract, ContractStore
 from contexer.contract.models import INSTEAD_OF_A_RUN, unchecked_line, unobservable_line
+from contexer.contract.reading import NOBODY_ASKED, Narrowed, sentence
 from contexer.controller import RunOutcome, RunSettings
 from contexer.crew.budget import unenforceable
 from contexer.crew.context_sources import ContextSource, issue_source
@@ -176,9 +177,11 @@ def draft(
             # The Intent agent writes what it understood, the checks, and its questions.
             answers = _answers(client, number)
             discussion = _discussion(console, client, number, origin)
+            goal = issue_goal(issue)
+            earlier = _earlier_readings(client, number, goal)
             with console.status("[dim]Drafting the checks from the issue, then trying them on the app as it is...[/dim]"):
                 contract, preview, result = asyncio.run(
-                    _draft_with_intent(project, store, issue_goal(issue), origin, contract_id, url, model, answers, discussion)
+                    _draft_with_intent(project, store, goal, origin, contract_id, url, model, answers, discussion, earlier)
                 )
             note = ""
             if result.status != "ok":
@@ -584,6 +587,18 @@ def _answers(client: GitHubClient, number: int) -> list[Answer]:
     return kept
 
 
+def _earlier_readings(client: GitHubClient, number: int, goal: str) -> list[Narrowed]:
+    """The readings of the goal the last draft on the issue took: a draft that says nothing of them must not lose them.
+
+    None once the issue was edited: they were readings of another goal.
+    """
+    try:
+        _comment, contract, _edited = find_draft(client.comments(number), own=client.identity())
+    except (GitHubError, IssueFlowError):
+        return []
+    return contract.narrowed if contract.goal == goal.strip() else []
+
+
 def _discussion(console: Console, client: GitHubClient, number: int, origin: str) -> list[ContextSource]:
     """The issue's comments for the Intent agent, as a run gives them to it: people with write access only, quoted."""
 
@@ -611,6 +626,7 @@ async def _draft_with_intent(
     model: Any,
     answers: list[Answer],
     sources: Sequence[ContextSource] = (),
+    earlier: Sequence[Narrowed] = (),
 ) -> tuple[Contract, RunResult | None, IntentResult]:
     """Draft an issue's checks with the Intent agent, on the app as it is when it runs."""
     run_dir = RunDir.create(project)
@@ -633,6 +649,7 @@ async def _draft_with_intent(
             secrets=sign_in_secrets(session.auth),
             start_data=starting_data(project, session.reset, session.data),
             data_names=list(session.data),
+            narrowed=earlier,
         )
         contract = Contract(
             id=contract_id,
@@ -643,7 +660,7 @@ async def _draft_with_intent(
             origin=origin,
             unchecked=result.unchecked,
             unobservable=result.unobservable,
-            narrowed=result.narrowed,  # until somebody answers on the issue
+            narrowed=result.narrowed,  # shown beside the checks: whoever approves them on the issue settles it
         )
         return contract, result
 
@@ -717,7 +734,7 @@ def _result_headline(outcome: RunOutcome, handoff: Handoff | None, error: str | 
     if outcome.terminal == "succeeded" and decision is not None:
         # "all" only when nothing stands beside the proven checks (the headline is made one plain line where it is posted).
         beside = decision.not_proven(names=3)
-        said = f"⚠️ {outcome.passed_line}." if outcome.passed_line else "✅ Done:"  # for which reading of the goal, first (#371)
+        said = f"⚠️ {sentence(outcome.passed_line)}" if outcome.passed_line else "✅ Done:"  # for which reading of the goal, first (#371)
         headline = f"{said} {decision.proven_count()} proven in a real browser" + (f"; {beside}" if beside else "")
         if outcome.unchecked:  # the checks are not the whole goal, and the issue is where that is read
             headline += f". {unchecked_line(len(outcome.unchecked)).rstrip('.')}"
@@ -730,8 +747,9 @@ def _result_headline(outcome: RunOutcome, handoff: Handoff | None, error: str | 
     # Under "Done": what the run does not know (the project's tests did not finish, the coding turn was stopped).
     # In the two-job flow they come from the build job's hand-over, which the coding agent can write: shown inert.
     unknown = " ".join(f"⚠️ {_md(line)}" for line in outcome.caveats) if outcome.terminal == "succeeded" else ""
-    left_open = " ".join(f"⚠️ {_md(reading.also_means())}" for reading in outcome.narrowed)
-    footer = "\n\n".join(part for part in (left_open, unknown, link, handoff.note.strip() if handoff and handoff.note else "", _run_link()) if part)
+    left_open = " ".join(f"⚠️ {_md(reading.also_means())} {NOBODY_ASKED}" for reading in outcome.narrowed)
+    covers = " ".join(f"ℹ️ Covers: {_md(reading.without())}" for reading in outcome.approved_readings)
+    footer = "\n\n".join(part for part in (left_open, covers, unknown, link, handoff.note.strip() if handoff and handoff.note else "", _run_link()) if part)
     return headline, footer
 
 

@@ -156,10 +156,12 @@ class RunOutcome(BaseModel):
     # Parts of the goal that were never checks, because nothing in the app shows them (contract/coverage.py:
     # hollow_checks). The reason of a run that ends "every check proven" says that these are not among them.
     unobservable: list[str] = Field(default_factory=list)
-    # Where the checks are for the smaller of two readings of the goal and nobody said which is meant
-    # (contract/reading.py): a run that succeeded says it in its first line, `passed_line`. Empty: nothing was
-    # left open, or an older run.json. `assumed` are the other choices of the draft, which leave nothing out.
+    # Where the checks are for the smaller of two readings of the goal and nobody was asked which is meant
+    # (contract/store.py: open_readings): a run that succeeded says it in its first line, `passed_line`, and its
+    # pull request is a draft. `approved_readings` are the ones a person chose or approved with the checks, said
+    # calmly. `assumed` are the other choices of the draft. Empty: there was none, or an older run.json.
     narrowed: list[Narrowed] = Field(default_factory=list)
+    approved_readings: list[Narrowed] = Field(default_factory=list)
     assumed: list[str] = Field(default_factory=list)
     # What a person has to read before merging a run that succeeded, one short line each, facts first
     # (crew/to_read.py: to_read). It is in `passed_line` too, and changes no verdict and no exit code.

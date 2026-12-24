@@ -4,75 +4,122 @@
 that drafts the checks says, in a field of its answer, that the reading it took is the smaller one
 (``crew/intent.py: Question.narrows``). No code reads that out of the words. What code does with the mark:
 
-* it is kept in the contract until a person says which reading is meant (:class:`Narrowed`), and is part of what
-  is approved, so a later run of the same checks says it too;
+* it is kept in the contract (:class:`Narrowed`), so it is part of what is approved, and a draft that does not
+  mention it again does not lose it. Only a person's answer, or a draft that says a correction settled it, closes it;
 * at a terminal the person is asked before the checks are shown (``graph/nodes.py: reading``);
-* while nobody has answered, a run whose checks passed says for which reading they passed (:func:`passed_line`),
-  and never "Succeeded" alone.
+* wherever checks are approved the reading stands beside them (:meth:`Narrowed.covers`): a person who approves
+  them settles it, and the result says calmly what was covered;
+* where nobody was asked (``--yes``, CI) it stays open (``contract/store.py: open_readings``), and a run whose
+  checks passed says for which reading they passed (:func:`passed_line`), never "Succeeded" alone.
 """
 
 from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Sequence
+from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, SerializerFunctionWrapHandler, field_validator, model_serializer
 
-READING_HEADING = "These checks are for one reading of the goal:"
-# What a run says first when its checks passed and nobody said which reading of the goal is meant.
-PASSED_FOR = "Checks passed for this reading of the goal"
-IF_THE_OTHER = "If you meant that, say so in the goal and run it again."
+from contexer.oneline import one_line, shorten
+
+READING_HEADING = "These checks are for one reading of the goal, in a model's words:"
+CLOSED_HEADING = "The draft says your correction settled this, in a model's words:"
+# What a run says first when its checks passed and nobody was asked which reading of the goal is meant.
+PASSED_FOR = "Checks passed for a model's reading of the goal"
+NOBODY_ASKED = "Nobody was asked which is meant."
 MAX_NAMED = 2  # things the first line names: the reading of the goal is one of them. A longer line is not read
+_FIRST_LINE = 100  # characters of the reading in that line; the whole of it is in the report
+_HALF_A_ROW = 70  # and of each of two readings that share a row
 
 _ASSUMED = " (assumed without asking"
 _CHOSEN = " (your answer to: "
-_NOBODY_SAID = re.compile(re.escape(_ASSUMED) + r"(?:; the other reading was: .*)?\)$", re.DOTALL)
+_NOBODY_SAID = re.compile(re.escape(_ASSUMED) + r"(?:; the other reading was: (?P<other>.*))?\)$", re.DOTALL)
+# The words above say who decided, in the intent file. In a model's own text they would say it falsely.
+_MARKS = re.compile(r"\((?=(?:your answer to|assumed without asking)\b)", re.IGNORECASE)
 
 
 class Narrowed(BaseModel):
     """The reading of the goal that was taken, the wider one that was left out, and the question between them.
 
-    Each is the drafting model's text. ``left_out`` and ``question`` are empty when the model named no other
-    reading: the choice is then said and cannot be asked about.
+    Each is the drafting model's text, one line of it. ``left_out`` and ``question`` are empty when the model
+    named no other reading: the choice is then shown and cannot be asked about.
     """
+
+    model_config = ConfigDict(frozen=True)
 
     question: str = ""
     taken: str
     left_out: str = ""
+    # A person was asked and took this reading.
+    chosen: bool = False
+    # A draft said that the person's correction settled it, and as what: closed, and kept only to be shown at the approval.
+    settled: str = ""
+
+    @field_validator("question", "taken", "left_out", "settled")
+    @classmethod
+    def _one_line(cls, text: str) -> str:
+        return one_line(text)
+
+    @model_serializer(mode="wrap")
+    def _what_there_is(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """Without ``chosen`` and ``settled`` while neither is so: a key is written when there is something to say."""
+        return {key: value for key, value in handler(self).items() if value or key not in ("chosen", "settled")}
 
     @property
     def can_be_asked(self) -> bool:
-        return bool(self.question and self.left_out)
+        return bool(self.question and self.left_out) and not self.chosen and not self.settled
 
     def assumption(self) -> str:
-        """The line the intent file has while nobody answered."""
+        """The line the intent file has while nobody was asked."""
         return f"{self.taken}{_ASSUMED}{f'; the other reading was: {self.left_out}' if self.left_out else ''})"
 
-    def chosen(self) -> str:
-        """The line it has once the person chose this reading."""
+    def chosen_line(self) -> str:
+        """The line it has once the person took this reading."""
         return f"{self.taken}{_CHOSEN}{self.question})"
 
-    def answered(self, said: str) -> tuple[str, str]:
-        """What ``said`` at the question means: (a correction, "") or ("", the assumption line that stands now).
+    def answered(self, said: str) -> str:
+        """The correction that ``said`` at the question is, or '' when it takes the first reading.
 
-        ``1`` chooses the reading that was taken, ``2`` the other; anything else is the person's own words. An
-        empty answer decides nothing, so the reading stays an assumption.
+        ``1`` takes the first, and so does Enter, as the prompt says; ``2`` takes the other; anything else is
+        the person's own words.
         """
         said = " ".join(said.split())
-        if not said:
-            return "", self.assumption()
-        if said == "1":
-            return "", self.chosen()
-        return f"{self.question} {self.left_out if said == '2' else said}", ""
+        return "" if said in ("", "1") else f"{self.question} {self.left_out if said == '2' else said}"
+
+    def covers(self) -> list[str]:
+        """What the checks are for and what they are not for, as they are shown beside them."""
+        return [f"covers: {self.taken}", f"does not cover: {self.left_out or 'anything more the goal can ask for'}"]
+
+    def closed_line(self) -> str:
+        """What a draft said it was settled as, next to what was asked."""
+        return f"{sentence(self.question or self.taken)} Settled as: {sentence(self.settled)}"
 
     def also_means(self) -> str:
         if not self.left_out:
             return "The goal can ask for more than that."
-        return f"The goal can also mean: {_sentence(self.left_out)}"
+        return f"The goal can also mean: {sentence(self.left_out)}"
 
     def line(self) -> str:
         """Both readings in one line, for a list."""
-        return f"{_sentence(self.taken)} {self.also_means()}"
+        return f"{sentence(self.taken)} {self.also_means()}"
+
+    def halves(self) -> tuple[str, str]:
+        """What was covered and what was not, each as a sentence: for a reading a person settled."""
+        return sentence(self.taken), sentence(self.left_out or "anything more the goal can ask for")
+
+    def settled_how(self) -> str:
+        """Whose words these are and who settled them, for the calm row of a result."""
+        return f"a model's words, {'chosen by a person' if self.chosen else 'approved with the checks'}"
+
+    def without(self) -> str:
+        taken, left_out = self.halves()
+        return f"{taken} Not: {left_out} ({self.settled_how()})"
+
+
+def without_marks(text: str) -> str:
+    """A model's sentence that cannot say who decided it (the words :meth:`Narrowed.chosen_line` and ``assumption`` write)."""
+    return _MARKS.sub("(it says: ", text)
 
 
 def without_unanswered(assumptions: Iterable[str]) -> list[str]:
@@ -86,21 +133,40 @@ def smaller_choices(assumptions: Iterable[str], narrowed: Sequence[Narrowed]) ->
     return [line for line in assumptions if line not in apart and _CHOSEN not in line]
 
 
+def between_two(assumed: Iterable[str]) -> tuple[list[str], int]:
+    """(each choice of ``assumed`` that was between two readings, both in one short line; how many others there are).
+
+    The model did not mark these as leaving something out. It may have: a person who reads both sees that, and
+    one who reads "3 smaller choices" does not.
+    """
+    named: list[str] = []
+    others = 0
+    for line in assumed:
+        found = _NOBODY_SAID.search(line)
+        if found is None or not found["other"]:
+            others += 1
+            continue
+        taken, other = (shorten(text.rstrip(" ."), _HALF_A_ROW) for text in (line[: found.start()], found["other"]))
+        named.append(f"{taken}. Not: {other}.")
+    return named, others
+
+
 def is_answered(question: str, said: Iterable[str]) -> bool:
-    """Whether a person answered ``question``: a correction or an assumption line in ``said`` holds it, as ``answered`` writes them."""
-    asked = _same(question)
-    return bool(asked) and any(asked in _same(text) for text in said)
+    """Whether a person answered ``question``: a correction or an assumption line in ``said`` holds it, as :class:`Narrowed` writes them."""
+    asked = same_words(question)
+    return bool(asked) and any(asked in same_words(text) for text in said)
 
 
 def passed_line(narrowed: Sequence[Narrowed], read_first: Sequence[str] = ()) -> str:
     """What a run whose checks all passed says in place of "Succeeded"; '' when there is nothing a person has to know first.
 
-    ``read_first`` is what they have to read before merging (``crew/to_read.py``), the most important first.
+    ``narrowed`` are the readings nobody was asked about, and ``read_first`` is what a person has to read before
+    merging (``crew/to_read.py``), the most important first.
     """
     line = ""
     if narrowed:
         more = f" (and {len(narrowed) - 1} more)" if len(narrowed) > 1 else ""
-        line = f"{PASSED_FOR}: {narrowed[0].taken.rstrip(' .')}{more}"
+        line = f"{PASSED_FOR}: {shorten(narrowed[0].taken.rstrip(' .'), _FIRST_LINE)}{more}"
     if not read_first:
         return line
     return f"{line or 'Checks passed'} · {read_words(read_first)}: {first_of(read_first, MAX_NAMED - bool(narrowed))}"
@@ -116,9 +182,10 @@ def first_of(items: Sequence[str], most: int = MAX_NAMED) -> str:
     return "; ".join(items[:most]) + (f" and {more} more" if more > 0 else "")
 
 
-def _sentence(text: str) -> str:
-    return text if text.endswith((".", "!", "?")) else f"{text}."
-
-
-def _same(text: str) -> str:
+def same_words(text: str) -> str:
     return " ".join(text.split()).casefold()
+
+
+def sentence(text: str) -> str:
+    """``text`` with a full stop, unless it ends in a mark of its own."""
+    return text if text.endswith((".", "!", "?", "…")) else f"{text}."

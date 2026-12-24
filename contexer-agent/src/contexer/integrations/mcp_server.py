@@ -36,13 +36,14 @@ from mcp.types import ToolAnnotations
 from contexer import __version__
 from contexer.checkpoint.lock import LOCK_FILE, RunLocked, run_lock
 from contexer.contract import Contract, ContractError, ContractStore
-from contexer.contract.reading import Narrowed, passed_line
+from contexer.contract.reading import NOBODY_ASKED, Narrowed, between_two, passed_line, sentence
 from contexer.contract.store import CONTEXER_DIR
 from contexer.controller.prompts import implement_prompt
 from contexer.evidence.rundir import RUNS_DIR
 from contexer.gate import RunResult
 from contexer.integrations import stop_hook
 from contexer.integrations.replay import ReplayListener, ReplayNote, access_advice, probe_project, replay, verdict
+from contexer.oneline import drawn
 from contexer.verification.models import format_contract
 from contexer.verification.runner import CheckRunner
 from contexer.workflow.inspector import RepositoryInspector
@@ -77,7 +78,7 @@ def build_server(project_dir: str | Path, *, runner: CheckRunner | None = None) 
         Read them before you start work. They are replayed verbatim in a real browser and decide whether the
         work is done. `contract` is a contract id; leave it empty for all of them.
         """
-        return _checks(project, contract)
+        return drawn(_checks(project, contract))
 
     @server.tool(name="contexer_verify", annotations=replays, structured_output=False)
     async def contexer_verify(ctx: Context, contract: str = "") -> str:
@@ -97,7 +98,7 @@ def build_server(project_dir: str | Path, *, runner: CheckRunner | None = None) 
             result = await _replay_and_tell(ctx, lambda on_note: _replay_locked(project, chosen, make_runner, on_note))
         except RunLocked as exc:
             raise ToolError(f"Not replayed: {exc}") from None
-        return verdict(result, then="Then call contexer_verify again.")
+        return drawn(verdict(result, then="Then call contexer_verify again."))
 
     @server.tool(name="contexer_probe", annotations=replays, structured_output=False)
     async def contexer_probe(contract: str = "") -> str:
@@ -115,7 +116,7 @@ def build_server(project_dir: str | Path, *, runner: CheckRunner | None = None) 
                 return access_advice(asyncio.run(probe_project(project, chosen)))
 
         try:
-            return await anyio.to_thread.run_sync(probed)
+            return drawn(await anyio.to_thread.run_sync(probed))
         except RunLocked as exc:
             raise ToolError(f"Not probed: {exc}") from None
 
@@ -131,7 +132,7 @@ def build_server(project_dir: str | Path, *, runner: CheckRunner | None = None) 
             raise ToolError(f"This project has {len(chosen)} approved contracts ({names}). Name one in `contract`.")
         [target] = chosen
         others = [c for c in _contracts(project) if c.status == "approved" and c.id != target.id]
-        return implement_prompt(target, RepositoryInspector().inspect(project), others)
+        return drawn(implement_prompt(target, RepositoryInspector().inspect(project), others))
 
     @server.tool(name="contexer_status", annotations=reads, structured_output=False)
     def contexer_status(contract: str = "") -> str:
@@ -270,6 +271,10 @@ def _replay_locked(
 
 
 def _status(project: Path, contract: str) -> str:
+    return drawn("\n".join(_last_run(project, contract)))
+
+
+def _last_run(project: Path, contract: str) -> list[str]:
     lines: list[str] = []
     holder = _lock_holder(project)
     if holder:
@@ -287,7 +292,7 @@ def _status(project: Path, contract: str) -> str:
             break
     if latest is None:
         lines.append("No run has finished in this project yet" + (f" for the contract '{wanted[:80]}'." if wanted else "."))
-        return "\n".join(lines)
+        return lines
     lines.append(f"Last run {latest.get('run_id')} of contract {latest.get('contract_id')}: {latest.get('terminal')}.")
     lines += _left_open(latest)
     if latest.get("reason"):
@@ -300,18 +305,25 @@ def _status(project: Path, contract: str) -> str:
                 f"{attempt.get('verified', 0)} verified, {attempt.get('refuted', 0)} refuted, "
                 f"{attempt.get('unverified', 0)} unverified"
             )
-    return "\n".join(lines)
+    return lines
 
 
 def _left_open(run: dict[str, object]) -> list[str]:
-    """What a run's last screen said first: for which reading of the goal the checks passed, and what to read (#371, #355)."""
+    """What a run's last screen said of the goal: for which reading the checks passed, and what to read (#371, #355)."""
     try:
         narrowed = [Narrowed.model_validate(reading) for reading in cast(list[Any], run.get("narrowed") or [])]
+        approved = [Narrowed.model_validate(reading) for reading in cast(list[Any], run.get("approved_readings") or [])]
         read_first = [str(item) for item in cast(list[Any], run.get("read_first") or [])]
+        between, _others = between_two(str(line) for line in cast(list[Any], run.get("assumed") or []))
     except (TypeError, ValueError):
         return []  # run.json is a file in the project
     first = passed_line(narrowed, read_first) if run.get("terminal") == "succeeded" else ""
-    return [*([f"{first}."] if first else []), *(reading.also_means() for reading in narrowed)]
+    return [
+        *([sentence(first)] if first else []),
+        *(f"{reading.also_means()} {NOBODY_ASKED}" for reading in narrowed),
+        *(f"Covers: {reading.without()}" for reading in approved),
+        *(f"Taken without asking, in a model's words: {line}" for line in between),
+    ]
 
 
 def _lock_holder(project: Path) -> str:

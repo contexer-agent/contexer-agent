@@ -31,7 +31,7 @@ from contexer.contract.models import (
     cannot_observe,
     unobservable_parts,
 )
-from contexer.contract.reading import READING_HEADING
+from contexer.contract.reading import CLOSED_HEADING, READING_HEADING, Narrowed
 from contexer.contract.unproven import left_beside, note_approval, note_passed
 from contexer.evidence import RunDir, write_evidence
 from contexer.evidence.report import result_json
@@ -698,12 +698,15 @@ def render_decision(console: Console, result: RunResult) -> None:
     term.fields(console, rows, indent=0)
 
 
-def print_readings(console: Console, lines: list[str]) -> None:
-    """Under the checks: for which reading of the goal they are, while nobody said which is meant (#371)."""
-    if lines:
-        console.print()
-        console.print(f"  [yellow]{READING_HEADING}[/]")
-        term.bullets(console, [escape(line) for line in lines], indent=4)
+def print_readings(console: Console, readings: Sequence[Narrowed]) -> None:
+    """Under the checks: for which reading of the goal they are. A person who approves them settles it (#371)."""
+    taken = [line for reading in readings if not reading.settled for line in reading.covers()]
+    closed = [reading.closed_line() for reading in readings if reading.settled]
+    for heading, lines in ((READING_HEADING, taken), (CLOSED_HEADING, closed)):
+        if lines:
+            console.print()
+            console.print(f"  [yellow]{heading}[/]")
+            term.bullets(console, [escape(line) for line in lines], indent=4)
 
 
 def print_checklist(console: Console, contract: Contract, *, steps: bool = True, seen: str | None = None) -> None:
@@ -725,7 +728,7 @@ def print_checklist(console: Console, contract: Contract, *, steps: bool = True,
     if steps:  # what the checks leave out together (contract/gaps.py): about none of them alone, so after the last
         for gap in contract_gaps(contract, seen):
             console.print(f"      [yellow]{FLAG_LABEL}{escape(gap)}[/]", highlight=False)
-    print_readings(console, [reading.line() for reading in contract.narrowed])
+    print_readings(console, contract.narrowed)
     left_out = contract.unchecked_lines()
     if left_out:  # wherever the checks are read, what they leave out of the goal is read with them
         console.print()
@@ -830,6 +833,9 @@ def contract_approve(
     for gap in contract_gaps(_load_or_exit(store, contract_id)):
         term.note(console, "warn", f"{FLAG_LABEL}{escape(gap)}")
     before = _load_or_exit(store, contract_id)
+    if before.narrowed:  # said before the approval that settles it
+        print_readings(console, before.narrowed)
+        console.print()
     if before.approval is None and before.source != "user" and not approved_in_last_commit(store.project_dir, before.id):
         # The first approval of checks Contexer drafted: nothing was built against them yet (#319).
         note_approval(store.project_dir, before, IntentStore(store.project_dir).digest(before.goal))

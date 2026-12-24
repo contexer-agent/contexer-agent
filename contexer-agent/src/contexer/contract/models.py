@@ -75,8 +75,8 @@ class Contract(BaseModel):
     # Parts of the goal a check was drafted for that observed nothing of them. They are not criteria: they are
     # shown apart, before approval and in the run's last line, as what Contexer does not claim.
     unobservable: list[Unobservable] = Field(default_factory=list)
-    # Where the checks are for the smaller of two readings of the goal, by the drafting model's own mark, and no
-    # person has said which is meant (contract/reading.py). A run whose checks pass says it in its first line.
+    # Where the checks are for the smaller of two readings of the goal, by the drafting model's own mark
+    # (contract/reading.py). Shown with the checks: a person who approves them settles it (store.py: open_readings).
     narrowed: list[Narrowed] = Field(default_factory=list)
     approval: Approval | None = None
 
@@ -89,7 +89,7 @@ class Contract(BaseModel):
         what they leave out, and taking a sentence off the list afterwards is a change. A contract with
         none hashes as it did before the list existed, so every earlier approval still verifies. The same
         holds for the parts that are not checked because nothing in the app shows them, and for the
-        readings of the goal that were left open.
+        smaller readings of the goal.
         """
         payload: dict[str, Any] = {
             "goal": self.goal,

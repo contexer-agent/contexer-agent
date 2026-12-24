@@ -19,6 +19,7 @@ from pydantic import ValidationError
 
 from contexer.contract.keys import UnknownKey, unknown_keys
 from contexer.contract.models import CONTRACT_VERSION, Contract, slugify
+from contexer.contract.reading import Narrowed
 
 CONTEXER_DIR = ".contexer"
 CONTRACTS_DIR = "contracts"
@@ -62,6 +63,23 @@ AUTOMATIC_APPROVAL_UNSEEN = "--yes (not reviewed by a person; the checks were dr
 def approved_automatically(by: str) -> bool:
     """Whether an approval's ``by`` is one of the records ``--yes`` leaves: nobody read the checks."""
     return by in (AUTOMATIC_APPROVAL, AUTOMATIC_APPROVAL_UNSEEN)
+
+
+def open_readings(contract: Contract) -> list[Narrowed]:
+    """The readings of the goal nobody was asked about: no person chose them, and none approved these checks.
+
+    Asked of the approval each time and not written down, so a later run of checks that only ``--yes`` approved
+    says them again, and stops once a person approves (``contract/reading.py``).
+    """
+    if contract.status == "approved" and contract.approval is not None and not approved_automatically(contract.approval.by):
+        return []
+    return [reading for reading in contract.narrowed if not reading.chosen and not reading.settled]
+
+
+def settled_readings(contract: Contract) -> list[Narrowed]:
+    """The readings a person chose, or approved with the checks that take them."""
+    still_open = open_readings(contract)
+    return [reading for reading in contract.narrowed if not reading.settled and reading not in still_open]
 
 
 class ContractStore:

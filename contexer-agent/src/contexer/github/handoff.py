@@ -38,11 +38,17 @@ from contexer.checkpoint.shadow import TOOL_LEFTOVERS, left_out
 from contexer.config.project import ProjectConfigError, load_project_config
 from contexer.contract import Contract
 from contexer.contract.models import UNCHECKED_HEADING, unchecked_line, unobservable_line
-from contexer.contract.reading import PASSED_FOR, first_of, read_words
-from contexer.contract.store import AUTOMATIC_APPROVAL_UNSEEN, CONTEXER_DIR, CONTRACTS_DIR, approved_automatically
+from contexer.contract.reading import NOBODY_ASKED, PASSED_FOR, Narrowed, first_of, read_words, smaller_choices
+from contexer.contract.store import (
+    AUTOMATIC_APPROVAL_UNSEEN,
+    CONTEXER_DIR,
+    CONTRACTS_DIR,
+    approved_automatically,
+    open_readings,
+    settled_readings,
+)
 from contexer.crew.review_check import refuted_note
 from contexer.crew.reviewer import DISPUTED, found_by, holds_pull_request, prescan
-from contexer.crew.to_read import shorten
 from contexer.crew.triage import MOVE_LABELS
 from contexer.evidence.rundir import write_whole
 from contexer.evidence.screenshots import CheckScreenshot, check_screenshots
@@ -50,6 +56,7 @@ from contexer.github.api import GitHubClient, GitHubError, github_token, repo_of
 from contexer.github.left_behind import checks_need_note, config_files, left_behind, left_behind_note
 from contexer.github.left_behind import listed as _listed
 from contexer.github.runs_in_ci import CiFile, runs_in_ci
+from contexer.oneline import drawn, shorten
 from contexer.procutil import REPOSITORY_TOKENS, run_to_the_end
 
 if TYPE_CHECKING:
@@ -433,7 +440,8 @@ def hand_off(
         note += f"{names} {was} in the project before the run and not in git; all of {it} is in the commit, as you answered. "
     automatic = contract.approval is not None and approved_automatically(contract.approval.by)
     flaky = flaky_checks(outcome)
-    held = holds_pull_request(outcome.review) or automatic or bool(flaky) or bool(outcome.outside_changes)
+    left_open = _left_open(outcome, contract)
+    held = holds_pull_request(outcome.review) or automatic or bool(flaky) or bool(outcome.outside_changes) or bool(left_open)
     succeeded = outcome.terminal == "succeeded" and not held
     # Why a draft, said as done only once a pull request was opened (#300); until then it is what is left to do.
     why_draft: list[str] = []
@@ -449,6 +457,8 @@ def hand_off(
                 f"{', '.join(flaky)} failed on the first replay and passed on the second (flaky). "
                 "An intermittent bug looks the same. "
             )
+        if left_open:
+            why_draft.append(_NOBODY_SAID_WHICH)
     opened_note = note + "".join(f"Opened as a draft: {why}" for why in why_draft)
     note += "".join(f"Open it as a draft: {why}" for why in why_draft)
     try:
@@ -818,7 +828,8 @@ def publish_patch(
     message = _commit_message(outcome, shown)
     commit = _raw_or_fail(plan.root, *who, "commit-tree", "--no-gpg-sign", "-p", "HEAD", "-m", message, tree).decode().strip()
     automatic = shown.approval is not None and approved_automatically(shown.approval.by)
-    drafted = holds_pull_request(outcome.review) or automatic or bool(flaky_checks(outcome)) or bool(outcome.outside_changes)
+    left_open = _left_open(outcome, shown)
+    drafted = holds_pull_request(outcome.review) or automatic or bool(flaky_checks(outcome)) or bool(outcome.outside_changes) or bool(left_open)
     succeeded = outcome.terminal == "succeeded" and not drafted
     branch = _free_branch(plan, f"contexer/{contract.id}")
     # Pushed by its id: no local branch, no checkout, and no hook of the repository.
@@ -846,7 +857,8 @@ def publish_patch(
     finally:
         client.close()
     url = str(pull.get("html_url") or compare)
-    return Handoff(branch, commit, True, url, True, bool(pull.get("draft", not succeeded)), ci_note)
+    why_draft = f"Opened as a draft: {_NOBODY_SAID_WHICH}" if left_open and outcome.terminal == "succeeded" else ""
+    return Handoff(branch, commit, True, url, True, bool(pull.get("draft", not succeeded)), ci_note + why_draft)
 
 
 def _raw_entries(raw: bytes) -> list[tuple[str, str, str]]:
@@ -1001,6 +1013,18 @@ def _intent(project: Path, outcome: RunOutcome) -> IntentSpec | None:
         return None
 
 
+# Why a pull request whose checks passed is a draft when a reading of the goal was left open (#371).
+_NOBODY_SAID_WHICH = "nobody said which reading of the goal is meant. "
+
+
+def _left_open(outcome: RunOutcome, contract: Contract) -> list[Narrowed]:
+    """The readings of the goal nobody was asked about, from the run and from the contract that is pushed.
+
+    Both: in the two-job issue flow the run's word is the other job's, and the contract says who approved it.
+    """
+    return list(dict.fromkeys([*outcome.narrowed, *open_readings(contract)]))
+
+
 def pull_request_body(
     outcome: RunOutcome,
     contract: Contract,
@@ -1023,10 +1047,16 @@ def pull_request_body(
             "this. No program checked that, so the run did not fail on it: read the note under Review before merging.",
             "",
         ]
-    if outcome.terminal == "succeeded" and outcome.narrowed:
-        # The checks below are for the smaller of two readings of the goal, and nobody said which is meant (#371).
-        for reading in outcome.narrowed:
-            lines += [f"⚠️ **{PASSED_FOR}:** {_md(reading.line())} Nobody said which is meant: decide it before merging.", ""]
+    left_open = _left_open(outcome, contract)
+    if outcome.terminal == "succeeded" and left_open:
+        # The checks below are for the smaller of two readings of the goal, and nobody was asked which is meant (#371).
+        # This is a draft for that (``why_draft``), so it says what makes it ready and not "before merging".
+        for reading in left_open:
+            lines += [
+                f"⚠️ **{PASSED_FOR}:** {_md(reading.line())} {NOBODY_ASKED} **Opened as a draft:** if the first is meant, "
+                "mark this ready for review; if not, say so in the goal and run it again.",
+                "",
+            ]
     if outcome.terminal == "succeeded" and outcome.read_first:
         # What a person has to read, named before what was proven (#355). The notes are under Review.
         said = "Read before merging" if lines else f"Checks passed · {read_words(outcome.read_first)}"
@@ -1080,6 +1110,12 @@ def pull_request_body(
         )
     else:
         lines += [*_refuted_check_lines(outcome), *_not_done_lines(outcome, contract)]
+    if outcome.terminal == "succeeded":
+        for reading in settled_readings(contract):
+            if reading not in left_open:  # calm: a person read it beside the checks and approved them
+                covered, not_covered = reading.halves()
+                how = reading.settled_how()
+                lines += ["", f"ℹ️ **Covers:** {_md(covered)} **Not:** {_md(not_covered)} {how[:1].upper()}{how[1:]}."]
     if contract.approval is not None and approved_automatically(contract.approval.by):
         unseen = contract.approval.by == AUTOMATIC_APPROVAL_UNSEEN
         lines += [
@@ -1100,13 +1136,14 @@ def pull_request_body(
         # The same for what was never a check: no "proven" above covers these.
         lines += ["", f"⚠️ **{unobservable_line(len(not_checked))}**", "", *[f"- {_md(line)}" for line in not_checked]]
     lines += ["", "### Goal", "", _quote(contract.goal), ""]
-    if intent is not None and (intent.behaviours or intent.assumptions or intent.corrections):
+    assumed = smaller_choices(intent.assumptions, contract.narrowed) if intent is not None else []  # the readings are said above
+    if intent is not None and (intent.behaviours or assumed or intent.corrections):
         lines += ["### What was understood", ""]
         lines += [f"- {_md(line)}" for line in intent.behaviours]
         if intent.corrections:
             lines += ["", "Corrections from the person:", "", *[f"- {_md(c.text)}" for c in intent.corrections]]
-        if intent.assumptions:
-            lines += ["", "Assumed without asking:", "", *[f"- {_md(line)}" for line in intent.assumptions]]
+        if assumed:
+            lines += ["", "Assumed without asking, in a model's words:", "", *[f"- {_md(line)}" for line in assumed]]
         lines.append("")
 
     for result in final.contracts if final is not None else []:
@@ -1462,7 +1499,7 @@ def _md(text: str, limit: int | None = None) -> str:
 
 def _code(text: str) -> str:
     """Text for a code span: nothing in it ends the span, and a file name is copied as it is."""
-    return " ".join(str(text).replace("`", "").split())
+    return " ".join(drawn(str(text)).replace("`", "").split())
 
 
 # What GitHub acts on in text, each matched just before the character that completes it: a mention or an
@@ -1478,11 +1515,12 @@ def _plain(text: str) -> str:
     """Text from the app, an issue, a model or git, so that GitHub shows it and does nothing with it.
 
     A zero-width space goes where a mention, an issue reference, a URL, a link, an image, a tag or a code
-    fence would otherwise form: nobody is notified and no issue is linked or closed. Nothing is removed, and
-    doing it twice changes nothing. Used alone where the text is not markdown or is shown as it is: a
-    title, a commit message, a note, an error.
+    fence would otherwise form: nobody is notified and no issue is linked or closed. Control characters and
+    direction overrides are taken out first (``oneline.drawn``); nothing else is removed, and doing it twice
+    changes nothing. Used alone where the text is not markdown or is shown as it is: a title, a commit
+    message, a note, an error.
     """
-    return _LIVE.sub(lambda found: found.group(0) + "\u200b", text)
+    return _LIVE.sub(lambda found: found.group(0) + "\u200b", drawn(text))
 
 
 def _inert(text: str) -> str:

@@ -199,7 +199,7 @@ The first line of a run whose checks passed says what to do with it:
 | First line | What it means |
 | --- | --- |
 | `Succeeded · Every check proven in the browser.` | Nothing was found that you have to read first |
-| `Checks passed for this reading of the goal: ...` | Your goal can also mean more than was built and checked; what, is under it |
+| `Checks passed for a model's reading of the goal: ...` | Your goal can also mean more than was built and checked, and nobody was asked; what, is under it. The pull request is a draft |
 | `Checks passed · read 2 things before merging: ...` | The review has medium or high notes; the first two are named, all are under it |
 | `Checks passed; the review disputes: «...»` | A model read the change and says it does not do that sentence of your goal |
 
@@ -209,6 +209,10 @@ program saw: a project command that fails, for example, or a text of your app
 that a repair turn removed after a failure that named it, when your goal does not
 mention that text (a button renamed so that a check passes). `--no-review` turns
 the review off, and with it these notes.
+
+A `Covers` row says for which reading of your goal the checks are, when you chose
+it or approved the checks with it. An `Assumed` row writes out what was taken
+without asking when it was a choice between two readings, and counts the rest.
 
 ## A lean coding turn
 
@@ -340,13 +344,21 @@ approved; `--yes` approves without a reading and records that.
 
 When your goal can be read two ways and the checks would cover only the
 smaller one, Contexer asks before it shows them: "Which values can be edited:
-all five, or only the amount?" Type `1`, `2` or your own words; an answer other
-than `1` has the checks drafted again. With `--yes` or without a terminal nobody
-is asked, and the run says it at the end. When every check passes, its first
-line is then "Checks passed for this reading of the goal: ..." and not
-"Succeeded", with what the goal can also mean under it. The report, the pull
-request and the last `--json` event (`narrowed`) say the same; the exit code
-stays 0. Smaller choices are counted in one line and listed in the report.
+all five, or only the amount?" Type `1`, `2` or your own words. `1` or Enter takes
+the smaller reading as your choice; any other answer has the checks drafted
+again. The checks then show it beside them ("covers: ...", "does not cover:
+..."), and approving them approves that. So do `contexer contract approve` and
+the comment on an issue.
+
+With `--yes` or without a terminal nobody is asked. When every check passes, the
+first line is then "Checks passed for a model's reading of the goal: ..." and not
+"Succeeded", with what the goal can also mean under it, and a pull request is
+opened as a draft. That holds for every later run of the contract until a person
+approves it with `contexer contract approve <id>`. The report, the pull request
+and the last `--json` event (`narrowed`; `approved_readings` once approved) say
+the same; the exit code stays 0. A contract with such a reading has the key
+`narrowed`: a merge gate pinned to a version before it refuses that contract, so
+move the pin first.
 
 A contract is a JSON file you can also write or copy by hand
 (`.contexer/contracts/<id>.json`). Three rules keep a slip of the hand from

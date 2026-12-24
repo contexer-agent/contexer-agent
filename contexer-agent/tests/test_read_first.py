@@ -175,7 +175,7 @@ def test_the_first_line_names_at_most_two_things() -> None:
     assert passed_line([], ["A", "B"]) == "Checks passed · read 2 things before merging: A; B"
     assert passed_line([], ["A", "B", "C", "D"]) == "Checks passed · read 4 things before merging: A; B and 2 more"
     # The reading of the goal is one of the two.
-    first = "Checks passed for this reading of the goal: The loan amount is editable"
+    first = "Checks passed for a model's reading of the goal: The loan amount is editable"
     assert passed_line([READING], []) == first
     assert passed_line([READING], ["A"]) == f"{first} · read 1 thing before merging: A"
     assert passed_line([READING], ["A", "B"]) == f"{first} · read 2 things before merging: A and 1 more"

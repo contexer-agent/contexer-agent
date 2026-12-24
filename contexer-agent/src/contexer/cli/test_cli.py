@@ -46,7 +46,7 @@ from contexer.cli.term import escape
 from contexer.contract import ContractStore
 from contexer.contract.coverage import observes_nothing
 from contexer.contract.models import UNCHECKED_HEADING, UNOBSERVABLE_HEADING, cannot_observe, utc_now
-from contexer.contract.reading import Narrowed
+from contexer.contract.reading import CLOSED_HEADING, Narrowed, smaller_choices
 from contexer.crew import challenger as challenger_agent
 from contexer.crew import diagnoser as diagnoser_agent
 from contexer.crew import intent as intent_agent
@@ -747,7 +747,7 @@ class _Job:
                 f"The intent could not be refined ({escape(first.error)}); testing against what is written.",
             )
         if first.questions:
-            spec = self._ask(spec, first.questions)
+            spec, held = self._ask(spec, first.questions, first.narrowed)
             with self.console.status("[dim]Updating the intent with your answers...[/dim]"):
                 second = await run_intent(
                     spec.goal,
@@ -762,10 +762,16 @@ class _Job:
                     max_steps=self._cap("intent"),
                     start_data=start_data,
                     data_names=data_names,
+                    narrowed=held,
                 )
             self._spent("intent", second)
             # Asked once: whatever the agent would ask now is left for `--correct`. What narrows the goal is still said.
-            still_open = [r.assumption() for r in second.narrowed if r.assumption() not in second.spec.assumptions]
+            unasked = [r.assumption() for r in second.narrowed if not r.chosen and not r.settled]
+            still_open = [line for line in unasked if line not in second.spec.assumptions]
+            closed = [r.closed_line() for r in second.narrowed if r.settled]
+            if closed:
+                term.section(self.console, CLOSED_HEADING.rstrip(":"), "correct it with --correct")
+                term.bullets(self.console, [escape(line) for line in closed])
             second.spec = second.spec.model_copy(update={"assumptions": [*second.spec.assumptions, *still_open]})
             spec, checks, dropped, unchecked = second.spec, second.checks, dropped + list(second.dropped), second.unchecked
             # What the first draft set aside stays named unless the second one has a check for it.
@@ -778,7 +784,7 @@ class _Job:
             # Shown every time: the intent decides what gets tested, and a page can try to steer what is written.
             term.section(self.console, "Intent changed", "added or rewritten in this run; edit the file to undo")
             term.bullets(self.console, [escape(b) for b in changed])
-        assumed = [a for a in spec.assumptions if a not in known]
+        assumed = smaller_choices([a for a in spec.assumptions if a not in known], [])  # not what was just answered
         if assumed:
             term.section(self.console, "Assumptions", "taken without asking; correct one with --correct")
             term.bullets(self.console, [escape(a) for a in assumed])
@@ -795,13 +801,20 @@ class _Job:
         self.result.dropped_checks = [f"{check_id}: {why}" for check_id, why in dropped]
         return spec, checks
 
-    def _ask(self, spec: IntentSpec, questions: list[Question]) -> IntentSpec:
+    def _ask(self, spec: IntentSpec, questions: list[Question], narrowed: list[Narrowed]) -> tuple[IntentSpec, list[Narrowed]]:
+        """(the intent with the answers in it, the readings the next draft is told of): one that was answered is chosen or gone."""
         term.section(self.console, "Before testing", "the goal can be read two ways")
+        held = list(narrowed)
         for question in questions:
             reading = question.reading()
-            correction, line = reading.answered(ask_reading(reading))
-            spec = spec.with_correction(correction) if correction else spec.model_copy(update={"assumptions": [*spec.assumptions, line]})
-        return spec
+            correction = reading.answered(ask_reading(reading))
+            if correction:
+                spec = spec.with_correction(correction)
+                held = [r for r in held if r != reading]
+            else:
+                spec = spec.model_copy(update={"assumptions": [*spec.assumptions, reading.chosen_line()]})
+                held = [r.model_copy(update={"chosen": True}) if r == reading else r for r in held]
+        return spec, held
 
     def _save_draft(self, goal: str, report: ReplayReport, save: bool) -> None:
         draft = draft_contract(goal, report)

@@ -32,6 +32,7 @@ from contexer.config.project import (
 from contexer.contract import Contract, ContractStore
 from contexer.contract.reading import smaller_choices
 from contexer.contract.runrecord import keep_guard
+from contexer.contract.store import approved_automatically
 from contexer.controller.models import RunOutcome, RunSettings
 from contexer.controller.shared import ContractGuard
 from contexer.crew.budget import Budget
@@ -235,9 +236,15 @@ class RunContext:
         return goal + ([correction.text for correction in spec.corrections] if spec is not None else [])
 
     def assumed(self, state: Mapping[str, Any]) -> list[str]:
-        """What the draft took without asking and leaves nothing of the goal out; what does is ``contract.narrowed`` (#371)."""
+        """What the draft took without asking and leaves nothing of the goal out; what does is ``contract.narrowed`` (#371).
+
+        A reading that a draft said a correction settled is here too when no person approved the checks: nobody saw it.
+        """
         spec = self._intent(state.get("intent_id") or "")
-        return smaller_choices(spec.assumptions, self.contract.narrowed if self.contract is not None else []) if spec is not None else []
+        narrowed = self.contract.narrowed if self.contract is not None else []
+        unread = self.contract is None or self.contract.approval is None or approved_automatically(self.contract.approval.by)
+        closed = [reading.closed_line() for reading in narrowed if reading.settled] if unread else []
+        return [*closed, *(smaller_choices(spec.assumptions, narrowed) if spec is not None else [])]
 
     def _intent(self, intent_id: str) -> IntentSpec | None:
         try:

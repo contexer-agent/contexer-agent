@@ -55,6 +55,7 @@ def write_run_evidence(project: Path, outcome: RunOutcome, run: RunDir) -> None:
         caveats=list(outcome.caveats),
         disputed=outcome.disputed,
         narrowed=list(outcome.narrowed),
+        approved_readings=list(outcome.approved_readings),
         assumed=list(outcome.assumed),
         read_first=list(outcome.read_first),
         records_read=outcome.records_read,

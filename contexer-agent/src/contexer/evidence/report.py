@@ -13,7 +13,7 @@ import html
 import json
 from pathlib import Path
 
-from contexer.contract.reading import first_of, passed_line
+from contexer.contract.reading import NOBODY_ASKED, first_of, passed_line
 from contexer.evidence.rundir import PROMPT_FILE, RunDir, write_whole
 from contexer.evidence.screenshots import image_in_run
 from contexer.gate.models import AgentRunSummary, CommandRow, ContractOutcome, RunResult, records_read_line
@@ -381,7 +381,8 @@ def _agent_run_section(result: RunResult) -> str:
     # Said when the coding agent's calls named Contexer's own records: it changes no verdict (#301).
     read = records_read_line(run.records_read)
     records = f"<p class='warn'>{_e(read)}</p>" if read else ""
-    readings = "".join(f"<p class='warn'>{_e(reading.line())}</p>" for reading in run.narrowed)
+    readings = "".join(f"<p class='warn'>{_e(reading.line())} {NOBODY_ASKED}</p>" for reading in run.narrowed)
+    readings += "".join(f"<p class='muted'>Covers: {_e(reading.without())}</p>" for reading in run.approved_readings)
     if run.disputed and run.read_first:  # the first line is the dispute's
         readings += f"<p class='warn'>Read before merging: {_e(first_of(run.read_first))}</p>"
     diff = (
@@ -487,7 +488,7 @@ def _loop_details(run: AgentRunSummary) -> str:
         )
     if run.assumed:
         parts.append(
-            "<h3>Assumed without asking</h3><p class='muted'>Choices the goal does not settle, taken when the checks were drafted.</p>"
+            "<h3>Assumed without asking</h3><p class='muted'>Choices the goal does not settle, taken when the checks were drafted, in a model's words.</p>"
             f"<ul>{''.join(f'<li>{_e(line)}</li>' for line in run.assumed)}</ul>"
         )
     if run.triage:

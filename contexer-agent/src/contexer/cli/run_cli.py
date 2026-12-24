@@ -86,7 +86,7 @@ from contexer.contract import Contract, ContractError, ContractStore
 from contexer.contract.history import approved_in_last_commit
 from contexer.contract.lint import contract_flags, flagged_lines
 from contexer.contract.models import INSTEAD_OF_A_RUN, UNCHECKED_HEADING, UNOBSERVABLE_HEADING, unobservable_parts
-from contexer.contract.reading import IF_THE_OTHER, Narrowed
+from contexer.contract.reading import NOBODY_ASKED, Narrowed, between_two
 from contexer.contract.store import AUTOMATIC_APPROVAL, AUTOMATIC_APPROVAL_UNSEEN
 from contexer.contract.unproven import drop_replaced, note_approval
 from contexer.controller import RunOutcome, RunSettings
@@ -497,9 +497,10 @@ def _finish(
                 "caveats": outcome.caveats,
                 # The sentence of the goal the run's review disputes, '' for none: it changes no exit code (#314).
                 "disputed": outcome.disputed,
-                # Where the checks are for the smaller of two readings of the goal and nobody said which is meant,
-                # and the other choices of the draft. Empty for none; neither changes the exit code (#371).
+                # Where the checks are for the smaller of two readings of the goal: the ones nobody was asked about, the
+                # ones a person approved, and the other choices of the draft. Empty for none; none changes the exit code (#371).
                 "narrowed": [reading.model_dump() for reading in outcome.narrowed],
+                "approved_readings": [reading.model_dump() for reading in outcome.approved_readings],
                 "assumed": outcome.assumed,
                 # What a person has to read before merging, one short line each; empty for nothing (#355).
                 "read_first": outcome.read_first,
@@ -596,7 +597,7 @@ def _asker(
             term.note(console, "warn", escape(no_app))
             console.print()
         _numbered(console, [str(line) for line in request.get("checks", [])])
-        print_readings(console, [str(line) for line in request.get("narrowed", [])])
+        print_readings(console, [Narrowed.model_validate(reading) for reading in request.get("narrowed", [])])
         assumptions = [str(a) for a in request.get("assumptions", [])]
         if assumptions:
             console.print()
@@ -648,7 +649,7 @@ def _asker(
             if edited is not None:
                 term.section(console, "The checks as you edited them", "what will count as done")
                 _numbered(console, flagged_lines(edited))
-                print_readings(console, [reading.line() for reading in edited.narrowed])
+                print_readings(console, edited.narrowed)
                 if edited.unchecked_lines():  # compared again with the checks as they are now
                     console.print()
                     console.print(f"  [yellow]{UNCHECKED_HEADING}[/]")
@@ -1198,6 +1199,24 @@ def attempts_line(outcome: RunOutcome) -> str:
     return line
 
 
+def _what_settles(contract_id: str) -> str:
+    """What a person does about a reading nobody was asked about, whichever of the two they meant."""
+    return (
+        f"{NOBODY_ASKED} If you meant that, say so in the goal and run it again; if not, "
+        f"`contexer contract approve {contract_id}` settles it."
+    )
+
+
+def _assumed_rows(assumed: list[str]) -> list[tuple[str, str]]:
+    """What the draft took without asking. A choice between two readings is written out: only a person sees that it leaves something out."""
+    named, others = between_two(assumed)
+    rows = [f"{escape(line)} [dim](a model's words, taken without asking)[/]" for line in named]
+    if others:
+        count = f"{others} smaller choice{'' if others == 1 else 's'}"
+        rows.append(f"[dim]{f'and {count} more' if named else f'{count} the goal does not settle'}, listed in the report[/]")
+    return [("Assumed" if index == 0 else " ", row) for index, row in enumerate(rows)]
+
+
 def _review_rows(outcome: RunOutcome) -> list[tuple[str, str]]:
     """What reading the diff found: the notes themselves, the ones that need a person first."""
     order = {"high": 0, "medium": 1, "low": 2}
@@ -1232,7 +1251,7 @@ def _render(
         # The checks passed, and Contexer's own review says a sentence of the goal is not met. A model's word:
         # the exit code is the checks'. The first words are not "Succeeded" (#314).
         style, mark, title = "yellow", "warn", outcome.dispute_line
-    # The checks passed for one reading of the goal and nobody said which is meant (#371), or something has to be
+    # The checks passed for one reading of the goal and nobody was asked which is meant (#371), or something has to be
     # read before merging (#355). That is the line; what was proven comes under it, so that neither is read past.
     alone = not outcome.dispute_line and outcome.passed_line
     if alone:
@@ -1244,13 +1263,14 @@ def _render(
     for index, reading in enumerate(outcome.narrowed):
         # The first line names the first reading that was taken, when it is there; every other is named here.
         said = reading.also_means() if alone and index == 0 else reading.line()
-        rows.append(("Left open" if index == 0 else " ", escape(said if index else f"{said} {IF_THE_OTHER}")))
+        rows.append(("Left open" if index == 0 else " ", escape(said if index else f"{said} {_what_settles(outcome.contract_id)}")))
+    for index, reading in enumerate(outcome.approved_readings):  # calm: a person read it beside the checks
+        rows.append(("Covers" if index == 0 else " ", escape(reading.without())))
     review = _review_rows(outcome)
     if outcome.passed_line and outcome.read_first:
         rows += review  # right under the line that counts them
-    if outcome.assumed:
-        count = len(outcome.assumed)
-        rows.append(("Assumed", f"[dim]{count} smaller choice{'' if count == 1 else 's'} the goal does not settle, listed in the report[/]"))
+    if outcome.attempts or outcome.terminal == "succeeded":  # before the first turn nothing was built on them
+        rows += _assumed_rows(outcome.assumed)
     # A graph run has already shown each attempt as it happened; the summary does not say it twice.
     listed = [] if outcome.engine == "graph" else outcome.attempts
     if outcome.engine == "graph" and len(outcome.attempts) > 1:
