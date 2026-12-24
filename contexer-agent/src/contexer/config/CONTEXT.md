@@ -37,11 +37,13 @@ Settings: the project's `contexer.toml`, the person's saved choices and the envi
   reads (`file_may_set`), and names that only carry a credential for the coding agent's provider (`_API_KEY`,
   `_AUTH_TOKEN`, `_ORG_ID`, four `AWS_` names); every other name is kept for the app's own processes (`app_values`). Names that steer
   git, proxies, certificates, interpreters, `OTEL_`, `LANGFUSE_` and `CONTEXER_HOME` are refused outright. An
-  endpoint is taken only with its key from the same source, so a file cannot send a saved key to another address.
+  endpoint is taken from a file only when every credential sent there is in that file (`_not_taken`): add a second
+  credential a client sends along to `_SENT_ALONG`. So a file cannot send a key of the person to another address.
 - A `.env` is read once, before any coding agent runs.
 - No secret in a prompt, log, transcript or commit (`CONTRIBUTING.md`, "Rules for the code").
 
 ## Tests
 
-`tests/test_config.py`, `tests/test_project_config.py`, `tests/test_env_hygiene.py`, `tests/test_env_references.py`, `tests/test_byok.py`,
+`tests/test_config.py`, `tests/test_project_config.py`, `tests/test_env_hygiene.py`, `tests/test_env_references.py`,
+`tests/test_env_endpoints.py`, `tests/test_byok.py`,
 `tests/test_capabilities.py`. Reference: `docs/architecture.md` (configuration reference, user settings).

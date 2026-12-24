@@ -111,7 +111,7 @@ def _left_out_of_env() -> Callable[[str, str], None]:
     """Says once for each name why it was not taken from a .env. On stderr: stdout can be JSON, or `mcp`'s protocol."""
     said: set[str] = set()
 
-    def say(name: str, reference: str) -> None:
+    def say(name: str, why: str) -> None:
         if name in said:
             return
         said.add(name)
@@ -119,12 +119,7 @@ def _left_out_of_env() -> Callable[[str, str], None]:
 
         from contexer.cli import term
 
-        why = (
-            f"{name} in .env was not taken: its value refers to {reference}. Contexer does not pass a key on under another "
-            f"name, and takes its own settings only as the file holds them. If {name} is needed, write its value in .env or "
-            "export it."
-        )
-        term.note(Console(stderr=True), "warn", term.escape(why))
+        term.note(Console(stderr=True), "warn", term.escape(f"{name} in .env was not taken: {why}"))
 
     return say
 

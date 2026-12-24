@@ -14,6 +14,15 @@
   before. **What can change for you:** with `OPENAI_API_KEY=${WORK_KEY}` in `.env`, export `OPENAI_API_KEY` itself or
   write the key in the file. An app that reads `.env` itself still finds the name there, as it does without Contexer.
   `contexer doctor` now looks for the sign-in's variables as a run does.
+- **When an address in a `.env` counts.** `OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`, `CONTEXER_LLM_BASE_URL` and the like
+  were taken when their key was in the same file. They are now taken when every credential that is sent there is: the
+  key, with a value, and no second one that is exported or saved (`ANTHROPIC_AUTH_TOKEN`, `CODEX_API_KEY`,
+  `ANTHROPIC_CUSTOM_HEADERS`, `OPENAI_CUSTOM_HEADERS`, `AZURE_API_KEY` for an Azure resource). The key that goes with
+  `CONTEXER_LLM_BASE_URL` is that of the provider in effect: the exported one, then the file's, then the saved one.
+  `AWS_REGION` is taken only when it is a region's name; the app gets any value. The command says once which name it did
+  not take and why. **What can change for you:** a gateway in `.env` beside an exported `ANTHROPIC_AUTH_TOKEN` is not
+  used: write the token in the file too, or export the address. A local server in `.env` needs a value for its key
+  (`OLLAMA_API_KEY=local`).
 
 ## 0.11.0 — 2026-12-22
 

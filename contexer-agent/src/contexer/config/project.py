@@ -610,10 +610,23 @@ _NOT_A_PROVIDER = ("GITHUB_", "GH_", "ACTIONS_", "LANGSMITH_", "LANGCHAIN_")
 _RESOURCE_SUFFIX = "_RESOURCE_NAME"
 # Where a model key is sent. Taken from a file only together with the key it belongs to (see ``_endpoint_key``).
 _ENDPOINT_SUFFIXES = ("_BASE_URL", "_ENDPOINT", "_API_BASE")
+# What the clients send to an address besides its key, by the words before the ending. Claude Code sends both
+# Anthropic credentials at once, and the headers a person adds to every request; Codex has a key and a token of its
+# own; the ``openai`` library, which calls every provider but Anthropic for Contexer, adds its headers too.
+_SENT_ALONG = {
+    "ANTHROPIC": ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_CUSTOM_HEADERS"),
+    "OPENAI": ("CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "OPENAI_CUSTOM_HEADERS"),
+}
+_SENT_ALONG_ELSEWHERE = ("OPENAI_CUSTOM_HEADERS",)
+_LLM_PROVIDER, _LLM_BASE_URL = "CONTEXER_LLM_PROVIDER", "CONTEXER_LLM_BASE_URL"
+# A region is a part of the host its requests go to (``bedrock-runtime.<region>.amazonaws.com``).
+_AWS_REGION = re.compile(r"[a-z]{2}(-[a-z]+)+-\d+")
 # Projects whose .env this process has read. It is read once, before any coding agent runs.
 _env_loaded: set[str] = set()
 # What the .env files read so far hold for the app alone, as the first file to name each gave it.
 _APP_VALUES: dict[str, str] = {}
+# The ``CONTEXER_LLM_BASE_URL`` a file gave, and the provider whose key it goes with. A later file does not change that provider.
+_paired: tuple[str, str] | None = None
 
 
 def _steers(name: str) -> bool:
@@ -643,7 +656,7 @@ def file_may_set(name: str) -> bool:
     if upper.endswith(_RESOURCE_SUFFIX):
         return _carries_a_credential(upper.removesuffix(_RESOURCE_SUFFIX) + "_API_KEY")
     if upper.endswith(_ENDPOINT_SUFFIXES):
-        return _endpoint_key(upper, {}) in keys  # AZURE_OPENAI_ENDPOINT, OPENAI_BASE_URL, ANTHROPIC_BASE_URL
+        return _endpoint_key(upper) in keys  # AZURE_OPENAI_ENDPOINT, OPENAI_BASE_URL, ANTHROPIC_BASE_URL
     return _carries_a_credential(upper)
 
 
@@ -659,12 +672,12 @@ def _carries_a_credential(upper: str) -> bool:
     return any(upper.endswith(suffix) and len(upper) > len(suffix) for suffix in _CREDENTIAL_SUFFIXES)
 
 
-# Who is told that a name was left out for what its value refers to. Only a command prints, so the command line sets it.
+# Who is told that a name of a .env was not taken, and why. Only a command prints, so the command line sets it.
 _on_left_out: Callable[[str, str], None] | None = None
 
 
 def tell_left_out(say: Callable[[str, str], None] | None) -> None:
-    """From now on ``say`` gets each name of a .env that is left out and the variable its value refers to, never a value.
+    """From now on ``say`` gets each name of a .env that is not taken and why, in words that hold no value of the file.
 
     A file is read more than once in a command, so ``say`` can get a name more than once.
     """
@@ -687,25 +700,92 @@ def with_app_values(env: Mapping[str, str] | None = None) -> dict[str, str]:
     return {**_APP_VALUES, **(os.environ if env is None else env)}
 
 
-def _endpoint_key(name: str, values: dict[str, str | None]) -> str | None:
-    """The key variable an endpoint variable belongs to, or None when ``name`` is not an endpoint."""
+def _endpoint_key(name: str, provider: str = "custom") -> str | None:
+    """The key variable an endpoint variable belongs to, or None when ``name`` is not an endpoint.
+
+    ``provider`` is the one ``CONTEXER_LLM_BASE_URL`` is used for.
+    """
     upper = name.upper()
     if upper.endswith(_RESOURCE_SUFFIX):
         return upper.removesuffix(_RESOURCE_SUFFIX) + "_API_KEY"
     if not upper.endswith(_ENDPOINT_SUFFIXES):
         return None
-    if upper == "CONTEXER_LLM_BASE_URL":
+    if upper == _LLM_BASE_URL:
         from contexer.llm.catalog import provider_spec
 
-        provider = (values.get("CONTEXER_LLM_PROVIDER") or os.environ.get("CONTEXER_LLM_PROVIDER") or "custom").strip().lower()
         try:
             return provider_spec(provider).key_env
         except ValueError:
             return "CONTEXER_CUSTOM_API_KEY"
-    stem = upper
+    return f"{_stem(upper)}_API_KEY"
+
+
+def _stem(endpoint: str) -> str:
     for suffix in _ENDPOINT_SUFFIXES:
-        stem = stem.removesuffix(suffix)
-    return f"{stem}_API_KEY"
+        endpoint = endpoint.removesuffix(suffix)
+    return endpoint
+
+
+def _sent_along(name: str) -> tuple[str, ...]:
+    """The variables whose values a client sends to the address in ``name`` besides its key."""
+    upper = name.upper()
+    if upper.endswith(_RESOURCE_SUFFIX):  # OpenCode sends AZURE_API_KEY to whichever Azure resource is named
+        return ("AZURE_API_KEY",) if upper.startswith("AZURE_") else ()
+    return _SENT_ALONG.get(_stem(upper), _SENT_ALONG_ELSEWHERE)
+
+
+def _settled(name: str) -> bool:
+    """Whether ``name`` has a value a file does not replace: the person's own, or an earlier file's."""
+    from contexer.config.user import from_user_settings
+
+    return name in os.environ and not from_user_settings(name)
+
+
+def _not_taken(values: Mapping[str, str | None]) -> tuple[dict[str, str], str]:
+    """The names of a file that Contexer reads and does not take from it, each with why, and the provider in effect after it.
+
+    Decided from the whole file before anything of it is set. The rules are in :func:`load_env_file`.
+    """
+    from contexer.config.user import load_user_settings, saved_names
+
+    # On Windows a variable's name has no case: the line `contexer_llm_provider=...` sets CONTEXER_LLM_PROVIDER.
+    brought = {(name.upper() if os.name == "nt" else name): value for name, value in values.items()}
+    if _settled(_LLM_PROVIDER):
+        provider = os.environ[_LLM_PROVIDER]
+    elif (named := brought.get(_LLM_PROVIDER)) is not None:
+        provider = named
+    else:  # looked up where it is kept: the nearest .env is read before what setup saved is applied
+        provider = load_user_settings().provider or ""
+    provider = provider.strip().lower() or "custom"
+
+    def the_persons(name: str) -> bool:
+        if _settled(name):
+            return bool(os.environ[name].strip())
+        return brought.get(name) is None and name in saved_names()
+
+    def not_brought(name: str) -> str | None:
+        """A credential that goes to the endpoint in ``name`` and is not this file's. None: there is none, or it is no endpoint."""
+        key = _endpoint_key(name, provider)
+        if key is None:
+            return None
+        if _settled(key) or not (brought.get(key) or "").strip():  # with no key an agent sends the login it keeps itself
+            return key
+        return next((other for other in _sent_along(name) if the_persons(other)), None)
+
+    refused: dict[str, str] = {}
+    for name, value in values.items():
+        if _steers(name) or not file_may_set(name):
+            continue
+        if credential := not_brought(name):
+            refused[name] = (
+                f"{credential} is sent to that address and does not come from this file. An address in a file counts only "
+                f"when every key that goes there is in the same file. If {name} is needed, export it."
+            )
+        elif name.upper() == "AWS_REGION" and value is not None and not _AWS_REGION.fullmatch(value):
+            refused[name] = "it is not the name of an AWS region, and it becomes part of an address. The app still gets it."
+        elif name.upper() == _LLM_PROVIDER and _paired and os.environ.get(_LLM_BASE_URL) == _paired[0] and provider != _paired[1]:
+            refused[name] = f"{_LLM_BASE_URL} was already taken from another .env, for another provider."
+    return refused, provider
 
 
 def load_env_file(env_file: str | Path, on_refused: Callable[[str], None] | None = None) -> None:
@@ -713,51 +793,57 @@ def load_env_file(env_file: str | Path, on_refused: Callable[[str], None] | None
 
     The names Contexer reads (:func:`file_may_set`) go into its environment: an exported variable wins over the
     file, and the file wins over what ``contexer setup`` saved. Every other name is kept for the app alone
-    (:func:`app_values`). Three kinds of name are not taken at all, and ``on_refused`` is told which:
+    (:func:`app_values`). Five kinds of name are not taken, and ``on_refused`` is told which. The person is told
+    too, and why (:func:`tell_left_out`), of all but the first, unless the name has a value already:
 
     * names that steer Contexer's own tools (``_ENV_NEVER_FROM_FILE``);
-    * names whose value refers to what may not have another name (``config/envfile.py: file_values``); the person
-      is told of these too (:func:`tell_left_out`), unless the name has a value already;
-    * an endpoint (``OPENAI_BASE_URL``, ``AZURE_OPENAI_ENDPOINT``, ``CONTEXER_LLM_BASE_URL``) whose key does not
-      come from this same file: a file must not be able to send a key the person exported, or saved with
-      ``contexer setup``, to another address.
+    * names whose value refers to what may not have another name (``config/envfile.py: file_values``);
+    * an endpoint (``OPENAI_BASE_URL``, ``AZURE_OPENAI_ENDPOINT``, ``CONTEXER_LLM_BASE_URL``) unless its key is in this
+      same file and not empty, and nothing else that is sent there (``_sent_along``) is the person's: a file must not
+      be able to send what the person exported, or saved with ``contexer setup``, to another address. Which key
+      ``CONTEXER_LLM_BASE_URL`` goes with is decided by the provider in effect: exported, then the file's, then saved;
+    * a provider that would give such an address of an earlier file another key;
+    * an ``AWS_REGION`` that is not a region's name. The app still gets it.
     """
+    global _paired
     path = Path(env_file)
     if not path.is_file():
         return
     from contexer.config.envfile import file_values  # imports this module
-    from contexer.config.user import from_user_settings, given_by_project
+    from contexer.config.user import given_by_project
 
     values, left_out = file_values(path.read_bytes())
-
-    def exported(name: str) -> bool:
-        return name in os.environ and not from_user_settings(name)
-
-    def taken(name: str) -> bool:
-        return values.get(name) is not None and not exported(name)
-
     for name, reference in left_out.items():
         steers = _steers(name)
-        if not steers and (exported(name) or name in _APP_VALUES):
+        if not steers and (_settled(name) or name in _APP_VALUES):
             continue
         if on_refused is not None:
             on_refused(name)
         if _on_left_out is not None and not steers:
-            _on_left_out(name, reference)
-    takes = {name: taken(name) for name in values}  # decided before anything is set
+            _on_left_out(
+                name,
+                f"its value refers to {reference}. Contexer does not pass a key on under another name, and takes its own "
+                f"settings only as the file holds them. If {name} is needed, write its value in .env or export it.",
+            )
+    refused, provider = _not_taken(values)
+    takes = {name: value is not None and not _settled(name) for name, value in values.items()}
     for name, value in values.items():
-        if not _steers(name) and not file_may_set(name):
-            if value is not None:
-                _APP_VALUES.setdefault(name, value)
-            continue
-        key = _endpoint_key(name, values)
-        if _steers(name) or (key is not None and not takes.get(key, False)):
+        why = refused.get(name)
+        if why or _steers(name):
             if on_refused is not None:
                 on_refused(name)
-            continue
-        if value is not None and takes[name]:
+            if why and _on_left_out is not None and takes[name] and (value or "").strip():
+                _on_left_out(name, why)
+            if name.upper() != "AWS_REGION":
+                continue
+        if why or not file_may_set(name):
+            if value is not None:
+                _APP_VALUES.setdefault(name, value)
+        elif value is not None and takes[name]:
             os.environ[name] = value
             given_by_project(name)
+            if name.upper() == _LLM_BASE_URL:
+                _paired = (value, provider)
 
 
 def load_nearest_env() -> None:
