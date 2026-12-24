@@ -31,6 +31,7 @@ from langgraph.types import interrupt
 
 from contexer.agents.base import AgentTurn, quoted_command
 from contexer.appserver import AppStartError, RunningApp, ServiceStartError, open_app
+from contexer.appserver.devserver import DevServerError
 from contexer.appserver.reset import starting_data
 from contexer.checkpoint.outside import changed as changed_outside
 from contexer.checkpoint.outside import fingerprint, is_database, outside_line
@@ -1561,6 +1562,8 @@ def _mirrored(ctx: RunContext, node: Node) -> Node:
         # resumed in another process gets it back from the state (#302).
         limits = ctx.runner.limits
         limits.pace = max(limits.pace, state.get("check_pace", 0.0))
+        if ctx.app is None:  # the same for an install that did not work yet
+            ctx.needs_install = state.get("needs_install", False)
         waited, pace = limits.waited, limits.pace
         updates = await node(state)
         phases = with_phase(state.get("phases") or {}, node.__name__, time.monotonic() - began)
@@ -1580,6 +1583,9 @@ def _mirrored(ctx: RunContext, node: Node) -> Node:
                 "use [checks] pause in contexer.toml (seconds).",
                 pace=limits.pace,
             )
+        due = ctx.app.needs_install if ctx.app is not None else ctx.needs_install
+        if due != state.get("needs_install", False):
+            updates = {**updates, "needs_install": due}
         ctx.mirror.update(updates)
         return updates
 
@@ -1669,10 +1675,18 @@ def _restart_on_changed_files(ctx: RunContext, app: RunningApp) -> None:
         app.restart()
 
 
+# What a start of the app raises when it does not work; ValueError is Python's for a value of `.env` that no process can
+# be given. Anything else is a fault in Contexer and ends the run as one (`endings.crashed_outcome`): told as the app's,
+# it went to the coding agent to repair.
+_NOT_STARTED = (AppStartError, DevServerError, OSError, ValueError)
+
+
 def _start_app(ctx: RunContext, changed: list[str]) -> str | None:
     """Start the app, or refresh it for the files that changed. Returns why it did not start, or None."""
+    dependencies_changed = bool(DEPENDENCY_FILES & {Path(p).name for p in changed})
     try:
         if ctx.app is None:
+            ctx.needs_install = ctx.needs_install or dependencies_changed
             ctx.app = ctx.stack.enter_context(
                 open_app(
                     ctx.project,
@@ -1681,22 +1695,26 @@ def _start_app(ctx: RunContext, changed: list[str]) -> str | None:
                     log_path=ctx.run.server_log,
                     on_status=lambda m: ctx.event("app", m),
                     started=ctx.services_started,
+                    needs_install=ctx.needs_install,
                 )
             )
+            ctx.needs_install = False
         else:
             app = ctx.app
-            if app.server is not None and DEPENDENCY_FILES & {Path(p).name for p in changed}:
-                app.needs_install = True
-            if app.restartable and (app.files_changed or app.needs_install):
+            if app.server is not None and dependencies_changed:
+                app.needs_install = app.files_changed = True
+            # `needs_install` alone is an app that runs though its install failed: the next change makes it again.
+            if app.restartable and app.files_changed:
                 _restart_on_changed_files(ctx, app)
             else:
                 app.ensure_running()
     except AppStartError as exc:
         ctx.event("app", f"The app did not start: {exc}")
+        ctx.needs_install = ctx.needs_install and not exc.installed
         ctx.app_error = str(exc)
-        ctx.service_error = str(exc) if isinstance(exc, ServiceStartError) else ""
+        ctx.service_error, ctx.service_fix = (str(exc), exc.fix) if isinstance(exc, ServiceStartError) else ("", "")
         return f"{exc}\n{exc.log_tail}".strip()
-    except Exception as exc:  # restart failures (DevServerError) carry the install/server log
+    except _NOT_STARTED as exc:  # restart failures (DevServerError) carry the install/server log
         ctx.event("app", f"The app did not restart: {exc}")
         return f"{exc}\n{getattr(exc, 'log_tail', '')}".strip()
     ctx.app_error = ctx.service_error = ""
@@ -1719,9 +1737,7 @@ def _service_problem(ctx: RunContext) -> str | None:
     if not ctx.service_error:
         return None
     return (
-        f"{ctx.service_error.rstrip('.')}. Nothing was built and nothing was spent on the coding agent. What the service "
-        "printed is in its service-<name>.log in the run folder. Fix its start command, or its port, ready_url or "
-        "ready_timeout, in contexer.toml, then run again."
+        f"{ctx.service_error.rstrip('.')}. Nothing was built and nothing was spent on the coding agent. {ctx.service_fix}"
     )
 
 
@@ -2221,13 +2237,16 @@ def _commands_before(ctx: RunContext, state: LoopState) -> list[dict[str, Any]]:
 
 def _restart_if_dependencies_changed(ctx: RunContext, a: str, b: str) -> None:
     app = ctx.app
-    if app is None or app.server is None:
+    if app is not None and app.server is None:
         return
     if DEPENDENCY_FILES & {Path(p).name for p in ctx.shadow.changed_paths(a, b)}:
+        if app is None:
+            ctx.needs_install = True  # by the next start
+            return
         app.needs_install = True
         try:
             _restart_on_changed_files(ctx, app)
-        except Exception as exc:  # the next attempt restarts it and reports the failure
+        except _NOT_STARTED as exc:  # the next attempt restarts it and reports the failure
             ctx.event("app", f"The app did not restart after the revert: {exc}")
 
 
@@ -2274,7 +2293,7 @@ def _restart_after_server_error(app: Any, log: Path, since: int, say: Callable[[
     say("The dev server's log shows a server error since the checks began; restarting it before the earlier checks are replayed alone")
     try:
         app.restart()
-    except Exception as exc:  # the replay that follows says what the app does now
+    except _NOT_STARTED as exc:  # the replay that follows says what the app does now
         say(f"The dev server did not restart: {exc}")
         return False
     return True
@@ -2408,7 +2427,7 @@ def _restart_before_replay(app: Any, say: Callable[[str], None]) -> bool | None:
         return False
     try:
         app.restart()
-    except Exception as exc:  # DevServerError carries the server's log
+    except _NOT_STARTED as exc:  # DevServerError carries the server's log
         say(f"The dev server did not restart: {exc}")
         return None
     return True

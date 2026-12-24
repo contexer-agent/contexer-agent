@@ -10,7 +10,7 @@ Watches a page in headless Chromium and reports what it showed. Group: Proof
 | `playwright.py` | `PlaywrightObserver`, `record_console_error`, and the page snapshot used as evidence (it lists test ids and `data-*` attribute names) |
 | `network.py` | Which requests count against `no_errors`: the app's own server failing (`watch_requests`). The app's own 429s, noted apart (`watch_rate_limits`). `page_address`, `without_tokens`: an address without what it can carry |
 | `models.py` | `BrowserObservation`: what one visit saw, and where the browser ended (`landed_url`) |
-| `browser.py` | `browser_problem`: recognises a missing or broken Chromium so the fix is shown |
+| `browser.py` | `browser_problem`, `chromium_status`: tells a missing Chromium, one that does not start and missing libraries apart, so the fix is shown |
 
 ## Inputs
 
@@ -35,4 +35,4 @@ Watches a page in headless Chromium and reports what it showed. Group: Proof
 
 `tests/test_playwright_observer.py`, `tests/test_observe_after_loading.py`, `tests/test_network_errors.py`, `tests/test_rate_limited_checks.py`,
 `tests/test_verifier.py`,
-`tests/test_doctor.py`. Reference: `docs/architecture.md` (Observation).
+`tests/test_doctor.py`, `tests/test_first_run.py`. Reference: `docs/architecture.md` (Observation).

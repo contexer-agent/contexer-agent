@@ -1,0 +1,502 @@
+"""The first start of a fresh clone, where nothing is installed yet (issue 360).
+
+The services start first, as an install's scripts may need one. A worker that runs from the app's own `node_modules`
+finds no modules then: the install is made and the services are started again. An install that was cut off is made
+again, and one that fails is no reason to give up on an app that runs without it.
+
+`npm` here is a small program of that name on the PATH: a real process behind a launcher, with no network. It writes one
+folder for each dependency and then the file real npm writes when the packages are in place. `npm ci` empties
+`node_modules` first. It can be slow, need a port, or fail before or after it wrote anything.
+"""
+
+from __future__ import annotations
+
+import _thread
+import asyncio
+import json
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import httpx
+import pytest
+
+from contexer import procutil
+from contexer.appserver import AppStartError, ServiceStartError, installs, open_app
+from contexer.appserver.detect import free_port
+from tests.test_devserver import _pid_alive
+
+NPM = """
+import json, os, pathlib, shutil, socket, sys, time
+root = pathlib.Path.cwd()
+with open(root.parent / "installs.log", "a") as f:
+    f.write(" ".join(sys.argv[1:]) + "\\n")
+(root.parent / "npm.pid").write_text(str(os.getpid()))
+folder = root / "node_modules"
+if sys.argv[1] == "ci" and folder.is_dir():
+    for entry in folder.iterdir():
+        shutil.rmtree(entry) if entry.is_dir() else entry.unlink()
+if (root / "denied.txt").exists():
+    sys.exit("npm error code E401\\nnpm error Unable to authenticate")
+for name in json.loads((root / "package.json").read_text())["dependencies"]:
+    (root / "node_modules" / name).mkdir(parents=True, exist_ok=True)
+    if (root / "slow.txt").exists():
+        time.sleep(60)
+    if (root / "denied-half-way.txt").exists():
+        sys.exit("npm error code E401")
+    (root / "node_modules" / name / "index.js").write_text("1")
+if folder.is_dir():
+    (folder / ".package-lock.json").write_text("{}")
+script = root / "postinstall.txt"  # what the project's own script does about a database: "<how> <port>"
+if script.exists():
+    how, port = script.read_text().split()
+    while True:
+        try:
+            socket.create_connection(("127.0.0.1", int(port)), timeout=2).close()
+            (root / "migrated.txt").write_text("1")
+            break
+        except OSError:
+            if how == "needs":
+                sys.exit("postinstall: the database is not there")
+            if how == "tries":
+                break
+        time.sleep(0.2)
+if (root / "fails.txt").exists():
+    sys.exit("prepare: husky was not found")
+"""
+
+# Serves its folder. With a `need.txt` it first loads the packages named there, as a worker loads its imports.
+SERVER = """
+import http.server, pathlib, socketserver, sys
+root = pathlib.Path(__file__).parent
+if sys.argv[2:] in (["worker"], ["app"]):
+    for name in (root / "need.txt").read_text().split():
+        if not (root / "node_modules" / name / "index.js").exists():
+            sys.exit("Cannot find module " + name)
+class Quick(http.server.ThreadingHTTPServer):
+    server_bind = socketserver.TCPServer.server_bind  # without looking the machine's own name up
+Quick(("127.0.0.1", int(sys.argv[1])), http.server.SimpleHTTPRequestHandler).serve_forever()
+"""
+
+
+@pytest.fixture
+def clone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A fresh clone: an app that depends on `a`, with nothing installed."""
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    (tools / "npm.py").write_text(NPM, encoding="utf-8")
+    if sys.platform == "win32":
+        (tools / "npm.cmd").write_text(f'@"{sys.executable}" "%~dp0npm.py" %*\n', encoding="utf-8")
+    else:
+        (tools / "npm").write_text(f'#!/bin/sh\nexec "{sys.executable}" "{tools / "npm.py"}" "$@"\n', encoding="utf-8")
+        (tools / "npm").chmod(0o755)
+    monkeypatch.setenv("PATH", str(tools), prepend=";" if sys.platform == "win32" else ":")
+    project = tmp_path / "app"
+    project.mkdir()
+    (project / "server.py").write_text(SERVER, encoding="utf-8")
+    (project / "need.txt").write_text("a", encoding="utf-8")
+    (project / "package.json").write_text(json.dumps({"dependencies": {"a": "1"}}), encoding="utf-8")
+    (project / "contexer.toml").write_text(f"[app]\nstart = '\"{sys.executable}\" server.py {{port}}'\nready_timeout = 30\n", encoding="utf-8")
+    return project
+
+
+def _with_a_service(project: Path, role: str = "worker") -> int:
+    port = free_port()
+    with (project / "contexer.toml").open("a", encoding="utf-8") as config:
+        config.write(
+            f"[[app.services]]\nname = \"{role}\"\nstart = '\"{sys.executable}\" server.py {{port}} {role}'\nport = {port}\nready_timeout = 15\n"
+        )
+    return port
+
+
+def _installs(project: Path) -> int:
+    log = project.parent / "installs.log"
+    return len(log.read_text(encoding="utf-8").splitlines()) if log.exists() else 0
+
+
+def _opened(project: Path) -> list[str]:
+    """Open the app, see that it answers, and give back what was said."""
+    said: list[str] = []
+    with open_app(project, on_status=said.append) as app:
+        assert httpx.get(app.url).status_code == 200
+    return said
+
+
+# -- the first start ---------------------------------------------------------------------------------------------------
+
+
+def _app_needs_its_package(project: Path) -> None:
+    config = (project / "contexer.toml").read_text(encoding="utf-8")
+    (project / "contexer.toml").write_text(config.replace("server.py {port}'", "server.py {port} app'", 1), encoding="utf-8")
+
+
+def test_a_service_that_needs_a_package_starts_on_the_first_run_of_a_fresh_clone(clone: Path) -> None:
+    port = _with_a_service(clone)
+    said: list[str] = []
+    with open_app(clone, on_status=said.append) as app:
+        assert httpx.get(app.url).status_code == 200 and httpx.get(f"http://127.0.0.1:{port}/").status_code == 200
+
+    assert _installs(clone) == 1
+    assert 'The service "worker"' in said[1] and "installed first" in said[1]
+    assert said[2] == "Installing dependencies (`npm install`)" and 'Starting the service "worker"' in said[3]
+
+
+def test_a_project_without_services_says_and_does_what_it_did(clone: Path) -> None:
+    said = _opened(clone)
+    assert said[0] == "Installing dependencies (`npm install`)" and said[1].startswith("Starting `") and len(said) == 2
+    assert not [m for m in _opened(clone) if "nstall" in m] and _installs(clone) == 1
+
+
+@pytest.mark.parametrize("how", ["waits", "needs", "tries"])
+def test_an_install_script_finds_the_service_it_is_for(clone: Path, monkeypatch: pytest.MonkeyPatch, how: str) -> None:
+    """`wait-on tcp:5432 && migrate`, `migrate`, `migrate || true`: with the database started later, the first waits
+    until the limit and the last does nothing without a word."""
+    from contexer.appserver import devserver
+
+    monkeypatch.setattr(devserver, "_INSTALL_TIMEOUT", 15.0)
+    (clone / "postinstall.txt").write_text(f"{how} {_with_a_service(clone, 'database')}", encoding="utf-8")
+    _opened(clone)
+    assert _installs(clone) == 1 and (clone / "migrated.txt").exists()
+    assert not [m for m in _opened(clone) if "nstall" in m]
+
+
+@pytest.mark.parametrize("runs", [True, False], ids=["the service runs", "the service ended"])
+def test_an_install_during_a_run_finds_the_service(clone: Path, runs: bool) -> None:
+    (clone / "node_modules" / "a").mkdir(parents=True)
+    (clone / "postinstall.txt").write_text(f"needs {_with_a_service(clone, 'database')}", encoding="utf-8")
+    with open_app(clone) as app:
+        assert _installs(clone) == 0 and app.services is not None
+        if not runs:
+            app.services.stop()
+        app.needs_install = True
+        app.restart()
+        assert httpx.get(app.url).status_code == 200 and not app.needs_install and _installs(clone) == (1 if runs else 2)
+
+
+# -- an install that fails ----------------------------------------------------------------------------------------------
+
+
+def test_an_app_that_runs_without_what_failed_is_started_and_the_failure_is_said(clone: Path) -> None:
+    """A `prepare` script that never works, with every package in place."""
+    (clone / "fails.txt").write_text("x", encoding="utf-8")
+    said = _opened(clone)
+    assert [m for m in said if "The install failed" in m and "husky was not found" in m]
+    assert not [m for m in _opened(clone) if "nstall" in m] and _installs(clone) == 1
+
+
+@pytest.mark.parametrize("ends", ["with an error", "at the limit"])
+def test_an_install_that_fails_over_packages_that_are_there_does_not_stop_the_app(clone: Path, monkeypatch: pytest.MonkeyPatch, ends: str) -> None:
+    """The first turn touched `package.json`: 0.11.0 started this project without an install."""
+    from contexer.appserver import devserver
+
+    monkeypatch.setattr(devserver, "_INSTALL_TIMEOUT", 2.0)
+    _app_needs_its_package(clone)
+    (clone / "node_modules" / "a").mkdir(parents=True)
+    (clone / "node_modules" / "a" / "index.js").write_text("1", encoding="utf-8")
+    (clone / ("fails.txt" if ends == "with an error" else "slow.txt")).write_text("x", encoding="utf-8")
+    said: list[str] = []
+    with open_app(clone, on_status=said.append, needs_install=True) as app:
+        assert httpx.get(app.url).status_code == 200
+        assert app.needs_install  # the next attempt makes it again
+    assert _installs(clone) == 1 and [m for m in said if "The install failed" in m]
+
+
+@pytest.mark.parametrize("needs_it", ["the app", "a service"])
+def test_what_does_not_start_after_a_failed_install_is_the_installs_error(clone: Path, needs_it: str) -> None:
+    if needs_it == "a service":
+        _with_a_service(clone)
+    else:
+        _app_needs_its_package(clone)
+    (clone / "denied.txt").write_text("x", encoding="utf-8")
+    with pytest.raises(AppStartError) as info, open_app(clone):
+        pass
+    assert str(info.value).startswith("`npm install` exited with code 1: npm error code E401")
+    assert "Unable to authenticate" in info.value.log_tail and "Cannot find module a" in info.value.log_tail
+    assert isinstance(info.value, ServiceStartError) == (needs_it == "a service")  # a run ends before a turn is paid for
+    if isinstance(info.value, ServiceStartError):
+        assert info.value.service == "worker" and "start command" not in info.value.fix
+
+
+def test_an_install_that_failed_half_way_is_the_error_of_the_next_start_too(clone: Path) -> None:
+    """Not every package manager takes back what it wrote: the folder is there, and half of it."""
+    _with_a_service(clone)
+    (clone / "denied-half-way.txt").write_text("x", encoding="utf-8")
+    for start in (1, 2):
+        with pytest.raises(ServiceStartError, match="^`npm install` exited with code 1: npm error code E401"), open_app(clone):
+            pass
+        assert (clone / "node_modules" / "a").is_dir() and _installs(clone) == start
+
+
+def test_an_install_that_is_refused_over_packages_that_are_there_is_not_made_at_every_start(clone: Path) -> None:
+    """`npm ci` with a lockfile that does not match ends at once, and has changed nothing."""
+    (clone / "node_modules" / "a").mkdir(parents=True)
+    (clone / "denied.txt").write_text("x", encoding="utf-8")
+    with open_app(clone, needs_install=True):
+        pass
+    assert _installs(clone) == 1 and not [m for m in _opened(clone) if "nstall" in m]
+
+
+def test_an_install_whose_own_script_hangs_until_the_limit_does_not_stop_the_app(clone: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The packages are in place by then, and npm has written so."""
+    from contexer.appserver import devserver
+
+    monkeypatch.setattr(devserver, "_INSTALL_TIMEOUT", 4.0)
+    _app_needs_its_package(clone)
+    (clone / "postinstall.txt").write_text(f"waits {free_port()}", encoding="utf-8")
+    assert [m for m in _opened(clone) if "timed out" in m]
+    assert not [m for m in _opened(clone) if "nstall" in m] and _installs(clone) == 1
+
+
+def test_a_service_that_does_not_start_is_still_named_when_there_is_no_app_yet(clone: Path) -> None:
+    """The first coding turn may be to make the app. A broken service ends a run before that turn is paid for (#264)."""
+    (clone / "package.json").unlink()
+    (clone / "contexer.toml").write_text("", encoding="utf-8")
+    _with_a_service(clone)
+    with pytest.raises(ServiceStartError, match="worker"), open_app(clone):
+        pass
+
+
+def test_a_static_site_has_no_install_to_wait_for(tmp_path: Path) -> None:
+    """The mark was never cleared there, so every look at the app restarted its services."""
+    (tmp_path / "index.html").write_text("<h1>x</h1>", encoding="utf-8")
+    (tmp_path / "server.py").write_text(SERVER, encoding="utf-8")
+    _with_a_service(tmp_path, "database")
+    with open_app(tmp_path, needs_install=True) as app:
+        assert app.kind == "static" and app.restartable and not app.needs_install
+
+
+def test_a_package_json_that_installs_nothing_is_installed_once_and_not_at_every_start(clone: Path) -> None:
+    (clone / "package.json").write_text('{"dependencies": {}}', encoding="utf-8")  # npm then makes no node_modules
+    (clone / "need.txt").write_text("", encoding="utf-8")
+    _with_a_service(clone)
+    with open_app(clone) as app:
+        app.restart()
+    assert _installs(clone) == 1
+
+
+# -- an install that was cut off ---------------------------------------------------------------------------------------
+
+
+def _cut_off(clone: Path, monkeypatch: pytest.MonkeyPatch, *, in_a_run: bool = True) -> float:
+    """Press Ctrl+C while npm writes its first package. The seconds until the start gave up."""
+    monkeypatch.setattr(procutil, "STOPPING", threading.Event())
+    (clone / "slow.txt").write_text("x", encoding="utf-8")
+    pressed: list[float] = []
+
+    def press() -> None:
+        while not (clone / "node_modules" / "a").is_dir():
+            time.sleep(0.05)
+        pressed.append(time.monotonic())
+        # In a run the first press is noted and the wait has to look; in another command Python raises it.
+        procutil.STOPPING.set() if in_a_run else _thread.interrupt_main()
+
+    hand = threading.Thread(target=press, daemon=True)
+    hand.start()
+    with pytest.raises(asyncio.CancelledError if in_a_run else KeyboardInterrupt), open_app(clone):
+        pass
+    took = time.monotonic() - pressed[0]
+    hand.join(5)
+    procutil.STOPPING.clear()
+    (clone / "slow.txt").unlink()
+    return took
+
+
+@pytest.mark.parametrize("in_a_run", [True, False], ids=["contexer run", "another command"])
+def test_ctrl_c_ends_an_install_and_the_next_start_makes_it_again(clone: Path, monkeypatch: pytest.MonkeyPatch, in_a_run: bool) -> None:
+    port = _with_a_service(clone)
+    assert _cut_off(clone, monkeypatch, in_a_run=in_a_run) < 15  # npm would have gone on for a minute
+    assert not _pid_alive(int((clone.parent / "npm.pid").read_text(encoding="utf-8")))
+    assert (clone / "node_modules" / "a").is_dir() and not (clone / "node_modules" / "a" / "index.js").exists()
+    assert sorted(p.name for p in clone.iterdir()) == ["contexer.toml", "need.txt", "node_modules", "package.json", "server.py"]
+
+    said: list[str] = []
+    with open_app(clone, on_status=said.append):
+        assert httpx.get(f"http://127.0.0.1:{port}/").status_code == 200
+    assert "Installing dependencies (`npm install`): the last install here did not finish" in said
+    assert _installs(clone) == 2
+    _opened(clone)
+    assert _installs(clone) == 2  # that one ended, so it is not made a third time
+
+
+def test_an_install_that_ran_into_its_limit_is_made_again(clone: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from contexer.appserver import devserver
+
+    (clone / "slow.txt").write_text("x", encoding="utf-8")
+    with monkeypatch.context() as short:
+        short.setattr(devserver, "_INSTALL_TIMEOUT", 2.0)
+        with pytest.raises(AppStartError, match="timed out"), open_app(clone):
+            pass
+    (clone / "slow.txt").unlink()
+    _opened(clone)
+    assert _installs(clone) == 2 and (clone / "node_modules" / "a" / "index.js").exists()
+
+
+# Another Contexer in the same project: it notes its install, writes one package, and goes on for `sys.argv[2]` seconds.
+OTHER = """
+import pathlib, subprocess, sys, time
+from contexer.appserver import installs
+project = pathlib.Path(sys.argv[1])
+def install():
+    (project / "node_modules" / "a").mkdir(parents=True)
+    time.sleep(float(sys.argv[2]))
+    (project / "node_modules" / "a" / "index.js").write_text("1")
+    return subprocess.CompletedProcess([], 0, b"")
+installs.made(project, install)
+"""
+
+
+def _another_contexer(clone: Path, seconds: float) -> subprocess.Popen[bytes]:
+    other = subprocess.Popen([sys.executable, "-c", OTHER, str(clone), str(seconds)])
+    while not (clone / "node_modules" / "a").is_dir():
+        assert other.poll() is None
+        time.sleep(0.05)
+    return other
+
+
+def test_an_install_of_another_contexer_that_runs_now_is_waited_for(clone: Path) -> None:
+    """`contexer verify` beside a run: a second npm in the same folder broke both."""
+    _app_needs_its_package(clone)
+    other = _another_contexer(clone, 3)
+    said = _opened(clone)
+    assert other.wait(10) == 0 and _installs(clone) == 0 and "Another Contexer" in said[0]
+
+
+def test_a_restart_waits_for_it_too(clone: Path) -> None:
+    _app_needs_its_package(clone)
+    said: list[str] = []
+    with open_app(clone, on_status=said.append) as app:
+        shutil.rmtree(clone / "node_modules")
+        other = _another_contexer(clone, 2)
+        said.clear()
+        app.restart()
+        assert "Another Contexer" in said[0] and other.wait(10) == 0 and _installs(clone) == 1
+
+
+def _killed_in_an_install(clone: Path) -> None:
+    other = _another_contexer(clone, 60)
+    other.kill()
+    other.wait(10)
+
+
+def test_an_install_whose_contexer_was_killed_is_made_again(clone: Path) -> None:
+    _app_needs_its_package(clone)
+    _killed_in_an_install(clone)
+    assert "the last install here did not finish" in _opened(clone)[0] and _installs(clone) == 1
+    _opened(clone)
+    assert _installs(clone) == 1
+
+
+def test_a_note_nothing_was_written_into_counts_too(clone: Path) -> None:
+    """The power went between making the file and writing it."""
+    _app_needs_its_package(clone)
+    (clone / "node_modules" / "a").mkdir(parents=True)
+    note = installs._note(clone)
+    note.parent.mkdir(parents=True)
+    note.write_bytes(b"")
+    _opened(clone)
+    assert _installs(clone) == 1 and not note.exists()
+
+
+def _installs_by_hand(clone: Path) -> None:
+    time.sleep(0.05)
+    (clone / "node_modules" / "a" / "index.js").write_text("1", encoding="utf-8")
+    (clone / "node_modules" / ".package-lock.json").write_text("{}", encoding="utf-8")  # npm writes it when it is done
+
+
+def test_what_a_person_installed_after_a_kill_is_used_as_it_is(clone: Path) -> None:
+    """They may have closed the window because Contexer's own install hangs here."""
+    _app_needs_its_package(clone)
+    _killed_in_an_install(clone)
+    _installs_by_hand(clone)
+    (clone / "slow.txt").write_text("x", encoding="utf-8")
+    assert not [m for m in _opened(clone) if "nstall" in m] and _installs(clone) == 0
+
+
+def test_an_install_that_hangs_here_each_time_does_not_stop_an_app_that_runs(clone: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The person installed by hand with Bun, which writes no file to say that it is done."""
+    from contexer.appserver import devserver
+
+    monkeypatch.setattr(devserver, "_INSTALL_TIMEOUT", 2.0)
+    _app_needs_its_package(clone)
+    _killed_in_an_install(clone)
+    (clone / "node_modules" / "a" / "index.js").write_text("1", encoding="utf-8")
+    (clone / "slow.txt").write_text("x", encoding="utf-8")
+    assert [m for m in _opened(clone) if "The install failed" in m and "timed out" in m]
+
+
+def test_a_tool_that_writes_into_node_modules_does_not_make_it_whole(clone: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _app_needs_its_package(clone)
+    _cut_off(clone, monkeypatch)
+    time.sleep(0.05)
+    (clone / "node_modules" / ".vite").mkdir()
+    _opened(clone)
+    assert _installs(clone) == 2
+
+
+@pytest.mark.parametrize("then", ["ci fails", "install fails", "there is no npm"])
+def test_a_cut_off_install_is_made_again_until_one_works(clone: Path, monkeypatch: pytest.MonkeyPatch, then: str) -> None:
+    """The registry is not reachable, or this terminal has no npm: that has mended nothing."""
+    from contexer.appserver import detect
+
+    _app_needs_its_package(clone)
+    if then == "ci fails":
+        (clone / "package-lock.json").write_text("{}", encoding="utf-8")
+    _cut_off(clone, monkeypatch)
+    with monkeypatch.context() as broken, pytest.raises(AppStartError, match="npm ci|nstall"):
+        if then == "there is no npm":
+            broken.setattr(detect, "_resolve", lambda name: str(clone.parent / "nowhere" / name))
+        else:
+            (clone / "denied.txt").write_text("x", encoding="utf-8")
+        with open_app(clone):
+            pass
+    (clone / "denied.txt").unlink(missing_ok=True)
+    before = _installs(clone)
+    _opened(clone)
+    assert _installs(clone) == before + 1 and (clone / "node_modules" / "a" / "index.js").exists()
+
+
+def test_a_node_modules_an_install_left_empty_counts_as_missing(clone: Path) -> None:
+    """`npm ci` empties the folder before it asks the registry for anything."""
+    _app_needs_its_package(clone)
+    (clone / "node_modules").mkdir()
+    _opened(clone)
+    assert _installs(clone) == 1
+
+
+def test_an_app_that_needs_no_package_starts_where_there_is_no_npm(clone: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Python app with a `package.json`, and a `node_modules` a container's volume made: it is empty."""
+    from contexer.appserver import detect
+
+    monkeypatch.setattr(detect, "_resolve", lambda name: str(clone.parent / "nowhere" / name))
+    (clone / "node_modules").mkdir()
+    assert [m for m in _opened(clone) if "The install failed" in m]
+
+
+def test_no_first_start_installs_through_a_link(clone: Path, tmp_path: Path) -> None:
+    """`npm ci` empties the folder behind the link, which may be the `node_modules` of another checkout."""
+    shared = tmp_path / "other-checkout" / "node_modules"
+    (shared / "a").mkdir(parents=True)
+    (shared / "a" / "index.js").write_text("1", encoding="utf-8")
+    try:
+        (clone / "node_modules").symlink_to(shared, target_is_directory=True)
+    except OSError:
+        import _winapi  # Windows without the symlink privilege
+
+        _winapi.CreateJunction(str(shared), str(clone / "node_modules"))  # type: ignore[attr-defined]
+    (clone / "package-lock.json").write_text("{}", encoding="utf-8")
+    _app_needs_its_package(clone)
+    said: list[str] = []
+    with open_app(clone, on_status=said.append, needs_install=True) as app:
+        app.restart()
+    assert _installs(clone) == 0 and (shared / "a" / "index.js").exists()
+    assert "is a link" in said[0] and str(shared.resolve()) in said[0]
+
+
+def test_a_person_who_installed_since_is_not_made_to_wait_for_it_again(clone: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Contexer's own command may be the one that hangs here: what the person did about it has to count."""
+    _cut_off(clone, monkeypatch)
+    _installs_by_hand(clone)
+    assert not [m for m in _opened(clone) if "nstall" in m] and _installs(clone) == 1

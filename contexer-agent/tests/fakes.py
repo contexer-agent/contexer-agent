@@ -1,15 +1,33 @@
-"""Test doubles for the agents: a chat model that replays a script, so no test needs a model or a network."""
+"""Test doubles: a chat model that replays a script, so no test needs a model or a network, and a dev server that starts nothing."""
 
 from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Sequence
+from pathlib import Path
 from typing import Any
 
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from pydantic import Field
+
+from contexer.appserver.detect import StartPlan
+from contexer.appserver.devserver import DevServer, DevServerError
+
+
+class StandInServer(DevServer):
+    """A dev server that starts nothing and counts its restarts. It is a ``DevServer``, so what that gets later is here too."""
+
+    def __init__(self, problem: str = "") -> None:
+        super().__init__(StartPlan(argv=[], display="dev", port=0, cwd=Path()))
+        self.restarts, self.problem = 0, problem
+
+    def restart(self, install: bool = True) -> str:
+        self.restarts += 1
+        if self.problem:
+            raise DevServerError(self.problem)
+        return "http://127.0.0.1:5999"
 
 
 def calls(*tool_calls: tuple[str, dict[str, Any]], text: str = "", tokens: tuple[int, int] = (10, 5)) -> AIMessage:

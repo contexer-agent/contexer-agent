@@ -28,6 +28,7 @@ from contexer.controller import RunOutcome, RunSettings
 from contexer.gate.models import RunResult
 from contexer.graph import GraphController, nodes
 from contexer.verification.checks import CheckResult, ExpectationOutcome
+from tests.fakes import StandInServer
 from tests.loop_helpers import CONTRACT_ID, GOOD_JS, RecordingAgent, copy_todo, fast_runner
 
 pytestmark = pytest.mark.anyio
@@ -182,22 +183,13 @@ async def test_a_check_that_passes_after_a_turn_that_changed_no_file_is_flaky_an
 # -- the dev server is restarted first when its log shows a server error ----------------------------------------
 
 
-class _Server:
-    def __init__(self) -> None:
-        self.restarts = 0
-
-    def restart(self, install: bool = False) -> str:
-        self.restarts += 1
-        return "http://127.0.0.1:5999"
-
-
 def test_the_dev_server_is_restarted_only_when_its_log_shows_a_server_error_since_the_checks_began(tmp_path: Path) -> None:
     log = tmp_path / "server.log"
     log.write_text("GET /api/tasks 500 in 12ms\n", encoding="utf-8")  # before the checks began: not counted
     since = log.stat().st_size
     said: list[str] = []
-    server = _Server()
-    app = RunningApp(url="http://127.0.0.1:5173", kind="dev", server=server)  # type: ignore[arg-type]
+    server = StandInServer()
+    app = RunningApp(url="http://127.0.0.1:5173", kind="dev", server=server)
 
     assert nodes._restart_after_server_error(app, log, since, said.append) is False  # nothing new in the log
     with log.open("a", encoding="utf-8") as f:

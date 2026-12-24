@@ -218,19 +218,20 @@ def test_a_kept_service_does_not_hide_that_the_others_were_stopped_for_an_instal
     project, _db, _ = _with_db(tmp_path, docker)
     worker = _and_a_worker(project)
 
+    beside: list[bool] = []
+
     def broken(_self: DevServer) -> None:
+        beside.append(port_in_use(worker))
         raise DevServerError("npm exited with code 1", quick=True)
 
     monkeypatch.setattr(DevServer, "install", broken)
-    beside: list[bool] = []
     with open_app(project) as app:
         app.restart()
-        for _ in range(3):
-            beside.append(port_in_use(worker))
-            app.needs_install = True
-            with pytest.raises(DevServerError):
-                app.restart()
-    assert beside == [True, False, True]  # beside the services, without them, and beside them again
+        assert app.kept_services == ["db"]
+        app.needs_install = True
+        app.restart()
+        assert httpx.get(app.url).status_code == 200 and port_in_use(worker)  # the app runs without what failed
+    assert beside == [True, False]  # beside the services, and once more without them
 
 
 def test_a_kept_service_with_a_ready_url_has_to_answer_there(tmp_path: Path, docker: _Docker) -> None:

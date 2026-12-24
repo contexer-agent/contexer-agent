@@ -149,6 +149,10 @@ class RunContext:
     kept: KeptSecrets | None = None
     # The services this run had ready so far: what one left on its port is the run's own when it is found again.
     services_started: StartedServices = field(default_factory=StartedServices)
+    # What the person can do about it (`ServiceStartError.fix`).
+    service_fix: str = ""
+    # `RunningApp.needs_install` while there is no app: the next start installs what a turn or a revert changed.
+    needs_install: bool = False
     outcome: RunOutcome | None = None
     # The state as the last finished node left it; what a stopped run is reported from.
     mirror: dict[str, Any] = field(default_factory=dict)

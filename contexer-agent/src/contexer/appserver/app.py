@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Iterator
-from contextlib import ExitStack, contextmanager, suppress
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -13,7 +13,8 @@ from urllib.parse import urlsplit
 from contexer.addresses import without_credentials
 from contexer.appserver.detect import StartPlanError, plan_start
 from contexer.appserver.devserver import DevServer, DevServerError
-from contexer.appserver.services import ServiceError, Services, StartedServices, running_services
+from contexer.appserver.installs import linked_to
+from contexer.appserver.services import ServiceError, Services, StartedServices, services_of
 from contexer.browser.tools import sign_in_secrets
 from contexer.config.project import AppSettings, ProjectConfigError, load_project_config
 from contexer.workflow.app_server import StaticAppServer
@@ -21,9 +22,20 @@ from contexer.workflow.inspector import RepositoryContext, RepositoryInspector
 
 AppKind = Literal["external", "static", "dev"]
 
+FIX_THE_SERVICE = (
+    "What the service printed is in its service-<name>.log in the run folder. Fix its start command, or its port, ready_url or "
+    "ready_timeout, in contexer.toml, then run again."
+)
+FIX_THE_INSTALL = (
+    "What the install printed is in server.log in the run folder. Run the same command in the project until it works, then run again."
+)
+
 
 class AppStartError(Exception):
-    """The application could not be started or reached. ``quick``: as in ``DevServerError``."""
+    """The application could not be started or reached. ``quick``: as in ``DevServerError``. ``installed``: no install
+    is due any more, so what failed came after it."""
+
+    installed = False
 
     def __init__(self, message: str, log_tail: str = "", quick: bool = False) -> None:
         super().__init__(message)
@@ -32,11 +44,13 @@ class AppStartError(Exception):
 
 
 class ServiceStartError(AppStartError):
-    """A service the app needs (``[[app.services]]``) did not start or did not get ready; ``service`` is its name."""
+    """A service the app needs (``[[app.services]]``) did not start or did not get ready; ``service`` is its name, and
+    ``fix`` what the person can do about it."""
 
-    def __init__(self, message: str, log_tail: str = "", service: str = "", quick: bool = False) -> None:
+    def __init__(self, message: str, log_tail: str = "", service: str = "", quick: bool = False, fix: str = "") -> None:
         super().__init__(message, log_tail, quick)
         self.service = service
+        self.fix = fix or FIX_THE_SERVICE
 
 
 @dataclass
@@ -69,15 +83,44 @@ class RunningApp:
         """Whether Contexer started a process for this app. An app at ``--url`` and a static site alone have none."""
         return self.server is not None or self.services is not None
 
+    def start(self) -> str:
+        """Start all that Contexer starts, for the first time: the services, an install when one is due, then the app.
+
+        The services come first because the scripts of an install may wait for one (a ``postinstall`` that migrates the
+        database). One that does not start while an install is due may itself run from the packages, as the worker of a
+        fresh clone does: then :meth:`restart` makes the install first, with nothing running.
+        """
+        due = False
+        if self.server is not None:
+            self.server.wait_for_another_install()
+            due = self.needs_install or self.server.install_due()
+            target = linked_to(self.server.plan.cwd) if due else None
+            if target is not None:
+                self.server.skip_install(
+                    f"`node_modules` is a link to {target}, and an install could empty that folder, so none is made here. "
+                    "When a package is missing, install it in the project that folder belongs to"
+                )
+                due = self.needs_install = False
+        if self.services is not None:
+            try:
+                self.services.start()
+            except ServiceError as exc:
+                if self.server is None or not due:
+                    raise ServiceStartError(str(exc), exc.log_tail, exc.service, exc.quick) from exc
+                self.server.on_status(f"{exc} It may need the packages, so they are installed first and it is started again")
+                return self.restart()
+        return self._start_server(self._install() if due else None)
+
     def restart(self) -> str:
-        """Start again all that Contexer started, the services before the app, after an install when one is due.
+        """Start all that Contexer starts again, on the files as they are now, after an install when one is due.
 
         A worker behind the app runs old code as the app's own server does, so one is not restarted without the
         other, and it may need the new package too: it starts again after the install. Until then the services run,
         because a script of the install may need one (a ``postinstall`` that migrates the database). A running
-        process can also hold a file the install replaces, so after an install that ended with an error the next one
-        is made the other way round: without the services, then beside them again. Raises what a start raises, and
-        ``files_changed`` is then set: a service may be back and the app not.
+        process can also hold a file the install replaces. So an install that ends with an error is made once more
+        the other way round: with the services stopped if they ran, and once they run if they did not (a first start
+        that comes here). Raises what a start raises, and ``files_changed`` is then set: a service may be back and
+        the app not.
         """
         self.files_changed = True
         try:
@@ -89,28 +132,60 @@ class RunningApp:
         return self.url
 
     def _start_again(self) -> None:
-        if self.server is not None and (self.services is not None or self.needs_install):
+        if self.server is not None:
+            self.server.wait_for_another_install()
+        due = self.server is not None and (self.needs_install or self.server.install_due())
+        if self.server is not None and (self.services is not None or due):
             self.server.stop()
-        if self.server is not None and self.needs_install:
-            try:
-                self.server.install()
-            except DevServerError as exc:
-                if self.services is not None and exc.quick:
-                    if self.services.is_alive():
-                        self.services.stop()
-                    else:
-                        with suppress(ServiceError):  # it may need the packages
-                            self.services.start()
-                raise
-            self.needs_install = False
+        beside = self.services is not None and self.services.is_alive()
+        failed = self._install() if due else None
         if self.services is not None:
+            again = failed is not None and failed.quick
+            if self.server is not None and again:
+                how = "with the services stopped, in case one holds a file" if beside else "when the services run, in case it needs one of them"
+                self.server.on_status(f"The install failed ({failed}); it is made once more {how}")
             self.services.stop()
+            if again and beside:
+                failed = self._install(last=True)
             try:
                 self.services.start()
             except ServiceError as exc:
-                raise ServiceStartError(str(exc), exc.log_tail, exc.service, exc.quick) from exc
+                if failed is None:
+                    raise ServiceStartError(str(exc), exc.log_tail, exc.service, exc.quick) from exc
+                why = f"{failed}. A service does not start without it: {exc}"
+                raise ServiceStartError(why, f"{failed.log_tail}\n{exc.log_tail}", exc.service, failed.quick and exc.quick, FIX_THE_INSTALL) from exc
+            if again and not beside:
+                failed = self._install(last=True)
+        self._start_server(failed)
+
+    def _install(self, last: bool = False) -> DevServerError | None:
+        """Make the install that is due. The error of one that failed is given back, for a start that goes on without it:
+        an app may run without what failed (a ``prepare`` script that never works, a package only a build needs)."""
+        assert self.server is not None
+        try:
+            self.server.install()
+        except DevServerError as exc:
+            if exc.stops:
+                raise
+            exc.quick = exc.quick and not last  # nobody tries a third time
+            return exc
+        self.needs_install = False
+        return None
+
+    def _start_server(self, failed: DevServerError | None) -> str:
+        """Start the app, also when its install ``failed``: that is then the error of an app that does not start."""
         if self.server is not None:
-            self.url = self.server.restart()
+            if failed is not None:
+                self.server.on_status(f"The install failed ({failed}). The app may run without it, so it is started all the same")
+            try:
+                self.url = self.server.restart(install=False)
+            except DevServerError as exc:
+                if failed is None:
+                    raise
+                why = f"{failed}. The app does not start without it: {exc}"
+                raise DevServerError(why, self.server.log_tail(160), failed.quick and exc.quick) from exc
+        self.files_changed = False
+        return self.url
 
     @property
     def shown_url(self) -> str:
@@ -143,8 +218,10 @@ def open_app(
     log_path: Path | None = None,
     on_status: Callable[[str], None] | None = None,
     started: StartedServices | None = None,
+    needs_install: bool = False,
 ) -> Iterator[RunningApp]:
-    """Yield a running app; anything Contexer started is stopped on exit.
+    """Yield a running app; anything Contexer started is stopped on exit. ``needs_install``: a dependency changed, so
+    install though ``node_modules`` is there.
 
     Resolution order: an explicit ``url`` (the caller runs the app), a static
     site (served by Contexer), then the project's dev server. ``started``: for
@@ -172,52 +249,44 @@ def open_app(
         return
 
     with ExitStack() as stack:
-        services: Services | None = None
+        static = context.is_static_site and not app_settings.start
+        app = RunningApp(url="", kind="static" if static else "dev", repo_context=context, needs_install=needs_install and not static)
         if app_settings.services:
-            # Before the app, and stopped after it on every way out of this block (appserver/services.py).
-            try:
-                services = stack.enter_context(
-                    running_services(
-                        project,
-                        app_settings.services,
-                        log_dir=log_path.parent if log_path is not None else None,
-                        on_status=on_status,
-                        secrets=_sign_in_secrets(project),
-                        started=started,
-                    )
-                )
-            except ServiceError as exc:
-                raise ServiceStartError(str(exc), exc.log_tail, exc.service, exc.quick) from exc
-
-        if context.is_static_site and not app_settings.start:
-            with StaticAppServer(project) as static:
-                yield RunningApp(
-                    url=static.url, kind="static", repo_context=context, command="static file server", services=services
-                )
-            return
-
-        try:
-            plan = plan_start(project, app_settings)
-        except StartPlanError as exc:
-            raise AppStartError(str(exc)) from exc
-
-        server = DevServer(plan, log_path=log_path, on_status=on_status, secrets=_sign_in_secrets(project))
-        try:
-            try:
-                ready_url = server.start()
-            except DevServerError as exc:
-                raise AppStartError(str(exc), exc.log_tail, exc.quick) from exc
-            yield RunningApp(
-                url=ready_url,
-                kind="dev",
-                repo_context=context,
-                log_tail=server.log_tail,
-                command=plan.display,
-                server=server,
-                services=services,
+            app.services = services_of(
+                project,
+                app_settings.services,
+                log_dir=log_path.parent if log_path is not None else None,
+                on_status=on_status,
+                secrets=_sign_in_secrets(project),
+                started=started,
             )
-        finally:
-            server.stop()
+            stack.callback(app.services.stop)  # after the app, on every way out of this block
+        no_plan: StartPlanError | None = None
+        if static:
+            app.command = "static file server"
+        else:
+            try:
+                plan = plan_start(project, app_settings)
+            except StartPlanError as exc:
+                no_plan = exc  # raised when the services run: one that does not start is said first (#264)
+            else:
+                app.server = DevServer(plan, log_path=log_path, on_status=on_status, secrets=_sign_in_secrets(project))
+                stack.callback(app.server.stop)
+                app.log_tail, app.command = app.server.log_tail, plan.display
+        try:
+            app.start()
+        except DevServerError as exc:
+            failed = AppStartError(str(exc), exc.log_tail, exc.quick)
+            failed.installed = not app.needs_install
+            raise failed from exc
+        except ServiceStartError as exc:
+            exc.installed = not app.needs_install
+            raise
+        if no_plan is not None:
+            raise AppStartError(str(no_plan)) from no_plan
+        if static:
+            app.url = stack.enter_context(StaticAppServer(project)).url
+        yield app
 
 
 def _is_web_address(url: str) -> bool:

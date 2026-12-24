@@ -82,7 +82,7 @@ def doctor(
 def environment_findings() -> list[Finding]:
     from contexer.cli.gate_cli import compiler_llm
     from contexer.config.settings import OPENROUTER_FREE_ROUTER
-    from contexer.observer.browser import INSTALL_COMMAND, chromium_status
+    from contexer.observer.browser import DOES_NOT_START, INSTALL_COMMAND, LINUX_DEPS_HINT, SLOW_HINT, chromium_status
 
     findings: list[Finding] = []
     py = sys.version_info
@@ -91,7 +91,9 @@ def environment_findings() -> list[Finding]:
     )
 
     ok, detail = asyncio.run(chromium_status())
-    findings.append(Finding("Browser", "ok" if ok else "fail", detail, INSTALL_COMMAND))
+    # The two hints say themselves what helps, and it is not a download.
+    fix = "" if detail in (LINUX_DEPS_HINT, SLOW_HINT) else INSTALL_COMMAND + (" (downloads it again)" if detail.startswith(DOES_NOT_START) else "")
+    findings.append(Finding("Browser", "ok" if ok else "fail", detail, fix))
 
     git = _version(["git", "--version"])
     findings.append(

@@ -2,8 +2,8 @@
 
 An app whose API routes proxy to a worker took one start command, so the worker was started by hand before
 every run; a run without it failed with errors that looked like bugs in the app. A service is started here,
-before the app, and stopped after it, on every way out of :func:`running_services`: the end of the command,
-an app that did not start, an error, Ctrl+C.
+before the app, and stopped after it, on every way out of ``app.py: open_app``: the end of the command, an app
+that did not start, an error, Ctrl+C.
 
 Each service is a process tree of its own, started and ended as the dev server's is (``procutil.spawn_tree``:
 a kill-on-close job object on Windows, a session of its own and the watcher on POSIX). What it prints is
@@ -24,8 +24,7 @@ import collections
 import re
 import threading
 import time
-from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO
@@ -308,8 +307,7 @@ class Services:
                 service.start()
 
 
-@contextmanager
-def running_services(
+def services_of(
     project: Path,
     settings: Sequence[ServiceSettings],
     *,
@@ -317,19 +315,14 @@ def running_services(
     on_status: Callable[[str], None] | None = None,
     secrets: Sequence[str] = (),
     started: StartedServices | None = None,
-) -> Iterator[Services]:
-    """Start ``settings`` in order and yield them running; all are stopped on every way out.
+) -> Services:
+    """The services ``settings`` name, not started yet.
 
     ``started`` is what the caller's run knows of services it started before, and is told of these.
     """
-    services = Services(
+    return Services(
         [
             Service(project, each, log_dir / service_log_name(each.name) if log_dir is not None else None, on_status, secrets, started)
             for each in settings
         ]
     )
-    try:
-        services.start()
-        yield services
-    finally:
-        services.stop()
