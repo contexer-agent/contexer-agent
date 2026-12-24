@@ -647,7 +647,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 f"The coding agent was stopped {stopped} before it said it was done. "
                 "The checks are replayed on the files as it left them.",
             )
-        # A secret file the turn deleted is put back before the checks: they prove the files as they are handed over.
+        # A secret file the turn deleted is put back before the checks, and is still named as changed (``_outside_changes``).
         back = put_back_missing(ctx)
         attempt.outside_changes = await _outside_changes(ctx, before_turn.pop(n, None), changed, back)
         updates: dict[str, Any] = {
@@ -1495,7 +1495,8 @@ def _baseline_worked(updates: dict[str, Any]) -> bool:
 
 
 async def _outside_changes(ctx: RunContext, before: dict[str, str] | None, changed: list[str], back: list[str]) -> list[str]:
-    """What the coding turn changed that no snapshot holds (#227), but for what was put ``back`` already.
+    """What the coding turn changed that no snapshot holds (#227), and what was put ``back``: a server that reloaded
+    during the turn may still run without that file, and the checks would pass on it.
 
     A turn that changed a dependency file is expected to reinstall, and a clean install does the same: its
     changes in ``node_modules`` are not counted. Env files and databases always are.
@@ -1503,7 +1504,8 @@ async def _outside_changes(ctx: RunContext, before: dict[str, str] | None, chang
     if before is None:  # the run was stopped between the turn and here: only the copy of the secret files can tell
         moved = changed_since_the_start(ctx)
     else:
-        moved = [path for path in changed_outside(before, await asyncio.to_thread(fingerprint, ctx.project)) if path not in back]
+        moved = changed_outside(before, await asyncio.to_thread(fingerprint, ctx.project))
+    moved = sorted({*moved, *back})
     if DEPENDENCY_FILES & {Path(p).name for p in changed}:
         moved = [path for path in moved if "node_modules/" not in path]
     if moved:

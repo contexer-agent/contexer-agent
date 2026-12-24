@@ -443,7 +443,7 @@ def hand_off(
         note += f"{names} {was} in the project before the run and not in git; all of {it} is in the commit, as you answered. "
     automatic = contract.approval is not None and approved_automatically(contract.approval.by)
     flaky = flaky_checks(outcome)
-    deleted = [path for path, mode in committed.items() if mode == _DELETED and is_secret_file(path)]
+    deleted = [_in_project(path, prefix) for mode, path in now_staged if mode == _DELETED and is_secret_file(path)]
     held = holds_pull_request(outcome.review) or automatic or bool(flaky) or bool(outcome.outside_changes) or bool(deleted)
     succeeded = outcome.terminal == "succeeded" and not held
     # Why a draft, said as done only once a pull request was opened (#300); until then it is what is left to do.

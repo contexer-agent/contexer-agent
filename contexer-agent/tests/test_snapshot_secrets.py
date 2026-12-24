@@ -455,6 +455,23 @@ def test_the_note_does_not_say_that_a_file_is_both_left_out_and_in_a_commit(repo
     assert "left out" not in handoff.note and "leaves them out" not in handoff.note
 
 
+def test_a_deletion_that_a_later_commit_takes_back_is_not_said_to_be_one(repo: Path, remote: Path) -> None:
+    """The note goes by what the branch changes, not by what one of its commits did."""
+    _write(repo, ".env.production", MARK)
+    _committed_by_the_agent(repo, ".env.production")
+    git(repo, "push", "--quiet", "origin", "main")
+    plan = plan_handoff(repo)
+    shadow = ShadowRepo(repo)
+    before = shadow.snapshot("r1/0")
+    _write(repo, "app.js", "two\n")
+    git(repo, "rm", "--quiet", "--", ".env.production")
+    git(repo, "commit", "--quiet", "-m", "the agent removes it")
+    git(repo, "revert", "--no-edit", "HEAD")
+    handoff = hand_off(plan, _outcome(shadow, before, shadow.snapshot("r1/1")), CONTRACT, unproven_allowed=True)
+    assert handoff is not None and "the branch deletes" not in handoff.note
+    assert ".env.production" not in git(repo, "diff", "--name-only", "origin/main", handoff.branch)
+
+
 def test_a_deletion_that_is_pushed_is_not_said_to_be_left_out(repo: Path, remote: Path) -> None:
     _write(repo, ".env.production", MARK)
     git(repo, "add", "--force", "--", ".env.production")

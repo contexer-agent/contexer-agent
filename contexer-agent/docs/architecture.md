@@ -2004,8 +2004,10 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   to `~/.contexer/kept/<project hash>/<run id>/`: outside the project, which
   a workflow uploads from, and in no git store. That copy is made once and
   never changed. After each coding turn, before the checks, and when the run
-  ends, stops or is resumed, a file that is missing is put back, so the checks
-  prove the files as they are handed over. No file is written over: a changed
+  ends, stops or is resumed, a file that is missing is put back. After a turn
+  it still counts as a change no snapshot holds, named and a draft: a dev
+  server that reloaded during the turn may run on without the file, and the
+  checks then pass on that. No file is written over: a changed
   one may hold what the person typed since, so it is left and named with
   `contexer restore RUN --secrets`. A file made during the run is left and
   named. The put-back runs on the event loop's thread, so nothing still writes

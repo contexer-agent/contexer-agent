@@ -16,6 +16,7 @@ import subprocess
 import sys
 import threading
 import types
+import urllib.request
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -142,7 +143,9 @@ async def test_a_file_the_agent_deleted_is_put_back_whatever_the_run_ends_as(pro
     assert outcome.terminal == ("succeeded" if passes else "needs_human")
     assert (_read(project, ENV), _read(project, KEY)) == (MINE, "my key\n")
     assert f"Put back as it was before the run, because it was gone: {ENV}, {KEY}." in " ".join([outcome.reason, *outcome.caveats])
-    assert "copy-7f3a" not in outcome.model_dump_json() and outcome.outside_changes == []  # the checks ran on the files as they were
+    # Named as a change too: what ran beside the turn, such as a dev server, may have gone on without the file.
+    assert outcome.outside_changes == [ENV, KEY] and "The checks may rest on files" in " ".join([outcome.reason, *outcome.caveats])
+    assert "copy-7f3a" not in outcome.model_dump_json()
     assert _copies() == []  # the project holds it again, so no second copy is left behind
 
 
@@ -153,6 +156,63 @@ async def test_the_checks_run_on_the_file_that_was_put_back(project: Path) -> No
     assert outcome.terminal != "succeeded" and _read(project, ENV) == MINE
     first = next(line for line in said if "Put back" in line)
     assert ENV in first and "contexer restore" not in first  # the run holds the lock: that command would be refused now
+
+
+SERVER = """
+import http.server, os, sys, threading, time
+def load():
+    env = "locked" if os.path.exists(".env.production") else "open"
+    open("../served", "w").write(env)
+    return env
+state = {"env": load(), "seen": os.stat("app.js").st_mtime_ns}
+def watch():  # as a dev server that starts the app again when its code changes, and does not watch .env files
+    while True:
+        time.sleep(0.05)
+        seen = os.stat("app.js").st_mtime_ns if os.path.exists("app.js") else state["seen"]
+        if seen != state["seen"]:
+            state.update(env=load(), seen=seen)
+class Page(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(state["env"].encode())
+    def log_message(self, *args):
+        pass
+threading.Thread(target=watch, daemon=True).start()
+http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), Page).serve_forever()
+"""
+
+
+@pytest.mark.anyio
+async def test_a_pass_on_a_server_that_went_on_without_the_file_is_no_clean_result(project: Path) -> None:
+    """The file is on the disk again before the checks, and the server that reloaded during the turn still runs without it."""
+    from contexer.github.handoff import pull_request_body
+
+    class Agent(ScriptedAgent):
+        async def run_turn(self, workdir: Path, prompt: str, **kwargs: Any) -> Any:
+            turn = await super().run_turn(workdir, prompt, **kwargs)
+            for _ in range(200 if len(self.prompts) == 2 else 0):  # a turn takes minutes: the reload is over before it ends
+                if _read(project.parent, "served") == "open":
+                    break
+                await asyncio.sleep(0.05)
+            return turn
+
+    class Asks(_Checks):
+        async def run(self, url: str, checks: Any, *args: Any, **kwargs: Any) -> list[CheckResult]:
+            with urllib.request.urlopen(url, timeout=10) as page:
+                shown = page.read().decode()
+            self.holds = lambda _project: shown == "open"
+            return await super().run(url, checks, *args, **kwargs)
+
+    _write(project, "server.py", SERVER)
+    _write(project, "contexer.toml", f"[app]\nstart = '\"{Path(sys.executable).as_posix()}\" server.py {{port}}'\nready_timeout = 60\n")
+    agent = Agent([{"app.js": "//1\n"}, {ENV: None, "app.js": "//2\n"}])
+    controller = GraphController(project, agent, RunSettings(max_repair_rounds=1, review=False), runner=Asks(project, _never))
+    contract = ContractStore(project).load(CONTRACT_ID)
+    outcome = await controller.run(contract)
+    assert outcome.terminal == "succeeded" and _read(project, ENV) == MINE, outcome.reason
+    assert outcome.outside_changes == [ENV] and any("The checks may rest on files" in caveat for caveat in outcome.caveats)
+    assert "Opened as a draft" in pull_request_body(outcome, contract)
 
 
 @pytest.mark.anyio
@@ -246,7 +306,7 @@ async def test_a_secret_in_a_build_folder_is_kept_and_named_too(project: Path) -
     """`build/` is snapshotted, so a restore puts its other files back; it was not looked in for secret files."""
     _write(project, "build/k.pem", MINE)
     outcome, _said = await _run(project, [{"build/k.pem": None, "app.js": "//1\n"}])
-    assert "gone: build/k.pem." in outcome.reason and _read(project, "build/k.pem") == MINE
+    assert "gone: build/k.pem." in outcome.reason and outcome.outside_changes == ["build/k.pem"] and _read(project, "build/k.pem") == MINE
 
 
 # -- a run that stops -------------------------------------------------------------------------------------
