@@ -67,8 +67,11 @@
   built. The next run replayed it, reported it as "already failing before this change" and told the coding agent it
   "must keep working". The first approval of a contract, in a run or, for one Contexer drafted, with
   `contexer contract approve`, now leaves a note in `~/.contexer/unproven/`, and the note goes when every check of
-  the contract passes, in a run, `contexer verify` or `contexer replay`. Until then other runs leave the contract out
-  and say so once, with how to build it or drop it. A run of the same goal uses it with `--yes`; at a terminal it
+  the contract passes, in a run, `contexer verify` or `contexer replay`. Until then other runs replay the contract
+  before their first turn. The checks that pass there are guarded like any earlier check, since the app may have the
+  behaviour already. The others are not counted, not repaired and said once, with the reason and how to build the
+  contract or drop it. When that first replay cannot run, the run names the contract, and a check of it that fails is
+  listed as not judged. A run of the same goal uses it with `--yes`; at a terminal it
   shows the checks and asks, and a yes to checks that only `--yes` had approved approves them in your name. When the
   goal's intent changed since, the checks are drafted again, and approving them removes the old contract and says so.
   A contract the last commit holds approved is never removed: it is named, with the command that drops it.

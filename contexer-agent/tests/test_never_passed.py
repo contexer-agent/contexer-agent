@@ -1,11 +1,13 @@
-"""An approved contract that has never passed is no earlier promise (#319).
+"""An approved contract that has never passed is an earlier promise only as far as it works (#319).
 
 `contexer run --yes` approves the drafted checks before the coding agent starts. A run stopped then leaves an
-approved contract for something nobody built. The next run must not replay it as an earlier behaviour, tell the
-coding agent to keep it, or approve a second contract for the same goal. A contract that passed once, or of which
-nothing is known, still counts as an earlier one, and the merge gate replays every approved contract as before.
+approved contract for something nobody built. The next run must not count its checks as already failing, tell the
+coding agent to keep it, or approve a second contract for the same goal. But `contexer contract approve` also
+notes contracts of features the app already has, so the replay before the first turn asks the app: a check that
+passes there is guarded like any earlier one. A contract that passed once, or of which nothing is known, counts as
+an earlier one, and the merge gate replays every approved contract as before.
 
-The last tests drive a browser; the ones above them stop in the first coding turn and need none.
+The last tests drive a browser; the ones above them answer each replay from a table, or replay nothing.
 """
 
 from __future__ import annotations
@@ -28,11 +30,24 @@ from contexer.cli import run_cli
 from contexer.contract import Contract, ContractStore, history, unproven
 from contexer.contract.unproven import never_passed, note_approval, note_passed, note_path, same_goal
 from contexer.controller import RunOutcome, RunSettings
+from contexer.gate import ContractOutcome, decide
 from contexer.gate.grounding import Grounding
-from contexer.graph import GraphController, nodes
+from contexer.gate.session import VerificationSession
+from contexer.graph import GraphController, facts, nodes
 from contexer.intent.store import IntentSpec, IntentStore
+from contexer.verification.checks import CheckResult
+from contexer.verification.models import CriterionResult, VerificationResult
 from tests.fakes import AgentScript, submit
-from tests.loop_helpers import CONTRACT_ID, COUNT_BUG_JS, GOOD_JS, contract, contract_checks, copy_todo, fast_runner
+from tests.loop_helpers import (
+    CONTRACT_ID,
+    COUNT_BUG_JS,
+    GOOD_JS,
+    RecordingAgent,
+    contract,
+    contract_checks,
+    copy_todo,
+    fast_runner,
+)
 
 NEW_GOAL = "Users can add tasks and see how many are left to do"
 OTHER_GOAL = "The page heading says what the list is for"
@@ -330,31 +345,295 @@ async def _first_prompt(project: Path, built: Contract, others: list[Contract]) 
     return agent.given[0], said
 
 
-@pytest.mark.anyio
-async def test_a_run_is_not_told_to_keep_what_never_passed_and_says_so_once(project: Path) -> None:
-    ContractStore(project).remove(CONTRACT_ID)
-    whole = copy_todo(project.parent, "whole")
-    ContractStore(project).save(contract(whole))
-    built = _part(project, "heading", OTHER_GOAL, ["loads-clean"])
-    unbuilt = _approved_in_a_run(project, "count", NEW_GOAL, ["add-shows-task"])
-    ContractStore(project).remove(CONTRACT_ID)
+class _Replays:
+    """Every replay of a run, answered from ``failing`` with no browser. ``asked``: the checks each one was given."""
 
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.asked: list[list[str]] = []
+        self.failing: set[str] = set()
+        self.nothing_works = False
+        self.unreachable = 0  # how many replays, from the first, find no app
+
+        async def verify(session: VerificationSession, app: Any, contracts: list[Contract], **kwargs: Any) -> Any:
+            undefined = session.undefined_data(contracts)
+            self.asked.append([f"{c.id}/{k.id}" for c in contracts for k in c.criteria])
+            if undefined or len(self.asked) <= self.unreachable:
+                return session.result(app, [], decide([], app_error=undefined or "the page did not load"))
+            outcomes = [ContractOutcome(contract=c, verification=VerificationResult(passed=True, criteria_results=self._rows(c))) for c in contracts]
+            return session.result(app, outcomes, decide(outcomes, require_approval=kwargs.get("require_approval", True)))
+
+        monkeypatch.setattr(VerificationSession, "verify", verify)
+
+    def _rows(self, contract: Contract) -> list[CriterionResult]:
+        rows: list[CriterionResult] = []
+        for c in contract.criteria:
+            held = f"{contract.id}/{c.id}" not in self.failing and not self.nothing_works
+            seen = CheckResult(criterion_id=c.id, passed=held)
+            evidence = "seen" if held else "expected '0 left', got '1 left'"
+            rows.append(CriterionResult(criterion_id=c.id, description=c.description, passed=held, evidence=evidence, method="assertion", check_result=seen))
+        return rows
+
+
+@pytest.fixture
+def replays(monkeypatch: pytest.MonkeyPatch) -> _Replays:
+    return _Replays(monkeypatch)
+
+
+ADDS, COMPLETES, DELETES = "count/add-shows-task", "count/complete-decrements", "count/delete-removes-right-task"
+ADDS_IN_WORDS = "Adding a task shows it in the list"
+
+
+def _two(project: Path, checks: list[str], goal: str = OTHER_GOAL) -> tuple[Contract, Contract]:
+    """The contract a run builds, and `count`, which was approved and never passed."""
+    built = _part(project, "heading", goal, ["loads-clean"])
+    unbuilt = _approved_in_a_run(project, "count", NEW_GOAL, checks)
+    ContractStore(project).remove(CONTRACT_ID)
+    return built, unbuilt
+
+
+@pytest.mark.anyio
+async def test_a_run_is_not_told_to_keep_what_never_worked_and_says_so_once(project: Path, replays: _Replays) -> None:
+    built, unbuilt = _two(project, ["add-shows-task"])
+    replays.failing = {ADDS}
     prompt, said = await _first_prompt(project, built, [unbuilt, built])
 
-    assert "must keep working" not in prompt and NEW_GOAL not in prompt
+    assert replays.asked == [[ADDS]]
+    assert "must keep working" not in prompt and NEW_GOAL not in prompt and ADDS_IN_WORDS not in prompt
     [line] = [m for m in said if "never passed" in m]
     assert "count" in line and "contexer run --contract count" in line and "contexer contract remove count" in line
-    assert not [m for m in said if "already failing" in m or "before the first turn" in m]
+    assert "got '1 left'" in line  # why, as for any earlier check
+    assert not [m for m in said if "already failing" in m]
+    assert never_passed(project, [unbuilt]) == [unbuilt]
 
 
 @pytest.mark.anyio
-async def test_a_run_of_an_approved_contract_names_the_other_one_of_its_goal(project: Path) -> None:
+async def test_a_contract_that_works_as_the_project_was_found_is_an_earlier_one_from_then_on(project: Path, replays: _Replays) -> None:
+    built, unbuilt = _two(project, ["add-shows-task", "complete-decrements"])
+    prompt, said = await _first_prompt(project, built, [unbuilt, built])
+    assert "must keep working" in prompt and NEW_GOAL in prompt
+    [line] = [m for m in said if "never passed" in m]
+    assert "count" in line and "earlier" in line and "contract remove" not in line
+    assert never_passed(project, [unbuilt]) == []
+
+
+@pytest.mark.anyio
+async def test_a_pass_before_the_first_turn_that_cannot_be_recorded_is_said(
+    project: Path, replays: _Replays, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built, unbuilt = _two(project, ["add-shows-task"])
+    monkeypatch.setattr(nodes, "note_passed", lambda *_a: "It could not be recorded.")
+    _, said = await _first_prompt(project, built, [unbuilt, built])
+    assert "It could not be recorded." in said
+
+
+@pytest.mark.anyio
+async def test_the_coding_agent_is_told_of_the_part_that_works_and_not_of_the_goal(project: Path, replays: _Replays) -> None:
+    built, unbuilt = _two(project, ["add-shows-task", "complete-decrements"])
+    replays.failing = {COMPLETES}
+    prompt, said = await _first_prompt(project, built, [unbuilt, built])
+    assert "must keep working" in prompt and ADDS_IN_WORDS in prompt
+    assert NEW_GOAL not in prompt and "remaining count" not in prompt
+    [line] = [m for m in said if "never passed" in m]
+    assert COMPLETES in line and "contexer run --contract count" in line
+    assert never_passed(project, [unbuilt]) == [unbuilt]
+    assert ContractStore(project).load("count") == unbuilt  # what was approved stays as it was approved
+
+
+@pytest.mark.anyio
+async def test_a_run_of_an_approved_contract_names_the_other_one_of_its_goal(project: Path, replays: _Replays) -> None:
     """This run approves nothing, so nothing replaces the other: it stays approved, and is said."""
     older = _approved_in_a_run(project, "count", NEW_GOAL, ["add-shows-task"])
     built = _part(project, "count-2", NEW_GOAL, ["loads-clean"])
+    replays.failing = {ADDS}
     _, said = await _first_prompt(project, built, [older, built])
     [line] = [m for m in said if "never passed" in m]
     assert "contexer contract remove count`" in line
+
+
+# -- a whole run, its replays answered from the table ------------------------------------------------------
+
+
+def _run(project: Path, built: Contract, turns: int = 1, **settings: Any) -> tuple[RunOutcome, list[str], RecordingAgent]:
+    said: list[str] = []
+    agent = RecordingAgent([{"app.js": f"{GOOD_JS}\n// turn {n}\n"} for n in range(turns)])
+    settings.setdefault("max_repair_rounds", turns - 1)
+    controller = GraphController(project, agent, RunSettings(**settings), runner=fast_runner(), on_event=lambda _k, m: said.append(m))
+    return asyncio.run(controller.run(built, ContractStore(project).list())), said, agent
+
+
+def _breaks_after(replays: _Replays, first: int, *labels: str) -> None:
+    """From replay ``first`` on, ``labels`` fail too: what a coding turn did to them."""
+    real = replays._rows
+
+    def rows(contract: Contract) -> list[CriterionResult]:
+        if len(replays.asked) >= first:
+            replays.failing |= set(labels)
+        return real(contract)
+
+    replays._rows = rows  # type: ignore[method-assign]
+
+
+def test_what_never_worked_does_not_count_and_what_worked_does(project: Path, replays: _Replays) -> None:
+    built, unbuilt = _two(project, ["add-shows-task", "complete-decrements", "delete-removes-right-task"])
+    replays.failing = {COMPLETES}
+    outcome, said, _ = _run(project, built)
+
+    assert outcome.terminal == "succeeded" and outcome.stale == [] and outcome.not_judged == [], outcome.reason
+    assert outcome.reason == "Every check proven in the browser."
+    assert replays.asked == [[ADDS, COMPLETES, DELETES], ["heading/loads-clean", ADDS, DELETES]]
+    assert outcome.baseline == {"ran": True, "passed": [ADDS, DELETES], "failing": [], "never_passed": [COMPLETES]}
+    assert len([m for m in said if COMPLETES in m]) == 1 and never_passed(project, [unbuilt]) == [unbuilt]
+
+
+def test_a_check_of_it_that_worked_and_fails_after_a_turn_is_a_regression(project: Path, replays: _Replays) -> None:
+    built, _unbuilt = _two(project, ["add-shows-task", "complete-decrements"])
+    replays.failing = {COMPLETES}
+    _breaks_after(replays, 2, ADDS)
+    outcome, _, agent = _run(project, built, turns=2)
+
+    assert outcome.terminal == "failed_checks" and outcome.regressions == {ADDS: 1}
+    assert ADDS in agent.prompts[1] and "regression" in agent.prompts[1].lower()
+    assert COMPLETES not in agent.prompts[1] and NEW_GOAL not in agent.prompts[1]
+
+
+def test_without_a_first_replay_nothing_is_left_out_silently(project: Path, replays: _Replays) -> None:
+    built, unbuilt = _two(project, ["add-shows-task", "complete-decrements"])
+    replays.failing, replays.unreachable = {COMPLETES}, 1
+    outcome, said, agent = _run(project, built)
+
+    [line] = [m for m in said if "could not be replayed before the first turn" in m]
+    assert "count" in line and "never passed" in line and "the page did not load" in line
+    assert replays.asked[1] == ["heading/loads-clean", ADDS, COMPLETES]  # replayed after the turn all the same
+    assert outcome.terminal == "succeeded" and outcome.not_judged == [COMPLETES] and COMPLETES in outcome.reason
+    assert "must keep working" not in agent.prompts[0]  # nothing says that it works
+    assert never_passed(project, [unbuilt]) == [unbuilt]
+
+
+def test_what_never_worked_is_said_apart_from_what_was_already_failing(project: Path, replays: _Replays) -> None:
+    earlier = _part(project, "earlier", "Tasks can be deleted", ["delete-removes-right-task"])
+    built, _unbuilt = _two(project, ["add-shows-task", "complete-decrements"])
+    stale = f"{earlier.id}/delete-removes-right-task"
+    replays.failing = {COMPLETES, stale}
+    outcome, said, agent = _run(project, built)
+    [failing] = [m for m in said if "already failing before this change" in m and "Why:" in m]
+    assert failing.startswith("1 earlier check was") and stale in failing and COMPLETES not in failing
+    [never] = [m for m in said if "never passed" in m]
+    assert COMPLETES in never and stale not in never and "got '1 left'" in never
+    assert outcome.terminal == "succeeded" and outcome.stale == [stale]
+    assert "1 earlier check was already failing" in outcome.reason and COMPLETES not in outcome.reason
+
+
+def test_a_second_run_on_the_same_commit_takes_the_passes_from_the_first(project: Path, replays: _Replays) -> None:
+    """The passes of a part are reused like any other (`graph/baseline_reuse.py`); what failed is asked again."""
+    built, unbuilt = _two(project, ["add-shows-task", "complete-decrements"])
+    for args in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "the app"]):
+        _git(project, *args)
+    replays.failing = {COMPLETES}
+    found = (project / "app.js").read_bytes()
+    _run(project, built)
+    (project / "app.js").write_bytes(found)
+    replays.asked.clear()
+    second, _, _ = _run(project, built)
+    assert replays.asked == [[COMPLETES], ["heading/loads-clean", ADDS]] and second.terminal == "succeeded"
+
+    (project / "app.js").write_bytes(found)
+    replays.asked.clear()
+    replays.failing.clear()  # what failed passes now, so all of it does
+    third, _, _ = _run(project, built)
+    assert replays.asked == [[COMPLETES], ["heading/loads-clean", ADDS, COMPLETES]] and third.terminal == "succeeded"
+    assert never_passed(project, [unbuilt]) == []
+
+
+def test_with_no_replay_of_the_others_it_is_left_alone(project: Path, replays: _Replays) -> None:
+    built, unbuilt = _two(project, ["add-shows-task"])
+    outcome, said, _ = _run(project, built, replay_others=False)
+    assert outcome.terminal == "succeeded" and outcome.baseline is None
+    assert replays.asked == [["heading/loads-clean"]] and not [m for m in said if "never passed" in m]
+    assert never_passed(project, [unbuilt]) == [unbuilt]
+
+
+def test_one_that_cannot_be_replayed_here_does_not_take_the_first_replay_from_the_others(project: Path, replays: _Replays) -> None:
+    """A check that starts from data nobody defined stops every replay it is part of (`undefined_data`)."""
+    earlier = _part(project, "earlier", "Tasks can be deleted", ["delete-removes-right-task"])
+    built, unbuilt = _two(project, ["add-shows-task"])
+    check = unbuilt.criteria[0].check
+    assert check is not None
+    needs = unbuilt.criteria[0].model_copy(update={"check": check.model_copy(update={"data": "three-tasks"})})
+    draft = unbuilt.model_copy(update={"criteria": [needs], "approval": None})
+    note_approval(project, draft)
+    ContractStore(project).save(draft.approved_by("tester"))
+
+    for unreachable in (0, 1):
+        replays.asked.clear()
+        replays.unreachable = unreachable
+        outcome, said, _ = _run(project, built)
+        assert replays.asked == [[f"{earlier.id}/delete-removes-right-task"], ["heading/loads-clean", f"{earlier.id}/delete-removes-right-task"]]
+        assert outcome.terminal == "succeeded", outcome.reason
+        assert outcome.baseline is not None and outcome.baseline["ran"] is (unreachable == 0)
+        [line] = [m for m in said if "count was approved and never passed" in m]
+        assert '"three-tasks"' in line
+
+
+def test_one_replaced_in_the_middle_of_a_run_is_guarded_no_more(project: Path, replays: _Replays) -> None:
+    """The person corrects this run's goal and approves its checks again, which removes the other contract of that goal."""
+    built, _unbuilt = _two(project, ["add-shows-task", "complete-decrements"], goal=NEW_GOAL)
+    replays.failing = {COMPLETES, "heading/loads-clean"}
+    agent = RecordingAgent([{"app.js": f"{GOOD_JS}\n// turn {n}\n"} for n in range(2)])
+    checks = [c for c in contract_checks() if c["id"] == "add-clears-input"]
+    controller = GraphController(
+        project,
+        agent,
+        RunSettings(max_repair_rounds=1, plan=False),
+        runner=fast_runner(),
+        model=AgentScript(intent=[submit(behaviours=[], checks=checks)]),
+        ask=lambda _request: {"approve": True},
+        corrections=lambda: "Clear the field." if len(agent.prompts) == 1 and not replays.failing.clear() else None,
+    )
+    asyncio.run(controller.run(built, ContractStore(project).list()))
+    assert [c.id for c in ContractStore(project).list()] == ["heading"]
+    assert ADDS in replays.asked[1] and replays.asked[-1] == ["heading/add-clears-input"]
+    assert ADDS_IN_WORDS not in agent.prompts[1] and "must keep working" not in agent.prompts[1]
+
+
+class _StopsInItsFirstTurn(ScriptedAgent):
+    def __init__(self) -> None:
+        super().__init__([])
+        self.started = asyncio.Event()
+
+    async def run_turn(self, workdir: Path, prompt: str, **kwargs: Any) -> Any:
+        self.started.set()
+        await asyncio.sleep(3600)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("failing", [set(), {COMPLETES}])
+async def test_a_resumed_run_guards_what_the_first_replay_found(project: Path, replays: _Replays, failing: set[str]) -> None:
+    built, unbuilt = _two(project, ["add-shows-task", "complete-decrements"])
+    replays.failing = set(failing)
+    agent = _StopsInItsFirstTurn()
+    first = GraphController(project, agent, RunSettings(), runner=fast_runner())
+    task = asyncio.create_task(first.run(built, [unbuilt, built]))
+    await asyncio.wait_for(agent.started.wait(), 60)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert first.last_outcome is not None and len(replays.asked) == 1
+
+    replays.failing = {*failing, ADDS}
+    second = GraphController(project, RecordingAgent([{"app.js": GOOD_JS + "\n// on\n"}]), RunSettings(max_repair_rounds=0), runner=fast_runner())
+    resumed = await second.resume(first.last_outcome.run_id)
+    assert replays.asked[1] == ["heading/loads-clean", ADDS, *([] if failing else [COMPLETES])]
+    assert resumed.terminal == "failed_checks" and resumed.regressions == {ADDS: 1}
+
+
+def test_only_the_checks_that_passed_are_guarded(project: Path) -> None:
+    unbuilt = _approved_in_a_run(project, "count", NEW_GOAL, ["add-shows-task", "complete-decrements"])
+    assert facts.delivered(unbuilt, []) is None
+    assert facts.delivered(unbuilt, [ADDS, COMPLETES]) == unbuilt
+    part = facts.delivered(unbuilt, [ADDS])
+    assert part is not None and part.id == "count" and part.status == "approved"
+    assert [c.id for c in part.criteria] == ["add-shows-task"] and part.goal == ADDS_IN_WORDS
+    assert part.content_hash() != unbuilt.content_hash()  # a pass of it is no pass of the contract
 
 
 class _CtrlC(ScriptedAgent):
@@ -372,9 +651,10 @@ class _CtrlC(ScriptedAgent):
 
 
 @pytest.fixture
-def stopped(project: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
-    """`contexer run GOAL ...`, stopped in its first turn; the checks are drafted by a scripted model."""
+def stopped(project: Path, replays: _Replays, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """`contexer run GOAL ...`, stopped in its first turn; the checks are drafted by a scripted model, and nothing is built."""
     ContractStore(project).remove(CONTRACT_ID)
+    replays.nothing_works = True
 
     async def nothing_read(*_a: Any, **_k: Any) -> Grounding:
         return Grounding()
@@ -457,7 +737,7 @@ def test_checks_nobody_read_need_the_second_yes(project: Path, stopped: Any, mon
     assert len(stopped.script.seen["intent"]) == 2  # not taken, so new ones were drafted
 
 
-def test_a_goal_corrected_since_is_drafted_again_and_replaces_the_old_contract(project: Path, stopped: Any) -> None:
+def test_a_goal_corrected_since_is_drafted_again_and_replaces_the_old_contract(project: Path, stopped: Any, replays: _Replays) -> None:
     stopped("--yes", NEW_GOAL)
     [left] = ContractStore(project).list()
     _correct(project)
@@ -469,6 +749,7 @@ def test_a_goal_corrected_since_is_drafted_again_and_replaces_the_old_contract(p
     [now] = ContractStore(project).list()
     assert now.id != left.id and now.status == "approved" and never_passed(project, [now]) == [now]
     assert not note_path(project, left.id).exists() and NEW_GOAL in prompt
+    assert replays.asked == []  # the one it replaces is no promise, whatever of it works
     assert f"{now.id} replaces {left.id}" in out
 
     stopped("--yes", NEW_GOAL)  # corrected no more: these checks are used
@@ -579,6 +860,26 @@ def test_a_contract_that_passed_once_and_fails_now_is_still_already_failing(proj
     outcome = _build(project, built, COUNT_BUG_JS + "\n// done\n")
     assert outcome.stale == ["count/complete-decrements"]
     assert "1 earlier check was already failing before this change" in outcome.reason
+
+
+def test_a_run_that_breaks_what_a_contract_approved_by_hand_describes_does_not_succeed(project: Path) -> None:
+    """The app counts tasks already. The contract that says so was drafted and approved, and no replay passed it yet."""
+    draft = _part(project, "count", NEW_GOAL, ["complete-decrements", "count-tracks-adds"], approved=False)
+    ContractStore(project).save(draft.model_copy(update={"source": "llm"}))
+    _approve(project, "count")
+    built = _part(project, "add", OTHER_GOAL, ["add-shows-task"])
+    ContractStore(project).remove(CONTRACT_ID)
+    count = ContractStore(project).load("count")
+    assert never_passed(project, [count]) == [count]
+
+    agent = RecordingAgent([{"app.js": COUNT_BUG_JS}, {"app.js": GOOD_JS + "\n// mended\n"}])
+    controller = GraphController(project, agent, RunSettings(max_repair_rounds=1), runner=fast_runner())
+    outcome = asyncio.run(controller.run(built, ContractStore(project).list()))
+
+    assert [a.outcome for a in outcome.attempts] == ["fail", "pass"], outcome.reason
+    assert "regression" in agent.prompts[1].lower() and COMPLETES in agent.prompts[1]
+    assert outcome.terminal == "succeeded" and (project / "app.js").read_text(encoding="utf-8").endswith("// mended\n")
+    assert never_passed(project, [count]) == []
 
 
 def test_verify_replays_a_contract_that_never_passed_and_a_pass_there_counts(project: Path) -> None:

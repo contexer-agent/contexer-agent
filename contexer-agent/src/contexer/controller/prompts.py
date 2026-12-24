@@ -100,15 +100,17 @@ def implement_prompt(
         heading + "\n" + format_contract(criteria),
     ]
     if others:
-        parts.append(
-            "These previously approved behaviours are re-checked too and must keep working:\n"
-            + "\n".join(f"- {c.goal}" for c in others)
-        )
+        parts.append(must_keep(others))
     if repo is not None:
         parts.append("Project:\n" + repo.format_summary())
     parts.append(how_checked(start))
     parts.append(RULES)
     return "\n\n".join(parts)
+
+
+def must_keep(others: list[Contract]) -> str:
+    """The behaviours the change must not break. Said only of what was seen to work, or is taken to."""
+    return "These previously approved behaviours are re-checked too and must keep working:\n" + "\n".join(f"- {c.goal}" for c in others)
 
 
 def with_brief(instruction: str, brief: str) -> str:

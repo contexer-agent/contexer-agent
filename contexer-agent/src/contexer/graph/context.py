@@ -131,7 +131,11 @@ class RunContext:
     announced: str = ""
     guard: ContractGuard | None = None
     contract: Contract | None = None
+    # The earlier contracts, which this run must not break.
     others: list[Contract] = field(default_factory=list)
+    # Approved ones that never passed (contract/unproven.py), while nothing says what of them works: until the
+    # replay before the first turn, and for the whole run when that could not run (facts.py: take_up).
+    unbuilt: list[Contract] = field(default_factory=list)
     stack: ExitStack = field(default_factory=ExitStack)
     app: RunningApp | None = None
     # Why the app did not start when that was last tried; '' when it started, or when nothing was tried yet.

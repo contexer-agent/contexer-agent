@@ -1020,8 +1020,8 @@ the baseline ran, the checks the change broke or that are not judged, and
 the files the change touched (at most 12 named). The run view says "broke"
 only of a check the state holds as a regression; another earlier check that
 fails is said to fail. No model takes part in any of it.
-An approved contract that never passed is no earlier contract to a run
-(#319). Approval comes before the first turn, so a stopped run leaves an
+An approved contract that never passed is an earlier contract to a run only
+as far as it works (#319). Approval comes before the first turn, so a stopped run leaves an
 approved contract for something nobody built. `contract/unproven.py` notes,
 outside the project and the contract's hash, the first approval of each
 contract: in a run (`GraphController._answer`, `run_cli._approve`), and with
@@ -1031,8 +1031,28 @@ approved_in_last_commit`): it may have passed then.
 The note goes when a replay passes every check of it at that hash: at the end
 of a run, on the files it leaves (`GraphController._note_passed`), in
 `contexer verify`, and in the replay of the MCP server and the stop hook.
-`GraphController._others` leaves a noted contract out of the baseline, the
-prompts and the gate of the run, and says so once. A run of the same goal
+A noted contract may work all the same: `contexer contract approve` also
+notes one for a feature the app has, and a commit from elsewhere can build
+one. So the run asks the app. `GraphController._set_others` keeps noted
+contracts apart (`ctx.unbuilt`), the baseline replays them with the earlier
+ones, and `facts.py: take_up` settles them. A check that passes there is
+guarded like any earlier check: replayed after each turn, a regression when
+it fails, repaired. When all of a contract's checks pass, its note goes too. A
+check that does not pass there was never delivered: it is not stale, not
+replayed again, not in the gate, and said once with the reason and how to
+build or drop the contract (`baseline.never_passed` in `run.json`). A
+contract of which only a part passed is a copy for that run, with those
+checks and their descriptions as its goal, so nobody is told to keep the
+rest; the file stays as it was approved, and a pass of the copy, with a hash
+of its own, does not remove the note. The implement prompt and the Planner's
+brief are written before the baseline and name no noted contract; what is
+guarded is added to the prompt after it. A resume settles them again from
+the checkpoint. When the baseline could not run, nothing says what works:
+the run names them, replays them after each turn, does not judge the ones
+that fail (`_unjudged`), and does not tell the coding agent to keep them.
+A noted contract with a check that starts from undefined `data` is left out
+and said, or it would stop every replay. With `replay_others = false` none
+of this happens. A run of the same goal
 builds against it: with `--yes` at once, at a terminal when the person says
 yes (`cli/leftover.py`; checks that only `--yes` approved are then approved
 in the person's name). The note holds a hash of the goal's intent
@@ -1051,8 +1071,9 @@ seen and a missing one is not; a pass whose note cannot be removed is said
 so two programs cannot write over each other's notes. Limits: notes are of
 one machine and one project folder, so a clone or a moved folder has none;
 and this is no guard: a program that runs as the user, the coding agent's
-code too, could write a note and have a later run leave a contract out. The
-gate reads no note, replays every approved contract, and catches that.
+code too, could write a note, and a later run then says of a check that
+fails at the baseline that nothing shows it ever passed, not that it was
+already failing. The gate reads no note and replays every approved contract.
 `contexer verify`, `contexer replay`, the MCP server and the stop hook have no
 baseline, so a failing approved check fails there. Limits: a check that was
 stale at the baseline and is broken again later in the run stays stale; and

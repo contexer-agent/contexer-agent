@@ -8,18 +8,21 @@ the project's files back and leaves the contract. So the first approval of a con
     unproven/<project hash>/<contract id>.json   the content hash that was approved, and a hash of what was
                                                  written about the goal then
 
-and the note goes when a replay passes every check of the contract at that hash. A later run does not hold a
-contract that is noted here against its change (``graph/engine.py: _others``).
+and the note goes when a replay passes every check of the contract at that hash. A later run replays a contract
+that is noted here before its first turn. The checks that pass there work in the project as it is, and are guarded
+from then on like those of any earlier contract; the others were never delivered, and are not held against the
+change (``graph/facts.py: take_up``).
 
-A contract with no note counts as delivered, and every doubt ends there: a check that is replayed needlessly is
-seen, and one that is left out is not. One contract is one file, so two programs at work in a project cannot write
+A contract with no note counts as delivered, and every doubt ends there: a check that fails needlessly is seen, and
+one that is left out is not. One contract is one file, so two programs at work in a project cannot write
 over each other's notes, and a note that cannot be read or written is no note. The one failure on the other side,
 a pass whose note cannot be removed, is said to the person.
 
 Notes are of one machine and one project folder: a clone, a moved folder and a CI job have none, so every approved
 contract is an earlier one there. This is not a guard. A program that runs as the user, the coding agent's code
-too, could write a note and have a later run leave a contract out. The merge gate reads no note and replays every
-approved contract, so what such a run broke is still caught there.
+too, could write a note. A later run then says of a check that fails before its first turn that it was never delivered,
+not that it was already failing; one that passes there is guarded all the same. The merge gate reads no note and
+replays every approved contract.
 """
 
 from __future__ import annotations
@@ -127,17 +130,40 @@ def left_beside(store: ContractStore, contract: Contract) -> list[str]:
     return [_still_there(old) for old in _others_of_goal(store, contract)]
 
 
-def not_a_promise_line(contracts: Sequence[Contract]) -> str:
-    """What a run says once of the contracts it leaves out, and what a person can do about each. '' for none."""
+def not_a_promise_line(contracts: Sequence[Contract], failed: Sequence[str], why: str = "") -> str:
+    """What a run says once of the contracts it did not find whole, and what a person can do about each. '' for none.
+
+    ``failed`` are their checks (``contract/check``) that did not pass on the project as it was found, and ``why``
+    a sentence on the reasons.
+    """
     if not contracts:
         return ""
     one = len(contracts) == 1
     named = ", ".join(c.id for c in contracts)
     which = contracts[0].id if one else "ID"
+    left = sum(1 for c in contracts for k in c.criteria if k.check is not None) - len(failed)
+    kept = f" The {left} that pass{'es' if left == 1 else ''} there must keep passing, like any earlier check." if left else ""
+    seen = (
+        f"On the project as it was found {', '.join(failed)} {'does' if len(failed) == 1 else 'do'} not pass, and nothing shows that "
+        f"{'it' if len(failed) == 1 else 'they'} ever did: not counted against this change, not repaired and not replayed again in this run.{kept}{f' {why}' if why else ''}"
+        if failed
+        else "No browser check of it can say whether it works, so nothing of it is guarded in this run."
+    )
     return (
-        f"{named} {'was' if one else 'were'} approved and never passed, so {'it is' if one else 'they are'} not taken as "
-        f"earlier behaviour to keep: {'its' if one else 'their'} checks are not replayed in this run. "
+        f"{named} {'was' if one else 'were'} approved and never passed. {seen} "
         f"`contexer run --contract {which}` builds {'it' if one else 'one'}, `contexer contract remove {which}` drops {'it' if one else 'one'}."
+    )
+
+
+def now_earlier_line(contracts: Sequence[Contract]) -> str:
+    """What a run says of the contracts it found whole before its first turn. '' for none."""
+    if not contracts:
+        return ""
+    one = len(contracts) == 1
+    return (
+        f"{', '.join(c.id for c in contracts)} {'was' if one else 'were'} approved and never passed in a replay until now: every "
+        f"check of {'it' if one else 'them'} passes on the project as it was found, so {'it is an earlier contract' if one else 'they are earlier contracts'} "
+        "from now on, and must keep passing."
     )
 
 
