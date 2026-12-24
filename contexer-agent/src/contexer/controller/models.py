@@ -169,8 +169,8 @@ class RunOutcome(BaseModel):
     # run (`baseline["why"]`), so nothing says whether they passed before; or they passed then and fail now on the
     # code as it was found too (#370; `reason` says which). Not counted, not repaired, not proven.
     not_judged: list[str] = Field(default_factory=list)
-    # For the next run: each check of the second kind -> the run that could not judge it, this one or an earlier one. ''
-    # for one that passes now (graph/facts.py: left_unjudged).
+    # For the next run: each check of the second kind -> the run that could not judge it, this one or an earlier one.
+    # One of an earlier run is here when it passes now too (graph/facts.py: left_unjudged); `stale` has those that fail.
     not_judged_since: dict[str, str] = Field(default_factory=dict)
     # Seconds of the run spent in each phase of the work: "baseline" (the earlier contracts, before the first
     # turn), "turns" (the coding agent), "replays" (the checks, in a browser) and "review". A phase that did

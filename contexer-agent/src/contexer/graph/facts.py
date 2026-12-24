@@ -485,18 +485,17 @@ def as_found_why(ctx: RunContext, state: LoopState) -> str:
 def left_unjudged(state: LoopState, run: str, result: RunResult | None) -> dict[str, str]:
     """What ``run`` leaves for the next one to say: each check nobody could judge -> the run that could not (#370).
 
-    Its own, and the ones of an earlier run that still fail. One of those that passes now has '' for a run: it is settled,
-    and should it fail once more, it is not since then. One that a review's repair was undone for passed in the attempt
-    that stands before that repair, and fails since: it is named.
+    Its own, and the ones of an earlier run, those that pass now too: this run's work may never land, and the next run
+    then starts from code where they fail. Only a pass before a later run's first turn settles one
+    (``baseline_reuse.py: not_judged_since``). One that a review's repair was undone for passed in the attempt that
+    stands before that repair, and fails since: it is named.
     """
-    held = state.get("not_judged_since") or {}
+    held = dict(state.get("not_judged_since") or {})
     if result is None:
-        return dict(held)
-    passed, stands = _passed(result), state.get("accepted")
-    asked = state.get("asked_as_found") or {}
+        return held
+    stands, asked = state.get("accepted"), state.get("asked_as_found") or {}
     undone = [label for label, seen in asked.items() if stands is not None and seen["n"] > stands and seen["came"] == FAILS_THERE]
-    left = {label: "" if label in passed else since for label, since in held.items()}
-    return {**left, **dict.fromkeys([*result.decision.fails_as_found, *undone], run)}
+    return {**held, **dict.fromkeys([*result.decision.fails_as_found, *undone], run)}
 
 
 def _regressions(state: LoopState, result: RunResult) -> dict[str, int]:

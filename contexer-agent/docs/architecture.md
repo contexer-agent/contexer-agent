@@ -1075,8 +1075,13 @@ the baseline reads that from the earlier runs' `run.json`
 as already failing says since when it is not judged. That run can succeed
 beside it, and its pull request is a draft all the same, with the run that
 left the check to a person (`handoff.py: left_open_checks`): otherwise running
-again would be the way around the person. It ends when the check passes or is
-removed. Without that folder (a new checkout, CI) nothing is known of it.
+again would be the way around the person. A run whose own work makes the check
+pass opens an ordinary pull request, and its record still names the first run:
+that work may never land. What ends it is a later run that replays the check
+before its first turn and sees it pass, or a check that is removed. A baseline
+with passes reused from an earlier run ends nothing: nobody saw those in that
+run, and its record does not say which they are. Without that folder (a new
+checkout, CI) nothing is known of it.
 
 A check that was set aside and passes in a later attempt counts as any that
 ran, and a run that succeeds names it in a caveat: its pass may rest on data

@@ -997,7 +997,8 @@ def left_open_checks(outcome: RunOutcome) -> dict[str, str]:
 
     Such a check fails before the first turn of the next run, which counts it as no fault of its own. Without this, running
     again would turn the draft of the first run into an ordinary pull request, and nobody would have decided. It ends when
-    the check passes, or is removed. Read from the outcome, so from a ``run.json`` as well.
+    a later run sees the check pass before its first turn, or the check is removed. The run whose own work makes it pass
+    has none left open, so an ordinary pull request. Read from the outcome, so from a ``run.json`` as well.
     """
     return {label: run for label in outcome.stale if (run := outcome.not_judged_since.get(label))}
 
@@ -1106,7 +1107,7 @@ def pull_request_body(
         lines += [
             "",
             f"⚠️ **Opened as a draft:** {_md(_left_open_words(left_open))} The change of that run may be why. "
-            "A person should decide before this is merged: it is settled once it passes again, or is removed.",
+            "A person should decide before this is merged: it is settled once a later run finds it passing before its first turn, or it is removed.",
         ]
     if contract.approval is not None and approved_automatically(contract.approval.by):
         unseen = contract.approval.by == AUTOMATIC_APPROVAL_UNSEEN

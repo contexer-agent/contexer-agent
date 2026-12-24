@@ -406,7 +406,9 @@ of the files that attempt changed, or put them back, the next run says so and
 starts.
 The next run finds such a check failing before its first turn, and can succeed
 beside it. Its pull request is a draft too, with the run that left the check
-to a person, until the check passes or is removed.
+to a person, until a later run sees the check pass before its first turn, or
+the check is removed. A run whose own change makes it pass opens an ordinary
+one.
 An app at `--url` cannot be asked, so there such
 a check counts as broken by the change. The
 commit holds only the files the run changed

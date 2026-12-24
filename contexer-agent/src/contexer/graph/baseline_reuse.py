@@ -101,8 +101,9 @@ def not_judged_since(project: Path, labels: Collection[str], own_run: str) -> di
     """Those of ``labels``, which fail before a first turn, that an earlier run could not judge -> that run (#370).
 
     Read from each run's ``run.json``, newest first (``RunOutcome.not_judged_since``). The search for a check ends at the
-    first run that says anything of it, or that saw it pass before its own first turn. A run folder that is gone, as
-    in a new checkout or in CI, says nothing.
+    first run that names one for it, or that saw it pass before its own first turn. Not at a baseline with ``reused``
+    passes: they are from memory, so nobody saw them in that run, and its record does not say which they are. A run
+    folder that is gone, as in a new checkout or in CI, says nothing.
     """
     root, open_still, found = project / CONTEXER_DIR / RUNS_DIR, set(labels), {}
     for run in earlier_runs(root, own_run)[:MAX_RUNS]:
@@ -116,10 +117,11 @@ def not_judged_since(project: Path, labels: Collection[str], own_run: str) -> di
             continue
         said, before = held.get("not_judged_since"), held.get("baseline")
         said = said if isinstance(said, dict) else {}
-        passed = before.get("passed") if isinstance(before, dict) else None
+        passed = before.get("passed") if isinstance(before, dict) and not before.get("reused") else None
         # The records are in the project, where anything may write: a run is named only when it looks like one.
-        found.update({label: since for label in open_still & set(said) if isinstance(since := said[label], str) and _RUN_ID.fullmatch(since)})
-        open_still -= set(said) | {label for label in (passed if isinstance(passed, list) else []) if isinstance(label, str)}
+        named = {label: since for label in open_still & set(said) if isinstance(since := said[label], str) and _RUN_ID.fullmatch(since)}
+        found.update(named)
+        open_still -= set(named) | {label for label in (passed if isinstance(passed, list) else []) if isinstance(label, str)}
     return found
 
 

@@ -405,6 +405,50 @@ async def test_the_pull_request_of_the_next_run_is_a_draft_until_the_check_is_se
         assert (said in text) is not settled, text
 
 
+async def _repaired_by_the_next_run(root: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, tuple[Contract, Contract], str, Any, bool]:
+    """A run that left a check to a person and was merged, and the next, whose own change makes the check pass. The app, its
+    contracts, the first run's name, what the second ended as, and whether its pull request is a draft."""
+    old, new, _agent = WRONG["the table is dropped and made again"]
+    project, contracts = _with_rows(root, old)
+    _on_github(root, project, monkeypatch)
+    first = await _run(project, contracts, [{"server.py": new}])
+    assert first.outcome.terminal == "needs_human", first.outcome.reason
+    git(project, "commit", "--quiet", "-a", "-m", "the work of that run")
+    git(project, "push", "--quiet", "origin", "main")
+    plan = plan_handoff(project)
+    second = await _run(project, contracts, [{"server.py": new.replace(SHOWS_MILK, '"new"')}])  # the page, and not the rows
+    github = FakeGitHub()
+    handoff = hand_off(plan, second.outcome, contracts[0], client_factory=github.factory)
+    assert handoff is not None and handoff.is_pull_request
+    return project, contracts, first.outcome.run_id, second.outcome, handoff.draft
+
+
+@pytest.mark.anyio
+async def test_a_run_whose_own_change_makes_the_check_pass_opens_an_ordinary_pull_request(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """It leaves nothing open in what it hands over. Its record still names the run that did: this work may never land."""
+    _project, _contracts, first, outcome, draft = await _repaired_by_the_next_run(tmp_path, monkeypatch)
+
+    assert outcome.terminal == "succeeded" and outcome.stale == [] and draft is False, outcome.reason
+    assert outcome.not_judged_since == {KEEPS: first}
+    assert json.loads((Path(outcome.run_dir) / "run.json").read_text(encoding="utf-8"))["not_judged_since"] == {KEEPS: first}
+
+
+@pytest.mark.anyio
+async def test_a_check_that_passed_only_in_work_that_never_landed_is_still_left_open(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The pull request of the second run is closed, and the third starts from main, where the check fails as before."""
+    project, contracts, first, _outcome, _draft = await _repaired_by_the_next_run(tmp_path, monkeypatch)
+    git(project, "switch", "--quiet", "main")
+    ContractStore(project).save(contracts[0])  # it is in that branch, and went with it
+    plan = plan_handoff(project)
+    ran = await _run(project, contracts, [{"notes.txt": "x"}])
+
+    assert ran.outcome.terminal == "succeeded" and ran.outcome.stale == [KEEPS], ran.outcome.reason
+    github = FakeGitHub()
+    handoff = hand_off(plan, ran.outcome, contracts[0], client_factory=github.factory)
+    assert handoff is not None and handoff.draft and github.pulls[0]["draft"] is True
+    assert f"run {first} left {KEEPS} to a person, and nobody has settled it" in github.pulls[0]["body"]
+
+
 # -- a later attempt is held to what the code as it was found showed ----------------------------------------------------------------
 
 
@@ -1047,16 +1091,18 @@ def test_what_an_earlier_run_left_unjudged_is_read_from_its_records(tmp_path: Pa
         (runs / name).mkdir(parents=True)
         (runs / name / "run.json").write_text(json.dumps(record), encoding="utf-8")
 
-    one, two, three, four = (f"2026122{k}-100000-aaaa" for k in range(1, 5))
-    ran(one, {"not_judged_since": {"a/x": one, "a/passed": one, "a/settled": one, "a/odd": "../../elsewhere"}})
-    ran(two, {"not_judged_since": {"a/settled": ""}, "baseline": None})
+    one, two, three, four, five = (f"2026122{k}-100000-aaaa" for k in range(1, 6))
+    ran(one, {"not_judged_since": {"a/x": one, "a/passed": one, "a/reused": one, "a/odd": "../../elsewhere"}})
+    ran(two, {"not_judged_since": {"a/x": "", "a/odd": 7}, "baseline": None})  # no run is named, so nothing is said
     ran(three, {"baseline": {"passed": ["a/passed"]}})
-    ran(four, {"not_judged_since": {"a/x": four}})
-    asked = ["a/x", "a/passed", "a/settled", "a/odd", "a/other"]
-    assert not_judged_since(tmp_path, asked, four) == {"a/x": one}  # four is this run
+    # On the commit of a run before the first one: these passes are from its memory, and nobody saw them in this run.
+    ran(four, {"baseline": {"passed": ["a/passed", "a/reused"], "reused": 2, "reused_from": "20261220-100000-aaaa"}})
+    ran(five, {"not_judged_since": {"a/x": five}})
+    asked = ["a/x", "a/passed", "a/reused", "a/odd", "a/other"]
+    assert not_judged_since(tmp_path, asked, five) == {"a/x": one, "a/reused": one}  # five is this run
     (runs / three / "run.json").write_text("not json", encoding="utf-8")
-    assert not_judged_since(tmp_path, asked, four) == {"a/x": one, "a/passed": one}
-    assert not_judged_since(tmp_path / "nowhere", asked, four) == {}
+    assert not_judged_since(tmp_path, asked, five) == {"a/x": one, "a/reused": one, "a/passed": one}
+    assert not_judged_since(tmp_path / "nowhere", asked, five) == {}
 
 
 # -- a run that ends on something else -------------------------------------------------------------------------------------------------------

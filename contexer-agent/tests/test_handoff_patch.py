@@ -106,7 +106,7 @@ def test_a_change_made_in_one_checkout_is_published_from_another(repos: Repos) -
     assert git(fresh, "status", "--porcelain") == "" and git(fresh, "branch", "--show-current") == "main"
 
 
-@pytest.mark.parametrize("since", ["20261224-100000-aaaa", ""], ids=["left to a person", "settled"])
+@pytest.mark.parametrize("since", ["20261224-100000-aaaa", ""], ids=["left to a person", "no run is named"])
 def test_a_check_an_earlier_run_left_to_a_person_makes_the_pull_request_a_draft(repos: Repos, since: str) -> None:
     """The run succeeded beside it, as it was failing before the first turn. This job has the outcome alone, no result file (#370)."""
     built = repos.clone("built")

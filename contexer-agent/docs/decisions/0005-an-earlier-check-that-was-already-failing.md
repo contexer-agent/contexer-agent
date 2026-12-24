@@ -46,7 +46,10 @@ The next run finds that check failing before its first turn, so it is stale
 there and the run can succeed beside it. Its pull request is a draft all the
 same, and says which run left the check to a person and that nobody has
 settled it. Otherwise running again would be the way around the rule. It is
-settled when the check passes, or when somebody removes it.
+settled when a later run sees the check pass before its first turn, or when
+somebody removes it. A pass in a run's own work does not settle it for the runs
+after it, as that work may never be merged; that run's own pull request is an
+ordinary one.
 
 ## Alternatives considered
 

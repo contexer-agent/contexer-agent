@@ -103,7 +103,8 @@
     attempt that passed before it, as it does when such a repair breaks a check.
   - The next run names such a check as not judged since the run that could not judge it, and not only as already
     failing before the change. It can succeed beside it, and **its pull request is a draft too**, with the run that left
-    the check to a person, until the check passes or is removed. Running again is no way around the person.
+    the check to a person, until a later run sees the check pass before its first turn, or the check is removed. Running
+    again is no way around the person.
   - A run that is left to a person for such a check also says what a run that succeeds says beside its result: a coding
     turn that was cut off, a flaky check, a check that passed with stubbed responses.
   - **How a real regression is set aside by this, the likeliest way first:** a migration in the change that renames or
