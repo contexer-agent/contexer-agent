@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Added
+
+- **`contexer bench --suite draft` measures whether drafted checks can be used as they are (#352).**
+  Checks are drafted on an app before a feature exists and replayed, unedited, on the correct app that has
+  it. The suite reports the checks that pass there, the whole drafts that are usable, the checks that were
+  already true before (they prove nothing) and the seeded bugs the usable drafts catch, and says for each
+  failing check what the browser saw: no element, several elements, or an expectation not met. `--live`
+  asks your model, through the code of `contexer contract draft` or, with `--drafter run`, of `contexer
+  run`. Without it recorded drafts are replayed: that tests the scoring, in CI, and measures no drafter.
+  No live result has been measured yet.
+
 ## 0.11.0 — 2026-12-22
 
 Read the Security entries first. One closes an advisory (GHSA-cvq9-cfw4-2637): checks drafted from an issue's

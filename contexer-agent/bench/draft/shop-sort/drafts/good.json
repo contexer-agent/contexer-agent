@@ -1,0 +1,60 @@
+{
+  "what": "A draft that can be used as it is: the order is read from the prices on the page.",
+  "expect": {
+    "usable": true,
+    "checks": {
+      "low-to-high": "passes only with the feature",
+      "high-to-low-in-a-category": "passes only with the feature",
+      "back-to-featured": "passes only with the feature"
+    },
+    "caught": ["featured-forgotten", "sorts-as-text"]
+  },
+  "reply": {
+    "summary": "Products can be sorted by price",
+    "acceptance_criteria": [
+      {
+        "id": "low-to-high",
+        "description": "\"Price: low to high\" puts the cheapest product first",
+        "verification_method": "interactive_test",
+        "check": {
+          "steps": [{"action": "select", "target": {"label": "Sort by"}, "value": "Price: low to high"}],
+          "expect": [
+            {"kind": "order", "target": {"css": "#products .price"}, "by": "number", "direction": "ascending"},
+            {"kind": "count", "target": {"css": "#products .price"}, "min": 6, "max": 6},
+            {"kind": "no_errors"}
+          ]
+        }
+      },
+      {
+        "id": "high-to-low-in-a-category",
+        "description": "The order is kept when a category is chosen after it",
+        "verification_method": "interactive_test",
+        "check": {
+          "steps": [
+            {"action": "select", "target": {"label": "Sort by"}, "value": "Price: high to low"},
+            {"action": "click", "target": {"role": "button", "name": "Books"}}
+          ],
+          "expect": [
+            {"kind": "order", "target": {"css": "#products .price"}, "by": "number", "direction": "descending"},
+            {"kind": "count", "target": {"css": "#products .price"}, "min": 3, "max": 3}
+          ]
+        }
+      },
+      {
+        "id": "back-to-featured",
+        "description": "\"Featured\" brings today's order back",
+        "verification_method": "interactive_test",
+        "check": {
+          "steps": [
+            {"action": "select", "target": {"label": "Sort by"}, "value": "Price: high to low"},
+            {"action": "select", "target": {"label": "Sort by"}, "value": "Featured"}
+          ],
+          "expect": [
+            {"kind": "text", "target": {"css": "#products article:first-child h3"}, "equals": "Dune"},
+            {"kind": "text", "target": {"css": "#products article:last-child h3"}, "equals": "Puzzle Cube"}
+          ]
+        }
+      }
+    ]
+  }
+}

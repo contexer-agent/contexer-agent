@@ -1,0 +1,5 @@
+{
+  "app": "todo",
+  "shape": "one item shown in two lists",
+  "goal": "Every task gets a \"Star\" button. Pressing it shows the task in a second list called \"Starred\", above the list of all tasks, and the button then says \"Unstar\". \"Unstar\" takes the task out of \"Starred\" again. A starred task stays in the list of all tasks."
+}

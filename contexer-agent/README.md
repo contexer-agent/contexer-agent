@@ -85,7 +85,7 @@ The same groups as `contexer --help`:
 | **More** | |
 | `contexer models [--provider P] [--free] [--search S]` | A provider's models; `--providers` lists every provider and the keys you have |
 | `contexer bench [--live]` | Seeded-bug benchmark: catch rate and false-failure rate |
-| `contexer bench --suite repair\|reviewer\|tester\|agent` | The other suites: repairs per engine, the review of a diff, the exploring tester, one of Contexer's own agents alone on fixed cases (`--agent triage\|intent`) |
+| `contexer bench --suite repair\|reviewer\|tester\|agent\|draft` | The other suites: repairs per engine, the review of a diff, the exploring tester, one of Contexer's own agents alone on fixed cases (`--agent triage\|intent`), checks drafted before a feature exists replayed on the app that has it (`--live` asks your model) |
 
 Useful options:
 

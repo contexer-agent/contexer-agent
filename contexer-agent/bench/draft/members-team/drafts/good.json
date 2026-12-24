@@ -1,0 +1,46 @@
+{
+  "what": "A draft that can be used as it is: everything it names is in the goal or on the page.",
+  "expect": {
+    "usable": true,
+    "checks": {
+      "removes-that-person": "passes only with the feature",
+      "note-follows-the-last": "passes only with the feature"
+    },
+    "caught": ["note-names-the-first", "removes-last"]
+  },
+  "reply": {
+    "summary": "People can be taken off the team",
+    "acceptance_criteria": [
+      {
+        "id": "removes-that-person",
+        "description": "Pressing somebody's button takes them off the team, says so, and leaves the others",
+        "verification_method": "interactive_test",
+        "check": {
+          "steps": [{"action": "click", "target": {"role": "button", "name": "Remove Grace Hopper"}}],
+          "expect": [
+            {"kind": "visible", "target": {"text": "Grace Hopper was removed"}},
+            {"kind": "hidden", "target": {"text": "Grace Hopper, Editor"}},
+            {"kind": "visible", "target": {"text": "Alan Turing, Editor"}},
+            {"kind": "visible", "target": {"text": "Edsger Dijkstra, Viewer"}},
+            {"kind": "no_errors"}
+          ]
+        }
+      },
+      {
+        "id": "note-follows-the-last",
+        "description": "After a second person is removed the note names that person",
+        "verification_method": "interactive_test",
+        "check": {
+          "steps": [
+            {"action": "click", "target": {"role": "button", "name": "Remove Grace Hopper"}},
+            {"action": "click", "target": {"role": "button", "name": "Remove Alan Turing"}}
+          ],
+          "expect": [
+            {"kind": "visible", "target": {"text": "Alan Turing was removed"}},
+            {"kind": "visible", "target": {"role": "button", "name": "Remove Katherine Johnson"}}
+          ]
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,58 @@
+{
+  "what": "Seen live: one row changes and the check expects the change in every row. One check is true before the feature.",
+  "expect": {
+    "usable": false,
+    "checks": {
+      "every-task-has-star": "passes only with the feature",
+      "starred-says-unstar": "expectation not met",
+      "adding-still-works": "already true before"
+    },
+    "caught": []
+  },
+  "reply": {
+    "summary": "Tasks can be starred",
+    "acceptance_criteria": [
+      {
+        "id": "every-task-has-star",
+        "description": "Every task has a \"Star\" button",
+        "check": {
+          "steps": [
+            {"action": "fill", "target": {"placeholder": "What needs doing?"}, "value": "Buy milk"},
+            {"action": "click", "target": {"role": "button", "name": "Add"}},
+            {"action": "fill", "target": {"placeholder": "What needs doing?"}, "value": "Walk the dog"},
+            {"action": "click", "target": {"role": "button", "name": "Add"}}
+          ],
+          "expect": [{"kind": "count", "target": {"role": "button", "name": "Star"}, "within": {"role": "listitem"}, "min": 1, "max": 1}]
+        }
+      },
+      {
+        "id": "starred-says-unstar",
+        "description": "The button of the starred task says \"Unstar\"",
+        "check": {
+          "steps": [
+            {"action": "fill", "target": {"placeholder": "What needs doing?"}, "value": "Buy milk"},
+            {"action": "click", "target": {"role": "button", "name": "Add"}},
+            {"action": "fill", "target": {"placeholder": "What needs doing?"}, "value": "Walk the dog"},
+            {"action": "click", "target": {"role": "button", "name": "Add"}},
+            {"action": "click", "target": {"role": "button", "name": "Star", "within": {"role": "listitem", "name": "Walk the dog"}}}
+          ],
+          "expect": [{"kind": "count", "target": {"role": "button", "name": "Unstar"}, "within": {"role": "listitem"}, "min": 1, "max": 1}]
+        }
+      },
+      {
+        "id": "adding-still-works",
+        "description": "A task can still be added and is counted",
+        "check": {
+          "steps": [
+            {"action": "fill", "target": {"placeholder": "What needs doing?"}, "value": "Buy milk"},
+            {"action": "click", "target": {"role": "button", "name": "Add"}}
+          ],
+          "expect": [
+            {"kind": "visible", "target": {"role": "checkbox", "name": "Complete Buy milk"}},
+            {"kind": "text", "target": {"test_id": "remaining-count"}, "equals": "1 left"}
+          ]
+        }
+      }
+    ]
+  }
+}

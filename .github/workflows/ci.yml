@@ -140,7 +140,7 @@ jobs:
     # Every push: Ubuntu. Weekly and when started by hand: all three systems.
     name: ${{ matrix.os == 'ubuntu-latest' && 'Seeded-bug benchmark' || format('Seeded-bug benchmark ({0})', matrix.os) }}
     runs-on: ${{ matrix.os }}
-    # About 18 minutes on Ubuntu, 23 on Windows and macOS.
+    # About 18 minutes on Ubuntu, 23 on Windows and macOS, before the draft suite was added (#352).
     timeout-minutes: 40
     strategy:
       fail-fast: false
@@ -179,9 +179,14 @@ jobs:
             || python -m playwright install-deps chromium
       - name: Benchmark (catch rate and false failures)
         run: contexer bench --repeats 2 --out bench-results.json
+      # Recorded drafts, no model: a drafted check with a known fault must still be scored as one.
+      - name: Draft suite (the scoring, on recorded drafts)
+        run: contexer bench --suite draft --out draft-results.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: ${{ matrix.os == 'ubuntu-latest' && 'bench-results' || format('bench-results-{0}', matrix.os) }}
-          path: contexer-agent/bench-results.json
+          path: |
+            contexer-agent/bench-results.json
+            contexer-agent/draft-results.json
           if-no-files-found: ignore

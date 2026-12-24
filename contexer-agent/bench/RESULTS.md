@@ -356,6 +356,21 @@ Not measured: a model with no prompt cache (the open models on the same
 service), where a shorter conversation would matter more than a stable one;
 a run long enough to clear old results (`CTX-6`); `effort` (`MOD-6`).
 
+## Draft suite (measures checks drafted before the feature exists)
+
+Not measured yet. No number is given here until a run has been made. To produce
+one, from `contexer-agent/` with a model set up (`contexer setup`):
+
+```bash
+contexer bench --suite draft --live --out draft.json
+contexer bench --suite draft --live --drafter run --out draft-run.json
+```
+
+Each writes a dated page, `draft-results/contract-draft.md` and
+`draft-results/run.md`, with every rate, its interval and why each check failed.
+[What the numbers mean](README.md#the-draft-suite). The recorded drafts CI
+replays test the scoring and are no result.
+
 ## LLM-compiled contracts (measures the compiler)
 
 ### Pinned free model, 2026-10-26

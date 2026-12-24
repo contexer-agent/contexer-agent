@@ -1,0 +1,5 @@
+{
+  "app": "shop",
+  "shape": "a control that reorders a list and has to work together with the ones that are there",
+  "goal": "Add a \"Sort by\" menu above the products with \"Featured\", \"Price: low to high\" and \"Price: high to low\". Choosing one puts the products in that order. \"Featured\" is the order they have today. The order is kept while searching or choosing a category."
+}

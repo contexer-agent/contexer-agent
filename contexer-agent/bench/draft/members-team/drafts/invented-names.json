@@ -1,0 +1,55 @@
+{
+  "what": "Seen live: the section was past what the drafter was shown, so its rows were guessed: test ids nobody wrote, and list items where the page has plain <div>s.",
+  "expect": {
+    "usable": false,
+    "checks": {
+      "remove-says-so": "passes only with the feature",
+      "others-stay": "no element",
+      "row-has-a-button": "no element",
+      "person-is-listed": "no element",
+      "team-heading": "already true before"
+    },
+    "caught": []
+  },
+  "reply": {
+    "summary": "People can be taken off the team",
+    "acceptance_criteria": [
+      {
+        "id": "remove-says-so",
+        "description": "Pressing \"Remove Grace Hopper\" says who was removed",
+        "check": {
+          "steps": [{"action": "click", "target": {"role": "button", "name": "Remove Grace Hopper"}}],
+          "expect": [{"kind": "visible", "target": {"text": "Grace Hopper was removed"}}]
+        }
+      },
+      {
+        "id": "others-stay",
+        "description": "The others stay on the team",
+        "check": {
+          "steps": [{"action": "click", "target": {"role": "button", "name": "Remove Grace Hopper"}}],
+          "expect": [{"kind": "count", "target": {"test_id": "team-member"}, "min": 4, "max": 4}]
+        }
+      },
+      {
+        "id": "row-has-a-button",
+        "description": "Each row has its own button",
+        "check": {
+          "steps": [{"action": "click", "target": {"test_id": "remove-member-2"}}],
+          "expect": [{"kind": "visible", "target": {"text": "was removed"}}]
+        }
+      },
+      {
+        "id": "person-is-listed",
+        "description": "Grace Hopper is in the team list with a button",
+        "check": {
+          "expect": [{"kind": "visible", "target": {"role": "button", "name": "Remove Grace Hopper", "within": {"role": "listitem", "name": "Grace Hopper"}}}]
+        }
+      },
+      {
+        "id": "team-heading",
+        "description": "The dashboard has a Team section",
+        "check": {"expect": [{"kind": "visible", "target": {"role": "heading", "name": "Team"}}]}
+      }
+    ]
+  }
+}

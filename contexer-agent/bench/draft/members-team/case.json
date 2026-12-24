@@ -1,0 +1,6 @@
+{
+  "app": "members",
+  "shape": "a long page behind a sign-in, its rows plain <div>s, the section after the first 4,000 characters of the outline",
+  "goal": "On the dashboard, everybody in the Team section gets a button that takes them off the team, such as \"Remove Grace Hopper\". Pressing it takes that person's line away, the others stay, and a note says who it was, such as \"Grace Hopper was removed\".",
+  "section": "Grace Hopper, Editor"
+}

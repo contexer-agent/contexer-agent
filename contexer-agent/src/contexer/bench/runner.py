@@ -265,7 +265,8 @@ class Workspace:
         self._tmp = tempfile.TemporaryDirectory(prefix=f"contexer-bench-{app.name}-", ignore_cleanup_errors=True)
         self.path = Path(self._tmp.name) / "app"
 
-    def materialise(self, overlay: Path | None = None) -> Path:
+    def materialise(self, *overlays: Path | None) -> Path:
+        """The good files with each of ``overlays`` laid on top in turn; None is no overlay."""
         if self.path.exists():
             for child in self.path.iterdir():
                 if child.name in _KEPT:
@@ -275,7 +276,7 @@ class Workspace:
                 else:
                     child.unlink()
         shutil.copytree(self.source, self.path, ignore=_IGNORED, dirs_exist_ok=True)
-        if overlay is not None:
+        for overlay in (laid for laid in overlays if laid is not None):
             for src in overlay.rglob("*"):
                 if src.is_file() and src.name not in ("BUG.md", "CHANGE.md"):
                     dest = self.path / src.relative_to(overlay)

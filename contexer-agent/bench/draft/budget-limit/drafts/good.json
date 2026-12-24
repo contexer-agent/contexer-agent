@@ -1,0 +1,66 @@
+{
+  "what": "A draft that can be used as it is: over the limit, at it, and with the limit taken away again.",
+  "expect": {
+    "usable": true,
+    "checks": {
+      "says-how-much-over": "passes only with the feature",
+      "nothing-at-the-limit": "passes only with the feature",
+      "nothing-without-a-limit": "passes only with the feature"
+    },
+    "caught": ["at-the-limit", "no-limit-is-zero"]
+  },
+  "reply": {
+    "summary": "Being over a monthly limit is shown",
+    "acceptance_criteria": [
+      {
+        "id": "says-how-much-over",
+        "description": "Over the limit the page says by how much",
+        "verification_method": "interactive_test",
+        "check": {
+          "steps": [
+            {"action": "fill", "target": {"label": "Monthly limit"}, "value": "20"},
+            {"action": "fill", "target": {"label": "Description"}, "value": "Train ticket"},
+            {"action": "fill", "target": {"label": "Amount"}, "value": "25"},
+            {"action": "click", "target": {"role": "button", "name": "Add expense"}}
+          ],
+          "expect": [{"kind": "visible", "target": {"text": "Over budget by $5.00"}}, {"kind": "no_errors"}]
+        }
+      },
+      {
+        "id": "nothing-at-the-limit",
+        "description": "At exactly the limit the page says nothing",
+        "verification_method": "interactive_test",
+        "check": {
+          "steps": [
+            {"action": "fill", "target": {"label": "Monthly limit"}, "value": "25"},
+            {"action": "fill", "target": {"label": "Description"}, "value": "Train ticket"},
+            {"action": "fill", "target": {"label": "Amount"}, "value": "25"},
+            {"action": "click", "target": {"role": "button", "name": "Add expense"}}
+          ],
+          "expect": [
+            {"kind": "text", "target": {"test_id": "total"}, "equals": "$25.00"},
+            {"kind": "hidden", "target": {"text": "Over budget"}}
+          ]
+        }
+      },
+      {
+        "id": "nothing-without-a-limit",
+        "description": "Taking the limit away takes the message away",
+        "verification_method": "interactive_test",
+        "check": {
+          "steps": [
+            {"action": "fill", "target": {"label": "Monthly limit"}, "value": "20"},
+            {"action": "fill", "target": {"label": "Description"}, "value": "Train ticket"},
+            {"action": "fill", "target": {"label": "Amount"}, "value": "25"},
+            {"action": "click", "target": {"role": "button", "name": "Add expense"}},
+            {"action": "fill", "target": {"label": "Monthly limit"}, "value": ""}
+          ],
+          "expect": [
+            {"kind": "text", "target": {"test_id": "total"}, "equals": "$25.00"},
+            {"kind": "hidden", "target": {"text": "Over budget"}}
+          ]
+        }
+      }
+    ]
+  }
+}
