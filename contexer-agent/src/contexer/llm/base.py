@@ -16,10 +16,14 @@ def _mask_api_key_match(match: re.Match[str]) -> str:
         return "AIza...[MASKED]"
     if val.startswith("sk-"):
         return "sk-...[MASKED]"
+    if val.startswith("github_pat_"):
+        return "github_pat_...[MASKED]"
+    if val.startswith("gh"):  # which kind it is (`ghp_`, `ghs_`), and nothing of the token
+        return f"{val[:4]}...[MASKED]"
     return "...[MASKED]"
 
 
-# Patterns to mask OpenRouter, OpenAI, and Google API keys. A key starts a word: "sk-" in the middle of
+# Patterns to mask OpenRouter, OpenAI and Google API keys, and GitHub tokens. A key starts a word: "sk-" in the middle of
 # one ("task-remaining-count-label", a test id or a class name) is not a key, and masking it would change
 # the names in a diff or a page snapshot that an agent is asked to work with. In JSON text a key on a
 # new line follows the two characters "\n", so a letter that is the end of such an escape does not count.
@@ -28,6 +32,9 @@ _API_KEY_PATTERNS = [
     re.compile(_KEY_START + r"sk-or-v1-[0-9a-zA-Z\-_]{20,}"),
     re.compile(_KEY_START + r"sk-[0-9a-zA-Z\-_]{20,}"),
     re.compile(_KEY_START + r"AIza[0-9A-Za-z\-_]{35}"),
+    # GitHub's: letters and digits after the kind, so a name with more "_" in it is not one.
+    re.compile(r"(?:(?<![0-9A-Za-z_])|(?<=\\[nrt]))gh[pousr]_[0-9A-Za-z]{30,}"),
+    re.compile(r"(?:(?<![0-9A-Za-z_])|(?<=\\[nrt]))github_pat_[0-9A-Za-z_]{30,}"),
 ]
 
 
