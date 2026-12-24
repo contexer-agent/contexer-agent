@@ -537,9 +537,14 @@ What real projects ran into:
   no model is called. `contexer contract draft`, `contexer verify "GOAL"` and
   `contexer issue draft` stop with exit code 3 and `contexer run` with exit
   code 2, with the reason and where `sign-in.jpg` is. On a dev server
-  Contexer started, the sign-in page has up to 60 s to load and show the
-  first field, because the first visit compiles it; a page that is there
-  without the field is reported within seconds.
+  Contexer started, the first try has up to 60 s in all for its pages to load
+  and show what each step is about, and for what `expect` says after the last
+  step, because the first visit compiles each page and API route. It waits
+  while code or a slow answer is on its way, also behind a splash screen. A
+  page that is there without the field, and a refused password, are reported
+  within seconds.
+  A page that keeps one request open for good (long polling) is waited for
+  too. A `${NAME}` that is not set is named, and nothing is opened.
 
   When the goal is to build or repair the sign-in itself, its steps cannot
   work yet: take `[auth]` out of `contexer.toml`, draft and build, and put it
@@ -965,6 +970,13 @@ token that can only read: code the agent writes could still read a token
 from Contexer's own environment. A second job, which holds the write token
 and runs nothing from the repository, checks the change, pushes it and opens
 the pull request. This two-job workflow has not been run on GitHub yet.
+
+**An app behind a sign-in cannot be built this way yet.** The workflow is not
+given the values `[auth]` types, on purpose: the coding agent runs in the same
+job, steered by an issue's text, and could read them. So when `contexer.toml`
+has an `[auth]` that types `${NAME}` values, the draft stops and the comment
+names the variables that are not set. Use `contexer run --issue N` on your own
+machine, with the values in the environment or in `.env`.
 
 An older workflow with one job still drafts. Its builds stop
 and say why: run `contexer init --issues` again for the two-job workflow, or

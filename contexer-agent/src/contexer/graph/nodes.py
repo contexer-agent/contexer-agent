@@ -104,7 +104,7 @@ from contexer.evidence.rundir import PROMPT_FILE, RunDir, write_whole
 from contexer.gate.decision import decide
 from contexer.gate.grounding import Grounding, read_goal_pages
 from contexer.gate.models import ContractOutcome, GateDecision, RunResult, records_read_line
-from contexer.gate.session import FIX_THE_SIGN_IN, SIGN_IN_TRIES, VerificationSession
+from contexer.gate.session import SIGN_IN_TRIES, VerificationSession
 from contexer.graph.baseline_reuse import baseline_key, find_reusable, keep_for_reuse
 from contexer.graph.context import CutOffTurn, RunContext
 from contexer.graph.cut_off import TurnSession, continue_turn, continued_prompt, forget_turn, say_put_back
@@ -1645,7 +1645,7 @@ async def _sign_in_problem(ctx: RunContext) -> str | None:
         return None
     return (
         f"Could not sign in with the [auth] flow in contexer.toml: {session.sign_in_error}. Nothing was built and "
-        f"nothing was spent on the coding agent. {FIX_THE_SIGN_IN} What the browser showed: sign-in.jpg in the run folder."
+        f"nothing was spent on the coding agent. {session.sign_in_advice} What the browser showed: sign-in.jpg in the run folder."
     )
 
 

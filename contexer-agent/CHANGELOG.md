@@ -11,9 +11,15 @@
   the draft first (exit code 2, as every run that cannot sign in). For a goal that builds the sign-in itself,
   the message says to take `[auth]` out of `contexer.toml` until it works.
 - **The first sign-in on a dev server waits for the page to be compiled (#337).** A cold Vite app shows a blank
-  page after it has loaded, and the first step gave up after 3 s. The page now has up to 60 s to load and show
-  the first field. A page that is there without that field, or stays blank with nothing under way, is still
-  reported within seconds, and the password is typed once.
+  page or a splash after it has loaded, and the first step gave up after 3 s. The first try now has up to 60 s in
+  all for its pages to load and show what each step is about, and for the `[auth]` `expect` after the last step:
+  a Next.js app compiles its sign-in route and the page after it only then. A page that is there without the
+  field, or a refused password, is reported within seconds, and the password is typed once.
+- **No credential in the address of a sign-in error (#337).** A sign-in form sent as GET puts what was typed in
+  the address, escaped (`p%40ss+w0rd%21`), and the error named that address. Its query is left out, and masking
+  finds a value written that way, in every report and transcript too.
+- **The issue workflow says why it cannot sign in (#337).** It is not given the values `[auth]` types, on purpose;
+  the comment on the issue now says so and names the variables, in place of "drafting the checks".
 - **A draft whose checks were not tried says so, and why (#337).** The section "Tried on the app as it is now"
   was left out without a word when the trial ended in an error.
 - **`contexer verify ID` and `contexer run ID` no longer draft a new contract (#339).** What stands there is a

@@ -39,7 +39,7 @@ from contexer.gate.definition import BaseComparison, compare_with_base, contract
 from contexer.gate.grounding import Grounding, drafted_from, read_goal_pages
 from contexer.gate.models import FlakyPolicy
 from contexer.gate.redraft import redraft_once
-from contexer.gate.session import FIX_THE_SIGN_IN, SignInFailed, VerificationSession
+from contexer.gate.session import SignInFailed, VerificationSession
 from contexer.integrations.replay import probe as probe_access
 from contexer.llm.base import LLMProvider, same_model
 from contexer.llm.chat import clean_error
@@ -361,7 +361,7 @@ async def run_verification(
                     warn_if_weak_draft(console, drafted, analyzer.last_error)
                     contracts = [drafted, *(c for c in contracts if c.id != drafted.id)]  # not the draft it replaced
             if signed_out:
-                nothing = f"No check was drafted and no model was called. {sign_in_remedy(session.sign_in_screenshot)}"
+                nothing = f"No check was drafted and no model was called. {sign_in_remedy(session.sign_in_advice, session.sign_in_screenshot)}"
                 decision = GateDecision(outcome="error", reasons=[session.sign_in_failure(app), nothing])
                 result = session.result(app, [], decision, require_approval=False)
                 result.sign_in_failed = session.sign_in_error or ""
@@ -417,9 +417,9 @@ def _resolve_contracts(store: ContractStore, refs: list[str], all_contracts: boo
     return contracts
 
 
-def sign_in_remedy(screenshot: Path | None) -> str:
+def sign_in_remedy(advice: str, screenshot: Path | None) -> str:
     """What to do about a sign-in that failed before a draft, with the place of the picture of it."""
-    return FIX_THE_SIGN_IN + (f" What the browser showed: {term.path(screenshot)}" if screenshot is not None else "")
+    return advice + (f" What the browser showed: {term.path(screenshot)}" if screenshot is not None else "")
 
 
 def why_not_tried(contract: Contract) -> str:
@@ -903,7 +903,7 @@ def contract_draft(
         with console.status("[dim]Compiling the goal into checks, then trying them on the app as it is...[/dim]"):
             contract, preview = asyncio.run(_draft())
     except SignInFailed as exc:  # before a model is called, as `run` and `verify` stop on it (#337)
-        term.error(console, "Nothing was drafted", str(exc), sign_in_remedy(exc.screenshot), 3)
+        term.error(console, "Nothing was drafted", str(exc), sign_in_remedy(exc.advice, exc.screenshot), 3)
         raise typer.Exit(code=3) from exc
     if contract.nothing_tests_the_goal():
         # A draft of page loads under these descriptions would be approved by somebody. It is not written.

@@ -388,7 +388,7 @@ def run(
         try:
             contract, graph_preview, graph_analyzer = _draft(console, project, store, goal, url, drafting, draft_id, from_issue, grounded_on, seen)
         except SignInFailed as exc:  # the run would stop on it too, after the draft was paid for (#337)
-            refuse(str(exc), sign_in_remedy(exc.screenshot))
+            refuse(str(exc), sign_in_remedy(exc.advice, exc.screenshot))
         if not contract.nothing_tests_the_goal():
             contract = _from_issue(store, contract, issue)
     if contract is not None and contract.nothing_tests_the_goal():

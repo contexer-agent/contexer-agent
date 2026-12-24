@@ -619,11 +619,19 @@ one before, waits for the page to go quiet first (`networkidle`, at most
 (2.5) times as long. Everywhere else one try stands: a wrong password typed
 three times can lock a test account. That one try is patient on a dev server
 (#337): with `first_load` (`DEV_SERVER_LOAD_TIMEOUT`, 60 s) the page may take
-that long to load, and `_first_page` waits, before the first step that names
-an element, until the element is there. It stops earlier when the page shows
-something and has no request under way, and after `SIGN_IN_QUIET_SECONDS` when
-either holds, so wrong steps are not slow to report. Whatever drafts reads the
-app with `observe_to_draft`, which raises `SignInFailed` where `observe` would
+that long to load, and `_first_page` waits before each step that names an
+element until it is there, with one deadline for all steps. It stops earlier
+when the page shows something and is quiet, and after `SIGN_IN_QUIET_SECONDS`
+unless code is on its way or an answer takes over 2 s (`_UnderWay`), so wrong
+steps are not slow to report and a splash is waited behind. After the last
+step `_refused` waits with what is left of the deadline until the
+expectations hold; it ends early when the page stood still for `_STEADY` (3 s)
+with nothing loading, and they are then read with the ordinary 2 s. A click
+does not wait for the page it leads to within its own 3 s
+(`CheckRunner.cold`). A later try has no such wait. The error keeps no
+address's query or fragment, and `redact` also finds a typed value as an
+address escapes it: a form sent as GET puts it there, and `issue draft` posts
+the error. Whatever drafts reads the app with `observe_to_draft`, which raises `SignInFailed` where `observe` would
 read the signed-out site. `RunResult` keeps `sign_in_tries`, and
 `sign_in_failed` when the sign-in is why no check ran (#286).
 
