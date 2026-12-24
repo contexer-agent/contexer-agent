@@ -13,11 +13,23 @@
   `.env.*` and known key shapes, not an `.npmrc` password or a certificate file. The snapshots now
   ask the rule every other place asks (`secretfiles.py`), and so do the scan and the hand-over. An ignore file that
   says `!.env` no longer brings the file in. A snapshot made by an earlier version is read without such files;
-  `contexer runs prune --keep 0` removes what `.contexer/shadow.git` still holds of them.
-- **This changes what a revert does.** A secret file is left as the agent left it: not put back, deleted or
-  written over. When a turn changes one, the run's verdict, the report and the pull request name it and the pull
-  request is a draft, as for `.env` before. To commit a change to such a file (a tracked `.npmrc`), commit
-  it yourself. `.env.template` counts as an example, like `.env.example` and `.env.sample`.
+  `contexer restore` names one that is missing on disk, and `contexer runs prune --keep 0` removes what
+  `.contexer/shadow.git` still holds of them.
+- **A secret file the coding agent committed itself is not pushed, whatever is in it.** The scan before a push read
+  lines, so a `.pfx`, a UTF-16 `.env.production` or an empty `id_rsa` passed it, also one deleted in a later
+  commit. Both hand-overs now decide by the file's path.
+- **The project's secret files are copied before a run, and a deleted one is put back.** No snapshot can restore them,
+  and a `.env` that git ignores never could be: an agent that deleted it had deleted the only copy. The copy is in
+  `~/.contexer/kept`, for its owner only. A run puts back a file that is missing and writes over none: a changed one
+  may hold what you typed since, so it is named with `contexer restore RUN --secrets`, which keeps what is there
+  first (`--undo --secrets` goes back). A file that could not be copied is named at the start and at the end. The
+  copy is deleted when nothing changed, and by `runs prune`, which names what only it still has. See
+  `docs/data-and-limits.md`.
+- **What the pull request leaves out.** When a turn changes a secret file, the verdict, the report and the pull request
+  name it and the pull request is a draft, as for `.env` before. To commit a change to such a file (a tracked
+  `.npmrc`, a test certificate), commit it yourself. The rule now knows `*.jks`, `.pgpass` and backups
+  (`.npmrc.bak`), and no longer takes `id_rsa_helper.ts`, `bin/id_gen`, `example.env`, `.env.dist`, `.env.schema`,
+  `.env.defaults`, `.env.d.ts` or `.env.example.local` for one. A repair made in such a file is not called flaky.
 
 ## 0.11.0 — 2026-12-22
 

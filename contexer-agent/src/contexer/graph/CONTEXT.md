@@ -13,10 +13,11 @@ every node. Group: Runs (`docs/decisions/0004-where-code-lives.md`).
 | `routing.py` | Every edge, as a pure function of the state, and `settle` |
 | `facts.py` | Read-only questions about the state and results (`escalation_due`) |
 | `endings.py` | A run that does not reach its own end: `stopped_outcome`, `crashed_outcome` |
-| `state.py` | `LoopState`: plain data, kept in the checkpoint |
+| `state.py` | `LoopState`: plain data, kept in the checkpoint; no live object |
 | `context.py` | `RunContext`: the live objects (browser, dev server, agent, models) a checkpoint cannot hold |
 | `turn_events.py` | `TurnEvents`: a coding turn as events; a line when it says nothing |
-| `cut_off.py` | A cut-off coding turn: `turn.json` (its session), and continuing it on a resume |
+| `cut_off.py` | A cut-off coding turn: `turn.json`, and continuing it on a resume |
+| `kept_secrets.py` | When secret files are copied and put back (`checkpoint/kept.py`) |
 | `baseline_reuse.py` | An unchanged commit's baseline: only its passes are reused |
 | `resume_point.py` | `resume_point()`: where a resume continues from, for `contexer runs show` |
 | `doubt.py` | A check a rule doubts gets no repair; the coding agent's doubt is shown |
@@ -44,8 +45,6 @@ every node. Group: Runs (`docs/decisions/0004-where-code-lives.md`).
   `finalize` finds ends the run as `tampered`.
 - A check the app stopped (429, signed out) is no regression, gets no repair (`facts.py: only_not_checked`), and
   is replayed once before a run ends on it.
-- State is plain data. A live object goes in `RunContext`.
-- Past about 600 lines a file is split along its tests' seam (decision 0004).
 
 ## Tests
 

@@ -9,6 +9,7 @@ content, and a package folder is one entry, a digest of its files' entries.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 from collections.abc import Iterator, Sequence
@@ -46,6 +47,12 @@ def secret_files(project: str | Path) -> dict[str, str]:
     return {path: seen for path, seen in fingerprint(project, packages=False).items() if is_secret_file(path)}
 
 
+def inside(project: Path, path: str) -> bool:
+    """Whether ``path`` is in the project once every link on the way to it is followed (a Windows junction too).
+    ``project`` is resolved."""
+    return (project / path).parent.resolve().is_relative_to(project)
+
+
 def fingerprint(project: str | Path, packages: bool = True) -> dict[str, str]:
     """Path in the project -> ``size:mtime`` of each secret file and database, and (with ``packages``) ``node_modules/<package>`` ->
     a digest of its files' paths, sizes and times. Folders whose name starts with a dot inside ``node_modules``
@@ -65,9 +72,13 @@ def fingerprint(project: str | Path, packages: bool = True) -> dict[str, str]:
             elif (is_secret_file if f"/{_ONLY_SECRETS}/" in f"/{rel}" else loadable)(f"{rel}{entry.name}") and (_is_file(entry) or entry.is_symlink()):
                 try:
                     stat = entry.stat(follow_symlinks=False)
+                    seen = f"{stat.st_size}:{stat.st_mtime_ns}"
                 except OSError:
                     continue
-                found[f"{rel}{entry.name}"] = f"{stat.st_size}:{stat.st_mtime_ns}"
+                if entry.is_symlink():  # `.env -> ../shared/app.env`: what the app reads is behind the link
+                    with contextlib.suppress(OSError):
+                        seen += f">{entry.stat().st_size}:{entry.stat().st_mtime_ns}"
+                found[f"{rel}{entry.name}"] = seen
     return found
 
 

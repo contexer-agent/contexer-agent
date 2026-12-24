@@ -75,7 +75,7 @@ The same groups as `contexer --help`:
 | `contexer runs show RUN` | The attempts of one agent run, each with the tokens its coding turn used, and for a stopped run where `--resume` would continue from. `--diff` prints what the run changed, `--diff --attempt N` what one attempt changed; coloured and paged in a terminal, a plain diff into a pipe |
 | `contexer runs row RUN` / `runs compare BEFORE AFTER` | One agent run as a row: checks proven, attempts, and the model calls, fresh and cached input, output and largest call of the coding agent and of each of Contexer's agents (`--rows FILE` adds it to a file, as `contexer bench --suite repair --rows` writes its runs). `compare` sets two such files side by side with the difference, and exits 1 when a case proved fewer checks: that is never called a saving |
 | `contexer runs prune --keep N` | Remove all but the newest N run folders (20 by default) and their snapshots. Lists them with sizes and asks first; `--dry-run` only lists, `--yes` does not ask. A stopped run that can still be resumed is kept unless `--include-unfinished` is given |
-| `contexer restore RUN --attempt N` / `--stopped` / `--undo` | Put the files back to a snapshot a run took |
+| `contexer restore RUN --attempt N` / `--stopped` / `--undo` / `--secrets` | Put the files back to a snapshot a run took; `--secrets`: only `.env`, `.npmrc` and keys, as before the run (what is there is kept first) |
 | `contexer mcp` | Serve the approved checks to the coding agent you already work in, over MCP (see below) |
 | `contexer init --agent NAME` | Set up the coding agent you work in: the MCP server, a stop hook, a deny rule for `.contexer/` and its instructions (see below) |
 | **CI and GitHub** | |

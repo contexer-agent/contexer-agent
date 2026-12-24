@@ -33,6 +33,7 @@ import time
 from collections.abc import Sequence
 from pathlib import Path
 
+from contexer.checkpoint.outside import inside
 from contexer.procutil import REPOSITORY_TOKENS, run_to_the_end
 from contexer.secretfiles import is_secret_file, is_template
 
@@ -432,8 +433,9 @@ class ShadowRepo:
         return sorted(path for path in self._secrets_in(commit) if not os.path.lexists(self.work_tree / path))
 
     def write_lost_secrets(self, commit: str) -> list[str]:
-        """Write what :meth:`lost_secrets` names back to the project, byte for byte; never over a file that is there."""
-        lost = self.lost_secrets(commit)
+        """Write what :meth:`lost_secrets` names back to the project, byte for byte; never over a file that is there,
+        and never through a link that leads out of the project (git stops at a symlink, not at a Windows junction)."""
+        lost = [path for path in self.lost_secrets(commit) if inside(self.work_tree, path)]
         if lost:
             with tempfile.TemporaryDirectory(prefix="contexer-") as scratch:
                 index = Path(scratch) / "index"

@@ -1153,7 +1153,7 @@ def attempts_line(outcome: RunOutcome) -> str:
     best = outcome.best_attempt
     if best:
         line += f" · attempt {best} kept"
-    unchanged = [a.n for a in outcome.attempts if a.n > 1 and not a.changed_files]
+    unchanged = [a.n for a in outcome.attempts if a.n > 1 and not (a.changed_files or a.outside_changes)]
     if not unchanged:
         return line
     line += f" · attempt{'s' if len(unchanged) > 1 else ''} {_listed(unchanged)} changed no file"
@@ -1221,7 +1221,9 @@ def _render(
     elif handoff_error:
         rows.append(("Pull request", f"[red]not opened:[/] {escape(handoff_error)}"))
     elif pr and outcome.terminal not in _NO_HANDOFF:
-        rows.append(("Pull request", "[dim]none: the run left no changes[/]"))
+        outside = ", ".join(outcome.outside_changes[:6])
+        why = f"the run changed only what no commit holds: {escape(outside)}" if outside else "the run left no changes"
+        rows.append(("Pull request", f"[dim]none: {why}[/]"))
     # What reading the diff found: the notes themselves, the ones that need a person first.
     order = {"high": 0, "medium": 1, "low": 2}
     for index, note in enumerate(sorted(outcome.review, key=lambda n: order.get(n.severity, 3))[:4]):

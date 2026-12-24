@@ -71,6 +71,8 @@ class Attempt(BaseModel):
     agent: AgentTurn
     snapshot: str
     changed_files: list[str] = Field(default_factory=list)
+    # What this attempt's turn changed that no snapshot holds, by name (checkpoint/outside.py).
+    outside_changes: list[str] = Field(default_factory=list)
     outcome: str
     verified: int = 0
     refuted: int = 0

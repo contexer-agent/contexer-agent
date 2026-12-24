@@ -22,6 +22,7 @@ from contexer.agents.base import CodingAgentAdapter
 from contexer.appserver import RunningApp
 from contexer.browser.tools import sign_in_secrets
 from contexer.checkpoint import ShadowRepo
+from contexer.checkpoint.kept import KeptSecrets
 from contexer.config.project import (
     CONFIG_FILE,
     ProjectConfig,
@@ -138,6 +139,8 @@ class RunContext:
     app_error: str = ""
     # Why a service of `[[app.services]]` did not get ready when the app was last started; '' when all did.
     service_error: str = ""
+    # The copy of the project's secret files from before the first turn (graph/kept_secrets.py).
+    kept: KeptSecrets | None = None
     outcome: RunOutcome | None = None
     # The state as the last finished node left it; what a stopped run is reported from.
     mirror: dict[str, Any] = field(default_factory=dict)

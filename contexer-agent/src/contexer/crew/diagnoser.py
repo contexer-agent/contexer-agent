@@ -281,6 +281,7 @@ async def diagnose(
     baseline_ran: bool | None = None,
     not_judged: Sequence[str] = (),
     changed_files: Sequence[str] = (),
+    outside_changes: Sequence[str] = (),
     set_aside: Sequence[Failure] = (),
 ) -> DiagnosisResult:
     """Let ``model`` look for the cause of ``failures`` in the project. No brief when it could not finish.
@@ -289,7 +290,8 @@ async def diagnose(
     the check passed before the change, and the checks that pass now (``passing``, as a run names them).
     It also says what is known of the change (#304): whether the earlier checks were replayed before the
     first turn (``baseline_ran``; None when there were none), the earlier checks that fail and are not judged
-    for want of that replay (``not_judged``), and the files the change touched (``changed_files``).
+    for want of that replay (``not_judged``), the files the change touched
+    (``changed_files``), and those of them no snapshot holds (``outside_changes``): their names, never what is in them.
     And what code read from the checks themselves (#250, #312): the checks that begin with the same steps as
     a failing one, a sentence where their steps contradict, and the failures a rule set aside for that
     (``set_aside``), which the Diagnoser is told of and not asked to explain.
@@ -310,7 +312,7 @@ async def diagnose(
             parts.append("A check of an earlier contract, not of the goal. It was not seen to pass before the first turn: do not assume the change broke it.")
         parts += [*failure.check.describe_lines(), "", untrusted("browser", _seen(failure.result)), ""]
     parts += read_from_the_checks(failures, set_aside)
-    parts += known_of_the_change(baseline_ran, not_judged, changed_files)
+    parts += known_of_the_change(baseline_ran, not_judged, changed_files, outside_changes)
     if passing:
         left = len(passing) - _MAX_PASSING
         named = ", ".join(passing[:_MAX_PASSING]) + (f", and {left} more" if left > 0 else "")
@@ -388,7 +390,7 @@ def _named(names: Sequence[str], most: int = MAX_KNOWN_NAMES) -> str:
     return ", ".join(names[:most]) + (f", and {left} more" if left > 0 else "")
 
 
-def known_of_the_change(baseline_ran: bool | None, not_judged: Sequence[str], changed_files: Sequence[str]) -> list[str]:
+def known_of_the_change(baseline_ran: bool | None, not_judged: Sequence[str], changed_files: Sequence[str], outside_changes: Sequence[str] = ()) -> list[str]:
     """What code knows of the change, for the Diagnoser's task: a few lines, or none when it knows nothing (#304).
 
     The names are a run's own: check ids, and paths from its snapshots, as the leads that were tried name them.
@@ -403,6 +405,8 @@ def known_of_the_change(baseline_ran: bool | None, not_judged: Sequence[str], ch
         )
     if changed_files:
         lines.append(f"Files the change touched: {_named(changed_files)}.")
+    if outside_changes:
+        lines.append(f"Also changed during its turns, in no diff because they hold secrets, data or installed packages: {_named(outside_changes)}.")
     return ["## What is known of the change", *lines, ""] if lines else []
 
 
