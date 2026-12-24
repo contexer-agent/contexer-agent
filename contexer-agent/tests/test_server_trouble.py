@@ -352,6 +352,20 @@ async def test_an_app_that_answers_503_after_the_restart_is_still_starting_and_i
 
 
 @pytest.mark.anyio
+async def test_a_secret_file_that_was_put_back_does_not_keep_a_failing_server_from_being_seen_again(tmp_path: Path) -> None:
+    """Putting it back marks the app as older than its files, and nothing is replayed on such an app: it is started on them first."""
+    project, contracts = _app(tmp_path)
+    (project / ".env").write_text("A=1\n", encoding="utf-8")
+    (project / ".gitignore").write_text(".env\n", encoding="utf-8")
+    lost = _broke("an empty page", BROKEN)
+    ran = await _run(project, contracts, {"greets": {1: lost, 2: lost}}, turns=[{".env": None}], rounds=0)
+
+    assert (project / ".env").read_text(encoding="utf-8") == "A=1\n" and [m for k, m in ran.events if k == "revert" and ".env" in m]
+    assert ran.outcome.terminal == "succeeded", ran.outcome.reason
+    assert ran.asked.count("greets") == 4 and ran.starts == BASE + ATTEMPT + 1
+
+
+@pytest.mark.anyio
 async def test_a_restart_that_fails_leaves_the_evidence_there_was(tmp_path: Path) -> None:
     project, contracts = _app(tmp_path)
     lost = _broke("an empty page", BROKEN)
