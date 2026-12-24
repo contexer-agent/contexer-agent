@@ -245,7 +245,7 @@ pip install -e ".[dev]"
 python -m playwright install chromium
 ```
 
-Run the tests (about half an hour on a laptop; real Chromium, Node and git,
+Run the tests (about 40 minutes on four cores with `-n auto`; real Chromium, Node and git,
 no network or model):
 
 ```bash

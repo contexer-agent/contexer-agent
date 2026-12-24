@@ -459,12 +459,12 @@ python -m pytest -q -p no:cacheprovider --deselect tests/test_opencode_integrati
 contexer bench --repeats 2
 ```
 
-The suite (about 6,200 tests, about half an hour on a laptop) runs real Chromium against fixture apps, real Node process trees
+The suite (about 6,200 tests, about 40 minutes on four cores) runs real Chromium against fixture apps, real Node process trees
 for the dev-server tests, and real git for snapshots. It needs no network and
 no model. The benchmark's React + Vite fixture runs `npm ci` once, so the
 benchmark needs network the first time. Live-service tests skip themselves when their prerequisites are
 missing. CI runs both commands on Linux, the tests with `-n auto` (pytest-xdist, in the `dev` extra:
-one worker process per core, about 11 minutes on a 4-core runner). On Windows and macOS it runs the
+one worker process per core, about 40 minutes on a 4-core runner). On Windows and macOS it runs the
 tests that start no browser (`pytest --no-browser` skips a test at the moment
 it starts one), installs the package cleanly and runs `contexer demo`, and
 runs the benchmark once a week; see
