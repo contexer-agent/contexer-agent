@@ -1487,7 +1487,12 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   model's word too, so it is shown beside the checks, told to the next
   draft, and open until a person approves, also when they had chosen it
   before. A later draft that takes the smaller reading again takes that
-  word away. One it does not mention stays. In the prompts of the Intent
+  word away. A draft that asks about a reading they chose and takes the
+  other one counts as `settled` too; a `settled` that contradicts nothing
+  they chose changes nothing. One it does not mention stays. An answer
+  that only the intent file holds (from `contexer test`, or an earlier
+  run) is their choice when a draft asks the same and takes the same: the
+  reading is then in the contract as `chosen`. In the prompts of the Intent
   agent and the Reviewer the readings and the assumptions are quoted as
   untrusted, and in the first the behaviours: a model wrote them, from a
   goal that can be an issue. Who decided is said outside.

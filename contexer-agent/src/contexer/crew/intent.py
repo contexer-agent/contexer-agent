@@ -542,7 +542,10 @@ class _Before:
         return numbered[question.repeats - 1] if found is None and 1 <= question.repeats <= len(numbered) else found
 
     def by_words(self, question: Question) -> Narrowed | str | None:
-        """What the person said comes first: a draft that took the smaller reading all the same is held, and was answered."""
+        """What the person said comes first: a draft that took the smaller reading all the same is held, and was answered.
+
+        An answer that only the intent file holds (of an earlier run) is the reading they chose when ``question`` takes it.
+        """
         for text in self.said:
             if is_answered(question.question, [text]) or (len(question.reading_b.split()) > 2 and is_answered(question.reading_b, [text])):
                 return text
@@ -550,7 +553,18 @@ class _Before:
             asked = bool(reading.question) and same_words(reading.question) == same_words(question.question)
             if asked or same_words(reading.taken) == same_words(question.reading_a):
                 return reading
+        chosen = question.reading().model_copy(update={"chosen": True})
+        if same_words(chosen.chosen_line()) in map(same_words, self.assumptions):
+            return chosen
         return next((line for line in self.assumptions if is_answered(question.question, [line])), None)
+
+    def moved(self, question: Question) -> Narrowed | None:
+        """The reading the person chose, when ``question`` says after a correction that the checks are for the other one."""
+        if question.narrows or not self.said:
+            return None
+        asked, takes = same_words(question.question), same_words(question.reading_a)
+        others = (r for r in self.held if r.chosen and same_words(r.taken) != takes)
+        return next((r for r in others if asked == same_words(r.question) or takes == same_words(r.left_out)), None)
 
     def after(self, draft: IntentDraft) -> tuple[list[Narrowed], list[Question], list[str]]:
         """(the readings the checks are for now, the questions to ask, small choices that are only said) after ``draft``.
@@ -558,7 +572,9 @@ class _Before:
         A held reading stays: as it is when the draft is silent or the person chose it, with the draft's new question
         when it was open and is taken in the same words. ``settled`` closes one, after the person said something, until
         a person approves (``contract/store.py: open_readings``) or a draft takes the smaller reading again: then it is
-        open, also when the person had chosen it before what they said.
+        open, also when the person had chosen it before what they said. A question that takes the other reading of one
+        they chose says the same without the word (``moved``). A ``settled`` that contradicts nothing they chose, by its
+        own words or by the reading the draft takes, changes nothing.
 
         What asks again about something that was asked or said, and takes a reading in other words, is one with it only
         by the model's word (``about``), which can be wrong. So it replaces nothing: it is shown beside the checks, open,
@@ -570,9 +586,12 @@ class _Before:
         new: list[Question] = []
         only_numbered: list[str] = []
         questions, not_asked = _real_questions(draft.questions), _cannot_be_asked(draft)
+        takes = {same_words(text) for text in [*(q.reading_a for q in questions), *(r.taken for r in not_asked)]}
         for question in questions:
-            about = self.about(question)
-            if about is None:
+            about, moved = self.about(question), self.moved(question)
+            if moved is not None:
+                now[self.held.index(moved)] = moved.model_copy(update={"settled": question.reading_a})
+            elif about is None:
                 new.append(question)
             elif question.narrows and (isinstance(about, str) or same_words(about.taken) != same_words(question.reading_a)):
                 again.append(Narrowed(taken=question.reading_a, left_out=question.reading_b))  # with no question: never asked
@@ -580,12 +599,18 @@ class _Before:
                 if question.narrows:
                     now[self.held.index(about)] = question.reading()
                 new.append(question)
+            elif isinstance(about, Narrowed) and question.narrows:
+                again.append(about)  # chosen: held (then it is there already), or answered in an earlier run
             elif not question.narrows and self.by_words(question) is None:
                 only_numbered.append(question.reading().assumption())
         for entry in draft.settled if self.said else []:
             how = one_line(entry.how)
-            if how and 1 <= entry.number <= len(self.held) and now[entry.number - 1] == self.held[entry.number - 1]:
-                now[entry.number - 1] = now[entry.number - 1].model_copy(update={"settled": how})
+            if not how or not 1 <= entry.number <= len(self.held) or now[entry.number - 1] != self.held[entry.number - 1]:
+                continue
+            reading = self.held[entry.number - 1]
+            as_chosen = reading.chosen and not reading.settled and same_words(reading.taken) in {same_words(how), *takes}
+            if not as_chosen:
+                now[entry.number - 1] = reading.model_copy(update={"settled": how})
         fresh = [*(q.reading() for q in new if q.narrows), *again, *not_asked]
         taken = {same_words(reading.taken) for reading in now}
         for reading in fresh:
@@ -593,7 +618,6 @@ class _Before:
                 taken.add(same_words(reading.taken))
                 now.append(reading)
         # Whatever it calls itself: a draft that takes the smaller reading is not for what one before it called settled.
-        takes = {same_words(text) for text in [*(q.reading_a for q in questions), *(r.taken for r in not_asked)]}
         opened = {"chosen": False, "settled": ""}
         now = [r.model_copy(update=opened) if r.settled and same_words(r.taken) in takes else r for r in now]
         return now, new, only_numbered

@@ -236,6 +236,60 @@ async def test_a_draft_that_takes_the_smaller_reading_again_opens_it(tmp_path: P
     assert open_readings(approved) == [reading]
 
 
+@pytest.mark.parametrize("asks", [QUESTION, OTHER_WORDS["question"]], ids=["the same question", "another question"])
+async def test_a_draft_that_takes_the_other_reading_of_a_chosen_one_leaves_it_open(tmp_path: Path, asks: str) -> None:
+    """Enter, then "no, all of them", and a draft for all five that said so in a question and not in `settled`. The
+    result said "Covers: only the amount, chosen by a person" for its checks."""
+    earlier = IntentSpec(id="loan", goal=LOAN, assumptions=[LEFT_OPEN.chosen_line()])
+    other = {"question": asks, "reading_a": ALL_FIVE, "reading_b": AMOUNT, "narrows": False}
+    model = ScriptedChatModel(submit(behaviours=["All five values can be edited"], questions=[other]))
+    result = await run_intent(LOAN, model, stored=earlier, narrowed=[CHOSEN], correction="no, all of them", assume=True, run_dir=tmp_path)
+
+    moved = CHOSEN.model_copy(update={"settled": ALL_FIVE})
+    assert result.narrowed == [moved] and result.questions == []
+    assert result.spec.assumptions == []  # neither the person's choice any more nor taken without asking
+    drafted = contract(copy_todo(tmp_path)).model_copy(update={"narrowed": result.narrowed})
+    assert open_readings(drafted.approved_by(AUTOMATIC_APPROVAL)) == [moved] and open_readings(drafted.approved_by("Ada")) == []
+
+
+@pytest.mark.parametrize(
+    ("how", "questions"),
+    [(f"{AMOUNT}.", []), (CLOSED.settled, [NARROW])],
+    ids=["in the words they chose", "and the same reading is taken again"],
+)
+async def test_a_settled_that_contradicts_nothing_leaves_what_the_person_chose(tmp_path: Path, how: str, questions: list[dict[str, Any]]) -> None:
+    says = submit(behaviours=["The amount can be edited"], questions=questions, settled=[{"number": 1, "how": how}])
+    earlier = IntentSpec(id="loan", goal=LOAN, assumptions=[LEFT_OPEN.chosen_line()])
+    model = ScriptedChatModel(says)
+    result = await run_intent(LOAN, model, stored=earlier, narrowed=[CHOSEN], correction="Show the date too", assume=True, run_dir=tmp_path)
+    assert result.narrowed == [CHOSEN] and result.spec.assumptions == [LEFT_OPEN.chosen_line()]
+
+    # What a draft before this one called settled is not the person's choice again by a model's word.
+    result = await run_intent(LOAN, ScriptedChatModel(says), narrowed=[MOVED], correction="Show the date too", assume=True, run_dir=tmp_path)
+    [reading] = result.narrowed
+    approved = contract(copy_todo(tmp_path)).model_copy(update={"narrowed": [reading]}).approved_by(AUTOMATIC_APPROVAL)
+    assert open_readings(approved) == [reading]
+
+
+async def test_an_answer_in_the_intent_file_is_the_persons_choice_in_a_later_run(tmp_path: Path) -> None:
+    """`contexer test`, answered 1, and later `contexer run --yes` with no contract yet: it said that nobody was asked."""
+    earlier = IntentSpec(id="loan", goal=LOAN, assumptions=[LEFT_OPEN.chosen_line()])
+    says = submit(behaviours=["The amount can be edited"], questions=[NARROW])
+    result = await run_intent(LOAN, ScriptedChatModel(says, says), stored=earlier, assume=True, run_dir=tmp_path)
+    assert result.narrowed == [CHOSEN] and result.spec.assumptions == [LEFT_OPEN.chosen_line()]
+    assert result.steps == 1  # the draft is for their answer, so it is not sent back for asking
+    drafted = contract(copy_todo(tmp_path))
+    approved = drafted.model_copy(update={"narrowed": result.narrowed}).approved_by(AUTOMATIC_APPROVAL)
+    assert open_readings(approved) == [] and settled_readings(approved) == [CHOSEN]
+
+    # The same question with another reading taken is not what they chose.
+    says = submit(behaviours=["The first value can be edited"], questions=[{**NARROW, "reading_a": "Only the first value is editable"}])
+    result = await run_intent(LOAN, ScriptedChatModel(says, says), stored=earlier, assume=True, run_dir=tmp_path)
+    [reading] = result.narrowed
+    approved = drafted.model_copy(update={"narrowed": [reading]}).approved_by(AUTOMATIC_APPROVAL)
+    assert reading.taken == "Only the first value is editable" and open_readings(approved) == [reading]
+
+
 @pytest.mark.parametrize("marked", [True, False], ids=["narrows false", "narrows missing"])
 @pytest.mark.parametrize("number", [1, 2], ids=["of a reading the person chose", "of what the person said"])
 async def test_a_small_choice_with_a_wrong_number_is_still_said(tmp_path: Path, number: int, marked: bool) -> None:
@@ -953,15 +1007,19 @@ def test_an_agent_that_has_the_checks_replayed_reads_which_reading_nobody_approv
     assert "No person approved" not in verdict(_replayed(read), then="") + replays(_replayed(read))
 
 
-@pytest.mark.parametrize(("by", "said"), [(AUTOMATIC_APPROVAL, True), ("Ada", False)], ids=["--yes", "a person"])
-def test_the_gate_says_in_one_caveat_which_reading_nobody_approved(tmp_path: Path, by: str, said: bool) -> None:
+@pytest.mark.parametrize(
+    ("by", "reading", "said"),
+    [(AUTOMATIC_APPROVAL, LEFT_OPEN, True), (AUTOMATIC_APPROVAL, MOVED, True), ("Ada", LEFT_OPEN, False)],
+    ids=["--yes", "--yes, chosen before", "a person"],
+)
+def test_the_gate_says_in_one_caveat_which_reading_nobody_approved(tmp_path: Path, by: str, reading: Narrowed, said: bool) -> None:
     """Needs a browser. The exit code is the checks', as ever."""
     project = copy_todo(tmp_path)
-    ContractStore(project).save(contract(project).model_copy(update={"narrowed": [LEFT_OPEN]}).approved_by(by))
+    ContractStore(project).save(contract(project).model_copy(update={"narrowed": [reading]}).approved_by(by))
     result = CliRunner().invoke(cli, ["verify", "--all", "--json", "--dir", str(project)])
     assert result.exit_code == 0, result.output
     caveats = json.loads(result.stdout)["decision"]["caveats"]
-    assert [LEFT_OPEN.line() in line for line in caveats if "No person approved" in line] == ([True] if said else [])
+    assert [reading.line() in line for line in caveats if "No person approved" in line] == ([True] if said else [])
 
 
 # -- a whole run (needs a browser) -------------------------------------------------------------------

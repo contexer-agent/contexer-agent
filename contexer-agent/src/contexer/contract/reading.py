@@ -234,7 +234,8 @@ def first_of(items: Sequence[str], most: int = MAX_NAMED) -> str:
 
 
 def same_words(text: str) -> str:
-    return " ".join(text.split()).casefold()
+    """``text`` as it is compared: a full stop more or less is no other reading."""
+    return " ".join(text.split()).casefold().rstrip(" .")
 
 
 def sentence(text: str) -> str:
