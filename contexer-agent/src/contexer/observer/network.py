@@ -21,7 +21,7 @@ replaced the page, an aborted fetch or prefetch. A request that got an answer an
 its answer.
 
 What counts is said as the request: method, path and status (``GET /api/boom 500``). Never the query, which can
-carry a token.
+carry a token, nor what in the path may be one (``GET /reset/… 500``).
 
 A 429 from the app's own server is noted apart, under every mode (``watch_rate_limits``): it is the app limiting
 the replay, and what a check does about it is in ``verification/runner.py``. What the app's server did not answer,
@@ -59,6 +59,7 @@ _CANCELLED = ("net::ERR_ABORTED", "NS_BINDING_ABORTED", "cancelled")
 _GIVES_ACCESS = re.compile(r"invit|reset|magic|verify|token|confirm", re.IGNORECASE)
 _OPAQUE = re.compile(r"(?=.*\d)[\w-]{20,}")
 _PLAIN = re.compile(r"[\w.~*+=-]*")
+_MASKED = re.compile("•+")  # nothing but the mask of a secret (verification/checks.py: MASK)
 
 
 def site(address: str) -> str:
@@ -80,12 +81,15 @@ def page_address(url: str) -> str:
 
 
 def without_tokens(path: str) -> str:
-    """``path`` with "…" for each segment that may be a token, a person or an id rather than the name of a page."""
+    """``path`` with "…" for each segment that may be a token, a person or an id rather than the name of a page.
+
+    A segment that is a masked secret and nothing else stays: it lets nobody in, and says that a secret was sent there.
+    """
     said: list[str] = []
     for name in path.split("/"):
         after = said[-1] if said else ""
         hidden = _GIVES_ACCESS.search(after) or _OPAQUE.fullmatch(name) or not _PLAIN.fullmatch(unquote(name))
-        said.append("…" if name and hidden else name)
+        said.append("…" if name and hidden and not _MASKED.fullmatch(name) else name)
     return "/".join(said)
 
 
@@ -101,8 +105,12 @@ def _own(url: str, app_url: str) -> bool:
     return _host(url) == _host(app_url) and not (urlsplit(url).path or "/").endswith(IGNORED_PATH_SUFFIXES)
 
 
-def _request(method: str, url: str) -> str:
-    return f"{method} {urlsplit(url).path or '/'}"
+def _request(method: str, url: str, mask: Callable[[str], str] = str) -> str:
+    """``GET /api/boom``, with "…" for what in the path may let its reader in (``without_tokens``).
+
+    Masked first: a secret can have a "/" in it, and with one part of it taken out the mask would not find the rest.
+    """
+    return f"{method} {without_tokens(mask(urlsplit(url).path or '/'))}"
 
 
 def response_error(
@@ -202,8 +210,7 @@ class RateLimits:
         """Note one response. Only a 429 from the app's own server (its host, on any port) is kept."""
         if status != RATE_LIMITED_STATUS or not _own(url, app_url):
             return
-        said = _request(method, url)
-        said = (self.mask(said) if self.mask is not None else said)[:_MAX_REQUEST_CHARS]
+        said = _request(method, url, self.mask or str)[:_MAX_REQUEST_CHARS]
         if said not in self.requests and len(self.requests) < MAX_RATE_LIMITED:
             self.requests.append(said)
         self.retry_after = max(self.retry_after, retry_after_seconds(retry_after) or 0.0)
@@ -246,7 +253,8 @@ class _Sent:
     """One request to the app's own server, and how it ended."""
 
     request: Any  # kept, so that its id is not given to another one
-    said: str  # "GET /api/expenses"
+    method: str
+    url: str
     kind: str
     write: bool
     at: float
@@ -263,7 +271,8 @@ class RequestLog:
     is how long an expectation waits: a request with no answer for that long held up what the check looked for.
     Both in seconds. A request that waits while the server answers others is none of these: that is a long poll, or a
     route that hangs, and not a server that stalls (``_others_answered``); ``unanswered`` says it apart. Only the
-    method, the path and the status are said, never the query or a body. ``mask`` is given the whole path.
+    method, the path and the status are said, never the query or a body. ``mask`` is given the whole path, before
+    a part of it that may be a one-time link is taken out.
     """
 
     def __init__(
@@ -284,9 +293,8 @@ class RequestLog:
 
     def sent(self, request: Any) -> None:
         if _own(request.url, self.app_url):
-            said = _request(request.method, request.url)
             write = request.method not in _READS and request.resource_type != "ping"
-            self._sent[id(request)] = _Sent(request, said, request.resource_type, write, self.clock())
+            self._sent[id(request)] = _Sent(request, request.method, request.url, request.resource_type, write, self.clock())
 
     def answered(self, request: Any, status: int) -> None:
         self._end(request, status=status)
@@ -301,11 +309,10 @@ class RequestLog:
 
     def asked(self, method: str, path: str, status: int | None) -> None:
         """Note a request the check made itself (a ``request`` step). ``status`` is None when no answer came."""
-        said = _request(method, path)
-        self._own_steps.append(_Sent(None, said, "fetch", method not in _READS, self.clock(), status=status, seconds=0.0, timed=False))
+        self._own_steps.append(_Sent(None, method, path, "fetch", method not in _READS, self.clock(), status=status, seconds=0.0, timed=False))
 
     def _said(self, entry: _Sent) -> str:
-        return self.mask(entry.said)[:_MAX_REQUEST_CHARS]
+        return _request(entry.method, entry.url, self.mask)[:_MAX_REQUEST_CHARS]
 
     def _all(self) -> list[_Sent]:
         return sorted([*self._sent.values(), *self._own_steps], key=lambda e: e.at)
@@ -361,7 +368,7 @@ class RequestLog:
         found = [(entry, said) for entry in self._all() if (said := self._trouble_with(entry, now)) is not None]
         lines: dict[tuple[str, int | None, str], str] = {}  # a poller that keeps failing is said once, with its longest wait
         for entry, (_worked, _took, line) in sorted(found, key=lambda pair: (pair[1][0], stalled(pair[1][2]), -pair[1][1])):
-            lines.setdefault((entry.said, entry.status, entry.failure), line)
+            lines.setdefault((self._said(entry), entry.status, entry.failure), line)
         return list(lines.values())[:MAX_TROUBLE]
 
     def unanswered(self) -> list[str]:

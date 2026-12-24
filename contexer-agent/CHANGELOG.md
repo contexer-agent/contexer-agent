@@ -420,6 +420,9 @@ before you approve (#350, #351, #371). That is the work for the next version.
   that adds a secret read the same shapes; they missed the new form, and `ghr_`.
 - **Every repair is told to keep what the goal asks for**, not only one with a check in doubt: also the repair a
   review asks for and a job restated after a correction. The Diagnoser may not suggest otherwise (#323).
+- **A one-time link in the path of a request is not quoted.** A request that failed, was limited or changed something is
+  named in the report, `result.json`, a prompt and the pull request. Its query was never shown; its path was, and a
+  reset link or an invitation carries its key there. It now reads `POST /reset/… 500`, as a page's address does.
 
 ## 0.11.0 — 2026-12-22
 

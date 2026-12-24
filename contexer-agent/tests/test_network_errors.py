@@ -20,7 +20,8 @@ from typing import Any
 
 import pytest
 
-from contexer.verification.checks import Check, CheckResult
+from contexer.observer.network import RateLimits, failure_error, response_error
+from contexer.verification.checks import MASK, Check, CheckResult
 from contexer.verification.runner import CheckRunner
 
 pytestmark = pytest.mark.anyio
@@ -392,6 +393,31 @@ class _Message:
         self.text = text
         self.location = {"url": url}
         self.args = [object()] * args
+
+
+ONE_TIME = "/account/reset/k3y-of-one-use"
+
+
+def test_a_one_time_link_in_a_path_is_not_quoted() -> None:
+    """Whoever reads a report could open it: a reset link, an invitation, a session's id. The rest of the path stays."""
+    app = "http://localhost:3000"
+    limits = RateLimits()
+    limits.saw("GET", app + ONE_TIME, 429, None, app)
+    said = [
+        response_error("GET", app + ONE_TIME, 500, app, "own-5xx"),
+        failure_error("GET", app + ONE_TIME, "net::ERR_EMPTY_RESPONSE", app, "own-5xx"),
+        *limits.requests,
+    ]
+    assert said == ["GET /account/reset/… 500", "GET /account/reset/… failed (net::ERR_EMPTY_RESPONSE)", "GET /account/reset/…"]
+    assert response_error("GET", app + "/api/notes/12", 500, app, "own-5xx") == "GET /api/notes/12 500"
+
+
+def test_a_secret_with_a_word_of_a_one_time_link_in_it_is_masked_whole() -> None:
+    """Masked first: with a part of it taken out before, the mask would not find the rest."""
+    limits = RateLimits(mask=lambda text: text.replace("abc/invite/def", MASK))
+    limits.saw("GET", "http://localhost:3000/in/abc/invite/def", 429, None, "http://localhost:3000")
+    limits.saw("GET", "http://localhost:3000/in/abc/invite/def-and-more", 429, None, "http://localhost:3000")
+    assert limits.requests == [f"GET /in/{MASK}", "GET /in/…"]
 
 
 def test_the_browsers_own_lines_about_requests_are_not_console_errors() -> None:
