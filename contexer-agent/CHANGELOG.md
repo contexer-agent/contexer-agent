@@ -336,10 +336,10 @@ before you approve (#350, #351, #371). That is the work for the next version.
   to no new download. `contexer doctor` tells the cases apart too.
 - **A fresh clone starts at the first try when its services need its packages (#360).** The `[[app.services]]`
   were started before the app's `node_modules` was installed, so a worker run from there ended the command. When a
-  service does not start and an install is due, everything is now stopped, the packages are installed, and the
-  services and the app start. The first start keeps its order otherwise, services first: an install script may need
-  one, such as a `postinstall` that migrates the database. An install that was made with nothing running and ends
-  with an error is made once more when the services run.
+  service does not start and an install is due, the packages are now installed beside the services that did start,
+  in whatever order they are written, and then that service and the app start. The services still come first: an
+  install script may need one, such as a `postinstall` that migrates the database. An install that ends with an
+  error while a service was missing is made once more when all of them run.
 - **An install that fails no longer ends the command when the app runs without it.** The status line says why it
   failed, and the app is started. Before, the first start failed and the second one worked, because `node_modules`
   was there by then. When the app or a service does not start either, the error is the install's, with its log.

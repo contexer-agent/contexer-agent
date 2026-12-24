@@ -868,8 +868,9 @@ class _Process(StandInServer):
     def install(self) -> None:
         self.log.append(f"install {self.name}")
 
-    def start(self) -> None:
-        self.log.append(f"start {self.name}")
+    def start(self, go_on: bool = False) -> None:
+        if not go_on:  # that starts what does not run, and this runs
+            self.log.append(f"start {self.name}")
 
     def stop(self) -> None:
         self.log.append(f"stop {self.name}")

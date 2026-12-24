@@ -44,6 +44,8 @@ if (root / "held.txt").exists():  # another program has a file of one package op
         path = folder / name
         path.unlink() if path.is_file() else [entry.unlink() for entry in path.iterdir()]
     sys.exit("npm error code EBUSY")
+if (root / "busy.txt").exists() and not socket.socket().connect_ex(("127.0.0.1", int((root / "busy.txt").read_text()))):
+    sys.exit("npm error code EBUSY")
 if (root / "denied.txt").exists():
     sys.exit("npm error code E401\\nnpm error Unable to authenticate")
 for name in json.loads((root / "package.json").read_text())["dependencies"]:
@@ -168,6 +170,49 @@ def test_an_install_script_finds_the_service_it_is_for(clone: Path, monkeypatch:
     assert not [m for m in _opened(clone) if "nstall" in m]
 
 
+@pytest.mark.parametrize("order", [("database", "worker"), ("worker", "database")], ids=["database first", "worker first"])
+@pytest.mark.parametrize("how", ["waits", "needs", "tries"])
+def test_an_install_script_finds_its_service_beside_a_worker_that_needs_the_packages(
+    clone: Path, monkeypatch: pytest.MonkeyPatch, how: str, order: tuple[str, str]
+) -> None:
+    """The worker does not start before the install. The database was stopped with it, or never started: a migration
+    then waited until the limit, or was skipped without a word."""
+    from contexer.appserver import devserver
+
+    monkeypatch.setattr(devserver, "_INSTALL_TIMEOUT", 15.0)
+    ports = {role: _with_a_service(clone, role) for role in order}
+    (clone / "postinstall.txt").write_text(f"{how} {ports['database']}", encoding="utf-8")
+    said: list[str] = []
+    with open_app(clone, on_status=said.append) as app:
+        for address in (app.url, *(f"http://127.0.0.1:{port}/" for port in ports.values())):
+            assert httpx.get(address).status_code == 200
+    assert (clone / "migrated.txt").exists() and _installs(clone) == 1
+    assert len([m for m in said if m.startswith('Starting the service "database"')]) == 1  # it stayed up
+
+
+@pytest.mark.parametrize("database_is", ["what a script needs", "what holds a file"])
+def test_an_install_after_a_worker_that_did_not_start_knows_the_database(clone: Path, monkeypatch: pytest.MonkeyPatch, database_is: str) -> None:
+    """In a run: one turn breaks the worker, which stops the database too, and the next one adds a package."""
+    from contexer.appserver import devserver
+
+    monkeypatch.setattr(devserver, "_INSTALL_TIMEOUT", 15.0)
+    (clone / "node_modules" / "a").mkdir(parents=True)
+    (clone / "node_modules" / "a" / "index.js").write_text("1", encoding="utf-8")
+    database = _with_a_service(clone, "database")
+    _with_a_service(clone)
+    with open_app(clone) as app:
+        (clone / "need.txt").write_text("a b", encoding="utf-8")
+        with pytest.raises(ServiceStartError, match="worker"):
+            app.restart()
+        (clone / "package.json").write_text(json.dumps({"dependencies": {"a": "1", "b": "1"}}), encoding="utf-8")
+        needed = database_is == "what a script needs"
+        (clone / ("postinstall.txt" if needed else "busy.txt")).write_text(f"tries {database}" if needed else str(database), encoding="utf-8")
+        app.needs_install = True
+        app.restart()
+        assert httpx.get(app.url).status_code == 200 and not app.needs_install
+        assert _installs(clone) == (1 if needed else 2) and (clone / "migrated.txt").exists() is needed
+
+
 @pytest.mark.parametrize("runs", [True, False], ids=["the service runs", "the service ended"])
 def test_an_install_during_a_run_finds_the_service(clone: Path, runs: bool) -> None:
     (clone / "node_modules" / "a").mkdir(parents=True)
@@ -178,7 +223,7 @@ def test_an_install_during_a_run_finds_the_service(clone: Path, runs: bool) -> N
             app.services.stop()
         app.needs_install = True
         app.restart()
-        assert httpx.get(app.url).status_code == 200 and not app.needs_install and _installs(clone) == (1 if runs else 2)
+        assert httpx.get(app.url).status_code == 200 and not app.needs_install and _installs(clone) == 1
 
 
 # -- an install that fails ----------------------------------------------------------------------------------------------

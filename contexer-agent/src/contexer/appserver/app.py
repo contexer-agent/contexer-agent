@@ -88,7 +88,7 @@ class RunningApp:
 
         The services come first because the scripts of an install may wait for one (a ``postinstall`` that migrates the
         database). One that does not start while an install is due may itself run from the packages, as the worker of a
-        fresh clone does: then :meth:`restart` makes the install first, with nothing running.
+        fresh clone does: the others stay up for the install, and it is started again after that.
         """
         due = False
         if self.server is not None:
@@ -101,15 +101,9 @@ class RunningApp:
                     "When a package is missing, install it in the project that folder belongs to"
                 )
                 due = self.needs_install = False
-        if self.services is not None:
-            try:
-                self.services.start()
-            except ServiceError as exc:
-                if self.server is None or not due:
-                    raise ServiceStartError(str(exc), exc.log_tail, exc.service, exc.quick) from exc
-                self.server.on_status(f"{exc} It may need the packages, so they are installed first and it is started again")
-                return self.restart()
-        return self._start_server(self._install() if due else None)
+        failed, missing = self._install_beside_the_services() if due else (None, False)
+        self._start_services(failed)
+        return self._start_server(self._install_with_all(failed) if missing else failed)
 
     def restart(self) -> str:
         """Start all that Contexer starts again, on the files as they are now, after an install when one is due.
@@ -118,9 +112,8 @@ class RunningApp:
         other, and it may need the new package too: it starts again after the install. Until then the services run,
         because a script of the install may need one (a ``postinstall`` that migrates the database). A running
         process can also hold a file the install replaces. So an install that ends with an error is made once more
-        the other way round: with the services stopped if they ran, and once they run if they did not (a first start
-        that comes here). Raises what a start raises, and ``files_changed`` is then set: a service may be back and
-        the app not.
+        the other way round: with the services stopped if any ran, and then, if one did not, once all run. Raises
+        what a start raises, and ``files_changed`` is then set: a service may be back and the app not.
         """
         self.files_changed = True
         try:
@@ -137,26 +130,42 @@ class RunningApp:
         due = self.server is not None and (self.needs_install or self.server.install_due())
         if self.server is not None and (self.services is not None or due):
             self.server.stop()
-        beside = self.services is not None and self.services.is_alive()
-        failed = self._install() if due else None
+        failed, missing = self._install_beside_the_services() if due else (None, False)
         if self.services is not None:
-            again = failed is not None and failed.quick
-            if self.server is not None and again:
-                how = "with the services stopped, in case one holds a file" if beside else "when the services run, in case it needs one of them"
-                self.server.on_status(f"The install failed ({failed}); it is made once more {how}")
+            if self.server is not None and failed is not None and failed.quick and self.services.is_alive():
+                self.server.on_status(f"The install failed ({failed}); it is made once more with the services stopped, in case one holds a file")
+                self.services.stop()
+                failed = self._install(last=not missing)
             self.services.stop()
-            if again and beside:
-                failed = self._install(last=True)
-            try:
-                self.services.start()
-            except ServiceError as exc:
-                if failed is None:
-                    raise ServiceStartError(str(exc), exc.log_tail, exc.service, exc.quick) from exc
-                why = f"{failed}. A service does not start without it: {exc}"
-                raise ServiceStartError(why, f"{failed.log_tail}\n{exc.log_tail}", exc.service, failed.quick and exc.quick, FIX_THE_INSTALL) from exc
-            if again and not beside:
-                failed = self._install(last=True)
-        self._start_server(failed)
+            self._start_services(failed)
+        self._start_server(self._install_with_all(failed) if missing else failed)
+
+    def _install_beside_the_services(self) -> tuple[DevServerError | None, bool]:
+        """Make the install that is due beside every service that can run. Its error, and whether a service did not start."""
+        assert self.server is not None
+        missing = self.services.start(go_on=True) if self.services is not None else None
+        if missing is not None:
+            self.server.on_status(f"{missing} It may need the packages, so they are installed first and it is started again")
+        return self._install(), missing is not None
+
+    def _install_with_all(self, failed: DevServerError | None) -> DevServerError | None:
+        """The install that ``failed`` while a service was missing, once more now that all run. What its last try ended with."""
+        if self.server is None or failed is None or not failed.quick:
+            return failed
+        self.server.on_status(f"The install failed ({failed}); it is made once more when the services run, in case it needs one of them")
+        return self._install(last=True)
+
+    def _start_services(self, failed: DevServerError | None) -> None:
+        """Start the services that do not run. An install that ``failed`` before is then the error of one that does not start."""
+        if self.services is None:
+            return
+        try:
+            self.services.start()
+        except ServiceError as exc:
+            if failed is None:
+                raise ServiceStartError(str(exc), exc.log_tail, exc.service, exc.quick) from exc
+            why = f"{failed}. A service does not start without it: {exc}"
+            raise ServiceStartError(why, f"{failed.log_tail}\n{exc.log_tail}", exc.service, failed.quick and exc.quick, FIX_THE_INSTALL) from exc
 
     def _install(self, last: bool = False) -> DevServerError | None:
         """Make the install that is due. The error of one that failed is given back, for a start that goes on without it:

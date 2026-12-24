@@ -37,8 +37,8 @@ Gets the target app running for a verification, and puts its data back. Group: P
 - The whole tree is stopped, not the first process.
 - A service is started before the app and stopped after it on every way out. One that is not ready is an error that
   names it (`ServiceStartError`), never an app without it. Its folder is inside the project.
-- `RunningApp.start`, the first: services, install when due (its script may need one), app. If a service fails and an
-  install is due, `restart` goes on with nothing running (#360).
+- `RunningApp.start`, the first: services, install when due (its script may need one), app. A service that fails while an
+  install is due is started again after it; the others stay up (#360).
 - `RunningApp.restart`: stop the app, install when due beside the services, services and app again: all ran old code
   (#341). A failed install is made once more the other way round, then the app is started without it.
 - A service that outlives its command (a container) is kept at a restart and said to be; the app is not. Nothing is

@@ -274,14 +274,29 @@ class Services:
     def __init__(self, services: list[Service]) -> None:
         self.services = services
 
-    def start(self) -> None:
-        """Start each and wait for it; when one fails, the ones before it are stopped and the error names it."""
+    def start(self, go_on: bool = False) -> ServiceError | None:
+        """Start each that does not run, and wait for it. When one fails, all are stopped and the error names it.
+
+        ``go_on``: then the others are started all the same, and the first error is given back. An install may need a
+        service that runs (a migration and its database) beside one that needs the install (a worker), in any order (#360).
+        """
+        first: ServiceError | None = None
         try:
             for service in self.services:
-                service.start()
+                if service.is_alive():
+                    continue
+                service.stop()  # what is left of one that ended
+                try:
+                    service.start()
+                except ServiceError as exc:
+                    if not go_on:
+                        raise
+                    service.stop()
+                    first = first or exc
         except BaseException:  # Ctrl+C during a wait included
             self.stop()
             raise
+        return first
 
     def stop(self) -> None:
         for service in reversed(self.services):

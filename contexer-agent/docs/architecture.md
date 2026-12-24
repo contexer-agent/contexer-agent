@@ -854,11 +854,15 @@ always stopped on exit.
   start, then the dev server starts. The first start is `RunningApp.start`:
   services, install, dev server, for the same reason (a `postinstall` that
   migrates the database). No code can tell from a command whether a service
-  needs the packages, so one that does not start while an install is due leads
-  to `restart`, with nothing running. An install that ends with an error is made
-  once more the other way round: with the services stopped if they ran, because
-  on Windows a running program holds its files, and when they run if they did
-  not (#360). A first start
+  needs the packages. So when one does not start while an install is due, the
+  others are started all the same, also those written after it
+  (`Services.start(go_on=True)`), and stay up for the install: stopped, a
+  `migrate || true` was skipped without a word and a `wait-on db` ran into the
+  limit. The one that is missing starts after it. An install that ends with an
+  error is made once more the other way round: with the services stopped if any
+  ran, because on Windows a running program holds its files, and then, if one
+  did not, once all run (#360). A service that itself runs from the packages is not there
+  for the scripts of a first install. A first start
   installs nothing through a `node_modules` that is a link (`npm ci` empties
   the target).
 - An install that failed does not end a start: the app may run without it, and

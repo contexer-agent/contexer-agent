@@ -795,9 +795,11 @@ next attempt that changes a file makes it again, and so does a resume.
 
 The first start of a command installs when `node_modules` is missing or
 empty. The services start before that install. When one of them does not
-start, because it runs from the packages, the install is made first and the
-services are started again; if that install fails, it is made once more when
-they run. Ctrl+C ends an install. One that did not finish is
+start, because it runs from the packages, the others stay up, the install is
+made beside them, and that service is started again; if the install fails, it
+is made once more when all of them run. A database that itself runs from
+`node_modules` is not there yet for a script of the first install. Ctrl+C
+ends an install. One that did not finish is
 made again at the next start, until one works or you install by hand;
 Contexer notes that in `~/.contexer`, not in your project. When
 `node_modules` is a link to another project's folder, a first start installs
