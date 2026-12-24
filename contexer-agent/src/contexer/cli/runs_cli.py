@@ -842,8 +842,11 @@ def restore(
         term.note(console, "fail", f"{what} Stop your app, close whatever else uses it, and run the command again.")
         raise typer.Exit(code=2)
     shadow.snapshot(f"{run_id}/undo", "before a restore")  # so the restore itself can be undone
-    shadow.restore(commit)
+    left = shadow.restore(commit)
     console.print(f"[green]✓[/] Files restored to {escape(run_id)} {escape(name)}. Undo: `contexer restore {escape(run_id)} --undo`")
+    if left:  # opened after the question above
+        what = f"Not restored: {escape(_names(left))}. A program opened it in the meantime. Stop that program, undo, and restore again."
+        term.note(console, "warn", what)
 
 
 def _names(paths: list[str]) -> str:

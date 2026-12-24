@@ -4,12 +4,14 @@ import os
 import sqlite3
 import subprocess
 import sys
+import time
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
-from contexer.checkpoint import ShadowRepo
+from contexer.checkpoint import ShadowRepo, SnapshotError, databases
 from contexer.cli import app as cli
 
 
@@ -732,3 +734,274 @@ def test_a_database_goes_back_to_when_it_had_no_log(tmp_path: Path) -> None:
     shadow.restore(before)
 
     assert _beside(root) == ["app.db"] and _read(root) == (300, 0)
+
+
+WRITER = """
+import sqlite3, sys, time
+c = sqlite3.connect(sys.argv[1], isolation_level=None, timeout=20)
+c.execute('pragma journal_mode=' + sys.argv[2]).fetchall()
+print('open', flush=True)
+for i in range(2000):
+    c.execute('begin immediate')
+    c.execute("insert into notes values('new ' || hex(randomblob(900)))")
+    c.execute("update notes set text = 'new ' || hex(randomblob(60)) where rowid % 7 = ?", (i % 7,))
+    c.execute('commit')
+    time.sleep(0.02)
+"""
+
+
+@pytest.mark.parametrize("mode", ["wal", "delete"])
+def test_a_snapshot_is_taken_whole_while_the_app_writes(tmp_path: Path, mode: str) -> None:
+    root = _kept_in_git(tmp_path, mode=mode)
+    _runs(root, "create index by_text on notes(text)", mode=mode)
+    shadow = ShadowRepo(root)
+    app = subprocess.Popen([sys.executable, "-c", WRITER, str(root / "app.db"), mode], stdout=subprocess.PIPE, text=True)
+    try:
+        assert app.stdout is not None and app.stdout.readline()
+        taken = [shadow.snapshot() for _ in range(8)]  # git says "confused by unstable object source data" of a file that changes
+    finally:
+        app.kill()
+        app.communicate()
+
+    counts = []
+    for commit in taken:
+        shadow.restore(commit)
+        counts.append(_read(root)[0])
+    assert counts == sorted(counts) and counts[0] >= 300
+
+
+def _acts_once_the_file_is_read(monkeypatch: pytest.MonkeyPatch, act: Callable[[], None]) -> list[str]:
+    """The app does something after a snapshot read the database and before it read the log."""
+    copy, acted = databases.copy, []
+
+    def then(source: Path, to: Path) -> str | None:
+        read = copy(source, to)
+        if source.name == "app.db" and not acted:
+            acted.append("yes")
+            act()
+        return read
+
+    monkeypatch.setattr(databases, "copy", then)
+    return acted
+
+
+def test_an_app_that_closes_while_a_snapshot_is_taken_loses_it_no_rows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _kept_in_git(tmp_path)
+    _runs(root, _add(40, "new"), end="kill")
+    shadow = ShadowRepo(root)
+    acted = _acts_once_the_file_is_read(monkeypatch, lambda: _runs(root, "select 1"))  # its log goes into the file
+
+    taken = shadow.snapshot()
+    _runs(root, "delete from notes")
+    shadow.restore(taken)
+
+    assert acted and _read(root) == (340, 40)
+
+
+def test_a_log_that_starts_anew_while_a_snapshot_is_taken_does_not_damage_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _kept_in_git(tmp_path)
+    _runs(root, _add(6000, "old" * 30))
+    _runs(root, "update notes set text = 'new ' || text where rowid between 101 and 4000", end="kill")
+    then = "pragma wal_checkpoint(restart); update notes set text = 'newer' where rowid > 6290; create index by_text on notes(text)"
+    shadow = ShadowRepo(root)
+    acted = _acts_once_the_file_is_read(monkeypatch, lambda: _runs(root, then, end="kill"))
+
+    taken = shadow.snapshot()
+    _runs(root, "delete from notes")
+    shadow.restore(taken)
+
+    assert acted and _read(root) == (6300, 3910)
+
+
+def test_a_database_that_never_stands_still_is_said_and_not_recorded_half(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _kept_in_git(tmp_path)
+    shadow = ShadowRepo(root)
+    copy, monotonic, passed = databases.copy, time.monotonic, [0.0]
+
+    def written(source: Path, to: Path) -> str | None:
+        read = copy(source, to)
+        _runs(root, _add(1, "new"))
+        passed[0] += 5
+        return read
+
+    monkeypatch.setattr(databases, "copy", written)
+    monkeypatch.setattr(databases.time, "monotonic", lambda: monotonic() + passed[0])
+
+    with pytest.raises(SnapshotError, match=r"app\.db.*Stop your app"):
+        shadow.snapshot()
+
+
+def test_a_database_that_was_only_read_is_no_change(tmp_path: Path) -> None:
+    root = _kept_in_git(tmp_path)
+    shadow = ShadowRepo(root)
+    before = shadow.snapshot()
+    app = sqlite3.connect(root / "app.db")
+    app.execute("select count(*) from notes").fetchall()
+    assert (root / "app.db-wal").stat().st_size == 0  # SQLite makes it for a reader too
+
+    assert shadow.changed_paths(before, shadow.snapshot()) == []
+    app.close()
+
+
+@pytest.mark.parametrize("is_open", [True, False])
+def test_a_database_the_agent_makes_git_ignore_is_never_lost(tmp_path: Path, is_open: bool) -> None:
+    root = _kept_in_git(tmp_path)
+    shadow = ShadowRepo(root)
+    before = shadow.snapshot("20261224-101010-aaaa/0")
+    app = sqlite3.connect(root / "app.db", isolation_level=None)
+    app.execute(EDITS)
+    if not is_open:
+        app.close()
+    (root / ".gitignore").write_text("*.db*\n", encoding="utf-8")  # the agent
+    shadow.restore(before)  # a run goes back; Windows cannot replace a database that is open
+    app.close()
+    (root / ".gitignore").write_text("*.db*\n", encoding="utf-8")
+    _runs(root, _add(1, "new"))
+    rows = _read(root)
+
+    undo = shadow.snapshot("20261224-101010-aaaa/undo")
+    shadow.restore(before)
+    assert _read(root) == (300, 0)
+    shadow.restore(undo)
+
+    assert _read(root) == rows and rows[0] == 301
+
+
+def test_a_database_that_is_as_it_was_is_not_touched_by_a_restore(tmp_path: Path) -> None:
+    root = _kept_in_git(tmp_path)
+    app = sqlite3.connect(root / "app.db", isolation_level=None)
+    app.execute("insert into notes values('new')")
+    shadow = ShadowRepo(root)
+    before = shadow.snapshot()
+    (root / "app.js").write_text("2\n", encoding="utf-8")
+    files = {name: (root / name).stat().st_ino for name in _beside(root)}
+
+    assert shadow.restore(before) == []  # under an app that runs, other files in their place would split it from its rows
+
+    assert {name: (root / name).stat().st_ino for name in _beside(root)} == files
+    assert (root / "app.js").read_text(encoding="utf-8") == "1\n"
+    app.execute("insert into notes values('new')")
+    app.close()
+    assert _read(root) == (302, 2)
+
+
+def test_a_restore_names_the_database_it_left(tmp_path: Path) -> None:
+    root = _kept_in_git(tmp_path)
+    shadow = ShadowRepo(root)
+    before = shadow.snapshot()
+    app = sqlite3.connect(root / "app.db", isolation_level=None)
+    app.execute(EDITS)
+
+    left = shadow.restore(before)
+    app.close()
+
+    assert left == (["app.db"] if os.name == "nt" else [])
+    assert _read(root) == ((300, 60) if left else (300, 0))
+    assert not [path.name for path in root.iterdir() if path.name.startswith(".contexer-")]
+
+
+def test_a_folder_that_has_the_name_of_a_log_is_left_alone(tmp_path: Path) -> None:
+    root = _kept_in_git(tmp_path)
+    shadow = ShadowRepo(root)
+    before = shadow.snapshot()
+    _runs(root, _add(1, "new"))
+    (root / "app.db-journal").mkdir()
+    (root / "app.db-journal" / "mine.txt").write_text("mine", encoding="utf-8")
+
+    shadow.restore(before)
+
+    assert (root / "app.db-journal" / "mine.txt").read_text(encoding="utf-8") == "mine"
+    (root / "app.db-journal" / "mine.txt").unlink()
+    (root / "app.db-journal").rmdir()
+    assert _read(root) == (300, 0)
+
+
+def test_the_folder_of_a_database_that_a_restore_removes_goes_with_it(tmp_path: Path) -> None:
+    root = _shop(tmp_path)
+    (root / ".gitignore").write_text("*.db\n!app.db\n", encoding="utf-8")
+    (root / "app.db").unlink(missing_ok=True)
+    shadow = ShadowRepo(root)
+    before = shadow.snapshot()
+    (root / "data").mkdir()
+    _runs(root / "data", "create table notes(text)")
+    made = shadow.snapshot()
+    assert shadow.created_paths(before, made) == ["data/app.db"]
+
+    shadow.restore(before)
+    assert not (root / "data").exists()
+    shadow.restore(made)
+    assert (root / "data" / "app.db").is_file()
+
+
+def test_a_changed_file_is_named_as_it_is_called(tmp_path: Path) -> None:
+    root = _shop(tmp_path)
+    shadow = ShadowRepo(root)
+    before = shadow.snapshot()
+    (root / "größe 数据.txt").write_text("1\n", encoding="utf-8")
+    after = shadow.snapshot()
+
+    # git writes "gr\\303\\266..." of it, a name that no file has
+    assert shadow.changed_paths(before, after) == shadow.created_paths(before, after) == ["größe 数据.txt"]
+
+
+def test_a_database_whose_place_cannot_be_taken_stays_the_one_it_was(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _kept_in_git(tmp_path)
+    shadow = ShadowRepo(root)
+    before = shadow.snapshot()
+    _runs(root, EDITS, end="kill")
+    rename = os.rename
+
+    def full(a: Path, b: Path) -> None:
+        if "-new-" in a.name and b.name == "app.db":
+            raise OSError("no space left")
+        rename(a, b)
+
+    monkeypatch.setattr(databases.os, "rename", full)
+    with pytest.raises(SnapshotError, match="no space left"):
+        shadow.restore(before)
+    monkeypatch.undo()
+
+    assert _beside(root) == ["app.db", "app.db-shm", "app.db-wal"] and _read(root) == (300, 60)
+    assert not [path.name for path in root.iterdir() if path.name.startswith(".contexer-")]
+    assert "app.db" in shadow._git("ls-files").split()  # the next snapshot holds it
+    shadow.restore(before)
+    assert _read(root) == (300, 0)
+
+
+def test_a_database_that_cannot_get_its_name_back_is_kept_and_named(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _kept_in_git(tmp_path)
+    shadow = ShadowRepo(root)
+    before = shadow.snapshot()
+    _runs(root, EDITS)
+    rename = os.rename
+
+    def lost(a: Path, b: Path) -> None:
+        if b.name == "app.db":
+            raise OSError("the drive is gone")
+        rename(a, b)
+
+    monkeypatch.setattr(databases.os, "rename", lost)
+    with pytest.raises(SnapshotError, match=r"app\.db is now called \.contexer-\w+-old-app\.db") as error:
+        shadow.restore(before)
+    monkeypatch.undo()
+
+    kept = next(word for word in str(error.value).replace(",", "").split() if word.startswith(".contexer-"))
+    (root / kept).rename(root / "app.db")
+    assert _read(root) == (300, 60)
+
+
+def test_a_restore_that_replaces_the_folder_of_a_database_by_a_file(tmp_path: Path) -> None:
+    root = _shop(tmp_path)
+    (root / ".gitignore").write_text("*.db\n!app.db\n", encoding="utf-8")
+    (root / "data").write_text("a file\n", encoding="utf-8")
+    shadow = ShadowRepo(root)
+    before = shadow.snapshot()
+    (root / "data").unlink()
+    (root / "data").mkdir()
+    _runs(root / "data", "create table notes(text)")
+    made = shadow.snapshot()
+
+    shadow.restore(before)
+    assert (root / "data").read_text(encoding="utf-8") == "a file\n"
+    shadow.restore(made)
+    assert (root / "data" / "app.db").is_file()
