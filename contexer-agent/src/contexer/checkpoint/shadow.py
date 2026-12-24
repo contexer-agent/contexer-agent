@@ -30,11 +30,12 @@ import shutil
 import subprocess
 import tempfile
 import time
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 
+from contexer.checkpoint import databases
 from contexer.checkpoint.outside import inside
-from contexer.procutil import REPOSITORY_TOKENS, run_to_the_end
+from contexer.procutil import REPOSITORY_TOKENS, run_to_the_end, to_the_end
 from contexer.secretfiles import is_secret_file, is_template
 
 SHADOW_DIR = Path(".contexer") / "shadow.git"
@@ -57,7 +58,13 @@ TOOL_LEFTOVERS = (
 # A local database, and the files SQLite keeps beside it. A `-wal` holds rows that are not in the main file yet, so
 # it is as private as the database, and an older one put back beside a newer database takes rows out of it.
 DATABASES = (".db", ".sqlite", ".sqlite3")
-_LOCAL_DATA = tuple(f"*{ending}{beside}" for ending in DATABASES for beside in ("", "-wal", "-shm", "-journal"))
+_LOGS = (*databases.LOGS, "-shm")  # the last holds no rows: SQLite makes it anew
+_LOCAL_DATA = tuple(f"*{ending}{beside}" for ending in DATABASES for beside in ("", *_LOGS))
+_NO_LOGS = tuple(f":(exclude,icase,glob)**/*{ending}{log}" for ending in DATABASES for log in _LOGS)
+_FILE_MODES = ("100644", "100755")
+# Letters beyond ASCII stand in a name as they are: git writes "gr\\303\\266..." otherwise, which no file is called.
+# A name with a control character or a quote in it stays quoted.
+_AS_NAMED = ("-c", "core.quotePath=false")
 _LOG = re.compile(rf"(?:{'|'.join(map(re.escape, DATABASES))})(-wal|-shm|-journal)$", re.IGNORECASE)
 
 # Heavy or generated directories that should never be snapshotted, even in a
@@ -163,6 +170,19 @@ def unsafe_work_tree(path: str | Path) -> str | None:
     return None
 
 
+def _named_in(listed: str) -> list[str]:
+    return [line for line in listed.split("\n") if line]
+
+
+def _lone_logs(names: set[str]) -> list[str]:
+    """The logs among ``names`` whose database is not there.
+
+    Versions up to 0.11.0 recorded such logs. An older one, put back beside the database as it is now, takes out
+    the rows written since, and so does removing the one that is there.
+    """
+    return sorted(name for name in names if (log := _LOG.search(name)) and name[: log.start(1)] not in names)
+
+
 class ShadowRepo:
     """Snapshots and restores one project directory."""
 
@@ -175,10 +195,16 @@ class ShadowRepo:
     # -- public API ---------------------------------------------------------------
 
     def snapshot(self, ref: str | None = None, message: str = "contexer snapshot") -> str:
-        """Record the current files; return the snapshot's commit id."""
+        """Record the current files; return the snapshot's commit id.
+
+        A database that the project keeps in git is recorded with its log (``databases.read``): the newest rows
+        are in there, and without it the file alone can be half a transaction.
+        """
         self._ensure()
-        self._stage()
+        logs = self._stage()
+        self._index(logs)
         tree = self._git("write-tree").strip()
+        self._forget(list(logs))  # `tree` does not count them
         commit = self._git("commit-tree", tree, "-m", message).strip()
         if ref:
             self._git("update-ref", f"refs/contexer/{ref}", commit)
@@ -190,28 +216,146 @@ class ShadowRepo:
         self._stage()
         return self._git("write-tree").strip()
 
-    def restore(self, commit: str) -> None:
-        """Make the work tree match ``commit`` (ignored files and secret files are left alone)."""
+    def restore(self, commit: str) -> list[str]:
+        """Make the work tree match ``commit`` (ignored files and secret files are left alone).
+
+        A database that differs, in its file or its log, is replaced or removed together with its log
+        (``databases.put``); one that does not is not touched, because an app may be using it. Returns the databases
+        left as they are because a program has them open, where that keeps a file from being replaced (Windows).
+        """
         self._ensure()
-        wanted = self._without_lone_logs(self._without_secrets(commit))  # no secret file passes through the index
+        wanted = self._without_secrets(commit)  # no secret file passes through the index
+        lone = _lone_logs(self._names(wanted))
+        if lone:
+            wanted = self._without(wanted, lone)
+        then = self._entries(wanted)
+        links = {name for name, (mode, _) in then.items() if mode not in _FILE_MODES}
+        kept = self._own_databases(then) - links
         # Index the current state first so files created since the snapshot
         # are known to git and get removed by the reset.
-        self._stage()
-        self._git("read-tree", "-u", "--reset", wanted)
+        logs = self._stage(kept)
+        self._forget(_lone_logs(self._names()))  # git would remove it, and the rows in it
+        now = self._entries() | logs
+        kept |= self._own_databases(now) - links
+        if not kept:
+            self._git("read-tree", "-u", "--reset", wanted)
+            return []
+        theirs = [name + end for name in kept for end in ("", *_LOGS)]
+        self._forget(theirs)  # known to neither side, so git touches none of these files
+        left: list[str] = []
+        with tempfile.TemporaryDirectory(prefix="contexer-") as scratch:
+            written = self._write_out(wanted, [path for path in theirs if path in then], Path(scratch))
+            try:
+                self._git("read-tree", "-u", "--reset", self._without(wanted, theirs))
+                for name in sorted(kept):
+                    if all(now.get(name + end) == then.get(name + end) for end in ("", *databases.LOGS)):
+                        continue
+                    new = {end: written / (name + end) for end in ("", *databases.LOGS) if name + end in then}
+                    # Ctrl+C is held until it stands there: a database on its way has no name a person knows.
+                    if not to_the_end(functools.partial(databases.put, self.work_tree / name, new)):
+                        left.append(name)
+                        continue
+                    now.pop(name, None)
+                    now |= {name: then[name]} if name in then else {}
+            except OSError as exc:
+                raise SnapshotError(f"a database could not be put back: {exc}") from exc
+            finally:  # in the index whatever an ignore file says by now, or no later snapshot would hold them
+                self._index({name: now[name] for name in kept if name in now})
+        return left
 
-    def _without_lone_logs(self, commit: str) -> str:
-        """``commit``, or its tree without each log of a database that ``commit`` does not hold.
+    def open_databases(self, commit: str) -> list[str]:
+        """The databases that differ from ``commit`` and that a program has open where that keeps a file from being
+        replaced (Windows). A restore leaves them as they are, so who asks for one is told before anything is done."""
+        self._ensure()
+        self._stage(self._own_databases(self._entries(self._without_secrets(commit))))
+        now = self.snapshot()
+        held = {*self._databases(commit), *self._databases(now)}
+        return [path for path in self.changed_paths(commit, now) if path in held and databases.in_use(self.work_tree / path)]
 
-        Versions up to 0.11.0 recorded such logs. An older one, put back beside the database as it is now, takes
-        out the rows written since. A database the project keeps in git goes back together with its log.
+    def _names(self, commit: str | None = None) -> set[str]:
+        """The files in the snapshot ``commit``, or in the index."""
+        return set(self._entries(commit))
+
+    def _entries(self, commit: str | None = None) -> dict[str, tuple[str, str]]:
+        """path -> its mode and its blob, in the snapshot ``commit`` or in the index."""
+        listed = self._git(*(("ls-tree", "-r", commit) if commit else ("ls-files", "--stage")), "-z", errors="surrogateescape")
+        entries = (entry.partition("\t") for entry in listed.split("\0") if entry)
+        # "100644 blob <id>" in a snapshot, "100644 <id> 0" in the index
+        return {path: (about.split()[0], about.split()[2 if commit else 1]) for about, _, path in entries}
+
+    def _databases(self, commit: str | None = None) -> set[str]:
+        return {name for name in self._names(commit) if name.lower().endswith(DATABASES)}
+
+    def _own_databases(self, names: Iterable[str]) -> set[str]:
+        """The databases among ``names`` that Contexer reads and writes itself: a file, or one that is gone.
+
+        A link, a folder of that name and what lies behind a link are git's, as every other file is.
         """
-        held = set(self._git("ls-tree", "-r", "-z", "--name-only", commit).split("\0"))
-        lone = [name for name in held if (log := _LOG.search(name)) and name[: log.start(1)] not in held]
-        if not lone:
-            return commit
-        self._git("read-tree", commit)  # the index alone; `_stage` puts the files of today into it again
-        self._git("rm", "--cached", "--force", "--quiet", "--", *(f":(literal){name}" for name in sorted(lone)))
-        return self._git("write-tree").strip()
+        paths = {name: self.work_tree / name for name in names if name.lower().endswith(DATABASES)}
+        return {
+            name
+            for name, path in paths.items()
+            if (databases.is_plain(path) or not os.path.lexists(path)) and path.parent.resolve().is_relative_to(self.work_tree)
+        }
+
+    def _stage_databases(self, names: Iterable[str]) -> dict[str, tuple[str, str]]:
+        """Put each database into the index as it is at one moment; return the entries of the logs beside them."""
+        entries: dict[str, tuple[str, str]] = {}
+        with tempfile.TemporaryDirectory(prefix="contexer-") as scratch:
+            found: list[tuple[str, Path]] = []
+            gone: list[str] = []
+            for number, name in enumerate(sorted(names)):
+                folder = Path(scratch) / str(number)
+                folder.mkdir()
+                try:
+                    read = databases.read(self.work_tree / name, folder)
+                except TimeoutError as exc:
+                    raise SnapshotError(f"{name} could not be recorded: a program writes to it without a pause. Stop your app and try again") from exc
+                except OSError as exc:
+                    raise SnapshotError(f"{name} could not be recorded: {exc}") from exc
+                if read is None:
+                    gone.append(name)
+                    continue
+                found += [(name + end, copied) for end, copied in read.items()]
+            self._forget(gone)
+            if found:
+                given = "".join(f"{copied.as_posix()}\n" for _, copied in found)
+                blobs = self._git("hash-object", "-w", "--no-filters", "--stdin-paths", given=given).split()
+                entries = {path: (self._mode(path), blob) for (path, _), blob in zip(found, blobs, strict=True)}
+        logs = {path: entry for path, entry in entries.items() if _LOG.search(path)}
+        self._index({path: entry for path, entry in entries.items() if path not in logs})
+        return logs
+
+    def _mode(self, path: str) -> str:
+        """The mode git gives the file. A log has its database's in no way that matters, so it is a plain file."""
+        try:
+            runs = os.name != "nt" and not _LOG.search(path) and (self.work_tree / path).stat().st_mode & 0o100
+        except OSError:  # gone since it was read
+            runs = False
+        return "100755" if runs else "100644"
+
+    def _index(self, entries: dict[str, tuple[str, str]]) -> None:
+        """Put ``entries`` into the index, whatever an ignore file says. The files on disk are not read."""
+        if entries:
+            given = "".join(f"{mode} {blob}\t{path}\0" for path, (mode, blob) in entries.items())
+            self._git("update-index", "-z", "--index-info", given=given, errors="surrogateescape")
+
+    def _write_out(self, commit: str, paths: Sequence[str], folder: Path) -> Path:
+        """Write ``paths`` as ``commit`` holds them into a folder in ``folder``, and return that."""
+        written, index = folder / "files", folder / "index"
+        if paths:
+            self._git("read-tree", commit, index=index)
+            prefix = f"--prefix={written.as_posix()}/"
+            self._git("checkout-index", prefix, "-z", "--stdin", given="\0".join(paths), index=index, errors="surrogateescape")
+        return written
+
+    def _without(self, commit: str, paths: Sequence[str]) -> str:
+        """The files of ``commit`` as a tree without ``paths``. The index stays as it is."""
+        with tempfile.TemporaryDirectory(prefix="contexer-") as scratch:
+            index = Path(scratch) / "index"
+            self._git("read-tree", commit, index=index)
+            self._forget(paths, index)
+            return self._git("write-tree", index=index).strip()
 
     def resolve(self, ref: str) -> str | None:
         """The commit a snapshot ref (``<run>/<n>``) points to, if it exists."""
@@ -223,15 +367,21 @@ class ShadowRepo:
             return None
 
     def changed_paths(self, a: str, b: str) -> list[str]:
+        """The files that differ. A log is named as its database: that is what a program changed."""
         a, b = self._without_secrets(a), self._without_secrets(b)
-        out = self._git("diff", "--no-ext-diff", "--no-textconv", "--name-only", "--no-renames", a, b)
-        return [line for line in out.splitlines() if line]
+        out = self._git(*_AS_NAMED, "diff", "--no-ext-diff", "--no-textconv", "--name-only", "--no-renames", a, b)
+        paths = _named_in(out)
+        logs = {path: path[: log.start(1)] for path in paths if (log := _LOG.search(path))}
+        if not logs:
+            return paths
+        held = self._databases(a) | self._databases(b)
+        return sorted({logs.get(path, path) for path in paths if path not in logs or logs[path] in held})
 
     def created_paths(self, a: str, b: str) -> list[str]:
         """The files ``b`` holds that ``a`` did not: what was made between the two snapshots."""
         a, b = self._without_secrets(a), self._without_secrets(b)
-        out = self._git("diff", "--no-ext-diff", "--no-textconv", "--name-only", "--no-renames", "--diff-filter=A", a, b)
-        return [line for line in out.splitlines() if line]
+        out = self._git(*_AS_NAMED, "diff", "--no-ext-diff", "--no-textconv", "--name-only", "--no-renames", "--diff-filter=A", a, b, "--", ".", *_NO_LOGS)
+        return _named_in(out)
 
     def read_file(self, commit: str, path: str, max_bytes: int = 1_000_000) -> str | None:
         """The text of ``path`` as snapshot ``commit`` recorded it; None when it was not a file there, or is larger.
@@ -253,7 +403,7 @@ class ShadowRepo:
     def diff(self, a: str, b: str, max_chars: int | None = 200_000) -> str:
         """The change from ``a`` to ``b``, cut by ``cut_diff``. ``None`` is all of it as git gives it, unmasked: for code to read, never to show."""
         a, b = self._without_secrets(a), self._without_secrets(b)
-        text = self._git("diff", "--no-ext-diff", "--no-textconv", "--no-color", "--stat", "--patch", a, b)
+        text = self._git("diff", "--no-ext-diff", "--no-textconv", "--no-color", "--stat", "--patch", a, b, "--", ".", *_NO_LOGS)
         return text if max_chars is None else cut_diff(text, max_chars)
 
     def run_refs(self, run: str) -> list[str]:
@@ -388,18 +538,27 @@ class ShadowRepo:
             return None
         return proc.stdout if proc.returncode == 0 else None
 
-    def _stage(self) -> None:
+    def _stage(self, also: Iterable[str] = ()) -> dict[str, tuple[str, str]]:
         """Put the files as they are now into the index, except what is left out.
 
         A secret file (``secretfiles.is_secret_file``) is left out by its path, whatever an ignore file says and
         whether or not the person's own git has it. One an earlier version recorded is forgotten, not deleted.
+        A database is not read by git, which fails on a file that changes meanwhile and takes its log at another
+        moment (``_stage_databases``). ``also``: databases an earlier snapshot holds, though they are ignored now.
+        Returns the entries of the logs beside the databases, which are in no index but a snapshot's own.
         """
         self._freeze_ignored()
         self._forget(self._secret_paths("--cached"))
         # Listed after that: where case does not count, git names `.npmrc` only once the `.NPMRC` it knew is forgotten.
         secret = self._secret_paths("--cached", "--others", "--exclude-standard")
         self._forget(secret)
-        self._git_on(["add", "--all"], [".", *(f":(exclude,literal){path}" for path in secret)])
+        known = self._names()
+        self._forget([name for name in known if (log := _LOG.search(name)) and name[: log.start(1)] in known])  # left by a snapshot that was cut off
+        listed = self._git("ls-files", "--cached", "--others", "--exclude-standard", "-z", errors="surrogateescape").split("\0")
+        held = {name for name in self._own_databases({*listed, *also}) if (self.work_tree / name).is_file()} - set(secret)
+        apart = {*held, *(name + log for name in held for log in _LOGS)} & set(listed)  # git refuses to be told of one it ignores
+        self._git_on(["add", "--all"], [".", *(f":(exclude,literal){path}" for path in (*secret, *sorted(apart)))])
+        return self._stage_databases(held | self._own_databases(self._entries()))
 
     def _secret_paths(self, *which: str) -> list[str]:
         """The files that hold secrets among those `git ls-files` names with ``which``."""
@@ -430,11 +589,7 @@ class ShadowRepo:
             secret = list(self._secrets_in(commit))
             clean = commit
             if secret:
-                with tempfile.TemporaryDirectory(prefix="contexer-") as scratch:
-                    index = Path(scratch) / "index"
-                    self._git("read-tree", commit, index=index)
-                    self._forget(secret, index)
-                    clean = self._git("write-tree", index=index).strip()
+                clean = self._without(commit, secret)
             self._clean[commit] = clean
         return self._clean[commit]
 

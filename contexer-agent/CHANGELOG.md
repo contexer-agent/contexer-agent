@@ -184,6 +184,16 @@ before you approve (#350, #351, #371). That is the work for the next version.
   rows written since were gone (350 became 50 in a test) and the restore said that it had worked. On Windows, with
   the app running, the restore failed. The `-wal`, `-shm` and `-journal` files are left out now, and one that a
   snapshot of an earlier version holds without its database is not put back.
+- **A restore no longer damages a SQLite database that the project keeps in git (#388).** With `!seed.db` in a
+  `.gitignore`, a snapshot holds `seed.db`. When the `.gitignore` named the `-wal` file too (`*.db*`), the older
+  database was put back beside a newer log, and SQLite read "database disk image is malformed". A snapshot now
+  records such a database with its log, both as they are at one moment, also while the app writes to it, and a
+  restore replaces or removes both. One that is as it was is not touched, because an app may be using it. On
+  Windows nobody can replace a database that a program has open: `contexer restore` then changes nothing and says
+  so (it ended in an error before, half way), and a run that goes back to an earlier attempt leaves that database
+  and puts back the rest. When an app writes for five seconds without a pause, the snapshot is refused and says why.
+- **A changed file whose name has letters beyond ASCII is named as it is called.** git gave `größe.txt` as
+  `"gr\303\266\303\237e.txt"`, and the hand-over then failed because no file has that name.
 - The merge gate and the issue workflow keep the browser they cache apart by processor, so a runner is not handed
   one saved on a machine with another processor (ARM or x64), with which no check can run.
 - **The contract of a run that was stopped is no longer an earlier promise (#319).** `contexer run --yes` approves
