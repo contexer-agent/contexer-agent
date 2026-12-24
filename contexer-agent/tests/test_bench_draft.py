@@ -156,7 +156,9 @@ def test_a_replay_that_never_got_to_the_check_says_nothing_about_it() -> None:
 
 
 def _criterion(cid: str, runs: bool = True, description: str = "") -> AcceptanceCriterion:
-    return AcceptanceCriterion(id=cid, description=description or cid, verification_method="interactive_test", check=_check(VISIBLE) if runs else None)
+    # A check of its own: two criteria with one check are taken for checks that observe nothing.
+    check = _check({"kind": "visible", "target": {"text": f"Buy {cid}"}}) if runs else None
+    return AcceptanceCriterion(id=cid, description=description or cid, verification_method="interactive_test", check=check)
 
 
 def _contract(*criteria: AcceptanceCriterion, **fields: Any) -> Contract:
