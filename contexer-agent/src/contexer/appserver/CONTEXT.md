@@ -39,6 +39,8 @@ Gets the target app running for a verification, and puts its data back. Group: P
   that names it (`ServiceStartError`), never an app started without it. Its folder is inside the project.
 - A restart in a run is `RunningApp.restart`: stop the app, install when due beside the services (its scripts may need
   one), then services and app again: they all ran old code (#341). A failed install is tried again with all stopped.
+- A service that outlives its command (a container) is kept at a restart and said to be; the app is not. Nothing is
+  ended by its port, and a port held at the first start is refused.
 - An error that is `quick` (a process ended, a port was held) may be tried again; a wait that ran out is not.
 - A wait calls `procutil.leave_if_stopping`: Ctrl+C reaches a run only through it while the wait holds the loop.
 - A reset must leave the `[auth]` account in place.
@@ -46,4 +48,5 @@ Gets the target app running for a verification, and puts its data back. Group: P
 ## Tests
 
 `tests/test_devserver.py`, `tests/test_devserver_address.py`, `tests/test_reset.py`, `tests/test_named_data.py`,
-`tests/test_posix_orphans.py`, `tests/test_app_services.py`, `tests/test_stale_server.py`. Reference: `docs/architecture.md` (starting the app).
+`tests/test_posix_orphans.py`, `tests/test_app_services.py`, `tests/test_stale_server.py`,
+`tests/test_outlived_service.py`. Reference: `docs/architecture.md`.

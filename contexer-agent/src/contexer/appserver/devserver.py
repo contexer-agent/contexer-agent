@@ -65,6 +65,8 @@ _ERROR_IS_AN_ANSWER = 15.0
 _READY_STATUSES = set(range(200, 400)) | {400, 401, 402, 403}
 _LOG_LINES = 400
 _INSTALL_TIMEOUT = 900.0
+# How long a port may stay taken once the process that had it was stopped.
+_FREED_WITHIN = 5.0
 
 
 def port_in_use(port: int) -> bool:
@@ -75,6 +77,17 @@ def port_in_use(port: int) -> bool:
                 return True
         except OSError:
             continue
+    return False
+
+
+def still_held(port: int, while_waiting: Callable[[], None] = leave_if_stopping) -> bool:
+    """Whether something answers on ``port`` for longer than a process that was just stopped may hold it."""
+    deadline = time.monotonic() + _FREED_WITHIN
+    while port_in_use(port):
+        while_waiting()
+        if time.monotonic() > deadline:
+            return True
+        time.sleep(0.25)
     return False
 
 
@@ -124,17 +137,17 @@ class DevServer:
         self._open_log()
         if self.plan.install_argv and not (self.plan.cwd / "node_modules").is_dir():
             self._install()
-        # Something already answering on the port would be taken for the app, and every check would run against it.
-        deadline = time.monotonic() + 5  # a server just stopped may hold the port for a moment
-        while port_in_use(self.plan.port):
-            leave_if_stopping()
-            if time.monotonic() > deadline:
-                raise DevServerError(
-                    f"port {self.plan.port} is already in use, so `{self.plan.display}` cannot start there. Stop what is "
-                    "running on it (your own dev server?), or pass --url to check an app you already run.",
-                    quick=True,
-                )
-            time.sleep(0.25)
+        # Something already answering on the port would be taken for the app, and every check would run against it. At a
+        # restart too: what an earlier start left there (a container goes on without its client) has the old code.
+        if still_held(self.plan.port):
+            held = f"port {self.plan.port} is already in use, so `{self.plan.display}` cannot start there"
+            raise DevServerError(
+                f"{held}. Stop what is running on it (your own dev server?), or pass --url to check an app you already run."
+                if self.url is None
+                else f"{held} again: it was stopped, and something still answers, which may run code from before the change. "
+                "Stop what is running on it, and start the app with a command that ends what it started.",
+                quick=True,
+            )
         self.on_status(f"Starting `{self.plan.display}` on port {self.plan.port}")
         self._spawn()
         self.url = self._wait_until_ready()

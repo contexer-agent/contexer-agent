@@ -157,7 +157,11 @@
   a question. A restart that fails at once (a process that ended, a port still held) is tried once more; then it is
   the attempt's result, as for an app that does not start. It costs one start of the app for each attempt that
   changed files. Data a service holds only in memory is gone after it: seed it in `[app] reset` or when the service
-  starts. An app at `--url` and a static site are left alone. Every other restart in a run covers the services too;
+  starts. A service can outlive its command: ending `docker compose up db` leaves the container on its port. When a
+  service that was ready earlier in the run is found there at a restart, the run goes on with it, says so once, and
+  the result says that it may run code from before the change; the end of the run names what still runs and its port.
+  Contexer ends no program by its port, and at the first start a port that is taken is refused as before.
+  An app at `--url` and a static site are left alone. Every other restart in a run covers the services too;
   before, a worker kept running old code. The first sign-in of a replay on a dev server has the same longer waits as
   its checks. When `package.json` or a lockfile changed, the app is stopped and the install runs beside the
   services, since a `postinstall` may need one (a migration of the database); then the services and the app start
@@ -172,9 +176,12 @@
 - **No attempt is judged on an app that a failed restart left without an answer.** When a restart before a replay
   timed out, its server was still running, so the next attempt took it for the app if its turn changed no file, and
   every check failed on it. The app is now started again first.
-- **A repair prompt no longer tells the coding agent to stop your server.** When the port the app or a service needs
-  is taken, the error asks you to stop what is running on it. The coding agent was sent the same words. It is now
-  told that the program there is not part of its task and must not be stopped.
+- **A port that is taken ends the run instead of buying repair turns.** When the port the app or a service needs is
+  taken, the error asks you to stop what is running on it. The coding agent was sent the same words, once for each
+  turn left, and then the change was put back. No change of the code frees a port, so the run now ends as "needs
+  human" with that reason: before the first turn when it is known by then, else after the attempt that met it, whose
+  files stay in place. `contexer verify --contract ID` checks them once the port is free. That includes an app whose
+  own command leaves it running, such as `docker compose up web`: checks on it would prove the old code.
 - **A fix made only in `.env`, a local database or `node_modules` is not called flaky.** The check failed, the next
   turn changed no file a snapshot holds, and the check passed: that was reported as "flaky, not fixed", and failed
   the run under `flaky = "fail"`. Each attempt in `run.json` now lists such changes in `outside_changes`.

@@ -53,6 +53,7 @@ from contexer.controller.prompts import (
     go_on_prompt,
     implement_prompt,
     masked_for_agent,
+    port_held,
     repair_prompt,
     restated_prompt,
     stopped_commands_note,
@@ -134,12 +135,15 @@ from contexer.graph.facts import (
     could_not_sign_in,
     doubted_check,
     escalation_due,
+    kept_services_line,
     kept_words,
     never_seen,
     no_baseline_line,
     no_baseline_why,
     no_check_ran,
     only_not_checked,
+    port_taken,
+    port_taken_line,
     repeated_line,
     retry_after,
     same_failure_line,
@@ -502,6 +506,13 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             cannot_start = await _before_spending_problem(ctx)
             if cannot_start:
                 return {"terminal": "needs_human", "reason": cannot_start}
+        elif ctx.app is not None and port_held(ctx.app.problem):
+            # The last restart (for a replay, or after files were put back) found a port taken. What the next turn
+            # changes could not be checked, so the app is tried once more before that turn is paid for.
+            error = _start_app(ctx, []) or ""
+            if port_held(error):
+                why = f"what it changes could not be checked, because the app does not start: {error.splitlines()[0]}"
+                return {"terminal": "needs_human", "reason": f"Stopped after attempt {state.get('n', 0)}, with no further coding turn: {why}"}
         cost = state.get("cost_usd", 0.0)
         remaining = None
         if ctx.settings.budget_usd is not None:
@@ -799,13 +810,19 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 _flaky_on_the_same_files(ctx, state, result)
         else:
             session = VerificationSession(ctx.project, folder, config=ctx.config())
-            decision = GateDecision(outcome="error", reasons=[f"App did not start: {error}"])
+            taken = port_taken_line(error or "", _contract(ctx).id)
+            decision = (
+                GateDecision(outcome="needs_action", reasons=[taken])  # nothing is known of the change: `score` ends the run
+                if taken
+                else GateDecision(outcome="error", reasons=[f"App did not start: {error}"])
+            )
             result = session.result(ctx.app, [], decision, error=error)
             if not result.server_log_tail and error:
                 result.server_log_tail = error
         ctx.save_result(n, result)
         attempts = _attempts(state)
         attempts[-1].result_dir = str(folder.path)
+        attempts[-1].kept_services = ctx.app.kept_services if ctx.app is not None else []
         return {"attempts": _dump(attempts)}
 
     # -- score: is it done, is it the best so far, is it worse ---------------------------------
@@ -831,6 +848,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         )
         attempt.score = score(result, contract.id)
         attempt.could_not_sign_in = bool(result.sign_in_failed)
+        if ctx.app is not None:
+            attempt.kept_services = ctx.app.kept_services  # again: a replay the Diagnoser asked for restarted them
         sigs = signatures(result)
         attempt.signatures = sorted(sigs)
         ctx.event(
@@ -930,6 +949,10 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             # Contexer's own sign-in failed on a change that did not touch it: nothing for a coding agent to fix (#286).
             ctx.event("strategy", no_sign_in)
             updates.update(terminal="needs_human", reason=no_sign_in)
+        elif taken := port_taken(result):
+            # A port the app or a service needs is taken, by a program no coding turn may stop.
+            ctx.event("strategy", taken)
+            updates.update(terminal="needs_human", reason=taken)
         elif usable and (doubt := only_doubted((ctx.result(best) if reverted_from is not None else None) or result)):
             # Every failure left is one a comparison of the checks' steps doubts: no coding turn is spent on a
             # check no correct page can pass, and no lead about it is asked for (#250, #312). Code, not a model.
@@ -1375,6 +1398,12 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             caveats.append(outside)
         elif outside:
             reason = f"{reason} {outside}".strip()
+        # A service that outlived its command ran as it was: a pass, or a failure, may be about its old code.
+        kept = kept_services_line(attempts, best) if terminal != "tampered" else ""
+        if kept and terminal == "succeeded":
+            caveats.append(kept)
+        elif kept:
+            reason = f"{reason} {kept}".strip()
         # What code and the coding agent doubted, beside the result and on a success too (#250, #312). Lines to
         # read: the verdict above was made without them, and stays.
         doubted = state.get("doubted") or {}
@@ -1600,6 +1629,7 @@ def _start_app(ctx: RunContext, changed: list[str]) -> str | None:
                     repo_context=ctx.repo,
                     log_path=ctx.run.server_log,
                     on_status=lambda m: ctx.event("app", m),
+                    started=ctx.services_started,
                 )
             )
         else:
@@ -1697,8 +1727,18 @@ def _no_check_tests_the_goal(ctx: RunContext, parts: list[str], state: LoopState
 
 
 async def _before_spending_problem(ctx: RunContext) -> str | None:
-    """Why the run cannot check anything whatever the coding agent does, or None: a service, the sign-in, then the reset."""
-    return _service_problem(ctx) or _routes_problem(ctx) or await _sign_in_problem(ctx) or await _reset_problem(ctx)
+    """Why the run cannot check anything whatever the coding agent does, or None: a service, the sign-in, the reset, the port."""
+    return _service_problem(ctx) or _routes_problem(ctx) or await _sign_in_problem(ctx) or await _reset_problem(ctx) or _port_problem(ctx)
+
+
+def _port_problem(ctx: RunContext) -> str | None:
+    """Why the app could not start, when that is a port that is taken, or None. No first turn makes an app that starts there.
+
+    Only what an earlier start of this run found (for the baseline, the sign-in, the reset): nothing is started here.
+    """
+    if ctx.app is not None or not port_held(ctx.app_error):
+        return None
+    return f"The app did not start: {ctx.app_error.rstrip('.')}. Nothing was built and nothing was spent on the coding agent."
 
 
 async def _reset_problem(ctx: RunContext) -> str | None:
