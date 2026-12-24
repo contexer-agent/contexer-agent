@@ -690,6 +690,16 @@ for no repair, and one that fails by itself, or again with the others, is a
 failure as before. And a check that failed in one attempt and passes in the
 next, after a coding turn that changed no file, is flaky, not fixed.
 
+A check of the goal itself that failed while the app's server answered 5xx
+or stalled is replayed once more too, before a repair is asked for. The dev
+server is restarted first, unless every one of those requests was answered and
+only late, or it was already restarted for this attempt's earlier checks. What the check shows then is
+its result, and what the coding agent is told; the old failure stays only if
+the new replay stopped at an earlier step or was rate limited. A check that
+passes then, alone and with every check again, is flaky and asks for no
+repair. An app that really answers 500 costs one restart and one replay of
+that check for each attempt.
+
 Each attempt is proven on an app that was started on its files. When files
 changed since the app started, `contexer run` says "Restarting the app on
 the changed files" and restarts the dev server once before it replays the

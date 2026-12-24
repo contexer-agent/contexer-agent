@@ -28,7 +28,7 @@ Call `submit` with these, in this order:
 - `instruction`: what the coding agent should do, concretely. The smallest change that makes the failing checks pass.
 - `keep_working`: behaviour next to the change that the fix could break and must not.
 
-When you did not find the cause in the code, say so with `found` and nowhere else: set it to `not_in_code` or `unknown`, leave `cause`, `instruction` and `keep_working` empty, quote in `evidence` the lines you read that look right, and list in `files` the files you read. A cause or an instruction handed in with either of those is dropped. After `not_in_code` a program restarts the app and replays the failing checks before anyone is asked to change the code, so do not ask a coding agent to restart anything.
+When you did not find the cause in the code, say so with `found` and nowhere else: set it to `not_in_code` or `unknown`, leave `cause`, `instruction` and `keep_working` empty, quote in `evidence` the lines you read that look right, and list in `files` the files you read. A cause or an instruction handed in with either of those is dropped. After `not_in_code` a program replays the failing checks on an app that was started for them before anyone is asked to change the code, so do not ask a coding agent to restart anything.
 
 Checks listed under "Set aside by a rule" are not yours: a program found that no correct page may pass them, and a person decides. Write no cause and no instruction about them; a lead that names one is not passed on.
 

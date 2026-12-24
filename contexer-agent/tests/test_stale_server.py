@@ -802,7 +802,7 @@ def test_every_restart_of_a_run_covers_the_services(tmp_path: Path) -> None:
         assert log == ["stop app", "stop worker", "install app", "start worker", "restart app"] and not app.needs_install
     restarts: list[Any] = [
         lambda: nodes._restart_after_server_error(app, server_log, 0, _said.append),
-        lambda: nodes._restart_before_replay(app, _said.append),
+        lambda: nodes._restart_before_replay(ctx, app),
     ]
     for restart in restarts:
         log.clear()

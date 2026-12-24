@@ -1384,7 +1384,8 @@ once: while the earlier contracts have not been replayed, or the project's
 own commands have not been run (`baseline_commands` is not in the state).
 After that `plan` leads to `coder_turn`. Checks approved again after work began go from `approve` straight to
 `coder_turn`. `diagnose` leads to `score` and not to `coder_turn` when the failing checks
-passed on the replay it makes for a cause that is not in the code (`replay_passed` in the state).
+passed on the replay it makes for a cause that is not in the code, or could only not be checked (`replay_passed`
+in the state).
 
 | Node | Does | Asks a model |
 | --- | --- | --- |
@@ -1400,7 +1401,7 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
 | `review` | Reads the diff of an attempt that passed: a scan, the project's own commands, the Reviewer. May ask for one repair. A model's note cannot fail the run; a browser check drafted from one, replayed and refuted, ends it as `needs_human` | The Reviewer, the Prover, the Referee and the Checker, when a model is configured |
 | `triage` | Chooses the next move among the legal ones | Triage, when a model is configured; otherwise the 0.4 rules |
 | `ask_user` | Waits for a person's answer to Triage's question | No |
-| `diagnose` | Writes the repair prompt from the browser's evidence; adds the Diagnoser's brief as a marked lead. When the brief says the cause is not in the code, restarts the app and replays the failing checks first: if they pass, it leads back to `score` and no coding turn is spent | The Diagnoser, when a model is configured |
+| `diagnose` | Writes the repair prompt from the browser's evidence; adds the Diagnoser's brief as a marked lead. When the brief says the cause is not in the code, replays the failing checks first, unless a failing server had them replayed already: if they pass, it leads back to `score` and no coding turn is spent | The Diagnoser, when a model is configured |
 | `finalize` | Restores the best attempt, writes the evidence, settles the outcome | No |
 
 - **State and context.** `state.py: LoopState` is plain data (ids, attempts,
@@ -2921,17 +2922,41 @@ flowchart LR
   checks do: that page is compiled then too. A flaky check stays flaky: no failure is a
   reason for this restart. The cost is one start of the app for each attempt that changed
   files.
+  **A server that failed while a check ran** (`graph/nodes.py: _replay_after_server_trouble`,
+  #353). In the `test` node, before anything is scored and before any model reads the
+  failure, the goal's own checks that failed with `server_trouble` are replayed once.
+  The app is restarted first although it may be new for the attempt: a 5xx, a request
+  with no answer or a dropped connection says the process may be what is broken. It is
+  not restarted when every line of trouble is a late answer (`network.py: answered_late`:
+  a new process is cold and as late), when the earlier checks' replay just restarted it,
+  or when Contexer did not start it. It is the restart that changed files get
+  (`_restart`): tried once more when it failed at once, and an app that answers 502, 503
+  or 504 after it is still starting and is waited for. One that fails replays nothing and
+  leaves the evidence there was. `_replay_again` then puts what the browser saw last into the
+  attempt's result, before the score, the signatures, Triage, the Diagnoser and the
+  prompt read it, with the server log from after the restart. `_later_failure` keeps the
+  old failure only when it got further, and a replay the app limited replaces nothing.
+  A check that passes is not passed yet: when nothing else fails every check is replayed
+  in order, and only one that passes there too counts, as flaky. When another check
+  fails, a turn is due anyway: the check stays failed and says it passed alone. Another
+  check that fails in the replay of them all is a failure of the attempt. State
+  `server_replay` holds the attempt and the sentence for the prompt; with it set the
+  Diagnoser's `not_in_code` starts no second replay.
   **A cause that is not in the code** (`graph/nodes.py: _replay_after_restart`). One
   real diagnosis read the route, the query and the page, found nothing wrong, and was
   right: the dev server had answered 500. The run printed that as a likely cause and
   paid for a coding turn that changed no file. On `not_in_code` the `diagnose` node
-  restarts the app (only what Contexer started) and replays the failing
-  checks once, alone and then with every check in order, with no second try, as the
-  `test` node does for an earlier contract's check. When each passes both times and
-  the gate, deciding again, says pass, the verdicts are kept as flaky, the node leads
-  back to `score`, and no coding turn is spent. Otherwise the attempt's result is left
-  as it was and the repair prompt says what the replay showed. The brief only asks for
-  the replay: once for an attempt, not after a revert, and what the checks do decides.
+  replays the failing checks once, alone and then with every check in order, with no
+  second try (`_replay_again`, as above). The app is restarted first only when it is
+  older than the attempt (`RunContext.app_is_new`): one that was started for it and
+  answered every request would show the same again (#353). When each passes both times
+  and the gate, deciding again, says pass, the verdicts are kept as flaky, the node leads
+  back to `score`, and no coding turn is spent. Otherwise what the replay showed is in
+  the attempt's result, its counts and its signatures, and the repair prompt, written
+  after it, holds that and not what it replaced. When a check now fails for another
+  reason than the one the Diagnoser read about, its reading is dropped and no second one
+  is paid for. The brief only asks for the replay: once for an attempt, not after a
+  revert, and what the checks do decides.
   **A check no page can pass** (`found: check`, #250). On a live run the checks could
   not pass (a count of a text also counted a button whose label contains it), and the
   Diagnoser, with no way to say so, named a cause in the code twice; the coding agent

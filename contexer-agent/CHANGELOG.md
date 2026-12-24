@@ -36,6 +36,23 @@
 - **Ctrl+C while a run waits for the app or a service to start ends that wait.** Before, the run stopped only when
   the wait was over, which can take all of `ready_timeout`. An install that is running is still waited for. A
   further press says that the run is still stopping, and no longer that it is putting the project back already.
+- **A repair is asked for what is wrong now, not for a server that stalled (#353).** Seen live: a check failed an
+  expectation on its first replay; on its second the dev server stalled for 20.9 s, answered 503, and a click timed
+  out. Only the second was kept. The coding agent was sent the timeout and the 503, added a retry of every request to
+  a file the goal has nothing to do with, and learned the real reason one attempt and 13 minutes later. Now:
+  - When both replays of a check fail for different reasons, the result is the one that got further, and the other is
+    said beside it: in the terminal, `report.html`, `--json`, the pull request and the repair prompt.
+  - A check of the goal that failed while the app's server answered 5xx or stalled is replayed once on a restarted app
+    before a repair, whatever a model says of it. An app that really answers 500 costs one restart and one replay of
+    that check for each attempt.
+  - What a check shows after such a replay replaces what it showed before: in the attempt's result, its score, what
+    Triage and the Diagnoser read, and the prompt. Before, the prompt held the old evidence and said the check "still
+    fails".
+  - When the Diagnoser finds no cause in the code, the app is restarted for its replay only if it is older than the
+    attempt.
+  - A check result has three new fields. `server_trouble` lists requests to the app that failed, were never answered or
+    were answered too late for a click, with the seconds; `writes` lists what the check sent and the status; and
+    `other_replay` says how the other replay ended. They fail nothing by themselves and hold no query and no body.
 
 ## 0.11.0 — 2026-12-22
 

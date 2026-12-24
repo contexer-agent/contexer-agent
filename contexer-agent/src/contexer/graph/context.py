@@ -138,6 +138,9 @@ class RunContext:
     app_error: str = ""
     # Why a service of `[[app.services]]` did not get ready when the app was last started; '' when all did.
     service_error: str = ""
+    # The app was started, or started again, when it was last looked at (nodes.py: _start_app) or before a replay
+    # since: no other attempt was replayed on it. A cause outside the code is then not cured by one more restart (#353).
+    app_is_new: bool = False
     outcome: RunOutcome | None = None
     # The state as the last finished node left it; what a stopped run is reported from.
     mirror: dict[str, Any] = field(default_factory=dict)

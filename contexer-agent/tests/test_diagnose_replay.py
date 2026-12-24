@@ -17,11 +17,13 @@ Which replays of one check fail is scripted in the runner.
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from contexer.appserver import RunningApp
+from contexer.appserver.devserver import DevServerError
 from contexer.controller import RunOutcome, RunSettings
 from contexer.gate.models import RunResult
 from contexer.graph import GraphController, nodes
@@ -179,29 +181,36 @@ async def test_a_cause_in_the_code_or_an_unknown_one_starts_no_replay(project: P
 
 
 class _Server:
-    def __init__(self, fails: bool = False) -> None:
+    def __init__(self, fails: int = 0, quick: bool = False) -> None:
         self.restarts = 0
         self.fails = fails
+        self.quick = quick
 
-    def restart(self, install: bool = False) -> str:
+    def restart(self) -> str:
         self.restarts += 1
-        if self.fails:
-            raise RuntimeError("port 5173 is taken")
+        if self.restarts <= self.fails:
+            raise DevServerError("port 5173 is taken", quick=self.quick)
         return "http://127.0.0.1:5999"
 
 
 def test_only_a_server_contexer_started_is_restarted_and_a_failed_restart_means_no_replay() -> None:
     said: list[str] = []
-    server = _Server()
-    app = RunningApp(url="http://127.0.0.1:5173", kind="dev", server=server)  # type: ignore[arg-type]
+    ctx: Any = SimpleNamespace(event=lambda _kind, message: said.append(message))
+    server: Any = _Server()
+    app = RunningApp(url="http://127.0.0.1:5173", kind="dev", server=server)
 
-    assert nodes._restart_before_replay(app, said.append) is True
-    assert server.restarts == 1 and app.url == "http://127.0.0.1:5999" and not said
+    assert nodes._restart_before_replay(ctx, app) is True
+    assert server.restarts == 1 and app.url == "http://127.0.0.1:5999" and len(said) == 1
+    said.clear()
     # A static site and an app at --url are someone else's to restart: the checks are replayed on it as it runs.
-    assert nodes._restart_before_replay(RunningApp(url="x", kind="static"), said.append) is False and not said
+    assert nodes._restart_before_replay(ctx, RunningApp(url="x", kind="static")) is False and not said
     # A server that does not come back is not replayed on: the next attempt starts it and says why it could not.
-    assert nodes._restart_before_replay(RunningApp(url="x", kind="dev", server=_Server(fails=True)), said.append) is None  # type: ignore[arg-type]
-    assert said and "port 5173 is taken" in said[0]
+    gone: Any = _Server(fails=1)
+    assert nodes._restart_before_replay(ctx, RunningApp(url="x", kind="dev", server=gone)) is None
+    assert gone.restarts == 1 and "port 5173 is taken" in said[-1]  # a wait that ran out would run out again
+    # One that failed at once, on a port the old process still held, is tried once more, as every restart of a run is.
+    held: Any = _Server(fails=1, quick=True)
+    assert nodes._restart_before_replay(ctx, RunningApp(url="x", kind="dev", server=held)) is True and held.restarts == 2
 
 
 # -- the edge, and what the nodes read from a result ------------------------------------------------------------
