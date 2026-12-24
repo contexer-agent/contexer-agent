@@ -51,7 +51,7 @@ from contexer.cli.term import escape
 from contexer.config.project import ProjectConfigError, load_project_config, load_project_env
 from contexer.contract import Contract, ContractStore
 from contexer.contract.models import INSTEAD_OF_A_RUN, unchecked_line, unobservable_line
-from contexer.contract.reading import NOBODY_ASKED, Narrowed, sentence
+from contexer.contract.reading import Narrowed, sentence
 from contexer.controller import RunOutcome, RunSettings
 from contexer.crew.budget import unenforceable
 from contexer.crew.context_sources import ContextSource, issue_source
@@ -747,7 +747,7 @@ def _result_headline(outcome: RunOutcome, handoff: Handoff | None, error: str | 
     # Under "Done": what the run does not know (the project's tests did not finish, the coding turn was stopped).
     # In the two-job flow they come from the build job's hand-over, which the coding agent can write: shown inert.
     unknown = " ".join(f"⚠️ {_md(line)}" for line in outcome.caveats) if outcome.terminal == "succeeded" else ""
-    left_open = " ".join(f"⚠️ {_md(reading.also_means())} {NOBODY_ASKED}" for reading in outcome.narrowed)
+    left_open = " ".join(f"⚠️ {_md(reading.also_means())} {reading.nobody()}" for reading in outcome.narrowed)
     covers = " ".join(f"ℹ️ Covers: {_md(reading.without())}" for reading in outcome.approved_readings)
     footer = "\n\n".join(part for part in (left_open, covers, unknown, link, handoff.note.strip() if handoff and handoff.note else "", _run_link()) if part)
     return headline, footer

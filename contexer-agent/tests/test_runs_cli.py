@@ -38,6 +38,28 @@ def test_lists_newest_first_with_outcomes(tmp_path: Path) -> None:
     assert len(lines) == 2
 
 
+def test_a_run_whose_checks_passed_for_one_reading_is_not_listed_as_succeeded_alone(tmp_path: Path) -> None:
+    """The last screen said "Checks passed for a model's reading of the goal"; the list a day later said "succeeded" (#371)."""
+    runs = tmp_path / ".contexer" / "runs"
+    reading = {"question": "All five values, or only the amount?", "taken": "Only the amount", "left_out": "All five values"}
+    ended = {"terminal": "succeeded", "agent": "claude-code", "contract_id": "loan", "attempts": [{}]}
+    _write(runs / "20261220-100000-aaaa" / "run.json", {**ended, "narrowed": [reading]})
+    _write(runs / "20261220-110000-bbbb" / "run.json", {**ended, "read_first": ['The text "Save" was taken out of app.tsx']})
+    _write(runs / "20261220-120000-cccc" / "run.json", ended)
+    _write(runs / "20261220-130000-dddd" / "run.json", {**ended, "terminal": "failed_checks", "narrowed": [reading]})
+    _write(runs / "20261220-140000-eeee" / "run.json", {**ended, "narrowed": "not a list of readings"})  # a file in the project
+
+    result = CliRunner().invoke(app, ["runs", "--dir", str(tmp_path)], env={"COLUMNS": "200"})
+    assert result.exit_code == 0, result.output
+    out = " ".join(re.sub(r"\x1b\[[0-9;]*m", "", result.output).split())
+    assert out.count("Checks passed for a model's reading of the goal: Only the amount") == 1
+    assert 'Checks passed · read 1 thing before merging: The text "Save" was taken out of app.tsx' in out
+
+    rows = json.loads(CliRunner().invoke(app, ["runs", "--json", "--dir", str(tmp_path)]).output)
+    assert [row["outcome"] for row in reversed(rows)] == ["succeeded", "succeeded", "succeeded", "failed_checks", "succeeded"]
+    assert [bool(row["first_line"]) for row in reversed(rows)] == [True, True, False, False, False]
+
+
 def test_no_runs_says_how_to_start(tmp_path: Path) -> None:
     result = CliRunner().invoke(app, ["runs", "--dir", str(tmp_path)])
     assert result.exit_code == 0

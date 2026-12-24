@@ -191,7 +191,7 @@ def test_the_body_links_the_workflow_run_in_actions(monkeypatch) -> None:
 
 
 def test_long_goals_are_cut_at_a_word_boundary() -> None:
-    from contexer.crew.to_read import shorten
+    from contexer.oneline import shorten
 
     goal = "Users can add, complete and delete tasks, and the remaining count stays correct"
     subject = shorten(goal, 72)

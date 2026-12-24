@@ -12,13 +12,19 @@
   Enter takes the smaller reading as your choice. Wherever checks are approved (a run, `contexer contract approve`,
   an issue) the reading stands beside them, "covers: ..." and "does not cover: ...", and a person who approves them
   settles it: the result then has one calm row, `Covers`. A later draft that does not mention a reading keeps it;
-  one that says your correction settled it is shown once before you approve. With `--yes` or without a terminal
-  nobody is asked. The first line of a run whose checks passed is then "Checks passed for a model's reading of the
-  goal: ..." instead of "Succeeded", with the other reading under it, and its pull request is a draft that says why,
-  until a person approves the contract. The report, the pull request, the issue comment, the MCP status and the last
-  `--json` event (`narrowed`, `approved_readings`, `assumed`) say the same. A choice between two readings that the
+  one that says your correction settled it is a model's word, shown beside the checks and open until you approve.
+  With `--yes` or without a terminal nobody is asked. The first line of a run whose checks passed is then "Checks
+  passed for a model's reading of the goal: ..." instead of "Succeeded", with the other reading under it, and its
+  pull request is a draft that says why, until a person approves the contract. The report, the pull request, the
+  issue comment, the MCP status and the last `--json` event (`narrowed`, `approved_readings`, `assumed`) say the same,
+  and so do `contexer runs` (`first_line` in its `--json`) and `contexer runs show`. `contexer verify`,
+  `contexer_verify` and the stop hook add one line to a pass. A choice between two readings that the
   model did not mark is written out in the `Assumed` row. The Reviewer is given what was assumed and says which part
   of the goal the change does not do. Exit codes are unchanged, and a run in which nothing was assumed ends as before.
+
+  **A yes at `contexer run --resume RUN --pr` is your approval (#371)** when only `--yes` had approved the checks: it is
+  written into the contract, where the resume used to go on as if nobody had read them. Checks edited at that question
+  are put back and the run is not continued; `--correct` changes what done means.
 
   **If a merge gate is pinned to an older version** (`uses: contexer-agent/contexer-agent@v0.11.1`, or an older
   `contexer-agent` in the job): it refuses a contract that holds the new key `narrowed`, as it does any key it does
@@ -26,8 +32,9 @@
   reading to say; every other contract stays readable for older versions.
 - **The first line of a run says what a person has to read before merging (#355).** To pass a check, a repair turn
   renamed a button the goal never mentioned; the run said "Succeeded" and only the diff showed it. After a repair
-  turn code now looks for a text of the app that the failure named, that is gone from the whole source and that the
-  goal does not name, and notes it; where it cannot be sure, it says nothing. A high note of the review counts too,
+  turn code now looks for a text of the app that the failure named, that is gone from the whole source and that
+  neither the goal names nor a check you approved wants gone, and notes it; where it cannot be sure, it says nothing
+  (`docs/data-and-limits.md` has what it misses). A high note of the review counts too,
   and a part of the goal that a model quotes as not done. A run with any of them begins "Checks passed · read 2
   things before merging: ...", names at most two, and has the notes right under it; the pull request, the report,
   the issue comment, the MCP status and the last `--json` event (`read_first`) say the same. A medium opinion stays
@@ -35,8 +42,9 @@
   no repair, and exit codes are unchanged. A run with nothing to read ends as before.
 - **No control or direction character reaches a pull request, an issue comment or the MCP answer (#371).** What an
   app, a model or a file wrote could hold ESC sequences and characters that show the rest of a line backwards. They
-  are taken out where such text is made harmless for GitHub and for MCP; the terminal shows a direction character as
-  its code, as it does for control characters.
+  are taken out where such text is made harmless for GitHub and for MCP, but for a pair of isolates around a word,
+  which changes nothing outside it; the terminal shows a direction character as its code, as it does for control
+  characters. A long text is cut between two drawn characters, and at a word when that keeps most of it.
 - **The contract of a run that was stopped is no longer an earlier promise (#319).** `contexer run --yes` approves
   the checks before the coding agent starts, so a stopped run leaves an approved contract for something nobody
   built. The next run replayed it, reported it as "already failing before this change" and told the coding agent it

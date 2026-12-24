@@ -27,7 +27,7 @@ from contexer.contract import Contract, ContractError, ContractStore
 from contexer.contract.lint import contract_flags, flagged_lines
 from contexer.contract.models import utc_now
 from contexer.contract.runrecord import RecordError, RunRecord, forget, keep_approval, read_record, record_path
-from contexer.contract.store import CONTEXER_DIR
+from contexer.contract.store import CONTEXER_DIR, approved_automatically
 from contexer.contract.unproven import never_passed, not_a_promise_line, note_approval, note_passed
 from contexer.controller.models import RunOutcome, RunSettings
 from contexer.controller.prompts import implement_prompt
@@ -241,7 +241,7 @@ class GraphController:
             raise ResumeError(f"Run '{ctx.run.run_id}' cannot be continued: {named} is no longer approved.")
         if reapprove and ctx.contract is not None:
             # Before anything is put back. A run with no approved checks yet asks for them in its approve node.
-            self._approve_again(ctx, ctx.contract)
+            ctx.now_theirs = self._approve_again(ctx, ctx.contract)
         ctx.base_elapsed = float(values.get("elapsed") or 0.0)
         ctx.mirror = dict(values)
         if ctx.budget is not None:
@@ -331,6 +331,8 @@ class GraphController:
                 try:
                     if first_question is not None:
                         send = Command(resume=self._answer(ctx, first_question))
+                    if ctx.now_theirs:  # last: whoever leaves the question above has a run that resumes as before
+                        send = Command(resume=send.resume if send is not None else None, update=self._approve_in_their_name(ctx))
                     while True:
                         # "sync": the checkpoint is on disk before the next node starts, so a killed process loses
                         # at most the node it was in.
@@ -437,11 +439,16 @@ class GraphController:
             )
         return record
 
-    def _approve_again(self, ctx: RunContext, contract: Contract) -> None:
-        """Show the approved checks and go on only on a yes: a resume that ends in a pull request asks again."""
+    def _approve_again(self, ctx: RunContext, contract: Contract) -> bool:
+        """Show the approved checks and go on only on a yes: a resume that ends in a pull request asks again.
+
+        True when that yes is the first a person gives: only `--yes` had approved these checks (#371).
+        """
+        by = contract.approval.by if contract.approval is not None else ""
         request = {
             "kind": "approve",
             "again": True,
+            "approved_by": by,
             "contract_id": contract.id,
             "goal": contract.goal,
             "checks": flagged_lines(contract),
@@ -461,6 +468,30 @@ class GraphController:
                 "continued and nothing was handed off. To change what done means, resume with --correct \"...\": "
                 "the new checks are asked for too."
             )
+        assert ctx.guard is not None
+        if ctx.guard.restore_if_changed():
+            # The yes was to other checks than the ones this run was built against.
+            raise ResumeError(
+                f"What defines done was edited while the checks of contract '{contract.id}' were asked about again. A resume "
+                f"goes on with the checks run '{ctx.run.run_id}' was built against, so the files were put back and it was not "
+                "continued. To change what done means, resume with --correct \"...\"."
+            )
+        return approved_automatically(by) and not answer.get("by")
+
+    def _approve_in_their_name(self, ctx: RunContext) -> dict[str, Any]:
+        """Write the approval the person just gave into the contract; returns what the state has to know of it.
+
+        The contract is a file that defines done. Its new digest goes into the record outside the project here and into
+        the checkpoint with the step that follows: a resume that finds either behind says that somebody changed it.
+        """
+        assert ctx.guard is not None and ctx.contract is not None
+        ctx.guard.restore_if_changed()  # what was shown is what is approved, whatever was written since
+        ctx.contract = ctx.store.approve(ctx.contract.id)
+        ctx.now_theirs = False
+        ctx.event("approved", f"Approved {ctx.contract.id}")
+        known = {"guard": ctx.recapture_guard()}
+        ctx.mirror.update(known)
+        return known
 
     # -- pieces ----------------------------------------------------------------------------------------
 

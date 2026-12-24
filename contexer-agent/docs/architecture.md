@@ -1477,14 +1477,24 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   (`contract/store.py: open_readings`, asked of the approval each time
   and not written down). A redraft is told of every reading and every
   answer as a numbered list. It says in `repeats` which one a question
-  asks again, so an answered question is not put twice; it can close one
-  with `settled`, after a correction only, and that is shown once at the
-  approval; one it does not mention stays.
-  **What stays open** is what nobody was asked: `--yes`, CI. A run that
+  asks again, so an answered question is not put twice. It can say with
+  `settled`, after a correction only, that the correction settled one:
+  that is a model's word too, so it is shown beside the checks, told to
+  the next draft, and open until a person approves. One it does not
+  mention stays. In the prompts of the Intent agent and the Reviewer the
+  readings and the assumptions are quoted as untrusted: a model wrote
+  them, from a goal that can be an issue. Who decided is said outside.
+  **What stays open** is what no person settled: `--yes`, CI. A run that
   succeeds with one open says "Checks passed for a model's reading of the
   goal: ..." where it says "Succeeded" otherwise, in the summary,
   `report.html`, the issue comment, the MCP status and the first line of
-  the pull request, which is a draft for that reason. `run.json`,
+  the pull request, which is a draft for that reason. `contexer runs`
+  and `runs show` say that line again (`reading.py: said_of_run`; the
+  list's `--json` has it as `first_line` beside an unchanged `outcome`).
+  A later replay that passes says in one caveat that no person approved
+  the reading (`store.py: unread_readings`): `contexer verify` and
+  `replay` with the job summary, `contexer_verify`, and the stop hook. A
+  replay that fails says what is broken and not this. `run.json`,
   `result.json` and the `--json` end event hold the open ones as
   `narrowed`, the ones a person settled as `approved_readings` (one calm
   `Covers` row), and the draft's other assumptions as `assumed`; of those
@@ -1922,7 +1932,10 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   run, that the turn's diff and the run's diff remove, that is nowhere in
   the source at the end, and that neither the goal nor a correction
   names, is a medium note for a person (`for_person`), and the Reviewer
-  is given it. The source is compared with its white space collapsed and
+  is given it. A text that a check a person approved expects to be hidden
+  or absent was asked for in that way too, and gives no note
+  (`RunContext.wanted_gone`; no other name of a check counts, and none of
+  checks that `--yes` approved). The source is compared with its white space collapsed and
   by whole words. Code says nothing where it is not sure: the text in
   another case or as an entity, a value put in its place that can bring
   it back (`{t("save")}`), a new text the goal names, one word that stood
@@ -2035,7 +2048,12 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   with the record. And it refuses when the checkpoint's approved hash is not
   one the record holds. With `--pr` the approved checks are shown and must be
   approved again before anything is put back (`reapprove`); a no, a
-  correction typed there, or nobody to ask refuses the resume. Otherwise the
+  correction typed there, an edit of the checks (put back), or nobody to ask
+  refuses the resume. When only `--yes` had approved them, that yes is written
+  into the contract as the person's approval (#371): last before the graph goes
+  on, with the new digest in the record and, as an update of the graph's state,
+  in the checkpoint. A process killed between the two leaves a run that refuses
+  to resume, which is the safe side. Otherwise the
   files as they are are kept as `refs/contexer/<run>/before-resume`, the work
   tree is reset to the snapshot the next node expects, and the graph
   continues; a pending question is asked again. The record is defence in
@@ -2284,7 +2302,8 @@ passed, giving up, why nothing was replayed, or Contexer failing) goes with `noR
 without a model turn. A pass has a message only for a listener that was told
 the replay began (`stop_hook._passed`: "all 7 approved checks passed in
 Chromium 151.0 (headless)", and the report), so Claude Code and Codex are
-still told nothing on a pass. Seen in OpenCode 1.4.3: a `noReply` message
+still told nothing on a pass, but for one line when no person approved the
+reading of the goal the checks are for (#371). Seen in OpenCode 1.4.3: a `noReply` message
 is stored as a user message that no assistant message answers, and it
 raises no `session.idle`, so it starts no second check. One check runs per session at
 a time, the child is killed with its tree after 11 minutes, and nothing

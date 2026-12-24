@@ -1837,7 +1837,8 @@ def _task(
             "## What was assumed when those checks were drafted",
             "Nobody was asked, and the coding agent built what the checks ask for. Compare the goal's own words with the change: "
             "hand in under `not_done` which part of the goal it does not do.",
-            *[f"- {' '.join(line.split())}" for line in assumed][:40],
+            # A model wrote these from the goal, which can be an issue anyone wrote.
+            untrusted("goal", "\n".join(f"- {' '.join(line.split())}" for line in assumed[:40])),
             "",
         ]
     if found.notes:

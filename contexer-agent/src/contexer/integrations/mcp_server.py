@@ -36,7 +36,7 @@ from mcp.types import ToolAnnotations
 from contexer import __version__
 from contexer.checkpoint.lock import LOCK_FILE, RunLocked, run_lock
 from contexer.contract import Contract, ContractError, ContractStore
-from contexer.contract.reading import NOBODY_ASKED, Narrowed, between_two, passed_line, sentence
+from contexer.contract.reading import Narrowed, between_two, said_of_run, sentence
 from contexer.contract.store import CONTEXER_DIR
 from contexer.controller.prompts import implement_prompt
 from contexer.evidence.rundir import RUNS_DIR
@@ -313,14 +313,13 @@ def _left_open(run: dict[str, object]) -> list[str]:
     try:
         narrowed = [Narrowed.model_validate(reading) for reading in cast(list[Any], run.get("narrowed") or [])]
         approved = [Narrowed.model_validate(reading) for reading in cast(list[Any], run.get("approved_readings") or [])]
-        read_first = [str(item) for item in cast(list[Any], run.get("read_first") or [])]
         between, _others = between_two(str(line) for line in cast(list[Any], run.get("assumed") or []))
     except (TypeError, ValueError):
         return []  # run.json is a file in the project
-    first = passed_line(narrowed, read_first) if run.get("terminal") == "succeeded" else ""
+    first = said_of_run(run)
     return [
         *([sentence(first)] if first else []),
-        *(f"{reading.also_means()} {NOBODY_ASKED}" for reading in narrowed),
+        *(f"{reading.also_means()} {reading.nobody()}" for reading in narrowed),
         *(f"Covers: {reading.without()}" for reading in approved),
         *(f"Taken without asking, in a model's words: {line}" for line in between),
     ]

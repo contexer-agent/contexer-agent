@@ -12,6 +12,7 @@ import difflib
 import json
 import os
 import subprocess
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -66,20 +67,37 @@ def approved_automatically(by: str) -> bool:
 
 
 def open_readings(contract: Contract) -> list[Narrowed]:
-    """The readings of the goal nobody was asked about: no person chose them, and none approved these checks.
+    """The readings of the goal no person settled: none chose them, and none approved these checks.
 
+    One that a draft says a correction settled is among them: that is a model's word, and nobody has read it.
     Asked of the approval each time and not written down, so a later run of checks that only ``--yes`` approved
     says them again, and stops once a person approves (``contract/reading.py``).
     """
     if contract.status == "approved" and contract.approval is not None and not approved_automatically(contract.approval.by):
         return []
-    return [reading for reading in contract.narrowed if not reading.chosen and not reading.settled]
+    return [reading for reading in contract.narrowed if not reading.chosen]
 
 
 def settled_readings(contract: Contract) -> list[Narrowed]:
     """The readings a person chose, or approved with the checks that take them."""
     still_open = open_readings(contract)
     return [reading for reading in contract.narrowed if not reading.settled and reading not in still_open]
+
+
+def unread_readings(contracts: Iterable[Contract]) -> str:
+    """One line for whoever has approved checks replayed: a reading of the goal that only ``--yes`` approved. '' for none.
+
+    For a replay that passed (the gate, ``contexer_verify``, the stop hook), beside its verdict: the checks alone decide it.
+    """
+    left = [(contract.id, reading) for contract in contracts if contract.status == "approved" for reading in open_readings(contract)]
+    if not left:
+        return ""
+    contract_id, reading = left[0]
+    more = f" (and {len(left) - 1} more)" if len(left) > 1 else ""
+    return (
+        f"No person approved the reading of the goal that the checks of {contract_id} are for{more}: {reading.line()} "
+        f"A person settles it with `contexer contract approve {contract_id}`."
+    )
 
 
 class ContractStore:

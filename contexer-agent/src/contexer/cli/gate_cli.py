@@ -32,6 +32,7 @@ from contexer.contract.models import (
     unobservable_parts,
 )
 from contexer.contract.reading import CLOSED_HEADING, READING_HEADING, Narrowed
+from contexer.contract.store import unread_readings
 from contexer.contract.unproven import left_beside, note_approval, note_passed
 from contexer.evidence import RunDir, write_evidence
 from contexer.evidence.report import result_json
@@ -372,6 +373,9 @@ async def run_verification(
     result.decision = held_for_base(result.decision, compared)  # before the evidence: it says what the exit code says
     if unrecorded:  # true of the result without deciding it
         result.decision.caveats.append(unrecorded)
+    unread = unread_readings(contracts) if result.decision.outcome == "pass" else ""
+    if unread:  # nor does this: the checks passed, for a reading of the goal no person approved (#371)
+        result.decision.caveats.insert(0, unread)  # first: a list of caveats is cut at its end
     write_evidence(result, run)
     render_result(console, result)
     if access is not None:

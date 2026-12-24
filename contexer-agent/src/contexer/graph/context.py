@@ -133,6 +133,9 @@ class RunContext:
     announced: str = ""
     guard: ContractGuard | None = None
     contract: Contract | None = None
+    # Set by a resume: a person just said yes to checks that only `--yes` had approved. It becomes their approval
+    # when the graph goes on (engine.py: _approve_in_their_name).
+    now_theirs: bool = False
     others: list[Contract] = field(default_factory=list)
     stack: ExitStack = field(default_factory=ExitStack)
     app: RunningApp | None = None
@@ -235,16 +238,23 @@ class RunContext:
         goal = [self.contract.goal] if self.contract is not None else []
         return goal + ([correction.text for correction in spec.corrections] if spec is not None else [])
 
-    def assumed(self, state: Mapping[str, Any]) -> list[str]:
-        """What the draft took without asking and leaves nothing of the goal out; what does is ``contract.narrowed`` (#371).
+    def wanted_gone(self) -> list[str]:
+        """The names and texts that checks a person approved expect to be hidden or absent: they asked for that too.
 
-        A reading that a draft said a correction settled is here too when no person approved the checks: nobody saw it.
+        Only those. A name a check clicks or wants to see is one the page has to keep. Checks that `--yes` approved
+        are a model's word for what was asked.
         """
+        contract = self.contract
+        if contract is None or contract.approval is None or approved_automatically(contract.approval.by):
+            return []
+        expected = [e for criterion in contract.criteria if criterion.check is not None for e in criterion.check.expect]
+        gone = [e.target for e in expected if e.target is not None and (e.kind == "hidden" or (e.kind == "count" and e.max == 0))]
+        return [name for target in gone for name in (target.name, target.text, target.label, target.placeholder) if name]
+
+    def assumed(self, state: Mapping[str, Any]) -> list[str]:
+        """What the draft took without asking and leaves nothing of the goal out; what does is ``contract.narrowed`` (#371)."""
         spec = self._intent(state.get("intent_id") or "")
-        narrowed = self.contract.narrowed if self.contract is not None else []
-        unread = self.contract is None or self.contract.approval is None or approved_automatically(self.contract.approval.by)
-        closed = [reading.closed_line() for reading in narrowed if reading.settled] if unread else []
-        return [*closed, *(smaller_choices(spec.assumptions, narrowed) if spec is not None else [])]
+        return smaller_choices(spec.assumptions, self.contract.narrowed if self.contract is not None else []) if spec is not None else []
 
     def _intent(self, intent_id: str) -> IntentSpec | None:
         try:

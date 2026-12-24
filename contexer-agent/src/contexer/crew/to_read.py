@@ -75,6 +75,7 @@ def taken_out(
     change: str,
     goal: Sequence[str],
     *,
+    wanted_gone: Sequence[str] = (),
     final: Callable[[], Iterable[str]] | None = None,
     secrets: Sequence[str] = (),
 ) -> list[ReviewNote]:
@@ -83,10 +84,12 @@ def taken_out(
     ``change`` is the diff of the whole run, so the text was there before the run. ``final`` gives the source of the
     app as it is at the end, file by file; it is asked only when there is a text to look for, and without it the
     change alone is searched. ``goal`` is what the person asked for, in their words: a text it names is theirs to
-    have changed, and so is one that was replaced by a text it names. ``secrets`` are masked in what is said: a name
-    the failure cut is completed from the source, which nobody masked.
+    have changed, and so is one that was replaced by a text it names. ``wanted_gone`` are the names that checks a person
+    approved expect to be hidden or absent: that such a text is gone was asked for too. ``secrets`` are masked in what
+    is said: a name the failure cut is completed from the source, which nobody masked.
     """
-    whole, asked = _blocks(change), " ".join(" ".join(goal).split())
+    whole, asked = _blocks(change), _lines(goal)
+    named = "\n".join((asked, _lines(wanted_gone)))
     after = " \n ".join(block.added for block in whole)
     found: list[tuple[int, _Gone]] = []
     seen: set[str] = set()
@@ -98,7 +101,7 @@ def taken_out(
             if pattern is None or gone is None or gone.text in seen or _removed(pattern, blocks) is None:
                 continue
             seen.add(gone.text)
-            if not (_named(gone.text, asked) or _holds(after, gone.text) or _asked_for_instead(gone, asked) or _put_in(gone)):
+            if not (_named(gone.text, named) or _holds(after, gone.text) or _asked_for_instead(gone, asked) or _put_in(gone)):
                 found.append((turn.n, gone))
     if found and final is not None:
         still = set[str]()
@@ -122,6 +125,11 @@ def taken_out(
         )
         for n, gone in found[:MAX_TAKEN_OUT]
     ]
+
+
+def _lines(texts: Iterable[str]) -> str:
+    """Each of ``texts`` on a line of its own, so that no name is found that begins in one and ends in the next."""
+    return "\n".join(" ".join(text.split()) for text in texts)
 
 
 def _blocks(diff: str) -> list[_Block]:

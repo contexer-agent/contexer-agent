@@ -272,8 +272,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             contract = existing.model_copy(
                 update={"criteria": criteria, "unchecked": result.unchecked, "unobservable": unobservable, "narrowed": result.narrowed}
             )
-            # Compared with every reading as the contract holds it: an approved one is told as chosen, and one that an
-            # earlier draft closed was shown and is told no more. Neither is a change.
+            # Compared with every reading as the contract holds it: an approved one is told as chosen, and one that a
+            # draft closed before a person approved is told no more. Neither is a change.
             as_held = contract.model_copy(update={"narrowed": [held.get(reading, reading) for reading in result.narrowed]})
             if as_held.content_hash() == existing.model_copy(update={"narrowed": list(held.values())}).content_hash():
                 contract = existing
@@ -1010,7 +1010,12 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             assumed=[*(reading.line() for reading in contract.narrowed), *ctx.assumed(state)],
             # A text of the app that a repair took out after a failure that named it: by code, for a person (#355).
             known=taken_out(
-                _repair_turns(ctx, state), change, ctx.asked_for(state), final=lambda: _source(ctx, passed), secrets=ctx.secrets()
+                _repair_turns(ctx, state),
+                change,
+                ctx.asked_for(state),
+                wanted_gone=ctx.wanted_gone(),
+                final=lambda: _source(ctx, passed),
+                secrets=ctx.secrets(),
             ),
             sources=ctx.sources(state) if ctx.model_for("reviewer") is not None else (),
             # Where the work was said to be: the files named here are the ones the change was expected to touch.
@@ -1956,12 +1961,14 @@ def _held_readings(existing: Contract | None) -> dict[Narrowed, Narrowed]:
     """The readings of the goal a redraft is told of -> each as the contract holds it.
 
     One that a person approved with the checks is settled like one they chose, and is told as that. One that a draft
-    closed was shown at that approval, and is told no more.
+    closed is told as that while it is open, so that the next draft does not lose it; at an approval a person read it,
+    and it is told no more.
     """
     if existing is None:
         return {}
-    approved = settled_readings(existing)
-    return {r.model_copy(update={"chosen": True}) if r in approved else r: r for r in existing.narrowed if not r.settled}
+    approved, still_open = settled_readings(existing), open_readings(existing)
+    kept = [r for r in existing.narrowed if r in approved or r in still_open]
+    return {r.model_copy(update={"chosen": True}) if r in approved else r: r for r in kept}
 
 
 def _first_sentence(text: str) -> str:

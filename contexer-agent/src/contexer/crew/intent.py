@@ -232,7 +232,7 @@ async def run_intent(
 
     With ``correction``, the stored intent is updated and only the checks the
     correction affects change. ``narrowed`` are the readings the draft before this one took: the agent is told
-    of them, and each is kept unless it says that a correction settled it. With ``assume``, nothing
+    of them, and none is lost: when it says that a correction settled one, that is kept with it. With ``assume``, nothing
     is asked, and what an earlier run assumed because nobody was asked is open again. ``secrets`` are
     masked in what the model is sent (the page may show the ``[auth]`` password), and in what is kept of its
     questions and assumptions. Of ``sources``
@@ -245,7 +245,7 @@ async def run_intent(
     if correction and correction.strip():
         spec = spec.with_correction(correction)
     existing = list(existing_checks)
-    held = [reading for reading in narrowed if not reading.settled]  # one that a draft closed was shown at the approval
+    held = list(narrowed)
     result = IntentResult(spec=spec, checks=existing, narrowed=held)
     # Written down as assumed is not settled: read as settled, the next draft would build the smaller reading in silence.
     was_open = {reading.assumption() for reading in narrowed}
@@ -506,16 +506,21 @@ class _Before:
 
     def lines(self) -> list[str]:
         """The numbered list, and what to do with it; [] when there is nothing to number."""
-        numbered = [
-            f"Reading taken: {r.taken} Other reading: {r.left_out or 'not written down'} "
-            + (f"The question was: {r.question} " if r.question else "")
-            + ("The person chose the first." if r.chosen else "Nobody has said yet which is meant.")
-            for r in self.held
-        ]
-        numbered += [f"The person said: {text}" for text in self.said]
-        if not numbered:
+        if not self.held and not self.said:
             return []
-        lines = ["", "## What the person was asked, and what they said", *[f"{n}. {line}" for n, line in enumerate(numbered, 1)], ""]
+        lines = ["", "## What the person was asked, and what they said"]
+        if self.held:
+            # A model wrote these from the goal, which can be an issue anyone wrote. Who decided is code's word, and outside.
+            read = [
+                f"{n}. Reading taken: {r.taken} Other reading: {r.left_out or 'not written down'}"
+                + (f" The question was: {r.question}" if r.question else "")
+                + (f" Settled as: {r.settled}" if r.settled else "")
+                for n, r in enumerate(self.held, 1)
+            ]
+            lines += ["Readings of the goal that earlier drafts took:", untrusted("readings", "\n".join(read)), "Who decided each of them:"]
+            lines += [f"- {n}: {_who_decided(r)}" for n, r in enumerate(self.held, 1)]
+        lines += [f"{n}. The person said: {text}" for n, text in enumerate(self.said, len(self.held) + 1)]
+        lines.append("")
         lines.append(
             "What the person chose or said is answered: draft for it, and do not ask it again. A question of yours that asks "
             "about one of these in other words gives its number in `repeats`."
@@ -579,6 +584,14 @@ class _Before:
         return now, new, [reading.question for reading in again]
 
 
+def _who_decided(reading: Narrowed) -> str:
+    if reading.chosen:
+        return "The person chose the first."
+    if reading.settled:
+        return "An earlier draft says that a correction settled it; no person has approved that."
+    return "Nobody has said yet which is meant."
+
+
 def _its_own_words(draft: IntentDraft, mask: Callable[[str], str]) -> IntentDraft:
     """``draft`` with every sentence of the agent about its choices masked, on one line, and saying nothing of who decided."""
 
@@ -600,7 +613,10 @@ def _its_own_words(draft: IntentDraft, mask: Callable[[str], str]) -> IntentDraf
 def _task(spec: IntentSpec, existing: list[SavedCheck], shown: _Shown, *, updating: bool, assume: bool, before: _Before) -> str:
     parts = shown.goal_parts()
     if spec.behaviours or spec.corrections or spec.assumptions:
-        parts += ["", "## What is already written down about this feature", spec.as_text()]
+        written = spec.model_copy(update={"assumptions": []}).as_text()
+        parts += ["", "## What is already written down about this feature", written]
+        if spec.assumptions:  # a model's sentences, of a goal that can be an issue anyone wrote
+            parts += ["", "Assumptions taken without asking:", untrusted("assumptions", "\n".join(f"- {line}" for line in spec.assumptions))]
     discussion = quoted_sources(shown.sources, only=("issue",))
     if discussion:
         parts += ["", "## The discussion on the issue", ISSUE_DISCUSSION_NOTE, *discussion[:-1]]

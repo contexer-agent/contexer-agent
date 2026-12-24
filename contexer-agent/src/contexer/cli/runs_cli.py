@@ -34,6 +34,7 @@ from contexer.cli.term import escape
 from contexer.cli.test_cli import is_interactive
 from contexer.cli.usage import PARTS, add_up, phase_words, sum_words, turns_words
 from contexer.contract import runrecord
+from contexer.contract.reading import said_of_run
 from contexer.contract.store import CONTEXER_DIR
 from contexer.crew.transcript import read_transcript
 from contexer.evidence.rundir import RUNS_DIR, TRACE_FILE
@@ -105,8 +106,10 @@ def _runs_table(rows: list[dict[str, Any]], project: Path, *, with_report: bool)
     if with_report:
         table.add_column("report", no_wrap=True)
     for row in rows:
-        style = _STYLE.get(row["outcome"], "yellow")
-        cells = [escape(row["run_id"]), escape(row["kind"]), f"[{style}]{escape(row['outcome'])}[/]", escape(row["checks"]), escape(row["detail"])]
+        first = str(row.get("first_line") or "")  # what the run's last screen said in place of "Succeeded"
+        style = "yellow" if first else _STYLE.get(row["outcome"], "yellow")
+        detail = " · ".join(part for part in (first, row["detail"]) if part)
+        cells = [escape(row["run_id"]), escape(row["kind"]), f"[{style}]{escape(row['outcome'])}[/]", escape(row["checks"]), escape(detail)]
         table.add_row(*cells, *([escape(_from_project(row["report"], project))] if with_report else []))
     return table
 
@@ -399,6 +402,7 @@ def _summarise(run_dir: Path) -> dict[str, Any] | None:
             "run_id": run_dir.name,
             "kind": f"run ({run.get('agent', '')})",
             "outcome": str(run.get("terminal", "")),
+            "first_line": said_of_run(run),
             "checks": checks,
             "detail": detail,
             "report": str(report) if report.exists() else "",
@@ -458,7 +462,7 @@ def show(
     if not diff:
         if attempt is not None:
             _stop(console, f"`--attempt` goes with `--diff`: `contexer runs show {run} --diff --attempt {attempt}`.")
-        term.header(console, "runs show", f"{run} · {data.get('terminal') or 'no outcome written'}")
+        term.header(console, "runs show", f"{run} · {said_of_run(data) or data.get('terminal') or 'no outcome written'}")
         if not data:
             console.print("  [dim]The run is still going, or was ended before it could write an outcome.[/]")
         elif not attempts:

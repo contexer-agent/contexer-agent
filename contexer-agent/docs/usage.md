@@ -207,10 +207,11 @@ In all four the run succeeded, and the exit code is 0. "A model's reading" in
 front of a note means that the sentence is a model's; the report says whether a
 program ran a test for it. A note without it is what a program saw: a project
 command that fails, for example, or a text of your app that a repair turn removed
-after a failure that named it, when it is nowhere in the source any more and your
-goal does not name it (a button renamed so that a check passes). A model's medium
-note stays in the `Review` row and does not change the first line. `--no-review`
-turns the review off, and with it these notes.
+after a failure that named it, when it is nowhere in the source any more, your
+goal does not name it and no check you approved expects it to be gone (a button
+renamed so that a check passes). A model's medium note stays in the `Review` row
+and does not change the first line. `--no-review` turns the review off, and with it
+these notes. `contexer runs` and `contexer runs show <run>` say the same first line.
 
 A `Covers` row says for which reading of your goal the checks are, when you chose
 it or approved the checks with it. An `Assumed` row writes out what was taken
@@ -350,13 +351,16 @@ all five, or only the amount?" Type `1`, `2` or your own words. `1` or Enter tak
 the smaller reading as your choice; any other answer has the checks drafted
 again. The checks then show it beside them ("covers: ...", "does not cover:
 ..."), and approving them approves that. So do `contexer contract approve` and
-the comment on an issue.
+the comment on an issue. When a draft says that your correction settled it, that is
+a model's word, and it stands beside the checks in the same way until you approve.
 
 With `--yes` or without a terminal nobody is asked. When every check passes, the
 first line is then "Checks passed for a model's reading of the goal: ..." and not
 "Succeeded", with what the goal can also mean under it, and a pull request is
 opened as a draft. That holds for every later run of the contract until a person
-approves it with `contexer contract approve <id>`. The report, the pull request
+approves it with `contexer contract approve <id>`, or says yes to the checks at
+`contexer run --resume <run> --pr`. Until then `contexer verify`, `contexer_verify`
+and the stop hook say it in one line when the checks pass. The report, the pull request
 and the last `--json` event (`narrowed`; `approved_readings` once approved) say
 the same; the exit code stays 0. A contract with such a reading has the key
 `narrowed`: a merge gate pinned to a version before it refuses that contract, so
@@ -496,7 +500,9 @@ agent's code can write, so Contexer also notes what you approved in
 `~/.contexer/runs/` and compares the two. A run started by a Contexer older
 than this check has no such note and is not resumed; start it again.
 `--resume <run> --pr` shows the checks and asks you to approve them again
-before anything runs. A run that has finished is not resumed: there is
+before anything runs; when only `--yes` had approved them, your yes is recorded
+as your approval. To change them, use `--correct`: an edit at that question is put
+back and the run is not continued. A run that has finished is not resumed: there is
 nothing to continue, and its `run.json` is not handed off as a pull request.
 
 Starting the goal again instead of resuming it uses the checks that were

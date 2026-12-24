@@ -5,18 +5,20 @@ that drafts the checks says, in a field of its answer, that the reading it took 
 (``crew/intent.py: Question.narrows``). No code reads that out of the words. What code does with the mark:
 
 * it is kept in the contract (:class:`Narrowed`), so it is part of what is approved, and a draft that does not
-  mention it again does not lose it. Only a person's answer, or a draft that says a correction settled it, closes it;
+  mention it again does not lose it. Only a person closes it: with an answer, or with an approval. A draft that says
+  a correction settled it is a model's word too, so it is shown beside the checks and stays open until they approve;
 * at a terminal the person is asked before the checks are shown (``graph/nodes.py: reading``);
 * wherever checks are approved the reading stands beside them (:meth:`Narrowed.covers`): a person who approves
   them settles it, and the result says calmly what was covered;
 * where nobody was asked (``--yes``, CI) it stays open (``contract/store.py: open_readings``), and a run whose
-  checks passed says for which reading they passed (:func:`passed_line`), never "Succeeded" alone.
+  checks passed says for which reading they passed (:func:`passed_line`), never "Succeeded" alone. The list of the
+  runs says it again (:func:`said_of_run`), and so does a later replay of the checks (``contract/store.py``).
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, SerializerFunctionWrapHandler, field_validator, model_serializer
@@ -28,6 +30,7 @@ CLOSED_HEADING = "The draft says your correction settled this, in a model's word
 # What a run says first when its checks passed and nobody was asked which reading of the goal is meant.
 PASSED_FOR = "Checks passed for a model's reading of the goal"
 NOBODY_ASKED = "Nobody was asked which is meant."
+NOBODY_APPROVED = "No person has approved that."  # of one that a draft says a correction settled
 MAX_NAMED = 2  # things the first line names: the reading of the goal is one of them. A longer line is not read
 _FIRST_LINE = 100  # characters of the reading in that line; the whole of it is in the report
 _HALF_A_ROW = 70  # and of each of two readings that share a row
@@ -53,7 +56,7 @@ class Narrowed(BaseModel):
     left_out: str = ""
     # A person was asked and took this reading.
     chosen: bool = False
-    # A draft said that the person's correction settled it, and as what: closed, and kept only to be shown at the approval.
+    # A draft said that the person's correction settled it, and as what. No person did: open until one approves the checks.
     settled: str = ""
 
     @field_validator("question", "taken", "left_out", "settled")
@@ -95,14 +98,25 @@ class Narrowed(BaseModel):
         """What a draft said it was settled as, next to what was asked."""
         return f"{sentence(self.question or self.taken)} Settled as: {sentence(self.settled)}"
 
+    @property
+    def reads(self) -> str:
+        """What the checks take the goal to mean: the reading that was taken, or what a draft says it was settled as."""
+        return self.settled or self.taken
+
+    def nobody(self) -> str:
+        """What no person did, for a reading that is open at the end of a run."""
+        return NOBODY_APPROVED if self.settled else NOBODY_ASKED
+
     def also_means(self) -> str:
+        if self.settled:
+            return f"A model says that a correction settled this: {sentence(self.question or self.taken)}"
         if not self.left_out:
             return "The goal can ask for more than that."
         return f"The goal can also mean: {sentence(self.left_out)}"
 
     def line(self) -> str:
         """Both readings in one line, for a list."""
-        return f"{sentence(self.taken)} {self.also_means()}"
+        return f"{sentence(self.reads)} {self.also_means()}"
 
     def halves(self) -> tuple[str, str]:
         """What was covered and what was not, each as a sentence: for a reading a person settled."""
@@ -160,16 +174,31 @@ def is_answered(question: str, said: Iterable[str]) -> bool:
 def passed_line(narrowed: Sequence[Narrowed], read_first: Sequence[str] = ()) -> str:
     """What a run whose checks all passed says in place of "Succeeded"; '' when there is nothing a person has to know first.
 
-    ``narrowed`` are the readings nobody was asked about, and ``read_first`` is what a person has to read before
+    ``narrowed`` are the readings no person settled, and ``read_first`` is what a person has to read before
     merging (``crew/to_read.py``), the most important first.
     """
     line = ""
     if narrowed:
         more = f" (and {len(narrowed) - 1} more)" if len(narrowed) > 1 else ""
-        line = f"{PASSED_FOR}: {shorten(narrowed[0].taken.rstrip(' .'), _FIRST_LINE)}{more}"
+        line = f"{PASSED_FOR}: {shorten(narrowed[0].reads.rstrip(' .'), _FIRST_LINE)}{more}"
     if not read_first:
         return line
     return f"{line or 'Checks passed'} · {read_words(read_first)}: {first_of(read_first, MAX_NAMED - bool(narrowed))}"
+
+
+def said_of_run(run: Mapping[str, Any]) -> str:
+    """What the last screen of a run said in place of "Succeeded", from its ``run.json``; '' when it said that or did not pass.
+
+    The file is in the project, so anything can be in it. What is no reading of a goal says nothing here.
+    """
+    narrowed, read_first = run.get("narrowed"), run.get("read_first")
+    if run.get("terminal") != "succeeded":
+        return ""
+    try:
+        readings = [Narrowed.model_validate(reading) for reading in narrowed] if isinstance(narrowed, list) else []
+    except ValueError:
+        return ""
+    return passed_line(readings, [one_line(str(item)) for item in read_first] if isinstance(read_first, list) else [])
 
 
 def read_words(read_first: Sequence[str]) -> str:

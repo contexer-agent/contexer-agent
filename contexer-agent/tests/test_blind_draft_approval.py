@@ -94,6 +94,29 @@ def test_a_draft_that_saw_the_app_is_asked_about_once(monkeypatch: pytest.Monkey
     assert GOAL_ALONE not in shown
 
 
+@pytest.mark.parametrize(
+    ("by", "questions", "unread"),
+    [
+        (AUTOMATIC_APPROVAL_UNSEEN, [APPROVE_QUESTION, UNSEEN_QUESTION], True),
+        (AUTOMATIC_APPROVAL, [APPROVE_QUESTION], True),
+        ("Ada Lovelace", [APPROVE_QUESTION], False),
+    ],
+    ids=["--yes, app not seen", "--yes", "a person"],
+)
+def test_a_resume_asks_about_the_checks_as_what_the_first_approval_was(
+    monkeypatch: pytest.MonkeyPatch, by: str, questions: list[str], unread: bool
+) -> None:
+    """`contexer run --resume RUN --pr`: a yes to checks that only --yes had approved is the first anybody gives (#371)."""
+    request = {**_request(None), "again": True, "approved_by": by}
+    answer, shown, asked = _ask(monkeypatch, request, ["y"] * len(questions))
+    assert asked == questions and answer == {"approve": True}
+    assert ("nobody read them. With yes you approve them, in your name" in shown) is unread
+
+    answer, shown, asked = _ask(monkeypatch, request, [], yes=True)
+    assert asked == [] and answer["by"] == (AUTOMATIC_APPROVAL_UNSEEN if by == AUTOMATIC_APPROVAL_UNSEEN else AUTOMATIC_APPROVAL)
+    assert "in your name" not in shown
+
+
 # -- --yes: nobody is asked, and what is recorded says the app was not seen --------------------------
 
 

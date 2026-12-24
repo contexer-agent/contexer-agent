@@ -38,7 +38,7 @@ from contexer.checkpoint.shadow import TOOL_LEFTOVERS, left_out
 from contexer.config.project import ProjectConfigError, load_project_config
 from contexer.contract import Contract
 from contexer.contract.models import UNCHECKED_HEADING, unchecked_line, unobservable_line
-from contexer.contract.reading import NOBODY_ASKED, PASSED_FOR, Narrowed, first_of, read_words, smaller_choices
+from contexer.contract.reading import PASSED_FOR, Narrowed, first_of, read_words, smaller_choices
 from contexer.contract.store import (
     AUTOMATIC_APPROVAL_UNSEEN,
     CONTEXER_DIR,
@@ -1053,7 +1053,7 @@ def pull_request_body(
         # This is a draft for that (``why_draft``), so it says what makes it ready and not "before merging".
         for reading in left_open:
             lines += [
-                f"⚠️ **{PASSED_FOR}:** {_md(reading.line())} {NOBODY_ASKED} **Opened as a draft:** if the first is meant, "
+                f"⚠️ **{PASSED_FOR}:** {_md(reading.line())} {reading.nobody()} **Opened as a draft:** if {'that' if reading.settled else 'the first'} is meant, "
                 "mark this ready for review; if not, say so in the goal and run it again.",
                 "",
             ]

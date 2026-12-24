@@ -21,6 +21,8 @@ from contexer.contract import Contract, ContractError, ContractStore
 from contexer.contract.lint import FLAG_LABEL, flag_summary
 
 APPROVE_QUESTION = "Approve these checks as the definition of done?"
+# Said before the question about checks that only `--yes` had approved: a run of the same goal, a resume with --pr.
+NOBODY_READ_THEM = "They were approved by --yes, so nobody read them. With yes you approve them, in your name."
 # Asked after a yes to the first, when no page of the app was read before the checks were drafted.
 UNSEEN_QUESTION = "These checks were drafted without seeing the app, so what they name is a guess. Approve them anyway?"
 

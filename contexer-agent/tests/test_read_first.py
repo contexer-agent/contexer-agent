@@ -20,6 +20,7 @@ from rich.console import Console
 from contexer.cli import run_cli
 from contexer.contract import Contract, ContractStore
 from contexer.contract.reading import Narrowed, passed_line
+from contexer.contract.store import AUTOMATIC_APPROVAL
 from contexer.controller import RunOutcome, RunSettings
 from contexer.controller.shared import write_run_evidence
 from contexer.crew.reviewer import ReviewNote, blocking_notes, holds_pull_request, review
@@ -187,6 +188,46 @@ def test_a_word_of_the_goal_that_only_holds_the_text_does_not_name_it() -> None:
     # One word is code as often as it is a text: any use of it, spelt the same, leaves it open.
     assert len(taken_out([RepairTurn(1, failure, diff)], diff, [GOAL], final=lambda: ["list.add(1); address"])) == 1
     assert taken_out([RepairTurn(1, failure, diff)], diff, [GOAL], final=lambda: ["<p>Add</p>"]) == []
+
+
+def test_two_things_the_person_said_do_not_make_a_name_together() -> None:
+    diff = _diff("src/P.tsx", ["  <button>Save profile</button>"], ["  <button>Update</button>"])
+    turn = RepairTurn(1, 'matched 2 elements: button "Save", button "Save profile".', diff)
+    assert len(taken_out([turn], diff, ["Every change is one the borrower can save", "Profile pictures stay"])) == 1
+
+
+def test_a_text_that_an_approved_check_wants_gone_was_asked_for() -> None:
+    """The person approved "button Old offer is hidden or absent": that the repair removed it is no surprise to them."""
+    failure = 'expected: button "Old offer" is hidden or absent\n  actual:   visible: button "Old offer"'
+    diff = _diff("src/P.tsx", ["  <button>Old offer</button>"], [])
+    turn = RepairTurn(1, failure, diff)
+    assert len(taken_out([turn], diff, [GOAL])) == 1
+    assert taken_out([turn], diff, [GOAL], wanted_gone=["Old offer"]) == []
+    # The live run: the check wants "Save" gone, and that says nothing about the page's own longer button.
+    assert len(taken_out([RepairTurn(3, FAILURE, RENAMED)], RENAMED, [GOAL], wanted_gone=["Save"])) == 1
+    # Such a name is not one that the goal asked to see in the place of another.
+    other = _diff("src/P.tsx", ["  <button>Save profile</button>"], ["  <button>Old offer</button>"])
+    assert len(taken_out([RepairTurn(1, 'button "Save profile"', other)], other, [GOAL], wanted_gone=["Old offer"])) == 1
+
+
+@pytest.mark.parametrize(("by", "names"), [("Ada", ["Old offer", "Sold out"]), (AUTOMATIC_APPROVAL, [])], ids=["a person", "--yes"])
+def test_only_what_an_approved_check_wants_gone_counts_and_only_when_a_person_approved_it(tmp_path: Path, by: str, names: list[str]) -> None:
+    """Not every name in a check: one it clicks or wants to see is a text the page has to keep."""
+    project = copy_todo(tmp_path)
+    check = {
+        "steps": [{"action": "click", "target": {"role": "button", "name": "Add"}}],
+        "expect": [
+            {"kind": "hidden", "target": {"role": "button", "name": "Old offer"}},
+            {"kind": "count", "target": {"text": "Sold out"}, "max": 0},
+            {"kind": "count", "target": {"text": "Offer"}, "max": 2},
+            {"kind": "visible", "target": {"role": "button", "name": "New offer"}},
+        ],
+    }
+    criterion = {"id": "offers", "description": "The old offer is gone", "verification_method": "interactive_test", "check": check}
+    checks = Contract.model_validate({"id": "offers", "goal": GOAL, "criteria": [criterion]}).approved_by(by)
+    ctx = GraphController(project, RecordingAgent([]))._context(RunDir.create(project))
+    ctx.contract = checks
+    assert ctx.wanted_gone() == names
 
 
 def test_a_name_that_was_cut_is_completed_from_the_source_and_masked_again() -> None:
@@ -396,6 +437,31 @@ async def test_a_run_that_renamed_a_label_to_pass_a_check_names_the_label_first(
     first = _screen(outcome)[0]
     assert "Checks passed · read 1 thing before merging:" in first and '"Clear completed"' in first
     assert "Clear completed" in pull_request_body(outcome, approved).splitlines()[0]
+
+
+async def test_a_run_that_removed_what_the_person_approved_removing_is_not_yellow_for_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("contexer.crew.reviewer.run_commands", lambda *_a, **_k: [])
+    project = copy_todo(tmp_path)
+    page = (project / "index.html").read_text(encoding="utf-8")
+    (project / "index.html").write_text(page.replace("</body>", "<p>Old offer</p>\n</body>"), encoding="utf-8")
+    extra = {
+        "id": "offer-gone",
+        "description": "The old offer is gone",
+        "verification_method": "interactive_test",
+        "check": {"steps": [], "expect": [{"kind": "hidden", "target": {"text": "Old offer"}}]},
+    }
+    store = ContractStore(project)
+    data = contract(project).model_dump(mode="json", by_alias=True, exclude_none=True)
+    store.save(Contract.model_validate({**data, "criteria": [*data["criteria"], extra], "approval": None}))
+    approved = store.approve(CONTRACT_ID, by="tester")
+    agent = RecordingAgent([{"app.js": GOOD_JS + "// one\n"}, {"index.html": page}])
+    outcome = await GraphController(project, agent, RunSettings(max_repair_rounds=2, plan=False), runner=fast_runner()).run(approved)
+
+    assert outcome.terminal == "succeeded" and len(agent.prompts) == 2, outcome.reason
+    assert "Old offer" in agent.prompts[1]
+    assert outcome.read_first == [] and "Succeeded" in _screen(outcome)[0]
 
 
 async def test_a_run_that_renamed_nothing_says_what_it_said_before(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -39,6 +39,7 @@ from contexer.cli.gate_cli import (
 )
 from contexer.cli.leftover import contract_left, left_line, use_leftover
 from contexer.cli.run_approval import (
+    NOBODY_READ_THEM,
     _ask_approval,
     _edit_contract,
     _not_at_a_terminal,
@@ -86,8 +87,8 @@ from contexer.contract import Contract, ContractError, ContractStore
 from contexer.contract.history import approved_in_last_commit
 from contexer.contract.lint import contract_flags, flagged_lines
 from contexer.contract.models import INSTEAD_OF_A_RUN, UNCHECKED_HEADING, UNOBSERVABLE_HEADING, unobservable_parts
-from contexer.contract.reading import NOBODY_ASKED, Narrowed, between_two
-from contexer.contract.store import AUTOMATIC_APPROVAL, AUTOMATIC_APPROVAL_UNSEEN
+from contexer.contract.reading import Narrowed, between_two
+from contexer.contract.store import AUTOMATIC_APPROVAL, AUTOMATIC_APPROVAL_UNSEEN, approved_automatically
 from contexer.contract.unproven import drop_replaced, note_approval
 from contexer.controller import RunOutcome, RunSettings
 from contexer.crew.budget import Budget, unenforceable
@@ -590,8 +591,9 @@ def _asker(
             title = "Approve these checks again"
         term.section(console, title, "what will count as done")
         pages = request.get("drafted_from")
+        approved_by = str(request.get("approved_by") or "")  # of a resume: who said yes to these checks before
         # No page of the app was read: said first, with why, and a yes is asked about a second time.
-        unseen = isinstance(pages, list) and not pages
+        unseen = (isinstance(pages, list) and not pages) or approved_by == AUTOMATIC_APPROVAL_UNSEEN
         no_app = str(request.get("no_app") or "")
         if isinstance(pages, list):  # absent when these checks were not drafted in this run
             print_drafted_from(console, [str(page) for page in pages])
@@ -629,6 +631,8 @@ def _asker(
             why, next_step = _not_at_a_terminal(contract_id)
             term.note(console, "warn", escape(f"Not approved: {why}. Next: {next_step}"))
             return {"approve": False}
+        if approved_automatically(approved_by):
+            console.print(f"  {NOBODY_READ_THEM}")
         path = store.path_for(contract_id) if store is not None else None
         drafted: bytes | None = None
         while True:
@@ -1201,10 +1205,10 @@ def attempts_line(outcome: RunOutcome) -> str:
     return line
 
 
-def _what_settles(contract_id: str) -> str:
-    """What a person does about a reading nobody was asked about, whichever of the two they meant."""
+def _what_settles(reading: Narrowed, contract_id: str) -> str:
+    """What a person does about a reading no person settled, whether it is what they meant or not."""
     return (
-        f"{NOBODY_ASKED} If you meant that, say so in the goal and run it again; if not, "
+        f"{reading.nobody()} If you meant {'something else' if reading.settled else 'that'}, say so in the goal and run it again; if not, "
         f"`contexer contract approve {contract_id}` settles it."
     )
 
@@ -1267,7 +1271,7 @@ def _render(
     for index, reading in enumerate(outcome.narrowed):
         # The first line names the first reading that was taken, when it is there; every other is named here.
         said = reading.also_means() if alone and index == 0 else reading.line()
-        rows.append(("Left open" if index == 0 else " ", escape(said if index else f"{said} {_what_settles(outcome.contract_id)}")))
+        rows.append(("Left open" if index == 0 else " ", escape(said if index else f"{said} {_what_settles(reading, outcome.contract_id)}")))
     for index, reading in enumerate(outcome.approved_readings):  # calm: a person read it beside the checks
         rows.append(("Covers" if index == 0 else " ", escape(reading.without())))
     review = _review_rows(outcome)
