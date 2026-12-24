@@ -628,6 +628,19 @@ async def test_a_doubted_check_that_passes_after_the_restart_is_proven_too(tmp_p
 
 
 @pytest.mark.anyio
+async def test_a_check_that_is_not_shown_to_the_coding_agent_is_not_said_to_be_shown_above(tmp_path: Path) -> None:
+    project, (_new, earlier) = _app(tmp_path)
+    both = _contract(ContractStore(project), NEW, "greets", "adds")
+    lost, wrong = _broke("an empty page", BROKEN), _broke("the wrong greeting")
+    script = {"greets": {1: lost, 2: lost, 3: wrong}, "adds": {1: lost, 2: lost, 3: _held()}}
+    ran = await _run(project, (both, earlier), script)
+
+    prompt = ran.prompts[1]
+    assert f"1 more check(s) did not pass and are not shown: {ADDS}" in prompt and "Save profile" not in prompt
+    assert f"replayed 2 failing checks once: {ADDS} still fails; {GREETS} fails, as shown above." in prompt
+
+
+@pytest.mark.anyio
 async def test_a_check_that_fails_with_the_others_after_the_restart_is_judged_on_that(tmp_path: Path) -> None:
     project, contracts = _app(tmp_path)
     lost = _broke("an empty page", BROKEN)

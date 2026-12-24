@@ -444,7 +444,10 @@ async def _replay_failing(
         + (f" No coding turn is spent on {', '.join(passed)}: flaky." if passed else "")
         + (_NOT_COUNTED if _LEFT in came.values() else ""),
     )
-    told = f"Contexer {'restarted the app and replayed' if restart else 'replayed'} {count} once: {_said(came)}."
+    # The coding agent is not shown a check a rule doubts, so nothing of it is "above".
+    unseen = doubted_labels(result)
+    to_agent = {label: _SAME if label in unseen and how in (_OTHER, _OTHERWISE) else how for label, how in came.items()}
+    told = f"Contexer {'restarted the app and replayed' if restart else 'replayed'} {count} once: {_said(to_agent)}."
     # One that passed on the data that was left would only do so again: the same failure in the next attempt is known.
     known = {label for label, how in came.items() if how in (_SAME, _OTHER, _OTHERWISE, _MIXED, _BROKE, _LEFT)}
     return {
