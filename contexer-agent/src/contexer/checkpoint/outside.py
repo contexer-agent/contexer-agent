@@ -14,13 +14,15 @@ import os
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 
-from contexer.secretfiles import EXAMPLE_ENDINGS, is_secret_file
+from contexer.secretfiles import is_secret_file, is_template
 
 # Folders that hold no file the app loads at run time, or that a snapshot holds: not walked.
 _NOT_WALKED = frozenset(
     {".git", ".contexer", ".venv", "venv", "__pycache__", ".next", ".nuxt", ".svelte-kit", ".turbo", ".cache", ".vercel"}
-    | {"dist", "build", "coverage", ".playwright-mcp", "playwright-report", "test-results"}
+    | {"dist", "coverage", ".playwright-mcp", "playwright-report", "test-results"}
 )
+# A snapshot holds this one, so a restore puts its files back, except those that hold secrets: only they are looked for.
+_ONLY_SECRETS = "build"
 _DATABASES = (".db", ".sqlite", ".sqlite3")
 # What one fingerprint may stat; a project with more is fingerprinted up to here.
 _MAX_FILES = 300_000
@@ -33,7 +35,7 @@ def loadable(name: str) -> bool:
     if is_secret_file(name):
         return True
     low = name.lower()
-    if low.endswith(EXAMPLE_ENDINGS):
+    if is_template(low):
         return False
     return low.startswith((".env", ".dev.vars")) or low.endswith(_DATABASES)
 
@@ -60,7 +62,7 @@ def fingerprint(project: str | Path, packages: bool = True) -> dict[str, str]:
             if entry.name == "node_modules" and _is_dir(entry):
                 for name, package in _packages(Path(entry.path), f"{rel}node_modules/") if packages else ():
                     found[name] = _digest(package, budget)
-            elif loadable(entry.name) and _is_file(entry):
+            elif (is_secret_file if f"/{_ONLY_SECRETS}/" in f"/{rel}" else loadable)(f"{rel}{entry.name}") and (_is_file(entry) or entry.is_symlink()):
                 try:
                     stat = entry.stat(follow_symlinks=False)
                 except OSError:
@@ -81,8 +83,7 @@ def outside_line(paths: Sequence[str]) -> str:
     named = ", ".join(paths[:_MAX_NAMED]) + (f" and {len(paths) - _MAX_NAMED} more" if len(paths) > _MAX_NAMED else "")
     return (
         f"The checks may rest on files this change leaves out: {named} changed during the coding agent's turns, and "
-        "no snapshot, diff or commit holds them, so they are not put back when an attempt is undone. A clean checkout "
-        "with a fresh install may not pass."
+        "no snapshot, diff or commit holds them. A clean checkout with a fresh install may not pass."
     )
 
 

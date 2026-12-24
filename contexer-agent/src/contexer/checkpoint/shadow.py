@@ -34,7 +34,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from contexer.procutil import REPOSITORY_TOKENS, run_to_the_end
-from contexer.secretfiles import is_secret_file
+from contexer.secretfiles import is_secret_file, is_template
 
 SHADOW_DIR = Path(".contexer") / "shadow.git"
 
@@ -42,6 +42,8 @@ SHADOW_DIR = Path(".contexer") / "shadow.git"
 # hold: ``secretfiles.is_secret_file`` does, for every path, before each `git add` (``ShadowRepo._stage``). A
 # pattern cannot say that rule, and a project's own `.gitignore` wins over a pattern (`!.env.production`).
 SECRET_FILES = (".env", ".env.local", ".env.*.local", ".dev.vars")
+# Templates that `.env.*.local` would leave out: they hold no value (``secretfiles.is_template``).
+_TEMPLATES = ("!.env.example.local", "!.env.sample.local", "!.env.template.local")
 # Folders that a coding agent's own tools write into a project, at any depth. None is the agent's work, and each
 # can hold what a signed-in page showed, so none reaches a snapshot, a diff, a revert or a hand-over.
 TOOL_LEFTOVERS = (
@@ -71,6 +73,7 @@ DEFAULT_EXCLUDES = (
     # Files that hold secrets or local data. A project with no .gitignore still must not lose them on a revert,
     # and they must never reach a diff, a prompt or a pull request.
     *SECRET_FILES,
+    *_TEMPLATES,
     "*.db",
     "*.sqlite",
     "*.sqlite3",
@@ -109,6 +112,8 @@ def left_out(name: str) -> bool:
     # Compared in lower case: on Windows and macOS `.ENV` opens `.env`.
     *folders, file = name.lower().split("/")
     for pattern in DEFAULT_EXCLUDES:
+        if pattern in SECRET_FILES and is_template(file):
+            continue
         wanted = pattern.strip("/").lower()
         if pattern.endswith("/"):
             within = folders[:1] if pattern.startswith("/") else folders
@@ -369,6 +374,8 @@ class ShadowRepo:
         whether or not the person's own git has it. One an earlier version recorded is forgotten, not deleted.
         """
         self._freeze_ignored()
+        self._forget(self._secret_paths("--cached"))
+        # Listed after that: where case does not count, git names `.npmrc` only once the `.NPMRC` it knew is forgotten.
         secret = self._secret_paths("--cached", "--others", "--exclude-standard")
         self._forget(secret)
         self._git_on(["add", "--all"], [".", *(f":(exclude,literal){path}" for path in secret)])
@@ -380,9 +387,12 @@ class ShadowRepo:
         return sorted({p for p in listed if p and is_secret_file(p) and not (p.endswith("/") or (self.work_tree / p).is_dir())})
 
     def _forget(self, paths: Sequence[str], index: Path | None = None) -> None:
-        """Take ``paths`` out of the index, where they are in it. The files on disk are not touched."""
+        """Take ``paths`` out of the index, where they are in it. The files on disk are not touched.
+
+        ``-r``: a folder ``id_card/`` that a file ``id_card`` replaced is in the index as its files.
+        """
         if paths:
-            self._git_on(["rm", "--cached", "--force", "--quiet", "--ignore-unmatch"], [f":(literal){path}" for path in paths], index)
+            self._git_on(["rm", "--cached", "-r", "--force", "--quiet", "--ignore-unmatch"], [f":(literal){path}" for path in paths], index)
 
     def _git_on(self, args: Sequence[str], pathspecs: Sequence[str], index: Path | None = None) -> None:
         """A git call on many paths: they go in on its input, because a command line has a length limit."""
@@ -396,9 +406,7 @@ class ShadowRepo:
         restore would write its old text over the one on disk. The snapshot itself is left as it is.
         """
         if commit not in self._clean:
-            listed = self._git("ls-tree", "-r", "-z", commit, errors="surrogateescape")
-            entries = (entry.partition("\t") for entry in listed.split("\0") if entry)
-            secret = [path for about, _, path in entries if about.split()[1] == "blob" and is_secret_file(path)]
+            secret = list(self._secrets_in(commit))
             clean = commit
             if secret:
                 with tempfile.TemporaryDirectory(prefix="contexer-") as scratch:
@@ -408,6 +416,31 @@ class ShadowRepo:
                     clean = self._git("write-tree", index=index).strip()
             self._clean[commit] = clean
         return self._clean[commit]
+
+    def _secrets_in(self, commit: str) -> dict[str, str]:
+        """The secret files a snapshot of an earlier version holds: path -> blob."""
+        listed = self._git("ls-tree", "-r", "-z", commit, errors="surrogateescape")
+        entries = (entry.partition("\t") for entry in listed.split("\0") if entry)
+        return {path: about.split()[2] for about, _, path in entries if about.split()[1] == "blob" and is_secret_file(path)}
+
+    def holds_secrets(self, commit: str) -> bool:
+        return bool(self._secrets_in(commit))
+
+    def lost_secrets(self, commit: str) -> list[str]:
+        """The secret files ``commit`` holds that are not in the project now: 0.11.0 and earlier recorded them,
+        and no restore writes one (``_without_secrets``), so this may be the person's only copy."""
+        return sorted(path for path in self._secrets_in(commit) if not os.path.lexists(self.work_tree / path))
+
+    def write_lost_secrets(self, commit: str) -> list[str]:
+        """Write what :meth:`lost_secrets` names back to the project, byte for byte; never over a file that is there."""
+        lost = self.lost_secrets(commit)
+        if lost:
+            with tempfile.TemporaryDirectory(prefix="contexer-") as scratch:
+                index = Path(scratch) / "index"
+                self._git("read-tree", commit, index=index)
+                # Without `--force`, git leaves a file that is there as it is.
+                self._git("checkout-index", "-z", "--stdin", given="\0".join(lost), index=index, errors="surrogateescape")
+        return [path for path in lost if os.path.lexists(self.work_tree / path)]
 
     def _refresh_excludes(self, known: frozenset[str]) -> None:
         """Give a snapshot repository that an earlier version made the list of today (``DEFAULT_EXCLUDES``).

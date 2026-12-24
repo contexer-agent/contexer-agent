@@ -439,6 +439,9 @@ def hand_off(
     why_draft: list[str] = []
     if outcome.outside_changes:  # #227: the checks may rest on files this commit leaves out
         why_draft.append(f"{', '.join(outcome.outside_changes[:6])} changed during the run and this commit leaves them out. ")
+        named = [path for path in outcome.outside_changes if is_secret_file(path)]
+        if named:
+            why_draft.append(f"{_listed(named)}: left out because the name says it holds secrets; if it belongs in the repository, commit it yourself. ")
     if held and outcome.terminal == "succeeded":
         if holds_pull_request(outcome.review):
             why_draft.append("the review has a high-severity note. ")
@@ -484,6 +487,17 @@ def hand_off(
             note + f"Not pushed: {'; '.join(refused[:3])}{more}. A pushed workflow runs with the repository's secrets, "
             "and the contracts are what later pull requests are held to. The work is committed on the local branch "
             f"{branch}; read it, then push it yourself.",
+        )  # fmt: skip
+    # By its path, from git's own list: the scan below reads lines, and a binary, a UTF-16 or an empty file has none.
+    secret = _secret_paths(now_staged + in_history)
+    if secret:
+        one = len(secret) == 1
+        return Handoff(
+            branch, commit, False, None, False, True,
+            note + f"Not pushed: a commit on the branch holds {_listed([_in_project(p, prefix) for p in secret])}, and "
+            f"{'its name says it holds' if one else 'their names say they hold'} secrets. The coding agent committed {'it' if one else 'them'} itself. The work is on "
+            f"the local branch {branch}. If {'it belongs' if one else 'they belong'} in the repository, push the branch yourself. If not, take "
+            f"{'it' if one else 'them'} out of every commit that has {'it' if one else 'them'} (a later commit that deletes a file still sends it), then push.",
         )  # fmt: skip
     leaked = [n for n in prescan(staged) if n.category == "security" and n.severity == "high"]
     if leaked:
@@ -635,8 +649,8 @@ def _unstage_secret_files(plan: HandoffPlan) -> str:
     _raw_or_fail(plan.root, "reset", "--quiet", "HEAD", "--pathspec-from-file=-", "--pathspec-file-nul", data=data)
     one = len(secret) == 1
     return (
-        f"Not committed: {_listed([_in_project(path, prefix) for path in secret])} ({'it holds' if one else 'they hold'} secrets by "
-        f"{'its name' if one else 'their names'}). If {'it belongs' if one else 'they belong'} in the repository, commit {'it' if one else 'them'} yourself. "
+        f"Not committed: {_listed([_in_project(path, prefix) for path in secret])} (left out because "
+        f"{'its name says it holds' if one else 'their names say they hold'} secrets). If {'it belongs' if one else 'they belong'} in the repository, commit {'it' if one else 'them'} yourself. "
     )
 
 
@@ -734,6 +748,13 @@ def make_patch(plan: HandoffPlan, outcome: RunOutcome, contract: Contract) -> by
         index = Path(scratch) / "index"
         _raw_or_fail(plan.root, "read-tree", "HEAD", index=index)
         _raw_or_fail(plan.root, "add", "--all", "--", *paths, index=index)
+        # HEAD holds what the agent committed itself. A secret file there is as it was before the run in the patch,
+        # which a workflow uploads: left out by its path, like one that was not committed.
+        staged = _raw_entries(_raw_or_fail(plan.root, "diff-index", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", plan.start, "--", index=index))
+        secret = _secret_paths([(mode, path) for mode, _blob, path in staged])
+        if secret:
+            data = "\0".join(f":(top,literal){path}" for path in secret).encode("utf-8", errors="surrogateescape")
+            _raw_or_fail(plan.root, "reset", "--quiet", plan.start, "--pathspec-from-file=-", "--pathspec-file-nul", data=data, index=index)
         # Against the commit the run started from, which is what the other job checks out: a patch against HEAD
         # would not apply there once the agent has committed something itself. That job reads all of it.
         patch = _raw_or_fail(
@@ -741,6 +762,11 @@ def make_patch(plan: HandoffPlan, outcome: RunOutcome, contract: Contract) -> by
             "--no-color", plan.start, "--", index=index,
         )  # fmt: skip
     return patch or None
+
+
+def _secret_paths(entries: list[tuple[str, str]]) -> list[str]:
+    """The files among ``entries``, (new mode, path), that are added or changed and hold secrets by their name."""
+    return list(dict.fromkeys(path for mode, path in entries if mode != _DELETED and is_secret_file(path)))
 
 
 def patch_problems(entries: list[tuple[str, str]], contract_file: str) -> list[str]:
@@ -805,7 +831,9 @@ def publish_patch(
         entries = _raw_entries(raw)
         if not entries:
             raise HandoffError("the change is empty once applied; nothing was pushed")
-        problems = patch_problems([(mode, path) for mode, _blob, path in entries], contract_file)
+        paths = [(mode, path) for mode, _blob, path in entries]
+        problems = patch_problems(paths, contract_file)
+        problems += [f"{_code(path)[:200]} holds secrets by its name" for path in _secret_paths(paths)]
         for _mode, blob, path in entries:
             if path == contract_file and not problems:
                 held = _approved_contract(plan.root, blob)

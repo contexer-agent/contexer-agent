@@ -13,22 +13,44 @@ scan beside it needs it too and may import nothing above it.
 
 from __future__ import annotations
 
+import re
+
 # Files that hold credentials by convention, in lower case.
-SECRET_NAMES = frozenset({".env", ".envrc", ".npmrc", ".netrc", ".pypirc", ".git-credentials", ".dev.vars", "credentials.toml"})
-# An environment's values (`.env.production`, `.dev.vars.staging`), unless the name ends as a template's does.
+SECRET_NAMES = frozenset(
+    {".env", ".envrc", ".npmrc", ".netrc", ".pypirc", ".pgpass", ".git-credentials", ".dev.vars", "credentials.toml"}
+)
+# An environment's values (`.env.production`, `.dev.vars.staging`), unless the name is a template's.
 ENV_PREFIXES = (".env.", ".dev.vars.")
-EXAMPLE_ENDINGS = (".example", ".sample", ".template")
+# A template says which names an app reads and holds no value: `.env.example`, `.env.example.local`, `example.env`.
+_TEMPLATE_WORDS = frozenset({"example", "sample", "template"})
+_TEMPLATE_ENDINGS = (".dist", ".schema", ".defaults", ".d.ts")
 # Keys and certificates, and an env file by another name (`production.env`).
-SECRET_SUFFIXES = (".env", ".pem", ".key", ".p12", ".pfx")
-# SSH keys, with their `.pub` beside them. A name with no dot (`id_github`) is a key named for a host;
-# `id_utils.ts` is source code.
+SECRET_SUFFIXES = (".env", ".pem", ".key", ".p12", ".pfx", ".jks")
+# What an editor or a person adds to the name of a file it copies: `.npmrc.bak` holds what `.npmrc` does.
+_BACKUP = re.compile(r"(?:\.bak|\.old|\.orig|~)$")
+# SSH keys: the name itself, its `.pub`, and one named for a host or a person (`id_rsa_work`, `id_ed25519.old`).
 KEY_TYPES = ("id_rsa", "id_dsa", "id_ecdsa", "id_ed25519")
+# `id_rsa_helper.ts` and `id_ed25519_test.go` are source code about keys.
+_SOURCE = frozenset(
+    "ts tsx mts cts js jsx mjs cjs vue svelte py pyi go rs rb php java kt kts scala swift c h cc cpp hpp cs m mm dart ex exs "
+    "lua sql sh bash zsh ps1 bat html css scss less md mdx rst snap".split()
+)
+# A file with no ending in one of these is a program or source, not a key: `bin/id_gen`.
+_PROGRAM_FOLDERS = frozenset({"bin", "sbin", "cmd", "scripts", "tools", "src", "lib"})
+
+
+def is_template(name: str) -> bool:
+    """True for the name of an env file that holds no value (``.env.example``, ``.env.d.ts``, ``sample.env``)."""
+    low = name.lower()
+    if low.startswith(ENV_PREFIXES):
+        return low.endswith(_TEMPLATE_ENDINGS) or not _TEMPLATE_WORDS.isdisjoint(low.split("."))
+    return low.endswith(".env") and low.removesuffix(".env") in _TEMPLATE_WORDS
 
 
 def is_secret_file(path: str) -> bool:
     """True when the file at ``path`` (in the project, either slash) holds secrets by convention.
 
-    ``.env.example``, ``.env.sample`` and ``.env.template`` do not: they say which names an app reads, and hold no value.
+    A template (:func:`is_template`) does not. A backup of a secret file does (``.npmrc.bak``, ``server.key~``).
     Anything under a ``.git/`` folder does: its ``config`` can hold a token in a remote's address. Compared in
     lower case, because on Windows and macOS ``.ENV`` opens ``.env``.
     """
@@ -38,8 +60,16 @@ def is_secret_file(path: str) -> bool:
     *folders, name = parts
     if ".git" in folders:
         return True
-    if name in SECRET_NAMES or name.endswith(SECRET_SUFFIXES):
+    while _BACKUP.search(name):
+        name = _BACKUP.sub("", name)
+    if is_template(name):
+        return False
+    if name in SECRET_NAMES or name.endswith(SECRET_SUFFIXES) or name.startswith(ENV_PREFIXES):
         return True
-    if name.startswith(ENV_PREFIXES):
-        return not name.endswith(EXAMPLE_ENDINGS)
-    return name.startswith(KEY_TYPES) or (name.startswith("id_") and "." not in name)
+    if name.startswith(KEY_TYPES):
+        return name.rpartition(".")[2] not in _SOURCE if "." in name else not _is_program(name, folders)
+    return name.startswith("id_") and "." not in name and not _is_program(name, folders)
+
+
+def _is_program(name: str, folders: list[str]) -> bool:
+    return name not in KEY_TYPES and bool(folders) and folders[-1] in _PROGRAM_FOLDERS
