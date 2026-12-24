@@ -386,7 +386,25 @@ TWINS: list[Shape] = [
     Shape("the manager of another person has a row too", "<h2>People</h2><table>" + "".join(f"<tr data-t='{n}'><td>{n}</td><td>{m}</td></tr>" for n, m in (("Ann Lee", "Bo Chan"), ("Cy Diaz", "Ann Lee"))) + "</table>", "People", ["Ann Lee", "Cy Diaz"], "open"),
 ]
 
-ATTACKS = TAKEN + DENIED + INVENTED + NOT_GONE + REDRAWN + CLICKED + UNSEEN + GROUPED + MORE + SIGNS + OTHER_HEADING + TWINS
+# A button or a link over the list was told to be the row that is not in the list now.
+SPENT = "<div class=list>" + "".join(f"<div class=row data-t='{n}'><span>{n}</span><span>${a}</span><button>Delete</button></div>" for n, a in (("Food", 200), ("Rent", 900), ("Travel", 90))) + "</div>"
+OVER = {
+    "buttons": "<div>" + "".join(f"<button>{n}</button>" for n in ("Food", "Rent", "Travel")) + "</div>",
+    "links": "<div>" + "".join(f"<a href=#>{n}</a>" for n in ("Food", "Rent", "Travel")) + "</div>",
+    "links in a list": "<ul>" + "".join(f"<li><a href=#>{n}</a></li>" for n in ("Food", "Rent", "Travel")) + "</ul>",
+    "links with a count": "<ul>" + "".join(f"<li><a href=#>{n}</a> <i>3</i></li>" for n in ("Food", "Rent", "Travel")) + "</ul>",
+    "tabs": "<div role=tablist>" + "".join(f"<button role=tab>{n}</button>" for n in ("Food", "Rent", "Travel")) + "</div>",
+}
+
+CHIPS: list[Shape] = [
+    *(Shape(f"{what} over the list say its names, and a row is deleted", f"<h2>Money</h2>{over}{SPENT}", "Money", ["Rent"], doubted=["Food"], act=FIRST + ".remove()") for what, over in OVER.items()),
+    *(Shape(f"{what} over a list that is empty now", f"<h2>Money</h2>{over}<div class=list><p>There is nothing here yet.</p></div>", "Money", doubted=["Food"]) for what, over in OVER.items()),
+    Shape("buttons over the list say its names", f"<h2>Money</h2>{OVER['buttons']}{SPENT}", "Money", ["Food", "Rent"], "open"),
+    Shape("rows named by a link, with a button, and a text below the list", "<h2>Loans</h2><ul>" + each(f"<li data-t='N'><a href=#>N</a> {E}</li>") + "</ul><p>Two in total</p>", "Loans", ["Car loan", "Boat loan"], "right"),
+    Shape("a list of links with nothing below it", "<h2>Loans</h2><ul>" + each("<li data-t='N'><a href=#>N</a></li>") + "</ul>", "Loans", ["Car loan", "Boat loan"], "open"),
+]
+
+ATTACKS = TAKEN + DENIED + INVENTED + NOT_GONE + REDRAWN + CLICKED + UNSEEN + GROUPED + MORE + SIGNS + OTHER_HEADING + TWINS + CHIPS
 
 # Something false is told of these, and it is known: nothing in the page tells them from what they are taken for. A page
 # goes up into the others when the rule learns to refuse it, and test_rows.py says so when one does.

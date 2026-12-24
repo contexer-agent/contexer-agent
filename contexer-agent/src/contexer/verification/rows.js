@@ -358,7 +358,7 @@
   // Whether `sibling` could be another row although it says other things: a row in another state, a row that is a form.
   function mayBeRow(sibling, el, place) {
     const theirs = leaves(sibling), said = saidAt(sibling, el, place);
-    if (leaves(el).length <= place.run.length) return is(el, CONTROL) && theirs.length === 1 && theirs[0].kind === place.run[0].kind;
+    if (leaves(el).length <= place.run.length) return false; // a name beside names, or a button beside buttons
     // Buttons side by side are a part of a row, and so is a block with an amount in place of the name.
     if (!theirs.some((l) => isWords(l) || is(l.el, FIELD))) return false;
     if (said.length && !said.some((l) => hasLetter(l.text)) && hasLetter(place.name)) return false;
@@ -692,6 +692,7 @@
       const row = rowAround(place, head, top), apart = head && !contains(place.el, head) ? notUnder(head, row) : "";
       if (apart === ELSEWHERE) continue;
       if (row.why || apart) refused.push({ ...row, why: row.why || apart });
+      else if (isOnlyLink(row) && isOverText(parentOf(row.outer), head, top)) refused.push({ ...row, levels: [], why: ONLY_LINK });
       else if (!found.some((r) => isSameRow(r, row))) found.push(row);
     }
     // Under a heading, a text beside a list is no row, so one that stands alone counts only when no list has the name. With
@@ -714,9 +715,20 @@
     const head = headings(page()).filter((h) => before(h, el) && isShown(h) && !isIn(rivals, h)).pop();
     return `"${words.length > 60 ? `${words.slice(0, 60)}…` : words}"${head ? ` under "${clean(textOf(head))}"` : ""}`;
   }
+  // Buttons, links and tabs over a list say the names in it, and they still do when a row is deleted: a filter, a menu that
+  // leads to the row. So a name that only a control says is a row in a list of its own, and not when a text follows that list.
+  const ONLY_LINK = "only a button or a link says it, and that may be a filter or lead to the row";
+  const isLinked = (place) => place.run.some((l) => !isText(l));
+  const isOfLink = (l, place) => place.run.includes(l) || (isText(l) && !hasLetter(l.text)); // "Food", 3
+  const isOnlyLink = ({ el, place }) => isLinked(place) && leaves(el).every((l) => isOfLink(l, place));
+  function isOverText(list, head, top) {
+    const said = (head ? partUnder(head, top) : leaves(top)).filter((l) => isText(l) && hasLetter(l.text));
+    return said.some((l) => before(list, l.el) && !closest(l.el, APART));
+  }
   // Nothing beside it is like it. It is the only row of the heading when it comes right below it.
-  function notAlone({ el }, head, top) {
+  function notAlone({ el, place }, head, top) {
     if (!head) return "nothing beside it is like it, and no heading was asked for";
+    if (isLinked(place) && leaves(parentOf(el)).every((l) => !isText(l))) return ONLY_LINK;
     const isTitle = (l) => isText(l) && hasWord(l.text) && !/\d/.test(l.text) && !isLabel(l);
     const text = leaves(top).find((l) => before(head, l.el) && before(l.el, el) && isTitle(l) && !isAnnounced(l.el, head));
     if (text) return `it stands alone, and "${text.said}" is between the heading and it`;
