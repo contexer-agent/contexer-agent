@@ -37,13 +37,15 @@ _LONGEST = 1000
 def made(project: Path, install: Callable[[], subprocess.CompletedProcess[bytes]]) -> subprocess.CompletedProcess[bytes]:
     """Run ``install`` with a note that it runs. One that does not work, or is cut off, leaves a note that it did not finish."""
     before = _read(project) if unfinished(project) else None
-    whole = before is None and has_packages(project)
+    whole = _packages(project) if before is None else {}
     cut_off: dict[str, Any] = {"at": time.time_ns()}
     after: dict[str, Any] | None = cut_off
     try:
         _write(project, {**this_process(), **cut_off})
         ended = install()
-        if ended.returncode == 0 or whole:  # over a whole folder: one that is refused (`npm ci` and an old lockfile) changed nothing
+        # Over a whole folder, one that is refused at once (`npm ci` and an old lockfile) changes nothing. One that stops at
+        # a file another program holds has emptied the rest by then.
+        if ended.returncode == 0 or (whole and whole == _packages(project)):
             after = None
         return ended
     except OSError:  # the package manager could not be started: nothing was written
@@ -59,6 +61,18 @@ def has_packages(project: Path) -> bool:
         return any((project / "node_modules").iterdir())
     except OSError:
         return False
+
+
+def _packages(project: Path) -> dict[str, int]:
+    """Each package in ``node_modules``, and the file written last, by when it changed. Not what else a tool keeps there."""
+    folder = project / "node_modules"
+    found: dict[str, int] = {}
+    for path in [*folder.glob("[!.@]*"), *folder.glob("@*/*"), *(folder / name for name in _FINISHED)]:
+        try:
+            found[str(path)] = path.stat().st_mtime_ns
+        except OSError:
+            continue
+    return found
 
 
 def unfinished(project: Path) -> bool:

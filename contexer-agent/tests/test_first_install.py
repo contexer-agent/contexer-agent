@@ -39,6 +39,11 @@ folder = root / "node_modules"
 if sys.argv[1] == "ci" and folder.is_dir():
     for entry in folder.iterdir():
         shutil.rmtree(entry) if entry.is_dir() else entry.unlink()
+if (root / "held.txt").exists():  # another program has a file of one package open: the rest is gone by then
+    for name in (root / "held.txt").read_text().split():
+        path = folder / name
+        path.unlink() if path.is_file() else [entry.unlink() for entry in path.iterdir()]
+    sys.exit("npm error code EBUSY")
 if (root / "denied.txt").exists():
     sys.exit("npm error code E401\\nnpm error Unable to authenticate")
 for name in json.loads((root / "package.json").read_text())["dependencies"]:
@@ -237,6 +242,23 @@ def test_an_install_that_is_refused_over_packages_that_are_there_is_not_made_at_
     with open_app(clone, needs_install=True):
         pass
     assert _installs(clone) == 1 and not [m for m in _opened(clone) if "nstall" in m]
+
+
+@pytest.mark.parametrize("gone", ["a", "@s/b", ".package-lock.json"])
+def test_an_install_that_failed_half_way_over_packages_that_were_there_is_made_again(clone: Path, gone: str) -> None:
+    """`npm ci` with a file an editor holds: npm had emptied a package by then, and the next start said nothing of it."""
+    for name in ("a", "@s/b"):
+        (clone / "node_modules" / name).mkdir(parents=True)
+        (clone / "node_modules" / name / "index.js").write_text("1", encoding="utf-8")
+    (clone / "node_modules" / ".package-lock.json").write_text("{}", encoding="utf-8")
+    time.sleep(0.05)
+    (clone / "held.txt").write_text(gone, encoding="utf-8")
+    with open_app(clone, needs_install=True):
+        pass
+    (clone / "held.txt").unlink()
+    assert "Installing dependencies (`npm install`): the last install here did not finish" in _opened(clone)
+    assert _installs(clone) == 2
+    assert not [m for m in _opened(clone) if "nstall" in m] and _installs(clone) == 2
 
 
 def test_an_install_whose_own_script_hangs_until_the_limit_does_not_stop_the_app(clone: Path, monkeypatch: pytest.MonkeyPatch) -> None:

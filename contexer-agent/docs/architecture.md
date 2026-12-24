@@ -783,7 +783,9 @@ always stopped on exit.
   Contexer's own, and may live on for hours (`contexer mcp`). Nobody waits for
   a note older than an install may run (`installs._LONGEST`), either: the disk
   may have been full when the install ended. The note goes when the
-  install worked, when it failed over a folder that was whole, or when a file
+  install worked, when it failed and left every package of a whole folder as
+  it was (`npm ci` that refuses the lockfile; one that stops at a file an
+  editor holds has emptied others by then), or when a file
   the package manager writes last (`node_modules/.package-lock.json`, pnpm's
   `.modules.yaml`, Yarn's `.yarn-integrity` or `.yarn-state.yml`) is newer than
   the note: a person installed by hand, or only the project's own script
