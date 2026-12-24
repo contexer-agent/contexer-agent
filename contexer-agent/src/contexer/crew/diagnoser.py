@@ -35,6 +35,7 @@ from contexer.crew.proofs import quoted_in
 from contexer.crew.readtools import existing_files, project_tools
 from contexer.crew.untrusted import untrusted
 from contexer.verification.checks import Check, CheckResult
+from contexer.verification.near import LEAVE_THEM
 
 if TYPE_CHECKING:
     from contexer.browser.freeze import Confirmed
@@ -667,6 +668,8 @@ def fix_prompt(
         for outcome in result.outcomes:
             if not outcome.passed:
                 seen += [f"- Expected: {outcome.description}", f"- Actual: {outcome.actual}"]
+        if result.several:
+            seen += [f"- Where they are: {result.several}"]
         if result.other_line():
             seen += [f"- {result.other_line()}"]
         for error in result.page_errors[:3]:
@@ -677,6 +680,8 @@ def fix_prompt(
             seen += [f"- Console: {error}"]
         # What the page showed is the app's own text: quoted, so it cannot pass for part of this request.
         lines += [untrusted("browser", "\n".join(seen)), ""]
+        if result.several:
+            lines += [f"This check does not say which of several elements it means. {LEAVE_THEM}", ""]
 
     in_code = brief is not None and brief.found == "code"
     cause = brief.cause.strip() if brief and in_code else ""

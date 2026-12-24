@@ -237,13 +237,12 @@ taken and several are refused, never chosen among.
   element>: no article ...`; `hidden` holds, because what is inside nothing
   is absent, and its evidence says so.
 - Several: the step, or the expectation (`hidden` too), fails with
-  `listitem "Atorvastatin 20 mg" matched 2 elements on the page (the first
-  under "Today's medicines", the second under "Current medicines"); "within"
-  has to name one`. `near.py: places` says where at most three of them are:
-  the heading a person reads each under, and the name of the list or section
-  it is in when that is another text. A heading inside another card or
-  section than the element's own is not taken. Where neither is known,
-  only the number is said (#376).
+  `listitem "Atorvastatin 20 mg" matched 2 elements on the page; "within" has
+  to name one`. `CheckResult.several` says where at most three of them are:
+  `the first under "Today's medicines", the second under "Current medicines"`
+  (`near.py: places`, #376): the heading a person reads each under, and the
+  name of the list or section it is in when that is another text. A heading
+  inside another card or section than the element's own is not taken.
 - One: a target that matches several elements inside it uses the first, and
   the evidence says `matched 2 elements in article "Card 5"; the first was
   used`, with where they are as above. A target missing from it is compared
@@ -379,14 +378,25 @@ page offered instead. This text goes to the person and to the Diagnoser.
 the names of the step's target (what it is `within`, then its own) as whole
 words, also when neighbouring elements say a name together, and keeps up to
 three places of each: the line itself, the heading above it, the row or card
-it is in, then what is beside it, the nearest first. A line like `- ... (34
+it is in, then what is beside it, the nearest first. An element that is called
+exactly so, with the target's role, comes before one that only holds the name;
+a test id is shown where the element that reads as its text is. A line like `- ... (34
 lines left out)` stands wherever lines are missing and counts towards the
 limit. The words before the page say what it was cut around and which name is
 not on it; only when none is there is the page shown from its start. The
 result is cut the same way to 4,000 characters when it is made, after masking,
 so a secret is never cut in half; at most 200,000 characters of a page are
-read. `CheckResult.looked_for` holds the names for the shorter cuts of the
-repair prompt, Triage and the Diagnoser.
+looked through, up to the end of a line, and of a longer page the words say
+"not in its first 200,000 characters". `CheckResult.looked_for` holds the
+names with their roles, and `absent` those that are not on the page, for the
+shorter cuts of the repair prompt, Triage and the Diagnoser.
+
+**Several elements a check could mean.** A `within` that matches several
+elements fails its step or expectation. `CheckResult.several` says where they
+are, in a field of its own: `failed_step` tells one failure from another, and
+a heading can hold a count or a time. The repair prompt and the fix request
+add, outside the page's text, that each of them may be right and none is to be
+removed, renamed or hidden to leave one (`near.py: LEAVE_THEM`).
 
 An actual value is shown on one line, up to 120 characters. A `text`
 expectation that failed shows up to 320 (`MAX_TEXT_SHOWN`), cut at a word,

@@ -12,7 +12,7 @@ Replays checks in a real browser and holds the check language. Group: Proof
 | `runner.py` | `CheckRunner`: runs a check in a fresh Chromium context |
 | `verifier.py` | `Verifier`: runs a goal's criteria and judges the ones no check covers |
 | `near.py` | `describe_missing`: the closest elements to a target not found; `why_not_visible`; `places` |
-| `pagecut.py` | `cut_page`: a page cut around what a check names |
+| `pagecut.py` | `with_page_cut`, `cut_page`: a page around what failed |
 | `access.py` | The signed-out access probe: `GET` reads asked again with no session |
 | `routes.py` | `[checks.routes]`: `load_routes`, `install_routes` answer browser requests from fixture files |
 | `uploads.py` | The file an `upload` step may set: small, in the project, read once |

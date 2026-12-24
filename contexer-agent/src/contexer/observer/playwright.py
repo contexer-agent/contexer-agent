@@ -51,7 +51,9 @@ UI_SNAPSHOT_MAX_CHARS = 4000
 _LOCATOR_EXTRAS_JS = """() => {
     const out = [];
     document.querySelectorAll('[data-testid]').forEach(el => {
-        const text = (el.innerText || '').trim().replace(/\\s+/g, ' ').slice(0, 40);
+        const whole = (el.innerText || '').trim().replace(/\\s+/g, ' ');
+        // Cut between two words: what masks the text later reads whole ones.
+        const text = whole.length > 40 ? whole.slice(0, 41).split(' ').slice(0, -1).join(' ') + '…' : whole;
         out.push(`[data-testid="${el.getAttribute('data-testid')}"] text="${text}"`);
     });
     document.querySelectorAll('input[placeholder], textarea[placeholder]').forEach(el => {
@@ -71,12 +73,13 @@ _LOCATOR_EXTRAS_JS = """() => {
 }"""
 
 
-async def capture_ui_snapshot(page: Page, limit: int = UI_SNAPSHOT_MAX_CHARS) -> str:
+async def capture_ui_snapshot(page: Page, limit: int | None = UI_SNAPSHOT_MAX_CHARS) -> str:
     """Locator vocabulary of the rendered page: ARIA tree plus test ids, placeholders and ``data-*`` attribute names.
 
     The ARIA tree comes from the same accessible-name computation that
     ``get_by_role`` matches against, so names copied from it resolve. What is over ``limit`` is cut at the end: a
-    caller that knows which part of the page matters asks for more and cuts it itself (``verification/pagecut.py``).
+    caller that knows which part of the page matters asks for all of it and cuts it itself, after it was masked
+    (``verification/pagecut.py``).
     """
     parts: list[str] = []
     try:
@@ -91,7 +94,7 @@ async def capture_ui_snapshot(page: Page, limit: int = UI_SNAPSHOT_MAX_CHARS) ->
         logger.debug("Locator extras unavailable: %s", e)
     snapshot = "\n".join(p for p in parts if p).strip()
     snapshot = await _mask_password_values(page, snapshot)
-    if len(snapshot) > limit:
+    if limit is not None and len(snapshot) > limit:
         snapshot = snapshot[:limit] + "\n- ... (truncated)"
     return snapshot
 

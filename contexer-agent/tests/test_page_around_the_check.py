@@ -12,17 +12,19 @@ from __future__ import annotations
 
 import html
 import re
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
 from contexer.controller.prompts import _MAX_UI_LINES, failure_report, masked_for_agent
+from contexer.controller.shared import signatures
 from contexer.crew.diagnoser import _seen
 from contexer.observer.playwright import UI_SNAPSHOT_MAX_CHARS
 from contexer.verification.checks import Check, CheckResult, Locator
 from contexer.verification.near import placed
-from contexer.verification.pagecut import cut_page, names_in
+from contexer.verification.pagecut import cut_page, names_in, with_page_cut
 from contexer.verification.runner import CheckRunner
 from contexer.workflow.app_server import StaticAppServer
 from tests.test_repair_prompt import _prompt, run_result
@@ -87,12 +89,11 @@ def _stands_for(lines: list[str]) -> int:
 
 def _blocked(page: str, target: Locator, step: str = "click") -> CheckResult:
     """A check stopped at a step, as the runner makes it: the page at the length a result keeps."""
-    names = names_in(target)
-    kept = "\n".join(cut_page(page, names, max_chars=UI_SNAPSHOT_MAX_CHARS).lines)
-    return CheckResult(
-        criterion_id="add-shows-task", passed=False, blocked=True, ui_at_failure=kept, looked_for=names,
+    result = CheckResult(
+        criterion_id="add-shows-task", passed=False, blocked=True, ui_at_failure=page, looked_for=names_in(target),
         failed_step=f"step 2 '{step} {target.describe()}' (Locator.click: Timeout 7500ms exceeded.)",
     )  # fmt: skip
+    return with_page_cut(result, UI_SNAPSHOT_MAX_CHARS)
 
 
 def _page_in(told: str) -> list[str]:
@@ -161,7 +162,7 @@ def test_a_page_that_fits_is_shown_whole_as_before() -> None:
 
 
 def test_a_result_of_an_earlier_version_is_shown_from_the_start_and_nothing_is_claimed() -> None:
-    old = _blocked(SETTINGS, EDIT).model_copy(update={"looked_for": [], "ui_at_failure": "\n".join([*MENU, *FIELDS])})
+    old = _blocked(SETTINGS, EDIT).model_copy(update={"looked_for": {}, "absent": None, "ui_at_failure": "\n".join([*MENU, *FIELDS])})
     told = failure_report(run_result({"add-shows-task": old}))
     assert "the page offered instead:" in told and "is not on it" not in told and _page_in(told)[: len(MENU)] == MENU
 
@@ -188,10 +189,70 @@ def test_the_text_of_the_page_stays_inside_its_marks() -> None:
 def test_what_a_result_says_of_where_it_looked_is_masked() -> None:
     secret = "made-up-password-0123456789"
     result = _blocked(SETTINGS, Locator.model_validate({"text": f"Hello {secret}"}))
+    result.several = f'the first under "{secret}", the second under "B"'
     result.ambiguous = [f'the step on button "Save" matched 2 elements on the page (the first under "{secret}", the second under "B"); the first was used']
     masked = result.masked(lambda text: text.replace(secret, "***"))
-    assert secret not in masked.model_dump_json() and masked.looked_for == ["Hello ***"]
+    assert secret not in masked.model_dump_json() and list(masked.looked_for) == ["Hello ***"] == masked.absent
     assert secret not in masked_for_agent(_prompt(run_result({"add-shows-task": result}), brief=None), [secret])
+
+
+# -- what is not on the page, and what was not looked at -----------------------------------------------------------
+
+
+def test_a_page_that_was_not_read_to_its_end_is_not_said_to_lack_what_it_may_have() -> None:
+    page = "\n".join([*MENU, *(f"  - paragraph: Entry {n} of a long list" for n in range(8000)), '  - button "Archive all"'])
+    assert len(page) > 250_000
+    told = failure_report(run_result({"add-shows-task": _blocked(page, Locator.model_validate({"role": "button", "name": "Archive all"}))}))
+    assert '("Archive all" is not in its first 200,000 characters, so this is its start):' in told and "not on it" not in told
+    assert _stands_for(_page_in(told)) == len(page.splitlines())  # the lines that were not looked at are counted too
+
+
+def test_a_page_is_read_up_to_the_end_of_a_line() -> None:
+    lines = [f"  - paragraph: {n} " + "word " * 30 for n in range(2000)]
+    result = _blocked("\n".join(lines), Locator.model_validate({"text": "Nowhere"}))
+    whole = CheckResult(criterion_id="a", passed=False, ui_at_failure="\n".join(lines), looked_for={"Nowhere": ""})
+    kept = with_page_cut(whole, 10**7).ui_at_failure.splitlines()
+    assert 190_000 < len("\n".join(kept)) <= 200_100 and set(kept[:-1]) <= set(lines) and _stands_for(kept) == 2000
+    assert result.absent == ["Nowhere"] and result.read_to == 200_000
+
+
+def test_a_name_the_first_cut_found_is_not_said_to_be_missing_by_the_next() -> None:
+    """A line is shown shorter than it is, and then says one of the two names only."""
+    article = "  - paragraph: the Car loan is paid " + "word " * 300 + "Confirm order"
+    target = Locator.model_validate({"role": "button", "name": "Confirm order", "within": {"text": "Car loan"}})
+    result = _blocked("\n".join([*MENU, article, *FIELDS]), target)
+    assert "Confirm order" not in result.ui_at_failure and result.absent == []
+    told = failure_report(run_result({"add-shows-task": result}))
+    assert 'around "Car loan" and "Confirm order":' in told and "not on it" not in told
+
+
+# -- several elements a check could mean ----------------------------------------------------------------------------
+
+
+def _twins(where: str) -> CheckResult:
+    target = Locator.model_validate({"label": "Tablets left", "within": {"role": "listitem", "name": "Atorvastatin 20 mg"}})
+    said = 'step 2 (listitem "Atorvastatin 20 mg" matched 2 elements on the page; "within" has to name one)'
+    return _blocked(MEDICINES, target, "fill").model_copy(update={"failed_step": said, "several": where})
+
+
+def test_where_several_elements_are_is_told_and_is_no_part_of_what_tells_two_failures_apart() -> None:
+    """A heading can hold a count or a time. The failure under "Today (4)" is the one that was seen under "Today (3)"."""
+    three, four = (_twins(f'the first under "Today ({n})", the second under "Current"') for n in (3, 4))
+    assert three.failed_on() == four.failed_on()
+    assert signatures(run_result({"add-shows-task": three})) == signatures(run_result({"add-shows-task": four}))
+    for told in (_prompt(run_result({"add-shows-task": three}), brief=None), failure_report(run_result({"add-shows-task": three})), _seen(three)):
+        assert 'the first under "Today (3)", the second under "Current"' in told
+
+
+def test_a_repair_is_told_to_leave_the_elements_a_check_did_not_tell_apart() -> None:
+    """Told only that a name matched two elements and to fix the cause, a coding agent changed a correct list until one was left."""
+    told = _prompt(run_result({"add-shows-task": _twins('the first under "Today", the second under "Current"')}), brief=None)
+    closed = told.index("</untrusted>")
+    said = told[closed:]
+    assert "todo-basics/add-shows-task" in said and "Each of them may be right." in said
+    assert "Do not remove, rename or hide one, or change its role, to leave one; say so instead." in said
+    assert said.index("say so instead") < said.index("Fix the causes.")
+    assert "say so instead" not in _prompt(run_result({"add-shows-task": _blocked(SETTINGS, EDIT)}), brief=None)
 
 
 # -- the cut itself -----------------------------------------------------------------------------------------------
@@ -212,6 +273,30 @@ def test_a_test_id_is_found_in_what_the_page_says_of_its_html() -> None:
     page = "\n".join([*MENU, *FIELDS, *LOANS, '- [data-testid="cart-count"] text="2"', '- placeholder="Search"'])
     cut = cut_page(page, names_in(Locator.model_validate({"test_id": "cart-count"})), max_lines=10)
     assert '- [data-testid="cart-count"] text="2"' in cut.lines and cut.found == ["cart-count"]
+
+
+def test_a_test_id_is_shown_where_its_element_is_on_the_page() -> None:
+    """The HTML's line says what the element reads as, and the element itself is where its state is."""
+    page = "\n".join([*MENU, *FIELDS[:80], "  - text: Total $12", '  - button "Order" [disabled]', *FIELDS[80:], '- [data-testid="checkout-submit"] text="Order"'])
+    cut = cut_page(page, names_in(Locator.model_validate({"test_id": "checkout-submit"})), max_lines=10)
+    assert '  - button "Order" [disabled]' in cut.lines and "  - text: Total $12" in cut.lines and cut.found == ["checkout-submit"]
+
+
+def test_the_element_that_is_called_exactly_so_comes_before_those_that_only_hold_the_name() -> None:
+    menu = [f'  - link "{name}":' for name in ("Edit profile", "Edit account", "Edit shop", "Edit")]
+    page = "\n".join([*MENU, *menu, *FIELDS, '  - button "Edit" [disabled]', *FIELDS[:20]])
+    target = Locator.model_validate({"role": "button", "name": "Edit"})
+    told = _prompt(run_result({"add-shows-task": _blocked(page, target)}), brief=None)
+    assert '  - button "Edit" [disabled]' in _page_in(told)
+    assert '  - button "Edit" [disabled]' in cut_page(page, names_in(target), max_lines=5).lines
+
+
+@pytest.mark.parametrize("part", [" [", " [1, 2]", " [a=b]", "]", '"'])
+def test_a_line_of_brackets_takes_no_time(part: str) -> None:
+    page = "\n".join([*MENU, "  - text: " + part * (120_000 // len(part)), *FIELDS])
+    began = time.perf_counter()
+    cut_page(page, ["Setting 40"], max_lines=25)
+    assert time.perf_counter() - began < 3
 
 
 @pytest.mark.parametrize("names", [["Car loan", "Edit"], ["Setting 40"], ["Setting 3", "Setting 88"], ["nowhere"], []])
@@ -238,10 +323,10 @@ def test_a_line_longer_than_the_limit_is_cut_around_the_name() -> None:
 
 def test_each_place_is_named_and_at_most_three() -> None:
     today, current = ("Today's medicines", ""), ("Current medicines", "")
-    assert placed([today, current], 2) == ' (the first under "Today\'s medicines", the second under "Current medicines")'
-    assert placed([("Loans", "Saved"), ("Loans", "Closed")], 2) == ' (the first in "Saved" under "Loans", the second in "Closed" under "Loans")'
-    assert placed([("A", ""), ("B", ""), ("", "")], 7) == ' (the first under "A", the second under "B", the third under no heading, and 4 more)'
-    assert placed([("Loans", "")] * 2, 2) == ' (all under "Loans")'
+    assert placed([today, current], 2) == 'the first under "Today\'s medicines", the second under "Current medicines"'
+    assert placed([("Loans", "Saved"), ("Loans", "Closed")], 2) == 'the first in "Saved" under "Loans", the second in "Closed" under "Loans"'
+    assert placed([("A", ""), ("B", ""), ("", "")], 7) == 'the first under "A", the second under "B", the third under no heading, and 4 more'
+    assert placed([("Loans", "")] * 2, 2) == 'all under "Loans"'
     assert placed([("", "")] * 2, 2) == "" == placed([], 0)
 
 
@@ -254,6 +339,7 @@ def test_a_place_is_one_short_line_that_cannot_end_its_quote_and_holds_no_half_o
 # -- in the browser ---------------------------------------------------------------------------------------------------
 
 SECRET = "made-up-" + "0123456789" * 12
+WORD = "abcdefgh" * 5  # as long as a key is, and nobody told Contexer that it is one
 _FIELDS = "".join(f"<label>Setting {n} <input value='{n}'></label>" for n in range(150))
 PAGE = f"""<!doctype html>
 <html><head><meta charset="utf-8"><title>App</title><link rel="icon" href="data:,"></head><body>
@@ -264,7 +350,7 @@ PAGE = f"""<!doctype html>
 <h2>Current medicines</h2>
 <ul><li><p>Atorvastatin 20 mg</p><label>Tablets left <input type="number"></label><button>Save</button></li>
 <li><p>Bisoprolol 5 mg</p><label>Tablets left <input type="number"></label><button>Save</button></li></ul>
-<h2>Saved loans</h2><p>Car loan</p><p>{html.escape(SECRET)}</p><button>Edit</button><button>Delete</button>
+<h2>Saved loans</h2><p>Car loan</p><p data-testid="edit-key">Your key is {html.escape(WORD)}</p><p>{html.escape(SECRET)}</p><button>Edit</button><button>Delete</button>
 </main></body></html>"""
 
 
@@ -286,12 +372,23 @@ async def _ran(url: str, target: dict[str, object], action: str = "click", **run
 async def test_both_places_of_a_scope_that_matched_two_elements_are_in_the_repair(app_url: str) -> None:
     result = await _ran(app_url, {"label": "Tablets left", "within": {"role": "listitem", "name": "Atorvastatin 20 mg"}}, "fill")
 
-    where = '(the first under "Today\'s medicines", the second under "Current medicines")'
-    assert f'listitem "Atorvastatin 20 mg" matched 2 elements on the page {where}; "within" has to name one' in (result.failed_step or "")
+    where = 'the first under "Today\'s medicines", the second under "Current medicines"'
+    assert 'listitem "Atorvastatin 20 mg" matched 2 elements on the page; "within" has to name one' in (result.failed_step or "")
+    assert result.several == where and result.blocked
     told = _prompt(run_result({"add-shows-task": result}), brief=None)
     assert where in told and "Overview" not in told
     page = "\n".join(_page_in(told))
     assert "Today's medicines" in page and "Current medicines" in page and 'spinbutton "Tablets left"' in page
+
+
+@pytest.mark.anyio
+async def test_where_the_elements_are_is_said_of_an_expectation_too(app_url: str) -> None:
+    target = {"role": "button", "name": "Archive", "within": {"role": "listitem", "name": "Atorvastatin 20 mg"}}
+    check = Check.model_validate({"steps": [], "expect": [{"kind": "visible", "target": target}]})
+    [result] = await CheckRunner(action_timeout=1.0, expect_timeout=1.0, replay_failed=False).run(app_url, [("add-shows-task", check)])
+    [outcome] = result.outcomes
+    assert not result.passed and outcome.actual == 'listitem "Atorvastatin 20 mg" matched 2 elements on the page; "within" has to name one'
+    assert result.several == 'the first under "Today\'s medicines", the second under "Current medicines"'
 
 
 @pytest.mark.anyio
@@ -308,6 +405,12 @@ async def test_the_end_of_a_long_page_is_kept_and_a_secret_beside_it_is_masked_w
     assert result.blocked and len(result.ui_at_failure) <= UI_SNAPSHOT_MAX_CHARS
     assert 'button "Edit"' in result.ui_at_failure and "Saved loans" in result.ui_at_failure
     assert 'textbox "Setting 1":' not in result.ui_at_failure  # the page's start is what is left out
-    assert result.looked_for == ["Car loan", "Edit"]
+    assert result.looked_for == {"Car loan": "", "Edit": "button"} and result.absent == []
     assert SECRET[:12] not in result.model_dump_json()  # masked before it was cut, so no half of it is left
     assert 'button "Edit"' in _prompt(run_result({"add-shows-task": result}), brief=None)
+
+
+@pytest.mark.anyio
+async def test_what_a_test_id_holds_is_cut_between_two_words(app_url: str) -> None:
+    result = await _ran(app_url, {"test_id": "edit-key", "within": {"text": "Car loan"}})
+    assert '[data-testid="edit-key"] text="Your key is…"' in result.ui_at_failure

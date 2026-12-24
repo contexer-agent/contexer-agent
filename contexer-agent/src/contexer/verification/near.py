@@ -302,8 +302,15 @@ _PLACE_JS = """(el) => {
 }"""
 
 
+# What a coding agent is told of a check that matched several elements, beside the page's text and not in it: told
+# only to fix the cause, it changed the page until one element was left.
+LEAVE_THEM = (
+    "Each of them may be right. Do not remove, rename or hide one, or change its role, to leave one; say so instead."
+)
+
+
 async def places(found: Sequence[PWLocator], within: str = "") -> str:
-    """`` (the first under "Today's medicines", the second under "Current medicines")``, to follow how many there are.
+    """``the first under "Today's medicines", the second under "Current medicines"``; '' when nothing says where.
 
     Told only that a name "matched 2 elements", a coding agent took the list role away from a correct list until
     one was left. ``within`` is the name of the element they were looked for in, which the sentence says already.
@@ -312,7 +319,7 @@ async def places(found: Sequence[PWLocator], within: str = "") -> str:
     where: list[tuple[str, str]] = []
     for one in found[: len(_PLACED)]:
         try:
-            under, inside = await one.evaluate(_PLACE_JS, timeout=1000)
+            under, inside = await one.evaluate(_PLACE_JS, timeout=300)
             where.append((str(under), str(inside)))
         except Exception as exc:  # noqa: BLE001 - it went away: how many there were is still said
             logger.debug("Could not place an element: %s", exc)
@@ -330,9 +337,9 @@ def placed(where: Sequence[tuple[str, str]], total: int) -> str:
     if not any(under or inside for under, inside in where):
         return ""
     if total == len(where) and len(set(where)) == 1:
-        return f" (all {said(*where[0])})"
+        return f"all {said(*where[0])}"
     each = [f"the {which} {said(*place)}" for which, place in zip(_PLACED, where, strict=False)]
-    return f" ({', '.join(each)}{f', and {total - len(where)} more' if total > len(where) else ''})"
+    return f"{', '.join(each)}{f', and {total - len(where)} more' if total > len(where) else ''}"
 
 
 def _whole_words_of(text: str) -> str:

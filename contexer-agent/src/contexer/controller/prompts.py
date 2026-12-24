@@ -16,6 +16,7 @@ from contexer.crew.untrusted import quoted_goal, untrusted
 from contexer.gate.models import RunResult
 from contexer.verification.checks import DEV_SERVER_TIMEOUT_SCALE, EXPECT_TIMEOUT
 from contexer.verification.models import CriterionResult, VerificationResult, format_contract
+from contexer.verification.near import LEAVE_THEM
 from contexer.verification.pagecut import cut_page
 from contexer.workflow.inspector import RepositoryContext
 
@@ -200,6 +201,9 @@ def repair_prompt(
     if failing:
         observed = "\n\n".join(_bundle(cid, r, said) for cid, r in failing)
         parts.append(f"{len(failing)} check(s) did not pass:\n\n" + untrusted("browser", observed))
+    unclear = [f"{cid}/{r.criterion_id}" for cid, r in [*broken, *failing] if r.check_result is not None and r.check_result.several]
+    if unclear:
+        parts.append(f"{', '.join(unclear)}: the check does not say which of several elements it means. {LEAVE_THEM}")
     if doubted:
         # Seen live: told of a check no correct page passes, a coding agent removed the filter the goal asked for (#312).
         parts.append(
@@ -333,6 +337,8 @@ def _bundle(contract_id: str, result: CriterionResult, said: dict[str, str]) -> 
         if not o.passed:
             lines.append(f"  expected: {o.description}")
             lines.append(f"  actual:   {_cut(o.actual)}")
+    if check.several:  # its `within` matched several elements (#376)
+        lines.append(f"  where they are: {check.several}")
     if check.other_line():  # its two replays failed for different reasons (#353)
         lines.append(f"  {check.other_line()}")
     errors = [f"  uncaught exception: {_cut(err)}" for err in check.page_errors[:3]]
@@ -348,7 +354,8 @@ def _bundle(contract_id: str, result: CriterionResult, said: dict[str, str]) -> 
     if check.once_line():  # it failed once, and the app stopped the replay that tells flaky from failed (#295)
         lines.append(f"  {check.once_line()}")
     if check.ui_at_failure and check.blocked:
-        offered = cut_page(check.ui_at_failure, check.looked_for, max_lines=_MAX_UI_LINES)  # around what the step names (#376)
+        # Around what the step names (#376).
+        offered = cut_page(check.ui_at_failure, check.looked_for, max_lines=_MAX_UI_LINES, absent=check.absent, read_to=check.read_to)
         shown = [f"    {line}" for line in offered.lines]
         first = said.setdefault("the page offered:\n" + "\n".join(shown), label)
         lines.extend([f"  {offered.heading()}", *shown] if first == label else [f"  the page offered the same as [{first}]"])
