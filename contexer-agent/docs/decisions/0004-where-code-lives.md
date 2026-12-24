@@ -24,7 +24,7 @@ The package has seven groups. Code depends downward in this table.
 | Agents | `crew/`, `agents/`, `opencode/` | Contexer's own model-driven agents (read-only), and the adapters that start a coding agent |
 | Proof | `verification/`, `gate/`, `browser/`, `observer/`, `appserver/`, `workflow/` | Starting the app, replaying checks in a browser, turning verdicts into a decision |
 | Records | `contract/`, `intent/`, `skills/`, `evidence/`, `checkpoint/` | What is kept in a project: contracts, intent, run folders, snapshots |
-| Base | `llm/`, `config/`, `procutil.py`, `riskscan.py` | Model providers, settings and helpers |
+| Base | `llm/`, `config/`, `addresses.py`, `procutil.py`, `riskscan.py` | Model providers, settings and helpers |
 
 The table is a direction, not yet a law. Counted on 2026-11-28, eleven
 imports go the other way, and each is one of three kinds:

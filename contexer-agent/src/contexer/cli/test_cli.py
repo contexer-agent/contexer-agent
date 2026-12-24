@@ -35,6 +35,7 @@ import typer
 from rich.console import Console
 
 from contexer import __version__
+from contexer.addresses import without_credentials
 from contexer.appserver import AppStartError, RunningApp, open_app
 from contexer.appserver.reset import starting_data
 from contexer.browser.freeze import Confirmed, ReplayReport, draft_contract, freeze, replay_findings, write_unconfirmed
@@ -165,7 +166,10 @@ _LOCAL_SUFFIXES = (".localhost", ".test", ".local", ".internal")
 
 def is_local_target(url: str) -> bool:
     """Whether ``url`` is on this machine or a private network: somewhere a Tester may click freely."""
-    parsed = urlparse(url)
+    try:
+        parsed = urlparse(url)
+    except ValueError:  # "http://[::1": no parser reads it
+        return False
     host = (parsed.hostname or "").lower()
     if parsed.scheme not in ("http", "https") or not host:
         return False
@@ -239,7 +243,7 @@ def test(
         term.note(
             console,
             "warn",
-            f"{escape(url)} is not on this machine or a private network. The tester clicks, types and submits "
+            f"{escape(without_credentials(url))} is not on this machine or a private network. The tester clicks, types and submits "
             "for real, so it can change or delete data there. Point it at a local or staging copy, or add "
             "--allow-remote if this is one you may test freely.",
         )
@@ -411,8 +415,8 @@ async def run_test(
     try:
         with open_app(project, url, log_path=run.server_log, on_status=status) as app:
             on_app_started(app)
-            result.app_url = app.url
-            term.fields(console, [("App", f"{escape(app.url)} [dim]({app.kind})[/]")])
+            result.app_url = app.shown_url
+            term.fields(console, [("App", f"{escape(app.shown_url)} [dim]({app.kind})[/]")])
             # A route that cannot be used: nothing is opened without it, or the request would go to the live service.
             state = await session.signed_in_state(app) if session.routes_error is None else None
             if session.routes_error is not None:

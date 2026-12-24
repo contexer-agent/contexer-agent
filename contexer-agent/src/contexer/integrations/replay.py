@@ -115,7 +115,7 @@ async def replay(project: Path, contracts: list[Contract], runner: CheckRunner, 
             narrator.start()
         with open_app(project, None, log_path=run.server_log) as app:
             if narrator is not None:
-                narrator.app(app.url)
+                narrator.app(app.shown_url)
             await session.observe(app)
             result = await session.verify(
                 app, contracts, require_approval=True, judged_policy="advisory", on_check=narrator.heard if narrator is not None else None

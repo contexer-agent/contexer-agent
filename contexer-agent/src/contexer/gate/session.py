@@ -252,7 +252,7 @@ class VerificationSession:
         """The path sign-in ended on, when it is on the app and is not the page the app opens anyway."""
         landed = urlsplit(getattr(self.verifier.runner, "signed_in_url", "") or "")
         base = urlsplit(app.url)
-        if not landed.path or landed.netloc != base.netloc or landed.path.rstrip("/") == base.path.rstrip("/"):
+        if not landed.path or landed.netloc.rpartition("@")[2] != base.netloc.rpartition("@")[2] or landed.path.rstrip("/") == base.path.rstrip("/"):
             return ""
         return landed.path
 
@@ -370,7 +370,7 @@ class VerificationSession:
         if not load.success:
             # The browser's own call log ("navigating to ..., waiting until ...") says nothing a person can act on.
             why = " ".join(str(load.error or "").split("Call log")[0].split())
-            app_error = browser_problem(load.error) or f"Application unreachable at {app.url}: {why}"
+            app_error = browser_problem(load.error) or f"Application unreachable at {app.shown_url}: {why}"
         elif self.sign_in_error is not None:
             tried = f" ({self.sign_in_tried} tries)" if self.sign_in_tried > 1 else ""
             app_error = (
@@ -381,7 +381,7 @@ class VerificationSession:
             if app.kind == "dev":
                 # Seen on a real app: it refused the sign-in because of the address, not the password.
                 app_error += (
-                    f". Contexer opened the app at {app.url}; if the app only lets people sign in from one "
+                    f". Contexer opened the app at {app.shown_url}; if the app only lets people sign in from one "
                     "address, set that address's `host` and `port` under [app] in contexer.toml"
                 )
             if (self.run.path / "sign-in.jpg").is_file():

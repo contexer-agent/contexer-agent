@@ -194,7 +194,7 @@ async def read_goal_pages(session: VerificationSession, app: RunningApp, goal: s
     # A path in the goal is a path of the app, as before; a link's address is where the page itself says it leads.
     wanted = {path: app.url.rstrip("/") + path for path in pages_in_goal(goal) if path.rstrip("/") != first.rstrip("/")}
     for path in links_the_goal_names(goal, links_in(load.html, load.url), load.url):
-        wanted.setdefault(path, urljoin(load.url, path))
+        wanted.setdefault(path, urljoin(load.address, path))
     mask = session.verifier.runner.masker()
     extra: dict[str, Any] = {"storage_state": state} if state is not None else {}
     if app.kind == "dev":
