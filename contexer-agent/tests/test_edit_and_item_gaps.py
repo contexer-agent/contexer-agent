@@ -9,6 +9,7 @@ first, and every note was shown on the first item. The contract is ``private-not
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 from typing import Any
 
@@ -190,6 +191,98 @@ def test_a_goal_with_no_edit_and_no_each_gets_none(goal: str) -> None:
 @pytest.mark.parametrize("goal", ["Users can add, edit and delete notes", "Let me edit a note", "A note can be changed with an edit icon"])
 def test_a_goal_that_says_a_user_edits_is_asked_for_the_new_value(goal: str) -> None:
     assert "replaced" in _kinds({"saves": SAVES}, goal)
+
+
+# A check of such a goal can name the control it switches off.
+SWITCHED_OFF = {**SAVES, "expect": [_shows("kept"), {"kind": "attribute", "target": {"role": "button", "name": "Edit task"}, "attribute": "disabled", "equals": "true"}]}
+
+
+@pytest.mark.parametrize(
+    "goal",
+    [
+        "Remove the ability to edit tasks",
+        "Remove users' ability to add, edit and delete tasks",
+        "Stop letting users edit tasks",
+        "Remove the button that lets users edit tasks",
+        "Do not allow users to edit tasks",
+        "Users should no longer be able to edit tasks",
+        "Users can no longer edit tasks",
+        "Tasks can no longer be edited",
+        "Users should not have the ability to edit tasks",
+        "Users shouldn't be able to edit tasks",
+        "Nobody should be able to edit tasks",
+        "There should be no way for users to edit tasks",
+        "Disable editing the title of a task",
+        "Disable inline editing",
+        "Disable task editing",
+        "Turn off the option to edit tasks",
+        "Take away the option to edit tasks",
+        "Prevent users from editing the tasks",
+        "Prevent editing a task once it is done",
+        "Users are prevented from editing the tasks",
+        "Keep signed-in users from editing the tasks",
+        "Forbid users to edit tasks",
+        "Forbid editing a task",
+        "Block users from editing the tasks",
+        "Block editing of the tasks",
+        "Make it impossible to edit tasks",
+        "Editing a task should be disabled",
+        "The ability to edit tasks is removed",
+        "Make tasks read-only",
+        "The tasks are read only: users see them and change nothing",
+    ],
+)
+def test_a_goal_that_takes_editing_away_is_not_asked_whether_editing_works(goal: str) -> None:
+    assert _kinds({"saves": SAVES}, goal) == []
+    assert _kinds({"off": SWITCHED_OFF}, goal) == []
+
+
+@pytest.mark.parametrize(
+    "goal",
+    [
+        "Remove the old form and let users edit tasks inline",
+        "Users can no longer lose text when they edit a note",
+        "Remove the option and let users edit tasks inline",
+        "Remove the Edit button and let users edit tasks inline",
+        "Replace the Edit button with inline editing",
+        "Stop losing text when editing a note",
+        "Prevent data loss while editing a note",
+        "Keep letting users edit tasks",
+        "Users can delete, remove or edit tasks",
+        "Disabled users can edit their profile",
+        "Users can edit a task until it is removed",
+        "Stop letting users edit tasks in a dialog and let them edit tasks inline",
+        "Guests see a read-only list, and members can edit tasks",
+    ],
+)
+def test_a_goal_that_takes_something_else_away_is_still_asked(goal: str) -> None:
+    assert "replaced" in _kinds({"saves": SAVES}, goal)
+
+
+@pytest.mark.parametrize("goal", ["Prevent other users from editing my notes", "Notes are read-only until I open them", "My notes are read-only for guests"])
+def test_an_edit_that_stays_with_the_author_is_asked_for_where_a_check_names_its_control(goal: str) -> None:
+    assert _kinds({"saves": SAVES}, goal) == []
+    assert _kinds({"off": SWITCHED_OFF}, goal) == ["replaced", "opened"]
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "edit ",
+        "remove the ability to edit ",
+        "remove" + " the" * 23 + " edit ",
+        "keep a from a from a from a from edit ",
+        "remove the ability to " + "add, view, " * 7 + "edit ",
+        "disable" + " " * 90 + "editing ",
+        "editing a a a a a a a a a a a a a a a a a a a a a a a a a a is ",
+        "read-only ",
+    ],
+)
+def test_a_long_goal_is_read_in_bounded_time(words: str) -> None:
+    goal = (words * (65_000 // len(words) + 1))[:65_000]
+    began = time.perf_counter()
+    _kinds({"saves": SAVES}, goal)
+    assert time.perf_counter() - began < 10  # about one second here; a rule that reads the goal once for each word takes minutes
 
 
 def test_an_edit_control_the_checks_name_is_enough_and_a_cancel_is_asked_for_only_where_one_is_named() -> None:

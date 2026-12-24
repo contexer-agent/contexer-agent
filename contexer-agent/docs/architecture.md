@@ -1659,7 +1659,12 @@ changed nothing (`go_on_after`), while a repair round is left.
   delete", "when editing a note") or puts the control on the page ("an
   'Edit' button"). "edit" in other words gets nothing: an order to the
   coding agent, "cannot be edited", an edit form, date or history, a
-  control that is hidden or removed. Asked for: a check that saves another
+  control that is hidden or removed. Nor does a goal that takes editing
+  away ("remove the ability to edit", "stop letting users edit", "no longer
+  be able to edit", "prevent users from editing", "read-only"), also when a
+  check names the control it switches off, unless another part of the goal
+  still gives an edit to a user, or the ones who lose it are somebody else
+  ("prevent other users from editing my notes"). Asked for: a check that saves another
   value and expects the new one there and the old one gone; one that
   opens the edit and reads the saved text as the field's `value`; and,
   where the goal or a check names a control that cancels, one that types

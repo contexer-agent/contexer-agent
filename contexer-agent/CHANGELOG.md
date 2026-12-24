@@ -90,7 +90,8 @@
   in the opened field, and, where there is a Cancel, one that cancels an edit and expects the old value. A
   goal that says "each" or "every", where a check types into an item, is asked for two items that keep their
   own values. A filter is asked for the empty case also when no pair of opposite buttons makes its state. Each
-  goes back to the drafting model once with the others and is a `flag:` line when it stays. A field read after
+  goes back to the drafting model once with the others and is a `flag:` line when it stays. A goal that takes
+  editing away ("remove the ability to edit tasks", "make tasks read-only") is not asked for any of them. A field read after
   its text was saved and its edit opened is no longer flagged as reading back what the check typed. A check
   that closes a gap is kept also when a control it names reveals another, in a run and in `contract draft`,
   and an answer adds no more checks than there were gaps to close.
