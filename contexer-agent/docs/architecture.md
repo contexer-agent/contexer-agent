@@ -3896,18 +3896,19 @@ Results: `bench/agent-results/`.
 
 **Draft suite** (`bench/draft.py`, `bench/draft_score.py`, `contexer bench --suite
 draft [--live] [--drafter contract-draft|run] [--case NAME] [--repeats N]`, #352):
-whether checks drafted before a feature exists can be used as they are. A case in
-`bench/draft/<case>/` is overlays on a fixture app: `before/` (optional), `after/`
-(the correct app with the feature) and `bugs/<id>/`. The checks are drafted on
-`before` and replayed unedited on `after`; a **usable** draft (every check passes
-there and at least one failed before) is replayed on each bug. The drafting is the
-command's own: `draft_on_the_app` (`cli/gate_cli.py`), which `contract draft` calls
-too, or `GraphController.run_goal` up to the approval question, answered no.
-Without `--live` the model's reply is read from `drafts/<name>.json`, which also
-says how it must score: that tests the scoring, runs in CI and is reported as no
-measure of a drafter. An app that does not start, a model that never answers and
-a case whose reference draft fails are not scored. Results of `--live`:
-`bench/draft-results/`.
+whether checks drafted before a feature exists can be used as they are. A case,
+`bench/draft/<case>.toml`, is edits on a fixture app: `before`, `after` (the correct
+app with the feature) and one per seeded bug. The checks are drafted on `before` and
+replayed unedited on both; a **usable** draft (every check passes on `after` and at
+least one failed before) is replayed on each bug. The drafting is the command's own:
+`draft_on_the_app` (`cli/gate_cli.py`), which `contract draft` calls too, or
+`GraphController.run_goal` up to the approval question, answered no. A target that is
+nowhere on the page and not in the goal is a new name, which a coding agent is told,
+so two numbers are given: checks that pass on this app, and that could pass on an app
+built to them. Drafts are rated; checks are only counted, because those of one draft
+depend on each other. What could not run is not scored. Without `--live` the replies
+are read from the case, which says how each must score: that tests the scoring, runs
+in CI and measures no drafter. Results of `--live`: `bench/draft-results/`.
 
 **Tester suite** (`bench/tester.py`, `contexer bench --suite tester --agent
 NAME`): measures an agent that explores instead of a contract. A
@@ -4003,7 +4004,7 @@ tool-calling check runs only with `CONTEXER_LIVE_TESTS=1` and a provider key:
 | A step or expectation | `StepAction` / `ExpectKind` and their validation in `verification/checks.py`, execution in `runner.py`, and a line in `CHECK_DSL_GUIDE` |
 | A framework's start flags | `appserver/detect.py` (framework detection and `_port_flags`) |
 | A benchmark app | `bench/fixtures/<app>/` with `app/`, `bugs/`, `benign/` |
-| A case of the draft suite | `bench/draft/<case>/` with `case.json`, `after/`, `bugs/`, `drafts/good.json` |
+| A case of the draft suite | `bench/draft/<case>.toml` with `[[after]]`, `[bugs.<id>]` and `[drafts.good]` |
 
 ## 23. Known limits
 

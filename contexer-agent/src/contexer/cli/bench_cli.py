@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -343,7 +344,11 @@ def _print_rates(console: Console, report: Any, earlier: _Earlier | None, now_na
     rates: dict[str, Rate] = report.rates()
     spend = report.spend() if hasattr(report, "spend") else {}
     term.section(console, "Rates")
-    term.fields(console, [(name, escape(rate.text())) for name, rate in rates.items()])
+    # What has to be read with the rates, when a suite says so: what they leave out, and how far they go.
+    beside: dict[str, str] = report.beside() if hasattr(report, "beside") else {}
+    term.fields(console, [*beside.items(), *((name, escape(rate.text())) for name, rate in rates.items())])
+    if note := getattr(report, "note", ""):
+        console.print(f"  [dim]{escape(note)}[/]")
     if spend:
         term.section(console, "Tokens and cost", "totals and plain means per run, no interval")
         term.fields(console, [(name, escape(used.text())) for name, used in spend.items()])
@@ -622,7 +627,7 @@ def _bench_draft(
     from contexer.bench.draft import CONTRACT_DRAFT, DRAFTERS, load_cases, run_draft_bench
     from contexer.bench.draft_score import DraftRun, results_markdown
     from contexer.cli import gate_cli, run_cli
-    from contexer.config.project import load_project_env
+    from contexer.config.project import load_project_config, load_project_env
     from contexer.llm.chat import describe_model
 
     drafter = drafter or CONTRACT_DRAFT
@@ -637,16 +642,23 @@ def _bench_draft(
     if not cases:
         raise typer.BadParameter(f"no draft cases in {root.parent / 'draft'}", param_hint="--fixtures")
     model: Any = None
+    models: dict[str, Any] = {}
     named = ""
     if live:
         load_project_env(Path.cwd())
-        # Each drafter on the model its own command would use.
+        # Each drafter on the models its own command would use.
         if drafter == CONTRACT_DRAFT:
             model = gate_cli.compiler_llm(Path.cwd())
             named = model.model if model is not None else ""
         else:
             model = run_cli.crew_model(Path.cwd())
-            named = describe_model(model) if model is not None else ""
+            if model is not None:
+                config = load_project_config(Path.cwd())
+                try:
+                    models = run_cli.crew_models(Path.cwd(), config, default_provider=config.compiler.provider, agents=run_cli.RUN_AGENTS)
+                except run_cli.AgentSettingError as exc:
+                    raise typer.BadParameter(str(exc), param_hint="--drafter") from exc
+                named = describe_model(models.get("intent") or model)  # the agent that drafts
         if model is None:
             raise typer.BadParameter("--live needs a model to draft with: run `contexer setup`", param_hint="--live")
 
@@ -656,42 +668,51 @@ def _bench_draft(
         used = "" if run.draft else f"{run.calls} call(s) · {run.tokens_in:,} in / {run.tokens_out:,} out · "
         why = run.error or run.why_not
         console.print(f"  {mark} {escape(name)}{f' [dim]{escape(why)}[/]' if why else ''} [dim]{used}{run.seconds:.0f}s[/]")
-        for check in run.checks:
-            if check.added and check.after:
-                continue  # the page-load check code adds, which says nothing about the draft
-            evidence = f" [dim]{escape(check.why)}[/]" if check.why else ""  # it may quote the app: shown, never obeyed
+        if run.pages:
+            console.print(f"       [dim]drafted from {escape(', '.join(run.pages))}[/]")
+        for check in run.shown():
+            evidence = f" [dim]{escape(check.said())}[/]" if check.said() else ""  # it may quote the app: shown, never obeyed
             console.print(f"       {escape(check.id)}: {check.label}{evidence}")
-        if run.bugs:
-            console.print(f"       seeded bugs: {escape(', '.join(f'{bug.bug} {bug.verdict}' for bug in run.bugs))}")
+        for item in run.left_out:
+            console.print(f"       {escape(item.id)}: {item.why} [dim]{escape(item.description)}[/]")
+        for bug in run.bugs:
+            console.print(f"       seeded bug {escape(bug.bug)}: {bug.verdict}{f' [dim]{escape(bug.why)}[/]' if bug.why else ''}")
         for wrong in run.mismatches:
             console.print(f"       [red]scored otherwise than recorded:[/] {escape(wrong)}")
 
     mode = f"{drafter} · {named} · {repeats} repeat(s)" if live else "recorded drafts, no model"
     term.header(console, "bench", f"{term.path(root.parent / 'draft')} · draft suite · {escape(mode)}")
-    report = asyncio.run(run_draft_bench(cases, drafter=drafter, model=model, repeats=repeats, on_run=progress))
+    report = asyncio.run(run_draft_bench(cases, drafter=drafter, model=model, models=models, repeats=repeats, on_run=progress))
     report.model = named
 
     console.print()
-    if not live:
+    if live:
+        term.section(console, "Checks", "counts, no interval")
+        term.fields(console, list(report.counts().items()))
+        console.print(f"Why checks fail on the correct app: {report.reasons() or 'none does'}")
+    else:
         console.print("Recorded drafts test the scoring. This is not a measure of how well a model drafts: --live is.")
-    elif report.reasons():
-        console.print(f"Why checks fail on the correct app: {', '.join(f'{label} {n}' for label, n in report.reasons().items())}")
-    not_scored = len(report.runs) - len(report.scored())
-    if not_scored:
-        console.print(f"[red]{not_scored} draft(s) not scored: the case could not be run. That is not a score of 0.[/]")
     _print_rates(console, report, earlier)
+    if not report.whole():
+        console.print("[red]Not everything was measured. What was not is in no number, and is no score of 0.[/]")
     if out:
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(report.model_dump_json(indent=2), encoding="utf-8")
         console.print(f"[dim]Report written to {escape(str(out))}[/]")
-    # Next to bench/RESULTS.md, when the fixtures are the repository's own. A part of the suite is not the published result.
+    # Next to bench/RESULTS.md, when the fixtures are the repository's own. Only a whole run of the whole suite is a
+    # result, and each has a file of its own: none is ever written over another.
     if live and not only and (root.parent / "RESULTS.md").is_file():
-        page = root.parent / "draft-results" / f"{drafter}.md"
-        page.parent.mkdir(parents=True, exist_ok=True)
-        page.write_text(results_markdown(report), encoding="utf-8", newline="\n")
-        console.print(f"[dim]Results written to {escape(term.path(page))}[/]")
+        if report.whole():
+            when = report.started_at[:19].replace("T", "-").replace(":", "")
+            page = root.parent / "draft-results" / f"{when}-{drafter}-{re.sub(r'[^a-z0-9.]+', '-', named.lower()).strip('-')}.md"
+            page.parent.mkdir(parents=True, exist_ok=True)
+            with page.open("x", encoding="utf-8", newline="\n") as file:
+                file.write(results_markdown(report))
+            console.print(f"[dim]Results written to {escape(term.path(page))}[/]")
+        else:
+            console.print("[yellow]No results page: something was not measured.[/]")
     # A live run is a measurement and fails only when it could not measure. A recorded one is a test of the scoring.
-    raise typer.Exit(code=1 if not_scored or any(run.mismatches for run in report.runs) else 0)
+    raise typer.Exit(code=1 if not report.whole() or any(run.mismatches for run in report.runs) else 0)
 
 
 def _bench_repair(

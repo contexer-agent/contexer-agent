@@ -366,8 +366,8 @@ contexer bench --suite draft --live --out draft.json
 contexer bench --suite draft --live --drafter run --out draft-run.json
 ```
 
-Each writes a dated page, `draft-results/contract-draft.md` and
-`draft-results/run.md`, with every rate, its interval and why each check failed.
+Each writes a page of its own to `draft-results/`, named by its date, drafter and
+model, and only when everything was measured. Name the page here when it is made.
 [What the numbers mean](README.md#the-draft-suite). The recorded drafts CI
 replays test the scoring and are no result.
 

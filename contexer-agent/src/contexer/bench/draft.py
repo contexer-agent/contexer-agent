@@ -1,37 +1,40 @@
 """The draft suite: can the checks drafted before a feature exists be used as they are? (#352)
 
-Checks are drafted when the app does not have the feature yet. Seen live on two real apps, 1 of 28 drafted
-checks would have passed a correct app; the others matched two elements, expected a change in every row, or
-named a test id nobody had written. The other suites replay contracts that were written with the finished app
-at hand, so none of them shows this.
+Checks are drafted when the app does not have the feature yet. Four live drafts on two real apps were judged by
+reading, not replayed: 21 of their 28 checks could pass on no app that does what the goal says, and 27 of 28 if
+the app chooses its own names. Most named an item with no name where the page has two, or one that is in two
+lists. The other suites replay contracts written with the finished app at hand, so none of them shows this.
 
-A case (``bench/draft/<case>/``) is a fixture app, its goal as a person would write it, and overlays::
+A case is one file, ``bench/draft/<case>.toml``: a fixture app, its goal as a person would write it, and edits
+(``file``, ``find``, ``put``; with no ``find`` the whole file is written) that are laid on the app in this order::
 
-    case.json          {"app", "goal", "shape", "section"}: the fixture, the goal, what the case is like, and
-                       optionally a text of the part of the page the goal is about
-    before/            optional: laid on the fixture app, the app before the feature
-    after/             laid on that, the correct app with the feature
-    bugs/<id>/         laid on that, one seeded bug (with BUG.md)
-    drafts/<name>.json a recorded reply of a drafting model, and how it must score; ``good`` is the reference
+    [[before]]       the app before the feature
+    [[drafted_on]]   on that, for the drafting alone: what the person's project was like while drafting
+    [[after]]        on `before`, the correct app with the feature
+    [bugs.<id>]      on `after`, one seeded bug
+    [drafts.<name>]  a recorded reply of a drafting model, and how each check must score; ``good`` is the reference
 
-The draft is made on ``before`` by the code the user's command runs, never by a shortcut of this module:
+The draft is made by the code the user's command runs, never by a shortcut of this module:
 
 * ``contract-draft``: ``cli/gate_cli.py: draft_on_the_app``, which ``contexer contract draft`` calls too.
 * ``run``: ``graph/engine.py: GraphController.run_goal``, as ``contexer run`` drives it when its own agents
   have a model. The suite answers the approval question with no, so nothing is built. It keeps what was asked.
 
-What comes out is replayed as it is on ``after`` and, when usable, on each bug. The scoring is in
+What comes out is replayed as it is on ``before``, on ``after`` and, when usable, on each bug. The scoring is in
 ``draft_score.py``. With no model the recorded replies are used: that tests the scoring and measures nobody.
 
-What stands in the way of a score is an error and never a 0: an app that does not start, a model that never
-answers, a case whose own reference draft does not pass on the correct app.
+What stands in the way of a score is an error and never a 0: an app or a browser that does not start, a model
+that never answers, a case whose own reference draft does not pass on the correct app.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import time
-from collections.abc import Callable, Iterable, Sequence
+import tomllib
+from collections import Counter
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -39,12 +42,13 @@ from typing import Any, NamedTuple
 from contexer.agents.base import AgentTurn, CodingAgentAdapter
 from contexer.appserver import AppStartError, open_app
 from contexer.bench.draft_score import (
-    IN_OUTLINE,
-    NOT_IN_OUTLINE,
     BugRun,
     DraftBenchReport,
     DraftRun,
+    could_not_run,
+    left_out,
     not_usable,
+    own_ids,
     score_checks,
 )
 from contexer.bench.runner import FixtureApp, Variant, Workspace, _summarise
@@ -55,6 +59,7 @@ from contexer.evidence.rundir import RUNS_DIR, RunDir
 from contexer.gate.models import RunResult
 from contexer.gate.session import VerificationSession
 from contexer.llm.base import LLMProvider, LLMResponse
+from contexer.llm.structured import parse_json_object
 from contexer.verification.checks import CheckResult
 from contexer.verification.runner import CheckRunner
 from contexer.verification.verifier import Verifier
@@ -69,6 +74,23 @@ REFERENCE = "good"
 
 
 @dataclass(frozen=True)
+class Edit:
+    file: str
+    put: str
+    find: str = ""
+
+    def lay(self, folder: Path) -> None:
+        path = folder / self.file
+        text = self.put
+        if self.find:
+            was = path.read_text(encoding="utf-8")
+            if was.count(self.find) != 1:
+                raise ValueError(f"{self.file} has {was.count(self.find)} times what an edit looks for, not once: {self.find[:60]!r}")
+            text = was.replace(self.find, self.put)
+        path.write_text(text, encoding="utf-8", newline="\n")
+
+
+@dataclass(frozen=True)
 class RecordedDraft:
     """A drafting model's reply, kept in a file, and what the scoring must say of it."""
 
@@ -76,7 +98,7 @@ class RecordedDraft:
     what: str
     reply: dict[str, Any]
     usable: bool
-    checks: dict[str, str]  # criterion id -> its label
+    labels: dict[str, str]  # criterion id -> its label, or why it is no check of its own
     caught: tuple[str, ...]
 
 
@@ -86,59 +108,74 @@ class DraftCase:
     app: FixtureApp
     goal: str
     shape: str
-    section: str
-    before: tuple[Path, ...]  # the overlays that make the app before the feature
-    after: Path
-    bugs: tuple[Variant, ...]
-    drafts: tuple[RecordedDraft, ...] = field(repr=False, default=())
+    before: tuple[Edit, ...]
+    drafted_on: tuple[Edit, ...]
+    after: tuple[Edit, ...]
+    bugs: dict[str, Edit]
+    drafts: tuple[RecordedDraft, ...] = field(repr=False)
+    digest: str = ""
 
     @property
     def reference(self) -> RecordedDraft:
         return next(d for d in self.drafts if d.name == REFERENCE)
 
+    def lay(self, workspace: Workspace, *edits: Edit) -> Path:
+        """The app before the feature with ``edits`` on it, in a workspace that starts clean."""
+        work = workspace.materialise()
+        for edit in (*self.before, *edits):
+            edit.lay(work)
+        return work
+
 
 def load_cases(cases_root: Path, fixtures_root: Path, only: Sequence[str] | None = None) -> list[DraftCase]:
     """The cases of ``cases_root`` in name order. ValueError names a case that is not whole, or a name no case has."""
-    folders = sorted(p.parent for p in cases_root.glob("*/case.json"))
-    known = [folder.name for folder in folders]
-    unknown = [name for name in only or () if name not in known]
+    paths = {path.stem: path for path in sorted(cases_root.glob("*.toml"))}
+    unknown = [name for name in only or () if name not in paths]
     if unknown:
-        raise ValueError(f"no draft case named '{unknown[0]}' in {cases_root}. The cases: {', '.join(known) or 'none'}")
-    return [_load_case(folder, fixtures_root) for folder in folders if not only or folder.name in only]
+        raise ValueError(f"no draft case named '{unknown[0]}' in {cases_root}. The cases: {', '.join(paths) or 'none'}")
+    return [_load_case(path, fixtures_root) for name, path in paths.items() if not only or name in only]
 
 
-def _load_case(folder: Path, fixtures_root: Path) -> DraftCase:
+def _load_case(path: Path, fixtures_root: Path) -> DraftCase:
     try:
-        told = json.loads((folder / "case.json").read_text(encoding="utf-8"))
+        text = path.read_text(encoding="utf-8")
+        told = tomllib.loads(text)
         root = fixtures_root / told["app"]
         if not (root / "app").is_dir():
             raise ValueError(f"no fixture app '{told['app']}' in {fixtures_root}")
-        if not (folder / "after").is_dir():
-            raise ValueError("it has no after/ folder: the correct app with the feature")
-        drafts = tuple(_load_draft(path) for path in sorted((folder / "drafts").glob("*.json")))
-        if REFERENCE not in [draft.name for draft in drafts]:
-            raise ValueError(f"it has no drafts/{REFERENCE}.json: the draft that shows the correct app can be proven")
+        if REFERENCE not in told["drafts"]:
+            raise ValueError(f"it has no [drafts.{REFERENCE}]: the draft that shows the correct app can be proven")
+        before, drafted_on, after = (tuple(Edit(**edit) for edit in told.get(name, ())) for name in ("before", "drafted_on", "after"))
+        if not after:
+            raise ValueError("it has no [[after]]: the correct app with the feature")
         return DraftCase(
-            name=folder.name,
+            name=path.stem,
             app=FixtureApp(name=root.name, root=root, contracts=[]),
             goal=told["goal"],
             shape=told["shape"],
-            section=told.get("section", ""),
-            before=(folder / "before",) if (folder / "before").is_dir() else (),
-            after=folder / "after",
-            bugs=tuple(Variant(app=root.name, kind="bug", name=p.name, overlay=p) for p in sorted((folder / "bugs").glob("*")) if p.is_dir()),
-            drafts=drafts,
+            before=before,
+            drafted_on=drafted_on,
+            after=after,
+            bugs={name: Edit(bug["file"], bug["put"], bug["find"]) for name, bug in sorted(told["bugs"].items())},
+            drafts=tuple(_load_draft(name, draft) for name, draft in told["drafts"].items()),
+            digest=hashlib.sha256(text.encode()).hexdigest()[:12],
         )
     except KeyError as exc:
-        raise ValueError(f"the draft case {folder.name} has no {exc}") from exc
-    except (OSError, ValueError) as exc:
-        raise ValueError(f"the draft case {folder.name} cannot be read: {exc}") from exc
+        raise ValueError(f"the draft case {path.stem} has no {exc}") from exc
+    except (OSError, ValueError, TypeError) as exc:
+        raise ValueError(f"the draft case {path.stem} cannot be read: {exc}") from exc
 
 
-def _load_draft(path: Path) -> RecordedDraft:
-    data = json.loads(path.read_text(encoding="utf-8"))
-    expect = data["expect"]
-    return RecordedDraft(path.stem, data["what"], data["reply"], expect["usable"], dict(expect["checks"]), tuple(expect.get("caught", ())))
+def _load_draft(name: str, draft: Mapping[str, Any]) -> RecordedDraft:
+    items: list[dict[str, Any]] = []
+    labels: dict[str, str] = {}
+    seen: Counter[str] = Counter()
+    for told in draft["checks"]:
+        cid = told["id"]
+        seen[cid] += 1
+        labels[f"{cid}-{seen[cid]}" if seen[cid] > 1 else cid] = told["label"]
+        items.append({"id": cid, "description": told["description"], "check": {k: told[k] for k in ("steps", "expect") if k in told}})
+    return RecordedDraft(name, draft["what"], {"summary": name, "acceptance_criteria": items}, draft["usable"], labels, tuple(draft.get("caught", ())))
 
 
 # -- the models a draft is asked of ------------------------------------------------------------------
@@ -172,11 +209,12 @@ class RecordedModel(LLMProvider):
 
 
 class _Counted(LLMProvider):
-    """Passes every call on, and counts the calls, the answers and the tokens the provider reports."""
+    """Passes every call on, keeps the replies, and counts the calls and the tokens the provider reports."""
 
     def __init__(self, inner: LLMProvider) -> None:
         self._inner = inner
-        self.calls = self.answered = self.tokens_in = self.tokens_out = 0
+        self.calls = self.tokens_in = self.tokens_out = 0
+        self.replies: list[str] = []
 
     @property
     def name(self) -> str:
@@ -189,7 +227,7 @@ class _Counted(LLMProvider):
     async def generate(self, prompt: str | list[Any], system_instruction: str | None = None, **kwargs: Any) -> LLMResponse:
         self.calls += 1
         response = await self._inner.generate(prompt, system_instruction, **kwargs)
-        self.answered += 1
+        self.replies.append(response.text)
         usage = response.usage or {}
         self.tokens_in += int(usage.get("prompt_tokens") or 0)
         self.tokens_out += int(usage.get("completion_tokens") or 0)
@@ -197,6 +235,19 @@ class _Counted(LLMProvider):
 
     def validate_configuration(self) -> tuple[bool, str | None]:
         return self._inner.validate_configuration()
+
+    def written(self, contract: Contract) -> list[Any]:
+        """The items of the reply ``contract`` was made of: the one that has most of its descriptions."""
+        wanted = {c.description for c in contract.criteria}
+        return max(map(_items, self.replies), key=lambda items: sum(1 for i in items if isinstance(i, dict) and i.get("description") in wanted), default=[])
+
+
+def _items(reply: str) -> list[Any]:
+    try:
+        items = parse_json_object(reply, expect_key="acceptance_criteria").get("acceptance_criteria")
+    except ValueError:
+        return []
+    return items if isinstance(items, list) else []
 
 
 # -- drafting, by the way each command drafts -----------------------------------------------------------
@@ -212,26 +263,26 @@ class _Drafted:
 
     contract: Contract | None
     why: str = ""
-    # The command's own replay of the draft on the app as it is, when it made one: criterion id -> result.
+    written: Sequence[Any] = ()  # the checks as the model wrote them
+    # The command's own replay of the draft on the app it was drafted on, when it made one: criterion id -> result.
     tried: dict[str, CheckResult] = field(default_factory=dict)
 
 
-async def _contract_draft(work: Path, case: DraftCase, model: LLMProvider, run: DraftRun) -> _Drafted:
+async def _contract_draft(work: Path, goal: str, model: LLMProvider, run: DraftRun) -> _Drafted:
     from contexer.cli.gate_cli import draft_on_the_app
 
     counted = _Counted(model)
     analyzer = GoalAnalyzer(llm_provider=counted)
     try:
-        drafted = await draft_on_the_app(work, case.goal, analyzer, ContractStore(work).unique_id(case.goal))
+        drafted = await draft_on_the_app(work, goal, analyzer, ContractStore(work).unique_id(goal))
     finally:
         run.calls, run.tokens_in, run.tokens_out = counted.calls, counted.tokens_in, counted.tokens_out
     if drafted.start_error:
         raise _NotScored(f"the app before the feature did not start: {drafted.start_error}")
-    if drafted.contract.source == "rules" and not counted.answered:
+    if drafted.contract.source == "rules" and not counted.replies:
         raise _NotScored(f"the model did not answer: {analyzer.last_error}")
-    run.model, run.redraft = analyzer.drafted_by or counted.model, analyzer.redraft_line
-    run.section = _said_section(case, drafted.grounding.ui_snapshot)
-    return _Drafted(drafted.contract, tried=_check_results(drafted.preview))
+    run.model, run.redraft, run.pages = analyzer.drafted_by or counted.model, analyzer.redraft_line, list(drafted.grounding.pages)
+    return _Drafted(drafted.contract, written=counted.written(drafted.contract), tried=_check_results(drafted.preview))
 
 
 class _NeverBuilds(CodingAgentAdapter):
@@ -243,18 +294,18 @@ class _NeverBuilds(CodingAgentAdapter):
         raise RuntimeError("the draft suite approves no checks, so no coding turn should start")
 
 
-async def _run_draft(work: Path, case: DraftCase, model: Any, run: DraftRun) -> _Drafted:
+async def _run_draft(work: Path, goal: str, model: Any, models: Mapping[str, Any], run: DraftRun) -> _Drafted:
     from contexer.crew.transcript import AGENTS_DIR, read_transcript
     from contexer.graph import GraphController
 
-    asked: list[Contract] = []
+    asked: list[tuple[Contract, dict[str, Any]]] = []
 
     def ask(request: dict[str, Any]) -> dict[str, Any]:
         if request.get("kind") == "approve":
-            asked.append(ContractStore(work).load(str(request["contract_id"])))
+            asked.append((ContractStore(work).load(str(request["contract_id"])), request))
         return {"approve": False, "answer": ""}
 
-    outcome = await GraphController(work, _NeverBuilds(), model=model, ask=ask).run_goal(case.goal)
+    outcome = await GraphController(work, _NeverBuilds(), model=model, models=dict(models), ask=ask).run_goal(goal)
     for used in outcome.agents:
         run.calls += used.steps
         run.tokens_in += used.tokens_in
@@ -264,21 +315,18 @@ async def _run_draft(work: Path, case: DraftCase, model: Any, run: DraftRun) -> 
             run.cost_usd = (run.cost_usd or 0.0) + used.cost_usd
     path = work / CONTEXER_DIR / RUNS_DIR / outcome.run_id / AGENTS_DIR / "intent.jsonl"
     said = read_transcript(path) if path.is_file() else []
-    # Its first input is what it drafted from; the later ones quote its own checks back to it.
-    run.section = _said_section(case, next((str(line.get("input") or "") for line in said if line.get("event") == "start"), ""))
-    if asked:
-        return _Drafted(asked[-1])
-    # The run ended before anybody was asked. The Intent agent's own record says whether its model ever answered.
-    ends = [line.get("status") for line in said if line.get("event") == "end"]
-    if not any(status not in ("model_error", "timeout") for status in ends):
-        raise _NotScored(outcome.reason)
-    return _Drafted(None, outcome.reason)
-
-
-def _said_section(case: DraftCase, outline: str) -> str:
-    if not case.section or not outline:
-        return ""
-    return IN_OUTLINE if case.section in outline else NOT_IN_OUTLINE
+    if not asked:
+        # The run ended before anybody was asked. The Intent agent's own record says whether its model ever answered.
+        ends = [line.get("status") for line in said if line.get("event") == "end"]
+        if not any(status not in ("model_error", "timeout") for status in ends):
+            raise _NotScored(outcome.reason)
+        return _Drafted(None, outcome.reason)
+    contract, request = asked[-1]
+    if request.get("no_app"):
+        raise _NotScored(f"the app before the feature did not start: {request['no_app']}")
+    run.pages = [str(page) for page in request.get("drafted_from") or ()]
+    submitted = [call["args"]["checks"] for line in said for call in line.get("tool_calls") or () if (call.get("args") or {}).get("checks")]
+    return _Drafted(contract, written=submitted[-1] if submitted else ())
 
 
 # -- replaying ---------------------------------------------------------------------------------------------
@@ -314,17 +362,19 @@ async def replay(work: Path, contract: Contract) -> Replayed:
     return Replayed(_check_results(result), summary.refuted, summary.unverified)
 
 
-def _all_replayed(contract: Contract, results: dict[str, CheckResult]) -> bool:
-    return all(c.id in results for c in contract.criteria if c.check is not None)
+def _measured(contract: Contract, results: dict[str, CheckResult], where: str) -> None:
+    """Refuse results that say nothing about a check: a check that was not replayed, or that could not run."""
+    for criterion in contract.criteria:
+        if criterion.check is None:
+            continue
+        why = could_not_run(results[criterion.id]) if criterion.id in results else "it was not replayed"
+        if why:
+            raise _NotScored(f"{criterion.id} could not be tried on {where}: {why}")
 
 
-async def _replay_all(work: Path, contract: Contract) -> Replayed:
+async def _replay_all(work: Path, contract: Contract, where: str) -> Replayed:
     done = await replay(work, contract)
-    if not _all_replayed(contract, done.results):
-        raise _NotScored("a check of the draft was not replayed")
-    broken = next((r.failed_step for r in done.results.values() if (r.failed_step or "").startswith("browser launch")), None)
-    if broken:
-        raise _NotScored(broken)
+    _measured(contract, done.results, where)
     return done
 
 
@@ -336,26 +386,22 @@ async def run_draft_bench(
     *,
     drafter: str = CONTRACT_DRAFT,
     model: Any = None,
+    models: Mapping[str, Any] | None = None,
     repeats: int = 1,
     on_run: Callable[[DraftRun], None] | None = None,
 ) -> DraftBenchReport:
     """Draft every case on the app before its feature and score the drafts on the correct app after it.
 
-    ``model`` is what the drafter asks: an ``LLMProvider`` for ``contract-draft``, a chat model for ``run``.
-    None: the recorded drafts of every case, through ``contract-draft``.
+    ``model`` is what the drafter asks: an ``LLMProvider`` for ``contract-draft``, a chat model for ``run``, whose
+    agents can each have their own in ``models``. None: the recorded drafts, through ``contract-draft``.
     """
     started = time.monotonic()
     listed = list(cases)
     recorded = model is None
     if recorded and drafter != CONTRACT_DRAFT:
         raise ValueError(f"no drafts are recorded for {drafter}: it needs a model")
-    report = DraftBenchReport(started_at=utc_now(), drafter=drafter, recorded=recorded, repeats=repeats, cases=[c.name for c in listed])
-
-    def done(run: DraftRun) -> None:
-        report.runs.append(run)
-        if on_run is not None:
-            on_run(run)
-
+    digests = {case.name: case.digest for case in listed}
+    report = DraftBenchReport(started_at=utc_now(), drafter=drafter, recorded=recorded, repeats=repeats, cases=list(digests), digests=digests)
     for case in listed:
         with Workspace(case.app) as workspace:
             broken = "" if recorded else await _broken(case, workspace)
@@ -363,8 +409,10 @@ async def run_draft_bench(
                 for draft in case.drafts if recorded else (None,):
                     run = DraftRun(case=case.name, draft=draft.name if draft is not None else "", repeat=repeat, seeded=len(case.bugs), error=broken)
                     if not broken:
-                        await _one(case, draft, drafter, model, workspace, run)
-                    done(run)
+                        await _one(case, draft, drafter, model, models or {}, workspace, run)
+                    report.runs.append(run)
+                    if on_run is not None:
+                        on_run(run)
     report.duration_seconds = time.monotonic() - started
     return report
 
@@ -374,56 +422,68 @@ async def _broken(case: DraftCase, workspace: Workspace) -> str:
     analysis = await GoalAnalyzer(llm_provider=RecordedModel(case.reference.reply)).analyze(case.goal)
     contract = Contract.from_analysis(analysis, "reference")
     try:
-        before = await _replay_all(workspace.materialise(*case.before), contract)
-        after = await _replay_all(workspace.materialise(*case.before, case.after), contract)
+        before = await _replay_all(case.lay(workspace), contract, "the app before the feature")
+        after = await _replay_all(case.lay(workspace, *case.after), contract, "the correct app")
     except (AppStartError, _NotScored) as exc:
         return f"the case could not be run: {exc}"
     why = not_usable(contract, score_checks(contract, before.results, after.results))
     return f"the case is broken, its reference draft is not usable: {why}" if why else ""
 
 
-async def _one(case: DraftCase, draft: RecordedDraft | None, drafter: str, model: Any, workspace: Workspace, run: DraftRun) -> None:
+async def _one(
+    case: DraftCase, draft: RecordedDraft | None, drafter: str, model: Any, models: Mapping[str, Any], workspace: Workspace, run: DraftRun
+) -> None:
     """Make one draft, replay it, and write what came of it into ``run``."""
     began = time.monotonic()
     try:
-        work = workspace.materialise(*case.before)
+        work = case.lay(workspace, *case.drafted_on)
         if drafter == RUN:
-            drafted = await _run_draft(work, case, model, run)
+            drafted = await _run_draft(work, case.goal, model, models, run)
         else:
-            drafted = await _contract_draft(work, case, model if draft is None else RecordedModel(draft.reply), run)
+            drafted = await _contract_draft(work, case.goal, model if draft is None else RecordedModel(draft.reply), run)
         await _score(case, drafted, workspace, run)
     except Exception as exc:  # noqa: BLE001 - nothing was measured: said, and never counted as a bad draft
-        why = str(exc).strip() if isinstance(exc, (_NotScored, AppStartError)) else f"{type(exc).__name__}: {exc}"
-        run.error, run.usable, run.checks, run.bugs = " ".join(why.split())[:500] or type(exc).__name__, False, [], []
+        run.error, run.usable, run.checks, run.bugs = _said(exc), False, [], []
     run.seconds = round(time.monotonic() - began, 1)
     if draft is not None and not run.error:
         run.mismatches = _mismatches(draft, run)
 
 
+def _said(exc: Exception) -> str:
+    why = str(exc) if isinstance(exc, (_NotScored, AppStartError)) else f"{type(exc).__name__}: {exc}"
+    return " ".join(why.split())[:500] or type(exc).__name__
+
+
 async def _score(case: DraftCase, drafted: _Drafted, workspace: Workspace, run: DraftRun) -> None:
-    contract = drafted.contract
-    if contract is None:
+    if drafted.contract is None:
         run.why_not = f"the command ended with no checks: {drafted.why}"
         return
-    run.source, run.contract = contract.source, contract.to_file_dict()
-    # The command already tried the draft on the app as it is; it is tried again only when it did not.
+    if not run.pages:  # every case has a page: it was not read, which is no fault of the draft
+        raise _NotScored("the drafter was shown no page of the app")
+    contract = own_ids(drafted.contract)
+    run.source, run.contract = contract.source, drafted.contract.to_file_dict()
+    run.left_out = left_out(drafted.written, drafted.contract)
     before = drafted.tried
-    if not _all_replayed(contract, before):
-        before = (await _replay_all(workspace.materialise(*case.before), contract)).results
-    limited = next((r.limit_reason() for r in before.values() if r.limited), None)
-    if limited is not None:  # it did not fail for want of the feature, so it may not count as if it had
-        raise _NotScored(f"a check could not be tried on the app before the feature: {limited}")
-    after = await _replay_all(workspace.materialise(*case.before, case.after), contract)
+    # The command shows its own trial to the model: one that could not run spoils the draft, not only the score.
+    spoiled = next((why for result in before.values() if (why := could_not_run(result))), "")
+    if spoiled:
+        raise _NotScored(f"the command could not try its own draft: {spoiled}")
+    if case.drafted_on or {c.id for c in contract.criteria if c.check is not None} - before.keys():
+        before = (await _replay_all(case.lay(workspace), contract, "the app before the feature")).results
+    after = await _replay_all(case.lay(workspace, *case.after), contract, "the correct app")
     run.checks = score_checks(contract, before, after.results)
     run.why_not = not_usable(contract, run.checks)
     run.usable = not run.why_not
     if not run.usable:
-        return  # nobody could build against it, so what it would catch is not asked
-    for bug in case.bugs:
-        assert bug.overlay is not None
-        seen = await _replay_all(workspace.materialise(*case.before, case.after, bug.overlay), contract)
+        return  # nobody could build this app against it, so what it would catch is not asked
+    for name, bug in case.bugs.items():
+        try:
+            seen = await _replay_all(case.lay(workspace, *case.after, bug), contract, "the app with the bug")
+        except Exception as exc:  # noqa: BLE001 - this bug was not measured; what the draft scored stands
+            run.bugs.append(BugRun(bug=name, verdict="not measured", why=_said(exc)))
+            continue
         verdict = "caught" if seen.refuted else "flagged" if seen.unverified else "missed"
-        run.bugs.append(BugRun(bug=bug.name, verdict=verdict, by=seen.refuted or seen.unverified))
+        run.bugs.append(BugRun(bug=name, verdict=verdict, by=seen.refuted or seen.unverified))
 
 
 def _mismatches(draft: RecordedDraft, run: DraftRun) -> list[str]:
@@ -431,10 +491,10 @@ def _mismatches(draft: RecordedDraft, run: DraftRun) -> list[str]:
     said: list[str] = []
     if run.usable != draft.usable:
         said.append(f"usable is {run.usable}, the file says {draft.usable}" + (f" ({run.why_not})" if run.why_not else ""))
-    found = {c.id: (str(c.label), c.why) for c in run.checks if not c.added}
-    for cid in sorted({*found, *draft.checks}):
+    found = {item.id: (item.why, "") for item in run.left_out} | {c.id: (str(c.label), c.why) for c in run.checks if c.runs and not c.added}
+    for cid in sorted({*found, *draft.labels}):
         label, why = found.get(cid, ("not in the draft", ""))
-        wanted = draft.checks.get(cid, "nothing of it")
+        wanted = draft.labels.get(cid, "nothing of it")
         if label != wanted:
             said.append(f"{cid} is '{label}', the file says '{wanted}'" + (f" ({why})" if why else ""))
     caught = {bug.bug for bug in run.bugs if bug.verdict == "caught"}

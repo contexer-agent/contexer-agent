@@ -1,5 +1,0 @@
-{
-  "app": "budget-react",
-  "shape": "a value that depends on two others, in an app that runs a dev server",
-  "goal": "Add a \"Monthly limit\" field. When the expenses add up to more than the limit, say by how much, such as \"Over budget by $5.00\". At the limit or under it, or with no limit filled in, say nothing."
-}

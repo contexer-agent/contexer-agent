@@ -309,96 +309,84 @@ scorer compares with. What a run used is read from what `run` returns:
 
 `contexer bench --suite draft` asks whether checks drafted before a feature
 exists can be used as they are (`src/contexer/bench/draft.py`). The other
-suites replay contracts written with the finished app at hand, or check a
-draft against an app that already does what the goal says. A user drafts on
-an app that does not.
+suites replay contracts written with the finished app at hand.
 
 ```bash
 contexer bench --suite draft                                      # recorded drafts, no model: tests the scoring
 contexer bench --suite draft --live --out draft.json              # your model, as `contexer contract draft` uses it
-contexer bench --suite draft --live --drafter run --out run.json  # your model, as `contexer run` uses it
+contexer bench --suite draft --live --drafter run --out run.json  # your models, as `contexer run` uses them
 contexer bench --suite draft --live --out after.json --compare draft.json
 ```
 
-A case is a folder of `draft/`, laid on a fixture app:
-
-| Path | What it is |
-| --- | --- |
-| `case.json` | The fixture app, the goal as a person would write it, what the case is like, and optionally a text of the section the goal is about |
-| `before/` | Optional overlay: the app before the feature |
-| `after/` | Overlay on that: the correct app with the feature |
-| `bugs/<id>/` | Overlay on that: one seeded bug, with a `BUG.md` |
-| `drafts/<name>.json` | A recorded reply of a drafting model and how it must score. `good` is the reference: it passes on the correct app and catches every bug |
+A case is one file, `draft/<case>.toml`: a fixture app, a goal, and edits that
+make the app before the feature, the correct app with it, and each seeded bug.
 
 | Case | What it is like |
 | --- | --- |
-| `todo-starred` | One item shown in two lists, so a check that names its row matches two |
-| `members-team` | A long page behind a sign-in, its rows plain `<div>`s, the goal's section after the first 4,000 characters of the outline a drafter is given |
+| `todo-two-lists` | Each item is already in two lists before the feature, so a check that names the item matches two |
+| `members-signed-out` | The draft is made from the sign-in page; the dashboard behind it has two items, so an item with no name matches two |
+| `members-team` | A long page behind a sign-in. The goal's section comes after what a drafter is given of the page, its rows are plain `<div>`s, and the goal names nobody |
 | `budget-limit` | A value that depends on two others, in an app that runs a dev server |
 | `shop-sort` | A new control that has to work together with the ones that are there |
 
-**What runs.** The checks are drafted on the app before the feature and
-replayed, unedited, on the correct app after it. A usable draft is then
-replayed on each seeded bug. The drafting is the code the command runs:
+**What runs.** The checks are drafted on the app before the feature, by the
+code the command runs, and replayed unedited on that app and on the correct
+one. A usable draft is then replayed on each seeded bug. `--drafter
+contract-draft` (the default) is `contexer contract draft`: one drafting call,
+the draft tried on the app, at most one redraft. `--drafter run` is `contexer
+run` with models for its own agents, up to the question whether to approve the
+checks, which the suite answers with no. `contexer run` with no such model
+drafts by a copy of `contract draft`'s steps; no number is for that copy.
 
-| `--drafter` | Whose drafts |
+**What a check that fails on the correct app is put down to**, from what the
+browser recorded:
+
+| Label | What it means |
 | --- | --- |
-| `contract-draft` (default) | `contexer contract draft`: one drafting call, the draft tried on the app, at most one redraft. Both call `draft_on_the_app` in `cli/gate_cli.py` |
-| `run` | `contexer run` with a model for its own agents: the run's own graph up to the question whether to approve the checks. The suite answers no, so nothing is built |
+| `a new name this app does not have` | Nothing has that name, the goal does not quote it, and the page does not show it on another kind of element. A coding agent is told the names of the checks, so an app built to them could have it |
+| `no element` | The goal quotes that name, or the page has it on something else, such as a plain `<div>` the check calls a list item |
+| `text not found` | An expected text is not there. Another wording and a wrong value look the same |
+| `several elements` | The check names one thing and the page has more |
+| `expectation not met` | Anything else the check asks and does not get |
 
-`contexer run` with no model for its own agents drafts as `contract draft`
-does, by a copy of those steps in `cli/run_cli.py`. No number is for that copy.
+**The numbers.** Drafts are rated, checks are only counted: the checks of one
+draft depend on each other, so an interval over them would be too narrow, and
+`--compare` compares drafts alone. Repeats of one case depend on each other
+too, so with `--repeats` the intervals of drafts are too narrow as well.
 
-**What each check is called.** Code decides it from what the browser recorded:
-
-- `passes only with the feature`
-- `already true before`: it passes on both apps
-- and when it fails on the correct app, the first thing that failed: `no
-  element`, `several elements`, `expectation not met`, or `could not run`
-
-**The rates**, and how each can mislead:
-
-| Rate | Read it with care because |
+| Number | Read it with care because |
 | --- | --- |
-| Checks that pass on the correct app | A check that is true of any app passes too. Read it with the next two |
-| Checks that fail before the feature and pass with it | A check that fails before for a wrong reason and passes after is counted here |
-| Checks that already pass before the feature | They prove nothing about the feature, but not each is a mistake: "the others stay" is true before and guards against a regression |
-| Drafts usable as they are: every check passes on the correct app and at least one failed before | It says nothing about what a draft leaves out. One narrow check is a usable draft; the next two rates show it |
-| Seeded bugs caught by the usable drafts | Only the drafts that got this far are in it, so it can be high while few drafts are usable |
-| Seeded bugs caught, an unusable draft catching none | The same bugs over every draft that was scored |
+| Drafts not scored | It comes first: what was not measured is in no other number |
+| Checks per draft | One narrow check is a usable draft. Read the next rows beside it |
+| Drafts that are usable and catch every seeded bug | The headline. *Usable*: every check passes on the correct app and at least one failed before the feature |
+| Drafts usable as they are | It says nothing about what a draft leaves out |
+| Drafts that could be used on an app built to them | An upper limit: see below |
+| Checks that pass on this app, and that could pass on an app built to them | The second adds the new names. **Code cannot tell a new control from a row the app already has** when the page shows none of its words, and what comes after the missing name was never tried |
+| Checks already true before | They prove nothing about the feature, but not each is a mistake: "the others stay" is one |
+| Written, and no check of its own | Refused by the check language, set aside because it observes nothing, or a second check with the same id (scored, but `contexer` keeps one result per id) |
 
-The check for page errors that code adds to a draft without one is in no
-rate: it passes on nearly every app and no model wrote it. A criterion with no
-check is in no rate either, and the report lists it. A draft of fixed rules,
-made when the model answered with nothing usable, is not usable and its
-checks are not counted as the model's.
+The check for page errors that code adds is in no count. A draft is **not
+scored** when an app, a browser or a page did not come up on either app, the
+app limited the replay, the model did not answer, or the case's own reference
+draft fails (`--live` tries that before any model call). A bug whose app did
+not start is *not measured*, and the draft keeps its score.
 
-A draft is **not scored**, never 0, when the app does not start, the model
-does not answer, or the case's own reference draft does not pass on the
-correct app (`--live` tries that first, before any model call).
+What this does not measure. One person wrote the cases, the goals and the bugs,
+and the goals quote the names of new controls, which most people's goals do
+not: expect real goals to do worse. Five cases give wide intervals.
 
-What this does not measure. The cases, the goals and the bugs were written
-by one person, and the correct app is one of several that would meet the
-goal: a check that names a control in another fair way fails. The goals put
-the names of new controls in quotes for that reason, which most people's
-goals do not, so expect real goals to do worse. Four cases give wide
-intervals, and a repeat of a case is not independent of the first.
+**Results.** A `--live` run of every case in which everything was measured
+writes `draft-results/<date>-<time>-<drafter>-<model>.md`, never over another
+page. Any other run writes none. The run names the pages each draft came from.
 
-**Recorded drafts** measure no drafter. They go through `contract draft`'s
-own path with the model's reply read from a file, and the run fails when one
-is not scored as its file says. They include the faults seen live: a row
-that matches in two lists, a change expected in every row, invented test
-ids. CI runs them. A redraft is not recorded: the second call is refused and
-the first draft stands.
+**Recorded drafts** measure no drafter. They go through `contract draft`'s own
+path with the reply read from the case, and the run fails when one is not
+scored as its file says. CI runs them. A redraft is not recorded: the second
+call is refused and the first draft stands.
 
-A `--live` run of every case writes `draft-results/<drafter>.md`. There is
-no `--sample` and no `--app`: `--case NAME` picks cases, and such a run
-writes no page.
-
-**Adding a case.** Take a fixture app and write only the files that differ.
-Quote the name of every new control in the goal, and check the app does not
-have it yet. Write `drafts/good.json` by hand, with checks that catch every
-bug, then run `contexer bench --suite draft --case NAME`.
+**Adding a case.** Quote the name of every new control in the goal and check the
+app does not have it yet. Write `[drafts.good]` by hand, with checks that catch
+every bug, then run `contexer bench --suite draft --case NAME`.
 
 ## Repeats and intervals
 
