@@ -58,7 +58,7 @@ from contexer.crew.intent import IntentResult, Question, run_intent
 from contexer.evidence import RunDir
 from contexer.gate import RunResult
 from contexer.gate.decision import flaky_policy, running_in_ci
-from contexer.gate.session import SignInFailed, VerificationSession
+from contexer.gate.session import SignInFailed, VerificationSession, unset_sign_in_values
 from contexer.github.api import GitHubClient, GitHubError, github_token, repo_of
 from contexer.github.handoff import (
     MAX_PATCH_BYTES,
@@ -273,6 +273,10 @@ def build(
             refused = f"{exposed} {_ONE_JOB_REFUSED}"
             summarize_stop(refused)
             _stop(console, client, number, refused, 3)
+        unset = unset_sign_in_values(config.auth) if _in_actions() else []
+        if unset:  # the run would stop on it, and tell people to set what this job is not to have (#337)
+            why = f"Could not sign in with the [auth] flow in contexer.toml: {', '.join(unset)} not set. Nothing was built."
+            _stop(console, client, number, f"{why} {_WITHHELD}", 2, hand_over)
         try:
             draft_at, contract, edited = find_draft(client.comments(number), own=client.identity())
             if changed_after(draft_at, approved_at):
@@ -755,15 +759,22 @@ def _issue(console: Console, client: GitHubClient, number: int) -> dict:
         raise typer.Exit(code=3) from exc
 
 
+# Setting them in this job is not the advice: the coding agent runs in it and could read them.
+_WITHHELD = (
+    "The issue workflow is not given sign-in values, on purpose: the coding agent runs in the same job and could read "
+    "them. So an issue of an app whose contexer.toml has [auth] cannot be drafted or built here yet. On your own "
+    "machine, with the values set, `contexer run --issue N` does both."
+)
+
+
+def _in_actions() -> bool:
+    return os.environ.get("GITHUB_ACTIONS") == "true"
+
+
 def _no_sign_in(failed: SignInFailed) -> str:
     """What the issue is told when the app could not be signed in to, so nothing was drafted (#337)."""
-    if failed.unset and os.environ.get("GITHUB_ACTIONS") == "true":
-        # Setting them in this job is not the advice: the coding agent runs in it and could read them.
-        return (
-            f"{failed} Nothing was drafted. The issue workflow is not given sign-in values, on purpose: the coding agent "
-            "runs in the same job and could read them. So an issue of an app whose contexer.toml has [auth] cannot be "
-            "drafted or built here yet. On your own machine, with the values set, `contexer run --issue N` does both."
-        )
+    if failed.unset and _in_actions():
+        return f"{failed} Nothing was drafted. {_WITHHELD}"
     return f"{failed} Nothing was drafted. {failed.advice}"
 
 

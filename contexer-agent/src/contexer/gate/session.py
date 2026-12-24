@@ -63,6 +63,12 @@ BUILDS_THE_SIGN_IN = "If the goal is to build or repair the sign-in itself, take
 CheckWatcher = Callable[[str, ReplayProgress], None]
 
 
+def unset_sign_in_values(auth: AuthSettings | None) -> list[str]:
+    """The variables ``auth`` names that neither the environment nor the project's .env sets."""
+    known = with_app_values()
+    return [name for name in auth.as_check().secrets() if name not in known] if auth is not None else []
+
+
 class SignInFailed(Exception):
     """The ``[auth]`` sign-in failed before a draft, so nothing is drafted: its text says why (#337).
 
@@ -254,8 +260,7 @@ class VerificationSession:
     @property
     def unset_sign_in_values(self) -> list[str]:
         """The variables ``[auth]`` names that neither the environment nor the project's .env sets."""
-        known = with_app_values()
-        return [name for name in self.auth.as_check().secrets() if name not in known] if self.auth is not None else []
+        return unset_sign_in_values(self.auth)
 
     @property
     def sign_in_advice(self) -> str:

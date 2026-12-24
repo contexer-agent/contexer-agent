@@ -40,7 +40,7 @@ from contexer.verification import runner as runner_module
 from contexer.verification.checks import Check, ExpectationOutcome, Locator, redact
 from contexer.verification.models import AcceptanceCriterion
 from contexer.verification.runner import CheckRunner, SignInError
-from tests.test_issue_flow import github  # noqa: F401  (the fake GitHub and a project with a remote)
+from tests.test_issue_flow import _post_draft, github  # noqa: F401  (the fake GitHub and a project with a remote)
 
 GOAL = "Medicines can be searched by name"
 PASSWORD = "correct-horse-battery-staple"
@@ -681,6 +681,43 @@ def test_the_issue_is_told_that_the_workflow_has_no_sign_in_values_on_purpose(
     assert "CONTEXER_TEST_PASSWORD" in said and "drafting the checks" not in said
     assert ("not given" in said and "on purpose" in said) is in_actions
     assert len(" ".join(said.split())) < 1000  # what the second job keeps of it
+
+
+def test_an_approved_build_in_actions_says_the_same_before_anything_starts(github: Any, unset: str, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    fake, root = github
+    (root / "contexer.toml").write_text(unset, encoding="utf-8")
+    _post_draft(fake)
+    ran: list[Any] = []
+    monkeypatch.setattr(issue_cli, "execute_graph", lambda *a, **_k: ran.append(a))
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    turns = root.parent / "turns.json"
+    turns.write_text(json.dumps([{"app.js": ""}]), encoding="utf-8")
+    command = ["issue", "build", "7", "--by", "alice", "--dir", str(root), "--agent", "scripted", "--model", str(turns), "--allow-write-token"]
+    result = CliRunner().invoke(cli, command)
+    said = fake.comments[-1]["body"]
+    assert result.exit_code == 2 and ran == [], result.output
+    assert "CONTEXER_TEST_PASSWORD" in said and "not given" in said and "on purpose" in said and "Nothing was built" in said
+    assert "Set CONTEXER_TEST_PASSWORD" not in said
+    assert not list((root / ".contexer").glob("contracts/todo-basics*"))  # not approved in anybody's name either
+
+
+@pytest.mark.parametrize("pictured", [True, False])
+@pytest.mark.anyio
+async def test_a_run_names_the_picture_of_the_sign_in_only_when_there_is_one(project: Path, monkeypatch: pytest.MonkeyPatch, pictured: bool) -> None:
+    run = RunDir.create(project)
+
+    async def fails(self: CheckRunner, *_a: Any, **_k: Any) -> dict[str, Any]:
+        if pictured:
+            (run.path / "sign-in.jpg").write_bytes(b"jpg")
+        raise SignInError("no field Email")
+
+    monkeypatch.setattr(CheckRunner, "sign_in", fails)
+    monkeypatch.setattr(nodes, "_start_app", lambda *_a: None)
+    app = SimpleNamespace(url="http://127.0.0.1:9", kind="external")
+    ctx: Any = SimpleNamespace(signed_in_checked=False, project=project, run=run, app=app, config=lambda: load_project_config(project))
+    said = await nodes._sign_in_problem(ctx)
+    assert said is not None and "no field Email" in said
+    assert ("sign-in.jpg" in said) is pictured
 
 
 # -- the other commands ------------------------------------------------------------------------------------

@@ -19,7 +19,7 @@
   the address, escaped (`p%40ss+w0rd%21`), and the error named that address. Its query is left out, and masking
   finds a value written that way, also when it was escaped more than once.
 - **The issue workflow says why it cannot sign in (#337).** It is not given the values `[auth]` types, on purpose;
-  the comment on the issue now says so and names the variables, in place of "drafting the checks".
+  the comment on the issue now says so and names the variables, when checks are drafted and when they are built.
 - **A draft whose checks were not tried says so, and why (#337).** The section "Tried on the app as it is now"
   was left out without a word when the trial ended in an error.
 - **`contexer verify ID` and `contexer run ID` no longer draft a new contract (#339).** What stands there is a

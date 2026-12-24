@@ -1643,10 +1643,11 @@ async def _sign_in_problem(ctx: RunContext) -> str | None:
     if session.sign_in_error is None:
         ctx.signed_in_before = True
         return None
-    return (
+    said = (
         f"Could not sign in with the [auth] flow in contexer.toml: {session.sign_in_error}. Nothing was built and "
-        f"nothing was spent on the coding agent. {session.sign_in_advice} What the browser showed: sign-in.jpg in the run folder."
+        f"nothing was spent on the coding agent. {session.sign_in_advice}"
     )
+    return said + (" What the browser showed: sign-in.jpg in the run folder." if session.sign_in_screenshot is not None else "")
 
 
 def _judge_sign_in(ctx: RunContext, state: LoopState, result: RunResult, auth: AuthSettings) -> None:
