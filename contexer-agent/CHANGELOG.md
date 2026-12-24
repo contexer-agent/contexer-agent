@@ -34,6 +34,28 @@
   was not a static site, so a pnpm project and a Python project with no `package.json` stopped before the gate ran,
   and an npm project with no `package-lock.json` failed the same way. The workflow now sets up Node only when the
   project has a `package.json`, and Contexer installs the dependencies itself.
+- **The contract of a run that was stopped is no longer an earlier promise (#319).** `contexer run --yes` approves
+  the checks before the coding agent starts, so a stopped run leaves an approved contract for something nobody
+  built. The next run replayed it, reported it as "already failing before this change" and told the coding agent it
+  "must keep working". The first approval of a contract, in a run or, for one Contexer drafted, with
+  `contexer contract approve`, now leaves a note in `~/.contexer/unproven/`, and the note goes when every check of
+  the contract passes, in a run, `contexer verify` or `contexer replay`. Until then other runs leave the contract out
+  and say so once, with how to build it or drop it. A run of the same goal uses it with `--yes`; at a terminal it
+  shows the checks and asks, and a yes to checks that only `--yes` had approved approves them in your name. When the
+  goal's intent changed since, the checks are drafted again, and approving them removes the old contract and says so.
+  A contract the last commit holds approved is never removed: it is named, with the command that drops it.
+  `contexer contract approve` removes nothing and names it too. Notes are of one machine and one project folder. A run that does not succeed says that
+  its approved contract is still in the project (`contract_left` in the last `--json` event). The merge gate still
+  replays every approved contract, and one with no note (written by hand, or from an earlier version) counts as an
+  earlier one, as before.
+- **Two goals that begin with the same words no longer share one intent (#328).** The id of an intent is the first
+  six words of its goal, and that id alone decided whose it was: a second goal with the same start was drafted from
+  the first goal's text, behaviours and checks, and its files replaced the first one's. The goal decides now. When
+  the id is another goal's, the next free one is used (`<id>-2`), as contracts do. An intent file says which goal it
+  was made for, so one whose goal you edited is still found by the goal you run. A file written by an
+  earlier version is found by its goal, or by its title when you edited the goal and no run has saved the file since.
+  When an earlier version did save it after the edit, nothing in it says which goal it was made for: the goal gets a
+  new intent, and the run names the old file so that you can copy your corrections over.
 
 ## 0.11.0 — 2026-12-22
 

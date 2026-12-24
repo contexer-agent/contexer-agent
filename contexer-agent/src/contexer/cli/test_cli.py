@@ -488,6 +488,9 @@ class _Job:
     ) -> None:
         result = self.result
         spec = stored or IntentSpec(id=self.intents.id_for(goal), goal=goal)
+        old_file = self.intents.old_file_line(goal) if stored is None else ""
+        if old_file:
+            term.note(self.console, "warn", escape(old_file))
         checks = self.intents.load_checks(spec.id)
         result.intent_id = spec.id
 

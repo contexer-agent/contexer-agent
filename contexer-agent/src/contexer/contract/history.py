@@ -82,6 +82,30 @@ def file_at(project_dir: str | Path, ref: str, name: str) -> bytes | None:
     return shown.stdout if shown.returncode == 0 else None
 
 
+def approved_in_last_commit(project_dir: str | Path, contract_id: str) -> bool:
+    """Whether the last commit holds this contract with an approval, or may: what cannot be read counts as a yes."""
+    project = Path(project_dir).resolve()
+    root = git_root(project)
+    if root is None:
+        return any((folder / ".git").exists() for folder in (project, *project.parents))
+
+    def git(*args: str) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.run(["git", *args], cwd=root, capture_output=True, timeout=30)
+
+    try:
+        head = git("rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+        if head.returncode:
+            return head.returncode != 1  # 1: there is no commit yet; anything else: git could not tell
+        path = ContractStore(project).path_for(contract_id).relative_to(root).as_posix()
+        listed = git("ls-tree", "--name-only", "HEAD", "--", path)
+        if listed.returncode == 0 and not listed.stdout.strip():
+            return False
+        shown = git("show", f"HEAD:{path}")
+        return shown.returncode != 0 or bool(json.loads(shown.stdout.decode("utf-8-sig")).get("approval"))
+    except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
+        return True
+
+
 def contracts_at(project_dir: str | Path, ref: str) -> dict[str, Contract]:
     """The readable contracts in the project's contracts folder at ``ref``, by file name (``todo-basics.json``).
 

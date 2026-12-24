@@ -8,7 +8,8 @@ The `contexer` command: parses arguments, calls the packages below, prints, sets
 | File | What it holds |
 | --- | --- |
 | `gate_cli.py` | `register()` wires every command; `verify`, `replay` and the contract commands. Exit 0 pass, 1 fail, 2 needs action, 3 error |
-| `run_cli.py`, `run_approval.py`, `run_resources.py` | `contexer run`; the approval prompt (only `y` or `yes` approves); the agent, models and budget a run uses |
+| `run_cli.py`, `run_approval.py`, `run_resources.py` | `contexer run`; the approval prompt (only `y` or `yes` approves); its agent, models and budget |
+| `leftover.py` | A stopped run's approved contract, for the same goal |
 | `test_cli.py` | `contexer test`: understand the goal, test the app, write the fix prompt. No coding agent |
 | `issue_cli.py` | `contexer issue`: `draft`, `build`, `event`, from an issue to a pull request |
 | `runview.py`, `term.py` | The live view of a run; the one terminal style (no boxes, colour means something) |
@@ -16,7 +17,7 @@ The `contexer` command: parses arguments, calls the packages below, prints, sets
 | `runs_cli.py`, `measure_cli.py` | `contexer runs`, `show`, `prune`, `restore`, `row`, `compare` |
 | `init_cli.py`, `setup_cli.py`, `doctor_cli.py` | `init`; `setup` and `models` (keys, models); `doctor` (what is missing) |
 | `update_cli.py` | `contexer update`: the newest release on PyPI, the way this copy was installed |
-| `mcp_cli.py`, `hook_cli.py` | `contexer mcp` and `contexer hook stop`, thin entries to `integrations/` |
+| `mcp_cli.py`, `hook_cli.py` | `contexer mcp`, `contexer hook stop`: entries to `integrations/` |
 | `bench_cli.py`, `demo_cli.py` | `contexer bench` over `bench/`; `contexer demo` over `demo/` |
 
 ## Inputs
@@ -28,7 +29,7 @@ The `contexer` command: parses arguments, calls the packages below, prints, sets
 ## Outputs
 
 - `__main__.py` and the console script call the Typer app in `cli/__init__.py`.
-- Text for people on stdout, JSON where a command offers it, and the exit code that CI reads.
+- Text on stdout, JSON where a command has it, and the exit code CI reads.
 
 ## Rules
 
@@ -38,7 +39,7 @@ The `contexer` command: parses arguments, calls the packages below, prints, sets
 - Text from outside (an issue, a page, an agent, a log) is shown, never obeyed. It goes into markup through
   `term.escape`, never `rich.markup.escape` alone, and into a `Text` through `term.inert`: both show control
   characters as stand-ins (`␛`). The run view makes every event inert before it draws it.
-- Exit codes are part of the interface: changing one is a changelog entry.
+- A changed exit code is a changelog entry.
 - The view says who acts: a tool call is drawn under the coding agent's name.
 - `mcp` and `hook` load no other command (`tests/test_import_weight.py`).
 - Only a person approves checks: at the `run` prompt (`run_approval.py`), with `contexer contract approve`, or

@@ -936,6 +936,39 @@ the baseline ran, the checks the change broke or that are not judged, and
 the files the change touched (at most 12 named). The run view says "broke"
 only of a check the state holds as a regression; another earlier check that
 fails is said to fail. No model takes part in any of it.
+An approved contract that never passed is no earlier contract to a run
+(#319). Approval comes before the first turn, so a stopped run leaves an
+approved contract for something nobody built. `contract/unproven.py` notes,
+outside the project and the contract's hash, the first approval of each
+contract: in a run (`GraphController._answer`, `run_cli._approve`), and with
+`contexer contract approve` for one Contexer drafted, unless the file or the
+last commit holds an earlier approval (`history.py:
+approved_in_last_commit`): it may have passed then.
+The note goes when a replay passes every check of it at that hash: at the end
+of a run, on the files it leaves (`GraphController._note_passed`), in
+`contexer verify`, and in the replay of the MCP server and the stop hook.
+`GraphController._others` leaves a noted contract out of the baseline, the
+prompts and the gate of the run, and says so once. A run of the same goal
+builds against it: with `--yes` at once, at a terminal when the person says
+yes (`cli/leftover.py`; checks that only `--yes` approved are then approved
+in the person's name). The note holds a hash of the goal's intent
+(`IntentStore.digest`): when that changed, the checks are drafted again.
+Approving other checks for the goal in a run removes the contract that never
+passed (`drop_replaced`), after the approval is written, so a stop in between
+leaves two approved contracts and not none. One the last commit holds
+approved, or may, is named and left to the person: git would show it as
+deleted, and the stop hook and the gate report that. `contexer contract
+approve` removes nothing and names it. A correction that changes no check
+refreshes the hash in the note. No note means an earlier contract: one written by hand,
+edited and approved by hand since, from an earlier version, or built by
+`contexer issue build`. Every doubt ends there, since a needless replay is
+seen and a missing one is not; a pass whose note cannot be removed is said
+(a caveat of the result, a line of the run). Each contract has its own file,
+so two programs cannot write over each other's notes. Limits: notes are of
+one machine and one project folder, so a clone or a moved folder has none;
+and this is no guard: a program that runs as the user, the coding agent's
+code too, could write a note and have a later run leave a contract out. The
+gate reads no note, replays every approved contract, and catches that.
 `contexer verify`, `contexer replay`, the MCP server and the stop hook have no
 baseline, so a failing approved check fails there. Limits: a check that was
 stale at the baseline and is broken again later in the run stays stale; and
@@ -2818,6 +2851,15 @@ flowchart LR
   Markdown file a person can edit: the goal, the behaviours derived from it,
   dated corrections, and assumptions taken without asking. `as_text()` is
   what the agents read; corrections are marked as overriding the rest.
+  Its id is the first six words of the goal, numbered when another goal has
+  it, and the goal says whose it is (`IntentStore.find`, `id_for`): the
+  file's marker holds a hash of the goal it was made for (`for=`), so an
+  edited goal is still found, and a second goal with the same first words is
+  given nothing of the first (#328). A file of 0.11 or earlier has no `for=`
+  and is found by its goal or, when that was edited, by its title; saving it
+  keeps that mark (`for=held-...`, `for=title-...`). When 0.11 rewrote the
+  title after an edit, the file cannot be told from another goal's: the goal
+  gets a new intent and the command names the old file (`old_file_line`).
   `run_intent` gives the Intent agent the goal, the stored intent, the
   project summary and the page, and takes back behaviours, draft checks and
   questions. Code keeps these rules: a correction is written into the intent
@@ -3139,6 +3181,7 @@ provider's own variable (`OPENROUTER_MODEL`, `OPENAI_MODEL`,
   it, whichever file is saved first (`home_dir`); on Windows the mode bits do nothing and the folder's access rules apply).
   `runs/<project hash>/<run id>.json` is each unfinished run's record of what a person approved and of the
   files that define done, which a resume checks the run folder against (`contract/runrecord.py`, §9 Resuming).
+  `unproven/<project hash>/<contract id>.json` marks an approved contract that has never passed (`contract/unproven.py`).
 - Both files are read with a byte-order mark allowed (Windows PowerShell 5.1
   writes one). A file that cannot be read gives no settings and every command
   still starts. `save_credential` writes `credentials.toml` whole from what it

@@ -459,6 +459,15 @@ than this check has no such note and is not resumed; start it again.
 before anything runs. A run that has finished is not resumed: there is
 nothing to continue, and its `run.json` is not handed off as a pull request.
 
+Starting the goal again instead of resuming it uses the checks that were
+approved: with `--yes` at once, at a terminal after showing them and asking
+(Enter is a no). If you corrected the goal's intent since, the checks are
+drafted again, and the new ones replace the old contract once approved.
+A run of another goal leaves that contract out, because its checks have never
+passed, and says so. `contexer contract remove ID` drops it. `contexer verify`
+replays every approved contract, this one too, so remove or build it before
+you commit it.
+
 `contexer runs show <run>` says where a stopped run would continue from,
 before you resume it:
 
