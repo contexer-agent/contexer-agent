@@ -470,7 +470,7 @@ async def preview_draft(session: VerificationSession, app: RunningApp, contract:
     try:
         return await session.verify(app, [contract], require_approval=False)
     except Exception as exc:  # a preview must never cost the user their draft
-        why = session.verifier.runner.masker()(f"{type(exc).__name__}: {clean_error(exc)}")
+        why = f"{type(exc).__name__}: {clean_error(exc, session.verifier.runner.masker())}"  # masked, then cut
         return session.result(app, [], GateDecision(outcome="error", reasons=[why]), require_approval=False)
 
 
