@@ -1,16 +1,20 @@
 """Start plans and the dev-server lifecycle, against a real Node process tree."""
 
+import asyncio
 import json
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
 
-from contexer.appserver import AppStartError, open_app
+from contexer import procutil
+from contexer.appserver import AppStartError, devserver, open_app
 from contexer.appserver.detect import StartPlan, detect_framework, package_manager, plan_start
 from contexer.appserver.devserver import DevServer, DevServerError
 from contexer.config.project import AppSettings
@@ -420,6 +424,44 @@ def test_an_error_that_goes_away_is_waited_for(tmp_path: Path, monkeypatch: pyte
     server._proc = _Running()  # type: ignore[assignment]
     server.url = "http://127.0.0.1:5199/"
     assert server._wait_until_ready() == "http://127.0.0.1:5199/" and said == []
+
+
+@pytest.mark.parametrize("status", [502, 503, 504])
+def test_an_app_that_says_it_is_not_there_yet_is_waited_for_however_long_it_builds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: int) -> None:
+    """Nuxt's dev server answers 503 with a loading page until it has built, and a proxy 502 or 504 until its app is up.
+
+    Taken for an answer, a slow rebuild would be checked while it builds."""
+    now = [0.0]
+    monkeypatch.setattr(devserver, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s)))
+    _answering(monkeypatch, lambda request: httpx.Response(status if now[0] < 40 else 200))
+    said: list[str] = []
+    server = DevServer(StartPlan(argv=["x"], display="x", port=5199, cwd=tmp_path, ready_timeout=60), on_status=said.append)
+    server._proc = _Running()  # type: ignore[assignment]
+    server.url = "http://127.0.0.1:5199/"  # it was ready earlier in this run
+
+    assert server._wait_until_ready() == "http://127.0.0.1:5199/"
+    assert now[0] >= 40 and said == []
+
+
+@pytest.mark.parametrize("pressed", ["before the install", "while it runs"])
+def test_no_install_starts_once_the_run_is_being_stopped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pressed: str) -> None:
+    """An install that ends with an error is tried once more; after Ctrl+C that was a second install to wait for."""
+    monkeypatch.setattr(procutil, "STOPPING", threading.Event())
+    ran: list[list[str]] = []
+
+    def run_tree(argv: list[str], *_args: object, **_kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        ran.append(argv)
+        procutil.STOPPING.set()
+        return subprocess.CompletedProcess(argv, 1, b"npm error EBUSY")
+
+    monkeypatch.setattr(devserver, "run_tree", run_tree)
+    server = DevServer(StartPlan(argv=["x"], display="x", port=5199, cwd=tmp_path, install_argv=["npm", "ci"]))
+    if pressed == "before the install":
+        procutil.STOPPING.set()
+    with pytest.raises(asyncio.CancelledError):  # and not the error that is tried again
+        server.install()
+    assert len(ran) == (0 if pressed == "before the install" else 1)
+    assert ("EBUSY" in server.log_tail()) == bool(ran)  # what the install said is kept
 
 
 def test_only_a_failure_that_comes_at_once_is_marked_quick(tmp_path: Path) -> None:

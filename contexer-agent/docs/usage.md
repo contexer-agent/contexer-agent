@@ -683,9 +683,9 @@ restart that fails at once (the process ended, the port is still held) is
 tried once more; if that fails too, or the app does not answer within
 `[app] ready_timeout`, the attempt ends as "App did not start". An app that
 answered before and gives only server errors for 15 seconds after a restart
-counts as running, so that the checks say what is wrong. An app at `--url` is
-yours to restart: use a server that reloads, or restart it before
-`contexer verify`.
+counts as running, so that the checks say what is wrong. 502, 503 and 504 mean
+that it is still starting, and it is waited for. An app at `--url` is yours to
+restart: use a server that reloads, or restart it before `contexer verify`.
 
 One limit with `.env`: the app gets the values Contexer read from it when it
 started. A name that is added during the run reaches the app at the next

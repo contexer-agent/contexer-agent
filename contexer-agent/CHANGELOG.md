@@ -18,12 +18,15 @@
   before, a worker kept running old code. The first sign-in of a replay on a dev server has the same longer waits as
   its checks. When `package.json` or a lockfile changed, everything is stopped, the install runs, and then the
   services and the app start; an install that failed is made again by the next attempt, whatever its turn changed.
-  An app that was ready earlier in the run and answers only 5xx for 15 seconds after a restart counts as running, so
-  the checks say what is wrong with a change that broke its first page. A first start still waits up to
-  `[app] ready_timeout` for a page that is no error. **One limit:** the app gets the values Contexer read from
-  `.env` when it started. A name added to `.env` during a run reaches the app; a changed value of a name that was
-  there already does not, in an app where a set variable wins over the file (dotenv, Vite, Next.js). Start the run
-  again after such a change.
+  An app that was ready earlier in the run and answers only server errors for 15 seconds after a restart counts as
+  running, so the checks say what is wrong with a change that broke its first page. 502, 503 and 504 say that it is
+  still starting (Nuxt answers 503 while it builds): it is waited for up to `[app] ready_timeout`, as a first start
+  is. **One limit:** the app gets the values Contexer read from `.env` when it started. A name added to `.env` during
+  a run reaches the app; a changed value of a name that was there already does not, in an app where a set variable
+  wins over the file (dotenv, Vite, Next.js). Start the run again after such a change.
+- **A repair prompt no longer tells the coding agent to stop your server.** When the port the app or a service needs
+  is taken, the error asks you to stop what is running on it. The coding agent was sent the same words. It is now
+  told that the program there is not part of its task and must not be stopped.
 - **A fix made only in `.env`, a local database or `node_modules` is not called flaky.** The check failed, the next
   turn changed no file a snapshot holds, and the check passed: that was reported as "flaky, not fixed", and failed
   the run under `flaky = "fail"`. Each attempt in `run.json` now lists such changes in `outside_changes`.

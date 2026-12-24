@@ -55,8 +55,12 @@ _AN_API = re.compile(r"\b(?:api|backend|graphql)\b", re.IGNORECASE)
 _OWN_PORT_ALONE = 30.0
 # What a port says when it does not answer as ready (`DevServer._answering`).
 _CLOSED, _BUILDING, _ERROR, _NO_PAGE = "closed", "building", "server error", "no page"
-# How long an app that was ready before may answer only 5xx after a restart until it counts as running. A change can
-# break the page that says the app is ready: the checks say what is wrong with it, and a longer wait does not (#341).
+# Server errors that say "not yet": Nuxt's dev server answers 503 with a loading page until it has built, and a proxy
+# answers 502 or 504 until the app behind it is up.
+_NOT_YET_STATUSES = {502, 503, 504}
+# How long an app that was ready before may answer only other server errors after a restart until it counts as running.
+# A change can break the page that says the app is ready: the checks say what is wrong with it, and a longer wait does
+# not (#341).
 _ERROR_IS_AN_ANSWER = 15.0
 _READY_STATUSES = set(range(200, 400)) | {400, 401, 402, 403}
 _LOG_LINES = 400
@@ -182,6 +186,7 @@ class DevServer:
 
     def _install(self) -> None:
         assert self.plan.install_argv is not None
+        leave_if_stopping()
         display = " ".join([Path(self.plan.install_argv[0]).stem, *self.plan.install_argv[1:]])
         self.on_status(f"Installing dependencies (`{display}`)")
         self._record(f"$ {display}")
@@ -196,6 +201,7 @@ class DevServer:
             raise DevServerError(f"Dependency install failed: {exc}", self.log_tail()) from exc
         for line in proc.stdout.decode("utf-8", errors="replace").splitlines():
             self._record(line)
+        leave_if_stopping()  # an install that failed is tried again, and not when the run is being stopped
         if proc.returncode != 0:
             raise DevServerError(f"`{display}` exited with code {proc.returncode}", self.log_tail(), quick=True)
 
@@ -243,8 +249,9 @@ class DevServer:
         so with ``[app] ready_path``: without that its 404 cannot be told from an API's.
 
         An app that was ready before (``self.url``) and is started again on changed files is not waited for
-        that long when the given port answers 5xx and nothing else for ``_ERROR_IS_AN_ANSWER``: it runs, and
-        the change broke the page that is asked for. A first start keeps the rule above.
+        that long when the given port answers a server error and nothing else for ``_ERROR_IS_AN_ANSWER``: it
+        runs, and the change broke the page that is asked for. 502, 503 and 504 are not such an error: they
+        say that the app is not there yet, and it is waited for. A first start keeps the rule above.
         """
         started = time.monotonic()
         deadline = started + self.plan.ready_timeout
@@ -290,10 +297,10 @@ class DevServer:
     def _answering(self, client: httpx.Client, port: int, path: str) -> tuple[str | None, str]:
         """The address on ``port`` that answers as ready, if one does, and else what the port says.
 
-        ``_CLOSED``: nothing takes a connection. ``_BUILDING``: it took one and has not answered.
-        ``_ERROR``: it answers 5xx, as an app that is still building may. ``_NO_PAGE``: it answers, and not
-        with a page (a 4xx outside the ready set). When the names of this machine differ, building wins, then
-        the error: those are the answers that wait.
+        ``_CLOSED``: nothing takes a connection. ``_BUILDING``: it took one and has not answered, or it
+        answers 502, 503 or 504. ``_ERROR``: it answers another 5xx, as an app that is still building may.
+        ``_NO_PAGE``: it answers, and not with a page (a 4xx outside the ready set). When the names of this
+        machine differ, building wins, then the error: those are the answers that wait.
         """
         says = _CLOSED
         for base in self._bases(port):
@@ -306,7 +313,9 @@ class DevServer:
                 continue
             if response.status_code in _READY_STATUSES:
                 return base, _BUILDING
-            if response.status_code >= 500:
+            if response.status_code in _NOT_YET_STATUSES:
+                says = _BUILDING
+            elif response.status_code >= 500:
                 says = _ERROR if says != _BUILDING else says
             elif says == _CLOSED:
                 says = _NO_PAGE

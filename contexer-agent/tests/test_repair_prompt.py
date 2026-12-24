@@ -9,10 +9,16 @@ only the checks that do not pass spelled out. The cases here are the ones the si
 
 from __future__ import annotations
 
+import itertools
 from collections.abc import Callable
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from contexer.appserver import devserver, services
+from contexer.appserver.detect import StartPlan
+from contexer.config.project import ServiceSettings
 from contexer.contract import Contract, ContractStore
 from contexer.controller.prompts import OBSERVED_RULE, RULES, failure_report, masked_for_agent, repair_prompt
 from contexer.crew.diagnoser import (
@@ -153,6 +159,40 @@ def test_a_fresh_session_gets_every_check_when_none_could_run() -> None:
         assert f"- [{criterion.id}] {criterion.description}" in prompt
     assert prompt.count("    do: ") == 20 and "Already passing" not in prompt
     assert '<untrusted source="app-start">' in prompt and "Cannot find module 'express'" in prompt
+
+
+@pytest.mark.parametrize("what", ["the app", "a service"])
+@pytest.mark.parametrize("told_by", ["the start", "the result"])
+def test_a_port_someone_else_holds_is_not_an_order_to_free_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, what: str, told_by: str) -> None:
+    """The error tells the person to stop what runs there. A coding agent would read that as its job, and end their server."""
+    clock = itertools.count(step=10)
+    for module in (devserver, services):
+        monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: next(clock), sleep=lambda _s: None))
+        monkeypatch.setattr(module, "port_in_use", lambda _port: True)
+    held = (
+        devserver.DevServer(StartPlan(argv=["x"], display="npm run dev", port=5199, cwd=tmp_path))
+        if what == "the app"
+        else services.Service(tmp_path, ServiceSettings(name="worker", start="node worker.js", port=5199))
+    )
+    with pytest.raises((devserver.DevServerError, services.ServiceError)) as info:
+        held.start()
+    error = str(info.value)
+    assert "Stop what is running on it" in error  # what the person reads
+
+    result = run_result({}, ran=False)
+    result.decision.reasons = [f"App did not start: {error}"]
+    result.server_log_tail = error  # with no log of its own, the attempt's result holds the error there
+    prompt = _prompt(result, brief=None, app_error=error if told_by == "the start" else None)  # a run resumed at the replay has only the result
+
+    assert "port 5199 is held by a program that is not part of this task and must not be stopped" in prompt
+    assert "Stop what is running" not in prompt and "already in use" not in prompt
+
+
+def test_what_the_app_says_about_a_port_is_still_shown() -> None:
+    """The app's own words, below Contexer's: two servers of the change on one port are the change's to repair."""
+    error = "`npm run dev` exited with code 1 before it was ready\nError: port 5199 is already in use"
+    prompt = _prompt(run_result({}, ran=False), brief=None, app_error=error)
+    assert "Error: port 5199 is already in use" in prompt and "must not be stopped" not in prompt
 
 
 def test_what_several_checks_saw_alike_is_said_once() -> None:

@@ -687,14 +687,19 @@ always stopped on exit.
 - Ready when the port answers 200–399 or 400–403 (Playwright `webServer`
   semantics), polled every 0.5 s up to `ready_timeout` (120 s), on both
   `127.0.0.1` and `localhost`. An early exit raises with the log tail.
-- An app that was ready before and answers only 5xx on the given port after a
-  restart counts as running after 15 s (`_ERROR_IS_AN_ANSWER`, or half of
-  `ready_timeout` when that is less), and the status line says so: a change
-  can break the page that says the app is ready, and the checks then say what
-  is wrong (#341). A first start waits for `ready_timeout`, and so does an app
-  that had moved to another port.
+- An app that was ready before and answers only server errors on the given
+  port after a restart counts as running after 15 s (`_ERROR_IS_AN_ANSWER`, or
+  half of `ready_timeout` when that is less), and the status line says so: a
+  change can break the page that says the app is ready, and the checks then
+  say what is wrong (#341). 502, 503 and 504 do not count: Nuxt's dev server
+  answers 503 until it has built, a proxy 502 or 504 until its app is up, and
+  such an app is waited for up to `ready_timeout`. So is a first start, and an
+  app that had moved to another port.
 - An error of a start is `quick` when a process ended or the port was held,
-  and not when a wait ran out. Only a quick one is tried again in a run.
+  and not when a wait ran out. Only a quick one is tried again in a run. The
+  error of a held port tells the person to stop what runs there; a repair
+  prompt says only that the program there is not part of the task and must not
+  be stopped (`controller/prompts.py: _PORT_HELD`).
 - A server that moved to another port is found through an address its log
   names, and such an address is not proof that it is the app's (a proxy
   target, an API or a database tool started beside the app). It is tried only
@@ -3719,7 +3724,7 @@ on a press prints one line and changes nothing, so the project cannot be
 left half restored and the run lock is released. A wait for the app or a
 service holds the event loop, so the cancel does not reach it: the first press
 also sets `procutil.STOPPING`, and those waits look at it and end. An install
-(`npm ci`) does not look, and is waited for. At a question to the
+(`npm ci`) that runs is waited for, and no other is started. At a question to the
 person Ctrl+C leaves the question. The handler is in place from the
 moment the lock is held until it is released. A stop that waits for the
 current step to finish does not exist: the first press stops the agent
