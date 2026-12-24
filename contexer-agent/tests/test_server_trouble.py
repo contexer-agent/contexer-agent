@@ -594,6 +594,39 @@ async def test_a_check_that_passes_alone_beside_another_failure_stays_failed_and
     assert f"{GREETS} passed when replayed alone" in ran.prompts[1] and "nothing added" in ran.prompts[1]
 
 
+def _held() -> CheckResult:
+    """A failure a rule doubts (#346): what holds the name was there before the check's steps, so no coding turn is spent on it."""
+    result = _broke('visible: button "Save profile" holds that name')
+    result.outcomes[0].held_before = True
+    return result
+
+
+@pytest.mark.anyio
+async def test_a_check_no_repair_is_asked_for_does_not_keep_another_from_being_proven(tmp_path: Path) -> None:
+    """No coding turn is due for a doubted check, so the one that passes alone is settled now, and the run asks a person."""
+    project, (_new, earlier) = _app(tmp_path)
+    both = _contract(ContractStore(project), NEW, "greets", "adds")
+    lost = _broke("an empty page", BROKEN)
+    ran = await _run(project, (both, earlier), {"greets": {1: lost, 2: lost}, "adds": {number: _held() for number in range(1, 9)}})
+
+    assert len(ran.prompts) == 1 and ran.asked.count("greets") == 4  # twice, alone, with the others
+    first = _result(ran.outcome, 1)
+    assert _check(first, GREETS).passed and _check(first, GREETS).flaky and not _check(first, ADDS).passed
+    assert ran.outcome.terminal == "needs_human" and ADDS in ran.outcome.reason and "no correct page can pass" in ran.outcome.reason
+
+
+@pytest.mark.anyio
+async def test_a_doubted_check_that_passes_after_the_restart_is_proven_too(tmp_path: Path) -> None:
+    """The doubt was about what a failing server showed: gone with it, nobody has to be asked."""
+    project, contracts = _app(tmp_path)
+    lost = _held()
+    lost.server_trouble = [BROKEN]
+    ran = await _run(project, contracts, {"greets": {1: lost, 2: lost}}, rounds=0)
+
+    assert ran.outcome.terminal == "succeeded", ran.outcome.reason
+    assert ran.asked.count("greets") == 4 and _check(_result(ran.outcome, 1), GREETS).flaky
+
+
 @pytest.mark.anyio
 async def test_a_check_that_fails_with_the_others_after_the_restart_is_judged_on_that(tmp_path: Path) -> None:
     project, contracts = _app(tmp_path)

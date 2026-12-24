@@ -3427,8 +3427,8 @@ flowchart LR
   only of the row, and the run succeeded with the crash in the code. Only a failure that was
   nothing but a stall (`only_stalled`) is dropped with its log, which is what #353 is about.
   A check that passes alone is not passed yet. Every check is replayed in order, for an
-  earlier check always and for one of the goal when nothing else fails (a turn is due anyway
-  otherwise); only one that passes there too counts, as flaky, and says "failed twice, then passed after a restart of the app". Another check that fails
+  earlier check always and for one of the goal when nothing else is left to repair (a turn is due
+  anyway otherwise, and none is due for a check in doubt, section 9); only one that passes there too counts, as flaky, and says "failed twice, then passed after a restart of the app". Another check that fails
   in that replay is a failure of the attempt.
   A pass counts only when the check's data was put back before it (`_data_put_back`): by
   `[app] reset`, by the check's own `data`, or because the app is a static site alone. A list

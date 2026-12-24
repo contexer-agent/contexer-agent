@@ -26,6 +26,7 @@ from contexer.gate.decision import decide
 from contexer.gate.models import ContractOutcome, RunResult
 from contexer.gate.session import VerificationSession
 from contexer.graph.context import RunContext
+from contexer.graph.doubt import doubted_labels
 from contexer.graph.facts import (
     BASELINE_DIR,
     _attempts,
@@ -362,7 +363,8 @@ async def _replay_failing(
     A check that fails again is judged on that replay, and one the app stopped on what was seen before. A pass alone
     proves nothing by itself: it leaves out what this change may break the check with. So every check is then replayed
     in order, and only one that passes there too counts as passed, and is named flaky. For a check of the goal that is
-    done only when nothing else fails: a coding turn is due anyway, and it stays failed and says that it passed alone.
+    done only when nothing else is left to repair: a coding turn is due then, and it stays failed and says that it
+    passed alone. No turn is due for a check a rule doubts (``doubt.py``), so that one does not keep it from being proven.
     An earlier check that fails is held against the attempt, which may be undone for it. One that passed on data nobody
     put back (``_data_put_back``) stays failed too: it may fail only on the data it first ran on.
 
@@ -406,7 +408,10 @@ async def _replay_failing(
             if rests and (quoted or not same):
                 on_left.add(label)
     alone = {label for label, how in came.items() if how == _ALONE}
-    if any(not label.startswith(f"{_contract(ctx).id}/") for label in alone) or (alone and alone == set(_failing_now(ctx, state, result))):
+    if alone:
+        _put_rows(ctx, state, result, rows)  # what still fails is doubted, or not, for what it shows now
+    to_repair = set(_failing_now(ctx, state, result)) - alone - doubted_labels(result).keys()
+    if any(not label.startswith(f"{_contract(ctx).id}/") for label in alone) or (alone and not to_repair):
         # Every check, in order, as the attempt ran them (the ones carried from the baseline left out): what proves it.
         every = {f"{c.id}/{k.id}" for c in _contracts(ctx) for k in c.criteria} - _stale(ctx, state)
         passed_before = {label for label, r in _verdicts(result).items() if r.verdict == "verified"}
