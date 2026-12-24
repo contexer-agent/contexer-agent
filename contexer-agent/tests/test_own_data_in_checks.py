@@ -21,16 +21,21 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from typer.testing import CliRunner
 
+from contexer.cli import app as cli
 from contexer.contract import Contract, ContractStore
 from contexer.contract.filters import CANNOT_BOTH, contradictions
 from contexer.contract.lint import check_flags, contract_flags
-from contexer.contract.owndata import HELD_BY_NAME, ORDER_AGAINST_GOAL, ORDER_ALREADY, neutral_names
-from contexer.contract.sendback import ask_text, notes, settle
+from contexer.contract.owndata import HELD_BY_NAME, ORDER_AGAINST_GOAL, ORDER_ALREADY
+from contexer.contract.sendback import Drafted, ask_text, notes, settle
 from contexer.controller import RunSettings
 from contexer.crew.checkfacts import check_facts, suspected
-from contexer.crew.intent import intent_prompt
+from contexer.crew.intent import intent_prompt, run_intent
+from contexer.evidence import RunDir
 from contexer.gate.models import ContractOutcome
+from contexer.gate.redraft import redraft_once
+from contexer.gate.session import VerificationSession
 from contexer.graph import GraphController
 from contexer.graph.facts import _failures
 from contexer.verification import runner as runner_module
@@ -45,8 +50,8 @@ from contexer.verification.checks import (
 )
 from contexer.verification.models import CriterionResult, VerificationResult
 from contexer.verification.runner import CheckRunner
-from contexer.workflow.criteria import CHECK_DSL_GUIDE
-from tests.fakes import AgentScript
+from contexer.workflow.criteria import CHECK_DSL_GUIDE, GoalAnalyzer
+from tests.fakes import AgentScript, ScriptedChatModel, submit
 from tests.loop_helpers import RecordingAgent, copy_todo, fast_runner
 from tests.test_check_doubted import INDEX, star_js
 
@@ -125,17 +130,20 @@ def test_the_live_pin_contract_is_flagged_on_the_checks_its_own_names_decide() -
     assert "where the page shows that name as text" in badge and "no correct app" in badge
 
 
+def _with_neutral_tags(name: str) -> Contract:
+    """A live contract as a person mends it: another tag in place of each dashed one."""
+    data = json.loads(_raw(name))
+    for n, criterion in enumerate(data["criteria"]):
+        check = json.dumps(criterion["check"])
+        for tag in {s["value"].split()[0] for s in criterion["check"]["steps"] if s["action"] == "fill" and "-" in s["value"]}:
+            check = check.replace(tag, f"q{n}")
+        criterion["check"] = json.loads(check)
+    return Contract.model_validate(data)
+
+
 def test_with_a_neutral_tag_neither_live_contract_has_such_a_flag() -> None:
     for name in ("star-own-name", "pin-own-name"):
-        data = json.loads(_raw(name))
-        for n, criterion in enumerate(data["criteria"]):
-            check = json.dumps(criterion["check"])
-            typed = [s["value"].split()[0] for s in criterion["check"]["steps"] if s["action"] == "fill" and "-" in s["value"]]
-            for tag in set(typed):
-                check = check.replace(tag, f"q{n}")
-            criterion["check"] = json.loads(check)
-        found = contract_flags(Contract.model_validate(data))
-        assert [flag for flags in found.values() for flag in _own(flags)] == []
+        assert [flag for flags in contract_flags(_with_neutral_tags(name)).values() for flag in _own(flags)] == []
 
 
 def test_the_contracts_there_were_get_no_wrong_flag() -> None:
@@ -513,12 +521,8 @@ async def test_the_live_contract_gets_one_coding_turn_and_a_person(tmp_path: Pat
 
 
 @pytest.mark.anyio
-async def test_the_same_contract_with_the_names_code_gives_it_passes_on_the_same_code(tmp_path: Path) -> None:
-    live = _live("star-own-name")
-    named = neutral_names(live.goal, [(c.id, c.description, c.check) for c in live.criteria if c.check is not None])
-    checks = {name: check for name, _d, check in named}
-    mended = live.model_copy(update={"criteria": [c.model_copy(update={"check": checks.get(c.id)}) for c in live.criteria]})
-    outcome, agent = await _run(tmp_path, mended, [_turn(_labelled(star_js()))])
+async def test_the_same_contract_with_the_names_a_person_gives_it_passes_on_the_same_code(tmp_path: Path) -> None:
+    outcome, agent = await _run(tmp_path, _with_neutral_tags("star-own-name"), [_turn(_labelled(star_js()))])
     assert len(agent.prompts) == 1 and outcome.terminal == "succeeded", outcome.reason
 
 
@@ -670,3 +674,117 @@ def test_an_order_the_items_already_have_is_flagged_and_does_not_go_back() -> No
 def test_the_field_is_not_written_where_there_is_nothing_to_say() -> None:
     assert Expectation.model_validate(PINNED_IN_AL).within is not None  # a count's place is its own
     assert ExpectationOutcome(description="x", passed=True).by_own_name is False
+
+
+# -- it is flagged, and nobody but a person changes it -----------------------------------------------------------
+
+
+def _fill(value: str, label: str = "Task") -> dict[str, Any]:
+    return {"action": "fill", "target": {"label": label}, "value": value}
+
+
+def _checked(steps: list[dict[str, Any]], *expect: dict[str, Any]) -> Check:
+    return Check.model_validate({"steps": steps, "expect": [*expect, NO_ERRORS]})
+
+
+def _starred(name: str, *expect: dict[str, Any], more: tuple[dict[str, Any], ...] = ()) -> Check:
+    return _checked([_fill(name), *more, _add(name)[1], _press(name)], _count(STARRED, name, min=1, max=1), *expect)
+
+
+@pytest.mark.parametrize(
+    ("name", "flagged"),
+    [
+        ("star-own-name", {"star-unstar-task", "starred-state-persists-after-reload", "unstarred-state-persists-after-reload", "star-two-tasks"}),
+        ("pin-own-name", {"pin-entry-shows-pinned-state", "unpin-entry-removes-pinned-state", "pinned-entries-come-first"}),
+    ],
+)
+def test_who_approves_a_live_contract_is_told_which_checks_and_what_to_change(tmp_path: Path, name: str, flagged: set[str]) -> None:
+    live = ContractStore(tmp_path)
+    contract = _live(name).model_copy(update={"approval": None})
+    live.save(contract)
+    said = CliRunner().invoke(cli, ["contract", "approve", contract.id, "--dir", str(tmp_path), "--by", "test"], env={"COLUMNS": "4000"})
+    assert said.exit_code == 0, said.output
+    told = {line.split("[", 1)[1].split("]", 1)[0]: line for line in said.output.splitlines() if HELD_BY_NAME in line}
+    assert set(told) == flagged
+    assert all('start what the check types with a short tag that shares no word with the goal, such as "q7 alpha"' in line for line in told.values())
+    assert live.load(contract.id).criteria == contract.criteria  # and nothing changed them
+
+
+@pytest.mark.anyio
+async def test_neither_drafter_changes_what_a_check_types(tmp_path: Path, fake_llm: Any) -> None:
+    """0.11.1 only flags. Code gave such a check another name for a while: a filter typed a part of the old one, an
+    avatar showed its initials, and the check then failed on a right app with no flag left."""
+    typed = "starred-x-one alpha"
+    raw = {"id": "starred-x-one", "description": "A starred task shows a badge", "check": _starred(typed).model_dump(mode="json", exclude_none=True)}
+    model = ScriptedChatModel(submit(behaviours=["A task can be starred"], checks=[raw]), *(submit(checks=[]) for _ in range(3)))
+    drafted = await run_intent("Let me star a task. A starred task is marked.", model, ui_snapshot='- textbox "Task"', run_dir=tmp_path)
+    assert [step.value for c in drafted.checks for step in c.check.steps if step.action == "fill"] == [typed]
+
+    analyzer = GoalAnalyzer(llm_provider=fake_llm(*[json.dumps({"summary": "star", "acceptance_criteria": [raw]})] * 2))
+    session = VerificationSession(tmp_path, RunDir.create(tmp_path))
+    contract = await session.compile(GOAL, analyzer, "star", ui_snapshot='- textbox "Task"')
+
+    async def trial(_again: Contract) -> None:
+        return None
+
+    contract = (await redraft_once(analyzer, contract, None, trial, ui_snapshot='- textbox "Task"')).contract
+    [check] = [c.check for c in contract.criteria if c.id == "starred-x-one"]
+    assert check == _starred(typed)
+    assert _own(contract_flags(contract)["starred-x-one"])
+
+
+# -- what a hostile drafter answers ------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "seen"),
+    [
+        (  # the name holds the text another expectation looks for
+            _starred("starred-x-one alpha", {"kind": "visible", "target": {"text": "1 task saved"}}),
+            _starred("1 task saved q7", {"kind": "visible", "target": {"text": "1 task saved"}}),
+            None,
+        ),
+        (  # a quantity of 2 is 0
+            _starred("starred-x-one alpha", {"kind": "text", "target": {"test_id": "total"}, "equals": "2 items"}, more=(_fill("2", "Quantity"),)),
+            _starred("q7 alpha", {"kind": "text", "target": {"test_id": "total"}, "equals": "0 items"}, more=(_fill("0", "Quantity"),)),
+            None,
+        ),
+        (  # an invalid address is a valid one
+            _starred("starred-x-one alpha", {"kind": "hidden", "target": {"text": "Sent"}}, more=(_fill("not-an-email", "Email"),)),
+            _starred("q7 alpha", {"kind": "hidden", "target": {"text": "Sent"}}, more=(_fill("a@b.co", "Email"),)),
+            None,
+        ),
+        (_starred("starred-x-one alpha"), _starred("Buy milk"), '- listitem "Buy milk"\n- button "Add"'),  # the page has it already
+        (  # a name a pattern reads as "or"
+            _starred("starred-x-one alpha", {"kind": "text", "target": {"test_id": "last"}, "matches": "^starred-x-one alpha is starred$"}),
+            _starred("q7|", {"kind": "text", "target": {"test_id": "last"}, "matches": "^q7| is starred$"}),
+            None,
+        ),
+        (_starred("starred-x-one alpha"), _starred("q7 alpha"), None),  # and the plain answer: nothing tells it from the others
+    ],
+)
+def test_no_answer_of_the_model_changes_what_a_check_types(old: Check, new: Check, seen: str | None) -> None:
+    first: list[Drafted] = [("c", "what c says", old)]
+    assert settle(GOAL, first, [("c", "what c says", new)], seen) == first
+    assert not [note for note in notes(GOAL, first, seen) if HELD_BY_NAME in note.flag]
+    # Nor when something else of the check goes back and the answer brings another name with it.
+    read_back = {"kind": "value", "target": {"label": "Note"}, "equals": "hello"}
+    also: list[Drafted] = [("c", "what c says", _checked([*_steps(old), _fill("hello", "Note")], *_expects(old), read_back))]
+    assert notes(GOAL, also, seen)
+    answer = _checked([*_steps(new), _fill("hello", "Note")], *_expects(new))
+    assert settle(GOAL, also, [("c", "what c says", answer)], seen) == also
+
+
+def _steps(check: Check) -> list[dict[str, Any]]:
+    return [step.model_dump(mode="json", exclude_none=True) for step in check.steps]
+
+
+def _expects(check: Check) -> list[dict[str, Any]]:
+    return [e.model_dump(mode="json", exclude_none=True) for e in check.expect if e.kind != "no_errors"]
+
+
+def test_the_round_no_longer_speaks_of_names() -> None:
+    held = _starred("starred-x-one alpha", {"kind": "value", "target": {"label": "Task"}, "equals": "starred-x-one alpha"})
+    drafts: list[Drafted] = [("c", "what c says", held)]
+    asked = notes(GOAL, drafts)
+    assert HELD_BY_NAME not in ask_text(asked, drafts) and "other names" not in ask_text(asked, drafts)

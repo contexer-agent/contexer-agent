@@ -728,7 +728,6 @@ class _Job:
                 secrets=self.credentials,
                 max_steps=self._cap("intent"),
                 start_data=start_data,
-                taken=self.contracts.text(),
             )
         self._spent("intent", first)
         spec, checks, dropped, unchecked = first.spec, first.checks, list(first.dropped), first.unchecked
@@ -755,7 +754,6 @@ class _Job:
                     max_steps=self._cap("intent"),
                     start_data=start_data,
                     data_names=data_names,
-                    taken=self.contracts.text(),
                 )
             self._spent("intent", second)
             # Asked once: whatever the agent would ask now is left for `--correct`.

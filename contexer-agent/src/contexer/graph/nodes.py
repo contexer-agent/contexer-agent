@@ -214,7 +214,6 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             secrets=ctx.secrets(),
             start_data=start_data,
             data_names=data_names,
-            taken=ctx.store.text(),
         )
         ctx.intents.save(result.spec)
         ctx.intents.save_checks(result.spec.id, result.checks)

@@ -435,9 +435,8 @@ async def try_draft(
         return await preview_draft(session, app, again)
 
     tried = await redraft_once(
-        analyzer, drafted, preview, trial, ui_snapshot=ui_snapshot, secrets=sign_in_secrets(session.auth), origin=origin,
-        taken=ContractStore(session.project_dir).text(),
-    )  # fmt: skip
+        analyzer, drafted, preview, trial, ui_snapshot=ui_snapshot, secrets=sign_in_secrets(session.auth), origin=origin
+    )
     analyzer.redraft_line = tried.line
     return tried.contract, tried.preview
 

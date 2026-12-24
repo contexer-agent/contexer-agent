@@ -45,13 +45,12 @@
 
 ### Fixed
 
-- **A drafted check no longer counts its own test data (#321).** The drafting guide asked for the criterion id in
+- **A drafted check that counts its own test data is flagged (#321).** The drafting guide asked for the criterion id in
   the names a check types, and an id is made of the goal's words: "exactly 1 × text Pinned" inside
   "pin-entry-shows-pinned-state Alice" counted the badge and the name, and no correct app passed. The guide now
   asks for a short neutral tag ("q7 alpha"). A `count`, `visible` or `hidden` whose text or role name is held by
-  the name of the item it reads is flagged. Where the name is a slug the check made up, and nothing in the check or
-  the goal could read the name itself (a length, a search, a duplicate, an address), code puts a tag no other
-  contract of the project uses in its place before the draft is tried or shown. No model is asked for it.
+  the name of the item it reads is flagged when the draft is shown and when it is approved, with what to change: the
+  start of what the check types. Contexer does not change the name itself, because an app may read it.
   When a replay shows that the whole name the check typed is the only reason it fails, no coding turn is spent on
   it and the run ends needs human, as for the other checks no correct page can pass. The draft-time comparison of
   two checks also knows a data tag that is not the check's id.

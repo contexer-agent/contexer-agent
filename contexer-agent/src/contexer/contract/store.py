@@ -12,7 +12,6 @@ import difflib
 import json
 import os
 import subprocess
-from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -108,18 +107,6 @@ class ContractStore:
             except ContractError as exc:
                 problems.append(exc)
         return contracts, problems
-
-    def text(self) -> str:
-        """All the project's contracts as they are written, for code that needs a name none of them has. One that cannot be read is left out."""
-        try:
-            files = self._files()
-        except ContractError:
-            return ""
-        found: list[str] = []
-        for path in files:
-            with suppress(OSError):
-                found.append(path.read_text(encoding="utf-8", errors="replace"))
-        return "\n".join(found)
 
     def _files(self) -> list[Path]:
         for folder in (self.contexer_dir, self.root):

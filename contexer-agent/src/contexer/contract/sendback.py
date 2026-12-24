@@ -21,8 +21,9 @@ The model is asked; it is not trusted. What it returns is kept only as far as co
 - An order against the goal (``owndata.py``, #322) needs other steps, as above, and must still prove it: the same
   order expectation, the same control pressed in one item, and another item left alone.
 
-A check whose own data holds the word it looks for (#321) is not sent back: only its names have to change, and
-code does that (``owndata.py: neutral_names``).
+A check whose own data holds the word it looks for (#321) is not sent back. It can only be mended with other steps,
+and code cannot tell another name from a weaker check (a quantity that is 0, a valid address, a name the page has).
+It keeps its flag, which says what a person has to change.
 
 What is still flagged afterwards is printed as before. Nothing here refuses a draft or an approval.
 """
