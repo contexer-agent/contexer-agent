@@ -53,15 +53,16 @@
   `package.json` above the app, or `packages` in a `pnpm-workspace.yaml`, lists its folder, the lockfile or
   `packageManager` there names the package manager, and the app is no longer installed and started with npm. A
   lockfile above a folder that no workspace lists changes nothing. `init` says that a workspace's install can change
-  files above the project folder.
+  files above the project folder. A CI job you wrote by hand for such an app now needs pnpm or yarn on the runner:
+  add `corepack enable` after `actions/setup-node`, or run `contexer init --ci` again.
 - **A failed `count` names what it counted (#321).** `item 1 of 1 has 2: strong "pin-state Alice", span "Pinned"
   (...)`, and `2 matching: ...` without a `within`: up to ten elements, then how many more. Before it gave a number.
   Text of a script or a style is not shown, and a tag's name is masked, then cut to 30 characters.
 
 ### Fixed
 
-- The merge gate and the issue workflow keep the browser they cache apart by processor. An Intel Mac was handed
-  the browser saved by an Apple silicon one (and the other way round), and no check could run.
+- The merge gate and the issue workflow keep the browser they cache apart by processor, so a runner is not handed
+  one saved on a machine with another processor (ARM or x64), with which no check can run.
 - **The contract of a run that was stopped is no longer an earlier promise (#319).** `contexer run --yes` approves
   the checks before the coding agent starts, so a stopped run leaves an approved contract for something nobody
   built. The next run replayed it, reported it as "already failing before this change" and told the coding agent it
