@@ -70,7 +70,10 @@
   characters of the diff, so a secret after those got no note and no repair turn; the push was still refused. What a
   model reads of the diff is masked and cut as before. A very long line (a bundle) no longer holds the scan up for minutes.
 - **Text shaped like a GitHub token is masked**, as text shaped like a model provider's key was: one in a file or
-  on a page is not the one Contexer runs with, and was shown.
+  on a page is not the one Contexer runs with, and was shown. Both forms of an installation token are known, also as
+  GitHub makes a workflow's `GITHUB_TOKEN` since 2026 (`ghs_`, an app's id and a JWT, some 520 characters), and a
+  token or a provider's key right after a terminal's colour code. The review's note and the refusal to push a change
+  that adds a secret read the same shapes; they missed the new form, and `ghr_`.
 - **Every repair is told to keep what the goal asks for**, not only one with a check in doubt: also the repair a
   review asks for and a job restated after a correction. The Diagnoser may not suggest otherwise (#323).
 

@@ -89,9 +89,9 @@ def test_a_very_long_line_is_scanned_in_little_time(unit: str) -> None:
     """The scans read files of any size now, and a bundle is one line. The pattern for an assigned secret took the square of its length."""
     line = unit * (200_000 // len(unit))
     diff = f"diff --git a/a.js b/a.js\n--- a/a.js\n+++ b/a.js\n@@ -1 +1 @@\n-{line}\n+{line} apiKey = 'q7Rk2ZpX9vLm4TnB8sWd3Yf6'\n"
-    began = time.monotonic()
+    began = time.process_time()
     notes = prescan(diff)
-    assert time.monotonic() - began < 10  # it was minutes
+    assert time.process_time() - began < 10  # it was minutes
     assert [n.explanation for n in notes if n.category == "security"][0].count("(`apiKey`)") == 1
 
 

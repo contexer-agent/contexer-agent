@@ -62,6 +62,7 @@ from contexer.crew.quotes import NEAR_LINES, flat, found_at
 from contexer.crew.readtools import existing_files, project_tools
 from contexer.crew.review_check import REFUTED, ReviewCheck, repair_lines
 from contexer.crew.untrusted import KEEP_THE_GOAL, untrusted
+from contexer.llm.base import GITHUB_TOKEN
 from contexer.procutil import spawn_tree, without_agent_session
 from contexer.verification.checks import knows_secrets, masked_first
 
@@ -353,7 +354,7 @@ _TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|specs?|e2e)(/|$)|\.(test|spec)\
 _KNOWN_SECRETS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("an AWS access key", re.compile(r"\b(AKIA|ASIA)[0-9A-Z]{16}\b")),
     ("an API key (sk-...)", re.compile(r"\bsk-[A-Za-z0-9_-]{20,}")),
-    ("a GitHub token", re.compile(r"\b(ghp|gho|ghs|ghu)_[A-Za-z0-9]{30,}|\bgithub_pat_[A-Za-z0-9_]{30,}")),
+    ("a GitHub token", GITHUB_TOKEN),
     ("a Slack token", re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}")),
     ("a private key", re.compile(r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----")),
 )

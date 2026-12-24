@@ -26,15 +26,22 @@ def _mask_api_key_match(match: re.Match[str]) -> str:
 # Patterns to mask OpenRouter, OpenAI and Google API keys, and GitHub tokens. A key starts a word: "sk-" in the middle of
 # one ("task-remaining-count-label", a test id or a class name) is not a key, and masking it would change
 # the names in a diff or a page snapshot that an agent is asked to work with. In JSON text a key on a
-# new line follows the two characters "\n", so a letter that is the end of such an escape does not count.
-_KEY_START = r"(?:(?<![0-9A-Za-z])|(?<=\\[nrt]))"
+# new line follows the two characters "\n", so a letter that is the end of such an escape does not count. Nor does
+# the letter that ends a terminal's colour code ("[31m"), whether the escape before it is a character or written out.
+_AFTER_AN_ESCAPE = r"(?<=\\[nrt])|(?<=\[m)|" + "|".join(rf"(?<=\[[0-9;]{{{n}}}[A-Za-z])" for n in range(1, 17))
+_KEY_START = rf"(?:(?<![0-9A-Za-z])|{_AFTER_AN_ESCAPE})"
+# GitHub's tokens, for the masking here and for the review and the push guards (``crew/reviewer.py``). `ghs_` with
+# 36 letters and digits, or, since 2026, `ghs_APPID_JWT` (some 520 characters): the JWT begins with "eyJ", and a
+# start of one that was cut counts. A name with words after `ghs_` is neither.
+GITHUB_TOKEN = re.compile(
+    rf"(?=g)(?:(?<![0-9A-Za-z_])|{_AFTER_AN_ESCAPE})"
+    r"(?:gh[pousr]_(?:(?:[0-9A-Za-z.]{1,40}_)?eyJ[0-9A-Za-z_-]{10,}(?:\.[0-9A-Za-z_-]+){0,2}|[0-9A-Za-z]{30,})|github_pat_[0-9A-Za-z_]{30,})"
+)
 _API_KEY_PATTERNS = [
-    re.compile(_KEY_START + r"sk-or-v1-[0-9a-zA-Z\-_]{20,}"),
-    re.compile(_KEY_START + r"sk-[0-9a-zA-Z\-_]{20,}"),
-    re.compile(_KEY_START + r"AIza[0-9A-Za-z\-_]{35}"),
-    # GitHub's: letters and digits after the kind, so a name with more "_" in it is not one.
-    re.compile(r"(?:(?<![0-9A-Za-z_])|(?<=\\[nrt]))gh[pousr]_[0-9A-Za-z]{30,}"),
-    re.compile(r"(?:(?<![0-9A-Za-z_])|(?<=\\[nrt]))github_pat_[0-9A-Za-z_]{30,}"),
+    re.compile(r"(?=sk-)" + _KEY_START + r"sk-or-v1-[0-9a-zA-Z\-_]{20,}"),
+    re.compile(r"(?=sk-)" + _KEY_START + r"sk-[0-9a-zA-Z\-_]{20,}"),
+    re.compile(r"(?=AIza)" + _KEY_START + r"AIza[0-9A-Za-z\-_]{35}"),
+    GITHUB_TOKEN,
 ]
 
 
