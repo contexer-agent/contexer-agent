@@ -115,6 +115,8 @@ class Failure(BaseModel):
     # The one of those facts that IS this failure (the step it names is the one that failed, on a page without
     # the item): the run spends no coding turn on the check (``graph/doubt.py``). '' for any other failure.
     suspect: str = ""
+    # Which fact it is (``crew/checkfacts.py: FactKind``): what a replay saw may be the app's fault too.
+    suspect_kind: str = ""
     # What a lead would name to be about that fact: the check's id, the item, the "... only" control.
     suspect_names: list[str] = Field(default_factory=list)
 

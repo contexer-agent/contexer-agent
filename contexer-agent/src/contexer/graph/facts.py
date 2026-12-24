@@ -487,6 +487,7 @@ def _failures(result: RunResult, goal: str = "") -> list[Failure]:
                     siblings=siblings(r.criterion_id, criterion.check, others),
                     facts=[fact.line for fact in read],
                     suspect=hit.line if hit is not None else "",
+                    suspect_kind=hit.kind if hit is not None else "",
                     suspect_names=[r.criterion_id, *hit.names] if hit is not None else [],
                 )
             )
