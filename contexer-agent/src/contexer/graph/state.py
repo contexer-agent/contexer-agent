@@ -121,9 +121,6 @@ class LoopState(_Always, total=False):
     # The attempt whose failing checks passed when they were replayed after the Diagnoser found no cause in
     # the code: `diagnose` leads back to `score` for it, and no coding turn is spent. None or absent otherwise.
     replay_passed: int | None
-    # The attempt whose failing checks were replayed on a new server because the old one ran before its files changed
-    # ("n"), and what came of it as a sentence for its repair prompt ("said"). `diagnose` then replays nothing more.
-    new_server: dict[str, Any]
     # How often the checks the app stopped were replayed once more before the run ended on them (nodes.py:
     # NOT_CHECKED_REPLAYS). Absent: never.
     not_checked_replays: int

@@ -762,11 +762,6 @@ class CheckResult(BaseModel):
     flaky: bool = False
     # What the first replay saw, when ``flaky``.
     first_failure: str = ""
-    # A run only: the check failed on the server (or a service) that had been running since before the files changed,
-    # and passed on a new one, alone and with every check (#341, graph/nodes.py: _replay_on_a_new_server). What it saw
-    # on the old one. It is proven and not flaky: the two replays were of two processes, and only the new one ran
-    # the files as they are.
-    old_server_failure: str = ""
     # A failed check only: the app moved the browser off the page the check opened before the check
     # did anything there ("from /app to /login"), and what that usually means for this project.
     redirect: str = ""
@@ -922,8 +917,6 @@ class CheckResult(BaseModel):
                 proven += f" (with stubbed responses, not the live service: {', '.join(self.stubbed)})"
             if self.flaky:
                 return f"{proven} (flaky: the first replay failed, the second passed. First: {self.first_failure})"
-            if self.old_server_failure:
-                return f"{proven} ({self.old_server_line()})"
             return proven
         failed = [o for o in self.outcomes if not o.passed]
         return "; ".join(f"expected {o.description}, got {o.actual}" for o in failed)
@@ -944,15 +937,6 @@ class CheckResult(BaseModel):
         first = " ".join(self.first_failure.split()) or "not recorded"
         return f"It failed once and then passed on the same code. First failure: {first}"
 
-    def old_server_line(self) -> str:
-        """For a check that passed only on a new server, one line that says so and what the old one showed; '' for any other."""
-        if not self.passed or not self.old_server_failure:
-            return ""
-        return (
-            "It failed on the server that had been running since before the files changed, and passes on a new one: "
-            f"not flaky, a running server needs a restart to show this change. On the old server: {' '.join(self.old_server_failure.split())}"
-        )
-
     def redacted(self, values: list[str]) -> CheckResult:
         """A copy with sensitive values (expanded ``${NAME}`` secrets) masked in every text field."""
         if not any(len(v) >= _MIN_REDACTED_LENGTH for v in values):
@@ -966,7 +950,6 @@ class CheckResult(BaseModel):
                 "failed_step": mask(self.failed_step) if self.failed_step else self.failed_step,
                 "ui_at_failure": mask(self.ui_at_failure),
                 "first_failure": mask(self.first_failure),
-                "old_server_failure": mask(self.old_server_failure),
                 "page_errors": [mask(e) for e in self.page_errors],
                 "console_errors": [mask(e) for e in self.console_errors],
                 "network_errors": [mask(e) for e in self.network_errors],

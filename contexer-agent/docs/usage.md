@@ -673,20 +673,18 @@ for no repair, and one that fails by itself, or again with the others, is a
 failure as before. And a check that failed in one attempt and passes in the
 next, after a coding turn that changed no file, is flaky, not fixed.
 
-A check that fails on a dev server from before the change is not called
-flaky when a new server is what it needed. `contexer run` keeps one server
-for the whole run. When checks of an attempt fail on it and files changed
-while it ran, the server and its `[[app.services]]` are restarted and those
-checks are replayed, before any repair and after the last attempt. If one
-passes, every check is replayed in order on the new server. A check that
-passes both times is proven, whatever `[gate] flaky` says, and the run ends
-with "... failed on the server that had been running since before the files
-changed and passes on a new one (not flaky): restart your own dev server to
-see this change". The same is in `caveats` of the `--json` end event and in
-`report.html`, and the check's `check_result` has `old_server_failure`, what
-the old server showed. An app that is really wrong pays the restart and one
-replay of its failing checks in each attempt. An app at `--url` and a static
-site are not restarted.
+Each attempt is proven on an app that was started on its files. When files
+changed since the app started, `contexer run` says "Restarting the app on
+the changed files" and restarts the dev server once before it replays the
+checks. That covers a coding turn, a repair the review asked for, going back
+to an earlier attempt, and a change to `.env`, `node_modules` or a local
+database. A restart that fails is tried once more; if that fails too, the
+attempt ends as "App did not start". An app at `--url` is yours to restart:
+use a server that reloads, or restart it before `contexer verify`.
+
+The `[[app.services]]` are restarted with it. Data that a service holds only
+in memory is lost each time, so put it back in `[app] reset`, or have the
+service load it when it starts.
 
 The review treats the project's own commands the same way: a command such as
 `npm run test` that fails once and passes when it is run again is called

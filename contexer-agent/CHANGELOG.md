@@ -4,16 +4,18 @@
 
 ### Fixed
 
-- **A correct app no longer fails because its dev server is older than the change (#341).** Seen live: a run ended
-  "3 of 14 checks proven, 5 failed" after three attempts and 43 minutes, and `contexer verify` on the same files, on
-  a dev server it had just started, proved 6 of 6. When checks of an attempt fail on a server Contexer started
-  before the files changed, `contexer run` now restarts it, with its `[[app.services]]`, and replays them once
-  before Triage, the Diagnoser or a coding turn, and after the last attempt too. When one passes, every check is
-  replayed in order on the new server, and the attempt is judged on that. A check that passes only there is proven
-  and not flaky, so `[gate] flaky = "fail"` does not hold it back; the run's last line, `caveats` in `--json` and the
-  report say it, with what the old server showed (`old_server_failure` in `check_result`). An app that is really
-  wrong pays one restart and one replay of its failing checks for each attempt. An app at `--url` and a static
-  site are left alone. Every restart in a run now covers the services as well; before, a worker kept running old code.
+- **An attempt is proven on an app started on its files, not on one from before the change (#341).** Seen live: a
+  run ended "3 of 14 checks proven, 5 failed" after three attempts and 43 minutes, and `contexer verify` on the same
+  files, on a dev server it had just started, proved 6 of 6. An old server can also hide what a change broke: on
+  a server that reads its files when it starts, a turn that broke a passing check ended "Succeeded". `contexer run`
+  now restarts what it started, the dev server and its `[[app.services]]`, once before an attempt's replay when files
+  changed since it started: by the coding turn, by a repair a review asked for, by going back to an earlier attempt,
+  and in what no snapshot holds (`.env`, `node_modules`, a local database). A restart that fails is tried once more;
+  then it is the attempt's result, as for an app that does not start. It costs one start of the app for each attempt
+  that changed files. Data a service holds only in memory is gone after it: seed it in `[app] reset` or when the
+  service starts. An app at `--url` and a static site are left alone. Every other restart in a run covers the
+  services too; before, a worker kept running old code. The first sign-in of a replay on a dev server has the same
+  longer waits as its checks.
 
 ## 0.11.0 — 2026-12-22
 

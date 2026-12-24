@@ -986,8 +986,8 @@ Per attempt *n*:
    the previous state the agent started from.
 4. **Agent failure**: a failed turn with no changes ends the run
    (`agent_error`, or `budget_exhausted` when the budget ran out).
-5. **Prove**: start the app once (`open_app`), or restart with a reinstall if
-   dependencies changed, or `ensure_running`. An app that does not start
+5. **Prove**: start the app (`open_app`), or restart it when files changed since it
+   started, with a reinstall if dependencies did, or `ensure_running`. An app that does not start
    becomes an `error` attempt whose log goes into the repair prompt. Otherwise
    all checks run (target plus regression contracts) in
    `runs/<run>/attempt-<n>/`.
@@ -1357,8 +1357,8 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
 | `baseline` | Once, before the first turn. When there are other approved contracts: replays their checks on the project as found and keeps which passed and which failed. Unless the review is off: runs the project's own commands and keeps how each ended (`baseline_commands`). A run resumed after it does neither again | No |
 | `coder_turn` | One turn of the coding agent; before it, the wall-clock and budget limits. After a resume into a turn that was cut off, it continues that turn (see Resuming) | No |
 | `guard_snapshot` | Restores the files that define done if the agent touched them (`tampered`), snapshots the work | No |
-| `ensure_app` | Starts or refreshes the app | No |
-| `test` | Replays every approved check in Chromium. When checks fail on a server that ran before the files changed, restarts it and replays them there first (see "A server older than the change") | No |
+| `ensure_app` | Starts the app, or restarts it when files changed since it started (see "The app runs the files it is judged on") | No |
+| `test` | Replays every approved check in Chromium | No |
 | `score` | Scores the attempt, reverts a worse one to the best, ends the run on a pass or when no round is left | No |
 | `review` | Reads the diff of an attempt that passed: a scan, the project's own commands, the Reviewer. May ask for one repair. A model's note cannot fail the run; a browser check drafted from one, replayed and refuted, ends it as `needs_human` | The Reviewer, the Prover, the Referee and the Checker, when a model is configured |
 | `triage` | Chooses the next move among the legal ones | Triage, when a model is configured; otherwise the 0.4 rules |
@@ -2856,33 +2856,28 @@ flowchart LR
   not break; a brief that found no cause gives the files its `read_file` calls opened
   and no "Likely cause" or "Suggested change". With no brief the prompt is
   still complete.
-  **A server older than the change** (`graph/nodes.py: _replay_on_a_new_server`, #341).
-  A correct app failed three attempts on a dev server that had been running since
-  before the first, and passed on a new one. Code decides this, in the `test` node, so
-  it comes before Triage, the Diagnoser and a coding turn, and holds for the last
-  attempt too. `ensure_app` sets `RunningApp.files_changed` when the turn changed files
-  (or the attempt before was put back) while the app ran; any restart clears it. When
-  it is set and a check fails that counts against the change and was not stopped by the
-  app (a 429, signed out), what Contexer started is started again and the failing
-  checks are replayed alone, with no second try. When none passes the attempt stays as
-  it was. When one passes, every check is replayed in order: one that failed counts as
-  passed only when it passed both times, and one that passed on the old server and
-  fails on the new one is a failure. `[app] reset` runs before each check as always. A
-  check that passes this way has `old_server_failure` in its result and is not
-  `flaky`; the decision and the run have a caveat that names it. A server that does not
-  come back is said, and the attempt stays as it was judged. It is done once for an
-  attempt: the lone replay of earlier checks (REL-20) is then left out, and
-  `new_server` in the state keeps `diagnose` from doing it again on `not_in_code`; the
-  repair prompt gets what the replay showed. The cost for an app that is really wrong
-  is one restart and one replay of its failing checks for each attempt. It is not
-  skipped by the kind of failure: an element missing from the page is also what an old
-  server shows. Limit: a check that passes on the old server is not replayed on a new
-  one when nothing fails; `contexer verify` and the merge gate start their own.
+  **The app runs the files it is judged on** (`graph/nodes.py: _start_app`, #341). A
+  correct app failed three attempts on a dev server that had been running since before
+  the first, and passed on a new one; a server that reads its files when it starts also
+  passes a check the change broke. So whatever changes files under the app sets
+  `RunningApp.files_changed`: a turn whose snapshot differs, or that changed what no
+  snapshot holds (`_outside_changes`, that turn's list and not the run's), and every way
+  back to an earlier attempt (`_go_back`). Only a restart that worked clears it. The next
+  `_start_app`, before an attempt's replay or before the last look at the checks that
+  failed before the run, then restarts what Contexer started, once, services first. A
+  changed dependency file restarts with an install instead, not as well. A restart that
+  fails is tried once more with everything stopped; the second failure is the attempt's
+  result, as for any app that does not start, and the mark stays, so a service that came
+  back does not hide that the app did not. There is no restart when nothing changed, for
+  an app at `--url`, or for a static site with no services. The first sign-in on a dev
+  server gets `DEV_SERVER_TIMEOUT_SCALE`, as its checks do: that page is compiled then
+  too. A flaky check stays flaky: no failure is a reason for this restart. The cost is one
+  start of the app for each attempt that changed files.
   **A cause that is not in the code** (`graph/nodes.py: _replay_after_restart`). One
   real diagnosis read the route, the query and the page, found nothing wrong, and was
   right: the dev server had answered 500. The run printed that as a likely cause and
   paid for a coding turn that changed no file. On `not_in_code` the `diagnose` node
-  restarts the app (only what Contexer started; not when the `test` node just did) and replays the failing
+  restarts the app (only what Contexer started) and replays the failing
   checks once, alone and then with every check in order, with no second try, as the
   `test` node does for an earlier contract's check. When each passes both times and
   the gate, deciding again, says pass, the verdicts are kept as flaky, the node leads

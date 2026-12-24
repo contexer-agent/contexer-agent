@@ -273,8 +273,6 @@ def _criterion_row(
     if check is not None:
         if flaky:
             details.append(f"<p class='warn'>{_e(check.flaky_line())}</p>")
-        if check.old_server_line():
-            details.append(f"<p class='warn'>{_e(check.old_server_line())}</p>")
         if check.stubbed:
             details.append(f"<p class='warn'>{_e(check.stubbed_line())}</p>")
         if check.failed_step:

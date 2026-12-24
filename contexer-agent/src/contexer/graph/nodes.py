@@ -30,7 +30,7 @@ from typing import Any
 from langgraph.types import interrupt
 
 from contexer.agents.base import AgentTurn
-from contexer.appserver import AppStartError, ServiceStartError, open_app
+from contexer.appserver import AppStartError, RunningApp, ServiceStartError, open_app
 from contexer.appserver.reset import starting_data
 from contexer.checkpoint.outside import changed as changed_outside
 from contexer.checkpoint.outside import fingerprint, outside_line
@@ -434,7 +434,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 # The same steps signed in a moment ago, before anything was spent: this sign-in is tried as
                 # often as a replay's after a turn, and a dev server is given the time its checks get (#304).
                 session.sign_in_tries = SIGN_IN_TRIES
-                session.sign_in_scale = DEV_SERVER_TIMEOUT_SCALE if ctx.app.kind == "dev" else 1.0
+                session.sign_in_scale = _sign_in_scale(ctx.app)
             result = await session.verify(ctx.app, to_replay, judged_policy=ctx.settings.judged_policy, on_check=_replay_watcher(ctx))
             write_whole(path / "run-result.json", result.model_dump_json())  # what the baseline is read from, kept
             ran = bool(result.contracts)  # none when the page did not load or the sign-in failed
@@ -587,6 +587,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         tampered = ctx.guard.restore_if_changed()
         snapshot = ctx.shadow.snapshot(f"{ctx.run.run_id}/{n}", f"attempt {n}")
         changed = ctx.shadow.changed_paths(state["current"], snapshot)
+        if changed:
+            _files_changed(ctx)
         # The pass a review set aside to ask for this turn, when the turn did not end as a turn should (#281).
         accepted = state.get("review_passed")
         unfinished_repair = accepted is not None and (not turn.ok or bool(turn.stopped_early))
@@ -653,7 +655,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             # had rewritten the lock file, and was the attempt kept). The files go back to the attempt that passed.
             assert accepted is not None
             passed = state["snapshots"][str(accepted)]
-            ctx.shadow.restore(passed)
+            _go_back(ctx, passed)
             attempt.reverted_to = accepted
             why = (
                 f"it was stopped at its time limit ({ctx.settings.turn_timeout:g} s)" if turn.status == "timeout"
@@ -703,10 +705,6 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
     # -- ensure_app: the app runs the files as they are now ---------------------------------
 
     async def ensure_app(state: LoopState) -> dict[str, Any]:
-        attempts = _attempts(state)
-        put_back = len(attempts) > 1 and attempts[-2].reverted_to is not None  # before this turn, under the same server
-        if ctx.app is not None and (state.get("changed") or put_back):
-            ctx.app.files_changed = True  # until it is started again
         return {"app_error": _start_app(ctx, state.get("changed", []))}
 
     # -- test: replay every approved check in a browser ---------------------------------------
@@ -716,7 +714,6 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         contracts = _contracts(ctx)
         folder = ctx.attempt_dir(n)
         error = state.get("app_error")
-        on_new: str | None = None
         if error is None and ctx.app is None:
             # A run resumed at this step: the process that started the app is gone.
             error = _start_app(ctx, [])
@@ -732,6 +729,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             # The same steps signed in before the first turn: a sign-in that fails now is tried again first (#286).
             signed_in_before = bool(state.get("signed_in_before"))
             session.sign_in_tries = SIGN_IN_TRIES if signed_in_before else 1
+            session.sign_in_scale = _sign_in_scale(ctx.app)
             result = await session.verify(
                 ctx.app, _without(contracts, set(carried)), judged_policy=ctx.settings.judged_policy, on_check=_replay_watcher(ctx)
             )
@@ -752,9 +750,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 _decide_again(ctx, state, result)
             result.decision.regressions = _regressions(state, result)
             if result.contracts:
-                on_new = await _replay_on_a_new_server(ctx, state, folder, result)
-                if on_new is None:  # else every failing check was replayed already, the earlier ones among them
-                    await _replay_earlier_alone(ctx, state, folder, result, log_from)
+                await _replay_earlier_alone(ctx, state, folder, result, log_from)
                 _flaky_on_the_same_files(ctx, state, result)
         else:
             session = VerificationSession(ctx.project, folder, config=ctx.config())
@@ -765,8 +761,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         ctx.save_result(n, result)
         attempts = _attempts(state)
         attempts[-1].result_dir = str(folder.path)
-        updates: dict[str, Any] = {"attempts": _dump(attempts)}
-        return updates if on_new is None else {**updates, "new_server": {"n": n, "said": on_new}}
+        return {"attempts": _dump(attempts)}
 
     # -- score: is it done, is it the best so far, is it worse ---------------------------------
 
@@ -826,7 +821,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         if accepted is not None and str(accepted) in snapshots:
             # This attempt was the repair a review asked for, on work that had already passed. It broke a
             # check, so it is undone: a review can ask for more, it cannot take a pass away.
-            ctx.shadow.restore(snapshots[str(accepted)])
+            _go_back(ctx, snapshots[str(accepted)])
             attempt.reverted_to = accepted
             attempt.note = f"The repair the review asked for broke a check; went back to attempt {accepted}, which passed."
             ctx.event("revert", attempt.note)
@@ -861,7 +856,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             best, best_score = n, attempt.score
             stalled = 0 if order == "better" else stalled  # kept for being later is not progress
         elif best is not None and best != n and order == "worse":
-            ctx.shadow.restore(snapshots[str(best)])
+            _go_back(ctx, snapshots[str(best)])
             attempt.reverted_to = best
             reverted_from = best
             attempt.note = f"Worse than attempt {best}; reverted to it."
@@ -1128,7 +1123,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             best = state.get("best")
             snapshots = state.get("snapshots", {})
             if best is not None and str(best) in snapshots:  # legal_moves guarantees it; a missing snapshot must not crash a run
-                ctx.shadow.restore(snapshots[str(best)])
+                _go_back(ctx, snapshots[str(best)])
                 attempts = _attempts(state)
                 attempts[-1].reverted_to = best
                 attempts[-1].note = f"No better than attempt {best}; Triage went back to it."
@@ -1239,9 +1234,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             # checks are replayed first (#250). Once for an attempt, and not after a revert: the files and the
             # failures shown are then an earlier attempt's, and this attempt's result is not theirs.
             if found.brief is not None and found.brief.found == "not_in_code" and reverted_from is None and state.get("replay_passed") != n:
-                on_new = state.get("new_server") or {}
-                # Not twice for an attempt: `test` may have restarted the app and replayed the same checks already (#341).
-                replayed = on_new["said"] if on_new.get("n") == n else await _replay_after_restart(ctx, state, result)
+                replayed = await _replay_after_restart(ctx, state, result)
                 if result.decision.outcome == "pass":
                     updates["replay_passed"] = n
                     return updates  # `score` reads the result again; the prompt of the turn that was not needed is not written
@@ -1285,24 +1278,21 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         last_replay = 0.0  # the seconds of the one replay this node makes itself
 
         # Leave the project in the best state that was reached, and never worse than it was found.
-        put_back = terminal != "tampered" and terminal != "succeeded" and best is not None and (
-            best != final_n or state.get("current") != snapshots[str(best)]
-        )
         if terminal == "tampered":
-            ctx.shadow.restore(snapshots[str(best if best is not None else 0)])
+            _go_back(ctx, snapshots[str(best if best is not None else 0)])
         elif terminal != "succeeded" and best is not None and (best != final_n or state.get("current") != snapshots[str(best)]):
-            ctx.shadow.restore(snapshots[str(best)])
+            _go_back(ctx, snapshots[str(best)])
             if best != final_n:
                 ctx.event("revert", f"Restored attempt {best}, the best one reached.")
                 _restart_if_dependencies_changed(ctx, snapshots[str(final_n)], snapshots[str(best)])
         elif terminal != "succeeded" and best is None and final_n > 0:
-            ctx.shadow.restore(baseline)
+            _go_back(ctx, baseline)
             ctx.event("revert", "No attempt produced a working app; restored the project as it was.")
         waited_before = ctx.runner.limits.waited
         if terminal != "tampered" and best is not None:
             # On the files that are handed over: did the change happen to fix what was failing before it (COST-10)?
             replay_began = time.monotonic()
-            await _replay_stale_once(ctx, state, best, files_put_back=put_back)
+            await _replay_stale_once(ctx, state, best)
             last_replay = time.monotonic() - replay_began
 
         # A run with an earlier check that was failing before it never reads as fully clean, whatever it ends as.
@@ -1485,6 +1475,8 @@ async def _outside_changes(ctx: RunContext, state: LoopState, before: dict[str, 
     if before is None:
         return {}
     moved = changed_outside(before, await asyncio.to_thread(fingerprint, ctx.project))
+    if moved:
+        _files_changed(ctx)  # this turn's, not the run's list: an app reads its .env and its packages when it starts
     if DEPENDENCY_FILES & {Path(p).name for p in changed}:
         moved = [path for path in moved if "node_modules/" not in path]
     if not moved:
@@ -1503,6 +1495,39 @@ def _config_as_kept(ctx: RunContext) -> bytes | None:
         return None
 
 
+def _files_changed(ctx: RunContext) -> None:
+    """Files changed under the app: what it answers from here may be the files it was started on, until it is started again (#341)."""
+    if ctx.app is not None:
+        ctx.app.files_changed = True
+
+
+def _go_back(ctx: RunContext, snapshot: str) -> None:
+    """Put the project's files back to ``snapshot``, under an app that runs others."""
+    ctx.shadow.restore(snapshot)
+    _files_changed(ctx)
+
+
+def _sign_in_scale(app: RunningApp) -> float:
+    """What the first sign-in's waits are multiplied by: a dev server that just started compiles that page too."""
+    return DEV_SERVER_TIMEOUT_SCALE if app.kind == "dev" else 1.0
+
+
+def _restart_on_changed_files(ctx: RunContext, app: RunningApp) -> None:
+    """Start again what Contexer started, on the files as they are now (#341).
+
+    A server that reads its files when it starts, or lost track of them, fails a right change and passes a check
+    the change broke. A start that fails is tried once more with everything stopped (``restart`` stops all of it
+    first): a port or a lock of the old process may not be free yet. Raises what the second one raises.
+    """
+    what = "the app" if app.services is None else "the app and its services"
+    ctx.event("app", f"Restarting {what} on the changed files")
+    try:
+        app.restart()
+    except Exception as exc:
+        ctx.event("app", f"The restart failed; stopping everything and trying once more ({str(exc).splitlines()[0] if str(exc) else type(exc).__name__})")
+        app.restart()
+
+
 def _start_app(ctx: RunContext, changed: list[str]) -> str | None:
     """Start the app, or refresh it for the files that changed. Returns why it did not start, or None."""
     try:
@@ -1519,6 +1544,8 @@ def _start_app(ctx: RunContext, changed: list[str]) -> str | None:
         elif ctx.app.server is not None and DEPENDENCY_FILES & {Path(p).name for p in changed}:
             ctx.event("app", "Dependencies changed; reinstalling and restarting the dev server")
             ctx.app.restart(install=True)
+        elif ctx.app.files_changed and ctx.app.restartable:
+            _restart_on_changed_files(ctx, ctx.app)
         else:
             ctx.app.ensure_running()
     except AppStartError as exc:
@@ -2164,7 +2191,7 @@ async def _replay_earlier_alone(ctx: RunContext, state: LoopState, folder: RunDi
     )
 
 
-async def _replay_only(ctx: RunContext, folder: RunDir, labels: set[str], *, second_try: bool, sign_in_tries: int = 1) -> dict[str, CriterionResult]:
+async def _replay_only(ctx: RunContext, folder: RunDir, labels: set[str], *, second_try: bool) -> dict[str, CriterionResult]:
     """Replay only the checks named in ``labels`` (``contract/check``) on the app as it runs now. Their verdicts, by label."""
     if ctx.app is None:
         return {}
@@ -2178,113 +2205,9 @@ async def _replay_only(ctx: RunContext, folder: RunDir, labels: set[str], *, sec
     runner = copy.copy(ctx.runner) if ctx.runner is not None else CheckRunner()
     runner.replay_failed = second_try
     session = VerificationSession(ctx.project, folder, verifier=Verifier(llm_provider=None, runner=runner), config=ctx.config())
-    session.sign_in_tries = sign_in_tries
+    session.sign_in_scale = _sign_in_scale(ctx.app)
     replayed = await session.verify(ctx.app, picked, require_approval=False, judged_policy=ctx.settings.judged_policy)
     return {label: r for label, r in _verdicts(replayed).items() if label in labels}
-
-
-# -- a server that ran before the files changed: the failing checks are replayed on a new one (#341) -----------
-
-
-async def _replay_on_a_new_server(ctx: RunContext, state: LoopState, folder: RunDir, result: RunResult) -> str | None:
-    """Start the app again and replay the checks that fail in ``result``, when the server ran before the files changed.
-
-    Seen live: a correct app failed three attempts on a dev server that had been running since before the first,
-    and passed on the same files on one just started. A verdict on such a server may be about its state and not
-    about the code. So before anything reads a failure (Triage, the Diagnoser, a coding turn, the end of the
-    run), and once for each attempt, what Contexer started is started again and the failing checks are replayed
-    alone, with no second try. No model has a say in it. A check that could not be checked (a 429, signed out)
-    or is not held against the change is no reason for it, and keeps its own handling.
-
-    A lone pass proves nothing by itself, as in ``_replay_earlier_alone``: when one passes, every check is
-    replayed in order, and what that shows on the new server is what the attempt is judged on. A check that
-    failed counts as passed only when it passed both times; it is marked with what the old server showed, and is
-    not flaky. One that passed on the old server and fails on the new one is a failure. When no check passes both
-    times ``result`` stays as it was.
-
-    Returns None when nothing was suspect or failing, else what came of it as a sentence for the repair prompt
-    ('' when every failing check passes now).
-    """
-    app = ctx.app
-    if app is None or not app.files_changed or not app.restartable:
-        return None
-    n = state["n"]
-    stale = _stale(ctx, state)
-    aside = stale | set(result.decision.not_judged)
-    failed = {label: r for label, r in _verdicts(result).items() if r.verdict != "verified" and not r.limited and label not in aside}
-    if not failed:
-        return None
-    names = ", ".join(sorted(failed))
-    one = len(failed) == 1
-    what = "dev server" if app.services is None else "services" if app.server is None else "dev server and its services"
-    ctx.event(
-        "app",
-        f"{len(failed)} check{'' if one else 's'} failed on a {what} from before the files changed; restarting it and "
-        f"replaying {'it' if one else 'them'} before anything is repaired",
-    )
-    try:
-        app.restart()
-    except Exception as exc:  # the attempt stands as it was judged; the next one starts the app and says why it could not
-        ctx.event("app", f"The {what} did not restart, so attempt {n} is judged on what the old one showed: {exc}")
-        return f"Contexer tried to restart the {what} before this, and it did not start again."
-    # A sign-in can time out on a server that has just started (#286).
-    tries = SIGN_IN_TRIES if state.get("signed_in_before") else 1
-    again = await _replay_only(ctx, folder, set(failed), second_try=False, sign_in_tries=tries)
-    if not again:
-        ctx.event("strategy", f"{names} could not be replayed on the new {what}, so attempt {n} is judged on what the old one showed.")
-        return f"Contexer restarted the {what} before this, and could not replay the failing checks on it."
-    alone = {label for label, r in again.items() if r.verdict == "verified"}
-    together: dict[str, CriterionResult] = {}
-    if alone:
-        # Every check, in order, as the attempt ran them (the ones carried from the baseline left out): what proves it.
-        every = {f"{c.id}/{k.id}" for c in _contracts(ctx) for k in c.criteria} - stale
-        together = await _replay_only(ctx, folder, every, second_try=False, sign_in_tries=tries)
-    passed = {label for label in alone if label in together and together[label].verdict == "verified"}
-    if not passed:
-        came = (
-            f"{', '.join(sorted(alone))} passed alone and failed again with the other checks" if alone
-            else f"{names} still fail{'s' if one else ''} on the new one"
-        )  # fmt: skip
-        ctx.event("strategy", f"The {what} was restarted and {came}, so the old {what} is not why: it goes on as a failure of attempt {n}.")
-        return f"Contexer had restarted the {what} and replayed the failing checks before this: {came}."
-    broke: list[str] = []
-    for outcome in result.contracts:
-        rows = outcome.verification.criteria_results if outcome.verification else []
-        for i, r in enumerate(rows):
-            label = f"{outcome.contract.id}/{r.criterion_id}"
-            now = together.get(label)
-            if now is None or label in aside:
-                continue
-            if label in passed:
-                if now.check_result is not None:
-                    now.check_result.old_server_failure = r.evidence
-                    now.evidence = now.check_result.summary()
-            elif now.verdict == "verified" and not r.limited:
-                continue  # it passed before too, or it failed alone just now: as the attempt's own replay saw it
-            elif label in failed and now.limited:
-                continue
-            elif r.verdict == "verified":
-                broke.append(label)
-            rows[i] = now
-    _decide_again(ctx, state, result)
-    result.decision.regressions = _regressions(state, result)
-    left = sorted(set(failed) - passed)
-    still = "; ".join(
-        part
-        for part in (
-            f"{', '.join(left)} still fail{'s' if len(left) == 1 else ''}" if left else "",
-            f"{', '.join(sorted(broke))} passed on the old one and {'does' if len(broke) == 1 else 'do'} not on the new one" if broke else "",
-        )
-        if part
-    )
-    single = len(passed) == 1
-    ctx.event(
-        "strategy",
-        f"{', '.join(sorted(passed))} failed in attempt {n} on the {what} from before the files changed and "
-        f"{'passes' if single else 'pass'} on a new one, alone and with every check: not flaky, and no repair is asked for "
-        f"{'it' if single else 'them'}." + (f" On the new one {still}." if still else ""),
-    )
-    return f"Contexer had restarted the {what} and replayed the checks before this: {still}." if still else ""
 
 
 # -- a cause the Diagnoser did not find in the code: replayed before a coding turn (#250) --------------------
@@ -2403,8 +2326,7 @@ def _flaky_on_the_same_files(ctx: RunContext, state: LoopState, result: RunResul
     flaky = sorted(
         label
         for label, r in now.items()
-        if label in failed_then and r.verdict == "verified"
-        and not (r.check_result is not None and (r.check_result.flaky or r.check_result.old_server_failure))
+        if label in failed_then and r.verdict == "verified" and not (r.check_result is not None and r.check_result.flaky)
     )
     for label in flaky:
         _flaky(now[label], f"failed in attempt {base} on the same files: {failed_then[label].evidence}")
@@ -2538,7 +2460,7 @@ async def _replay_not_checked(ctx: RunContext, state: LoopState, result: RunResu
     return f"{'It was' if one else 'They were'} {said}"
 
 
-async def _replay_stale_once(ctx: RunContext, state: LoopState, n: int, *, files_put_back: bool = False) -> None:
+async def _replay_stale_once(ctx: RunContext, state: LoopState, n: int) -> None:
     """Replay the checks attempt ``n`` did not replay because they failed before the first turn: once, with no second try.
 
     On the files that are handed over, so the hand-over can say whether the change happened to fix them. A
@@ -2550,16 +2472,10 @@ async def _replay_stale_once(ctx: RunContext, state: LoopState, n: int, *, files
     if not stale or result is None or not result.contracts:
         return
     carried = sorted(label for label, r in _verdicts(result).items() if label in stale and r.evidence.startswith(_NOT_REPLAYED))
+    # Files that were just put back to attempt n's start the app again here, or nothing is replayed: a pass on the
+    # last attempt's code would be said of files that do not have it.
     if not carried or _start_app(ctx, []) is not None:
         return
-    if files_put_back and ctx.app is not None and ctx.app.server is not None:
-        # The files were just put back to attempt n's: a dev server that has not reloaded them yet would be
-        # replayed on the last attempt's code, and a pass there would be said of files that do not have it.
-        try:
-            ctx.app.restart()
-        except Exception as exc:  # nothing is said to be fixed on an app that may not run these files
-            ctx.event("app", f"The dev server did not restart on the restored files ({exc}); the earlier failing checks are not replayed again.")
-            return
     again = await _replay_only(ctx, ctx.attempt_dir(n), set(carried), second_try=False)
     if not again:
         return

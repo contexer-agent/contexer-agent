@@ -1,9 +1,9 @@
-"""Checks that fail on a dev server from before the change are replayed on a new one, before any repair (issue 341).
+"""An attempt is proven on an app started on its files, not on one from before the change (issue 341).
 
 Seen live on 0.11.0: a correct app failed three attempts and 43 minutes. The dev server had been running since
 before the first attempt, through a new column, a new route and three coding turns; `contexer verify` on the same
-files, on a server it had just started, proved 6 of 6. A model's reading (`not_in_code`, #250) decided whether that
-was found, and nothing looked after the last attempt.
+files, on a server it had just started, proved 6 of 6. The same old server also hides a check the change broke. So
+what Contexer started is started again once before an attempt's replay, whenever files changed since it started.
 
 The app here is a real process that reads its files once, when it starts, so only a restart shows a change. The
 checks are asked over HTTP by a runner with no browser; the server, the snapshots and the graph are real.
@@ -11,7 +11,6 @@ checks are asked over HTTP by a runner with no browser; the server, the snapshot
 
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -25,14 +24,12 @@ from contexer.appserver import RunningApp, open_app
 from contexer.appserver.detect import free_port
 from contexer.contract import Contract, ContractStore
 from contexer.controller import RunOutcome, RunSettings
-from contexer.evidence.report import render_report
-from contexer.gate import ContractOutcome, decide
 from contexer.gate.models import RunResult
+from contexer.gate.session import VerificationSession
 from contexer.graph import GraphController, nodes
 from contexer.observer.models import BrowserObservation
 from contexer.observer.playwright import PlaywrightObserver
-from contexer.verification.checks import CheckResult, ExpectationOutcome
-from contexer.verification.models import CriterionResult, VerificationResult
+from contexer.verification.checks import DEV_SERVER_TIMEOUT_SCALE, CheckResult, ExpectationOutcome
 from contexer.verification.runner import CheckRunner, _put_data_back
 from tests.fakes import AgentScript, submit
 
@@ -41,7 +38,8 @@ pytestmark = pytest.mark.anyio
 NEW, EARLIER = "greeting", "earlier"
 GREETS, KEEPS = f"{NEW}/greets", f"{EARLIER}/keeps"
 
-# Reads its two files once: what it answers after a change is the old text until it is started again.
+# Reads its files once: what it answers after a change is the old text until it is started again. It does not start
+# while `wont-start.txt` is there, and fails one start for a `fails-once.txt`.
 SERVER = """
 import http.server, pathlib, socketserver, sys
 root = pathlib.Path(__file__).parent
@@ -49,7 +47,10 @@ with open(root.parent / "starts.log", "a") as f:
     f.write("start\\n")
 if (root / "wont-start.txt").exists():
     sys.exit("the port of the database is taken")
-SAID = {"/" + name: (root / f"{name}.txt").read_bytes() for name in ("greets", "keeps")}
+if (root / "fails-once.txt").exists() and not (root.parent / "failed").exists():
+    (root.parent / "failed").touch()
+    sys.exit("a lock of the old process is still there")
+SAID = {"/" + name: (root / f"{name}.txt").read_bytes() for name in ("greets", "keeps", "adds") if (root / f"{name}.txt").exists()}
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         body = SAID.get(self.path, b"home")
@@ -65,6 +66,11 @@ class Quick(http.server.ThreadingHTTPServer):
         self.server_name, self.server_port = self.server_address[:2]
 Quick(("127.0.0.1", int(sys.argv[1])), Handler).serve_forever()
 """
+# The same app on a server that reads the file at every request, as one with hot reload does.
+CURRENT = SERVER.replace(
+    'body = SAID.get(self.path, b"home")',
+    'f = root / (self.path[1:] + ".txt"); body = f.read_bytes() if self.path != "/" and f.exists() else b"home"',
+)
 
 
 class _HttpRunner(CheckRunner):
@@ -87,9 +93,13 @@ class _HttpRunner(CheckRunner):
     async def run(self, url: str, checks: Any, artifacts_dir: Any = None, storage_state: Any = None, before_each: Any = None, **_: Any) -> list[CheckResult]:
         results = []
         for cid, check in checks:
+            first: CheckResult | None = None
             for last in (not self.replay_failed, True):
                 assert await _put_data_back(before_each, check) is None
                 result = self._ask(url, cid)
+                if first is not None and result.passed:
+                    result.flaky, result.first_failure = True, first.summary()
+                first = result
                 if result.passed or result.limited or last:
                     break
             results.append(result)
@@ -104,18 +114,19 @@ def _no_page(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(PlaywrightObserver, "observe", observe)
 
 
-def _contract(store: ContractStore, contract_id: str, check_id: str) -> Contract:
+def _contract(store: ContractStore, contract_id: str, *check_ids: str) -> Contract:
     made = Contract.model_validate(
         {
             "id": contract_id,
-            "goal": f"The app {check_id}",
+            "goal": f"The app {check_ids[0]}",
             "criteria": [
                 {
                     "id": check_id,
                     "description": f"The app {check_id}",
                     "verification_method": "interactive_test",
-                    "check": {"steps": [], "expect": [{"kind": "text", "target": {"role": "heading"}, "equals": "new"}]},
+                    "check": {"steps": [], "expect": [{"kind": "text", "target": {"role": "heading", "name": check_id}, "equals": "new"}]},
                 }
+                for check_id in check_ids
             ],
         }
     ).approved_by("tester")
@@ -143,16 +154,18 @@ async def _run(
     rounds: int = 2,
     limited: set[str] | None = None,
     failing: set[str] | None = None,
+    review: bool = False,
     model: Any = None,
+    agent: ScriptedAgent | None = None,
     **settings: Any,
 ) -> SimpleNamespace:
     runner = type("_Runner", (_HttpRunner,), {"asked": [], "limited": limited or set(), "failing": failing or set()})
     events: list[tuple[str, str]] = []
-    agent = ScriptedAgent(turns)
+    agent = agent or ScriptedAgent(turns)
     controller = GraphController(
         project,
         agent,
-        RunSettings(max_repair_rounds=rounds, review=False, **settings),
+        RunSettings(max_repair_rounds=rounds, review=review, **settings),
         runner=runner(),
         model=model,
         on_event=lambda kind, message: events.append((kind, message)),
@@ -173,119 +186,217 @@ def _check(result: RunResult, label: str) -> CheckResult:
     return found.check_result
 
 
-# -- the app is right and its server is old -----------------------------------------------------------------------
+def _restarts_said(ran: SimpleNamespace) -> list[str]:
+    return [m for k, m in ran.events if k == "app" and "changed files" in m]
+
+
+# -- what an attempt is judged on ------------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("rounds", [2, 0], ids=["with rounds left", "on the last attempt"])
-async def test_a_right_app_on_an_old_server_passes_with_no_repair_turn_and_the_run_says_why(tmp_path: Path, rounds: int) -> None:
+async def test_a_right_app_whose_server_is_older_than_the_change_passes_with_one_replay(tmp_path: Path, rounds: int) -> None:
     project, *contracts = _project(tmp_path)
     ran = await _run(project, tuple(contracts), [{"greets.txt": "new"}], rounds=rounds, flaky_policy="fail")
 
-    assert ran.outcome.terminal == "succeeded", ran.outcome.reason  # `[gate] flaky = "fail"` has nothing to hold
-    assert len(ran.agent.prompts) == 1 and len(ran.outcome.attempts) == 1
-    assert ran.starts == 2  # the start, and the one restart
-    # Baseline: keeps. The attempt: both, and a second try of the one that fails. Then that one alone, then both.
-    assert sorted(ran.asked) == ["greets"] * 4 + ["keeps"] * 3
-    first = _result(ran.outcome, 1)
-    held = _check(first, GREETS)
-    assert held.passed and not held.flaky and not held.first_failure and first.decision.flaky == []
-    assert "got old" in held.old_server_failure and "new one" in held.old_server_line()
-    assert not _check(first, KEEPS).old_server_failure  # it passed on both
-    # Said in the decision (`--json`, the report), where the run ends, and when it happened.
-    for said in (first.decision.caveats, ran.outcome.caveats, [m for k, m in ran.events if k == "strategy"]):
-        [line] = [line for line in said if GREETS in line and "new one" in line]
-        assert "flaky" not in line or "not flaky" in line
-    assert any("restarting it" in m for k, m in ran.events if k == "app")
-
-
-async def test_the_same_after_a_repair_that_was_needed(tmp_path: Path) -> None:
-    project, *contracts = _project(tmp_path)
-    ran = await _run(project, tuple(contracts), [{"greets.txt": "wrong"}, {"greets.txt": "new"}], rounds=1)
-
     assert ran.outcome.terminal == "succeeded", ran.outcome.reason
-    assert [a.outcome for a in ran.outcome.attempts] == ["fail", "pass"]
-    assert ran.starts == 3  # one restart for each attempt
-    assert _check(_result(ran.outcome, 2), GREETS).old_server_failure
+    assert len(ran.agent.prompts) == 1 and ran.starts == 2  # the start, and the one restart
+    assert sorted(ran.asked) == ["greets", "keeps", "keeps"]  # the baseline, then each check once
+    assert _result(ran.outcome, 1).decision.flaky == [] and ran.outcome.caveats == []
+    assert len(_restarts_said(ran)) == 1
 
 
-# -- the app is wrong ----------------------------------------------------------------------------------------------
-
-
-async def test_a_wrong_app_pays_one_restart_and_one_replay_of_its_failing_checks_and_is_repaired_as_before(tmp_path: Path) -> None:
+async def test_a_check_the_change_breaks_fails_though_the_old_server_would_pass_it(tmp_path: Path) -> None:
     project, *contracts = _project(tmp_path)
-    ran = await _run(project, tuple(contracts), [{"greets.txt": "wrong"}], rounds=0)
+    (project / "greets.txt").write_text("new", encoding="utf-8")
+    ran = await _run(project, tuple(contracts), [{"greets.txt": "broken"}], rounds=0)
 
-    assert ran.outcome.terminal == "failed_checks" and ran.starts == 2
-    assert sorted(ran.asked) == ["greets"] * 3 + ["keeps"] * 2  # two tries and one replay; the check that passes is not run again
-    first = _result(ran.outcome, 1)
-    assert first.decision.outcome == "fail" and not _check(first, GREETS).old_server_failure
-    assert [m for m in ran.said if GREETS in m and "still fails" in m and "new" in m]
+    assert ran.outcome.terminal == "failed_checks", ran.outcome.reason
+    assert _check(_result(ran.outcome, 1), GREETS).outcomes[0].actual == "broken"
 
 
-async def test_the_diagnosers_not_in_code_does_not_restart_and_replay_the_same_checks_again(tmp_path: Path) -> None:
-    project, *contracts = _project(tmp_path)
-    model = AgentScript(diagnoser=[submit(found="not_in_code", files=["server.py"])])
-    ran = await _run(project, tuple(contracts), [{"greets.txt": "wrong"}, {"greets.txt": "new"}], rounds=1, model=model)
-
-    assert ran.outcome.terminal == "succeeded", ran.outcome.reason
-    assert ran.starts == 3 and ran.asked.count("greets") == 3 + 4  # nothing between the attempts
-    assert "found no cause" in ran.agent.prompts[1] and "restarted" in ran.agent.prompts[1] and "still fails" in ran.agent.prompts[1]
-
-
-async def test_a_check_that_passes_alone_and_fails_with_the_others_is_repaired(tmp_path: Path) -> None:
-    project, *contracts = _project(tmp_path)
-    ran = await _run(project, tuple(contracts), [{"greets.txt": "new"}], rounds=0, failing={"greets:4"})  # 3 is alone, 4 with every check
-
-    assert ran.outcome.terminal == "failed_checks"
-    assert not _check(_result(ran.outcome, 1), GREETS).old_server_failure
-    assert [m for m in ran.said if GREETS in m and "failed again with the other checks" in m]
-
-
-async def test_a_check_that_fails_only_on_the_new_server_keeps_the_attempt_from_passing(tmp_path: Path) -> None:
-    """The change broke an earlier check, and the old server hid it: what the new one shows is what counts."""
+async def test_an_earlier_check_the_change_breaks_is_a_regression(tmp_path: Path) -> None:
     project, *contracts = _project(tmp_path)
     ran = await _run(project, tuple(contracts), [{"greets.txt": "new", "keeps.txt": "broken"}], rounds=0)
 
     first = _result(ran.outcome, 1)
-    assert ran.outcome.terminal == "failed_checks" and first.decision.outcome == "fail"
-    assert first.decision.regressions == {KEEPS: 1} and _check(first, GREETS).passed
-    assert _check(first, KEEPS).outcomes[0].actual == "broken"
+    assert ran.outcome.terminal == "failed_checks" and first.decision.regressions == {KEEPS: 1}
+    assert _check(first, GREETS).passed
 
 
-async def test_what_the_new_server_proves_is_kept_when_another_check_still_fails(tmp_path: Path) -> None:
-    """The repair is asked for what fails on the files as they are, not for what an old process said."""
+async def test_a_repair_is_proven_on_its_own_files_and_costs_one_restart(tmp_path: Path) -> None:
     project, *contracts = _project(tmp_path)
+    ran = await _run(project, tuple(contracts), [{"greets.txt": "wrong"}, {"greets.txt": "new"}], rounds=1)
+
+    assert [a.outcome for a in ran.outcome.attempts] == ["fail", "pass"] and ran.outcome.terminal == "succeeded"
+    assert _check(_result(ran.outcome, 1), GREETS).outcomes[0].actual == "wrong"  # what the repair is asked for
+    assert ran.starts == 3 and len(_restarts_said(ran)) == 2
+
+
+async def test_a_flaky_check_on_a_server_that_was_current_stays_flaky(tmp_path: Path) -> None:
+    project, *contracts = _project(tmp_path)
+    (project / "server.py").write_text(CURRENT, encoding="utf-8")
+    ran = await _run(project, tuple(contracts), [{"greets.txt": "new"}], rounds=0, failing={"greets:1"}, flaky_policy="fail")
+
+    assert ran.outcome.terminal != "succeeded"
+    assert _check(_result(ran.outcome, 1), GREETS).flaky
+
+
+async def test_a_check_that_fails_twice_on_a_server_that_was_current_fails(tmp_path: Path) -> None:
+    project, *contracts = _project(tmp_path)
+    (project / "server.py").write_text(CURRENT, encoding="utf-8")
     ran = await _run(
-        project, tuple(contracts), [{"greets.txt": "wrong"}, {"greets.txt": "new"}], rounds=1, failing={"keeps:2", "keeps:3"}
-    )  # keeps:1 is the baseline
-
-    first = _result(ran.outcome, 1)
-    assert first.decision.outcome == "fail" and first.decision.regressions == {}
-    assert _check(first, KEEPS).passed and not _check(first, KEEPS).flaky and _check(first, KEEPS).old_server_failure
-    assert GREETS in ran.agent.prompts[1] and f"[{KEEPS}]" not in ran.agent.prompts[1]
-    assert ran.starts == 3  # the earlier check's own replay (REL-20) did not restart it once more
+        project, tuple(contracts), [{"greets.txt": "new"}], rounds=0, failing={"greets:1", "greets:2"}, flaky_policy="fail"
+    )
+    assert ran.outcome.terminal == "failed_checks", ran.outcome.reason
+    assert ran.asked.count("greets") == 2  # no third chance
 
 
-# -- when the server is not suspect, and what stays as it was -------------------------------------------------------
+async def test_a_check_the_app_limited_first_is_asked_again_on_the_new_server(tmp_path: Path) -> None:
+    project, *contracts = _project(tmp_path)
+    ran = await _run(project, tuple(contracts), [{"greets.txt": "new"}], rounds=0, limited={"greets:1"})
+
+    assert ran.starts == 2
+    assert "old" not in [o.actual for o in _check(_result(ran.outcome, 1), GREETS).outcomes]
+    assert ran.outcome.terminal == "succeeded", ran.outcome.reason
+
+
+@pytest.mark.parametrize("path", [".env", "data/app.db", "node_modules/greeter/index.js"])
+async def test_a_change_no_snapshot_holds_restarts_the_app_too(tmp_path: Path, path: str) -> None:
+    project, *contracts = _project(tmp_path)
+    reads = SERVER.replace("Quick((", f"SAID['/greets'] = (root / {path!r}).read_bytes()\nQuick((")
+    (project / "server.py").write_text(reads, encoding="utf-8")
+    (project / path).parent.mkdir(parents=True, exist_ok=True)
+    (project / path).write_text("before", encoding="utf-8")
+    (project / ".gitignore").write_text(".env\ndata/\nnode_modules/\n", encoding="utf-8")
+    ran = await _run(project, tuple(contracts), [{path: "new"}, {"notes.txt": "x"}, {}], rounds=0)
+
+    assert ran.outcome.attempts[0].changed_files == []  # nothing a snapshot holds
+    assert ran.outcome.terminal == "succeeded", ran.outcome.reason
+    assert ran.starts == 2
+
+
+async def test_a_change_outside_the_snapshots_counts_for_its_own_turn_only(tmp_path: Path) -> None:
+    project, *contracts = _project(tmp_path)
+    (project / ".gitignore").write_text(".env\n", encoding="utf-8")
+    ran = await _run(project, tuple(contracts), [{".env": "A=1", "greets.txt": "wrong"}, {}], rounds=1)
+
+    assert len(ran.outcome.attempts) == 2 and ran.starts == 2  # the second turn changed nothing: no restart
+
+
+# -- the files are put back, or a review asks for more ---------------------------------------------------------------
+
+
+def _two_checks(root: Path) -> tuple[Path, Contract, Contract]:
+    project, _new, earlier = _project(root)
+    (project / "adds.txt").write_text("old", encoding="utf-8")
+    return project, _contract(ContractStore(project), NEW, "greets", "adds"), earlier
+
+
+async def test_the_app_is_started_again_on_files_that_were_put_back(tmp_path: Path) -> None:
+    project, *contracts = _two_checks(tmp_path)
+    turns: list[dict[str, str | None]] = [{"adds.txt": "new", "greets.txt": "wrong"}, {"adds.txt": "worse", "greets.txt": "worse"}, {}]
+    ran = await _run(project, tuple(contracts), turns, rounds=2)
+
+    assert [a.reverted_to for a in ran.outcome.attempts] == [None, 1, None]
+    third = _result(ran.outcome, 3)  # its turn changed nothing: it is attempt 1's files that are replayed
+    assert _check(third, f"{NEW}/adds").passed and _check(third, GREETS).outcomes[0].actual == "wrong"
+    assert ran.starts == 4
+
+
+async def test_the_last_look_at_what_was_failing_before_is_on_the_restored_files_after_one_restart(tmp_path: Path) -> None:
+    project, *contracts = _two_checks(tmp_path)
+    (project / "keeps.txt").write_text("old", encoding="utf-8")  # failing before the run
+    turns: list[dict[str, str | None]] = [
+        {"adds.txt": "new", "greets.txt": "wrong", "keeps.txt": "new"},
+        {"adds.txt": "worse", "greets.txt": "worse", "keeps.txt": "worse"},
+    ]
+    ran = await _run(project, tuple(contracts), turns, rounds=1)
+
+    assert ran.outcome.best_attempt == 1 and (project / "keeps.txt").read_text(encoding="utf-8") == "new"
+    assert [m for m in ran.said if "replayed once on the attempt that is kept" in m and f"now passing: {KEEPS}" in m]
+    assert ran.starts == 4  # one for each attempt, and one for the files that were put back
+
+
+async def test_the_last_look_is_on_the_kept_files_when_the_end_of_the_run_puts_them_back(tmp_path: Path) -> None:
+    project, *contracts = _project(tmp_path)
+    (project / "keeps.txt").write_text("old", encoding="utf-8")
+    ran = await _run(project, tuple(contracts), [{"greets.txt": "wrong"}, {"keeps.txt": "new"}], rounds=1)  # the same failure: not kept
+
+    assert ran.outcome.best_attempt == 1 and ran.outcome.attempts[1].reverted_to is None
+    assert [m for m in ran.said if f"still failing: {KEEPS}" in m]
+    assert ran.starts == 4
+
+
+async def test_the_app_is_started_again_when_triage_goes_back_to_an_earlier_attempt(tmp_path: Path) -> None:
+    project, *contracts = _project(tmp_path)
+    back = submit(move="rollback_and_retry", reason="The second attempt fixed nothing.")
+    model = AgentScript(triage=[submit(move="fresh_approach", reason="Try again."), back])
+    ran = await _run(project, tuple(contracts), [{"greets.txt": "wrong"}, {"notes.txt": "x"}, {}], rounds=2, model=model)
+
+    assert [a.reverted_to for a in ran.outcome.attempts] == [None, 1, None]
+    assert ran.starts == 4
+
+
+LEAK = 'const SERVICE_KEY = "' + "q7Rk2ZpX9vLm" + "4TnB8sWd3Yf6" + '";\n'
+
+
+async def test_a_repair_a_review_asked_for_is_proven_on_its_own_files(tmp_path: Path) -> None:
+    project, *contracts = _project(tmp_path)
+    (project / "keeps.txt").write_text("old", encoding="utf-8")  # failing before the run
+    turns: list[dict[str, str | None]] = [
+        {"greets.txt": "new", "key.js": LEAK},
+        {"greets.txt": "broken", "key.js": "// none\n", "keeps.txt": "new"},
+    ]
+    ran = await _run(project, tuple(contracts), turns, review=True)
+
+    assert [a.outcome for a in ran.outcome.attempts] == ["pass", "fail"]
+    assert ran.outcome.attempts[1].reverted_to == 1 and ran.outcome.best_attempt == 1
+    assert (project / "greets.txt").read_text(encoding="utf-8") == "new"
+    assert [m for m in ran.said if f"still failing: {KEEPS}" in m]  # looked at on attempt 1's files, not on the repair's
+    assert ran.starts == 4
+
+
+class _StoppedRepair(ScriptedAgent):
+    """Its second turn is stopped at the time limit after it wrote its files."""
+
+    async def run_turn(self, *args: Any, **kwargs: Any) -> Any:
+        turn = await super().run_turn(*args, **kwargs)
+        return turn.model_copy(update={"status": "timeout"}) if len(self.prompts) == 2 else turn
+
+
+async def test_after_a_review_repair_that_was_stopped_the_last_look_is_on_the_files_that_are_kept(tmp_path: Path) -> None:
+    project, *contracts = _project(tmp_path)
+    (project / "keeps.txt").write_text("old", encoding="utf-8")
+    turns: list[dict[str, str | None]] = [{"greets.txt": "new", "key.js": LEAK}, {"key.js": "// none\n", "keeps.txt": "new"}]
+    ran = await _run(project, tuple(contracts), turns, review=True, agent=_StoppedRepair(turns))
+
+    assert ran.outcome.terminal == "succeeded" and ran.outcome.attempts[1].reverted_to == 1
+    assert [m for m in ran.said if f"still failing: {KEEPS}" in m]
+    assert ran.starts == 3
+
+
+# -- when there is nothing to restart, or it is restarted already ------------------------------------------------------
 
 
 async def test_a_server_started_after_the_change_is_not_restarted(tmp_path: Path) -> None:
-    project, new, earlier = _project(tmp_path)
+    project, new, _earlier = _project(tmp_path)
     runner = type("_Runner", (_HttpRunner,), {"asked": []})
     outcome = await GraphController(
-        project, ScriptedAgent([{"greets.txt": "wrong"}]), RunSettings(max_repair_rounds=0, review=False), runner=runner()
+        project, ScriptedAgent([{"greets.txt": "new"}]), RunSettings(max_repair_rounds=0, review=False), runner=runner()
     ).run(new, [])  # nothing to replay before the first turn, so the app starts on the changed files
 
-    assert outcome.terminal == "failed_checks"
-    assert (project.parent / "starts.log").read_text(encoding="utf-8").count("start") == 1 and runner.asked == ["greets", "greets"]
+    assert outcome.terminal == "succeeded"
+    assert (project.parent / "starts.log").read_text(encoding="utf-8").count("start") == 1 and runner.asked == ["greets"]
 
 
-async def test_a_check_the_app_limited_is_not_a_reason_to_restart(tmp_path: Path) -> None:
+async def test_changed_dependencies_are_one_restart_with_an_install_and_not_two(tmp_path: Path) -> None:
     project, *contracts = _project(tmp_path)
-    ran = await _run(project, tuple(contracts), [{"notes.txt": "x", "greets.txt": "new"}], rounds=0, limited={"greets:1", "greets:2"})
+    (project / ".gitignore").write_text("node_modules/\n", encoding="utf-8")
+    turn: dict[str, str | None] = {"greets.txt": "new", "requirements.txt": "x", "package-lock.json": "{}", "node_modules/a/i.js": "1"}
+    ran = await _run(project, tuple(contracts), [turn], rounds=0)
 
-    assert ran.starts == 1 and ran.outcome.terminal == "needs_human", ran.outcome.reason
-    assert "could not be checked" in ran.outcome.reason
+    assert ran.outcome.terminal == "succeeded", ran.outcome.reason
+    assert ran.starts == 2 and not _restarts_said(ran)
 
 
 async def test_the_reset_runs_before_each_check_on_the_new_server(tmp_path: Path) -> None:
@@ -299,19 +410,46 @@ async def test_the_reset_runs_before_each_check_on_the_new_server(tmp_path: Path
     assert resets == len(ran.asked) + 1  # one before every ask, and the one that is tried before anything is spent
 
 
-async def test_a_server_that_does_not_come_back_is_said_and_the_attempt_goes_on_as_it_was_judged(tmp_path: Path) -> None:
+async def test_the_first_sign_in_on_a_server_that_just_started_gets_the_time_its_checks_get(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scales: list[float] = []
+    verify = VerificationSession.verify
+
+    async def seen(self: VerificationSession, *args: Any, **kwargs: Any) -> RunResult:
+        scales.append(self.sign_in_scale)
+        return await verify(self, *args, **kwargs)
+
+    monkeypatch.setattr(VerificationSession, "verify", seen)
+    project, *contracts = _two_checks(tmp_path)
+    (project / "keeps.txt").write_text("old", encoding="utf-8")
+    turns: list[dict[str, str | None]] = [{"adds.txt": "new", "greets.txt": "wrong"}, {"adds.txt": "worse"}]
+    await _run(project, tuple(contracts), turns, rounds=1)
+
+    # The baseline has its own rule (#304). Then two attempts, and the last look after the files were put back.
+    assert scales[1:] == [DEV_SERVER_TIMEOUT_SCALE] * 3
+
+
+# -- a restart that fails ------------------------------------------------------------------------------------------------
+
+
+async def test_a_restart_that_fails_once_is_tried_once_more(tmp_path: Path) -> None:
     project, *contracts = _project(tmp_path)
-    ran = await _run(
-        project,
-        tuple(contracts),
-        [{"greets.txt": "new", "wont-start.txt": "x"}, {"wont-start.txt": None}],
-        rounds=1,
-    )
+    ran = await _run(project, tuple(contracts), [{"greets.txt": "new", "fails-once.txt": "x"}], rounds=0)
+
+    assert ran.outcome.terminal == "succeeded", ran.outcome.reason
+    assert ran.starts == 3 and [m for k, m in ran.events if k == "app" and "once more" in m]
+
+
+async def test_a_restart_that_fails_twice_is_the_attempts_result_and_the_next_attempt_starts_the_app(tmp_path: Path) -> None:
+    project, *contracts = _project(tmp_path)
+    turns: list[dict[str, str | None]] = [{"greets.txt": "new", "wont-start.txt": "x"}, {"wont-start.txt": None}]
+    ran = await _run(project, tuple(contracts), turns, rounds=1)
 
     first = _result(ran.outcome, 1)
-    assert first.decision.outcome == "fail" and first.error is None and not _check(first, GREETS).old_server_failure
-    assert [m for k, m in ran.events if k == "app" and "did not restart" in m]
-    assert ran.asked.count("greets") == 3  # two tries, nothing on the app that is down, and attempt 2
+    assert first.decision.outcome == "error" and "did not start" in " ".join(first.decision.reasons)
+    assert "the port of the database is taken" in ran.agent.prompts[1]
+    assert ran.starts == 1 + 2 + 1  # the start, two tries, and attempt 2's
     assert ran.outcome.terminal == "succeeded", ran.outcome.reason
 
 
@@ -321,8 +459,8 @@ async def test_a_server_that_does_not_come_back_is_said_and_the_attempt_goes_on_
 class _Process:
     """A dev server, or the services, that only counts."""
 
-    def __init__(self, log: list[str], name: str, alive: bool = True) -> None:
-        self.log, self.name, self.alive = log, name, alive
+    def __init__(self, log: list[str], name: str, fails: int = 0) -> None:
+        self.log, self.name, self.fails = log, name, fails
 
     def start(self) -> None:
         self.log.append(f"start {self.name}")
@@ -332,14 +470,17 @@ class _Process:
 
     def restart(self, install: bool = False) -> str:
         self.log.append(f"restart {self.name}")
+        if self.fails:
+            self.fails -= 1
+            raise RuntimeError(f"{self.name} did not get ready")
         return "http://127.0.0.1:5999"
 
     def ensure_running(self) -> str:
-        self.alive = True
+        self.log.append(f"look at {self.name}")
         return "http://127.0.0.1:5999"
 
     def is_alive(self) -> bool:
-        return self.alive
+        return True
 
 
 def test_a_restart_covers_the_services_and_leaves_an_app_contexer_did_not_start_alone() -> None:
@@ -371,40 +512,59 @@ def test_a_worker_that_read_its_code_before_the_change_answers_with_the_new_one_
         assert httpx.get(app.url).status_code == 200
 
 
-def test_an_app_that_had_ended_and_was_started_again_is_a_new_one() -> None:
+def _ctx(app: RunningApp) -> tuple[Any, list[str]]:
+    said: list[str] = []
+    return SimpleNamespace(app=app, event=lambda _kind, message: said.append(message), app_error="", service_error=""), said
+
+
+def test_a_restart_that_brings_back_only_the_services_leaves_the_app_to_be_restarted() -> None:
     log: list[str] = []
-    ended: Any = _Process(log, "app", alive=False)
-    app = RunningApp(url="x", kind="dev", server=ended, files_changed=True)
-    app.ensure_running()
-    assert not app.files_changed
+    server: Any = _Process(log, "app", fails=2)
+    services: Any = _Process(log, "worker")
+    app = RunningApp(url="x", kind="dev", server=server, services=services, files_changed=True)
+    ctx, said = _ctx(app)
 
-    app.files_changed = True
-    app.ensure_running()  # it runs: nothing was started
-    assert app.files_changed
+    assert "app did not get ready" in (nodes._start_app(ctx, []) or "")
+    once = ["stop app", "stop worker", "start worker", "restart app"]
+    assert log == once * 2  # everything is stopped before the second try
+    assert app.files_changed and "services" in said[0]
 
-
-async def test_the_app_at_a_url_is_never_suspect() -> None:
-    ctx: Any = SimpleNamespace(app=RunningApp(url="x", kind="external", files_changed=True))
-    assert await nodes._replay_on_a_new_server(ctx, {"n": 1}, None, None) is None  # type: ignore[arg-type, typeddict-item]
-
-
-# -- how it is said ----------------------------------------------------------------------------------------------------
+    log.clear()
+    assert nodes._start_app(ctx, []) is None and log == once and not app.files_changed
+    log.clear()
+    assert nodes._start_app(ctx, []) is None and log == ["look at worker", "look at app"]  # nothing changed since
 
 
-def test_the_gate_the_report_and_the_json_say_it_and_do_not_call_it_flaky(tmp_path: Path) -> None:
-    store = ContractStore(tmp_path)
-    contract = _contract(store, NEW, "greets")
-    seen = ExpectationOutcome(description="greets says new", passed=True, actual="new")
-    check = CheckResult(criterion_id="greets", passed=True, outcomes=[seen], old_server_failure="expected new, got sk-secret-value")
-    check = check.masked(lambda text: text.replace("sk-secret-value", "***"))
-    row = CriterionResult(criterion_id="greets", description="The app greets", passed=True, method="assertion", evidence=check.summary(), check_result=check)
-    outcome = ContractOutcome(contract=contract, verification=VerificationResult(passed=True, criteria_results=[row]))
-    decision = decide([outcome], flaky="fail")
+@pytest.mark.parametrize("kind", ["external", "static"])
+def test_an_app_contexer_runs_no_process_for_is_left_alone(kind: Any) -> None:
+    ctx, said = _ctx(RunningApp(url="x", kind=kind, files_changed=True))
+    assert nodes._start_app(ctx, ["app.js"]) is None and said == [] and ctx.app.url == "x"
 
-    assert decision.outcome == "pass" and decision.flaky == [] and decision.verified == 1
-    [caveat] = decision.caveats
-    assert GREETS in caveat and "new one" in caveat and "not flaky" in caveat and "***" in caveat
-    assert "sk-secret-value" not in json.dumps(outcome.model_dump(mode="json"))
-    assert "new one" in check.summary()
-    result = RunResult(run_id="r", project_dir=str(tmp_path), app_url="x", started_at="now", duration_seconds=1, contracts=[outcome], decision=decision)
-    assert check.old_server_line() in render_report(result).replace("&#x27;", "'")
+
+def test_the_services_of_a_static_site_are_restarted() -> None:
+    log: list[str] = []
+    services: Any = _Process(log, "worker")
+    ctx, said = _ctx(RunningApp(url="x", kind="static", services=services, files_changed=True))
+    assert nodes._start_app(ctx, ["package.json"]) is None and log == ["stop worker", "start worker"] and len(said) == 1
+
+
+def test_every_restart_of_a_run_covers_the_services(tmp_path: Path) -> None:
+    """A worker behind the app runs the old code as the app does."""
+    log: list[str] = []
+    server: Any = _Process(log, "app")
+    services: Any = _Process(log, "worker")
+    app = RunningApp(url="x", kind="dev", server=server, services=services)
+    ctx, _said = _ctx(app)
+    ctx.shadow = SimpleNamespace(changed_paths=lambda _a, _b: ["package.json"])
+    server_log = tmp_path / "server.log"
+    server_log.write_text("GET /api 500\n", encoding="utf-8")
+    restarts: list[Any] = [
+        lambda: nodes._start_app(ctx, ["package.json"]),
+        lambda: nodes._restart_if_dependencies_changed(ctx, "a", "b"),
+        lambda: nodes._restart_after_server_error(app, server_log, 0, _said.append),
+        lambda: nodes._restart_before_replay(app, _said.append),
+    ]
+    for restart in restarts:
+        log.clear()
+        restart()
+        assert log == ["stop app", "stop worker", "start worker", "restart app"]

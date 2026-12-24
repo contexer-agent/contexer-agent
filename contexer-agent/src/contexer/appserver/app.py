@@ -59,7 +59,7 @@ class RunningApp:
         """Start again all that Contexer started, the services before the app; ``install`` reinstalls first.
 
         A worker behind the app runs old code as the app's own server does, so one is not restarted without the
-        other. Raises what a start raises; then what did not come back is down until ``ensure_running``.
+        other. Raises what a start raises, and ``files_changed`` then stays: a service may be back and the app not.
         """
         if self.services is not None:
             if self.server is not None:
@@ -76,7 +76,6 @@ class RunningApp:
 
     def ensure_running(self) -> str:
         """Bring a crashed dev server back, and a service that ended; other kinds are left to their owner."""
-        kept = (self.server is not None and self.server.is_alive()) or (self.services is not None and self.services.is_alive())
         if self.services is not None:
             try:
                 self.services.ensure_running()
@@ -84,8 +83,6 @@ class RunningApp:
                 raise ServiceStartError(str(exc), exc.log_tail, exc.service) from exc
         if self.server is not None:
             self.url = self.server.ensure_running()
-        if not kept:
-            self.files_changed = False  # nothing that ran before the change runs now
         return self.url
 
 
