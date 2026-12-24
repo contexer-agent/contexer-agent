@@ -20,7 +20,7 @@
   goal, so the id of a saved contract was sent to a model, which drafted checks about something else, saved
   them as `ID-2` and tested those. Text that is exactly the id of a contract of the project (spaces around it
   and case aside) now stops with **exit code 2** before anything starts, and names the command that was meant:
-  `contexer verify --contract ID`. A goal that only contains an id is still a goal.
+  `contexer verify --contract ID`, with `--dir` when it was given. A goal that only contains an id is still a goal.
 
 ## 0.11.0 — 2026-12-22
 

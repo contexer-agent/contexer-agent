@@ -57,7 +57,8 @@ def test_an_id_stops_and_names_the_command(project: Path, no_work: None, command
     result = CliRunner().invoke(cli, [command, typed, "--dir", str(project)], env={"COLUMNS": "400"})
 
     assert result.exit_code == 2, result.output
-    assert f"contexer {command} --contract {ID}" in _plain(result.output)  # the id as the project has it
+    # the id as the project has it, and the project where it was given
+    assert f'`contexer {command} --contract {ID} --dir {project}`' in _plain(result.output)
     assert _files(project) == before
 
 
@@ -91,3 +92,8 @@ def test_a_goal_that_is_not_exactly_an_id_is_a_goal(project: Path, monkeypatch: 
 def test_a_project_with_no_contracts_has_no_ids(tmp_path: Path) -> None:
     assert ContractStore(tmp_path).id_of(ID) is None
     assert not (tmp_path / ".contexer").exists()
+
+
+def test_the_project_folder_is_kept_in_the_command_only_when_it_was_given(tmp_path: Path) -> None:
+    assert "`contexer run --contract a`" in gate_cli.id_for_a_goal("run", "a", Path("."))[1]
+    assert '`contexer run --contract a --dir "my app"`' in gate_cli.id_for_a_goal("run", "a", Path("my app"))[1]

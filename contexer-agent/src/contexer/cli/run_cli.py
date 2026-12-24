@@ -216,7 +216,7 @@ def run(
         )
     named = ContractStore(project_dir).id_of(goal) if goal else None
     if named:  # an id read as a goal drafts, and builds, something else (#339)
-        refuse(*id_for_a_goal("run", named))
+        refuse(*id_for_a_goal("run", named, project_dir))
     try:
         one_engine(engine)
     except typer.BadParameter as exc:

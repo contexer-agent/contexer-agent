@@ -166,7 +166,7 @@ def verify(
         raise typer.BadParameter("give a GOAL, --contract ID, or --all")
     named = ContractStore(project_dir).id_of(goal) if goal else None
     if named:  # before a model is called or a file is written: it used to draft another contract (#339)
-        term.error(Console(stderr=json_output), "Not started", *id_for_a_goal("verify", named), 2)
+        term.error(Console(stderr=json_output), "Not started", *id_for_a_goal("verify", named, project_dir), 2)
         raise typer.Exit(code=2)
     if judged not in (None, "advisory", "block"):
         raise typer.BadParameter("--judged must be 'advisory' or 'block'")
@@ -200,11 +200,13 @@ def verify(
     _finish(result, console, json_output, open_report)
 
 
-def id_for_a_goal(command: str, contract_id: str) -> tuple[str, str]:
-    """Why ``contexer <command> ID`` does not start, and the command that was meant."""
+def id_for_a_goal(command: str, contract_id: str, project_dir: Path) -> tuple[str, str]:
+    """Why ``contexer <command> ID`` does not start, and the command that was meant, for the project that was named."""
+    folder = f'"{project_dir}"' if " " in str(project_dir) else str(project_dir)
+    where = f" --dir {folder}" if project_dir != Path(".") else ""
     return (
         f"'{contract_id}' is the id of a contract of this project, and `contexer {command}` reads what stands there as a goal",
-        f"`contexer {command} --contract {contract_id}` uses that contract. To draft checks for a goal, say it in a sentence.",
+        f"`contexer {command} --contract {contract_id}{where}` uses that contract. To draft checks for a goal, say it in a sentence.",
     )
 
 
