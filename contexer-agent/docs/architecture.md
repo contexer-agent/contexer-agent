@@ -2031,16 +2031,16 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
 Refs per run: `<run>/0` (baseline), `<run>/<n>` (attempts), `<run>/stopped`,
 `<run>/undo` (before a `contexer restore`), `<run>/before-resume`.
 
-A snapshot holds no part of a local database: not `app.db`, and not the
-`-wal`, `-shm` or `-journal` beside it. An older `-wal` put back beside a
-newer database hides every row written since, and on Windows a restore fails
-on one the app has open (#373). `checkpoint/outside.py` compares a database by
-what SQLite reads from it, the main file with the newest committed copy of
-each page in the `-wal` over it: a commit changes only the `-wal` while the
-app has the database open, and a reader that closes last changes the main
-file. A run writes down what its databases held as each coding turn began and
-ended (`databases.jsonl`), and `contexer restore` names those the turns
-changed since the snapshot.
+No snapshot holds a local database. `checkpoint/outside.py` compares one by
+what it holds (`checkpoint/sqlitefile.py`, #373): in WAL mode a commit changes
+only the `-wal` while the app has the database open, and a reader that closes
+last changes the main file. A database with a log beside it is copied to a
+temporary folder, SQLite opens and closes the copy, and the digest is of the
+main file that leaves, without the header fields that opening changes. What
+cannot be read so is compared by size and time. A run writes down what its
+databases were as each coding turn began and ended
+(`checkpoint/databases.py`), and `contexer restore` names those that changed
+during the turns since the snapshot.
 
 ### Pruning (`contexer runs prune`, `cli/runs_cli.py: prune`)
 
@@ -3133,6 +3133,8 @@ provider's own variable (`OPENROUTER_MODEL`, `OPENAI_MODEL`,
   it, whichever file is saved first (`home_dir`); on Windows the mode bits do nothing and the folder's access rules apply).
   `runs/<project hash>/<run id>.json` is each unfinished run's record of what a person approved and of the
   files that define done, which a resume checks the run folder against (`contract/runrecord.py`, §9 Resuming).
+  `databases/<project hash>/<run id>.jsonl` is what the local databases were as each coding turn of a run began
+  and ended, which `contexer restore` compares with; `contexer runs prune` removes it with the run (`checkpoint/databases.py`).
 - Both files are read with a byte-order mark allowed (Windows PowerShell 5.1
   writes one). A file that cannot be read gives no settings and every command
   still starts. `save_credential` writes `credentials.toml` whole from what it
@@ -3167,8 +3169,6 @@ checks/<contract>/     per-check screenshots (and traces when kept)
 attempt-<n>/           contexer run: the same, per attempt (plus run-result.json, and prompt.md:
                        what the coding agent was sent, secrets masked; it can quote the app's pages)
 checkpoint.sqlite      contexer run: the state after every node; what --resume reads
-databases.jsonl        contexer run: a digest of each local database as every coding turn began and ended;
-                       what `contexer restore` compares with
 turn.json              contexer run: the coding turn under way (attempt, adapter, the agent's session id),
                        written when the agent says its session and removed when the turn ends; left by a
                        stop or a kill, and then a resume reads it once and removes it

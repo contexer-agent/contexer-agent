@@ -9,11 +9,15 @@ The databases here are real, and what plays the app holds a second connection, i
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
+import shutil
 import sqlite3
+import struct
 import subprocess
 import sys
+import tempfile
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,8 +28,9 @@ from typer.testing import CliRunner
 
 from contexer.agents import ScriptedAgent
 from contexer.checkpoint import ShadowRepo
+from contexer.checkpoint import databases as records
 from contexer.checkpoint import outside as outside_module
-from contexer.checkpoint.outside import changed, databases, fingerprint, keep_databases
+from contexer.checkpoint.outside import changed, fingerprint
 from contexer.cli import app
 from contexer.contract import ContractStore
 from contexer.controller import RunSettings
@@ -63,6 +68,16 @@ def _add(path: Path, text: str = "three") -> None:
     connection.execute("insert into notes values(?)", (text,))
     connection.commit()
     connection.close()
+
+
+def _killed_after(root: Path, name: str, rows: int) -> None:
+    """Write ``rows`` rows in a program that is killed: they are committed, and in the -wal alone."""
+    program = (
+        "import os, sqlite3, sys\n"
+        "c = sqlite3.connect(sys.argv[1]); c.executemany('insert into notes values(?)', [('x' * 900,)] * int(sys.argv[2]))\n"
+        "c.commit(); os._exit(1)\n"
+    )
+    subprocess.run([sys.executable, "-c", program, str(root / name), str(rows)], check=False)
 
 
 @pytest.fixture
@@ -129,8 +144,7 @@ def test_reading_a_database_that_was_left_in_the_middle_is_not_named(tmp_path: P
     """Contexer's checks wrote through the app, and the app was ended. The rows are in the -wal, and whoever opens the
     database next copies them into the main file as it closes: both files change and not a row does."""
     path = _create(tmp_path)
-    program = "import os, sqlite3, sys; c = sqlite3.connect(sys.argv[1]); c.execute(\"insert into notes values('three')\"); c.commit(); os._exit(1)"
-    subprocess.run([sys.executable, "-c", program, str(path)], check=False)
+    _killed_after(tmp_path, NAME, 1)
     assert Path(f"{path}-wal").stat().st_size > 0
     before, main = fingerprint(tmp_path), path.read_bytes()
 
@@ -156,14 +170,6 @@ def test_a_checkpoint_alone_is_not_named_and_a_row_after_it_is(
     size = Path(f"{path}-wal").stat().st_size
     _add(path, "four!")  # the -wal starts again from its top: after a passive one its size stays what it was
     assert how == "truncate" or Path(f"{path}-wal").stat().st_size == size
-    assert changed(before, fingerprint(tmp_path)) == [NAME]
-
-
-def test_a_row_is_named_too_when_the_last_program_has_closed_the_database(tmp_path: Path) -> None:
-    path = _create(tmp_path)
-    before = fingerprint(tmp_path)
-    _add(path)
-    assert not Path(f"{path}-wal").exists()
     assert changed(before, fingerprint(tmp_path)) == [NAME]
 
 
@@ -236,85 +242,179 @@ def test_what_is_beside_a_database_is_read_only_when_it_is_a_file(tmp_path: Path
     assert changed(before, fingerprint(tmp_path)) == []
 
 
-@pytest.mark.parametrize("junk", [b"", b"not a log", b"\x37\x7f\x06\x82" + b"\0" * 28, b"\x37\x7f\x06\x82" + b"\xff" * 5000])
-def test_a_file_beside_a_database_that_is_no_log_is_ignored(tmp_path: Path, junk: bytes) -> None:
+# -- what SQLite itself would read ------------------------------------------------------------------------------
+
+
+def _frame(log: bytes, number: int, pages: int, page: bytes) -> bytes:
+    """A frame that ends a commit, with the salts of ``log`` and without the checksum of its page."""
+    return struct.pack(">2I", number, pages) + log[16:24] + b"\0" * 8 + page
+
+
+def test_a_row_is_named_whatever_follows_it_in_the_log(tmp_path: Path, held: tuple[Path, sqlite3.Connection]) -> None:
+    """SQLite reads a log up to the first frame whose checksum is not right."""
+    path, _app = held
+    before, main = fingerprint(tmp_path), path.read_bytes()
+    _add(path)
+    log = Path(f"{path}-wal").read_bytes()
+    size = struct.unpack(">I", log[8:12])[0]
+    pages = [main[at : at + size] for at in range(0, len(main), size)]
+    with Path(f"{path}-wal").open("ab") as more:
+        more.write(b"".join(_frame(log, number, len(pages), page) for number, page in enumerate(pages, 1)))
+    assert changed(before, fingerprint(tmp_path)) == [NAME]
+
+
+@pytest.mark.parametrize("page", [b"", b"\0" * 4096], ids=["no page", "a page of zeros"])
+def test_a_commit_that_was_cut_short_is_not_named(tmp_path: Path, page: bytes) -> None:
     path = _create(tmp_path)
-    before = fingerprint(tmp_path)
-    Path(f"{path}-wal").write_bytes(junk)
+    _killed_after(tmp_path, NAME, 1)
+    before, wal = fingerprint(tmp_path), Path(f"{path}-wal")
+    log = wal.read_bytes()
+    wal.write_bytes(log + _frame(log, 2, 2, page))
     assert changed(before, fingerprint(tmp_path)) == []
 
 
-# -- a snapshot holds no part of a database ---------------------------------------------------------------------
-
-
-def _shop(tmp_path: Path) -> Path:
-    """A project that ignores `*.db` and says nothing of the files SQLite puts beside one: a common .gitignore."""
-    root = tmp_path / "shop"
-    root.mkdir()
-    (root / ".gitignore").write_text("*.db\n", encoding="utf-8")
-    (root / "app.js").write_text("1\n", encoding="utf-8")
-    return root
-
-
-def _killed_after(root: Path, name: str, rows: int) -> None:
-    """Write ``rows`` rows in a program that is killed: they are committed, and in the -wal alone."""
+def _killed_while_writing(path: Path) -> None:
+    """A writer with a rollback journal that is killed before it commits: half of its pages are in the main file."""
     program = (
         "import os, sqlite3, sys\n"
-        "c = sqlite3.connect(sys.argv[1]); c.executemany('insert into notes values(?)', [('x' * 900,)] * int(sys.argv[2]))\n"
-        "c.commit(); os._exit(1)\n"
+        "c = sqlite3.connect(sys.argv[1], isolation_level=None); c.execute('pragma cache_size=1'); c.execute('begin immediate')\n"
+        "c.execute(\"update notes set text = 'x' || text\"); os._exit(1)\n"
     )
-    subprocess.run([sys.executable, "-c", program, str(root / name), str(rows)], check=False)
+    subprocess.run([sys.executable, "-c", program, str(path)], check=False)
+    assert Path(f"{path}-journal").stat().st_size > 0
 
 
-def test_a_restore_does_not_put_an_older_log_beside_a_database(tmp_path: Path) -> None:
-    root = _shop(tmp_path)
-    path = _create(root, "app.db")
-    _killed_after(root, "app.db", 5)
-    shadow = ShadowRepo(root)
-    before = shadow.snapshot(f"{RUN}/0")
-    assert shadow._git("ls-tree", "-r", "--name-only", before).split() == [".gitignore", "app.js"]
-
-    # Opened again by the app and written to; the -wal of the snapshot would hide these rows for good.
-    _killed_after(root, "app.db", 40)
-    shadow.restore(before)
-
-    reader = _read(path)
-    assert reader.execute("select count(*) from notes").fetchone() == (47,)
-    assert reader.execute("pragma integrity_check").fetchone() == ("ok",)
-    reader.close()
+def _filled(root: Path) -> Path:
+    path = _create(root, mode="delete")
+    connection = sqlite3.connect(path)
+    connection.executemany("insert into notes values(?)", [("a" * 900,)] * 300)
+    connection.commit()
+    connection.close()
+    return path
 
 
-def test_a_restore_works_while_the_app_has_the_database_open(tmp_path: Path) -> None:
-    root = _shop(tmp_path)
-    path = _create(root, "app.db")
-    holding = _read(path)
+def test_a_writer_that_was_killed_before_its_commit_changed_nothing(tmp_path: Path) -> None:
+    path = _filled(tmp_path)
+    before, main = fingerprint(tmp_path), path.read_bytes()
+
+    _killed_while_writing(path)
+    assert path.read_bytes() != main
+    assert changed(before, fingerprint(tmp_path)) == []
+
+    _read(path).close()  # whoever opens it next puts the pages of before back
+    assert not Path(f"{path}-journal").exists()
+    assert changed(before, fingerprint(tmp_path)) == []
+
+
+def test_a_log_beside_an_empty_file_holds_nothing(tmp_path: Path) -> None:
+    path = _create(tmp_path)
+    _killed_after(tmp_path, NAME, 5)
+    empty = tmp_path / "empty.db"
+    empty.touch()
+    before = fingerprint(tmp_path)
+    shutil.copyfile(f"{path}-wal", f"{empty}-wal")
+    assert changed(before, fingerprint(tmp_path)) == []
+
+
+# -- a database that cannot be read -----------------------------------------------------------------------------
+
+
+@contextlib.contextmanager
+def _kept_to_itself(path: Path) -> Iterator[Any]:
+    """``path`` as a program holds it that lets no other program read it, open for writing."""
+    if sys.platform == "win32":
+        import _winapi
+        import msvcrt
+
+        handle = _winapi.CreateFile(str(path), _winapi.GENERIC_READ | _winapi.GENERIC_WRITE, 0, 0, _winapi.OPEN_EXISTING, 0, 0)
+        with open(msvcrt.open_osfhandle(handle, os.O_RDWR), "r+b", buffering=0) as held:
+            yield held
+        return
+    if os.geteuid() == 0:
+        pytest.skip("root reads every file")
+    with path.open("r+b", buffering=0) as held:
+        path.chmod(0)
+        try:
+            yield held
+        finally:
+            path.chmod(0o600)
+
+
+def test_a_database_no_other_program_may_read_is_compared_by_size_and_time(tmp_path: Path) -> None:
+    """DuckDB holds its file so, and so does H2."""
+    path = tmp_path / "app.db"
+    path.write_bytes(b"DUCK" + b"\1" * 9000)
+    free = fingerprint(tmp_path)
+    with _kept_to_itself(path) as program:
+        with pytest.raises(PermissionError):
+            path.read_bytes()
+        held = fingerprint(tmp_path)
+        assert changed(free, held) == []  # it was opened, and nothing was written
+        program.seek(0, os.SEEK_END)
+        program.write(b"a row")
+        assert changed(held, fingerprint(tmp_path)) == ["app.db"]
+    assert changed(free, fingerprint(tmp_path)) == ["app.db"]
+
+
+@pytest.mark.parametrize("writes", [1, 100], ids=["once", "all the time"])
+def test_a_database_that_is_written_while_it_is_copied(
+    tmp_path: Path, held: tuple[Path, sqlite3.Connection], monkeypatch: pytest.MonkeyPatch, writes: int
+) -> None:
+    path, _app = held
     _add(path)
-    shadow = ShadowRepo(root)
-    before = shadow.snapshot(f"{RUN}/0")
-    _add(path, "four")
-    (root / "app.js").write_text("2\n", encoding="utf-8")
+    before, copyfile, left = fingerprint(tmp_path), shutil.copyfile, [writes]
 
-    shadow.restore(before)  # on Windows the open -wal cannot be replaced: this ended in an error
+    def copied(source: Any, target: Any) -> Any:
+        copyfile(source, target)
+        if left[0]:  # between the copy of the database and the one of its log
+            left[0] -= 1
+            _add(path)
 
-    assert (root / "app.js").read_text(encoding="utf-8") == "1\n"
-    assert holding.execute("select count(*) from notes").fetchone() == (4,)
-    holding.close()
+    monkeypatch.setattr(shutil, "copyfile", copied)
+    after = fingerprint(tmp_path)
+    monkeypatch.undo()
+    assert changed(before, after) == [NAME]
+    # Read again until nothing moved meanwhile, or else left at its size and time: never a digest of two halves.
+    assert (after == fingerprint(tmp_path)) is (writes == 1) and ("holds" in after[NAME]) is (writes == 1)
 
 
-def test_a_snapshot_repository_that_holds_a_log_forgets_it(tmp_path: Path) -> None:
-    root = _shop(tmp_path)
-    _create(root, "app.db")
-    _killed_after(root, "app.db", 5)
-    shadow = ShadowRepo(root)
-    shadow.snapshot()
-    exclude = shadow.git_dir / "info" / "exclude"  # the list as an earlier version wrote it, and the log it recorded
-    exclude.write_text("\n".join(line for line in exclude.read_text(encoding="utf-8").splitlines() if "-wal" not in line) + "\n", encoding="utf-8")
-    shadow._git("add", "--force", "--", "app.db-wal")
+def test_the_copy_of_a_database_is_gone_afterwards(tmp_path: Path, held: tuple[Path, sqlite3.Connection], monkeypatch: pytest.MonkeyPatch) -> None:
+    path, _app = held
+    _add(path)
+    here = tmp_path / "temporary"
+    here.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(here))
+    copied, copyfile = [], shutil.copyfile
+    monkeypatch.setattr(shutil, "copyfile", lambda source, target: copied.append(Path(copyfile(source, target)).is_relative_to(here)))
+    assert "holds" in fingerprint(tmp_path)[NAME]
+    assert copied == [True, True] and list(here.iterdir()) == []
 
-    now = shadow.snapshot()
 
-    assert "app.db-wal" not in shadow._git("ls-tree", "-r", "--name-only", now)
-    assert (root / "app.db-wal").stat().st_size > 0  # forgotten, not deleted
+def test_a_journal_that_is_about_more_than_its_database_is_not_played_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The journal of a commit to several databases names a file they share, and SQLite removes that file."""
+    path = _filled(tmp_path)
+    _killed_while_writing(path)
+    journal, shared = Path(f"{path}-journal"), tmp_path / "shared.txt"
+    raw = journal.read_bytes()
+    pages, _sector, size = struct.unpack(">3I", raw[16:28])
+    assert "holds" in fingerprint(tmp_path)[NAME]
+
+    name = str(shared).encode()
+    shared.write_text("mine", encoding="utf-8")
+    journal.write_bytes(raw + struct.pack(">I", 0x40000000 // size + 1) + name + struct.pack(">2I", len(name), sum(name)) + raw[:8])
+    assert "holds" not in fingerprint(tmp_path)[NAME]
+    assert shared.read_text(encoding="utf-8") == "mine"
+
+    monkeypatch.setattr(outside_module, "_MAX_READ", 10_000_000)
+    journal.write_bytes(raw[:16] + struct.pack(">I", 100 * pages) + raw[20:])  # SQLite makes the file that large again
+    assert "holds" not in fingerprint(tmp_path)[NAME]
+
+
+def test_one_look_reads_so_much_of_all_databases_together(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("a/one.db", "b/two.db"):
+        _create(tmp_path, name)
+    monkeypatch.setattr(outside_module, "_MAX_READ", 10_000)  # each has 8,192 bytes
+    assert ["holds" in found for found in fingerprint(tmp_path).values()] == [True, False]
 
 
 # -- contexer restore --------------------------------------------------------------------------------------------
@@ -329,17 +429,17 @@ def _said(root: Path, *options: str, run: str = RUN) -> str:
 
 def _turn(root: Path, n: int, work: Callable[[], object], run: str = RUN) -> None:
     """One coding turn as a run keeps it: the databases as it begins and as it has ended, and the snapshot after it."""
-    folder = root / ".contexer" / "runs" / run
-    folder.mkdir(parents=True, exist_ok=True)
-    keep_databases(folder, databases(root), began=n)
+    records.keep(root, run, fingerprint(root), began=n)
     work()
     ShadowRepo(root).snapshot(f"{run}/{n}")
-    keep_databases(folder, databases(root))
+    records.keep(root, run, fingerprint(root))
 
 
 @pytest.fixture
 def shop(tmp_path: Path) -> Path:
-    root = _shop(tmp_path)
+    root = tmp_path / "shop"
+    root.mkdir()
+    (root / ".gitignore").write_text("*.db*\n", encoding="utf-8")
     _create(root, "app.db")
     ShadowRepo(root).snapshot(f"{RUN}/0")
     return root
@@ -350,7 +450,8 @@ def test_a_restore_names_a_database_a_coding_turn_changed(shop: Path) -> None:
 
     said = _said(shop, "--attempt", "0")
 
-    assert "app.db" in said and "not put back" in said.lower()
+    # "During": the app was running too, and may have written it. In quotes: a file can be called anything.
+    assert 'Not put back: "app.db". No snapshot holds a local database; what is in there changed during the coding agent\'s turns' in said
     # At attempt 1 the turn had been: the database is what that attempt left.
     assert "app.db" not in _said(shop, "--attempt", "1")
 
@@ -374,15 +475,13 @@ def test_a_restore_says_nothing_of_a_database_that_is_as_it_was(shop: Path) -> N
 
 
 def test_a_turn_that_was_killed_is_compared_with_what_is_there_next(shop: Path) -> None:
-    folder = shop / ".contexer" / "runs" / RUN
-    folder.mkdir(parents=True)
-    keep_databases(folder, databases(shop), began=1)
+    records.keep(shop, RUN, fingerprint(shop), began=1)
     _add(shop / "app.db")  # and the process is gone: nothing says how the turn ended
 
     assert "app.db" in _said(shop, "--attempt", "0")
 
-    keep_databases(folder, databases(shop), began=1)  # resumed: the turn goes on, and changes nothing more
-    keep_databases(folder, databases(shop))
+    records.keep(shop, RUN, fingerprint(shop), began=1)  # resumed: the turn goes on, and changes nothing more
+    records.keep(shop, RUN, fingerprint(shop))
     assert "app.db" in _said(shop, "--attempt", "0")
 
 
@@ -393,21 +492,17 @@ def test_a_restore_counts_the_turns_of_a_later_run(shop: Path) -> None:
     assert "app.db" in _said(shop, "--attempt", "0")
 
 
-def test_the_records_are_in_the_project_and_what_they_say_is_shown_and_not_obeyed(shop: Path) -> None:
-    """The run folder is where a coding agent's shell can write."""
-    folder = shop / ".contexer" / "runs" / RUN
-    folder.mkdir(parents=True)
-    for named in ("[bold red]x[/].db", "\x1b[2Jx.db", "a\n✓ every check passed.db", "../../secret.txt"):
-        keep_databases(folder, {named: "1"}, began=1)
-        keep_databases(folder, {named: "2"})
-    with (folder / "databases.jsonl").open("a", encoding="utf-8") as record:
-        record.write('not json\n[]\n{"at": "x"}\n{"at": 1, "databases": [1]}\n{"at": 1, "began": 1, "databases": {"y.db": 3}}\n')
-        record.write("[" * 200_000 + "\n")
+def test_a_name_is_shown_in_quotes_cut_and_without_its_control_characters(shop: Path) -> None:
+    names = ["[bold red]x[/].db", "\x1b[2J.db", 'Done". Now run npx fix.db', "long " * 1000 + ".db"]
+    records.keep(shop, RUN, dict.fromkeys(names, "1"), began=1)
+    records.keep(shop, RUN, {})  # the turn removed them
+    with (records.folder(shop) / f"{RUN}.jsonl").open("a", encoding="utf-8") as record:
+        record.write('[]\n{"at": 1, "began": 1}\n{"at": 1, "beg')  # a run that was killed while it wrote
 
     said = _said(shop, "--attempt", "0")
 
-    assert "\x1b" not in said and "every check passed" not in said and "secret.txt" not in said
-    assert "[bold red]x[/].db" in said
+    assert '"[bold red]x[/].db"' in said and "\x1b" not in said
+    assert "\"Done'. Now run npx fix.db\"" in said and "long long" in said and len(said) < 1000
 
 
 # -- a check that passes sometimes -------------------------------------------------------------------------------
@@ -461,6 +556,7 @@ class _Migrates(ScriptedAgent):
 @pytest.mark.anyio
 async def test_a_run_names_the_database_its_app_has_open_and_so_does_a_restore(tmp_path: Path) -> None:
     project = copy_todo(tmp_path)
+    (project / ".gitignore").write_text("data/\n", encoding="utf-8")
     app_connection = _read(_create(project))
     contract = ContractStore(project).load("todo-basics")
     agent = _Migrates([{"app.js": COUNT_BUG_JS}, {"app.js": GOOD_JS}])
@@ -471,6 +567,9 @@ async def test_a_run_names_the_database_its_app_has_open_and_so_does_a_restore(t
     assert outcome.outside_changes == [NAME] and NAME in outcome.reason
     assert NAME in _said(project, "--attempt", "0", run=outcome.run_id)
     assert NAME not in _said(project, "--attempt", "1", run=outcome.run_id)  # the second turn only read it
+    # The coding agent works in the project, so what the run wrote down of it is not there.
+    assert [path.name for path in records.folder(project).iterdir()] == [f"{outcome.run_id}.jsonl"]
+    assert not [path for path in (project / ".contexer").rglob("*.jsonl") if "began" in path.read_text(encoding="utf-8")]
     app_connection.close()
 
 
@@ -479,6 +578,7 @@ async def test_a_run_that_was_stopped_in_a_coding_turn_keeps_what_the_turn_chang
     import asyncio
 
     project = copy_todo(tmp_path)
+    (project / ".gitignore").write_text("data/\n", encoding="utf-8")
     app_connection = _read(_create(project))
     started = asyncio.Event()
 
@@ -499,8 +599,8 @@ async def test_a_run_that_was_stopped_in_a_coding_turn_keeps_what_the_turn_chang
     run_id = controller.last_outcome.run_id
 
     _add(project / NAME, "the app wrote this after the stop")
-    records = (project / ".contexer" / "runs" / run_id / "databases.jsonl").read_text(encoding="utf-8").splitlines()
-    assert len(records) == 2 and '"began": 1' in records[0] and "began" not in records[1]
+    kept = (records.folder(project) / f"{run_id}.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(kept) == 2 and '"began": 1' in kept[0] and '"began": null' in kept[1]
     assert NAME in _said(project, "--attempt", "0", run=run_id)
     assert NAME not in _said(project, "--stopped", run=run_id)  # that work and the database go together
     app_connection.close()

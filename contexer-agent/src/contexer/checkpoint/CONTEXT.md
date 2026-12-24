@@ -9,7 +9,9 @@ Group: Records (`docs/decisions/0004-where-code-lives.md`).
 | --- | --- |
 | `shadow.py` | `ShadowRepo`: snapshots in a private git repository at `.contexer/shadow.git`; `left_out`, `ignored_by_git`, `cut_diff` |
 | `lock.py` | `run_lock`, `RunLocked`: one run at a time in a project |
-| `outside.py` | `fingerprint`, `changed`, `outside_line`: what the app loads that no snapshot holds, around each turn; `keep_databases`, `changed_since`: the local databases the turns changed since a snapshot |
+| `outside.py` | `fingerprint`, `changed`, `is_database`, `outside_line`: what the app loads that no snapshot holds, around each turn |
+| `sqlitefile.py` | `look`, `same`: what a local database holds, as SQLite reads it, for `outside.py` |
+| `databases.py` | `keep`, `changed_since`: the databases that changed during coding turns, in `~/.contexer/databases/` |
 
 ## Inputs
 
@@ -23,7 +25,7 @@ Group: Records (`docs/decisions/0004-where-code-lives.md`).
 - `appserver/reset.py`, `verification/uploads.py` and `workflow/` import `left_out`, `ignored_by_git` and `TOOL_LEFTOVERS`.
 - The cut diff is what the hand-over, the reviewer and the changed-files list read; the agent's own log is not.
 - `graph/nodes.py` fingerprints with `outside.py` before and after each coding turn (#227) and keeps the databases
-  in the run's `databases.jsonl`; `contexer restore` names those that changed (#373).
+  of it; `contexer restore` names those that changed since a snapshot (#373).
 
 ## Rules
 
@@ -35,8 +37,8 @@ Group: Records (`docs/decisions/0004-where-code-lives.md`).
   removed. No filter driver runs, whatever an attributes file says, and git gets no repository token.
 - Secret files (`.env`, `.env.local`, `.dev.vars`), databases and the agent tools' leftover folders never reach a
   snapshot, a diff, a prompt or a pull request.
-- A database is its file and its `-wal`: compared by what SQLite reads from both, never by size and time, and no
-  part of it is in a snapshot. An older `-wal` put back takes rows out of the database (#373).
+- A database is compared by what SQLite finds in a copy of it. Size and time change when it is only read, and need
+  not when it is written. Nothing here opens or writes the project's own database (#373).
 - A home folder or a drive root is refused as a work tree.
 - The lock names the holder by process id and start time. A dead holder's lock is taken over; of two runs that
   start together exactly one gets it. Do not weaken it: a second run's revert would wipe the first one's work.

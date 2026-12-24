@@ -26,9 +26,8 @@ from rich.pager import Pager, SystemPager
 from rich.table import Table
 from rich.text import Text
 
-from contexer.checkpoint import ShadowRepo, SnapshotError
+from contexer.checkpoint import ShadowRepo, SnapshotError, databases
 from contexer.checkpoint.lock import RunLocked, run_lock
-from contexer.checkpoint.outside import changed_since, some
 from contexer.cli import measure_cli as _measure
 from contexer.cli import term
 from contexer.cli.term import escape
@@ -698,6 +697,7 @@ def _prune(console: Console, project: Path, root: Path, keep: int, include_unfin
             _remove_tree(path)
             shadow.drop_run(path.name)  # only once the folder is gone: a run that is still listed keeps its snapshots
             runrecord.forget(project, path.name)  # what a resume of it was checked against (#225): nothing resumes it now
+            databases.forget(project, path.name)
         except (OSError, SnapshotError) as exc:
             failed += 1
             term.note(console, "fail", f"[red]Could not remove {path.name}:[/] {escape(str(exc))}")
@@ -844,11 +844,7 @@ def restore(
     shadow.snapshot(f"{run_id}/undo", "before a restore")  # so the restore itself can be undone
     shadow.restore(commit)
     console.print(f"[green]✓[/] Files restored to {escape(run_id)} {escape(name)}. Undo: `contexer restore {escape(run_id)} --undo`")
-    left = changed_since(project, project / CONTEXER_DIR / RUNS_DIR, run_id, attempt, shadow.taken_at(commit))
+    left = databases.changed_since(project, run_id, attempt, shadow.taken_at(commit))
     if left:
-        term.note(
-            console,
-            "warn",
-            f"Not put back: {escape(some(left))}. No snapshot holds a local database, and the coding agent's turns changed "
-            "what is in there since then.",
-        )
+        said = "No snapshot holds a local database; what is in there changed during the coding agent's turns since then."
+        term.note(console, "warn", f"Not put back: {escape(databases.named(left))}. {said}")
