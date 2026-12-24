@@ -778,7 +778,11 @@ always stopped on exit.
 - `appserver/installs.py: made` writes a note before an install:
   `~/.contexer/installs/<project hash>`, never a file in the project, with the
   time and the process that installs (id and start time, as the run lock has).
-  While that process runs, another Contexer waits. The note goes when the
+  While that process runs, another Contexer waits. An install that failed, ran
+  into its limit or was stopped leaves the time alone: that process is
+  Contexer's own, and may live on for hours (`contexer mcp`). Nobody waits for
+  a note older than an install may run (`installs._LONGEST`), either: the disk
+  may have been full when the install ended. The note goes when the
   install worked, when it failed over a folder that was whole, or when a file
   the package manager writes last (`node_modules/.package-lock.json`, pnpm's
   `.modules.yaml`, Yarn's `.yarn-integrity` or `.yarn-state.yml`) is newer than

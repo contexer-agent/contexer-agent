@@ -3,8 +3,10 @@
 A package manager writes into ``node_modules`` from its first second, and a start installs only when that folder is
 missing. So whatever ended an install half way (Ctrl+C, its time limit, a kill, a power cut, a registry that said no)
 left a folder the next run took for a complete one. An install is noted before it starts, with the process that makes
-it. The note ends when the install worked, and when a package manager wrote since that the packages are in place: this
-one, before a ``prepare`` script that never works, or the person's own, perhaps because Contexer's hangs here.
+it: another Contexer waits for that. When it ends badly the note stays without a process, as nothing runs any more and
+the one that made it may live on for hours (``contexer mcp``). The note ends when the install worked, and when a
+package manager wrote since that the packages are in place: this one, before a ``prepare`` script that never works, or
+the person's own, perhaps because Contexer's hangs here.
 
 The note is a small file in Contexer's per-user folder (``CONTEXER_HOME``) and never in the project, where it could
 be committed. One that cannot be written changes nothing: the start then goes by the folder alone.
@@ -28,21 +30,27 @@ INSTALLS_DIR = "installs"
 # What npm, pnpm and Yarn (1, and later) write into `node_modules` once the packages are in place. Bun writes nothing:
 # after an install by hand there, Contexer makes one more.
 _FINISHED = (".package-lock.json", ".modules.yaml", ".yarn-integrity", ".yarn-state.yml")
+# Seconds after which a noted install does not run any more, whatever the note says: more than its limit (devserver.py).
+_LONGEST = 1000
 
 
 def made(project: Path, install: Callable[[], subprocess.CompletedProcess[bytes]]) -> subprocess.CompletedProcess[bytes]:
-    """Run ``install`` with a note that it runs. Whatever cuts it off leaves the note as it is."""
+    """Run ``install`` with a note that it runs. One that does not work, or is cut off, leaves a note that it did not finish."""
     before = _read(project) if unfinished(project) else None
     whole = before is None and has_packages(project)
-    _write(project, {**this_process(), "at": time.time_ns()})
+    cut_off: dict[str, Any] = {"at": time.time_ns()}
+    after: dict[str, Any] | None = cut_off
     try:
+        _write(project, {**this_process(), **cut_off})
         ended = install()
+        if ended.returncode == 0 or whole:  # over a whole folder: one that is refused (`npm ci` and an old lockfile) changed nothing
+            after = None
+        return ended
     except OSError:  # the package manager could not be started: nothing was written
-        _write(project, before)
+        after = {"at": before["at"]} if before is not None else None
         raise
-    if ended.returncode == 0 or whole:  # over a whole folder: one that is refused (`npm ci` and an old lockfile) changed nothing
-        _write(project, None)
-    return ended
+    finally:  # its limit and Ctrl+C too: nobody may wait for an install that is over
+        _write(project, after)
 
 
 def has_packages(project: Path) -> bool:
@@ -81,7 +89,8 @@ def linked_to(project: Path) -> Path | None:
 
 
 def _runs_elsewhere(note: dict[str, Any]) -> bool:
-    return note.get("pid") not in (None, os.getpid()) and still_running(note)
+    young = time.time_ns() - note["at"] < _LONGEST * 10**9
+    return note.get("pid") not in (None, os.getpid()) and young and still_running(note)
 
 
 def _note(project: Path) -> Path:

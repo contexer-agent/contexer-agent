@@ -346,7 +346,8 @@ before you approve (#350, #351, #371). That is the work for the next version.
 - **An install that did not finish is made again at the next start (#360).** That is one ended by Ctrl+C, its time
   limit, a kill or a power cut, and one that failed half way. Before, the half-filled `node_modules` was taken for
   a complete one. It is made again until one works, or until you install by hand (with Bun, once more after that).
-  An empty `node_modules` counts as missing. A second Contexer in the same project waits for an install that runs.
+  An empty `node_modules` counts as missing. A second Contexer in the same project waits for an install that runs,
+  and not for one that ended badly while its own Contexer lives on (`contexer mcp`, a long run).
   Ctrl+C ends a running install. When `node_modules` is a link to another folder, a first start installs nothing
   through it and says so: `npm ci` would empty that folder.
 - **An app that first starts after a coding turn has the packages of that turn installed,** and a resumed run makes

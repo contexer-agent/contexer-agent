@@ -375,6 +375,62 @@ def test_a_restart_waits_for_it_too(clone: Path) -> None:
         assert "Another Contexer" in said[0] and other.wait(10) == 0 and _installs(clone) == 1
 
 
+# A Contexer that goes on after its install: `contexer mcp` for as long as the editor is open, or a long run.
+LIVES_ON = """
+import pathlib, subprocess, sys, time
+from contexer.appserver import installs
+project = pathlib.Path(sys.argv[1])
+def install():
+    (project / "node_modules" / "a").mkdir(parents=True)
+    if sys.argv[2] == "at the limit":
+        raise subprocess.TimeoutExpired("npm install", 900)
+    if sys.argv[2] == "stopped":
+        raise KeyboardInterrupt
+    return subprocess.CompletedProcess([], 1, b"")
+try:
+    installs.made(project, install)
+except BaseException:
+    pass
+print("over", flush=True)
+time.sleep(60)
+"""
+
+
+@pytest.mark.parametrize("ended", ["with an error", "at the limit", "stopped"])
+def test_an_install_that_is_over_is_not_waited_for_while_its_contexer_lives_on(clone: Path, ended: str) -> None:
+    """The note named the process that made the install, and not npm: another Contexer waited until that process was gone."""
+    _app_needs_its_package(clone)
+    other = subprocess.Popen([sys.executable, "-c", LIVES_ON, str(clone), ended], stdout=subprocess.PIPE)
+    try:
+        assert other.stdout is not None and other.stdout.readline().strip() == b"over"
+        assert not installs.being_made(clone)  # else the next line waits for a minute
+        said = _opened(clone)
+        assert other.poll() is None
+    finally:
+        other.kill()
+        other.wait(10)
+    assert said[0] == "Installing dependencies (`npm install`): the last install here did not finish" and _installs(clone) == 1
+
+
+def test_a_note_older_than_any_install_may_run_is_not_waited_for(clone: Path) -> None:
+    """It could not be written again when the install ended (the disk was full), and the Contexer that made it lives on."""
+    from contexer.checkpoint.lock import _started
+
+    _app_needs_its_package(clone)
+    other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        note = {"pid": other.pid, "started": _started(other.pid)}
+        installs._write(clone, {**note, "at": time.time_ns() - 60 * 10**9})
+        assert installs.being_made(clone)
+        installs._write(clone, {**note, "at": time.time_ns() - 1200 * 10**9})
+        assert not installs.being_made(clone)
+        _opened(clone)
+    finally:
+        other.kill()
+        other.wait(10)
+    assert _installs(clone) == 1
+
+
 def _killed_in_an_install(clone: Path) -> None:
     other = _another_contexer(clone, 60)
     other.kill()
