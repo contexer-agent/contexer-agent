@@ -104,10 +104,8 @@ _FIRST_PAGE_POLL = 0.2
 _SILENT = 0.5
 # An answer that takes longer than this is one a dev server is compiling, not one of a page that polls.
 _SLOW_ANSWER = 2.0
-# A page that stays the same this long after its last request has given its answer to the sign-in (`_Answer`).
+# Code or a slow answer that came this lately may still lead to the page the sign-in ends on.
 _STEADY = 5.0
-# What a person sees change: the address, the text, an element more or less.
-_STATE_SCRIPT = "() => location.href + ' ' + document.querySelectorAll('*').length + ' ' + (document.body ? document.body.innerText : '')"
 # Whether a page shows anything yet: a text, or something a person could see or use.
 _SHOWS_SCRIPT = """
 () => {
@@ -975,7 +973,6 @@ class CheckRunner:
                 except Exception:  # noqa: BLE001 - a page that never goes quiet (a poller) is not an error: the wait ends
                     pass
 
-            stepped = started  # when the last step was begun
             baselines: dict[int, str | None] = {}
             for i, exp in enumerate(check.expect):
                 if exp.changed is not None and exp.kind in _COMPARATOR_KINDS:
@@ -996,7 +993,6 @@ class CheckRunner:
                     self.cold = False  # nothing waits for a page after the step any more, so the step does
                 elif under_way is not None and step.target is not None:
                     await _first_page(page, step.target, left, under_way)
-                stepped = time.monotonic()
                 try:
                     await self._perform(page, step, url)
                     opened, acted = (step.value or "", False) if step.action == "goto" else (opened, True)
@@ -1045,10 +1041,14 @@ class CheckRunner:
             # Behavioural expectations first (they poll); error accounting last
             # so exceptions thrown asynchronously by the interaction are counted.
             outcomes: dict[int, ExpectationOutcome] = {}
-            answer_to = _Answer(page, under_way, started + first_load, stepped) if under_way is not None else None
+
+            def coming() -> bool:
+                # Seen on a Next.js app: its sign-in route and the page after it are compiled once the form is sent.
+                return under_way is not None and time.monotonic() - started < first_load and under_way.compiling(_STEADY)
+
             for i, exp in enumerate(check.expect):
                 if exp.kind != "no_errors":
-                    outcomes[i] = await self._evaluate(page, exp, baselines.get(i), answer_to)
+                    outcomes[i] = await self._evaluate(page, exp, baselines.get(i), coming)
             if any(exp.kind == "no_errors" for exp in check.expect):
                 await self._wait_for_quiet(page)
             for i, exp in enumerate(check.expect):
@@ -1155,15 +1155,13 @@ class CheckRunner:
     # -- expectations ---------------------------------------------------------
 
     async def _evaluate(
-        self, page: Page, exp: Expectation, before: str | None, answer: _Answer | None = None
+        self, page: Page, exp: Expectation, before: str | None, coming: Callable[[], bool] = lambda: False
     ) -> ExpectationOutcome:
+        """``coming`` says whether what the expectation is about is still on its way when its own time is over (#337)."""
         deadline = time.monotonic() + self.expect_timeout
         while True:
             passed, actual = await self._probe(page, exp, before)
-            over = time.monotonic() >= deadline
-            if answer is not None and not passed:
-                over = await answer.given(over)
-            if passed or over:
+            if passed or (time.monotonic() >= deadline and not coming()):
                 if not passed and actual == NOT_VISIBLE and exp.target is not None:  # what the element is says why (#284)
                     why = await why_not_visible(await _found(page, exp.target), exp.target)
                     actual = f"{actual}: {why}" if why else actual
@@ -1456,7 +1454,7 @@ class _UnderWay:
     def __init__(self, page: Page) -> None:
         self._page = page
         self._began: dict[Any, float] = {}
-        self._last = self._last_code = self._asked = self._document_at = float("-inf")
+        self._last = self._last_code = self._document_at = float("-inf")
         self._document: Any = None  # the page being opened in place of this one
         page.on("request", self._begins)
         page.on("requestfinished", self._ends)
@@ -1468,7 +1466,7 @@ class _UnderWay:
         if request.resource_type == "document" and request.frame == self._page.main_frame:
             self._began.clear()  # another page: the browser does not always say that what the last one asked ended
             self._document, self._document_at = request, time.monotonic()
-        self._began[request] = self._asked = time.monotonic()
+        self._began[request] = time.monotonic()
         self._note(request, 0.0)
 
     def _ends(self, request: Any) -> None:
@@ -1483,17 +1481,14 @@ class _UnderWay:
         if request.resource_type in self._CODE or took >= _SLOW_ANSWER:
             self._last_code = self._last
 
-    def asked_since(self, moment: float) -> bool:
-        return self._asked >= moment
-
     def opening(self, since: float | None = None) -> bool:
         """Another page is on its way; with ``since``, also for a moment after it and the last one, as one may follow."""
         moment = since is not None and time.monotonic() - max(since, self._document_at) < _SILENT
         return self._document is not None or moment
 
-    def silent(self, since: float, seconds: float | None = None) -> bool:
-        """Nothing under way, and nothing for ``seconds`` (``_SILENT``) after ``since`` and the last request."""
-        return not self._began and time.monotonic() - max(since, self._last) >= (_SILENT if seconds is None else seconds)
+    def silent(self, since: float) -> bool:
+        """Nothing under way, and nothing for a moment after ``since`` and the last request."""
+        return not self._began and time.monotonic() - max(since, self._last) >= _SILENT
 
     def compiling(self, seconds: float | None = None) -> bool:
         """Code or a slow answer is on its way, or came within ``seconds`` (``_SILENT``). A page that polls has neither."""
@@ -1501,35 +1496,6 @@ class _UnderWay:
         return now - self._last_code < (_SILENT if seconds is None else seconds) or any(
             request.resource_type in self._CODE or now - began >= _SLOW_ANSWER for request, began in self._began.items()
         )
-
-
-class _Answer:
-    """When an expectation of a cold sign-in is given up: not while the answer is on its way, soon once it is there (#337).
-
-    Seen on a Next.js app: the form was sent, and its API route and the page after it were compiled for the first
-    time, longer than an expectation is retried. Past that time it is retried until ``until`` while code or a slow
-    answer is on its way. Before it, it is given up when something was requested since the last step (``since``) or
-    an alert is shown, and the page has then stood still with nothing under way for ``_STEADY``. A page that says
-    "redirecting" for longer than that after its last request is not told from a refusal.
-    """
-
-    def __init__(self, page: Page, under_way: _UnderWay, until: float, since: float) -> None:
-        self._page, self._under_way, self._until, self._since = page, under_way, until, since
-        self._state: str | None = None
-        self._changed = time.monotonic()
-
-    async def given(self, waited_out: bool) -> bool:
-        """Whether to stop waiting; ``waited_out``: the expectation had the time it has everywhere."""
-        try:
-            state: str | None = await self._page.evaluate(_STATE_SCRIPT)
-        except Exception:  # noqa: BLE001 - the next page is being opened
-            state = None
-        if state is None or state != self._state:
-            self._state, self._changed = state, time.monotonic()
-        if waited_out:
-            return time.monotonic() >= self._until or not self._under_way.compiling(_STEADY)
-        still = time.monotonic() - self._changed >= _STEADY and self._under_way.silent(self._changed, _STEADY)
-        return still and (self._under_way.asked_since(self._since) or bool(await _alert_text(self._page)))
 
 
 async def _opened(page: Page, seconds: float, under_way: _UnderWay) -> bool:

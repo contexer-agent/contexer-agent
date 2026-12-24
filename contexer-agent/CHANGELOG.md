@@ -14,8 +14,8 @@
   page or a splash after it has loaded, and the first step gave up after 3 s; a Next.js app compiles its sign-in
   route and the page after it only when the form is sent. The steps of the first try now have up to 60 s between
   them, and an `expect` of `[auth]` is retried past its 20 s, within those 60 s, while an answer is on its way.
-  The page a step opens is waited for before anything is judged on it. A page without the field, or a refused
-  password, is still reported within seconds in most apps, and the password is typed once (`docs/usage.md`).
+  The page a step opens is waited for before anything is judged on it. A page without the field is
+  still reported within seconds and a refused password after about 20 s, and the password is typed once.
 - **No credential in the address of a sign-in error (#337).** A sign-in form sent as GET puts what was typed in
   the address, escaped (`p%40ss+w0rd%21`), and the error named that address. Its query is left out, and masking
   finds a value written that way, also when it was escaped more than once.

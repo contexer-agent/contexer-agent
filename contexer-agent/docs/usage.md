@@ -548,12 +548,11 @@ What real projects ran into:
   the steps up to 60 s between them for their pages to load and show what the
   step is about, also behind a splash screen. Each `expect` has 20 s as
   always, and more, until those 60 s are over, while code or a slow answer is
-  on its way. So a sign-in that never answers can take over a minute to
-  report. A page without the field is reported within seconds. A refused
-  password is reported 5 s after the page stops changing, when the app asked
-  its server something or shows an alert (`role="alert"`), and after 20 s
-  otherwise, or on a page that polls. An app that says "redirecting" for more
-  than 5 s after its last request is taken for one that refused.
+  on its way. A page without the field is reported within seconds. A refused
+  password takes about 20 s to report, and a sign-in that never answers, or a
+  page that keeps a request open (long polling), can take over a minute.
+  A page that never finishes loading (an endless stream) fails the sign-in
+  after 60 s on a cold server.
 - **When the sign-in fails after a coding turn.** `contexer run` signs in once
   before the first turn; if that fails the run ends there, with nothing built.
   When the same steps fail after a coding turn, the sign-in is tried again

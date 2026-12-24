@@ -629,11 +629,10 @@ press does not wait for the page it opens within its own 3 s
 of the deadline, and the step fails when it does not come: the page that was
 left says nothing about the answer. Only a page load is waited for that way,
 not a `fetch`. The expectations are judged one after another, as in every
-check; `_Answer` retries one past its 20 s while code or a slow answer is on
-its way and the deadline is not over, and gives it up early when the page
-stood still for `_STEADY` (5 s) with nothing under way, and something was
-requested since the last step or an alert is shown. A later try has none of
-this. The error keeps no
+check, and each has its own 20 s; past them it is asked again while code or a
+slow answer is on its way, or came within `_STEADY` (5 s), until the deadline.
+A page that stands still is not taken for a refusal: it may wait for a
+websocket or a timer. A later try has none of this. The error keeps no
 address's query or fragment, and `redact` also finds a typed value as an
 address escapes it, once or more: a form sent as GET puts it there, and `issue
 draft` posts the error. Whatever drafts reads the app with `observe_to_draft`,
