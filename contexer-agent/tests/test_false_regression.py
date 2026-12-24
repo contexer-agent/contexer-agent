@@ -34,6 +34,8 @@ import pytest
 from rich.console import Console
 
 from contexer.agents import ScriptedAgent
+from contexer.appserver.detect import free_port
+from contexer.appserver.devserver import DevServer, DevServerError
 from contexer.checkpoint.shadow import ShadowRepo
 from contexer.cli.run_cli import _CtrlC
 from contexer.cli.runview import RunView
@@ -51,6 +53,7 @@ from contexer.observer.models import BrowserObservation
 from contexer.observer.playwright import PlaywrightObserver
 from contexer.verification.checks import CheckResult, ExpectationOutcome
 from contexer.verification.models import CriterionResult, VerificationResult
+from tests.test_outlived_service import _Docker, docker  # noqa: F401 - a fixture
 from tests.test_stale_server import (
     EARLIER,
     GREETS,
@@ -425,6 +428,37 @@ async def test_what_no_snapshot_holds_cannot_be_put_back_so_nothing_is_asked(tmp
     assert "could not be asked" in said and path.rsplit("/", 1)[0] in said
 
 
+@pytest.mark.anyio
+async def test_a_secret_file_that_was_deleted_and_put_back_is_no_reason_not_to_ask(tmp_path: Path) -> None:
+    """It is named as changed in a turn, and it is what it was: the code as it was found runs on its own `.env`."""
+    project, contracts = _app(tmp_path)
+    (project / ".gitignore").write_text(".env\n", encoding="utf-8")
+    (project / ".env").write_text("A=1\n", encoding="utf-8")
+    ran = await _run(project, contracts, [{"greets.txt": "new", ".env": None}], rounds=0)
+
+    assert _text(project, ".env") == "A=1\n" and ran.outcome.attempts[0].outside_changes == [".env"]
+    assert ran.outcome.terminal == "needs_human" and ran.outcome.not_judged == [KEEPS], ran.outcome.reason
+    assert ran.starts == 1 + 1 + 1 and "could not be asked" not in ran.found[0]
+
+
+@pytest.mark.anyio
+async def test_a_service_that_goes_on_without_its_command_may_run_the_changed_code_so_nothing_is_asked(
+    tmp_path: Path,
+    docker: _Docker,  # noqa: F811
+) -> None:
+    """Ending `docker compose up db` ends the client. What the container runs is known to nobody, and nothing here changes it."""
+    project, contracts = _app(tmp_path)
+    with (project / "contexer.toml").open("a", encoding="utf-8") as config:
+        config.write(f'\n[[app.services]]\nname = "db"\nstart = {docker.command(project)}\nport = {free_port()}\n')
+    ran = await _run(project, contracts, [{"greets.txt": "new"}], rounds=0)
+
+    assert ran.outcome.terminal == "failed_checks" and ran.outcome.regressions == {KEEPS: 1} and ran.outcome.not_judged == []
+    # It is known since the restart for the attempt, so the project never holds the other code.
+    assert ran.starts == 1 + 1 and [ran.on_disk[f"keeps:{k}"] for k in range(2, 2 + IN_AN_ATTEMPT)] == ["new"] * IN_AN_ATTEMPT
+    [said] = ran.found
+    assert "could not be asked" in said and "the service db goes on when its command is stopped" in said
+
+
 # -- what is put back, and when the run ends in between ---------------------------------------------------------------------------
 
 
@@ -492,8 +526,6 @@ def _packages(*names: str) -> str:
 async def test_a_changed_dependency_is_installed_for_the_code_as_it_was_found_and_for_the_change_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from contexer.appserver.devserver import DevServer
-
     project, contracts = _app(tmp_path)
     (project / "package.json").write_text(_packages("a"), encoding="utf-8")
     (project / ".gitignore").write_text("node_modules/\n", encoding="utf-8")
@@ -507,6 +539,32 @@ async def test_a_changed_dependency_is_installed_for_the_code_as_it_was_found_an
     assert ran.outcome.terminal == "needs_human" and ran.outcome.not_judged == [KEEPS], ran.outcome.reason
     assert installed == [["a", "b"], ["a"], ["a", "b"]]  # the attempt's, the question's, and what is left fits the files
     assert json.loads(_text(project, "package.json")) == json.loads(_packages("a", "b"))
+
+
+@pytest.mark.anyio
+async def test_an_install_that_fails_for_the_code_as_it_was_found_gives_no_answer_and_is_not_held_against_the_attempt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An app is started without an install that failed, so on the packages of the change. What it shows is not that code's."""
+    project, contracts = _app(tmp_path)
+    (project / "package.json").write_text(_packages("a"), encoding="utf-8")
+    (project / ".gitignore").write_text("node_modules/\n", encoding="utf-8")
+    (project / "node_modules" / "a").mkdir(parents=True)
+    installed: list[list[str]] = []
+
+    def install(server: DevServer) -> None:
+        installed.append(list(json.loads((server.plan.cwd / "package.json").read_text(encoding="utf-8"))["dependencies"]))
+        if installed[-1] == ["a"]:
+            raise DevServerError("`npm install` exited with code 1")
+
+    monkeypatch.setattr(DevServer, "_install", install)
+    ran = await _run(project, contracts, [{"greets.txt": "new", "package.json": _packages("a", "b")}], rounds=0)
+
+    assert ran.outcome.terminal == "failed_checks" and ran.outcome.regressions == {KEEPS: 1} and ran.outcome.not_judged == []
+    [said] = ran.found
+    assert "could not be asked" in said and "its install did not work" in said and ran.asked.count("keeps") == 1 + IN_AN_ATTEMPT
+    assert installed == [["a", "b"], ["a"], ["a", "b"]] and _text(project) == "new"
+    assert _result(ran.outcome, 1).install_problem == "" and not any("install failed" in said for said in ran.outcome.caveats)
 
 
 @pytest.mark.anyio

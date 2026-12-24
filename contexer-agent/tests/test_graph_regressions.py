@@ -348,6 +348,8 @@ def test_the_baseline_is_taken_once_and_only_when_there_are_earlier_contracts() 
     assert EDGES["plan"]({"other_ids": ["earlier"], "baseline_commands": []}) == "baseline"  # type: ignore[typeddict-item]
     assert EDGES["plan"]({"other_ids": ["earlier"], "baseline": {"ran": True}, "baseline_commands": []}) == "coder_turn"  # type: ignore[typeddict-item]
     assert EDGES["plan"]({"other_ids": [], "baseline_commands": []}) == "coder_turn"  # type: ignore[typeddict-item]
+    # A contract that never passed may work all the same: it is replayed there too (#319).
+    assert EDGES["plan"]({"other_ids": [], "unproven_ids": ["noted"], "baseline_commands": []}) == "baseline"  # type: ignore[typeddict-item]
     assert EDGES["baseline"]({}) == "coder_turn"  # type: ignore[typeddict-item]
     assert set(TARGETS["baseline"]) == {"coder_turn", "finalize"}
 

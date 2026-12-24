@@ -11,7 +11,8 @@ So such a check is replayed once on the code as it was found, on the data as it 
   compared with what was seen then (``facts.py: _fails_as_found``).
 * Only a check that fails there in the same way (``facts.py: same_failure``) is taken off the change's account. It is
   then not judged: named, never proven, and nobody is asked to repair it. One that passes there, that fails there for
-  another reason, whose server failed there, or that could not be asked stays a regression.
+  another reason, whose server failed there, or that could not be asked stays a regression. No answer is taken from an app
+  that may not be that code: its install failed, a service outlived its command, or a program kept a database open.
 * That it fails on both codes does not say why. Rows the checks stored do that, and so do a migration that forgets a
   page, a delete that no longer deletes, and a table a coding turn emptied. No number tells them apart: a form that stores
   two rows for one submit makes a count grow on both codes too. So the attempt is kept, and a person decides, always
@@ -31,6 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from contexer.appserver import RunningApp
+from contexer.appserver.services import ServiceError
 from contexer.checkpoint import SnapshotError
 from contexer.checkpoint.outside import is_database
 from contexer.controller.shared import DEPENDENCY_FILES
@@ -38,6 +40,7 @@ from contexer.evidence.rundir import write_whole
 from contexer.gate.models import WHOSE_DATA, RunResult
 from contexer.gate.session import VerificationSession
 from contexer.graph.context import ASKING_FILE, RunContext
+from contexer.graph.doubt import doubted_labels
 from contexer.graph.facts import (
     FAILS_OTHERWISE,
     FAILS_THERE,
@@ -47,7 +50,16 @@ from contexer.graph.facts import (
     same_failure,
     what_it_saw,
 )
-from contexer.graph.replays import _decide_again, _replay_only, _replays_so_far, _restart, _told, _verdicts
+from contexer.graph.kept_secrets import changed_since_the_start, named
+from contexer.graph.replays import (
+    _NOT_STARTED,
+    _decide_again,
+    _replay_only,
+    _replays_so_far,
+    _restart,
+    _told,
+    _verdicts,
+)
 from contexer.graph.state import LoopState
 from contexer.verification.models import CriterionResult
 
@@ -70,17 +82,14 @@ async def ask_the_found_code(ctx: RunContext, state: LoopState, result: RunResul
     went_back: list[str] = []
     if not problem:
         found = state["snapshots"]["0"]
-        held = ctx.shadow.snapshot(f"{ctx.run.run_id}/asked", "before the code as it was found was asked")
-        changed = ctx.shadow.changed_paths(found, held)
+        changed = ctx.shadow.changed_paths(found, ctx.shadow.snapshot())
         # With no file changed the attempt is that code, and what it showed is the answer.
         if not changed:
             rows = failing
         elif ctx.app is None and (why := start()) is not None:
             problem = f"the app did not start: {why.splitlines()[0]}"
         else:
-            # Files the app wrote since the turn, its data among them, are in the snapshots and go back with the code.
-            went_back = ctx.shadow.changed_paths(state["snapshots"].get(str(n), held), held)
-            rows, problem = await _on_the_found_code(ctx, n, set(failing), found, held, changed)
+            rows, problem, went_back = await _on_the_found_code(ctx, n, set(failing), found, state["snapshots"].get(str(n)), changed)
 
     came = {label: _answer(was, rows.get(label)) for label, was in failing.items()}
     new = {label: _kept(n, how, failing[label], rows.get(label)) for label, how in came.items()}
@@ -92,10 +101,11 @@ async def ask_the_found_code(ctx: RunContext, state: LoopState, result: RunResul
         result.decision.regressions = _regressions(now, result)
         ctx.save_result(n, result)
     # What the coding agent is told of this attempt's replays: nothing of a check that is set aside, and of one the change
-    # broke that the data is not why, when it is known. Seen live, it took the rows for the reason and deleted them.
-    so_far, aside = _replays_so_far(state, result), set(result.decision.fails_as_found)
+    # broke that the data is not why, when it is known. Seen live, it took the rows for the reason and deleted them. Nothing
+    # either of one a rule doubts: no lead about that reaches it (``doubt.py``).
+    so_far, aside, doubted = _replays_so_far(state, result), set(result.decision.fails_as_found), doubted_labels(result)
     told = list(so_far["told"])
-    if (passes := sorted(label for label, how in came.items() if how == _PASSES)) and not went_back:
+    if (passes := sorted(label for label, how in came.items() if how == _PASSES and label not in doubted)) and not went_back:
         text = f"{', '.join(passes)} {_verb(passes, 'passes', 'pass')} on the code as it was found, on the data as it is now, so the data is not why."
         told.append({"text": text})
     updates["replayed"] = {**so_far, "said": " ".join(line for replay in told if (line := _told(replay, aside))), "told": told}
@@ -120,21 +130,21 @@ def _why_not(ctx: RunContext, state: LoopState) -> str:
     """Why the code as it was found cannot be asked, or ''.
 
     What no snapshot holds is not put back with it: with an ``.env`` or a package a turn changed it would not be that
-    code. A database is what is asked about, so a change there is no reason (it is named: ``facts.py: as_found_why``).
+    code. A database is what is asked about, so a change there is no reason (it is named: ``facts.py: as_found_why``). Nor is
+    a secret file that a turn deleted and Contexer put back, and that is still as it was before the run.
     """
     if ctx.url:
         return "the app is at --url, and Contexer cannot put other code in it"
-    lost = [path for path in state.get("outside_changes", []) if not is_database(path)]
-    if lost:
-        named = ", ".join(lost[:3]) + (f" and {len(lost) - 3} more" if len(lost) > 3 else "")
-        return f"{named} changed during a coding turn, and no snapshot holds what it was"
-    return ""
+    as_before = set(state.get("put_back", [])) - set(changed_since_the_start(ctx))
+    lost = [path for path in state.get("outside_changes", []) if not is_database(path) and path not in as_before]
+    return f"{named(lost)} changed during a coding turn, and no snapshot holds what it was" if lost else ""
 
 
 async def _on_the_found_code(
-    ctx: RunContext, n: int, labels: set[str], found: str, held: str, changed: list[str]
-) -> tuple[dict[str, CriterionResult], str]:
-    """Replay ``labels`` on the files of ``found`` and put those of ``held`` back. The verdicts, and why there are none.
+    ctx: RunContext, n: int, labels: set[str], found: str, turned: str | None, changed: list[str]
+) -> tuple[dict[str, CriterionResult], str, list[str]]:
+    """Replay ``labels`` on the files of ``found`` and put those there are now back. The verdicts, why there are none, and
+    the files that were written since the turn (its snapshot is ``turned``) and went back with the code.
 
     The app is stopped for each change of the files and not started again after the last: whatever needs it next starts it
     on the files there are then (``RunningApp.files_changed``). Packages are different: nothing would install those of the
@@ -142,7 +152,10 @@ async def _on_the_found_code(
     """
     app = ctx.app
     assert app is not None
+    if goes_on := _outlived(app):  # known since the restart for this attempt: nothing is changed to learn it again
+        return {}, goes_on, []
     due = app.needs_install or (app.server is not None and bool(DEPENDENCY_FILES & {Path(path).name for path in changed}))
+    installed = app.install_problem
     rows: dict[str, CriterionResult] = {}
     problem = ""
     count = f"{len(labels)} earlier check{'' if len(labels) == 1 else 's'}"
@@ -152,54 +165,72 @@ async def _on_the_found_code(
         f"are put back. If this run is killed meanwhile, `contexer restore {ctx.run.run_id} --attempt {n}` puts them back.",
     )
     ctx.event("phase-quiet", f"Replaying {count} on the code as it was found", actor="chromium")
+    # On Windows a file that the app or a service holds open cannot be replaced, so both are stopped first. The snapshot is
+    # taken after that: what they had still to write is in it. An app that does not end keeps the attempt's files.
+    try:
+        app.stop()
+    except (OSError, subprocess.SubprocessError):  # a TimeoutExpired quotes the whole command
+        return {}, "the app did not end when it was stopped", []
+    held = ctx.shadow.snapshot(f"{ctx.run.run_id}/asked", "before the code as it was found was asked")
+    # Files the app wrote since the turn, its data among them, are in the snapshots and go back with the code.
+    went_back = ctx.shadow.changed_paths(turned, held) if turned else []
     write_whole(ctx.run.path / ASKING_FILE, json.dumps({"attempt": n}))
     try:
-        problem = _put_in(ctx, app, found)
+        problem = _put_in(ctx, found)
         app.needs_install = due
         if not problem and app.restartable:
             try:
                 _restart(ctx, app, "on the code as it was found")
-            except Exception as exc:  # DevServerError carries the server's log
+                problem = _not_that_code(app)
+            except _NOT_STARTED as exc:  # DevServerError carries the server's log
                 problem = f"the app did not start on it: {_first_line(exc)}"
         if not problem:
             rows = await _replay_only(ctx, n, labels, twice=True)
     finally:
         app.needs_install = app.needs_install or due
+        if due:
+            app.install_problem = installed  # how the install of that code's packages went is not about the attempt's
         ctx.app_is_new = False
         _put_back(ctx, app, n, held)
     if due:
         try:
             _restart(ctx, app, f"on the files of attempt {n}")
             ctx.app_is_new = True
-        except Exception as exc:  # the next start tries again and reports the failure
+        except _NOT_STARTED as exc:  # the next start tries again and reports the failure
             ctx.event("app", f"The app did not restart on the files of attempt {n}: {exc}")
     if rows:
         await _reset_on_these_files(ctx, n)
-    return rows, problem or ("" if rows else "nothing could be replayed on it")
+    return rows, problem or ("" if rows else "nothing could be replayed on it"), went_back
 
 
-def _put_in(ctx: RunContext, app: RunningApp, found: str) -> str:
-    """Put the files of ``found`` into the project; why that did not work, or ''.
-
-    The app and its services are stopped first: on Windows a file that one of them holds open cannot be replaced. An app
-    that does not end keeps the attempt's files, and the check stays a regression.
-    """
+def _put_in(ctx: RunContext, found: str) -> str:
+    """Put the files of ``found`` into the project; why the project does not hold that code now, or ''."""
     try:
-        app.stop()
-    except (OSError, subprocess.SubprocessError):  # a TimeoutExpired quotes the whole command
-        return "the app did not end when it was stopped"
-    try:
-        ctx.shadow.restore(found)
+        left = ctx.shadow.restore(found)
     except SnapshotError as exc:
         return f"its files could not be put into the project: {_first_line(exc)}"
-    return ""
+    return f"a program has {named(left)} open, so it did not go back with the code" if left else ""
+
+
+def _not_that_code(app: RunningApp) -> str:
+    """Why the app that was just started may not be the code as it was found, though its files are; '' when it is."""
+    if app.install_problem:
+        return "its install did not work, so it ran on packages that may not be its own"
+    return _outlived(app)
+
+
+def _outlived(app: RunningApp) -> str:
+    """Which services go on when they are stopped, as a container does: nothing here puts other code in one. '' for none."""
+    kept = app.kept_services
+    return f"the service {named(kept)} goes on when its command is stopped, so it may run the changed code" if kept else ""
 
 
 def _put_back(ctx: RunContext, app: RunningApp, n: int, held: str) -> None:
     """Put the files of ``held`` back, and take away the file that says they are not there.
 
     An app that does not end is no reason not to try. When the files cannot be put back the run ends on it, and that file
-    stays: the project holds code nobody left there on purpose.
+    stays: the project holds code nobody left there on purpose. It stays for a database too that a program opened in the
+    meantime: the run goes on, and names it.
     """
     try:
         app.stop()
@@ -207,13 +238,20 @@ def _put_back(ctx: RunContext, app: RunningApp, n: int, held: str) -> None:
         ctx.event("app", f"The app did not end when it was stopped. The files of attempt {n} are put back all the same.")
     finally:
         try:
-            ctx.shadow.restore(held)
+            left = ctx.shadow.restore(held)
         except SnapshotError as exc:
             raise SnapshotError(
                 f"The project holds the code as it was found, and the files of attempt {n} could not be put back: {_first_line(exc)}. Close "
                 f"what holds them open, then run `contexer restore {ctx.run.run_id} --attempt {n}`."
             ) from exc
-        (ctx.run.path / ASKING_FILE).unlink(missing_ok=True)
+        if left:
+            ctx.event(
+                "revert",
+                f"The files of attempt {n} are back, except {named(left)}, which a program has open: it is as the code as it was found left it. "
+                f"To put it back, close that program and run `contexer restore {ctx.run.run_id} --attempt {n}` when this run has ended.",
+            )
+        else:
+            (ctx.run.path / ASKING_FILE).unlink(missing_ok=True)
 
 
 def _first_line(exc: Exception) -> str:
@@ -234,7 +272,7 @@ async def _reset_on_these_files(ctx: RunContext, n: int) -> None:
     if ctx.app.services is not None:
         try:
             ctx.app.services.ensure_running()
-        except Exception as exc:  # ServiceError names the service
+        except (ServiceError, *_NOT_STARTED) as exc:  # ServiceError names the service
             ctx.event(
                 "app",
                 f"The [app] reset was not run again on the files of attempt {n}, because what it may need did not start: {_first_line(exc)}. The "

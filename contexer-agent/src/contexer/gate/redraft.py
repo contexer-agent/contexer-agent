@@ -167,7 +167,8 @@ async def redraft_once(
 
     ``trial`` replays a draft on the app as it is (``None`` when it could not). ``ui_snapshot`` is what the
     draft was given of the app's pages, ``secrets`` what is masked in what the model is sent, ``origin`` where
-    a goal nobody typed came from. Nothing here raises: a redraft must never cost a person their draft.
+    a goal nobody typed came from. Nothing here raises: a redraft must never cost
+    a person their draft.
     """
     missed = missed_steps(contract, preview)
     if analyzer.llm_provider is None or contract.source == "rules" or origin.strip() or contract.origin.strip():
@@ -225,9 +226,10 @@ async def _flags_once(
     except Exception:  # noqa: BLE001 - no answer is no correction; the first draft stands
         answered = []
     settled = settle(contract.goal, drafts, answered, seen)
-    left = len(notes(contract.goal, settled, seen))
-    if left >= len(asked):
+    # ``settle`` takes only what closes something. The number of flags does not say it: a check that closes one may reveal another (#326).
+    if settled == drafts:
         return _not_kept(contract, preview, said, "the model gave nothing that takes a flag away without weakening a check")
+    left = len(notes(contract.goal, settled, seen))
     checks = {check_id: check for check_id, _d, check in settled}
     known = {c.id for c in contract.criteria}
     criteria = [c.model_copy(update={"check": checks[c.id]}) if c.id in checks else c for c in contract.criteria]

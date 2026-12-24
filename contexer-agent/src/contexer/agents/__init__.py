@@ -12,14 +12,21 @@ if TYPE_CHECKING:
 
 __all__ = ["AgentTurn", "CodingAgentAdapter", "ScriptedAgent", "TurnStatus", "create_agent"]
 
+# How the names begin that each agent reads an address from. OpenCode reads them for every provider.
+_READS_ADDRESSES = {"claude-code": "ANTHROPIC_", "claude": "ANTHROPIC_", "codex": "OPENAI_", "opencode": ""}
+
 
 def create_agent(name: str, model: str | None = None, *, compiler: CompilerSettings | None = None) -> CodingAgentAdapter:
     """Build an adapter by name: ``claude-code``, ``codex``, ``opencode``, or ``scripted`` (turns from a file).
 
     ``compiler`` is the project's ``[compiler]``. Only OpenCode reads it: with no ``model`` it builds on
     Contexer's own model, and raises ``NoCodingModel`` (a ValueError) when there is none it can use
-    (``agents/opencode_model.py``).
+    (``agents/opencode_model.py``). The person is told which address of a .env the agent goes without.
     """
+    if name in _READS_ADDRESSES:
+        from contexer.config.project import tell_not_given
+
+        tell_not_given(_READS_ADDRESSES[name])
     if name in ("claude-code", "claude"):
         from contexer.agents.claude_code import ClaudeCodeAgent
 

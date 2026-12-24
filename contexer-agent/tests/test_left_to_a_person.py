@@ -42,8 +42,9 @@ from contexer.cli import app as cli
 from contexer.cli import run_cli
 from contexer.cli.issue_cli import _result_headline
 from contexer.contract import Contract, ContractStore
+from contexer.contract.unproven import note_approval
 from contexer.controller import RunSettings
-from contexer.github.handoff import hand_off, plan_handoff, pull_request_body
+from contexer.github.handoff import hand_off, left_open_checks, plan_handoff, pull_request_body
 from contexer.graph import GraphController, facts, resume_point
 from contexer.graph.baseline_reuse import not_judged_since
 from contexer.graph.resume_point import FilesNotPutBack, left_asking
@@ -519,6 +520,72 @@ def test_numbers_make_the_same_failure_only_when_none_became_less(then: str, now
     assert facts.same_failure(facts.failure_words(_failure(then)), facts.failure_words(_failure(now))) is same
 
 
+def _seen(**doubt: bool) -> CriterionResult:
+    missed = ExpectationOutcome(description='text "Milk" is hidden', passed=False, actual="still visible", **doubt)
+    return _ended(CheckResult(criterion_id="count", passed=False, outcomes=[missed]))
+
+
+def test_a_failure_a_rule_doubts_and_one_that_nothing_excuses_are_two() -> None:
+    """The page may be right about the one (#346, #350), so neither says anything of the other. With the same doubt it is one."""
+    plain, held, untold = _seen(), _seen(held_before=True), _seen(not_told=True)
+    words = [facts.failure_words(r) for r in (plain, held, untold)]
+    assert [[facts.same_failure(then, now) for now in words] for then in words] == [[True, False, False], [False, True, False], [False, False, True]]
+    # Who decides about it reads the doubt.
+    assert [("the page may be right" in facts.what_it_saw(r)) for r in (plain, held, untold)] == [False, True, True]
+
+
+def _doubted(*codes: str) -> type[_Asks]:
+    """Runs whose earlier check, where it fails, fails in a way a rule doubts on ``codes``: what `greets.txt` says there."""
+
+    class Doubted(_Asks):
+        def _ask(self, url: str, cid: str) -> CheckResult:
+            seen = super()._ask(url, cid)
+            if cid == "keeps" and not seen.passed and _text(type(self).project) in codes:
+                seen.outcomes[0].held_before = True
+            return seen
+
+    return Doubted
+
+
+@pytest.mark.anyio
+async def test_a_check_in_doubt_on_both_codes_is_left_to_a_person_with_the_doubt(tmp_path: Path) -> None:
+    project, contracts = _app(tmp_path)
+    ran = await _run(project, contracts, [{"greets.txt": "new"}], base=_doubted("old", "new"))
+
+    assert ran.outcome.terminal == "needs_human" and ran.outcome.not_judged == [KEEPS] and ran.outcome.regressions == {}
+    assert ran.outcome.reason.count("the page may be right") == 2 and len(ran.prompts) == 1, ran.outcome.reason
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("doubted_on", "terminal", "turns"),
+    [
+        # The rule for such a check holds as before: no coding turn is spent on it, and a person looks.
+        pytest.param("new", "needs_human", 1, id="on the change alone"),
+        pytest.param("old", "failed_checks", 2, id="on the code as it was found alone"),
+    ],
+)
+async def test_a_check_in_doubt_on_one_code_alone_is_not_excused_by_the_other(
+    tmp_path: Path, doubted_on: str, terminal: str, turns: int
+) -> None:
+    project, contracts = _app(tmp_path)
+    ran = await _run(project, contracts, [{"greets.txt": "new"}, {"notes.txt": "x"}], base=_doubted(doubted_on))
+
+    assert "another reason" in ran.found[0] and ran.outcome.not_judged == []
+    assert ran.outcome.terminal == terminal and KEEPS in ran.outcome.regressions and len(ran.prompts) == turns, ran.outcome.reason
+    assert not any("the page may be right" in prompt for prompt in ran.prompts)
+
+
+@pytest.mark.anyio
+async def test_the_coding_agent_is_not_told_that_a_doubted_check_passes_on_the_code_as_it_was_found(tmp_path: Path) -> None:
+    """That is a lead about it, and none reaches the coding agent (#250). The person who watches is told."""
+    project, contracts = _app(tmp_path, server=SERVER)
+    ran = await _run(project, contracts, [{"greets.txt": "wrong", "keeps.txt": "broken"}, {"greets.txt": "new"}], base=_doubted("wrong", "new"))
+
+    assert f"{KEEPS} passes on the code as it was found" in ran.found[0]
+    assert len(ran.prompts) == 2 and "passes on the code as it was found" not in ran.prompts[1]
+
+
 # A list on a page, once with the rows the change has and once with those the code as it was found has.
 MILK = ["Milk", "Milk, fresh", "Milk (2)", "Milk for Ann", "Milk, half"]
 LISTED = {"kind": "count", "target": {"role": "listitem"}}
@@ -610,9 +677,9 @@ async def test_the_app_and_its_services_are_stopped_before_the_files_change_and_
     def noted(owner: Any, name: str, word: str) -> None:
         was = getattr(owner, name)
 
-        def called(self: Any, *args: Any) -> Any:
+        def called(self: Any, *args: Any, **kwargs: Any) -> Any:
             log.append(word)
-            return was(self, *args)
+            return was(self, *args, **kwargs)
 
         monkeypatch.setattr(owner, name, called)
 
@@ -654,8 +721,8 @@ async def test_a_changed_file_the_app_holds_open_does_not_end_the_run(tmp_path: 
 async def test_an_app_that_does_not_end_is_no_failure_of_the_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, which: int, terminal: str, aside: list[str]
 ) -> None:
-    """A process may outlive its kill for the seconds Contexer waits. Seen that late, the code as it was found cannot be put in
-    its place, or was asked already: either way the files are the attempt's again and the run goes on.
+    """A process may outlive its kill for the seconds Contexer waits. Before the question no file is changed then, and after it
+    the files are put back all the same: either way they are the attempt's and the run goes on.
     """
     stop, calls = RunningApp.stop, []
 
@@ -735,11 +802,11 @@ async def test_a_reset_that_is_not_run_again_for_want_of_a_service_is_said(tmp_p
 def _restores_that_fail(monkeypatch: pytest.MonkeyPatch, fails: Callable[[int], bool], error: type[Exception] = SnapshotError) -> None:
     was, calls = ShadowRepo.restore, []
 
-    def restore(self: ShadowRepo, commit: str) -> None:
+    def restore(self: ShadowRepo, commit: str) -> list[str]:
         calls.append(commit)
         if fails(len(calls)):
             raise error("git read-tree failed: error: unable to unlink old 'words.txt': Invalid argument")
-        was(self, commit)
+        return was(self, commit)
 
     monkeypatch.setattr(ShadowRepo, "restore", restore)
 
@@ -753,6 +820,54 @@ async def test_a_code_that_cannot_be_put_into_the_project_could_not_be_asked(tmp
     assert ran.outcome.terminal == "failed_checks" and ran.outcome.regressions == {KEEPS: 1}
     assert "could not be asked" in ran.found[0] and "words.txt" in ran.found[0]
     assert _text(project) == "new" and not list(project.glob(f".contexer/runs/*/{ASKING}"))
+
+
+def _a_database_is_open(monkeypatch: pytest.MonkeyPatch, which: int) -> None:
+    """Another program has `app.db` open at the ``which``-th change of the files: on Windows that restore leaves it, and says so."""
+    was, calls = ShadowRepo.restore, []
+
+    def restore(self: ShadowRepo, commit: str) -> list[str]:
+        calls.append(commit)
+        left = was(self, commit)
+        return ["app.db"] if len(calls) == which else left
+
+    monkeypatch.setattr(ShadowRepo, "restore", restore)
+
+
+@pytest.mark.anyio
+async def test_a_database_that_did_not_go_back_with_the_code_leaves_the_question_unasked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The project would hold the old code on the database of the change, and nobody would know it."""
+    project, contracts = _app(tmp_path)
+    _a_database_is_open(monkeypatch, 1)
+    ran = await _run(project, contracts, [{"greets.txt": "new"}], rounds=0)
+
+    assert ran.outcome.terminal == "failed_checks" and ran.outcome.regressions == {KEEPS: 1} and ran.outcome.not_judged == []
+    assert "could not be asked" in ran.found[0] and "app.db" in ran.found[0]
+    assert ran.starts == 1 + 1 and _text(project) == "new" and not list(project.glob(f".contexer/runs/*/{ASKING}"))
+
+
+@pytest.mark.anyio
+async def test_a_database_that_was_not_put_back_is_named_with_the_command_that_does_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    project, contracts = _app(tmp_path)
+    _a_database_is_open(monkeypatch, 2)
+    ran = await _run(project, contracts, [{"greets.txt": "new"}])
+
+    assert ran.outcome.terminal == "needs_human" and ran.outcome.not_judged == [KEEPS] and _text(project) == "new"
+    [said] = [said for said in ran.said if "app.db" in said]
+    assert "are back, except app.db" in said and f"`contexer restore {ran.outcome.run_id} --attempt 1`" in said
+    assert not left_asking(project)  # the run reached its end, so it keeps no other from starting
+
+
+@pytest.mark.parametrize("left", [[], ["app.db"]], ids=["all of it", "but a database"])
+def test_a_restore_ends_the_refusal_only_when_it_put_everything_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, left: list[str]) -> None:
+    project, contracts = _app(tmp_path)
+    run, _said = asyncio.run(_left_on_the_found_code(project, contracts, monkeypatch))
+    if left:
+        _a_database_is_open(monkeypatch, 1)
+    shown = CliRunner().invoke(cli, ["restore", run, "--attempt", "1", "--dir", str(project)], env={"COLUMNS": "400"})
+
+    assert shown.exit_code == 0 and _text(project) == "new" and ("app.db" in shown.output) is bool(left), shown.output
+    assert (project / ".contexer" / "runs" / run / ASKING).exists() is bool(left)
 
 
 @pytest.mark.anyio
@@ -1082,6 +1197,30 @@ async def test_the_next_run_does_not_take_it_for_one_that_always_failed(tmp_path
         assert since in pull_request_body(ran.outcome, contracts[0])
         assert since in (Path(ran.outcome.run_dir) / "report.html").read_text(encoding="utf-8")
         assert json.loads((Path(ran.outcome.run_dir) / "run.json").read_text(encoding="utf-8"))["not_judged_since"] == {KEEPS: run}
+
+
+@pytest.mark.anyio
+async def test_a_contract_that_never_passed_is_asked_about_for_what_worked_and_stays_open_in_the_next_run(tmp_path: Path) -> None:
+    """A stopped run leaves an approved contract (#319). Its check that passed before the first turn is guarded as any earlier
+    one, so it is asked about; the other was never built. The next run leaves both out as never built, and one of them is not.
+    """
+    server = STORES.replace('            body = f"{held} rows".encode()', '            body = f"{held} rows".encode()\n        if self.path == "/adds" and held:\n            body = b"Symptoms"')
+    assert server != STORES
+    project, (goal, _earlier) = _app(tmp_path, server=server)
+    (project / "adds.txt").write_text("new", encoding="utf-8")
+    noted = _contract(ContractStore(project), "noted", "adds", "later")
+    note_approval(project, noted.model_copy(update={"approval": None}))
+    first = await _run(project, (goal, noted), [{"greets.txt": "new"}])
+
+    assert first.outcome.terminal == "needs_human" and first.outcome.not_judged == ["noted/adds"], first.outcome.reason
+    assert "noted/later" not in first.outcome.reason and first.outcome.stale == [] and len(first.prompts) == 1
+    never = max(i for i, cid in enumerate(first.asked) if cid == "later")
+    assert never < first.asked.index("greets")  # before the first turn, and not since
+
+    second = await _run(project, (goal, noted), [{"notes.txt": "x"}])
+    assert second.outcome.terminal == "succeeded" and second.outcome.stale == [], second.outcome.reason
+    assert left_open_checks(second.outcome) == {"noted/adds": first.outcome.run_id}
+    assert any(f"noted/adds is not judged since run {first.outcome.run_id}" in said for said in second.said)
 
 
 def test_what_an_earlier_run_left_unjudged_is_read_from_its_records(tmp_path: Path) -> None:

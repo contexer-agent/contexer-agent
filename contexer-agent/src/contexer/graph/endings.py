@@ -20,6 +20,7 @@ from contexer.evidence.rundir import write_whole
 from contexer.evidence.test_report import AgentUsage
 from contexer.graph.context import ASKING_FILE, STOPPED_FILE, RunContext
 from contexer.graph.facts import _attempts, _crew_cost, left_by_a_stop, left_unjudged
+from contexer.graph.kept_secrets import named, put_back_at_the_end
 from contexer.graph.state import LoopState
 from contexer.llm.chat import clean_error
 
@@ -77,10 +78,11 @@ def stopped_outcome(ctx: RunContext) -> RunOutcome:
 
 def crashed_outcome(ctx: RunContext, exc: Exception) -> RunOutcome:
     """A run that ended on an error in Contexer itself. It still ends as a run: files put back, a report written."""
-    what = f"{type(exc).__name__}: {clean_error(exc)}"
+    mask = Masker(ctx.secrets()).text
+    what = f"{type(exc).__name__}: {clean_error(exc, mask)}"
     trace = ctx.run.path / CRASH_FILE
     try:
-        trace.write_text(Masker().text("".join(traceback.format_exception(exc))), encoding="utf-8")
+        trace.write_text(mask("".join(traceback.format_exception(exc))), encoding="utf-8")
         where = f" The traceback is in {trace}."
     except OSError:
         where = ""
@@ -102,7 +104,7 @@ def crashed_outcome(ctx: RunContext, exc: Exception) -> RunOutcome:
         outcome.terminal = "internal_error"
         outcome.reason = (
             f"Contexer itself failed ({what}). This is a fault in Contexer, not in the project. The files could not "
-            f"be put back ({type(second).__name__}: {clean_error(second)}); they are as the run left them.{report}"
+            f"be put back ({type(second).__name__}: {clean_error(second, mask)}); they are as the run left them.{report}"
         )
         outcome.duration_seconds = ctx.elapsed()
         try:
@@ -131,6 +133,11 @@ def _cut_short(ctx: RunContext, terminal: Any, reason: Callable[[str, str], str]
         ctx.shadow.restore(target)
         kept = f" The unfinished work is kept: `contexer restore {ctx.run.run_id} --stopped` brings it back."
     (ctx.run.path / ASKING_FILE).unlink(missing_ok=True)  # what the project holds now is what the outcome says it does
+    # The files that hold secrets are in no snapshot; their own copy is from before the first turn (kept_secrets.py).
+    said, remains = put_back_at_the_end(ctx, state.get("outside_changes", []), state.get("put_back", []))
+    if remains and best is None:
+        put_back += f", except {named(remains)}"
+    kept += f" {said}" if said else ""
     outcome = _outcome(ctx, state, scored)
     outcome.terminal = terminal
     outcome.reason = reason(put_back, kept)

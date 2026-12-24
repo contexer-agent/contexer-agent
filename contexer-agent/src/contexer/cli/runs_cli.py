@@ -27,6 +27,7 @@ from rich.table import Table
 from rich.text import Text
 
 from contexer.checkpoint import ShadowRepo, SnapshotError
+from contexer.checkpoint.kept import KeptSecrets, every_copy
 from contexer.checkpoint.lock import RunLocked, run_lock
 from contexer.cli import measure_cli as _measure
 from contexer.cli import term
@@ -642,7 +643,7 @@ def prune(
     if _is_link(root) or _is_link(root.parent):
         term.note(console, "fail", f"[red]Nothing was removed:[/] {escape(str(root))} is a link, and prune does not follow links.")
         raise typer.Exit(code=1)
-    if not root.is_dir():
+    if not root.is_dir() and not any(_copies_left(project, root)):
         console.print("[dim]No runs yet; nothing to remove.[/]")
         return
     # The lock is held from the listing to the last removal, so no run starts in a folder that is being emptied.
@@ -661,7 +662,7 @@ def prune(
 
 def _prune(console: Console, project: Path, root: Path, keep: int, include_unfinished: bool, *, dry_run: bool, yes: bool) -> int:
     shadow = ShadowRepo(project)
-    plan = _plan(root, keep, include_unfinished)
+    plan = _plan(root, keep, include_unfinished) if root.is_dir() else _Plan()
     term.header(console, "runs prune", f"keeping the newest {keep} of {plan.runs}")
     rows: list[tuple[str, str]] = []
     sizes = {path: _size(path) for path in plan.remove}
@@ -672,6 +673,8 @@ def _prune(console: Console, project: Path, root: Path, keep: int, include_unfin
             snapshots = 0
         outcome = (_summarise(path) or {}).get("outcome", "")
         rows.append((path.name, " · ".join(filter(None, [_bytes(sizes[path]), _count(snapshots, "snapshot"), escape(outcome)]))))
+    orphans, elsewhere = _copies_left(project, root)
+    rows += [(run, "a copy of secret files, its run folder is gone") for run in orphans]
     if rows:
         term.section(console, "Dry run: would remove" if dry_run else "To remove", _bytes(sum(sizes.values())) + " in run folders")
         term.fields(console, rows)
@@ -684,6 +687,16 @@ def _prune(console: Console, project: Path, root: Path, keep: int, include_unfin
         )
     for name, why in plan.left:
         term.note(console, "warn", f"Left {escape(name)}: {why}.")
+    for run in [*(path.name for path in plan.remove), *orphans]:
+        _say_only_copies(console, project, shadow, run)
+    for where, run, folder, names in elsewhere:
+        term.note(
+            console,
+            "warn",
+            (f"Left {run} of {escape(where)}, whose folder is not there: moved, renamed, or on a disk that is not connected. " if where
+             else f"Left {run} of another project; the list that says which cannot be read. ")
+            + f"It holds {escape(_names(names)) or 'secret files'}. Contexer never deletes it; if you do not need it, delete {escape(str(folder))}",
+        )
     if not rows:
         term.note(console, "pass", "Nothing to remove.")
         return 0
@@ -706,6 +719,7 @@ def _prune(console: Console, project: Path, root: Path, keep: int, include_unfin
                 raise OSError("it is no longer a plain folder in the runs folder")
             _remove_tree(path)
             shadow.drop_run(path.name)  # only once the folder is gone: a run that is still listed keeps its snapshots
+            KeptSecrets(project, path.name).drop()
             runrecord.forget(project, path.name)  # what a resume of it was checked against (#225): nothing resumes it now
         except (OSError, SnapshotError) as exc:
             failed += 1
@@ -713,6 +727,13 @@ def _prune(console: Console, project: Path, root: Path, keep: int, include_unfin
             continue
         removed += 1
         folders += sizes[path]
+    for run in orphans:
+        try:
+            KeptSecrets(project, run).drop()
+            removed += 1
+        except OSError as exc:
+            failed += 1
+            term.note(console, "fail", f"[red]Could not remove the copy of {run}:[/] {escape(str(exc))}")
     if removed:
         try:
             shadow.collect()
@@ -726,6 +747,60 @@ def _prune(console: Console, project: Path, root: Path, keep: int, include_unfin
             f"[dim](run folders {_bytes(folders)}, snapshots {_bytes(snapshots)})[/]",
         )
     return 1 if failed else 0
+
+
+def _copies_left(project: Path, root: Path) -> tuple[list[str], list[tuple[str, str, Path, list[str]]]]:
+    """The copies of secret files that no run folder leads to: this project's runs whose folder a person deleted, and those
+    of projects that are not where they were. Those may be somewhere else with no other copy, so they are only named."""
+    copies, own = every_copy(), KeptSecrets(project, "any").folder.parent
+    orphans = [run for _where, run, folder, _names in copies if folder.parent == own and _RUN_ID.fullmatch(run) and not os.path.lexists(root / run)]
+    return orphans, [copy for copy in copies if copy[2].parent != own and not (copy[0] and os.path.lexists(copy[0]))]
+
+
+def _say_only_copies(console: Console, project: Path, shadow: ShadowRepo, run: str) -> None:
+    """Name every version of a secret file that only ``run`` still has, with the command that writes it back."""
+    kept = KeptSecrets(project, run)
+    said: set[str] = set()
+    for number in (0, *kept.versions()):
+        files = kept.files(number)
+        if files is None and (number or kept.folder.is_dir()):
+            term.note(console, "warn", f"{run} keeps copies of secret files, and the list that names them cannot be read. They are in {escape(str(kept.folder))}")
+        differs = {path: found for path, found in kept.compare(number).items() if found[0] != "same" and "missed" not in (files or {})[path]}
+        back = [path for path, (how, _why) in differs.items() if how != "lost"]
+        said |= set(back)
+        if back:
+            term.note(
+                console,
+                "warn",
+                f"{run} keeps {escape(_names(back))} as {'before the run' if not number else f'a restore found it (version {number})'}; "
+                f"in the project it is missing or different now. To put it back, do not prune yet: `contexer restore {run} --secrets{f' --kept {number}' if number else ''}`",
+            )
+        for path, (how, why) in differs.items():
+            if how == "lost":
+                term.note(console, "warn", f"{run} keeps a copy of {escape(path)} ({escape(why)}){escape(kept.where(path, number))}")
+    try:
+        refs = shadow.run_refs(run)
+        lost = {ref: shadow.lost_secrets(commit) for ref in refs if (commit := shadow.resolve(ref))}
+    except SnapshotError:
+        return
+    for ref, paths in lost.items():
+        if set(paths) - said:
+            said |= set(paths)
+            term.note(
+                console,
+                "warn",
+                f"A snapshot of {run} that an earlier version made holds {escape(_names(paths))}, missing in the project now. "
+                f"To write it back, do not prune yet: `contexer restore {run} {_flag(ref.rpartition('/')[2])} --secrets`",
+            )
+
+
+def _flag(name: str) -> str:
+    """The option of `contexer restore` that names a snapshot."""
+    return f"--attempt {name}" if name.isdigit() else f"--{name}"
+
+
+def _names(paths: list[str]) -> str:
+    return ", ".join(paths[:6]) + (f" and {len(paths) - 6} more" if len(paths) > 6 else "")
 
 
 def _plan(root: Path, keep: int, include_unfinished: bool) -> _Plan:
@@ -834,22 +909,112 @@ def restore(
     stopped: bool = typer.Option(False, "--stopped", help="The unfinished work of a run you stopped."),
     undo: bool = typer.Option(False, "--undo", help="The files as they were before the last restore from this run."),
     before_resume: bool = typer.Option(False, "--before-resume", help="The files as they were when the run was last resumed."),
+    secrets: bool = typer.Option(
+        False, "--secrets", help="Only the files that hold secrets (.env, .npmrc, keys), as before the run. What is there is kept first."
+    ),
+    kept_as: int | None = typer.Option(None, "--kept", min=1, help="With --secrets: what an earlier restore wrote over, by the number it printed."),
     project_dir: Path = typer.Option(Path("."), "--dir", "-d", help="Project directory.", file_okay=False),
 ) -> None:
-    """Put the files back to a snapshot a run took. Ignored files such as .env and node_modules are not touched."""
-    if sum((attempt is not None, stopped, undo, before_resume)) != 1:
-        raise typer.BadParameter("choose one of --attempt N, --stopped, --before-resume or --undo")
-    console = Console()
-    name = "stopped" if stopped else "undo" if undo else "before-resume" if before_resume else str(attempt)
-    shadow = ShadowRepo(project_dir.resolve())
-    commit = shadow.resolve(f"{run_id}/{name}")
-    if commit is None:
-        console.print(f"[red]No snapshot '{escape(name)}' for run {escape(run_id)}.[/] `contexer runs` lists the runs.")
+    """Put the files back to a snapshot a run took.
+
+    Files that hold secrets are in no snapshot and are touched only with --secrets: the run copied them before its
+    first turn. What is there is kept first. Other ignored files, such as node_modules, are not touched.
+    """
+    chosen = sum((attempt is not None, stopped, undo, before_resume, kept_as is not None))
+    if chosen > 1 or not (chosen or secrets) or (kept_as is not None and not secrets):
+        raise typer.BadParameter("choose one of --attempt N, --stopped, --before-resume or --undo; or --secrets, alone or with --kept N")
+    console, project = Console(), project_dir.resolve()
+    if not project.is_dir():
+        raise typer.BadParameter(f"{project} is not a folder")
+    name = "stopped" if stopped else "undo" if undo else "before-resume" if before_resume else "" if attempt is None else str(attempt)
+    try:
+        with run_lock(project, "contexer restore"):  # a run writes these files, and prune deletes what this keeps
+            _restore(console, project, run_id, name, secrets, kept_as or 0)
+    except RunLocked as exc:
+        term.note(console, "fail", f"[red]Nothing was restored:[/] {escape(str(exc))}")
+        raise typer.Exit(code=2) from None
+
+
+def _restore(console: Console, project: Path, run_id: str, name: str, secrets: bool, number: int) -> None:
+    """``name``: the snapshot, or '' for the run's own copy of the secret files, of which ``number`` is the version."""
+    shadow, run = ShadowRepo(project), escape(run_id)
+    commit = shadow.resolve(f"{run_id}/{name or 0}")
+    try:
+        kept = KeptSecrets(project, run_id)
+    except ValueError:
+        console.print(f"[red]'{run}' is not a run.[/] `contexer runs` lists the runs.")
+        raise typer.Exit(code=1) from None
+    if secrets and not name and kept.files(number) is not None:
+        _restore_secrets(console, kept, number, run)
+        return
+    if secrets and (number or commit is None or not shadow.holds_secrets(commit)):
+        wanted = f" as version {number}" if number else f" in '{name}'" if name else ""
+        also = f" From before the run: `contexer restore {run} --secrets`" if wanted and kept.files() is not None else ""
+        said = f"Run {run} has no copy of secret files{wanted}."
+        if kept.files() is None and kept.folder.is_dir():
+            said = f"The list of what run {run} copied cannot be read. The copies are in {escape(str(kept.folder))}"
+        console.print(f"[red]{said}[/]{also}")
         raise typer.Exit(code=1)
+    if commit is None:
+        console.print(f"[red]No snapshot '{name}' for run {run}.[/] `contexer runs` lists the runs.")
+        raise typer.Exit(code=1)
+    if secrets:
+        _write_lost(console, shadow, commit)
+        return
+    in_use = shadow.open_databases(commit)
+    if in_use:
+        what = f"[red]Nothing was restored:[/] a program has {escape(_names(in_use))} open, so it cannot be put back."
+        term.note(console, "fail", f"{what} Stop your app, close whatever else uses it, and run the command again.")
+        raise typer.Exit(code=2)
     shadow.snapshot(f"{run_id}/undo", "before a restore")  # so the restore itself can be undone
-    shadow.restore(commit)
-    if not undo and _RUN_ID.fullmatch(run_id):
+    left = shadow.restore(commit)
+    if not left and name != "undo" and _RUN_ID.fullmatch(run_id):
         from contexer.graph.context import ASKING_FILE
 
-        (project_dir.resolve() / CONTEXER_DIR / RUNS_DIR / run_id / ASKING_FILE).unlink(missing_ok=True)  # they are put back now
-    console.print(f"[green]✓[/] Files restored to {escape(run_id)} {escape(name)}. Undo: `contexer restore {escape(run_id)} --undo`")
+        (project / CONTEXER_DIR / RUNS_DIR / run_id / ASKING_FILE).unlink(missing_ok=True)  # they are put back now
+    console.print(f"[green]✓[/] Files restored to {run} {name}. Undo: `contexer restore {run} --undo`")
+    if left:  # opened after the question above
+        what = f"Not restored: {escape(_names(left))}. A program opened it in the meantime. Stop that program, undo, and restore again."
+        term.note(console, "warn", what)
+    differs = [path for path, (how, _why) in kept.compare().items() if how in ("missing", "changed")]
+    if differs:
+        what = f"Not touched, and not as before the run: {escape(_names(differs))}. To put back what was there: `contexer restore {run} --secrets`"
+        term.note(console, "warn", what)
+    lost = shadow.lost_secrets(commit)
+    if lost:
+        what = f"This snapshot, made by an earlier version, also holds {escape(_names(lost))}, missing in the project now. "
+        term.note(console, "warn", f"{what}Not written back; to do it: `contexer restore {run} {_flag(name)} --secrets`")
+
+
+def _restore_secrets(console: Console, kept: KeptSecrets, number: int, run: str) -> None:
+    """Make the secret files as the run kept them. By name: what one holds is never shown."""
+    versions = kept.versions()
+    found = kept.put(number, over=True)
+    back = [path for path, (how, _why) in found.items() if how == "back"]
+    if back:
+        console.print(f"[green]✓[/] Secret files put back: {escape(_names(back))}.")
+    for made in [new for new in kept.versions() if new not in versions]:  # also when a write failed: it may be the only one
+        console.print(f"What was there is kept: `contexer restore {run} --secrets --kept {made}`")
+    left = [(path, why) for path, (how, why) in found.items() if how not in ("same", "back")]
+    for path, why in left:
+        term.note(console, "fail", f"[red]Not put back:[/] {escape(path)} ({escape(why)}){escape(kept.where(path, number))}")
+    if left:
+        raise typer.Exit(code=1)
+    if not back:
+        console.print("[green]✓[/] The secret files are already as they were; nothing was written.")
+
+
+def _write_lost(console: Console, shadow: ShadowRepo, commit: str) -> None:
+    """Write back the secret files that a snapshot of an earlier version holds and that are missing."""
+    try:
+        written, left = shadow.write_lost_secrets(commit), shadow.lost_secrets(commit)
+    except SnapshotError as exc:
+        term.note(console, "fail", f"[red]Could not write them back:[/] {escape(str(exc))}")
+        raise typer.Exit(code=1) from None
+    if written:
+        console.print(f"[green]✓[/] Written back: {escape(_names(written))}")
+    elif not left:
+        console.print("[green]✓[/] Every secret file of that snapshot is in the project; none was written over.")
+    if left:
+        term.note(console, "fail", f"[red]Not written back:[/] {escape(_names(left))} (a link leads out of the project)")
+        raise typer.Exit(code=1)

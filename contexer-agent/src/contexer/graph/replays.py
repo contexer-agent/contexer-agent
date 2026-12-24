@@ -13,18 +13,22 @@ from __future__ import annotations
 import asyncio
 import copy
 import re
+import subprocess
 from collections.abc import Callable, Collection, Mapping
 from pathlib import Path
 from typing import Any
 
-from contexer.appserver import RunningApp
+from contexer.appserver import AppStartError, RunningApp
+from contexer.appserver.devserver import DevServerError
+from contexer.checkpoint.outside import is_database
 from contexer.contract import Contract
 from contexer.controller.shared import sig_label, signatures
 from contexer.evidence.rundir import RunDir
 from contexer.gate.decision import decide
-from contexer.gate.models import ContractOutcome, FlakyPolicy, RunResult
+from contexer.gate.models import ContractOutcome, FlakyPolicy, GateDecision, RunResult
 from contexer.gate.session import VerificationSession
 from contexer.graph.context import RunContext
+from contexer.graph.doubt import doubted_labels
 from contexer.graph.facts import (
     BASELINE_DIR,
     _attempts,
@@ -48,6 +52,12 @@ from contexer.verification.verifier import Verifier, put_verdicts
 # -- the app a replay is made on ----------------------------------------------------------------------------
 
 
+# What a start of the app raises when it does not work; ValueError is Python's for a value of `.env` that no process can
+# be given, and TimeoutExpired is a process of the app's that did not end when it was killed. Anything else is a fault in
+# Contexer and ends the run as one (`endings.crashed_outcome`): told as the app's, it went to the coding agent to repair.
+_NOT_STARTED = (AppStartError, DevServerError, OSError, ValueError, subprocess.TimeoutExpired)
+
+
 def _app_answers(ctx: RunContext) -> bool:
     """Whether the app runs, on the files as they are: not when its last start failed (``RunningApp.files_changed``)."""
     return ctx.app is not None and not (ctx.app.restartable and ctx.app.files_changed)
@@ -66,7 +76,7 @@ def _restart(ctx: RunContext, app: RunningApp, why: str) -> None:
     be as long and end the same. Raises what the last one raises.
     """
     what = "the app" if app.services is None else "the app and its services"
-    due = "Dependencies changed; reinstalling and restarting the dev server" if app.needs_install else f"Restarting {what} {why}"
+    due = "Dependencies changed; restarting the dev server" if app.needs_install else f"Restarting {what} {why}"
     ctx.event("app", due)
     try:
         app.restart()
@@ -123,25 +133,33 @@ def _verdicts(result: RunResult) -> dict[str, CriterionResult]:
     }
 
 
-def _decide_again(ctx: RunContext, state: LoopState, result: RunResult, n: int | None = None, *, flaky: FlakyPolicy = "pass") -> None:
+def _decide_again(ctx: RunContext, state: LoopState, result: RunResult, n: int | None = None) -> None:
     """Decide ``result`` (attempt ``n``; the latest unless given) again from its verdicts, with what the baseline says.
 
     The checks that were failing before the first turn are left out; with no baseline, an earlier check that
     fails is left out as not judged (``facts.py: _unjudged``). So is one that fails on the code as it was found too
-    (``_fails_as_found``).
+    (``_fails_as_found``). A restart since may have tried an install that failed.
     """
+    result.install_problem = result.install_problem or (ctx.app.install_problem if ctx.app is not None else "")
+    result.decision = _decided(ctx, state, result, n)
+
+
+def _decided(ctx: RunContext, state: LoopState, result: RunResult, n: int | None, *, flaky: FlakyPolicy = "pass") -> GateDecision:
+    """What the gate makes of the verdicts in ``result``, with what the baseline and the code as it was found say."""
     as_found = _fails_as_found(state, result)
-    result.decision = decide(
-        result.contracts,
-        require_approval=result.require_approval,
-        judged_policy=ctx.settings.judged_policy,
-        stale=_stale(ctx, state),
-        unjudged=_unjudged(ctx, state, n),
-        unjudged_why=no_baseline_why(state),
-        as_found=as_found,
-        as_found_why=as_found_why(ctx, state) if as_found else "",
-        stale_since=state.get("not_judged_since"),
-        flaky=flaky,
+    return result.told(
+        decide(
+            result.contracts,
+            require_approval=result.require_approval,
+            judged_policy=ctx.settings.judged_policy,
+            stale=_stale(ctx, state),
+            unjudged=_unjudged(ctx, state, n),
+            unjudged_why=no_baseline_why(state),
+            as_found=as_found,
+            as_found_why=as_found_why(ctx, state) if as_found else "",
+            stale_since=state.get("not_judged_since"),
+            flaky=flaky,
+        )
     )
 
 
@@ -387,7 +405,8 @@ async def _replay_failing(
     A check that fails again is judged on that replay, and one the app stopped on what was seen before. A pass alone
     proves nothing by itself: it leaves out what this change may break the check with. So every check is then replayed
     in order, and only one that passes there too counts as passed, and is named flaky. For a check of the goal that is
-    done only when nothing else fails: a coding turn is due anyway, and it stays failed and says that it passed alone.
+    done only when nothing else is left to repair: a coding turn is due then, and it stays failed and says that it
+    passed alone. No turn is due for a check a rule doubts (``doubt.py``), so that one does not keep it from being proven.
     An earlier check that fails is held against the attempt, which may be undone for it. One that passed on data nobody
     put back (``_data_put_back``) stays failed too: it may fail only on the data it first ran on.
 
@@ -400,7 +419,7 @@ async def _replay_failing(
     if restart:
         try:
             _restart(ctx, app, "before the failing checks are replayed")
-        except Exception as exc:  # DevServerError carries the server's log
+        except _NOT_STARTED as exc:  # DevServerError carries the server's log
             ctx.app_is_new = False
             ctx.event("app", f"The app did not restart, so nothing was replayed on it: {exc}")
             return so_far
@@ -431,7 +450,10 @@ async def _replay_failing(
             if rests and (quoted or not same):
                 on_left.add(label)
     alone = {label for label, how in came.items() if how == _ALONE}
-    if any(not label.startswith(f"{_contract(ctx).id}/") for label in alone) or (alone and alone == set(_failing_now(ctx, state, result))):
+    if alone:
+        _put_rows(ctx, state, result, rows)  # what still fails is doubted, or not, for what it shows now
+    to_repair = set(_failing_now(ctx, state, result)) - alone - doubted_labels(result).keys()
+    if any(not label.startswith(f"{_contract(ctx).id}/") for label in alone) or (alone and not to_repair):
         # Every check, in order, as the attempt ran them (the ones carried from the baseline left out): what proves it.
         every = {f"{c.id}/{k.id}" for c in _contracts(ctx) for k in c.criteria} - _stale(ctx, state)
         passed_before = {label for label, r in _verdicts(result).items() if r.verdict == "verified"}
@@ -464,7 +486,10 @@ async def _replay_failing(
         + (f" No coding turn is spent on {', '.join(passed)}: flaky." if passed else "")
         + (_NOT_COUNTED if _LEFT in came.values() else ""),
     )
-    told = {"restart": restart, "failed": sorted(failed), "came": came}
+    # The coding agent is not shown a check a rule doubts, so nothing of it is "above".
+    unseen = doubted_labels(result)
+    to_agent = {label: _SAME if label in unseen and how in (_OTHER, _OTHERWISE) else how for label, how in came.items()}
+    told = {"restart": restart, "failed": sorted(failed), "came": to_agent}
     # One that passed on the data that was left would only do so again: the same failure in the next attempt is known.
     known = {label for label, how in came.items() if how in (_SAME, _OTHER, _OTHERWISE, _MIXED, _BROKE, _LEFT)}
     return {
@@ -483,11 +508,16 @@ def _flaky_on_the_same_files(ctx: RunContext, state: LoopState, result: RunResul
     The turn began from the files of the attempt before it, or of the one they were put back to; with no file
     changed those are the files this attempt replayed. A pass there says the check passes sometimes, not that
     anything was fixed (REL-20). A turn that changed only what no snapshot holds (a name in ``.env``, a package)
-    changed what the app runs, so its pass is a fix.
+    changed what the app runs, so its pass is a fix. A local database is not a sign of that: the running app writes
+    it by itself, also while the coding agent works. The check is flaky then, and the person is told of the database,
+    since a migration can be a real fix.
     """
     attempts = _attempts(state)
-    if len(attempts) < 2 or state.get("changed") or attempts[-1].changed_files or attempts[-1].outside_changes:
+    outside = attempts[-1].outside_changes if attempts else []
+    if len(attempts) < 2 or state.get("changed") or attempts[-1].changed_files or not all(map(is_database, outside)):
         return
+    names = ", ".join(outside)
+    since = f", with a local database that changed since ({names})" if outside else ""
     before = attempts[-2]
     base = before.reverted_to if before.reverted_to is not None else before.n
     earlier = ctx.result(base)
@@ -501,7 +531,7 @@ def _flaky_on_the_same_files(ctx: RunContext, state: LoopState, result: RunResul
         if label in failed_then and r.verdict == "verified" and not (r.check_result is not None and r.check_result.flaky)
     )
     for label in flaky:
-        _flaky(now[label], f"failed in attempt {base} on the same files: {failed_then[label].evidence}")
+        _flaky(now[label], f"failed in attempt {base} on the same files{since}: {failed_then[label].evidence}")
     if flaky:
         # The same verdicts, decided again so that the attempt's decision names them as well (#216).
         _decide_again(ctx, state, result)
@@ -510,7 +540,8 @@ def _flaky_on_the_same_files(ctx: RunContext, state: LoopState, result: RunResul
         ctx.event(
             "strategy",
             f"{len(flaky)} check{'' if one else 's'} that failed in attempt {base} passed in attempt {state['n']}, whose turn "
-            f"changed no file: {', '.join(flaky)}. {'It is' if one else 'They are'} flaky, not fixed.",
+            f"changed no file{f' but a local database ({names})' if outside else ''}: {', '.join(flaky)}. {'It is' if one else 'They are'} flaky, not fixed"
+            + (", unless that was a migration the app needed." if outside else "."),
         )
 
 

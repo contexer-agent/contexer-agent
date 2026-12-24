@@ -18,6 +18,7 @@ from contexer.controller.models import RunOutcome
 from contexer.github.handoff import (
     MAX_PATCH_BYTES,
     HandoffError,
+    left_open_checks,
     make_patch,
     patch_problems,
     plan_handoff,
@@ -123,6 +124,14 @@ def test_a_check_an_earlier_run_left_to_a_person_makes_the_pull_request_a_draft(
 
     assert handoff.is_pull_request and fake.pulls[0]["draft"] is handoff.draft is bool(since)
     assert (f"run {since} left home/greets to a person, and nobody has settled it" in fake.pulls[0]["body"]) is bool(since)
+
+
+def test_a_check_of_a_contract_that_never_passed_whole_is_left_open_too() -> None:
+    """The next run leaves it out as never built (#319), so it is not among the failing ones. The record is another job's: it may hold anything."""
+    run = "20261224-100000-aaaa"
+    for never, still in ((["home/greets"], {"home/greets": run}), (["home/other"], {}), ([["home/greets"], 7], {}), ("home/greets", {})):
+        update = {"baseline": {"ran": True, "never_passed": never}, "not_judged_since": {"home/greets": run}}
+        assert left_open_checks(_outcome().model_copy(update=update)) == still
 
 
 def test_nothing_changed_makes_no_patch(repos: Repos) -> None:
@@ -244,6 +253,19 @@ def test_a_patch_that_adds_a_secret_is_not_pushed(repos: Repos) -> None:
     with pytest.raises(HandoffError, match="looks like a secret") as refused:
         publish_patch(plan_handoff(fresh), patch, _outcome(), _contract(), approved_by="alice", client_factory=fake.client)
     assert key not in str(refused.value) and "config.js" in str(refused.value)
+    assert repos.heads() == ["main"] and fake.pulls == []
+
+
+@pytest.mark.parametrize(("name", "content"), [("deploy.pfx", b"\x00\x01"), (".env.production", "A=1\n".encode("utf-16")), ("id_rsa", b"")])
+def test_a_patch_with_a_secret_file_in_it_is_not_pushed_whatever_the_file_holds(repos: Repos, name: str, content: bytes) -> None:
+    built = repos.clone("built")
+    (built / name).write_bytes(content)
+    git(built, "add", "-f", name)
+    fresh = repos.clone("fresh")
+    fake = FakeGitHub()
+    with pytest.raises(HandoffError, match="holds secrets by its name") as refused:
+        publish_patch(plan_handoff(fresh), _staged(built), _outcome(), _contract(), approved_by="alice", client_factory=fake.client)
+    assert name in str(refused.value)
     assert repos.heads() == ["main"] and fake.pulls == []
 
 

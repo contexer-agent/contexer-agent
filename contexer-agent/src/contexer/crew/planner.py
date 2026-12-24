@@ -28,6 +28,7 @@ from contexer.crew.budget import Budget
 from contexer.crew.context_sources import MAX_QUOTE_CHARS, ContextSource, context_section, stated_line
 from contexer.crew.readtools import existing_files, project_tools
 from contexer.crew.untrusted import quoted_goal, untrusted
+from contexer.verification.checks import knows_secrets
 from contexer.verification.models import format_contract
 from contexer.workflow.repomap import repository_map
 
@@ -102,6 +103,7 @@ def planner_prompt() -> str:
     return _PROMPT.read_text(encoding="utf-8")
 
 
+@knows_secrets
 async def plan_task(
     contract: Contract,
     model: BaseChatModel,

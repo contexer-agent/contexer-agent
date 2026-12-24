@@ -8,11 +8,11 @@ Group: Reporting (`docs/decisions/0004-where-code-lives.md`).
 | File | What it holds |
 | --- | --- |
 | `api.py` | `GitHubClient`: REST for issues, pull requests and comments. `github_token()` finds the token |
-| `status.py` | `post_status()` and the Actions job summary for a gate decision. "Needs action" is reported as `failure` |
-| `handoff.py` | `plan_handoff()` and `hand_off()`: a branch, one commit and a pull request that carries the evidence |
+| `status.py` | `post_status()`, job summary, `action_output()` (`status/post.py` posts for the gate action). "Needs action": `failure` |
+| `handoff.py` | `plan_handoff()` and `hand_off()`: a branch, one commit and a pull request with the evidence |
 | `runs_in_ci.py` | `runs_in_ci()`: the changed files CI runs (manifests, lockfiles, package scripts, build files, local actions) |
 | `left_behind.py` | `left_behind()`: untracked files the commit is beside or names, or `contexer.toml` names |
-| `issues.py` | The issue flow's text: commands (`/contexer draft`, `approve`, `answer`), the discussion, an issue's goal |
+| `issues.py` | Issue flow text: commands (`/contexer draft`, `approve`, `answer`), the discussion, an issue's goal |
 
 ## Inputs
 

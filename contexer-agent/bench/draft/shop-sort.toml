@@ -1,0 +1,114 @@
+app = "shop"
+shape = "a control that reorders a list and has to work together with the ones that are there"
+goal = '''Add a "Sort by" menu above the products with "Featured", "Price: low to high" and "Price: high to low". Choosing one puts the products in that order. "Featured" is the order they have today. The order is kept while searching or choosing a category.'''
+
+[[after]]
+file = "index.html"
+find = '''
+    </section>
+    <section id="products"'''
+put = '''
+      <label for="sort">Sort by</label>
+      <select id="sort">
+        <option value="featured">Featured</option>
+        <option value="low">Price: low to high</option>
+        <option value="high">Price: high to low</option>
+      </select>
+    </section>
+    <section id="products"'''
+
+[[after]]
+file = "app.js"
+find = '''query: "", cart'''
+put = '''query: "", sort: "featured", cart'''
+
+[[after]]
+file = "app.js"
+find = '''  return state.products.filter('''
+put = '''  const shown = state.products.filter('''
+
+[[after]]
+file = "app.js"
+find = '''      (!query || p.name.toLowerCase().includes(query)),
+  );'''
+put = '''
+      (!query || p.name.toLowerCase().includes(query)),
+  );
+  if (state.sort === "low") shown.sort((a, b) => a.price - b.price);
+  if (state.sort === "high") shown.sort((a, b) => b.price - a.price);
+  return shown;'''
+
+[[after]]
+file = "app.js"
+find = '''// Products come from an "API".'''
+put = '''
+document.getElementById("sort").addEventListener("change", (event) => {
+  state.sort = event.target.value;
+  renderProducts();
+});
+
+// Products come from an "API".'''
+
+[bugs.sorts-as-text]
+what = "The prices are compared as text, so $12.50 comes before $6.50."
+file = "app.js"
+find = "shown.sort((a, b) => a.price - b.price);"
+put = "shown.sort((a, b) => money(a.price).localeCompare(money(b.price)));"
+
+[bugs.category-forgets-the-order] # shows whether the category is chosen before or after the products have loaded
+what = "Choosing a category goes back to today's order."
+file = "app.js"
+find = "    state.category = button.dataset.category;"
+put = "    state.category = button.dataset.category;\n    state.sort = \"featured\";"
+
+[drafts.good]
+what = "The order is read from the prices on the page."
+usable = true
+caught = ["category-forgets-the-order", "sorts-as-text"]
+
+[[drafts.good.checks]]
+id = "low-to-high"
+label = "passes only with the feature"
+description = "\"Price: low to high\" puts the cheapest product first"
+steps = [{ action = "select", target = { label = "Sort by" }, value = "Price: low to high" }]
+expect = [
+  { kind = "order", target = { css = "#products .price" }, by = "number", direction = "ascending" },
+  { kind = "count", target = { css = "#products .price" }, min = 6, max = 6 },
+  { kind = "no_errors" },
+]
+
+[[drafts.good.checks]]
+id = "high-to-low-in-a-category"
+label = "passes only with the feature"
+description = "The order is kept when a category is chosen after it"
+steps = [
+  { action = "select", target = { label = "Sort by" }, value = "Price: high to low" },
+  { action = "click", target = { role = "button", name = "Books" } },
+]
+expect = [
+  { kind = "order", target = { css = "#products .price" }, by = "number", direction = "descending" },
+  { kind = "count", target = { css = "#products .price" }, min = 3, max = 3 },
+]
+
+[drafts.true-already]
+what = "Every check passes, before the feature and after it: the best score a drafter could get for nothing."
+usable = false
+
+[[drafts.true-already.checks]]
+id = "products-are-shown"
+label = "already true before"
+description = "All products are shown in today's order"
+expect = [
+  { kind = "count", target = { css = "#products article" }, min = 6, max = 6 },
+  { kind = "text", target = { css = "#products article:first-child h3" }, equals = "Dune" },
+]
+
+[[drafts.true-already.checks]]
+id = "category-still-works"
+label = "already true before"
+description = "Choosing a category still narrows the products"
+steps = [{ action = "click", target = { role = "button", name = "Games" } }]
+expect = [
+  { kind = "hidden", target = { role = "heading", name = "Dune" } },
+  { kind = "visible", target = { role = "heading", name = "Catan" } },
+]

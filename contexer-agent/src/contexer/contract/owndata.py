@@ -1,0 +1,237 @@
+"""Checks whose own data decides them, whatever the app does (#321, #322).
+
+Seen in two live runs. A check names what it adds after itself ("pin-entry-shows-pinned-state Alice") and then
+counts a word of that name inside the item: "exactly 1 × text Pinned". The badge is one and the name is the
+second, so no correct page passes; with "at least 1" the name alone passes. And a check for "pinned entries come
+first" pinned Beta and Gamma, left Alpha alone and expected ascending order, which puts Alpha first.
+
+Each repair turn spent on such a check changes code that was right. Two rules, read from the check and the goal:
+
+- ``held_by_own_name``: a ``count``, ``visible`` or ``hidden`` read inside an item whose name holds the text, or
+  the role's name, that is looked for. What holds what is asked of ``checks.py: holds``, the replay's own rule.
+  A flag says what it depends on: a text is counted where the page shows the item's name as text, a role only
+  where another such element is labelled with that name. Whether that is so is seen during the replay
+  (``ExpectationOutcome.by_own_name``), and only then does a run stop repairing for it (``crew/checkfacts.py``).
+  It is only flagged: a person changes the name. Another name can be another case to the app (a filter that is typed
+  a part of it, initials, a length, a duplicate), so neither code nor a model puts one in its place.
+- ``order_flags``: an order by text that puts an item the check leaves alone before one it acts on, under a goal
+  that says what is acted on comes first; and one the items already have as they are added, which proves nothing.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+from contexer.contract.filters import acted_on, alike_words
+from contexer.verification.checks import Check, Expectation, Locator, holds, order_problem, whole_words
+
+HELD_BY_NAME = "the item's own name holds"
+NEUTRAL = 'start what the check types with a short tag that shares no word with the goal, such as "q7 alpha"'
+ORDER_AGAINST_GOAL = "the goal puts what is acted on first"
+ORDER_ALREADY = "the items are added in that order"
+ORDER_ASK = (
+    "no correct app can pass this order. Make two items, act on the one that sorts first in the alphabet and leave the "
+    "other alone, so that ascending order is what the goal asks for; add them so that they are not in that order before the step. "
+    "Keep this order expectation as it is, and press the same control"
+)
+
+
+@dataclass(frozen=True)
+class OwnName:
+    """One expectation the item's own name answers."""
+
+    expectation: Expectation
+    flag: str
+    # With an upper limit it cannot pass (where the flag says); without one it cannot fail.
+    impossible: bool
+    # The part of the name that answers it is text this check typed: another tag mends it.
+    typed: bool
+
+
+def _folded(text: str) -> str:
+    return " ".join(text.split()).casefold()
+
+
+def _typed(check: Check) -> list[str]:
+    return [step.value or "" for step in check.steps if step.action == "fill" and (step.value or "").strip()]
+
+
+def _limits(expectation: Expectation) -> tuple[int, int | None] | None:
+    """The least and the most an expectation allows, for the three kinds that ask how many there are."""
+    if expectation.kind == "count":
+        return expectation.min or 0, expectation.max
+    return {"visible": (1, None), "hidden": (0, 0)}.get(expectation.kind)
+
+
+def _is_what_it_typed(said: str, item: str, typed: Sequence[str], goal: str) -> bool:
+    """Whether ``said`` is the item's own text, asked for on purpose: "the entry that was added shows its name".
+
+    All of the name or of what was typed; or words of the name as they were typed, that the goal does not use.
+    "Pinned" is not such a word of "pin-shows-pinned Al".
+    """
+    if _folded(said) in (_folded(item), *map(_folded, typed)):
+        return True
+    as_typed = re.search(rf"(?<!\S){re.escape(' '.join(said.split()))}(?!\S)", " ".join(item.split())) is not None
+    return as_typed and whole_words(said).search(goal) is None
+
+
+def held_by_own_name(check: Check, goal: str = "") -> list[OwnName]:
+    """The expectations of ``check`` that read inside an item whose own name holds what they look for."""
+    typed = _typed(check)
+    found: list[OwnName] = []
+    for expectation in check.expect:
+        target, limits = expectation.target, _limits(expectation)
+        scope = expectation.within or (target.within if target is not None else None)
+        if target is None or limits is None or scope is None:
+            continue
+        said, item = target.text or target.name or "", scope.name or scope.text or ""
+        least, most = limits
+        # Two or more allowed: whoever wrote it may have counted the name.
+        if not said or not item or not holds(target, item) or (most is None and least > 1) or (most is not None and most > 1):
+            continue
+        if not (expectation.kind == "count" and most == 0) and _is_what_it_typed(said, item, typed, goal):
+            continue
+        own = any(holds(target, value) and _folded(value) in _folded(item) for value in typed)
+        found.append(OwnName(expectation, _own_name_flag(expectation, target, said, item, own), most is not None, own))
+    return found
+
+
+def own_name_flags(found: Sequence[OwnName]) -> list[str]:
+    """One line for each thing looked for, however many expectations of the check look for it: one other tag answers them all."""
+    first: dict[tuple[str, bool], list[str]] = {}
+    for held in found:
+        target = held.expectation.target
+        first.setdefault((target.alone() if target is not None else "", held.impossible), []).append(held.flag)
+    return [flags[0] + (f" (and {len(flags) - 1} more like it in this check)" if len(flags) > 1 else "") for flags in first.values()]
+
+
+def _own_name_flag(expectation: Expectation, target: Locator, said: str, item: str, own: bool) -> str:
+    short = item if len(item) <= 60 else item[:60].rstrip() + "…"
+    begins = f'"{expectation.describe()}": {HELD_BY_NAME} "{said}"'
+    impossible = expectation.kind == "hidden" or expectation.max is not None
+    if target.role:
+        where = f'if another {target.role} in the item is labelled with that name ("Delete {short}"), it'
+        begins += " as a word"
+    else:
+        where = "where the page shows that name as text, the name"
+    there = " while the item is there" if expectation.kind == "hidden" else ""
+    claim = f"{where} is counted too and no correct app passes this{there}" if impossible else f"{where} is enough, and this passes with or without the mark"
+    return f"{begins}: {claim}; {NEUTRAL if own else 'read an item whose name does not hold it'}"
+
+
+# A goal that says what is acted on goes before the rest: "first", "before the others", "move to the top". Not every
+# "before" or "top" is a place in the list: "ask before archiving", "shows a counter at the top".
+_FIRST = re.compile(
+    r"\bfirst\b|\b(?:before|above)\s+(?:(?:all|every\w*)\b|(?:the\s+|all\s+)*(?:others?|rest|remaining|un\w+ed)\b)"
+    r"|\b(?:mov|go|com|jump|ris|ros|float|stay|list|kept|pin|shown|displayed|placed)\w*\s+(?:\w+\s+){0,2}(?:to|at|on)\s+(?:the\s+)?(?:very\s+)?top\b",
+    re.IGNORECASE,
+)
+_NOT_FIRST = re.compile(r"\b(?:not|never|no longer|last|bottom|instead of|rather than)\b|n['’]t\b", re.IGNORECASE)
+# A goal that speaks of an order of its own in any way ("in order of name", "keep the order they had", "listed by
+# name", "A–Z") may want what the check wants: nothing is said then.
+_SORTED_BY = re.compile(
+    r"\balphabet\w*|\b(?:ascending|descending)\b|\ba\s*(?:-|–|—|to)\s*z\b|\b(?:sort|order|arrang|rank)\w*"
+    r"|\bby\s+(?:\w+\s+){0,2}(?:name|title|author|date|time|day|age|priority|number|size|price|rating)s?\b",
+    re.IGNORECASE,
+)
+_SAID_AGAIN = re.compile(r"\b(it|they|them|these|those|ones)\b", re.IGNORECASE)
+_SENTENCE = re.compile(r"(?<=[.!?;])\s+|\n+")
+
+
+def _puts_first(goal: str, control: str) -> bool:
+    """Whether a sentence of ``goal`` says that what ``control`` was pressed on comes first: "pinned entries are listed before the others"."""
+    if _SORTED_BY.search(goal):
+        return False
+    before = ""
+    for sentence in _SENTENCE.split(goal):
+        about = f"{before} {sentence}" if _SAID_AGAIN.search(sentence) else sentence
+        if _FIRST.search(sentence) and not _NOT_FIRST.search(sentence) and alike_words(control, about):
+            return True
+        before = sentence
+    return False
+
+
+def order_flags(check: Check, goal: str) -> list[tuple[Expectation, str]]:
+    """An order by text no correct app shows: it wants an item left alone before one the goal puts first (#322).
+
+    Read only where the order is over the items themselves (the role the steps act inside), because only then is
+    what is compared the text that begins with the item's name.
+    """
+    acted = [(scope, control) for scope, control in acted_on(check) if scope.role and scope.name and _puts_first(goal, control)]
+    found: list[tuple[Expectation, str]] = []
+    for expectation in check.expect:
+        target = expectation.target
+        if expectation.kind != "order" or expectation.by != "text" or expectation.attribute or target is None or target.role is None:
+            continue
+        first = [scope for scope, _control in acted if scope.role == target.role]
+        for scope in first:
+            left = next((name for name in _left_alone(check, scope, first) if _wanted_before(name, scope.name or "", expectation)), None)
+            if left is not None:
+                found.append(
+                    (
+                        expectation,
+                        f'"{expectation.describe()}" wants "{left}" before "{scope.name}", but the steps act on the second and leave '
+                        f"the first alone, and {ORDER_AGAINST_GOAL}: no correct app passes this; act on the item that sorts first instead",
+                    )
+                )
+                break
+    return found
+
+
+def order_already_flags(check: Check, goal: str) -> list[str]:
+    """An order the items have before anything is done to them: a list that puts new items last passes with a control that does nothing."""
+    found: list[str] = []
+    for expectation in check.expect:
+        target = expectation.target
+        if expectation.kind != "order" or expectation.by != "text" or expectation.attribute or target is None or target.role is None:
+            continue
+        acted = [(scope, control) for scope, control in acted_on(check) if scope.role == target.role and scope.name and _puts_first(goal, control)]
+        for scope, control in acted[:1]:
+            fills = [step for step in check.steps if step.action == "fill" and (step.value or "").strip()]
+            heads = [step.target for step in fills if _starts(scope.name or "", step.value or "")]
+            added = [step.value or "" for step in fills if step.target in heads]
+            against = any(flagged is expectation for flagged, _flag in order_flags(check, goal))
+            if len(added) > 1 and not against and not order_problem(added, "text", expectation.direction or "ascending"):
+                found.append(
+                    f'"{expectation.describe()}": {ORDER_ALREADY} ("{added[0]}" first), so where new items go last this passes '
+                    f'even if "{control}" moves nothing; add them the other way round'
+                )
+    return found
+
+
+def _wanted_before(left: str, acted: str, expectation: Expectation) -> bool:
+    """Whether the order puts ``left`` before ``acted``, compared as the replay compares them."""
+    direction = expectation.direction or "ascending"
+    return not order_problem([left, acted], "text", direction) and bool(order_problem([acted, left], "text", direction))
+
+
+def _left_alone(check: Check, scope: Locator, acted: Sequence[Locator]) -> list[str]:
+    """The other items of the check nothing was done to: named in it, or typed into the field that gave ``scope`` the start of its name."""
+    names = [scope.name or "" for scope in acted]
+    places = [t for e in check.expect for t in (e.target, e.within, e.target.within if e.target is not None else None)]
+    places += [step.target.within for step in check.steps if step.target is not None]
+    found = [t.name for t in places if t is not None and t.role == scope.role and t.name and t.name not in names]
+    fills = [step for step in check.steps if step.action == "fill" and (step.value or "").strip()]
+    heads = [step.target for step in fills if _starts(scope.name or "", step.value or "")]
+    found += [step.value or "" for step in fills if step.target in heads and not any(_starts(name, step.value or "") for name in names)]
+    return list(dict.fromkeys(found))
+
+
+def _starts(name: str, typed: str) -> bool:
+    return f"{_folded(name)} ".startswith(f"{_folded(typed)} ")
+
+
+def keeps_the_order(old: Check, new: Check, goal: str) -> bool:
+    """Whether ``new`` still proves the order ``old`` was flagged for: the same expectation, over an item the same
+    control was pressed in and one that it adds and leaves alone."""
+    for expectation, _flag in order_flags(old, goal):
+        role = expectation.target.role if expectation.target is not None else None
+        controls = {control for scope, control in acted_on(old) if scope.role == role and _puts_first(goal, control)}
+        pressed = [scope for scope, control in acted_on(new) if scope.role == role and scope.name and control in controls]
+        # The one left alone is typed by the check: one that is only named may not be on the page.
+        left = [name for scope in pressed for name in _left_alone(new, scope, pressed) if any(_starts(name, value) for value in _typed(new))]
+        if expectation not in new.expect or not left:
+            return False
+    return True

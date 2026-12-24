@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +16,7 @@ from contexer.checkpoint.outside import is_database
 from contexer.config.project import AuthSettings
 from contexer.contract import Contract
 from contexer.controller.models import Attempt
+from contexer.controller.prompts import port_held
 from contexer.controller.shared import sig_label, signatures
 from contexer.crew.checkfacts import check_facts, siblings, suspected
 from contexer.crew.diagnoser import Failure, Tried
@@ -47,7 +48,7 @@ def _contract(ctx: RunContext) -> Contract:
 
 
 def _contracts(ctx: RunContext) -> list[Contract]:
-    return [_contract(ctx), *ctx.others]
+    return [_contract(ctx), *ctx.others, *ctx.unbuilt]
 
 
 def left_by_a_stop(state: Mapping[str, Any]) -> str:
@@ -209,10 +210,23 @@ def _flaky_caveats(attempts: list[Attempt], best: int | None) -> list[str]:
         for r in outcome.verification.criteria_results if outcome.verification else []:
             if r.passed and r.check_result is not None and r.check_result.flaky:
                 flaky.setdefault(r.check_result.flaky_how or "failed once and then passed", []).append(f"{outcome.contract.id}/{r.criterion_id}")
-    return [
+    lines = [
         f"{', '.join(sorted(labels))} {how} on the same files (flaky), so {'it is' if len(labels) == 1 else 'they are'} proven less firmly than the rest."
         for how, labels in flaky.items()
     ]
+    if lines and (database := only_a_database_line(kept)):
+        lines[-1] += f" {database}"
+    return lines
+
+
+def only_a_database_line(attempt: Attempt | None) -> str:
+    """For a person who judges a flaky check of ``attempt``: its turn changed a local database and nothing else; else ''."""
+    if attempt is None or attempt.changed_files or not attempt.outside_changes or not all(map(is_database, attempt.outside_changes)):
+        return ""
+    return (
+        f"The turn of attempt {attempt.n} changed no file but a local database ({', '.join(attempt.outside_changes)}). The app may have "
+        "written that itself; if it was a migration, that may be the fix."
+    )
 
 
 def _check_rows(result: RunResult, contract_id: str) -> list[dict[str, Any]]:
@@ -277,21 +291,12 @@ def _why_failed(r: CriterionResult) -> str:
     return said if len(said) <= _CAUSE_CHARS else f"{said[: _CAUSE_CHARS - 1]}…"
 
 
-def already_failing_line(result: RunResult) -> str:
+def already_failing_line(result: RunResult, apart: Collection[str] = ()) -> str:
     """The warning for the earlier checks that failed before the first turn, or '' when none did.
 
-    It names the checks and says why, each reason once: three checks that failed for one reason are one
-    sentence, not three. Seen on a real project, where the warning named three checks and the reason they
-    shared (they started signed in, and were about the sign-in form) stayed in the evidence file.
+    It names the checks and says why (``baseline_causes``). ``apart`` are checks that are no earlier ones.
     """
-    failing: list[str] = []
-    causes: dict[str, list[str]] = {}
-    for outcome in result.contracts:
-        for r in outcome.verification.criteria_results if outcome.verification else []:
-            if r.proven and r.verdict != "verified":
-                label = f"{outcome.contract.id}/{r.criterion_id}"
-                failing.append(label)
-                causes.setdefault(_why_failed(r), []).append(label)
+    failing = [label for label in baseline_checks(result)[1] if label not in apart]
     if not failing:
         return ""
     one = len(failing) == 1
@@ -299,16 +304,75 @@ def already_failing_line(result: RunResult) -> str:
         f"{len(failing)} earlier check{' was' if one else 's were'} already failing before this change: "
         f"{', '.join(failing)}. {'It is' if one else 'They are'} not counted against it, and not proven."
     )
+    why = baseline_causes(result, failing)
+    return f"{line} {why}" if why else line
+
+
+def baseline_causes(result: RunResult, failing: Collection[str]) -> str:
+    """Why the checks in ``failing`` did not pass before the first turn, each reason once; '' when nothing was recorded.
+
+    Three checks that failed for one reason are one sentence, not three. Seen on a real project, where the
+    warning named three checks and the reason they shared (they started signed in, and were about the sign-in
+    form) stayed in the evidence file.
+    """
+    causes: dict[str, list[str]] = {}
+    for outcome in result.contracts:
+        for r in outcome.verification.criteria_results if outcome.verification else []:
+            label = f"{outcome.contract.id}/{r.criterion_id}"
+            if label in failing:
+                causes.setdefault(_why_failed(r), []).append(label)
     # The reason most checks share first. A reason nothing recorded is not made up.
     known = sorted(((why, labels) for why, labels in causes.items() if why), key=lambda item: -len(item[1]))
     if not known:
-        return line
+        return ""
     if len(known) == 1 and len(known[0][1]) == len(failing):
-        return f"{line} Why: {known[0][0].rstrip('.')}."  # one reason for all of them: the checks are named above
+        return f"Why: {known[0][0].rstrip('.')}."  # one reason for all of them: the checks are named above
     why = " ".join(f"{cause.rstrip('.')} ({', '.join(labels)})." for cause, labels in known[:MAX_BASELINE_CAUSES])
     left = sum(len(labels) for _cause, labels in known[MAX_BASELINE_CAUSES:])
     more = f" The reasons for {left} more are in {BASELINE_DIR}/run-result.json in the run's folder." if left else ""
-    return f"{line} Why: {why}{more}"
+    return f"Why: {why}{more}"
+
+
+def check_labels(contract: Contract) -> list[str]:
+    """The checks of ``contract`` a browser can run, as ``contract/check``."""
+    return [f"{contract.id}/{c.id}" for c in contract.criteria if c.check is not None]
+
+
+def delivered(contract: Contract, passed: Collection[str]) -> Contract | None:
+    """What of ``contract``, which never passed, is there to keep: its checks in ``passed``. None when there is none.
+
+    All of it is the contract itself. A part is a copy for this run alone, never saved: it holds those checks, says
+    no more of the goal than they show, and carries the approval over, since a person approved each of them. Its
+    hash is its own, so a pass of it is not taken for a pass of the contract.
+    """
+    kept = [c for c in contract.criteria if f"{contract.id}/{c.id}" in passed]
+    if not kept or contract.approval is None:
+        return None
+    if len(kept) == len(check_labels(contract)):
+        return contract
+    goal = "; ".join(c.description for c in kept)
+    part = contract.model_copy(update={"goal": goal, "criteria": kept, "unchecked": [], "unobservable": []})
+    return part.model_copy(update={"approval": contract.approval.model_copy(update={"sha256": part.content_hash()})})
+
+
+def take_up(ctx: RunContext, baseline: dict[str, Any] | None) -> list[Contract]:
+    """Settle the contracts that never passed by the replay before the first turn; the ones now guarded (#319).
+
+    A check of them that passed there works in the project as it was found, so it is an earlier check from then
+    on, whoever built it. One that did not was never delivered, and is left out of the run. When that replay did
+    not run nothing says which is which: they stay in ``ctx.unbuilt``, are replayed after each turn, and one that
+    fails is not judged (``_unjudged``). A resume calls this again with the baseline its checkpoint holds.
+    """
+    if baseline is None:
+        return []
+    if not baseline.get("ran"):
+        cannot = set(baseline.get("never_passed", []))  # those that cannot be replayed in this project at all
+        ctx.unbuilt = [c for c in ctx.unbuilt if not cannot & set(check_labels(c))]
+        return []
+    found = [delivered(c, baseline.get("passed", [])) for c in ctx.unbuilt]
+    guarded = [c for c in found if c is not None]
+    ctx.others, ctx.unbuilt = [*ctx.others, *guarded], []
+    return guarded
 
 
 def _stale(ctx: RunContext, state: LoopState) -> set[str]:
@@ -338,7 +402,7 @@ def _unjudged(ctx: RunContext, state: LoopState, n: int | None = None) -> set[st
     if not found or found.get("ran", True):
         return set()
     own = ctx.contract.id if ctx.contract is not None else ""
-    every = {f"{c.id}/{k.id}" for c in ctx.others if c.id != own for k in c.criteria}
+    every = {f"{c.id}/{k.id}" for c in [*ctx.others, *ctx.unbuilt] if c.id != own for k in c.criteria}
     latest = state.get("n", 0) if n is None else n
     for earlier in range(1, latest):
         seen = ctx.result(earlier)
@@ -354,13 +418,17 @@ def no_baseline_why(state: LoopState) -> str:
     return said if len(said) <= _WHY_CHARS else f"{said[: _WHY_CHARS - 1]}…"
 
 
-def no_baseline_line(why: str) -> str:
-    """What a run says when the earlier checks could not be replayed before its first turn, with the real reason."""
+def no_baseline_line(why: str, unbuilt: Sequence[Contract] = ()) -> str:
+    """What a run says when the earlier checks could not be replayed before its first turn, with the real reason.
+
+    ``unbuilt`` are the contracts among them that never passed: nothing says whether they work.
+    """
     reason = f": {why.rstrip('.')}." if why else "."
+    never = f" That goes for {', '.join(c.id for c in unbuilt)} too, approved and never passed: it may work or may never have been built." if unbuilt else ""
     return (
         f"The earlier checks could not be replayed before the first turn{reason} Nothing says which of them were "
         "already failing, so an earlier check that fails after this change is not judged: it is not counted "
-        "against the change, nobody is asked to repair it, and it is not proven."
+        f"against the change, nobody is asked to repair it, and it is not proven.{never}"
     )
 
 
@@ -404,9 +472,10 @@ def _too_few_or_many(expects: str, saw: str) -> str:
 
 def failure_words(r: CriterionResult) -> str:
     """What a failure is about, to know the same one again on other files or later (:func:`same_failure`): the step, what
-    the expectations that did not hold saw, the closest elements the page has, its first exception, and the requests the
-    app's server failed. The closest elements, because a button the change renamed and a row too many are both "no
-    matching element".
+    the expectations that did not hold saw, the closest elements the page has, its first exception, the requests the
+    app's server failed, and why the page may be right (``CheckResult.in_doubt``). The closest elements, because a button the
+    change renamed and a row too many are both "no matching element". The doubt, because one element too many that was there
+    before the check's steps is another failure than one its steps should have taken away.
     """
     seen = r.check_result
     if seen is None:
@@ -414,7 +483,7 @@ def failure_words(r: CriterionResult) -> str:
     step, missed, error = seen.failed_on()
     saw = [(expects, _too_few_or_many(expects, actual)) for expects, actual in missed]
     trouble = sorted({_any_number(without_seconds(line)) for line in seen.server_trouble})  # its path may name a row
-    return json.dumps([step, saw, seen.near, error.split("\n")[0], trouble], ensure_ascii=False)
+    return json.dumps([step, saw, seen.near, error.split("\n")[0], trouble, seen.in_doubt()], ensure_ascii=False)
 
 
 def same_failure(then: str, now: str) -> bool:
@@ -438,9 +507,11 @@ _SAW_CHARS = 200
 
 
 def what_it_saw(r: CriterionResult) -> str:
-    """The evidence of a verdict on one line, cut."""
+    """The evidence of a verdict on one line, cut, and why the page may be right all the same (``CheckResult.in_doubt``)."""
     said = " ".join(r.evidence.split())
-    return said if len(said) <= _SAW_CHARS else f"{said[: _SAW_CHARS - 1]}…"
+    said = said if len(said) <= _SAW_CHARS else f"{said[: _SAW_CHARS - 1]}…"
+    doubt = r.check_result.in_doubt() if r.check_result is not None else ""
+    return f"{said} (the page may be right: {doubt})" if doubt else said
 
 
 def _fails_as_found(state: LoopState, result: RunResult) -> dict[str, AsFound]:
@@ -580,7 +651,7 @@ def _failures(result: RunResult, goal: str = "") -> list[Failure]:
             label = f"{outcome.contract.id}/{r.criterion_id}"
             if label in stale or r.check_result.limited:  # the app's rate limit, or signed out: no cause in the code to look for
                 continue
-            read = check_facts(r.criterion_id, criterion.check, others)
+            read = check_facts(r.criterion_id, criterion.check, others, goal=outcome.contract.goal)
             hit = suspected(read, r.check_result) if label not in regressions else None
             failures.append(
                 Failure(
@@ -593,6 +664,7 @@ def _failures(result: RunResult, goal: str = "") -> list[Failure]:
                     siblings=siblings(r.criterion_id, criterion.check, others),
                     facts=[fact.line for fact in read],
                     suspect=hit.line if hit is not None else "",
+                    suspect_kind=hit.kind if hit is not None else "",
                     suspect_names=[r.criterion_id, *hit.names] if hit is not None else [],
                 )
             )
@@ -662,7 +734,7 @@ def same_failure_runs(attempts: Sequence[Attempt]) -> dict[str, int]:
     for signature in attempts[-1].signatures:
         seen = 1
         for earlier, later in zip(reversed(attempts[:-1]), reversed(attempts[1:]), strict=True):
-            if not later.changed_files or signature not in earlier.signatures:
+            if not (later.changed_files or later.outside_changes) or signature not in earlier.signatures:
                 break
             seen += 1
         runs[signature] = seen
@@ -907,6 +979,41 @@ def could_not_sign_in(result: RunResult, *, signed_in_before: bool) -> str:
     )
 
 
+def port_taken_line(error: str, contract_id: str) -> str:
+    """How a run ends when ``error`` says that a port it needs is taken; '' for any other error.
+
+    No coding turn can free a port, and each was told not to touch what holds it: three were paid for that, and then
+    the change was put back (a review of #341). The attempt could not be checked, as in ``could_not_sign_in``.
+    """
+    if not port_held(error):
+        return ""
+    return (
+        f"Could not be checked, because the app did not start: {error.splitlines()[0].rstrip('.')}. That is not held against the "
+        "change. No repair turn was sent for it, since no change of the code frees a port. When the port is free, "
+        f"`contexer verify --contract {contract_id}` checks the files as they are now."
+    )
+
+
+def port_taken(result: RunResult) -> str:
+    """``port_taken_line`` of an attempt that ended on it, read back from its ``result``; else ''."""
+    reason = result.decision.reasons[0] if result.decision.reasons and not result.contracts else ""
+    return reason if result.decision.outcome == "needs_action" and port_held(reason) else ""
+
+
+def kept_services_line(attempts: Sequence[Attempt], best: int | None) -> str:
+    """The services that ran as they were before the change in the attempt that stands (or the last one); '' when none did."""
+    stands = next((a for a in attempts if a.n == best), attempts[-1] if attempts else None)
+    if stands is None or not stands.kept_services:
+        return ""
+    one = len(stands.kept_services) == 1
+    named = " and ".join(f'"{name}"' for name in stands.kept_services)
+    return (
+        f"The service{'' if one else 's'} {named} could not be started again for attempt {stands.n}: {'it goes' if one else 'they go'} on "
+        f"when {'its command is' if one else 'their commands are'} stopped, as a container does. So {'it' if one else 'they'} may run "
+        "code from before the change."
+    )
+
+
 _NO_CHECK_CHARS = 200
 
 
@@ -951,7 +1058,7 @@ def _tried(state: LoopState) -> list[Tried]:
                 cause=lead.get("cause", ""),
                 instruction=lead.get("instruction", ""),
                 found=lead.get("found", "code"),  # a lead from before the field existed named a cause
-                changed_files=after.changed_files,
+                changed_files=[*after.changed_files, *after.outside_changes],
                 fixed=sorted(was - now),
                 broke=sorted(now - was),
                 still_failing=sorted(was & now),

@@ -43,7 +43,7 @@ def _node_project(root: Path, script: str = "node server.js") -> Path:
     root.mkdir(parents=True, exist_ok=True)
     (root / "package.json").write_text(json.dumps({"name": "fixture", "scripts": {"dev": script}}), encoding="utf-8")
     (root / "server.js").write_text(SERVER_JS, encoding="utf-8")
-    (root / "node_modules").mkdir()  # nothing to install
+    (root / "node_modules" / ".bin").mkdir(parents=True)  # nothing to install
     return root
 
 

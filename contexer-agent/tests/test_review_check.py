@@ -170,6 +170,12 @@ def test_a_check_code_cannot_stand_behind_is_refused(raw: Any, why: str) -> None
     assert check is None and why in said
 
 
+def test_a_text_the_goal_says_with_markdown_marks_may_be_expected_without_them() -> None:
+    raw = {**RIGHT, "expect": [{"kind": "text", "target": _card(2), "contains": "Saved just now"}]}
+    assert refusal(raw, APPROVED, [*TEXTS, "It says Saved **just now**"])[1] == ""
+    assert "neither the goal nor an approved check says" in refusal(raw, APPROVED, [*TEXTS, "It says Saved **a while ago**"])[1]
+
+
 def test_no_errors_is_taken_out_so_a_console_error_refutes_no_sentence() -> None:
     check, why = refusal({**RIGHT, "expect": [*RIGHT["expect"], {"kind": "no_errors"}]}, APPROVED, TEXTS)
 

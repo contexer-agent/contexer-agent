@@ -1,28 +1,34 @@
 # Benchmark results
 
 Local runs were on Windows 11 with Playwright Chromium. CI re-runs the
-hand-written benchmark on Linux on every push.
+hand-written benchmark on Linux on every push to `main` and every pull request,
+and on Linux, Windows and macOS once a week.
 
-No macOS number is claimed here. On 2026-11-26 the one run the benchmark has
-had on a macOS runner missed a seeded bug, `shop/load-crash`: the app throws
-150 ms after load and the runner counted errors after a fixed 250 ms wait. A
-fix is in progress; until a macOS run is green, read every number below as
-Windows and Linux only.
+macOS numbers are of the hand-written contracts only
+([below](#three-systems-2026-12-14-and-2026-12-21-version-0100)). The first run on
+a macOS runner, on 2026-11-26, missed a seeded bug, `shop/load-crash`: the app
+throws 150 ms after load and the runner counted errors after a fixed 250 ms
+wait. The runs of 2026-12-14 and 2026-12-21 caught it. Every other number here
+is from Windows or Linux.
 
 ## How sure the numbers are
 
 Every count below is one draw from a few dozen runs. Since 2026-11-26 the
 command prints each rate with its 95% Wilson interval, and `--compare
 REPORT.json` says whether a rate differs from an earlier report or the two
-cannot be told apart ([method](README.md#repeats-and-intervals)). The runs
-below predate that and were not repeated; these are the intervals of the
-counts they published:
+cannot be told apart ([method](README.md#repeats-and-intervals)). The first
+three rows are what the command printed for 0.11.0; the runs of the others
+predate that and were not repeated, and these are the intervals of the counts
+they published:
 
 | Result below | Count | 95% interval |
 | --- | --- | --- |
-| Hand-written contracts, seeded bugs caught | 40 / 40 | 91% to 100% |
-| Hand-written contracts, clean runs with a false failure | 0 / 44 | 0% to 8% |
-| Hand-written contracts, false-failing checks | 0 / 278 | 0% to 1% |
+| Hand-written contracts, 0.11.0, seeded bugs caught | 46 / 46 | 92% to 100% |
+| Hand-written contracts, 0.11.0, clean runs with a false failure | 0 / 52 | 0% to 7% |
+| Hand-written contracts, 0.11.0, false-failing checks | 0 / 326 | 0% to 1% |
+| Hand-written contracts, 2026-10-26, seeded bugs caught | 40 / 40 | 91% to 100% |
+| Hand-written contracts, 2026-10-26, clean runs with a false failure | 0 / 44 | 0% to 8% |
+| Hand-written contracts, 2026-10-26, false-failing checks | 0 / 278 | 0% to 1% |
 | Tester on `gpt-5.4`, seeded bugs found | 25 / 40 | 47% to 76% |
 | Tester on `gpt-5.4`, clean runs with a false alarm | 0 / 22 | 0% to 15% |
 | Tester, held-out `bookings`, seeded bugs found | 3 / 6 | 19% to 81% |
@@ -32,8 +38,8 @@ counts they published:
 
 What that changes in how to read them:
 
-- "No false failure in 44 clean runs" does not rule out a false-failure rate
-  of up to 8%. More clean runs narrow it; one more app does not.
+- "No false failure in 52 clean runs" does not rule out a false-failure rate
+  of up to 7%. More clean runs narrow it; one more app does not.
 - "No false alarm in 22 runs" for the Tester does not rule out 15%.
 - The two tester runs of the same 35 bugs, 24 found and then 21, cannot be
   told apart (the difference is between -29 and +13 points).
@@ -50,7 +56,45 @@ error bar.
 
 ## Hand-written contracts (measures the runner)
 
-`contexer bench --repeats 2`, 2026-10-26 (874 s):
+### Version 0.11.0, 2026-12-22
+
+`contexer bench --repeats 2` on the tagged commit, on Linux, in the
+[release workflow](https://github.com/contexer-agent/contexer-agent/actions/runs/51133200510).
+46 / 46 seeded
+bugs caught, 0 / 52 clean runs with a false failure and 0 / 326 false-failing
+checks, as in the
+[release notes](https://github.com/contexer-agent/contexer-agent/releases/tag/v0.11.0).
+
+| App | Seeded bugs | Caught (proven) | Flagged | Missed | False-failing checks on correct and benign code |
+| --- | --- | --- | --- | --- | --- |
+| bookings | 6 | 6 | 0 | 0 | 0 / 48 (8 runs) |
+| budget-react | 6 | 6 | 0 | 0 | 0 / 36 (6 runs) |
+| guestbook-next | 5 | 5 | 0 | 0 | 0 / 30 (6 runs) |
+| members | 5 | 5 | 0 | 0 | 0 / 36 (6 runs) |
+| notes | 6 | 6 | 0 | 0 | 0 / 36 (6 runs) |
+| shop | 6 | 6 | 0 | 0 | 0 / 48 (6 runs) |
+| signup | 6 | 6 | 0 | 0 | 0 / 36 (6 runs) |
+| todo | 6 | 6 | 0 | 0 | 0 / 56 (8 runs) |
+| **total** | **46** | **46** | 0 | 0 | **0 / 326** (52 runs) |
+
+### Three systems, 2026-12-14 and 2026-12-21, version 0.10.0
+
+The weekly run of the same command on `main`, between 0.10.0 and 0.11.0. The
+version in the code was still 0.10.0. 0.11.0 itself was measured on Linux only.
+
+| Run | System | Caught | Clean runs with a false failure | False-failing checks |
+| --- | --- | --- | --- | --- |
+| [2026-12-14](https://github.com/contexer-agent/contexer-agent/actions/runs/49390369405), `dd4adc56` | macOS | 46 / 46 | 0 / 52 | 0 / 326 |
+| | Windows | 46 / 46 | 0 / 52 | 0 / 326 |
+| [2026-12-21](https://github.com/contexer-agent/contexer-agent/actions/runs/50794107517), `a719a7d3` | macOS | 46 / 46 | 0 / 52 | 0 / 326 |
+| | Windows | 46 / 46 | 0 / 52 | 0 / 326 |
+
+The run of 2026-12-21 is marked cancelled because its Linux test job was; the
+benchmark jobs finished.
+
+### Seven apps, 2026-10-26, version 0.2.0
+
+`contexer bench --repeats 2` (874 s):
 
 | App | What it exercises | Seeded bugs | Caught (proven) | Flagged | Missed | False-failing checks on correct and benign code |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -356,9 +400,24 @@ Not measured: a model with no prompt cache (the open models on the same
 service), where a shorter conversation would matter more than a stable one;
 a run long enough to clear old results (`CTX-6`); `effort` (`MOD-6`).
 
+## Draft suite (measures checks drafted before the feature exists)
+
+Not measured yet. No number is given here until a run has been made. To produce
+one, from `contexer-agent/` with a model set up (`contexer setup`):
+
+```bash
+contexer bench --suite draft --live --out draft.json
+contexer bench --suite draft --live --drafter run --out draft-run.json
+```
+
+Each writes a page of its own to `draft-results/`, named by its date, drafter and
+model, and only when everything was measured. Name the page here when it is made.
+[What the numbers mean](README.md#the-draft-suite). The recorded drafts CI
+replays test the scoring and are no result.
+
 ## LLM-compiled contracts (measures the compiler)
 
-### Pinned free model, 2026-10-26
+### Pinned free model, 2026-10-26, version 0.2.0
 
 `OPENROUTER_MODEL=nvidia/nemotron-3-ultra-550b-a55b:free contexer bench --live --repeats 1`.
 The model drafts each app's contract from its one-line goal, grounded in the
@@ -393,7 +452,7 @@ model calls, kept 10/10 and 4/6 checks, and those are the scores shown. The
 waits for dev-server apps were then lengthened (first load 60 s,
 expectations 2.5×), because users' machines are busy too.
 
-### Random free model (`openrouter/free`), 2026-10-15 and 16
+### Random free model (`openrouter/free`), 2026-10-15 and 16, version 0.1.0
 
 `contexer bench --live --repeats 2` with `OPENROUTER_MODEL=openrouter/free`, a
 router that sends each request to a different free model. That makes this one
@@ -419,7 +478,7 @@ regression, though a longer prompt may make weak free models worse.
 
 ### Conclusion: stop tuning against `openrouter/free`
 
-Across five live runs the catch rate ranged from 25% to 83%, with no stable
+Across five live runs (2026-10-15 and 16, version 0.1.0) the catch rate ranged from 25% to 83%, with no stable
 trend. The router's choice of model dominates every prompt change, so further
 tuning against it would fit noise. What held in **every** run: compiled checks
 that pass on the correct app never produced a false failure (0 of 70–156 each
