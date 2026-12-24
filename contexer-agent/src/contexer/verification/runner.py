@@ -33,7 +33,6 @@ from contexer.verification.checks import (
     RESPONSE_KINDS,
     TEST_SECRET_PREFIX,
     UNANSWERED_DIALOG,
-    WORD_CHAR,
     Check,
     CheckResult,
     Expectation,
@@ -51,6 +50,7 @@ from contexer.verification.checks import (
     secret_allowed,
     show_item,
     whole_words,
+    word_edges,
 )
 from contexer.verification.near import NOT_VISIBLE, describe_missing, why_not_visible
 from contexer.verification.uploads import Upload, UploadRefused, read_upload, upload_file
@@ -1312,44 +1312,122 @@ async def _within(page: Page, loc: Locator) -> tuple[Page | PWLocator | None, st
     return None, f"no {said} on the page to look in", True
 
 
+# The text of each element in pieces, as the driver puts it together for `has_text`: with the label of an input button and
+# what an open shadow root holds, without scripts and styles. A piece ends where an element begins or ends: text nodes side
+# by side are one (React writes `{start}–{end}` as three). An empty piece says that the next one stands apart: a person
+# sees the two in different cells, blocks or lines, not in one run of text.
 _PIECES_JS = """(found) => found.map((el) => {
-  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
   const pieces = [];
-  while (walker.nextNode()) {
-    const piece = walker.currentNode.nodeValue.replace(/\\s+/g, " ").trim();
-    if (piece) pieces.push(piece);
-  }
+  let apart = false;
+  const put = (text) => {
+    if (!text) return;
+    if (apart && pieces.length) pieces.push("");
+    apart = false;
+    pieces.push(text);
+  };
+  const read = (node) => {
+    if (["SCRIPT", "NOSCRIPT", "STYLE"].includes(node.nodeName)) return;
+    if (node.nodeName === "INPUT" && ["submit", "button", "reset"].includes(node.type)) return put(node.value);
+    let text = "";
+    for (const child of node.childNodes) {
+      if (child.nodeType === Node.TEXT_NODE) text += child.nodeValue;
+      if (child.nodeType !== Node.ELEMENT_NODE) continue;
+      put(text);
+      text = "";
+      const breaks = child.nodeName === "BR" || !["inline", "contents"].includes(getComputedStyle(child).display);
+      apart = apart || breaks;
+      read(child);
+      apart = apart || breaks;
+    }
+    put(text);
+    if (node.shadowRoot) {
+      apart = true;
+      read(node.shadowRoot);
+      apart = true;
+    }
+  };
+  read(el);
   return pieces;
 })"""
+# Where one piece ends and the next begins: in one run of text, or apart. Taken out of the page's own text, so only code puts them there.
+_RUN, _APART = "\x00", "\x01"
+_JOINS = _RUN + _APART
+# A soft hyphen and a zero-width space: in a page's text, and seen by nobody.
+_UNSEEN = "\u00ad\u200b"
+_DASHES = "-\u2010\u2011\u2012\u2013\u2014\u2015\u2212"
+_ENDS_IN_A_PRICE = re.compile(r"[$€£¥₹₩₽]\s*[0-9][0-9.,]*$")
+
+
+def _run_together(word: str) -> str:
+    """The pattern of one word of a name that may run over a join, but never between two letters or digits (#349).
+
+    "08:00," is "08:00" and "," on the page. "10" is not "1" beside "0", nor "AFirst" "A" beside "First". A dash
+    is not joined to what is beside it: alone it is how a page says that a value is empty.
+    """
+    out = ""
+    for before, char in zip(" " + word, word, strict=False):
+        apart = (before.isalnum() and char.isalnum()) or before in _DASHES or char in _DASHES
+        out += (f"{_RUN}?" if out and not apart else "") + re.escape(char)
+    return out
 
 
 def _spelling(name: str, pieces: list[str]) -> re.Pattern[str] | None:
-    """``name`` as a page whose text comes in ``pieces`` spells it, or None when the pieces do not say it.
+    """``name`` as a page whose text comes in ``pieces`` (``_PIECES_JS``) spells it, or None when the pieces do not say it.
 
-    The pieces are read a word apart, and the name has to be whole words of that ("Item 1" is not in "Item",
-    "10"). Where one piece ends and the next begins the page may have no space, so none is asked for there,
-    and no word has to end there either: "A", "First message", "Pin" is "AFirst messagePin" on the page.
+    They are read twice. First a word apart (#313): a space of the name is a space of the page or a join, where the
+    page's text may have none ("A", "First message"). Then, for a name that says none where a run of text has a
+    join, run together ("08:00", ", every day"; ``_run_together``). The name has to be whole words of that, and a
+    number in it the whole number the page shows: "Item 1" is not in "Item", "10", nor "$1" in "$1", ",200". A price
+    goes on in a next piece of digits only: "$5" is not in "$5", "0", and is in "$5", "2 left".
+
+    The answer is looked for in the text of every element of the role, "AFirst messagePin", which does not say where
+    a word ends. So its edges are the strictest this element fits: `hidden` passes on what is not found.
     """
-    read = " ".join(pieces)
-    found = whole_words(name).search(read)
+    read = ""
+    for piece in pieces:
+        text = re.sub(r"\s+", " ", re.sub(f"[{_JOINS}{_UNSEEN}]", "", piece))
+        if text:
+            read += (_RUN if read else "") + text
+        elif not piece:
+            read += _APART
+    read = re.sub(
+        f"[ {_JOINS}]*[{_JOINS}][ {_JOINS}]*",
+        lambda join: (" " if " " in join.group() else "") + (_APART if _APART in join.group() else _RUN),
+        read,
+    )
+    words = re.sub(f"[{_UNSEEN}]", "", name).split()
+    if not words:
+        return None
+    first, last = word_edges(" ".join(words))
+    begins, ends = words[0][0] in "0123456789", words[-1][-1] in "0123456789"
+    whole = last + (f"(?!{_RUN}?[.,]{_RUN}?[0-9])" if ends else "")
+    if _ENDS_IN_A_PRICE.search(" ".join(words)):
+        whole += f"(?!{_RUN}[0-9][0-9.,]*(?:[{_JOINS}]|$))"
+    between = f"[\\s{_JOINS}]+"
+    found = re.search(first + between.join(re.escape(word) for word in words) + whole, read, re.IGNORECASE)
+    if found is None:
+        first_whole = first + (f"(?<![0-9]{_RUN})" if begins else "")
+        whole += f"(?!{_RUN}[0-9])" if ends else ""
+        found = re.search(first_whole + between.join(_run_together(word) for word in words) + whole, read, re.IGNORECASE)
     if found is None:
         return None
-    joins, at = set(), 0
-    for piece in pieces[:-1]:
-        at += len(piece)
-        joins.add(at)  # the space put between this piece and the next
-        at += 1
-    ends = {0, len(read)} | joins | {join + 1 for join in joins}
-    out, i = "", found.start()
-    for part in re.finditer(r"\S+", read[found.start() : found.end()]):
-        begin = found.start() + part.start()
-        if out:
-            out += r"\s*" if any(i <= join < begin for join in joins) else r"\s+"
-        out += re.escape(part.group())
-        i = begin + len(part.group())
-    before = "" if found.start() in ends or not re.match(rf"[{WORD_CHAR}]", name.strip()) else rf"(?<![{WORD_CHAR}])"
-    after = "" if found.end() in ends or not re.search(rf"[{WORD_CHAR}]$", name.strip()) else rf"(?![{WORD_CHAR}])"
-    return re.compile(f"{before}{out}{after}", re.IGNORECASE)
+    raw = "".join(pieces)
+    unseen, space, body = "", r"\s", ""
+    if re.search(f"[{_UNSEEN}]", raw):
+        unseen, space = f"[{_UNSEEN}]*", f"[\\s{_UNSEEN}]"
+    for i, part in enumerate(re.split(f"([\\s{_JOINS}]+)", found.group())):
+        if i % 2:
+            body += space + ("*" if re.search(f"[{_JOINS}]", part) else "+")
+        else:
+            body += unseen.join(re.escape(char) for char in part)
+    if found.end() == len(read) or read[found.end()] in _JOINS:
+        last = ""  # a button or a badge may be put after it, or change
+    for before in (first, "(?<![0-9])" if begins else "", ""):
+        for after in ("(?![.,]?[0-9])", "(?![0-9])", "") if ends else ("",):
+            spelled = re.compile(before + body + last + after, re.IGNORECASE)
+            if spelled.search(raw):
+                return spelled
+    return None
 
 
 async def _as_read(page: Page, loc: Locator) -> Locator:

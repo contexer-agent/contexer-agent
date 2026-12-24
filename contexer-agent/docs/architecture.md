@@ -217,6 +217,21 @@ be an ARIA role. Aliases: `selector`→`css`; `testid`, `testId`, `data-testid`
 `select`/`dropdown`→`combobox`, `image`→`img`, `nav`→`navigation`, `h1`–`h6`
 →`heading`. A `role`+`name` target also matches a role element whose visible
 text contains the name; the first visible match is used (at most 20 scanned).
+The words of a name may sit in neighbouring elements, where the page's own
+text has no space between them (`runner.py: _spelling`, #313): "A First
+message" is found in `<b>A</b><span>First message</span>`. A name with no
+space where one element ends is found too, inside one run of inline text and
+when the character on either side is no letter, digit or dash ("08:00, every
+day" in "08:00" and ", every day", #349). Two letters or digits are never
+read together over such an end, and two cells or blocks never at all: "Item
+10" is not in "Item 1" and "0", nor "Balance -5" in a row of "Balance", "-"
+and "5". A name found in pieces that ends in a number is the whole number:
+"$1" is not in "$1,200", nor "$5" in "$5" and "0" in one line (it is in "$5"
+and "2 left"). A piece ends where an element begins or ends; text nodes side
+by side are one, as a person sees them. The pieces are
+what the driver's own text search puts together, with the label of an
+`<input type=submit>` and an open shadow root and without scripts and styles,
+so an item that is there is not missed by `hidden`.
 
 A target may say what it is inside (#308): `{"role": "button", "name": "Mark
 applied", "within": {"role": "article", "name": "Card 2"}}`. `within` is

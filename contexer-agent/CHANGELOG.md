@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Fixed
+
+- **A name that is split before a comma is found (#349).** A row that a page writes as "Atorvastatin",
+  "20 mg", "08:00", ", every day" was not found by the name "Atorvastatin 20 mg 08:00, every day": the pieces
+  were read a space apart. Where one element ends inside a line of text, the name may now have a space or not when
+  the character on either side is no letter, digit or dash. Two table cells or blocks are never read together: a
+  row "Balance", "-", "5" is not "Balance -5". A name found in pieces also has to be the whole number the page
+  shows: "Total $1" is no longer found in "Total" and "$1,200", nor "Total $5" in "$5" and "0" in one line. Text that
+  a page writes in several pieces inside one element ("08:00", "–", "20:00") is read as the one text it is. With
+  "Item 10" beside "Item 1" in a list, a step inside "Item 1" was refused, because its name fitted both items;
+  it now runs.
+
 ## 0.11.0 — 2026-12-22
 
 Read the Security entries first. One closes an advisory (GHSA-cvq9-cfw4-2637): checks drafted from an issue's
