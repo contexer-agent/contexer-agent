@@ -39,7 +39,7 @@ from contexer.gate import GateDecision, RunResult
 from contexer.gate.models import ContractOutcome
 from contexer.github.handoff import hand_off, make_patch, plan_handoff, publish_patch, pull_request_body
 from contexer.github.issues import draft_comment
-from contexer.graph import GraphController
+from contexer.graph import GraphController, build, routing
 from contexer.graph.nodes import _held_readings
 from contexer.integrations import mcp_server, stop_hook
 from contexer.integrations.replay import verdict
@@ -681,6 +681,34 @@ def test_a_question_no_answer_came_for_is_not_taken_as_an_answer(empty: Path, tm
     assert asked == ["reading", "approve"] and _only(empty).narrowed == [LEFT_OPEN]
 
 
+async def test_a_run_that_an_earlier_version_left_waiting_for_the_approval_goes_on(empty: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """In 0.11.1 the approval came right after the draft, and neither its state nor its contract knows of a reading."""
+
+    class WalkedAway(Exception):
+        pass
+
+    def walks_away(_request: dict[str, Any]) -> dict[str, Any]:
+        raise WalkedAway
+
+    settings = RunSettings(review=False, plan=False)
+    first = GraphController(empty, ScriptedAgent([]), settings, model=AgentScript(intent=_drafts([])), ask=walks_away)
+    with monkeypatch.context() as older:
+        older.setattr(build, "NODES", tuple(name for name in routing.NODES if name != "reading"))
+        kept = {name: router for name, router in routing.EDGES.items() if name != "reading"}
+        older.setattr(build, "EDGES", {**kept, "intent": lambda state: "finalize" if state.get("terminal") else "approve"})
+        older.setattr(build, "TARGETS", {**routing.TARGETS, "intent": ("approve", "finalize")})
+        with pytest.raises(WalkedAway):
+            await first.run_goal(LOAN)
+    assert first.last_outcome is not None and "narrowed" not in ContractStore(empty).path_for(_only(empty).id).read_text(encoding="utf-8")
+
+    asked: list[dict[str, Any]] = []
+    model = AgentScript()  # the draft is in the checkpoint: nothing is drafted a second time
+    second = GraphController(empty, ScriptedAgent([]), settings, model=model, ask=lambda request: asked.append(request) or {"approve": False})
+    outcome = await second.resume(first.last_outcome.run_id)
+    assert outcome.run_id == first.last_outcome.run_id and outcome.narrowed == []
+    assert [request["kind"] for request in asked] == ["approve"] and asked[0]["checks"] and "intent" not in model.seen
+
+
 @pytest.mark.parametrize(("args", "terminal"), [(["--yes"], True), ([], False)], ids=["--yes", "no-terminal"])
 def test_nobody_is_asked_without_a_person_and_the_reading_is_named_with_the_checks(
     empty: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, args: list[str], terminal: bool
@@ -728,6 +756,29 @@ async def test_the_reviewer_reads_what_was_assumed_and_says_what_the_change_leav
     assert (invented.severity, invented.goal_says) == ("low", "") and invented.lowered
     # A model's word: it is no fact, and it neither starts a repair nor is a test asked for it.
     assert not found.backed and result.blocking == [] and provable(result.notes) == []
+
+
+async def test_the_reviewer_reads_what_was_assumed_beside_what_no_check_covers(tmp_path: Path) -> None:
+    """Two lists for one reader (#371, #327). The goal is quoted without its Markdown in both, and code finds the words all the same."""
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "loan.js").write_text("export const editable = ['amount'];\n", encoding="utf-8")
+    missing = {"goal_says": "correct the values of a saved loan", "explanation": "Only the amount has a field."}
+    model = ScriptedChatModel(submit(notes=[], not_done=[missing]))
+    result = await review(
+        LOAN_DIFF,
+        tmp_path,
+        model,
+        intent="The borrower can correct **the values** of a *saved* loan. The list is private.",
+        assumed=[LEFT_OPEN.line()],
+        uncovered=["The list is private"],
+        run_project_commands=False,
+        lookup=None,
+    )
+    task = next(m for m in model.seen[0] if isinstance(m, HumanMessage)).text
+    not_covered = task.split("## What the checks do not cover")[1].split("## The diff")[0]
+    assert "The list is private" in not_covered and AMOUNT not in not_covered and AMOUNT in task
+    [note] = result.notes
+    assert (note.severity, note.goal_says, note.for_person) == ("medium", missing["goal_says"], True)
 
 
 async def test_a_reading_and_an_assumption_are_data_in_both_prompts(tmp_path: Path) -> None:
@@ -1015,6 +1066,22 @@ def test_an_agent_that_has_the_checks_replayed_reads_which_reading_nobody_approv
     read = checks.approved_by("Ada")
     ContractStore(project).save(read)
     assert "No person approved" not in verdict(_replayed(read), then="") + replays(_replayed(read))
+
+
+def test_a_pass_on_a_failed_install_says_so_beside_the_reading_nobody_approved(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Both are said to a harness that is told nothing of a plain pass, and neither takes the other's place."""
+    project = copy_todo(tmp_path)
+    unread = contract(project).model_copy(update={"narrowed": [LEFT_OPEN]}).approved_by(AUTOMATIC_APPROVAL)
+    ContractStore(project).save(unread)
+    failed = "`npm ci` failed, so the app ran on the packages that were there."
+
+    async def replay(*_a: Any, **_k: Any) -> RunResult:
+        return _replayed(unread).model_copy(update={"install_problem": failed})
+
+    monkeypatch.setattr(stop_hook, "replay", replay)
+    answer = stop_hook.answer_stop(project, {"session_id": "s1"})
+    assert not answer.block and answer.message.count(failed) == 1 and " passed" in answer.message
+    assert answer.message.count("No person approved the reading of the goal") == 1 and LEFT_OPEN.line() in answer.message
 
 
 @pytest.mark.parametrize(

@@ -27,6 +27,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, SerializerFunctionWrapHandler, field_validator, model_serializer
 
 from contexer.oneline import drawn, one_line, shorten
+from contexer.verification.checks import masked_first
 
 READING_HEADING = "These checks are for one reading of the goal, in a model's words:"
 CLOSED_HEADING = "The draft says your correction settled this, in a model's words:"
@@ -166,7 +167,7 @@ def between_two(assumed: Iterable[str]) -> tuple[list[str], int]:
         if found is None or not found["other"]:
             others += 1
             continue
-        taken, other = (shorten(text.rstrip(" ."), _HALF_A_ROW) for text in (line[: found.start()], found["other"]))
+        taken, other = (shorten(masked_first(text).rstrip(" ."), _HALF_A_ROW) for text in (line[: found.start()], found["other"]))
         named.append(f"{taken}. Not: {other}.")
     return named, others
 
@@ -186,7 +187,7 @@ def passed_line(narrowed: Sequence[Narrowed], read_first: Sequence[str] = ()) ->
     line = ""
     if narrowed:
         more = f" (and {len(narrowed) - 1} more)" if len(narrowed) > 1 else ""
-        line = f"{PASSED_FOR}: {shorten(narrowed[0].reads.rstrip(' .'), _FIRST_LINE)}{more}"
+        line = f"{PASSED_FOR}: {shorten(masked_first(narrowed[0].reads).rstrip(' .'), _FIRST_LINE)}{more}"
     if not read_first:
         return line
     return f"{line or 'Checks passed'} · {read_words(read_first)}: {first_of(read_first, MAX_NAMED - bool(narrowed))}"

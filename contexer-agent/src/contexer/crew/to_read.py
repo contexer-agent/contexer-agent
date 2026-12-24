@@ -22,7 +22,7 @@ from typing import NamedTuple
 from contexer.crew.reviewer import ReviewNote, changed_blocks, contradicted, disputing_note
 from contexer.crew.transcript import Masker
 from contexer.oneline import one_line
-from contexer.verification.checks import ARIA_ROLES
+from contexer.verification.checks import ARIA_ROLES, masked_first
 from contexer.verification.near import MAX_NAME_CHARS
 
 MAX_TAKEN_OUT = 3  # texts named for one run; more is a rewritten page, and the diff shows that
@@ -44,7 +44,10 @@ _TEXTS = re.compile(r">([^<>{}]+)<|\"([^\"]+)\"|'([^']+)'|`([^`]+)`")
 _IN_QUOTES = re.compile(r"\"[^\"]*\"|'[^']*'|`[^`$]*`")
 # A value a source puts into a text: ``${x}``, ``{{ x }}``, ``<%= x %>``, ``{t(x)}`` between tags or as an attribute's value.
 # Not ``style={{...}}``, nor the body of ``() => {...}``.
-_PUT_IN = re.compile(r"\$\{[^{}]*\}|(?<!=)\{\{.*?\}\}|<%=.*?%>|(?<!=)>\s*\{[^{}]*\}|(?P<attribute>[\w-]+)=\{[^{}]*\}")
+# Each part is bounded: the whole diff is read, and a built bundle in it is one very long line.
+_PUT_IN = re.compile(
+    r"\$\{[^{}]*\}|(?<!=)\{\{.{0,200}?\}\}|<%=.{0,200}?%>|(?<!=)>\s*\{[^{}]*\}|(?P<attribute>(?<![\w-])[\w-]+)=\{[^{}]*\}"
+)
 _WORD = re.compile(r"[^\W\d]\w*")
 
 
@@ -178,9 +181,12 @@ def _holds(source: str, text: str) -> bool:
 
 def _asked_for_instead(gone: _Gone, asked: str) -> bool:
     """Whether what stands in its place is a text the goal names: then the goal asked for the change."""
+    folded = asked.casefold()
     for found in _TEXTS.finditer(gone.block.added):
         text = " ".join(next(part for part in found.groups() if part).split())
-        if len(text) >= _MIN_CHARS and re.search(r"[^\W\d_]", text) and _holds(asked, text) and not _CODE.fullmatch(text):
+        if len(text) < _MIN_CHARS or text.casefold() not in folded:  # a bundle has thousands of texts, and each needs a pattern below
+            continue
+        if re.search(r"[^\W\d_]", text) and _holds(asked, text) and not _CODE.fullmatch(text):
             return True
     return False
 
@@ -190,7 +196,7 @@ def _put_in(gone: _Gone) -> bool:
 
     A value given to another attribute than the one that held the text is not in its place.
     """
-    held_by = re.search(r"([\w-]+)=\{?[\"'`]\s*$", gone.block.removed[: gone.at])
+    held_by = re.search(r"([\w-]+)=\{?[\"'`]\s*$", gone.block.removed[max(gone.at - 100, 0) : gone.at])
     before = set(_WORD.findall(_IN_QUOTES.sub(" ", gone.block.removed)))
     for found in _PUT_IN.finditer(gone.block.added):
         if found["attribute"] and (held_by is None or found["attribute"] != held_by.group(1)):
@@ -235,7 +241,7 @@ def _a_models(note: ReviewNote) -> bool:
 def _said(note: ReviewNote) -> str:
     """Where ``note`` is, whose word it is, and what it says, on one line; the whole of it is in the report."""
     short = "/".join(note.file.split("/")[-2:])  # the whole path is in the note itself
-    text = _first_sentence(" ".join(note.explanation.replace("`", "").split()))
+    text = _first_sentence(" ".join(masked_first(note.explanation).replace("`", "").split()))
     if note.file and note.file in text:
         where, text = "", text.replace(note.file, short)
     else:

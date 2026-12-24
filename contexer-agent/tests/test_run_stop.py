@@ -141,7 +141,7 @@ def test_sigterm_or_sighup_stops_the_run_in_order_as_ctrl_c_does(
     assert _run_json(project)["terminal"] == "cancelled"
     assert "Stopping" in out
     if presses:
-        assert "Still putting the project back" in out
+        assert "Still stopping" in out
     assert not _lock_file(project).exists()
     assert bool(left) == (name == "SIGHUP")  # a terminal that hung up is left before anything is said
 
@@ -157,7 +157,7 @@ def test_a_second_ctrl_c_while_the_project_is_put_back_does_not_cut_that_short(
     assert (project / "app.js").read_text(encoding="utf-8") == GOOD_JS
     run = _run_json(project)
     assert run["terminal"] == "cancelled"
-    assert "Still putting the project back" in out and "Nothing was changed" not in out
+    assert "Still stopping" in out and "Nothing was changed" not in out
     assert not _lock_file(project).exists()
 
     # The run that was stopped twice is a run like any other: it can be continued.

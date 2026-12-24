@@ -24,10 +24,10 @@ The package has seven groups. Code depends downward in this table.
 | Agents | `crew/`, `agents/`, `opencode/` | Contexer's own model-driven agents (read-only), and the adapters that start a coding agent |
 | Proof | `verification/`, `gate/`, `browser/`, `observer/`, `appserver/`, `workflow/` | Starting the app, replaying checks in a browser, turning verdicts into a decision |
 | Records | `contract/`, `intent/`, `skills/`, `evidence/`, `checkpoint/` | What is kept in a project: contracts, intent, run folders, snapshots |
-| Base | `llm/`, `config/`, `oneline.py`, `procutil.py`, `riskscan.py` | Model providers, settings and helpers |
+| Base | `llm/`, `config/`, `addresses.py`, `oneline.py`, `procutil.py`, `riskscan.py` | Model providers, settings and helpers |
 
 The table is a direction, not yet a law. Counted on 2026-11-28, eleven
-imports go the other way, and each is one of three kinds:
+imports go the other way (one more since, named below), and each is one of three kinds:
 
 - **Shared data types.** The check language (`verification/checks.py`,
   `verification/models.py`) and the result types (`gate/models.py`) are
@@ -36,7 +36,9 @@ imports go the other way, and each is one of three kinds:
   `verification/` and `gate/` because that is where they began.
 - **One helper used from below.** `appserver/devserver.py`,
   `browser/freeze.py` and `workflow/criteria.py` import the masker and the
-  untrusted-text wrapper from `crew/`.
+  untrusted-text wrapper from `crew/`. Since 0.11.1 `checkpoint/shadow.py`
+  imports `masked_first` from `verification/checks.py`, inside the function
+  that cuts a diff, because that module imports `checkpoint/` itself.
 - **Reading an issue.** `crew/context_sources.py` and `graph/context.py`
   import the issue reader from `github/issues.py`, a module that both reads
   issues and writes comments.

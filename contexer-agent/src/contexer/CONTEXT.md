@@ -12,7 +12,7 @@ exceptions). Do not add an import that goes up it: move what is needed down inst
 | Agents | `crew/`, `agents/`, `opencode/` | Contexer's own read-only agents, and the adapters that start a coding agent |
 | Proof | `verification/`, `gate/`, `browser/`, `observer/`, `appserver/`, `workflow/` | Start the app, replay checks in a browser, turn verdicts into a decision |
 | Records | `contract/`, `intent/`, `skills/`, `evidence/`, `checkpoint/` | What is kept in a project: contracts, intent, run folders, snapshots |
-| Base | `llm/`, `config/`, `oneline.py`, `procutil.py`, `procwatch.py`, `riskscan.py`, `secretfiles.py` | Model providers, settings and helpers |
+| Base | `llm/`, `config/`, `addresses.py`, `oneline.py`, `procutil.py`, `procwatch.py`, `riskscan.py`, `secretfiles.py` | Model providers, settings and helpers |
 
 ## Where a task usually starts
 
@@ -37,6 +37,7 @@ exceptions). Do not add an import that goes up it: move what is needed down inst
 | File | What it holds |
 | --- | --- |
 | `__main__.py` | `python -m contexer` |
+| `addresses.py` | An address without its user name and password, for every place that shows, keeps or sends one |
 | `oneline.py` | Text a model or a page wrote, as one short line without control characters or stray direction marks |
 | `procutil.py` | Starting and ending process trees, Ctrl+C and signal handling, leaving the terminal |
 | `procwatch.py` | The watcher that ends Contexer's process trees once Contexer is gone, SIGKILL included |

@@ -68,7 +68,7 @@ def after_plan(state: LoopState) -> str:
         return "finalize"
     # Once, before the first turn: the earlier contracts are replayed (with none there is nothing to replay),
     # and the project's own commands are run, so that a failure after the change is known to be the change's.
-    checks_due = bool(state.get("other_ids")) and state.get("baseline") is None
+    checks_due = bool(state.get("other_ids") or state.get("unproven_ids")) and state.get("baseline") is None
     return "baseline" if checks_due or state.get("baseline_commands") is None else "coder_turn"
 
 
@@ -83,7 +83,11 @@ def after_coder_turn(state: LoopState) -> str:
 
 
 def after_guard_snapshot(state: LoopState) -> str:
-    return "finalize" if _ended(state) else "ensure_app"
+    if _ended(state):
+        return "finalize"
+    # A turn stopped in a command that did not end, with nothing changed: the files were not touched, so there is
+    # nothing to replay, and the agent goes on in a repair round (#324).
+    return "coder_turn" if state.get("go_on_after", 0) == state.get("n", 0) > 0 else "ensure_app"
 
 
 def after_ensure_app(state: LoopState) -> str:
@@ -127,10 +131,10 @@ def after_ask_user(state: LoopState) -> str:
 def after_diagnose(state: LoopState) -> str:
     if _ended(state):
         return "finalize"
-    # The failing checks passed when they were replayed (the cause was not in the code): the attempt is scored
-    # again on what stands, and no coding turn is spent. `score` and the gate decide what that is worth.
-    replayed = state.get("replay_passed")
-    return "score" if replayed is not None and replayed == state.get("n") else "coder_turn"
+    # The failing checks were replayed (the cause was not in the code) and passed, or failed for another reason: the
+    # attempt is scored again on what stands. `score` and the gate decide what that is worth.
+    again = state.get("score_again")
+    return "score" if again is not None and again == state.get("n") else "coder_turn"
 
 
 EDGES: dict[str, Callable[[LoopState], str]] = {
@@ -158,7 +162,7 @@ TARGETS: dict[str, tuple[str, ...]] = {
     "plan": ("baseline", "coder_turn", "finalize"),
     "baseline": ("coder_turn", "finalize"),
     "coder_turn": ("guard_snapshot", "intent", "finalize"),
-    "guard_snapshot": ("ensure_app", "finalize"),
+    "guard_snapshot": ("ensure_app", "coder_turn", "finalize"),
     "ensure_app": ("test", "finalize"),
     "test": ("score", "finalize"),
     "score": ("triage", "review", "finalize"),

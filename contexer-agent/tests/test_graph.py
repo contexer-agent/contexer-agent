@@ -91,6 +91,8 @@ def test_the_graph_has_the_nodes_the_design_names() -> None:
         ("coder_turn", {}, "guard_snapshot"),
         ("coder_turn", {"correction": "Deleting must ask first"}, "intent"),
         ("guard_snapshot", {}, "ensure_app"),
+        ("guard_snapshot", {"n": 2, "go_on_after": 2}, "coder_turn"),  # stopped in a command, with nothing changed (#324)
+        ("guard_snapshot", {"n": 3, "go_on_after": 2}, "ensure_app"),
         ("ensure_app", {}, "test"),
         ("ensure_app", {"app_error": "Module not found"}, "test"),  # the test node records that nothing ran
         ("test", {}, "score"),

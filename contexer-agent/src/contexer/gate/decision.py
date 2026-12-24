@@ -46,6 +46,7 @@ import os
 from collections.abc import Collection, Mapping
 
 from contexer.gate.models import ContractOutcome, FlakyPolicy, GateDecision, GateOutcome, JudgedPolicy
+from contexer.verification.shown_name import renamed_lines
 
 _SEVERITY: dict[GateOutcome, int] = {"pass": 0, "needs_action": 1, "fail": 2, "error": 3}
 
@@ -162,6 +163,7 @@ def decide(
         if gating == 0:
             escalate("needs_action", f"[{cid}] has no executable checks, so nothing was proven.")
 
+    caveats += renamed_controls(outcomes)
     return GateDecision(
         outcome=worst,
         reasons=reasons,
@@ -207,3 +209,19 @@ def goal_not_proven(decision: GateDecision, reason: str) -> GateDecision:
     """
     outcome = decision.outcome if _SEVERITY[decision.outcome] > _SEVERITY["needs_action"] else "needs_action"
     return decision.model_copy(update={"outcome": outcome, "reasons": [reason, *decision.reasons]})
+
+
+def renamed_controls(outcomes: list[ContractOutcome]) -> list[str]:
+    """A caveat for a control a goal names in quotes that a person sees under other words (#323). It changes no outcome."""
+    return [
+        line
+        for outcome in outcomes
+        for line in renamed_lines(
+            outcome.contract.goal,
+            [
+                (f"{outcome.contract.id}/{r.criterion_id}", r.check_result)
+                for r in (outcome.verification.criteria_results if outcome.verification else [])
+                if r.check_result is not None
+            ],
+        )
+    ]

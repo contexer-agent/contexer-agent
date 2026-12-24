@@ -1,11 +1,18 @@
 """Shadow-git snapshots: exact restore, ignored files untouched, user repo untouched."""
 
+import os
+import sqlite3
 import subprocess
+import sys
+import time
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from typer.testing import CliRunner
 
-from contexer.checkpoint import ShadowRepo
+from contexer.checkpoint import ShadowRepo, SnapshotError, databases
+from contexer.cli import app as cli
 
 
 def _write(root: Path, rel: str, text: str) -> None:
@@ -461,3 +468,577 @@ def test_a_replacement_planted_for_a_snapshot_is_not_what_a_restore_writes_back(
     assert shadow.changed_paths(first, second) == ["app.js"]
     shadow.restore(first)
     assert (tmp_path / "app.js").read_bytes() == b"one\n"
+
+
+# -- a local database is not put back, nor what SQLite keeps beside it ------------------------------------------
+
+
+def _shop(tmp_path: Path) -> Path:
+    """A project that ignores `*.db` and says nothing of the files SQLite puts beside one: a common .gitignore."""
+    root = tmp_path / "shop"
+    root.mkdir()
+    (root / ".gitignore").write_text("*.db\n", encoding="utf-8")
+    (root / "app.js").write_text("1\n", encoding="utf-8")
+    made = sqlite3.connect(root / "app.db")
+    made.execute("pragma journal_mode=wal")
+    made.execute("create table notes(text)")
+    made.commit()
+    made.close()
+    return root
+
+
+def _killed_after(root: Path, rows: int) -> None:
+    """Write ``rows`` rows in a program that is killed: they are committed, and in the -wal alone."""
+    program = (
+        "import os, sqlite3, sys\n"
+        "c = sqlite3.connect(sys.argv[1]); c.executemany('insert into notes values(?)', [('x' * 900,)] * int(sys.argv[2]))\n"
+        "c.commit(); os._exit(1)\n"
+    )
+    subprocess.run([sys.executable, "-c", program, str(root / "app.db"), str(rows)], check=False)
+
+
+def test_a_restore_does_not_put_an_older_log_beside_a_database(tmp_path: Path) -> None:
+    root = _shop(tmp_path)
+    _killed_after(root, 5)
+    shadow = ShadowRepo(root)
+    before = shadow.snapshot("20261224-101010-aaaa/0")
+    assert shadow._git("ls-tree", "-r", "--name-only", before).split() == [".gitignore", "app.js"]
+
+    _killed_after(root, 40)  # the -wal of the snapshot would hide these rows for good
+    shadow.restore(before)
+
+    reader = sqlite3.connect(root / "app.db")
+    assert reader.execute("select count(*) from notes").fetchone() == (45,)
+    assert reader.execute("pragma integrity_check").fetchone() == ("ok",)
+    reader.close()
+
+
+def test_a_restore_works_while_the_app_has_its_database_open(tmp_path: Path) -> None:
+    root = _shop(tmp_path)
+    holding = sqlite3.connect(root / "app.db")
+    holding.execute("insert into notes values('one')")
+    holding.commit()
+    shadow = ShadowRepo(root)
+    before = shadow.snapshot("20261224-101010-aaaa/0")
+    holding.execute("insert into notes values('two')")
+    holding.commit()
+    (root / "app.js").write_text("2\n", encoding="utf-8")
+
+    shadow.restore(before)  # on Windows the open -wal cannot be replaced: this ended in an error
+
+    assert (root / "app.js").read_text(encoding="utf-8") == "1\n"
+    assert holding.execute("select count(*) from notes").fetchone() == (2,)
+    holding.close()
+
+
+def test_a_snapshot_repository_that_holds_the_log_of_a_database_forgets_it(tmp_path: Path) -> None:
+    root = _shop(tmp_path)
+    _killed_after(root, 5)
+    shadow = ShadowRepo(root)
+    shadow.snapshot()
+    exclude = shadow.git_dir / "info" / "exclude"  # the list as an earlier version wrote it, and the log it recorded
+    exclude.write_text("\n".join(line for line in exclude.read_text(encoding="utf-8").splitlines() if "-wal" not in line) + "\n", encoding="utf-8")
+    shadow._git("add", "--force", "--", "app.db-wal")
+
+    now = shadow.snapshot()
+
+    assert "app.db-wal" not in shadow._git("ls-tree", "-r", "--name-only", now)
+    assert (root / "app.db-wal").stat().st_size > 0  # forgotten, not deleted
+
+
+def test_a_snapshot_of_an_earlier_version_restores_without_the_log_it_holds(tmp_path: Path) -> None:
+    root = _shop(tmp_path)
+    _killed_after(root, 5)
+    shadow = ShadowRepo(root)
+    shadow.tree()
+    shadow._git("add", "--force", "--", "app.db-wal", "app.db-shm")  # as versions up to 0.11.0 recorded them
+    earlier = shadow._git("commit-tree", shadow._git("write-tree").strip(), "-m", "earlier").strip()
+    _killed_after(root, 40)
+    (root / "app.js").write_text("2\n", encoding="utf-8")
+
+    shadow.restore(earlier)
+
+    assert (root / "app.js").read_text(encoding="utf-8") == "1\n"
+    assert shadow._git("ls-files").split() == [".gitignore", "app.js"]  # and no later snapshot takes it up again
+    reader = sqlite3.connect(root / "app.db")
+    assert reader.execute("select count(*) from notes").fetchone() == (45,)
+    reader.close()
+
+
+def test_an_earlier_snapshot_that_holds_a_log_and_a_secret_file_restores_neither(tmp_path: Path) -> None:
+    root = _shop(tmp_path)
+    _write(root, ".env.production", "KEY=made-up-old\n")
+    _killed_after(root, 5)
+    shadow = ShadowRepo(root)
+    shadow.tree()
+    shadow._git("add", "--force", "--", "app.db-wal", ".env.production")  # as versions up to 0.11.0 recorded them
+    earlier = shadow._git("commit-tree", shadow._git("write-tree").strip(), "-m", "earlier").strip()
+    _killed_after(root, 40)
+    _write(root, ".env.production", "KEY=made-up-new\n")
+    _write(root, "app.js", "2\n")
+
+    shadow.restore(earlier)
+
+    assert (root / "app.js").read_text(encoding="utf-8") == "1\n"
+    assert (root / ".env.production").read_text(encoding="utf-8") == "KEY=made-up-new\n"
+    assert shadow._git("ls-files").split() == [".gitignore", "app.js"]
+    reader = sqlite3.connect(root / "app.db")
+    assert reader.execute("select count(*) from notes").fetchone() == (45,)
+    reader.close()
+
+
+def test_a_database_the_project_keeps_in_git_is_put_back_with_its_log(tmp_path: Path) -> None:
+    root = _shop(tmp_path)
+    (root / ".gitignore").write_text("!app.db\n!app.db-wal\n!app.db-shm\n", encoding="utf-8")
+    _killed_after(root, 5)
+    shadow = ShadowRepo(root)
+    before = shadow.snapshot("20261224-101010-aaaa/0")
+    assert "app.db-wal" in shadow._git("ls-tree", "-r", "--name-only", before)
+    _killed_after(root, 40)
+
+    shadow.restore(before)
+
+    reader = sqlite3.connect(root / "app.db")
+    assert reader.execute("select count(*) from notes").fetchone() == (5,)
+    assert reader.execute("pragma integrity_check").fetchone() == ("ok",)
+    reader.close()
+
+
+# -- a database the project keeps in git goes back together with its log (#388) -----------------------------------
+
+
+def _runs(root: Path, sql: str, *, end: str = "close", mode: str = "wal") -> None:
+    """The app: runs ``sql`` and closes its database, or is killed (``end="kill"``) with what is in the log by then."""
+    program = (
+        "import os, sqlite3, sys\n"
+        "c = sqlite3.connect(sys.argv[1], isolation_level=None); c.execute('pragma journal_mode=' + sys.argv[4]).fetchall()\n"
+        "for one in sys.argv[2].split(';'): c.execute(one).fetchall()\n"
+        "os._exit(1) if sys.argv[3] == 'kill' else c.close()\n"
+    )
+    subprocess.run([sys.executable, "-c", program, str(root / "app.db"), sql, end, mode], check=False)
+
+
+def _add(rows: int, text: str) -> str:
+    return f"with recursive n(i) as (select 1 union all select i + 1 from n where i < {rows}) insert into notes select '{text}' from n"
+
+
+def _kept_in_git(tmp_path: Path, ignored: str = "*.db", mode: str = "wal") -> Path:
+    """A project that ignores ``ignored`` and keeps its database all the same, with 300 rows in it."""
+    root = _shop(tmp_path)
+    (root / ".gitignore").write_text(f"{ignored}\n!app.db\n", encoding="utf-8")
+    _runs(root, _add(300, "old" * 30), mode=mode)
+    return root
+
+
+def _read(root: Path) -> tuple[int, int]:
+    """How many rows the database has and how many of them are new; it must be whole."""
+    reader = sqlite3.connect(root / "app.db")
+    try:
+        assert reader.execute("pragma integrity_check").fetchall() == [("ok",)]
+        return reader.execute("select count(*), coalesce(sum(text like 'new%'), 0) from notes").fetchone()
+    finally:
+        reader.close()
+
+
+def _beside(root: Path) -> list[str]:
+    return sorted(path.name for path in root.glob("app.db*"))
+
+
+MIGRATION = "create table later(x); create index by_text on notes(text)"
+EDITS = "update notes set text = 'new ' || text where rowid % 5 = 0"
+
+
+@pytest.mark.parametrize("ignored", ["*.db", "*.db*"])
+def test_a_database_goes_back_with_the_rows_that_were_in_its_log(tmp_path: Path, ignored: str) -> None:
+    root = _kept_in_git(tmp_path, ignored)
+    _runs(root, _add(40, "before"), end="kill")  # in the -wal alone, as while a dev server runs
+    shadow = ShadowRepo(root)
+    before = shadow.snapshot("20261224-101010-aaaa/0")
+    _runs(root, MIGRATION)
+    _runs(root, EDITS, end="kill")
+    (root / "app.js").write_text("2\n", encoding="utf-8")
+    after = shadow.snapshot("20261224-101010-aaaa/1")
+
+    shadow.restore(before)
+    assert _read(root) == (340, 0)  # was "database disk image is malformed", or 300 rows
+    assert (root / "app.js").read_text(encoding="utf-8") == "1\n"
+
+    shadow.restore(after)
+    assert _read(root) == (340, 68)
+
+
+def test_a_database_made_after_a_snapshot_goes_and_comes_back_whole(tmp_path: Path) -> None:
+    root = _kept_in_git(tmp_path)
+    (root / "app.db").unlink()
+    shadow = ShadowRepo(root)
+    before = shadow.snapshot("20261224-101010-aaaa/0")
+    _runs(root, f"create table notes(text); {_add(300, 'new')}", end="kill")
+    undo = shadow.snapshot("20261224-101010-aaaa/undo")
+
+    shadow.restore(before)
+    assert _beside(root) == []  # a log that stayed would be played into the next database of that name
+
+    shadow.restore(undo)
+    assert _read(root) == (300, 300)
+
+
+def test_a_database_goes_back_with_the_journal_that_repairs_it(tmp_path: Path) -> None:
+    root = _kept_in_git(tmp_path, mode="delete")
+    half = f"pragma cache_size=5; begin; {_add(3000, 'new' * 30)}; {EDITS}"
+    _runs(root, half, end="kill", mode="delete")  # half a transaction is in the file, and its -journal takes it out again
+    assert (root / "app.db-journal").stat().st_size > 0
+    shadow = ShadowRepo(root)
+    before = shadow.snapshot("20261224-101010-aaaa/0")
+    _runs(root, "select count(*) from notes", mode="delete")
+    assert _beside(root) == ["app.db"]
+
+    shadow.restore(before)
+
+    assert _read(root) == (300, 0)
+
+
+def test_a_log_is_said_to_be_a_change_of_its_database(tmp_path: Path) -> None:
+    root = _kept_in_git(tmp_path)
+    shadow = ShadowRepo(root)
+    before, tree = shadow.snapshot(), shadow.tree()
+    _runs(root, _add(5, "new"), end="kill")
+    after = shadow.snapshot()
+
+    assert shadow.changed_paths(before, after) == ["app.db"]  # its rows are in app.db-wal, a file nobody works on
+    assert shadow.created_paths(before, after) == [] and "app.db-" not in shadow.diff(before, after)
+    assert shadow.tree() == tree and "app.db-" not in shadow._git("ls-files")
+
+
+def test_a_log_whose_database_is_in_neither_snapshot_is_no_change(tmp_path: Path) -> None:
+    root = _shop(tmp_path)
+    _killed_after(root, 5)
+    shadow = ShadowRepo(root)
+    now = shadow.snapshot()
+    shadow._git("add", "--force", "--", "app.db-wal")  # as versions up to 0.11.0 recorded it
+    earlier = shadow._git("commit-tree", shadow._git("write-tree").strip(), "-m", "earlier").strip()
+
+    assert shadow.changed_paths(earlier, now) == [] and shadow.open_databases(earlier) == []
+
+
+def test_a_restore_under_a_running_app_damages_no_database(tmp_path: Path) -> None:
+    root = _kept_in_git(tmp_path)
+    shadow = ShadowRepo(root)
+    before = shadow.snapshot("20261224-101010-aaaa/0")
+    app = sqlite3.connect(root / "app.db", isolation_level=None)
+    app.execute("delete from notes where rowid > 100")
+    app.execute("pragma wal_checkpoint(truncate)")  # the main file is another now, and the log is empty
+    (root / "app.js").write_text("2\n", encoding="utf-8")
+    replaceable = os.name != "nt"  # Windows lets nobody replace a file that a program has open
+
+    assert shadow.open_databases(before) == ([] if replaceable else ["app.db"])
+    shadow.restore(before)  # on Windows this ended in an error half way
+
+    assert (root / "app.js").read_text(encoding="utf-8") == "1\n"
+    app.execute("insert into notes values('one more')")
+    app.close()
+    assert _read(root) == ((300, 0) if replaceable else (101, 0))
+
+
+@pytest.mark.skipif(os.name != "nt", reason="only Windows keeps a file that a program has open from being replaced")
+def test_the_restore_command_does_nothing_while_a_program_has_the_database_open(tmp_path: Path) -> None:
+    root = _kept_in_git(tmp_path)
+    run = "20261224-101010-aaaa"
+    ShadowRepo(root).snapshot(f"{run}/0")
+    command = ["restore", run, "--attempt", "0", "--dir", str(root)]
+    app = sqlite3.connect(root / "app.db", isolation_level=None)
+    app.execute("delete from notes where rowid > 100")
+    (root / "app.js").write_text("2\n", encoding="utf-8")
+
+    done = CliRunner().invoke(cli, command)
+
+    said = " ".join(done.output.split())
+    assert done.exit_code == 2 and "Nothing was restored" in said and "app.db" in said and "Stop your app" in said
+    assert (root / "app.js").read_text(encoding="utf-8") == "2\n"
+    assert ShadowRepo(root).resolve(f"{run}/undo") is None  # what an earlier restore can be undone with is still there
+
+    app.close()
+    assert CliRunner().invoke(cli, command).exit_code == 0
+    assert _read(root) == (300, 0) and (root / "app.js").read_text(encoding="utf-8") == "1\n"
+
+
+def test_a_database_goes_back_to_when_it_had_no_log(tmp_path: Path) -> None:
+    root = _kept_in_git(tmp_path)
+    (root / ".gitignore").write_text("!app.db\n!app.db-wal\n", encoding="utf-8")  # and nothing about the -shm
+    shadow = ShadowRepo(root)
+    before = shadow.snapshot("20261224-101010-aaaa/0")
+    _runs(root, _add(1, "new"), end="kill")
+
+    shadow.restore(before)
+
+    assert _beside(root) == ["app.db"] and _read(root) == (300, 0)
+
+
+WRITER = """
+import sqlite3, sys, time
+c = sqlite3.connect(sys.argv[1], isolation_level=None, timeout=20)
+c.execute('pragma journal_mode=' + sys.argv[2]).fetchall()
+print('open', flush=True)
+for i in range(2000):
+    c.execute('begin immediate')
+    c.execute("insert into notes values('new ' || hex(randomblob(900)))")
+    c.execute("update notes set text = 'new ' || hex(randomblob(60)) where rowid % 7 = ?", (i % 7,))
+    c.execute('commit')
+    time.sleep(0.02)
+"""
+
+
+@pytest.mark.parametrize("mode", ["wal", "delete"])
+def test_a_snapshot_is_taken_whole_while_the_app_writes(tmp_path: Path, mode: str) -> None:
+    root = _kept_in_git(tmp_path, mode=mode)
+    _runs(root, "create index by_text on notes(text)", mode=mode)
+    shadow = ShadowRepo(root)
+    app = subprocess.Popen([sys.executable, "-c", WRITER, str(root / "app.db"), mode], stdout=subprocess.PIPE, text=True)
+    try:
+        assert app.stdout is not None and app.stdout.readline()
+        taken = [shadow.snapshot() for _ in range(8)]  # git says "confused by unstable object source data" of a file that changes
+    finally:
+        app.kill()
+        app.communicate()
+
+    counts = []
+    for commit in taken:
+        shadow.restore(commit)
+        counts.append(_read(root)[0])
+    assert counts == sorted(counts) and counts[0] >= 300
+
+
+def _acts_once_the_file_is_read(monkeypatch: pytest.MonkeyPatch, act: Callable[[], None]) -> list[str]:
+    """The app does something after a snapshot read the database and before it read the log."""
+    copy, acted = databases.copy, []
+
+    def then(source: Path, to: Path) -> str | None:
+        read = copy(source, to)
+        if source.name == "app.db" and not acted:
+            acted.append("yes")
+            act()
+        return read
+
+    monkeypatch.setattr(databases, "copy", then)
+    return acted
+
+
+def test_an_app_that_closes_while_a_snapshot_is_taken_loses_it_no_rows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _kept_in_git(tmp_path)
+    _runs(root, _add(40, "new"), end="kill")
+    shadow = ShadowRepo(root)
+    acted = _acts_once_the_file_is_read(monkeypatch, lambda: _runs(root, "select 1"))  # its log goes into the file
+
+    taken = shadow.snapshot()
+    _runs(root, "delete from notes")
+    shadow.restore(taken)
+
+    assert acted and _read(root) == (340, 40)
+
+
+def test_a_log_that_starts_anew_while_a_snapshot_is_taken_does_not_damage_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _kept_in_git(tmp_path)
+    _runs(root, _add(6000, "old" * 30))
+    _runs(root, "update notes set text = 'new ' || text where rowid between 101 and 4000", end="kill")
+    then = "pragma wal_checkpoint(restart); update notes set text = 'newer' where rowid > 6290; create index by_text on notes(text)"
+    shadow = ShadowRepo(root)
+    acted = _acts_once_the_file_is_read(monkeypatch, lambda: _runs(root, then, end="kill"))
+
+    taken = shadow.snapshot()
+    _runs(root, "delete from notes")
+    shadow.restore(taken)
+
+    assert acted and _read(root) == (6300, 3910)
+
+
+def test_a_database_that_never_stands_still_is_said_and_not_recorded_half(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _kept_in_git(tmp_path)
+    shadow = ShadowRepo(root)
+    copy, monotonic, passed = databases.copy, time.monotonic, [0.0]
+
+    def written(source: Path, to: Path) -> str | None:
+        read = copy(source, to)
+        _runs(root, _add(1, "new"))
+        passed[0] += 5
+        return read
+
+    monkeypatch.setattr(databases, "copy", written)
+    monkeypatch.setattr(databases.time, "monotonic", lambda: monotonic() + passed[0])
+
+    with pytest.raises(SnapshotError, match=r"app\.db.*Stop your app"):
+        shadow.snapshot()
+
+
+def test_a_database_that_was_only_read_is_no_change(tmp_path: Path) -> None:
+    root = _kept_in_git(tmp_path)
+    shadow = ShadowRepo(root)
+    before = shadow.snapshot()
+    app = sqlite3.connect(root / "app.db")
+    app.execute("select count(*) from notes").fetchall()
+    assert (root / "app.db-wal").stat().st_size == 0  # SQLite makes it for a reader too
+
+    assert shadow.changed_paths(before, shadow.snapshot()) == []
+    app.close()
+
+
+@pytest.mark.parametrize("is_open", [True, False])
+def test_a_database_the_agent_makes_git_ignore_is_never_lost(tmp_path: Path, is_open: bool) -> None:
+    root = _kept_in_git(tmp_path)
+    shadow = ShadowRepo(root)
+    before = shadow.snapshot("20261224-101010-aaaa/0")
+    app = sqlite3.connect(root / "app.db", isolation_level=None)
+    app.execute(EDITS)
+    if not is_open:
+        app.close()
+    (root / ".gitignore").write_text("*.db*\n", encoding="utf-8")  # the agent
+    shadow.restore(before)  # a run goes back; Windows cannot replace a database that is open
+    app.close()
+    (root / ".gitignore").write_text("*.db*\n", encoding="utf-8")
+    _runs(root, _add(1, "new"))
+    rows = _read(root)
+
+    undo = shadow.snapshot("20261224-101010-aaaa/undo")
+    shadow.restore(before)
+    assert _read(root) == (300, 0)
+    shadow.restore(undo)
+
+    assert _read(root) == rows and rows[0] == 301
+
+
+def test_a_database_that_is_as_it_was_is_not_touched_by_a_restore(tmp_path: Path) -> None:
+    root = _kept_in_git(tmp_path)
+    app = sqlite3.connect(root / "app.db", isolation_level=None)
+    app.execute("insert into notes values('new')")
+    shadow = ShadowRepo(root)
+    before = shadow.snapshot()
+    (root / "app.js").write_text("2\n", encoding="utf-8")
+    files = {name: (root / name).stat().st_ino for name in _beside(root)}
+
+    assert shadow.restore(before) == []  # under an app that runs, other files in their place would split it from its rows
+
+    assert {name: (root / name).stat().st_ino for name in _beside(root)} == files
+    assert (root / "app.js").read_text(encoding="utf-8") == "1\n"
+    app.execute("insert into notes values('new')")
+    app.close()
+    assert _read(root) == (302, 2)
+
+
+def test_a_restore_names_the_database_it_left(tmp_path: Path) -> None:
+    root = _kept_in_git(tmp_path)
+    shadow = ShadowRepo(root)
+    before = shadow.snapshot()
+    app = sqlite3.connect(root / "app.db", isolation_level=None)
+    app.execute(EDITS)
+
+    left = shadow.restore(before)
+    app.close()
+
+    assert left == (["app.db"] if os.name == "nt" else [])
+    assert _read(root) == ((300, 60) if left else (300, 0))
+    assert not [path.name for path in root.iterdir() if path.name.startswith(".contexer-")]
+
+
+def test_a_folder_that_has_the_name_of_a_log_is_left_alone(tmp_path: Path) -> None:
+    root = _kept_in_git(tmp_path)
+    shadow = ShadowRepo(root)
+    before = shadow.snapshot()
+    _runs(root, _add(1, "new"))
+    (root / "app.db-journal").mkdir()
+    (root / "app.db-journal" / "mine.txt").write_text("mine", encoding="utf-8")
+
+    shadow.restore(before)
+
+    assert (root / "app.db-journal" / "mine.txt").read_text(encoding="utf-8") == "mine"
+    (root / "app.db-journal" / "mine.txt").unlink()
+    (root / "app.db-journal").rmdir()
+    assert _read(root) == (300, 0)
+
+
+def test_the_folder_of_a_database_that_a_restore_removes_goes_with_it(tmp_path: Path) -> None:
+    root = _shop(tmp_path)
+    (root / ".gitignore").write_text("*.db\n!app.db\n", encoding="utf-8")
+    (root / "app.db").unlink(missing_ok=True)
+    shadow = ShadowRepo(root)
+    before = shadow.snapshot()
+    (root / "data").mkdir()
+    _runs(root / "data", "create table notes(text)")
+    made = shadow.snapshot()
+    assert shadow.created_paths(before, made) == ["data/app.db"]
+
+    shadow.restore(before)
+    assert not (root / "data").exists()
+    shadow.restore(made)
+    assert (root / "data" / "app.db").is_file()
+
+
+def test_a_changed_file_is_named_as_it_is_called(tmp_path: Path) -> None:
+    root = _shop(tmp_path)
+    shadow = ShadowRepo(root)
+    before = shadow.snapshot()
+    (root / "größe 数据.txt").write_text("1\n", encoding="utf-8")
+    after = shadow.snapshot()
+
+    # git writes "gr\\303\\266..." of it, a name that no file has
+    assert shadow.changed_paths(before, after) == shadow.created_paths(before, after) == ["größe 数据.txt"]
+
+
+def test_a_database_whose_place_cannot_be_taken_stays_the_one_it_was(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _kept_in_git(tmp_path)
+    shadow = ShadowRepo(root)
+    before = shadow.snapshot()
+    _runs(root, EDITS, end="kill")
+    rename = os.rename
+
+    def full(a: Path, b: Path) -> None:
+        if "-new-" in a.name and b.name == "app.db":
+            raise OSError("no space left")
+        rename(a, b)
+
+    monkeypatch.setattr(databases.os, "rename", full)
+    with pytest.raises(SnapshotError, match="no space left"):
+        shadow.restore(before)
+    monkeypatch.undo()
+
+    assert _beside(root) == ["app.db", "app.db-shm", "app.db-wal"] and _read(root) == (300, 60)
+    assert not [path.name for path in root.iterdir() if path.name.startswith(".contexer-")]
+    assert "app.db" in shadow._git("ls-files").split()  # the next snapshot holds it
+    shadow.restore(before)
+    assert _read(root) == (300, 0)
+
+
+def test_a_database_that_cannot_get_its_name_back_is_kept_and_named(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _kept_in_git(tmp_path)
+    shadow = ShadowRepo(root)
+    before = shadow.snapshot()
+    _runs(root, EDITS)
+    rename = os.rename
+
+    def lost(a: Path, b: Path) -> None:
+        if b.name == "app.db":
+            raise OSError("the drive is gone")
+        rename(a, b)
+
+    monkeypatch.setattr(databases.os, "rename", lost)
+    with pytest.raises(SnapshotError, match=r"app\.db is now called \.contexer-\w+-old-app\.db") as error:
+        shadow.restore(before)
+    monkeypatch.undo()
+
+    kept = next(word for word in str(error.value).replace(",", "").split() if word.startswith(".contexer-"))
+    (root / kept).rename(root / "app.db")
+    assert _read(root) == (300, 60)
+
+
+def test_a_restore_that_replaces_the_folder_of_a_database_by_a_file(tmp_path: Path) -> None:
+    root = _shop(tmp_path)
+    (root / ".gitignore").write_text("*.db\n!app.db\n", encoding="utf-8")
+    (root / "data").write_text("a file\n", encoding="utf-8")
+    shadow = ShadowRepo(root)
+    before = shadow.snapshot()
+    (root / "data").unlink()
+    (root / "data").mkdir()
+    _runs(root / "data", "create table notes(text)")
+    made = shadow.snapshot()
+
+    shadow.restore(before)
+    assert (root / "data").read_text(encoding="utf-8") == "a file\n"
+    shadow.restore(made)
+    assert (root / "data" / "app.db").is_file()

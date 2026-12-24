@@ -28,7 +28,7 @@ from contexer.contract.lint import contract_flags, flagged_lines
 from contexer.contract.models import utc_now
 from contexer.contract.runrecord import RecordError, RunRecord, forget, keep_approval, read_record, record_path
 from contexer.contract.store import CONTEXER_DIR, CONTRACTS_DIR, approved_automatically
-from contexer.contract.unproven import never_passed, not_a_promise_line, note_approval, note_passed
+from contexer.contract.unproven import left_beside, never_passed, note_approval, note_passed
 from contexer.controller.models import RunOutcome, RunSettings
 from contexer.controller.prompts import implement_prompt
 from contexer.controller.shared import ContractGuard
@@ -39,8 +39,11 @@ from contexer.graph.build import CHECKPOINT_FILE, build_graph, step_limit
 from contexer.graph.context import STOPPED_FILE, AskFn, DetailFn, EventFn, RunContext, RunEvent, guard_digest
 from contexer.graph.cut_off import cut_off_turn, take_turn
 from contexer.graph.endings import crashed_outcome, stopped_outcome
+from contexer.graph.facts import take_up
+from contexer.graph.kept_secrets import put_back_missing
 from contexer.graph.state import UNSCORED, LoopState
 from contexer.intent.store import IntentStore
+from contexer.verification.checks import masking
 from contexer.verification.runner import CheckRunner
 from contexer.workflow.inspector import RepositoryInspector
 
@@ -99,7 +102,9 @@ class GraphController:
             raise ValueError(f"contract '{contract.id}' must be approved before a run ({contract.status})")
         ctx = self._context(RunDir.create(self.project))
         ctx.contract = contract
-        ctx.others = self._others(ctx, contract.id, others)
+        self._set_others(ctx, contract.id, others)
+        for line in left_beside(ctx.store, contract) if ctx.unbuilt else []:
+            ctx.event("strategy", line)  # this run approves nothing, so nothing replaces the others of its goal
         state = self.initial_state(ctx, goal=contract.goal, contract_id=contract.id)
         state["approved_hash"] = contract.content_hash()
         self._keep_approval(ctx, contract.id, state["approved_hash"])
@@ -122,7 +127,7 @@ class GraphController:
             store.save(draft)
             contract_id = draft.id
         ctx = self._context(RunDir.create(self.project))
-        ctx.others = self._others(ctx, contract_id or "", others if others is not None else store.list(), goal)
+        self._set_others(ctx, contract_id or "", others if others is not None else store.list())
         state = self.initial_state(ctx, goal=goal, contract_id=contract_id or "", origin=origin)
         return await self._drive(ctx, state)
 
@@ -137,6 +142,7 @@ class GraphController:
             started_at=utc_now(),
             contract_id=contract_id,
             other_ids=[c.id for c in ctx.others],
+            unproven_ids=[c.id for c in ctx.unbuilt],
             intent_id="",
             approved_hash="",
             guard=ctx.recapture_guard(),
@@ -233,8 +239,10 @@ class GraphController:
         try:
             contract = store.load(contract_id) if contract_id and store.exists(contract_id) else None
             ctx.others = [store.load(cid) for cid in values.get("other_ids", []) if store.exists(cid)]
+            ctx.unbuilt = [store.load(cid) for cid in values.get("unproven_ids", []) if store.exists(cid)]
         except ContractError as exc:
             raise ResumeError(f"Run '{ctx.run.run_id}' cannot be continued: {exc}") from exc
+        take_up(ctx, values.get("baseline"))
         if contract is not None and contract.status == "approved" and contract.content_hash() == values.get("approved_hash"):
             ctx.contract = contract
         elif not waiting and values.get("n", 0) > 0 and not values.get("restate"):
@@ -269,6 +277,8 @@ class GraphController:
         if not current:
             return
         found = ctx.shadow.snapshot(f"{ctx.run.run_id}/before-resume", "the files as they were when the run was resumed")
+        # The secret files are in no snapshot: only one that is missing is put back. A changed one may be the person's.
+        put_back_missing(ctx)
         if "guard_snapshot" in next_nodes:
             # The coding agent's turn had returned and only its snapshot was missing. That work is what the
             # next node must see: after an orderly stop it is in the `stopped` snapshot, after a kill it is
@@ -317,6 +327,11 @@ class GraphController:
     # -- the loop ----------------------------------------------------------------------------------
 
     async def _drive(self, ctx: RunContext, state: LoopState | None, *, reapprove: bool = False) -> RunOutcome:
+        # Whatever cuts a text during the run (a command's output, a diff, a file) masks it first.
+        with masking(ctx.secrets()):
+            return await self._to_the_end(ctx, state, reapprove=reapprove)
+
+    async def _to_the_end(self, ctx: RunContext, state: LoopState | None, *, reapprove: bool) -> RunOutcome:
         config: dict[str, Any] = {
             "configurable": {"thread_id": ctx.run.run_id},
             "recursion_limit": step_limit(self.settings.max_repair_rounds),
@@ -573,20 +588,15 @@ class GraphController:
         except (OSError, ValueError, AttributeError):
             pass  # run.json stays as the run wrote it; the trace still has the calls
 
-    def _others(self, ctx: RunContext, contract_id: str, others: list[Contract] | None, goal: str = "") -> list[Contract]:
-        """The earlier contracts this run must not break: approved, and not known to have never passed (#319).
+    def _set_others(self, ctx: RunContext, contract_id: str, others: list[Contract] | None) -> None:
+        """The approved contracts besides the run's own: the earlier ones, and the ones that never passed (#319).
 
-        One left out is said. ``goal`` is given when this run approves its own checks: the approval then says what
-        becomes of the others of that goal (``drop_replaced``), so they are not said here.
+        What becomes of the second kind is settled by the replay before the first turn (``facts.py: take_up``).
         """
-        if not self.settings.replay_others:
-            return []
-        approved = [c for c in (others or []) if c.id != contract_id and c.status == "approved"]
-        unbuilt = never_passed(self.project, approved)
-        said = [c for c in unbuilt if c.goal.split() != goal.split()]
-        if said:
-            ctx.event("strategy", not_a_promise_line(said), never_passed=[c.id for c in said])
-        return [c for c in approved if c not in unbuilt]
+        if self.settings.replay_others:
+            approved = [c for c in (others or []) if c.id != contract_id and c.status == "approved"]
+            ctx.unbuilt = never_passed(self.project, approved)
+            ctx.others = [c for c in approved if c not in ctx.unbuilt]
 
     def _note_passed(self, outcome: RunOutcome) -> None:
         """A contract whose checks all pass on the files this run leaves is an earlier one from now on."""

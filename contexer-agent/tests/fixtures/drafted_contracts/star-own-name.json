@@ -1,0 +1,657 @@
+{
+  "version": 1,
+  "id": "let-me-star-task-star-button",
+  "goal": "Let me star a task with a 'Star' button on each task. A starred task shows a Starred badge and an 'Unstar' button. A 'Starred only' toggle shows just the starred tasks. Starred tasks are still starred after the page is reloaded.",
+  "summary": "Drafted by the Intent agent from the goal.",
+  "source": "llm",
+  "created_at": "2026-12-23T13:49:39Z",
+  "origin": "",
+  "approval": {
+    "by": "--yes (not reviewed by a person)",
+    "at": "2026-12-23T13:49:39Z",
+    "sha256": "ab1a15d5d6f08f383a7f6112d7b978e9e8dbe7dfefd44e06d2da31db63be391e"
+  },
+  "criteria": [
+    {
+      "id": "star-unstar-task",
+      "description": "Starring one task marks only that task as starred, and unstarring it removes that mark without affecting another task.",
+      "verification_method": "interactive_test",
+      "check": {
+        "steps": [
+          {
+            "action": "fill",
+            "target": {
+              "placeholder": "What needs doing?"
+            },
+            "value": "star-and-unstar-task alpha"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Add"
+            }
+          },
+          {
+            "action": "fill",
+            "target": {
+              "placeholder": "What needs doing?"
+            },
+            "value": "star-and-unstar-task beta"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Add"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Star",
+              "within": {
+                "role": "listitem",
+                "name": "star-and-unstar-task alpha"
+              }
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Unstar",
+              "within": {
+                "role": "listitem",
+                "name": "star-and-unstar-task alpha"
+              }
+            }
+          }
+        ],
+        "expect": [
+          {
+            "kind": "count",
+            "target": {
+              "text": "Starred"
+            },
+            "max": 0,
+            "within": {
+              "role": "listitem",
+              "name": "star-and-unstar-task alpha"
+            }
+          },
+          {
+            "kind": "count",
+            "target": {
+              "role": "button",
+              "name": "Unstar"
+            },
+            "max": 0,
+            "within": {
+              "role": "listitem",
+              "name": "star-and-unstar-task alpha"
+            }
+          },
+          {
+            "kind": "count",
+            "target": {
+              "role": "button",
+              "name": "Star"
+            },
+            "min": 1,
+            "max": 1,
+            "within": {
+              "role": "listitem",
+              "name": "star-and-unstar-task alpha"
+            }
+          },
+          {
+            "kind": "count",
+            "target": {
+              "text": "Starred"
+            },
+            "max": 0,
+            "within": {
+              "role": "listitem",
+              "name": "star-and-unstar-task beta"
+            }
+          },
+          {
+            "kind": "count",
+            "target": {
+              "role": "button",
+              "name": "Star"
+            },
+            "min": 1,
+            "max": 1,
+            "within": {
+              "role": "listitem",
+              "name": "star-and-unstar-task beta"
+            }
+          },
+          {
+            "kind": "no_errors"
+          }
+        ]
+      }
+    },
+    {
+      "id": "starred-only-filters-tasks",
+      "description": "Turning on Starred only shows starred tasks and hides unstarred tasks.",
+      "verification_method": "interactive_test",
+      "check": {
+        "steps": [
+          {
+            "action": "fill",
+            "target": {
+              "placeholder": "What needs doing?"
+            },
+            "value": "starred-only-filters-tasks starred"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Add"
+            }
+          },
+          {
+            "action": "fill",
+            "target": {
+              "placeholder": "What needs doing?"
+            },
+            "value": "starred-only-filters-tasks plain"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Add"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Star",
+              "within": {
+                "role": "listitem",
+                "name": "starred-only-filters-tasks starred"
+              }
+            }
+          },
+          {
+            "action": "check",
+            "target": {
+              "role": "checkbox",
+              "name": "Starred only"
+            }
+          }
+        ],
+        "expect": [
+          {
+            "kind": "visible",
+            "target": {
+              "role": "listitem",
+              "name": "starred-only-filters-tasks starred"
+            }
+          },
+          {
+            "kind": "hidden",
+            "target": {
+              "role": "listitem",
+              "name": "starred-only-filters-tasks plain"
+            }
+          },
+          {
+            "kind": "no_errors"
+          }
+        ]
+      }
+    },
+    {
+      "id": "starred-only-toggle-off-restores-hidden",
+      "description": "Turning Starred only off shows tasks that the filter had hidden again.",
+      "verification_method": "interactive_test",
+      "check": {
+        "steps": [
+          {
+            "action": "fill",
+            "target": {
+              "placeholder": "What needs doing?"
+            },
+            "value": "starred-only-toggle-off-restores-hidden-tasks starred"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Add"
+            }
+          },
+          {
+            "action": "fill",
+            "target": {
+              "placeholder": "What needs doing?"
+            },
+            "value": "starred-only-toggle-off-restores-hidden-tasks plain"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Add"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Star",
+              "within": {
+                "role": "listitem",
+                "name": "starred-only-toggle-off-restores-hidden-tasks starred"
+              }
+            }
+          },
+          {
+            "action": "check",
+            "target": {
+              "role": "checkbox",
+              "name": "Starred only"
+            }
+          },
+          {
+            "action": "uncheck",
+            "target": {
+              "role": "checkbox",
+              "name": "Starred only"
+            }
+          }
+        ],
+        "expect": [
+          {
+            "kind": "visible",
+            "target": {
+              "role": "listitem",
+              "name": "starred-only-toggle-off-restores-hidden-tasks starred"
+            }
+          },
+          {
+            "kind": "visible",
+            "target": {
+              "role": "listitem",
+              "name": "starred-only-toggle-off-restores-hidden-tasks plain"
+            }
+          },
+          {
+            "kind": "no_errors"
+          }
+        ]
+      }
+    },
+    {
+      "id": "starred-state-persists-after-reload",
+      "description": "A starred task is still starred after reloading the page.",
+      "verification_method": "interactive_test",
+      "check": {
+        "steps": [
+          {
+            "action": "fill",
+            "target": {
+              "placeholder": "What needs doing?"
+            },
+            "value": "starred-state-persists-after-reload task"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Add"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Star",
+              "within": {
+                "role": "listitem",
+                "name": "starred-state-persists-after-reload task"
+              }
+            }
+          },
+          {
+            "action": "goto",
+            "value": "/"
+          }
+        ],
+        "expect": [
+          {
+            "kind": "count",
+            "target": {
+              "text": "Starred"
+            },
+            "min": 1,
+            "within": {
+              "role": "listitem",
+              "name": "starred-state-persists-after-reload task"
+            }
+          },
+          {
+            "kind": "count",
+            "target": {
+              "role": "button",
+              "name": "Unstar"
+            },
+            "min": 1,
+            "max": 1,
+            "within": {
+              "role": "listitem",
+              "name": "starred-state-persists-after-reload task"
+            }
+          },
+          {
+            "kind": "no_errors"
+          }
+        ]
+      }
+    },
+    {
+      "id": "unstarred-state-persists-after-reload",
+      "description": "A task unstarred after being starred stays unstarred after reloading the page.",
+      "verification_method": "interactive_test",
+      "check": {
+        "steps": [
+          {
+            "action": "fill",
+            "target": {
+              "placeholder": "What needs doing?"
+            },
+            "value": "unstarred-state-persists-after-reload task"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Add"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Star",
+              "within": {
+                "role": "listitem",
+                "name": "unstarred-state-persists-after-reload task"
+              }
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Unstar",
+              "within": {
+                "role": "listitem",
+                "name": "unstarred-state-persists-after-reload task"
+              }
+            }
+          },
+          {
+            "action": "goto",
+            "value": "/"
+          }
+        ],
+        "expect": [
+          {
+            "kind": "count",
+            "target": {
+              "text": "Starred"
+            },
+            "max": 0,
+            "within": {
+              "role": "listitem",
+              "name": "unstarred-state-persists-after-reload task"
+            }
+          },
+          {
+            "kind": "count",
+            "target": {
+              "role": "button",
+              "name": "Star"
+            },
+            "min": 1,
+            "max": 1,
+            "within": {
+              "role": "listitem",
+              "name": "unstarred-state-persists-after-reload task"
+            }
+          },
+          {
+            "kind": "count",
+            "target": {
+              "role": "button",
+              "name": "Unstar"
+            },
+            "max": 0,
+            "within": {
+              "role": "listitem",
+              "name": "unstarred-state-persists-after-reload task"
+            }
+          },
+          {
+            "kind": "no_errors"
+          }
+        ]
+      }
+    },
+    {
+      "id": "star-two-tasks",
+      "description": "Starring two different tasks marks both of them as starred and leaves an untouched task unstarred.",
+      "verification_method": "interactive_test",
+      "check": {
+        "steps": [
+          {
+            "action": "fill",
+            "target": {
+              "placeholder": "What needs doing?"
+            },
+            "value": "star-two-tasks alpha"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Add"
+            }
+          },
+          {
+            "action": "fill",
+            "target": {
+              "placeholder": "What needs doing?"
+            },
+            "value": "star-two-tasks beta"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Add"
+            }
+          },
+          {
+            "action": "fill",
+            "target": {
+              "placeholder": "What needs doing?"
+            },
+            "value": "star-two-tasks gamma"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Add"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Star",
+              "within": {
+                "role": "listitem",
+                "name": "star-two-tasks alpha"
+              }
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Star",
+              "within": {
+                "role": "listitem",
+                "name": "star-two-tasks beta"
+              }
+            }
+          }
+        ],
+        "expect": [
+          {
+            "kind": "count",
+            "target": {
+              "text": "Starred"
+            },
+            "min": 1,
+            "within": {
+              "role": "listitem",
+              "name": "star-two-tasks alpha"
+            }
+          },
+          {
+            "kind": "count",
+            "target": {
+              "role": "button",
+              "name": "Unstar"
+            },
+            "min": 1,
+            "max": 1,
+            "within": {
+              "role": "listitem",
+              "name": "star-two-tasks alpha"
+            }
+          },
+          {
+            "kind": "count",
+            "target": {
+              "text": "Starred"
+            },
+            "min": 1,
+            "within": {
+              "role": "listitem",
+              "name": "star-two-tasks beta"
+            }
+          },
+          {
+            "kind": "count",
+            "target": {
+              "role": "button",
+              "name": "Unstar"
+            },
+            "min": 1,
+            "max": 1,
+            "within": {
+              "role": "listitem",
+              "name": "star-two-tasks beta"
+            }
+          },
+          {
+            "kind": "count",
+            "target": {
+              "text": "Starred"
+            },
+            "max": 0,
+            "within": {
+              "role": "listitem",
+              "name": "star-two-tasks gamma"
+            }
+          },
+          {
+            "kind": "count",
+            "target": {
+              "role": "button",
+              "name": "Star"
+            },
+            "min": 1,
+            "max": 1,
+            "within": {
+              "role": "listitem",
+              "name": "star-two-tasks gamma"
+            }
+          },
+          {
+            "kind": "no_errors"
+          }
+        ]
+      }
+    },
+    {
+      "id": "starred-only-empty-state",
+      "description": "Turning on Starred only with no starred tasks shows no task items.",
+      "verification_method": "interactive_test",
+      "check": {
+        "steps": [
+          {
+            "action": "fill",
+            "target": {
+              "placeholder": "What needs doing?"
+            },
+            "value": "starred-only-empty-state alpha"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Add"
+            }
+          },
+          {
+            "action": "fill",
+            "target": {
+              "placeholder": "What needs doing?"
+            },
+            "value": "starred-only-empty-state beta"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Add"
+            }
+          },
+          {
+            "action": "check",
+            "target": {
+              "label": "Starred only"
+            }
+          }
+        ],
+        "expect": [
+          {
+            "kind": "count",
+            "target": {
+              "role": "listitem"
+            },
+            "max": 0
+          },
+          {
+            "kind": "no_errors"
+          }
+        ]
+      }
+    }
+  ]
+}

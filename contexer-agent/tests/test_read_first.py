@@ -10,24 +10,29 @@ from __future__ import annotations
 
 import io
 import json
+import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from langchain_core.messages import HumanMessage
 from rich.console import Console
 
+from contexer.agents.base import AgentTurn
+from contexer.checkpoint.shadow import ShadowRepo
 from contexer.cli import run_cli
 from contexer.contract import Contract, ContractStore
 from contexer.contract.reading import Narrowed, passed_line
 from contexer.contract.store import AUTOMATIC_APPROVAL
 from contexer.controller import RunOutcome, RunSettings
+from contexer.controller.models import Attempt
 from contexer.controller.shared import write_run_evidence
 from contexer.crew.reviewer import ReviewNote, blocking_notes, holds_pull_request, review
 from contexer.crew.to_read import RepairTurn, taken_out, to_read
 from contexer.evidence import RunDir
 from contexer.github.handoff import pull_request_body
-from contexer.graph import GraphController
+from contexer.graph import GraphController, nodes
 from contexer.integrations import mcp_server
 from tests.fakes import AgentScript, ScriptedChatModel, submit
 from tests.loop_helpers import CONTRACT_ID, FIXTURE, GOOD_JS, RecordingAgent, contract, copy_todo, fast_runner
@@ -247,6 +252,44 @@ def test_a_name_that_is_only_part_of_a_longer_text_was_not_taken_out() -> None:
 # -- what is read first ------------------------------------------------------------------------------
 
 
+def test_the_turn_after_one_that_was_stopped_is_read_with_the_failure_both_were_sent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A turn that was stopped in a command before it changed a file has no result (#324). The next one gets its prompt again."""
+    monkeypatch.setattr(nodes, "failure_report", lambda failure: failure)
+    shadow, page = ShadowRepo(tmp_path), tmp_path / "page.tsx"
+    page.write_text(f"<button>{LABEL}</button>\n", encoding="utf-8")
+    found = shadow.snapshot("r/1")
+    page.write_text("<button>Update profile and spending</button>\n", encoding="utf-8")
+    renamed = shadow.snapshot("r/3")
+
+    def attempt(n: int, snapshot: str, *changed: str) -> dict[str, Any]:
+        made = Attempt(
+            n=n, kind="repair", fresh_session=False, agent=AgentTurn(status="completed"), snapshot=snapshot, changed_files=list(changed),
+            outcome="error", score=0,
+        )  # fmt: skip
+        return made.model_dump(mode="json")
+
+    ctx: Any = SimpleNamespace(result={1: FAILURE, 3: "nothing failed"}.get, shadow=shadow, secrets=lambda: [])
+    state: Any = {
+        "attempts": [attempt(1, found, "page.tsx"), attempt(2, found), attempt(3, renamed, "page.tsx")],
+        "snapshots": {"1": found, "2": found, "3": renamed},
+    }
+    turns = nodes._repair_turns(ctx, state)
+    assert [(turn.n, turn.failure, bool(turn.diff.strip())) for turn in turns] == [(2, FAILURE, False), (3, FAILURE, True)]
+    [note] = taken_out(turns, shadow.diff(found, renamed, max_chars=None), [GOAL])
+    assert LABEL in note.explanation
+
+
+@pytest.mark.parametrize("unit", ["a-b", "{{", "${", "<%=", "> {", "'Some text' ", "className=\""])
+def test_a_built_bundle_beside_a_text_that_is_gone_is_read_in_little_time(unit: str) -> None:
+    """The whole diff is read, and a bundle is one line of any length."""
+    change = _diff(PAGE, [f"<button>{LABEL}</button>"], [unit * (200_000 // len(unit))])
+    began = time.process_time()
+    [note] = taken_out([RepairTurn(3, FAILURE, change)], change, [GOAL])
+    assert time.process_time() - began < 10 and LABEL in note.explanation
+
+
 def _note(**over: Any) -> ReviewNote:
     note = {"file": "app/api/financial-data.ts", "line": 116, "severity": "medium", "category": "logic", "explanation": "The rate is dropped. It is not sent."}
     return ReviewNote.model_validate({**note, **over})
@@ -307,6 +350,20 @@ def test_a_long_note_is_cut_at_a_word_and_shows_that_it_was() -> None:
     [said] = to_read([_note(severity="high", explanation="The interest rate " + "of the saved loan " * 20)])
     assert said.endswith("loan…") or said.endswith("saved…") or said.endswith("the…") or said.endswith("of…")
     assert len(said) <= 160
+
+
+def test_a_secret_is_masked_before_a_line_is_cut(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Cut first, what is left of a key is no key any more: nothing finds it, and its start is shown."""
+    monkeypatch.setenv("OPENAI_API_KEY", "correct-horse-battery-staple-99")
+
+    def said(letters: int) -> str:
+        return f"See {'x' * letters}correct-horse-battery-staple-99 in the log"
+
+    [first] = to_read([_note(severity="high", explanation=said(70))])
+    line = passed_line([Narrowed(taken=said(85), left_out="All of it")], [])
+    rows = "\n".join(_screen(_outcome(tmp_path, review=[_note(explanation=said(140))])))
+    for shown in (first, line, rows):
+        assert "See xxx" in shown and "correct-ho" not in shown
 
 
 def test_the_note_the_headline_disputes_with_is_not_said_twice() -> None:

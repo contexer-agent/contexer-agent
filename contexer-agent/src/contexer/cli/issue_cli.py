@@ -28,7 +28,7 @@ from rich.console import Console
 from contexer.agents import create_agent
 from contexer.appserver import AppStartError, open_app
 from contexer.appserver.reset import starting_data
-from contexer.browser.tools import sign_in_secrets
+from contexer.browser.tools import project_secrets, sign_in_secrets
 from contexer.cli import run_cli, run_resources
 from contexer.cli.gate_cli import compiler_llm, preview_draft
 from contexer.cli.run_cli import (
@@ -59,7 +59,8 @@ from contexer.crew.intent import IntentResult, Question, run_intent
 from contexer.evidence import RunDir
 from contexer.gate import RunResult
 from contexer.gate.decision import flaky_policy, running_in_ci
-from contexer.gate.session import VerificationSession
+from contexer.gate.grounding import Grounding, read_goal_pages
+from contexer.gate.session import SignInFailed, VerificationSession, unset_sign_in_values
 from contexer.github.api import GitHubClient, GitHubError, github_token, repo_of
 from contexer.github.handoff import (
     MAX_PATCH_BYTES,
@@ -90,6 +91,7 @@ from contexer.github.issues import (
 )
 from contexer.github.status import summarize_stop
 from contexer.intent.store import IntentSpec, IntentStore, SavedCheck
+from contexer.verification.checks import masking
 from contexer.verification.models import AcceptanceCriterion
 
 issue_app = typer.Typer(
@@ -173,16 +175,22 @@ def draft(
         origin = ISSUE_ORIGIN.format(number=number)
         contract_id = store.unique_id(f"issue {number} {issue.get('title', '')}")
         answers: list[Answer] = []
+        read: list[Grounding] = []
         if model is not None:
             # The Intent agent writes what it understood, the checks, and its questions.
             answers = _answers(client, number)
-            discussion = _discussion(console, client, number, origin)
+            discussion = _discussion(console, client, number, origin, project)
             goal = issue_goal(issue)
             earlier = _earlier_readings(client, number, goal)
-            with console.status("[dim]Drafting the checks from the issue, then trying them on the app as it is...[/dim]"):
-                contract, preview, result = asyncio.run(
-                    _draft_with_intent(project, store, goal, origin, contract_id, url, model, answers, discussion, earlier)
-                )
+            with console.status("[dim]Drafting the checks from the issue...[/dim]"):
+                try:
+                    contract, preview, result = asyncio.run(
+                        _draft_with_intent(
+                            project, store, goal, origin, contract_id, url, model, answers, discussion, read=read, earlier=earlier
+                        )
+                    )
+                except SignInFailed as exc:  # a build would stop on it too (#337)
+                    _stop(console, client, number, _no_sign_in(exc), 3, hand_over, "draft", posted.get("id"))
             note = ""
             if result.status != "ok":
                 note = f"The Intent agent did not finish ({result.error or result.status}). Reply `/contexer draft` to try again."
@@ -196,7 +204,10 @@ def draft(
             )  # fmt: skip
         else:
             drafting = compiler_llm(project)
-            contract, preview, analyzer = _draft(console, project, store, issue_goal(issue), url, drafting, contract_id, origin)
+            try:
+                contract, preview, analyzer = _draft(console, project, store, issue_goal(issue), url, drafting, contract_id, origin, read)
+            except SignInFailed as exc:
+                _stop(console, client, number, _no_sign_in(exc), 3, hand_over, "draft", posted.get("id"))
             contract = contract.model_copy(update={"origin": origin})
             if not contract.nothing_tests_the_goal():  # as `_draft` leaves it: what a build would refuse is not written
                 store.save(contract)
@@ -207,6 +218,8 @@ def draft(
             elif contract.nothing_tests_the_goal():
                 note = _NO_CHECK_TESTS_IT
             left = Handover(command="draft", issue=number, contract=contract, preview=preview, drafted_by=analyzer.drafted_by or "", note=note)
+        if read and read[0].warning:  # whoever approves reads that the checks are of another page than the issue's (#342)
+            left.note = " ".join(part for part in (left.note, read[0].warning) if part)  # `publish` cuts it at 600 characters
         if hand_over is not None:
             _leave(hand_over, left)
             console.print(f"[green]✓[/] Drafted {len(contract.criteria)} checks for issue #{number}; left in {escape(str(hand_over))} to be posted")
@@ -270,6 +283,10 @@ def build(
             refused = f"{exposed} {_ONE_JOB_REFUSED}"
             summarize_stop(refused)
             _stop(console, client, number, refused, 3)
+        unset = unset_sign_in_values(config.auth) if _in_actions() else []
+        if unset:  # the run would stop on it, and tell people to set what this job is not to have (#337)
+            why = f"Could not sign in with the [auth] flow in contexer.toml: {', '.join(unset)} not set. Nothing was built."
+            _stop(console, client, number, f"{why} {_WITHHELD}", 2, hand_over)
         try:
             draft_at, contract, edited = find_draft(client.comments(number), own=client.identity())
             if changed_after(draft_at, approved_at):
@@ -326,6 +343,7 @@ def build(
             budget_usd=budget if budget is not None else config.agent.budget_usd,
             turn_timeout=config.agent.turn_timeout,
             silence_timeout=config.agent.silence_timeout,
+            call_timeout=config.agent.call_timeout,
             command_timeout=config.review.command_timeout,
             prove_notes=config.review.prove_notes,
             judged_policy=config.gate.judged,
@@ -599,7 +617,7 @@ def _earlier_readings(client: GitHubClient, number: int, goal: str) -> list[Narr
     return contract.narrowed if contract.goal == goal.strip() else []
 
 
-def _discussion(console: Console, client: GitHubClient, number: int, origin: str) -> list[ContextSource]:
+def _discussion(console: Console, client: GitHubClient, number: int, origin: str, project: Path) -> list[ContextSource]:
     """The issue's comments for the Intent agent, as a run gives them to it: people with write access only, quoted."""
 
     def may_write(login: str) -> bool:
@@ -609,7 +627,8 @@ def _discussion(console: Console, client: GitHubClient, number: int, origin: str
             return False
 
     try:
-        source = issue_source(origin, issue_discussion(client.comments(number), may_write))
+        with masking(project_secrets(project)):  # a long comment is cut, and a long discussion
+            source = issue_source(origin, issue_discussion(client.comments(number), may_write))
     except GitHubError:
         console.print(f"[dim]The comments on issue #{number} could not be read; the checks are drafted without them.[/]")
         return []
@@ -626,9 +645,10 @@ async def _draft_with_intent(
     model: Any,
     answers: list[Answer],
     sources: Sequence[ContextSource] = (),
+    read: list[Grounding] | None = None,
     earlier: Sequence[Narrowed] = (),
 ) -> tuple[Contract, RunResult | None, IntentResult]:
-    """Draft an issue's checks with the Intent agent, on the app as it is when it runs."""
+    """Draft an issue's checks with the Intent agent, on the app as it is when it runs. ``read``: as in ``run_cli._draft``."""
     run_dir = RunDir.create(project)
     session = VerificationSession(project, run_dir)
     intents = IntentStore(project)
@@ -666,7 +686,9 @@ async def _draft_with_intent(
 
     try:
         with open_app(project, url) as app:
-            seen = await session.observe(app)
+            seen = await session.observe_to_draft(app)
+            if read is not None:
+                read.append(await read_goal_pages(session, app, goal, first_only=True))
             summary = app.repo_context.format_summary() if app.repo_context is not None else ""
             contract, result = await drafted(seen.ui_snapshot, summary)
             preview = await preview_draft(session, app, contract)
@@ -771,6 +793,25 @@ def _issue(console: Console, client: GitHubClient, number: int) -> dict:
         raise typer.Exit(code=3) from exc
 
 
+# Setting them in this job is not the advice: the coding agent runs in it and could read them.
+_WITHHELD = (
+    "The issue workflow is not given sign-in values, on purpose: the coding agent runs in the same job and could read "
+    "them. So an issue of an app whose contexer.toml has [auth] cannot be drafted or built here yet. On your own "
+    "machine, with the values set, `contexer run --issue N` does both."
+)
+
+
+def _in_actions() -> bool:
+    return os.environ.get("GITHUB_ACTIONS") == "true"
+
+
+def _no_sign_in(failed: SignInFailed) -> str:
+    """What the issue is told when the app could not be signed in to, so nothing was drafted (#337)."""
+    if failed.unset and _in_actions():
+        return f"{failed} Nothing was drafted. {_WITHHELD}"
+    return f"{failed} Nothing was drafted. {failed.advice}"
+
+
 def _stop(
     console: Console,
     client: GitHubClient,
@@ -779,14 +820,22 @@ def _stop(
     code: int,
     hand_over: Path | None = None,
     command: Literal["draft", "build"] = "build",
+    comment_id: Any = None,
 ) -> NoReturn:
-    """Say why on the issue and exit. With a hand-over the reason is left for the job that can post."""
+    """Say why on the issue and exit. With a hand-over the reason is left for the job that can post.
+
+    ``comment_id``: the comment that says the work is under way. It then says why it stopped, in place of a second one.
+    """
     console.print(f"[red]{escape(message)}[/]")
     if hand_over is not None:
         _leave(hand_over, Handover(command=command, issue=number, stopped=message))
         raise typer.Exit(code=code)
     try:
-        client.comment(number, status_comment("Contexer stopped", [], f"{message}\n\n{_run_link()}".strip()))
+        body = status_comment("Contexer stopped", [], f"{message}\n\n{_run_link()}".strip())
+        if comment_id is None:
+            client.comment(number, body)
+        else:
+            client.edit_comment(int(comment_id), body)
     except GitHubError:
         pass
     raise typer.Exit(code=code)

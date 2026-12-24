@@ -39,6 +39,7 @@ from contexer.contract.reading import CLOSED_HEADING, READING_HEADING, smaller_c
 from contexer.gate.models import RunResult
 from contexer.github.api import GitHubClient, GitHubError, github_token, repo_of
 from contexer.oneline import drawn
+from contexer.verification.checks import masked_first
 
 if TYPE_CHECKING:
     from contexer.crew.intent import Question
@@ -189,7 +190,7 @@ def issue_discussion(comments: list[dict[str, Any]], may_write: Callable[[str], 
         body = str(comment.get("body") or "").lstrip()
         if not login or author.get("type") == "Bot" or body.startswith("<!-- contexer:") or body.lower().startswith("/contexer"):
             continue
-        text = visible_text(body)[:MAX_COMMENT_CHARS]
+        text = masked_first(visible_text(body))[:MAX_COMMENT_CHARS]
         if not text:
             continue
         if login not in allowed:

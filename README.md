@@ -44,7 +44,7 @@ contexer init --agent claude-code     # or: codex, opencode
 | It adds | What that does |
 | --- | --- |
 | An MCP server (`contexer mcp`) | The agent can read the approved checks and have them replayed in a browser |
-| A stop hook | The agent cannot end its turn while an approved check fails (Claude Code and Codex; in OpenCode, which has no hook that can refuse a stop, a plugin replays the checks when the session goes idle and sends a failure back as the next prompt) |
+| A stop hook | The agent is sent back to work while an approved check fails, up to three times in a row (`[hook] max_blocks`); after that the stop goes through and you are told the work is not proven (Claude Code and Codex; in OpenCode, which has no hook that can refuse a stop, a plugin replays the checks when the session goes idle and sends a failure back as the next prompt) |
 | Instructions | When to call Contexer, and that it may not edit the checks |
 
 No tool lets the agent approve, edit or skip a check. Approval stays with
@@ -182,25 +182,27 @@ The reasons behind these rules are written down in
 and against harmless variants (refactors, restyles, slow APIs) that must
 still pass.
 
-| Contracts | Seeded bugs caught | False-failing checks on correct code |
-| --- | --- | --- |
-| Hand-written (7 apps, 40 bugs) | **40/40** caught with proof | **0/278** (44 clean runs) |
-| Drafted from one-line goals by a pinned free model (`nemotron-3-ultra:free`, 7 apps) | **33/40** (82%) | **0/164** |
-| Drafted by `openrouter/free`, which picks a random free model per request | 25–83% per run | 0 in every run |
+| Contracts | Seeded bugs caught | False-failing checks on correct code | Measured |
+| --- | --- | --- | --- |
+| Hand-written (8 apps, 46 bugs) | **46/46** caught with proof | **0/326** (52 clean runs) | 2026-12-22, 0.11.0 |
+| Drafted from one-line goals by a pinned free model (`nemotron-3-ultra:free`, 7 apps) | **33/40** (82%) | **0/164** | 2026-10-26, 0.2.0 |
+| Drafted by `openrouter/free`, which picks a random free model per request | 25–83% per run | 0 in every run | 2026-10-15 and 16, 0.1.0 |
 
 The hand-written row measures the runner's reliability, since the contracts
 and the bugs have the same author. The drafted rows measure what you get
-from a one-line goal, which is why a person approves every contract. Zero
-false failures in 44 clean runs does not rule out a true rate of up to 8%.
+from a one-line goal, which is why a person approves every contract; they
+have not been measured again since. Zero false failures in 52 clean runs does
+not rule out a true rate of up to 7%.
 Method, intervals and per-run tables are in
 [bench/RESULTS.md](contexer-agent/bench/RESULTS.md).
 
 ## Status
 
-Version 0.11.0, with about 3,000 tests and CI on Linux, macOS and Windows.
+Version 0.11.1, with about 6,200 tests and CI on Linux, macOS and Windows.
 
-- **Coding agents:** Claude Code, Codex and OpenCode, started by Contexer or
-  calling it through MCP.
+- **Coding agents:** Claude Code and OpenCode, started by Contexer or calling
+  it through MCP. Codex is built the same way and tested against its protocol
+  with a stand-in program; it has not been run against a real account.
 - **Contexer's own agents:** Intent, Planner, Tester, Challenger, Triage,
   Diagnoser and Reviewer, and after a review that left notes the Prover and
   the Referee, on any of 16 model providers with your key. All
@@ -210,8 +212,10 @@ Version 0.11.0, with about 3,000 tests and CI on Linux, macOS and Windows.
   `contexer.toml`; apps behind a login; apps that keep data on a server.
 - **GitHub:** a merge gate, a pull request with the evidence, and a workflow
   that takes a labelled issue to a pull request.
-- **Limits you set:** repair rounds, one budget in dollars, a model and a
-  step cap per agent. A run says what it can cost at most before it starts.
+- **Limits you set:** repair rounds, a time limit per turn, a model and a step
+  cap per agent, and one budget in dollars. The budget works with Claude Code
+  only: OpenCode and Codex report no cost, so a run with `--max-usd` is refused
+  with them ([#263](https://github.com/contexer-agent/contexer-agent/issues/263)).
 
 What is not proven yet:
 

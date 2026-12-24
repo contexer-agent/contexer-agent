@@ -47,7 +47,7 @@ class _Ctx(SimpleNamespace):
 
 
 def _ctx(runner: CheckRunner) -> Any:
-    return _Ctx(runner=runner, mirror={}, events=[])
+    return _Ctx(runner=runner, app=None, mirror={}, events=[])
 
 
 @pytest.mark.anyio
