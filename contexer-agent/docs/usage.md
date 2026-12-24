@@ -20,7 +20,8 @@ contexer test "Users can add tasks and complete them, and the remaining count st
 
 The last command is your first result: the bugs a replay confirmed, and a
 fix prompt. A new install has no browser yet; the demo offers to download
-Chromium, and `contexer setup --browser` does it on its own.
+Chromium, and `contexer setup --browser` does it on its own. The same command
+downloads Chromium again when it is there and does not start.
 
 The package is [on PyPI](https://pypi.org/project/contexer-agent/). For the newest
 code before a release, install from GitHub:

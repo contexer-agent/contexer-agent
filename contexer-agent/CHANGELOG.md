@@ -24,6 +24,11 @@
   is. **One limit:** the app gets the values Contexer read from `.env` when it started. A name added to `.env` during
   a run reaches the app; a changed value of a name that was there already does not, in an app where a set variable
   wins over the file (dotenv, Vite, Next.js). Start the run again after such a change.
+- **`contexer setup --browser` repairs a browser that is there and does not start (#365).** Playwright's install
+  sees the browser's folder and downloads nothing, so the command changed nothing and then gave itself as the
+  advice. It now downloads Chromium again in that case, once. If the browser still does not start, it names the
+  folder and what the browser answered. Missing system libraries on Linux, and a start that ran out of time, lead
+  to no new download. `contexer doctor` tells the cases apart too.
 - **No attempt is judged on an app that a failed restart left without an answer.** When a restart before a replay
   timed out, its server was still running, so the next attempt took it for the app if its turn changed no file, and
   every check failed on it. The app is now started again first.
