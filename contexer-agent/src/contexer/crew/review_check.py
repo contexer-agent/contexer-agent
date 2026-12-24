@@ -35,13 +35,14 @@ from typing import TYPE_CHECKING, Any, Literal
 from langchain_core.language_models.chat_models import BaseChatModel
 from pydantic import BaseModel, Field
 
+from contexer.contract.gaps import plain
 from contexer.contract.lint import ONLY_NO_ERRORS, READS_BACK, UNDONE, cannot_fail, check_flags
 from contexer.crew import proofs
 from contexer.crew.base import AgentResult, AgentSpec, run_agent
 from contexer.crew.budget import Budget
 from contexer.crew.readtools import project_tools
 from contexer.crew.untrusted import untrusted
-from contexer.verification.checks import NOTE_KEYS, Check, CheckResult, Expectation, Locator, Step
+from contexer.verification.checks import NOTE_KEYS, Check, CheckResult, Expectation, Locator, Step, knows_secrets
 from contexer.workflow.criteria import CHECK_DSL_GUIDE, parse_check
 
 if TYPE_CHECKING:
@@ -229,7 +230,7 @@ def refusal(raw: Any, approved: Sequence[Check], texts: Sequence[str]) -> tuple[
     for target in _named(check):
         if _same(target) not in known:
             return None, f"{target.describe()}: {_NO_TARGETS_OF_ITS_OWN} that, so it is not known to be on the page"
-    held = [_flat(text) for text in texts]
+    held = [_flat(said) for text in texts for said in (text, plain(text))]  # a page shows no Markdown marks
     held += [_flat(value) for c in approved for value in _values(c)]
     held += [_flat(step.value or "") for step in check.steps if step.action in ("fill", "select")]
     for expectation in check.expect:
@@ -283,6 +284,7 @@ def _cut(text: str) -> str:
 Replay = Callable[[Check], Awaitable[CheckResult | None]]
 
 
+@knows_secrets
 async def prove_in_browser(
     notes: Sequence[ReviewNote],
     model: BaseChatModel,

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from contexer.addresses import without_credentials, without_credentials_in
+
 
 class OpenCodeError(Exception):
     """Base exception for all OpenCode operations."""
@@ -15,8 +17,8 @@ class OpenCodeConnectionError(OpenCodeError):
     """Raised when connecting to OpenCode server fails."""
 
     def __init__(self, message: str, server_url: str) -> None:
-        super().__init__(message)
-        self.server_url = server_url
+        super().__init__(without_credentials_in(message))
+        self.server_url = without_credentials(server_url)
 
 
 class OpenCodeTimeoutError(OpenCodeError):

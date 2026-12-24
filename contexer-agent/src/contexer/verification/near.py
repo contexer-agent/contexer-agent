@@ -10,8 +10,7 @@ spelt like it, or shares a word with it. For a missing placeholder or label the 
 combobox, spinbutton) come first, also one called nothing like it: seen live, three elements that shared a
 word with ``placeholder "Search opportunities"`` were named and the page's one search field was not (#287).
 What comes back is text from the page, so it is data: one line
-each, cut to ``MAX_NAME_CHARS``, at most ``MAX_CANDIDATES``, and masked with the rest of the result
-(``CheckResult.masked``).
+each, masked and then cut to ``MAX_NAME_CHARS`` (``checks.py: masked_first``), at most ``MAX_CANDIDATES``.
 """
 
 from __future__ import annotations
@@ -22,7 +21,7 @@ from collections.abc import Mapping, Sequence
 from difflib import SequenceMatcher
 from typing import TYPE_CHECKING, Any
 
-from contexer.verification.checks import CheckResult, Locator, count_option
+from contexer.verification.checks import CheckResult, Locator, count_option, masked_first
 
 if TYPE_CHECKING:
     from playwright.async_api import Locator as PWLocator
@@ -48,7 +47,7 @@ _PHRASE = {"name": '"{}"', "label": 'labelled "{}"', "placeholder": 'with placeh
 # The elements a check could have meant: controls, links, headings, anything named or given a test id, and
 # anything that holds text of its own. No value of any field is read: what was typed is not evidence here.
 _SCAN_JS = """([limit, root]) => {
-  const cut = (s) => (s || "").replace(/\\s+/g, " ").trim().slice(0, 200);
+  const cut = (s) => (s || "").replace(/\\s+/g, " ").trim().slice(0, 2000);
   const roleOf = (el) => {
     const given = (el.getAttribute("role") || "").trim().toLowerCase();
     if (given) return given;
@@ -129,7 +128,7 @@ OPTION_NOT_VISIBLE = "an option is not visible until the list is open"
 
 # What hides one element, looked up from the element outwards. Names and ids only, never a field's value.
 _HIDDEN_BY_JS = """(el) => {
-  const cut = (s) => (s || "").replace(/\\s+/g, " ").trim().slice(0, 200);
+  const cut = (s) => (s || "").replace(/\\s+/g, " ").trim().slice(0, 2000);
   const called = (n) => {
     const tag = n.tagName.toLowerCase();
     if (n.getAttribute("data-testid")) return { tag, attribute: "data-testid", value: cut(n.getAttribute("data-testid")) };
@@ -272,7 +271,7 @@ def _text(value: object) -> str:
 
 def _one_line(text: str, limit: int) -> str:
     """``text`` as one line with no control character, cut to ``limit``; its double quotes cannot end the quote it is put in."""
-    flat = " ".join("".join(ch if ch.isprintable() else " " for ch in text).split()).replace('"', "'")
+    flat = " ".join("".join(ch if ch.isprintable() else " " for ch in masked_first(text)).split()).replace('"', "'")
     return flat if len(flat) <= limit else f"{flat[: limit - 1].rstrip()}…"
 
 
@@ -353,9 +352,12 @@ async def places(found: Sequence[PWLocator], within: str = "") -> str:
 def placed(where: Sequence[tuple[str, str]], total: int) -> str:
     """The words of :func:`places`, from the heading each element is under and what it is inside; '' when neither is known."""
 
+    def whole(text: str) -> str:
+        return _one_line(text, 2 * len(text))  # a mask can be longer than what it hides
+
     def said(under: str, inside: str) -> str:
-        parts = [f'in "{_one_line(inside, len(inside))}"'] if inside and inside != under else []
-        return " ".join([*parts, *([f'under "{_one_line(under, len(under))}"'] if under else [])]) or "under no heading"
+        parts = [f'in "{whole(inside)}"'] if inside and inside != under else []
+        return " ".join([*parts, *([f'under "{whole(under)}"'] if under else [])]) or "under no heading"
 
     if not any(under or inside for under, inside in where):
         return ""

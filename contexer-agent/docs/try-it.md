@@ -20,7 +20,7 @@ uv tool install contexer-agent
 contexer --version
 ```
 
-You should see `contexer v0.9.2` or newer.
+You should see `contexer v0.11.1` or newer.
 
 - `uv tool install` (or `pipx install contexer-agent`) puts Contexer in its
   own environment and the `contexer` command on your PATH. No uv? On Windows:
@@ -245,7 +245,7 @@ pip install -e ".[dev]"
 python -m playwright install chromium
 ```
 
-Run the tests (about half an hour on a laptop; real Chromium, Node and git,
+Run the tests (about 40 minutes on four cores with `-n auto`; real Chromium, Node and git,
 no network or model):
 
 ```bash

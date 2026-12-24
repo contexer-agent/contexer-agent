@@ -22,19 +22,19 @@ from typing import Any
 
 import pytest
 
-from contexer.controller.prompts import _MAX_UI_LINES, failure_report, masked_for_agent
+from contexer.controller.prompts import _MAX_UI_LINES, failure_report, masked_for_agent, repair_prompt
 from contexer.controller.shared import signatures
 from contexer.crew.diagnoser import _seen
 from contexer.integrations.replay import verdict
 from contexer.observer import playwright as observer
 from contexer.observer.playwright import UI_SNAPSHOT_MAX_CHARS, capture_ui_snapshot
 from contexer.verification import near
-from contexer.verification.checks import MASK, Check, CheckResult, Locator
+from contexer.verification.checks import MASK, Check, CheckResult, ExpectationOutcome, Locator
 from contexer.verification.near import placed
 from contexer.verification.pagecut import cut_page, names_in, with_page_cut
 from contexer.verification.runner import CheckRunner
 from contexer.workflow.app_server import StaticAppServer
-from tests.test_repair_prompt import _prompt, run_result
+from tests.test_repair_prompt import _prompt, run_result, todo
 
 MENU = ["- banner:", '  - link "Overview":', "    - /url: /dashboard", '  - button "Notifications"', "- main:", '  - heading "Profile" [level=1]']
 LOANS = [
@@ -366,6 +366,52 @@ def test_an_element_the_page_has_and_does_not_show_is_not_said_to_be_missing() -
     assert seen.absent == ["Archive"]
 
 
+# -- an item under a heading, and a failure in doubt ---------------------------------------------------------------
+
+UNDER = {"role": "listitem", "name": "Atorvastatin 20 mg", "under": "Current medicines"}
+
+
+def _list(title: str) -> list[str]:
+    return [f'  - heading "{title}" [level=2]', "  - list:", "    - listitem:", "      - text: Atorvastatin 20 mg", '      - button "Save"']
+
+
+def test_the_item_under_the_heading_a_check_names_is_the_one_that_is_shown() -> None:
+    """Three lists before it have an item of that name, and three places of a name are shown at most (#350)."""
+    before = [line for n, day in enumerate(("Mon", "Tue", "Wed")) for line in (*_list(day), *FIELDS[20 * n : 20 * n + 20])]
+    page = "\n".join([*MENU, *before, *_list("Current medicines"), *FIELDS[60:80]])
+    result = _blocked(page, Locator.model_validate({"role": "button", "name": "Stop", "within": UNDER}))
+    assert result.looked_for == {"Current medicines": "heading", "Atorvastatin 20 mg": "listitem", "Stop": "button"}
+
+    told = _told(result)
+    shown = _page_in(told)
+    at = shown.index('  - heading "Current medicines" [level=2]')
+    assert shown[at : at + 5] == _list("Current medicines")
+    assert 'around "Current medicines" and "Atorvastatin 20 mg" ("Stop" is not in this outline of the page):' in told
+
+
+def test_the_page_a_replay_in_doubt_saw_is_not_shown_to_the_coding_agent() -> None:
+    """The page may be right (#346, #350). What is around the item would be read as what to change."""
+    doubted = _blocked(MEDICINES, Locator.model_validate({"role": "button", "name": "Stop", "within": UNDER})).model_copy(
+        update={"failed_step": "step 2 'click'", "not_told": True, "several": 'all under "Current medicines"'}
+    )
+    assert doubted.in_doubt() and "Bisoprolol" in doubted.ui_at_failure
+    run = run_result({"add-shows-task": doubted})
+    named = repair_prompt(todo(), run, doubted={"todo-basics/add-shows-task": "a rule doubts it"}, repeated=[], reverted_from=None)
+    asked = verdict(run, then="Call contexer_verify again.")
+
+    # Beside a failure of another reason, which is repaired.
+    missing = ExpectationOutcome(description='text "Saved" is visible', passed=False, actual="0 rows")
+    result = CheckResult(criterion_id="add-shows-task", passed=False, outcomes=[missing])
+    result.beside(doubted)
+    other = run_result({"add-shows-task": result})
+    beside = [_told(result), failure_report(other), _seen(result), verdict(other, then="Call contexer_verify again.")]
+    assert all("0 rows" in told and "Its other replay failed in a way only a person can judge" in told for told in beside)
+    for told in (named, asked, *beside):
+        assert "add-shows-task" in told and "Bisoprolol" not in told and "the page offered" not in told
+    for told in (named, *beside):
+        assert "Current medicines" not in told and "say so instead" not in told
+
+
 # -- several elements a check could mean ----------------------------------------------------------------------------
 
 
@@ -569,6 +615,21 @@ async def test_where_the_elements_are_is_said_of_an_expectation_too(app_url: str
     [outcome] = result.outcomes
     assert not result.passed and outcome.actual == 'listitem "Atorvastatin 20 mg" matched 2 elements on the page; "within" has to name one'
     assert result.several == 'the first under "Today\'s medicines", the second under "Current medicines"'
+
+
+@pytest.mark.anyio
+async def test_the_others_of_an_item_named_under_a_heading_are_not_said_to_be_meant(app_url: str) -> None:
+    """The check says which of the two it means (#350), so what is said of a failure is about that one."""
+    target = {"role": "button", "name": "Archive", "within": UNDER}
+    step = await _ran(app_url, target)
+    check = Check.model_validate({"steps": [], "expect": [{"kind": "visible", "target": target}]})
+    [expected] = await CheckRunner(action_timeout=1.0, expect_timeout=1.0, replay_failed=False).run(app_url, [("add-shows-task", check)])
+    for result in (step, expected):
+        assert not result.passed and not result.in_doubt() and result.several == "", result.summary()
+        assert "say so instead" not in _told(result)
+    assert step.looked_for == {"Current medicines": "heading", "Atorvastatin 20 mg": "listitem", "Archive": "button"} and step.absent == ["Archive"]
+    page = "\n".join(_page_in(_told(step)))
+    assert 'heading "Current medicines"' in page and 'spinbutton "Tablets left"' in page
 
 
 @pytest.mark.anyio

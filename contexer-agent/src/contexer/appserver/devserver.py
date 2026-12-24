@@ -22,13 +22,14 @@ import socket
 import subprocess
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 from typing import IO
 
 import httpx
 
 from contexer.appserver.detect import StartPlan
+from contexer.appserver.installs import being_made, has_packages, linked_to, made, unfinished
 from contexer.appserver.listener import listener_in_tree
 from contexer.crew.transcript import Masker
 from contexer.procutil import ProcessTree, child_env, leave_if_stopping, run_tree, spawn_tree
@@ -65,6 +66,32 @@ _ERROR_IS_AN_ANSWER = 15.0
 _READY_STATUSES = set(range(200, 400)) | {400, 401, 402, 403}
 _LOG_LINES = 400
 _INSTALL_TIMEOUT = 900.0
+# How long a port may stay taken once the process that had it was stopped.
+_FREED_WITHIN = 5.0
+# The codes by which npm, pnpm and Yarn name why an install failed. Only known ones, and one word of npm's own at most:
+# a script of a package can print any line, and the coding agent reads this one outside of what is quoted.
+_NPM_CODE = r"E\d{3}|E[A-Z]{2,14}|EAI_AGAIN|ERR_SOCKET_TIMEOUT|UNABLE_TO_VERIFY_LEAF_SIGNATURE|UNABLE_TO_GET_ISSUER_CERT_LOCALLY|SELF_SIGNED_CERT_IN_CHAIN|CERT_HAS_EXPIRED"
+_PNPM_CODE = (
+    r"ERR_PNPM_(?:(?:META_)?FETCH_(?:\d{3}|FAIL)|OUTDATED_LOCKFILE|FROZEN_LOCKFILE_WITH_OUTDATED_LOCKFILE|LOCKFILE_CONFIG_MISMATCH"
+    r"|LOCKFILE_BREAKING_CHANGE|NO_LOCKFILE|NO_MATCHING_VERSION(?:_INSIDE_WORKSPACE)?|WORKSPACE_PKG_NOT_FOUND|PEER_DEP_ISSUES"
+    r"|UNSUPPORTED_ENGINE|TARBALL_INTEGRITY|UNEXPECTED_STORE|IGNORED_BUILDS|CONFIG_UNRESOLVED_ENV_VAR|NO_OFFLINE_META)"
+)
+# Yarn's errors (MessageName.ts); it prints a code on every line, also for a step and a warning.
+_YARN_CODE = r"YN00(?:01|09|1[0-2568]|20|28|30|33|35|41|5[5-8]|6[46]|71|78|8[0-2])"
+_INSTALL_CODE = re.compile(rf"npm (?:ERR!|error) code ({_NPM_CODE})\s*|\W*({_PNPM_CODE})(?:\s.*)?|\W*({_YARN_CODE}):.*")
+
+
+def install_error_code(lines: Iterable[str]) -> str:
+    """The package manager's own code for what failed, the first in ``lines``; '' when it gave none.
+
+    It is all that a result says of the output. A script of a package prints what it likes, such as the address of the
+    database with its password, npm repeats that in "npm error" lines, and no mask knows every secret of a project.
+    """
+    for line in lines:
+        found = _INSTALL_CODE.fullmatch(_ANSI.sub("", line).strip())
+        if found:
+            return next(code for code in found.groups() if code)
+    return ""
 
 
 def port_in_use(port: int) -> bool:
@@ -78,14 +105,27 @@ def port_in_use(port: int) -> bool:
     return False
 
 
+def still_held(port: int, while_waiting: Callable[[], None] = leave_if_stopping) -> bool:
+    """Whether something answers on ``port`` for longer than a process that was just stopped may hold it."""
+    deadline = time.monotonic() + _FREED_WITHIN
+    while port_in_use(port):
+        while_waiting()
+        if time.monotonic() > deadline:
+            return True
+        time.sleep(0.25)
+    return False
+
+
 class DevServerError(Exception):
     """The dev server did not start. ``quick``: a process ended or the port was held, which a second try may
-    find otherwise. A wait that ran out is not that: it would run out again."""
+    find otherwise. A wait that ran out is not that: it would run out again. ``stops``: an install that must not be
+    gone on without."""
 
-    def __init__(self, message: str, log_tail: str = "", quick: bool = False) -> None:
+    def __init__(self, message: str, log_tail: str = "", quick: bool = False, stops: bool = False) -> None:
         super().__init__(message)
         self.log_tail = log_tail
         self.quick = quick
+        self.stops = stops
 
 
 class DevServer:
@@ -105,36 +145,61 @@ class DevServer:
         self.log_path = log_path
         self.on_status = on_status or (lambda _msg: None)
         self.url: str | None = None
+        # When the app was found on another port than the given one: that port, and what the given one said then.
+        self._found: tuple[int, str] | None = None
         self._proc: ProcessTree | None = None
         self._lines: collections.deque[str] = collections.deque(maxlen=_LOG_LINES)
         self._lock = threading.Lock()
         self._reader: threading.Thread | None = None
         self._log_file: IO[str] | None = None
+        # Whether `node_modules` says if an install is due. Not after one that left no packages there (no dependencies,
+        # Yarn's PnP), and not after one that failed: the app is then started without it.
+        self._go_by_folder = True
 
     # -- lifecycle -------------------------------------------------------------
 
     def install(self) -> None:
-        """Install the dependencies again (they changed). The server is stopped before, and started by the caller."""
+        """Install the dependencies. The server is stopped before, and started by the caller."""
         if self.plan.install_argv:
             self._open_log()
             self._install()
 
-    def start(self) -> str:
-        """Install dependencies if missing, start the server, and wait until it answers."""
+    def install_due(self) -> bool:
+        """Whether a start installs first: ``node_modules`` is missing or empty, or what an install that did not finish left."""
+        return bool(self.plan.install_argv) and self._go_by_folder and (not has_packages(self.plan.cwd) or unfinished(self.plan.cwd))
+
+    def skip_install(self, why: str) -> None:
+        """Start without the install that is due, and say why."""
+        self.on_status(why)
+        self._go_by_folder = False
+
+    def wait_for_another_install(self) -> None:
+        """Wait while another Contexer installs in this project: what is there so far is not whole, and a second package
+        manager in the same folder breaks both."""
+        if self.plan.install_argv and being_made(self.plan.cwd):
+            self.on_status("Another Contexer is installing the dependencies here; waiting until it is done")
+            while being_made(self.plan.cwd):
+                leave_if_stopping()
+                time.sleep(0.5)
+
+    def start(self, install: bool = True) -> str:
+        """Install dependencies if missing (unless the caller has seen to that), start the server, and wait until it answers."""
         self._open_log()
-        if self.plan.install_argv and not (self.plan.cwd / "node_modules").is_dir():
+        if install and self.install_due() and linked_to(self.plan.cwd) is None:  # through a link it could empty another folder
             self._install()
-        # Something already answering on the port would be taken for the app, and every check would run against it.
-        deadline = time.monotonic() + 5  # a server just stopped may hold the port for a moment
-        while port_in_use(self.plan.port):
-            leave_if_stopping()
-            if time.monotonic() > deadline:
-                raise DevServerError(
-                    f"port {self.plan.port} is already in use, so `{self.plan.display}` cannot start there. Stop what is "
-                    "running on it (your own dev server?), or pass --url to check an app you already run.",
-                    quick=True,
-                )
-            time.sleep(0.25)
+        # Something already answering on the port would be taken for the app, and every check would run against it. At a
+        # restart too: what an earlier start left there (a container goes on without its client) has the old code.
+        for port in [self.plan.port, *([self._found[0]] if self._found else [])]:
+            if not still_held(port):
+                continue
+            held = f"port {port} is already in use, so `{self.plan.display}` cannot start there"
+            raise DevServerError(
+                f"{held}. Stop what is running on it (your own dev server?), or pass --url to check an app you already run."
+                if self.url is None
+                else f"{held} again: it was stopped, and something still answers, which may run code from before the change. "
+                "Stop what is running on it, and start the app with a command that ends what it started.",
+                quick=True,
+            )
         self.on_status(f"Starting `{self.plan.display}` on port {self.plan.port}")
         self._spawn()
         self.url = self._wait_until_ready()
@@ -151,10 +216,10 @@ class DevServer:
             self._log_file.close()
             self._log_file = None
 
-    def restart(self) -> str:
+    def restart(self, install: bool = True) -> str:
         """Stop and start again."""
         self.stop()
-        return self.start()
+        return self.start(install)
 
     def ensure_running(self) -> str:
         """Restart the server if it died (an agent edit can crash it)."""
@@ -188,22 +253,30 @@ class DevServer:
         assert self.plan.install_argv is not None
         leave_if_stopping()
         display = " ".join([Path(self.plan.install_argv[0]).stem, *self.plan.install_argv[1:]])
-        self.on_status(f"Installing dependencies (`{display}`)")
+        again = ": the last install here did not finish" if unfinished(self.plan.cwd) else ""
+        self.on_status(f"Installing dependencies (`{display}`){again}")
         self._record(f"$ {display}")
+        nothing = not has_packages(self.plan.cwd)
         try:
             # npm is a launcher that starts node: the limit has to end the whole tree (procutil.run_tree).
-            proc = run_tree(self.plan.install_argv, self.plan.cwd, self._env(), timeout=_INSTALL_TIMEOUT)
+            argv, env = self.plan.install_argv, self._env()
+            proc = made(self.plan.cwd, lambda: run_tree(argv, self.plan.cwd, env, timeout=_INSTALL_TIMEOUT, look=leave_if_stopping))
         except subprocess.TimeoutExpired as exc:
             for line in (exc.output or b"").decode("utf-8", errors="replace").splitlines():
                 self._record(line)  # where the install stood when it was ended
-            raise DevServerError(f"Dependency install failed: {exc}", self.log_tail()) from exc
+            # Half of a first install can start an app that is not the project's.
+            raise DevServerError(f"Dependency install failed: {exc}", self.log_tail(), stops=nothing and has_packages(self.plan.cwd) and self.install_due()) from exc
         except OSError as exc:
             raise DevServerError(f"Dependency install failed: {exc}", self.log_tail()) from exc
-        for line in proc.stdout.decode("utf-8", errors="replace").splitlines():
+        lines = [line for line in proc.stdout.decode("utf-8", errors="replace").splitlines() if line.strip()]
+        for line in lines:
             self._record(line)
         leave_if_stopping()  # an install that failed is tried again, and not when the run is being stopped
+        self._go_by_folder = proc.returncode == 0 and has_packages(self.plan.cwd)
         if proc.returncode != 0:
-            raise DevServerError(f"`{display}` exited with code {proc.returncode}", self.log_tail(), quick=True)
+            why = install_error_code(lines)
+            said = f"`{display}` exited with code {proc.returncode}" + (f": {why}" if why else "")
+            raise DevServerError(said + (f"; {self.log_path.name} says why" if self.log_path is not None else ""), self.log_tail(), quick=True)
 
     def _spawn(self) -> None:
         self._record(f"$ {self.plan.display}")
@@ -274,6 +347,12 @@ class DevServer:
                 base, port_says = self._answering(client, self.plan.port, path)
                 if base is not None:
                     return self._settled(client, base, path)
+                # Started again: it is looked for where it was found, which `start` saw free, once the given port says
+                # what it said then (an API that takes that port is up again too).
+                if self._found is not None and port_says == self._found[1] and self._ours(self._found[0]) is not False:
+                    base, _ = self._answering(client, self._found[0], path)
+                    if base is not None:
+                        return self._settled(client, base, path)
                 now = time.monotonic()
                 errors_since = (errors_since or now) if port_says == _ERROR else None
                 if was_here is not None and errors_since is not None and now - errors_since >= error_is_an_answer and self._ours(self.plan.port) is not False:
@@ -286,6 +365,7 @@ class DevServer:
                 if now >= alone_until and (port_says not in (_BUILDING, _ERROR) or self._ours(self.plan.port) is False):
                     moved = self._moved(client, path, last_resort=port_says == _CLOSED)
                     if moved is not None:
+                        self._found = (httpx.URL(moved).port or self.plan.port, port_says)
                         return moved
                 time.sleep(0.5)
         raise DevServerError(

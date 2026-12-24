@@ -74,11 +74,14 @@ class PageCut:
 
 def names_in(target: Locator | None) -> dict[str, str]:
     """What a person could look for on the page to find ``target``: the element it is inside, then its own name.
-    Each with its role, ``data-testid`` or ``placeholder`` for one of those, and '' for a text or a label."""
+    Each with its role, ``data-testid`` or ``placeholder`` for one of those, and '' for a text or a label. The heading an
+    item is ``under`` comes before the item: of two items with one name, the one nearest to it is meant."""
     names: dict[str, str] = {}
     for loc in (target.within, target) if target is not None else ():
         if loc is None:
             continue
+        if loc.under:
+            names[loc.under] = "heading"
         said, kind = loc.name or loc.text or loc.label or "", loc.role or ""
         if not said:
             said, kind = (loc.placeholder, _PLACEHOLDER) if loc.placeholder else (loc.test_id or "", _TEST_ID)

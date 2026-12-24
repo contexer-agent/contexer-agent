@@ -23,13 +23,14 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 if TYPE_CHECKING:
     from contexer.appserver.winjob import KillOnCloseJob
 
 
 _CMD = ["cmd.exe", "/d", "/s", "/c"]
+_Result = TypeVar("_Result")
 
 
 def popen_args(argv: list[str]) -> list[str] | str:
@@ -70,8 +71,14 @@ REPOSITORY_TOKENS = frozenset(
 )
 
 
+# Where an Actions step writes what the runner gives the job's later steps (their environment and PATH, its own
+# outputs). For the step itself, not for the app it starts. Withheld as tidiness, not as a wall: the app can find the files.
+RUNNER_FILES = frozenset({"GITHUB_ENV", "GITHUB_PATH", "GITHUB_OUTPUT", "GITHUB_STATE", "GITHUB_STEP_SUMMARY"})
+
+
 def child_env(extra: dict[str, str] | None = None) -> dict[str, str]:
-    """The environment for the app's own processes: the person's, without agent-session markers or repository tokens.
+    """The environment for the app's own processes: the person's, without agent-session markers, repository tokens
+    or the files an Actions step speaks to its runner through.
 
     The app runs code a coding agent just wrote (install scripts, the dev server, the reset command). It does not
     get what only Contexer was given: the keys and choices ``contexer setup`` saved, and the ``LANGFUSE_*`` tracing
@@ -86,7 +93,7 @@ def child_env(extra: dict[str, str] | None = None) -> dict[str, str]:
     env = {
         name: value
         for name, value in without_agent_session(with_app_values()).items()
-        if name not in REPOSITORY_TOKENS and not name.startswith(TRACING_PREFIX) and not from_user_settings(name)
+        if name not in REPOSITORY_TOKENS | RUNNER_FILES and not name.startswith(TRACING_PREFIX) and not from_user_settings(name)
     }
     env.update(extra or {})
     return env
@@ -108,6 +115,10 @@ class ProcessTree:
         self.proc = proc
         self._job = job
         self._lock = threading.Lock()  # Ctrl+C may stop a tree while its worker thread is stopping it
+        # POSIX: also end what the tree started in a process group of its own. Set for a program known to do that
+        # with work that must end with it (`opencode serve` and its commands); on Windows the job holds them anyway.
+        self.ends_detached = False
+        self._detached: set[int] = set()
 
     @property
     def pid(self) -> int:
@@ -128,6 +139,15 @@ class ProcessTree:
         except OSError:
             return None
 
+    def note_detached(self) -> None:
+        """Remember the process groups below the tree as they are now, so that ``kill`` ends them (``ends_detached``).
+
+        ``kill`` looks itself. This is for a caller that first tells the program to stop its work: a command whose
+        shell ends at that, and that goes on itself, is nobody's child by the time the tree is ended.
+        """
+        if self.ends_detached and self.proc.poll() is None:
+            self._detached.update(_detached_groups(self.proc.pid))
+
     def kill(self, grace: float = 10.0) -> None:
         """Stop the whole tree; safe to call more than once, and from more than one thread."""
         with self._lock:
@@ -135,6 +155,10 @@ class ProcessTree:
 
     def _kill(self, grace: float) -> None:
         proc = self.proc
+        # Asked before anything is signalled: once its parent has ended, nothing says whose a process was.
+        self.note_detached()
+        detached, self._detached = sorted(self._detached), set()
+        until = time.monotonic() + grace
         if proc.poll() is None:
             if sys.platform == "win32":
                 if self._job is not None:
@@ -147,6 +171,8 @@ class ProcessTree:
                     )
             else:
                 _signal_group(proc.pid, signal.SIGTERM)
+                for group in detached:
+                    _signal_group(group, signal.SIGTERM)
             over = time.monotonic() + grace
             try:
                 proc.wait(timeout=grace)
@@ -163,6 +189,8 @@ class ProcessTree:
             # leftover server holding its output open). The group outlives its leader, and its id is not reused.
             _signal_group(proc.pid, signal.SIGTERM)
             _end_group(proc.pid, time.monotonic() + grace)
+        for group in detached:
+            _end_group(group, until)
         if sys.platform != "win32":
             _WATCHDOG.forget(proc.pid)  # ended here: the watcher must not signal this group id later
         if self._job is not None:
@@ -214,6 +242,7 @@ def run_tree(
     *,
     timeout: float,
     started: list[ProcessTree] | None = None,
+    look: Callable[[], None] | None = None,
 ) -> subprocess.CompletedProcess[bytes]:
     """``subprocess.run`` for a command that starts others: at the limit the whole tree is ended.
 
@@ -222,13 +251,24 @@ def run_tree(
     with no limit, and on POSIX it goes on running behind the caller. Here the limit ends everything the
     command started, and ``subprocess.TimeoutExpired`` carries what was printed until then.
 
-    ``started`` is given the tree as soon as it runs, so a caller that stops waiting can end it.
+    ``started`` is given the tree as soon as it runs, so a caller that stops waiting can end it. ``look`` is called
+    twice a second while the command runs, and what it raises ends the command: ``leave_if_stopping``, for a wait
+    that holds the loop. The wait is in short pieces without it too: on Windows Python answers Ctrl+C only between them.
     """
+    over = time.monotonic() + timeout
     tree = spawn_tree(argv, cwd, env)
     if started is not None:
         started.append(tree)
     try:
-        output, _ = tree.proc.communicate(timeout=timeout)
+        while True:
+            try:
+                output, _ = tree.proc.communicate(timeout=max(0.0, min(0.5, over - time.monotonic())))
+                break
+            except subprocess.TimeoutExpired:  # asked again, it goes on reading where it was
+                if look is not None:
+                    look()
+                if time.monotonic() >= over:
+                    raise
     except subprocess.TimeoutExpired:
         tree.kill(grace=3)
         try:
@@ -256,25 +296,22 @@ def outside_ctrl_c() -> dict[str, Any]:
     return {"start_new_session": True}
 
 
-def run_to_the_end(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[Any]:
-    """``subprocess.run`` for a command that Ctrl+C must not cut short: a git that is writing files or an index.
+def to_the_end(work: Callable[[], _Result]) -> _Result:
+    """``work()``, which Ctrl+C must not cut short: files on their way to another name, a git that writes.
 
-    Seen with a real press during a restore of 3,000 files: git died with it, 729 files were put back and
-    2,271 were not. The command is started outside the terminal's Ctrl+C (``outside_ctrl_c``). Where the
-    press raises KeyboardInterrupt in Python, that is raised once the command has ended: ``subprocess.run``
-    would kill the child first, and a git that is killed leaves its ``index.lock`` behind. The command's own
-    ``timeout`` still bounds it.
+    Python raises KeyboardInterrupt in the main thread only, so the work is done in another one, and the press is
+    raised once it has ended.
     """
-    result: list[subprocess.CompletedProcess[Any]] = []
+    result: list[_Result] = []
     failure: list[BaseException] = []
 
-    def work() -> None:
+    def run() -> None:
         try:
-            result.append(subprocess.run(argv, **outside_ctrl_c(), **kwargs))
+            result.append(work())
         except BaseException as exc:  # handed to the caller as it is, a timeout included
             failure.append(exc)
 
-    worker = threading.Thread(target=work, name="contexer-command", daemon=True)
+    worker = threading.Thread(target=run, name="contexer-command", daemon=True)
     worker.start()
     pressed: KeyboardInterrupt | None = None
     while worker.is_alive():
@@ -287,6 +324,18 @@ def run_to_the_end(argv: list[str], **kwargs: Any) -> subprocess.CompletedProces
     if failure:
         raise failure[0]
     return result[0]
+
+
+def run_to_the_end(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[Any]:
+    """``subprocess.run`` for a command that Ctrl+C must not cut short: a git that is writing files or an index.
+
+    Seen with a real press during a restore of 3,000 files: git died with it, 729 files were put back and
+    2,271 were not. The command is started outside the terminal's Ctrl+C (``outside_ctrl_c``). Where the
+    press raises KeyboardInterrupt in Python, that is raised once the command has ended: ``subprocess.run``
+    would kill the child first, and a git that is killed leaves its ``index.lock`` behind. The command's own
+    ``timeout`` still bounds it.
+    """
+    return to_the_end(lambda: subprocess.run(argv, **outside_ctrl_c(), **kwargs))
 
 
 # Set by the first Ctrl+C of a run and cleared when the run is over (cli/run_cli.py: _CtrlC). The wait for an app
@@ -469,6 +518,41 @@ def _assign_to_job(proc: subprocess.Popen[bytes]) -> KillOnCloseJob | None:
         return job
     except OSError:
         return None  # ProcessTree.kill falls back to taskkill /T
+
+
+def _detached_groups(pid: int) -> list[int]:
+    """The process groups below ``pid`` that a signal to its own group does not reach; [] when they cannot be listed."""
+    if sys.platform == "win32":
+        return []
+    try:
+        listed = subprocess.run(["ps", "-A", "-o", "pid=", "-o", "ppid=", "-o", "pgid="], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return _groups_below(pid, listed.stdout)
+
+
+def _groups_below(pid: int, rows: str) -> list[int]:
+    """The groups led by a descendant of ``pid``, from ``ps`` rows of pid, parent and group.
+
+    Only a group whose leader is itself a descendant: a process that joined a stranger's group does not get
+    that group signalled. One whose parent has ended already is the system's child, and is not found.
+    """
+    children: dict[int, list[int]] = {}
+    groups: dict[int, int] = {}
+    for row in rows.splitlines():
+        numbers = row.split()
+        if len(numbers) == 3 and all(number.isdecimal() for number in numbers):
+            child, parent, group = map(int, numbers)
+            children.setdefault(parent, []).append(child)
+            groups[child] = group
+    below: set[int] = set()
+    waiting = [pid]
+    while waiting:
+        for child in children.get(waiting.pop(), []):
+            if child != pid and child not in below:
+                below.add(child)
+                waiting.append(child)
+    return sorted(child for child in below if groups[child] == child)
 
 
 def _end_group(pid: int, over: float) -> None:

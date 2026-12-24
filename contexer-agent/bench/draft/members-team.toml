@@ -1,0 +1,142 @@
+# A signed-in page as long as a real one. The outline a drafter is given ends inside the activity feed, so it sees
+# no row of the section the goal is about, and the goal names nobody. The rows are plain <div>s.
+app = "members"
+shape = "a long page behind a sign-in; the goal's section is past the first 4,000 characters, its rows are plain divs"
+goal = '''In the Team section of the dashboard, every person gets a "Remove" button. Pressing it takes that person's line away, the others stay, and a note says "Removed from the team".'''
+
+[[before]]
+file = "index.html"
+find = '''    <p data-testid="project-count">0 projects</p>'''
+put = '''
+    <p data-testid="project-count">0 projects</p>
+    <h2>Recent activity</h2>
+    <div id="activity"></div>
+    <h2>Team</h2>
+    <div id="team"></div>'''
+
+[[before]]
+file = "index.html"
+find = '''  <script src="app.js"></script>'''
+put = '''
+  <script src="app.js"></script>
+  <script src="activity.js"></script>
+  <script src="team.js"></script>'''
+
+[[before]]
+file = "activity.js"
+put = '''
+{
+  const people = ["Ada", "Bea", "Chidi", "Dana", "Emil"];
+  const deeds = [
+    "changed the due date from Monday to Thursday and told everybody who works on",
+    "added three photos and a short text and asked for a second pair of eyes on",
+    "closed the last open question and started the next stage of the review of",
+  ];
+  const about = ["Autumn catalogue", "Supplier contracts", "Warehouse move", "Yearly report"];
+  const row = (_, i) =>
+    Object.assign(document.createElement("div"), { textContent: `${28 - (i >> 1)} May: ${people[i % 5]} ${deeds[i % 3]} ${about[i % 4]}` });
+  document.getElementById("activity").replaceChildren(...Array.from({ length: 48 }, row));
+}
+'''
+
+[[before]] # start data comes from a request, as in a real app: it is in no source file a drafter is shown
+file = "team.json"
+put = '''["Katherine Johnson, Owner", "Grace Hopper, Editor", "Alan Turing, Editor", "Radia Perlman, Viewer"]
+'''
+
+[[before]]
+file = "team.js"
+put = '''
+{
+  const team = document.getElementById("team");
+  const show = (people) =>
+    team.replaceChildren(...people.map((person) => Object.assign(document.createElement("div"), { textContent: person })));
+  fetch("team.json").then((answer) => answer.json()).then(show);
+}
+'''
+
+[[after]]
+file = "team.js"
+put = '''
+{
+  const team = document.getElementById("team");
+  const note = document.createElement("p");
+  note.setAttribute("role", "status");
+  team.after(note);
+  const show = (people) =>
+    team.replaceChildren(
+      ...people.map((person, at) => {
+        const row = Object.assign(document.createElement("div"), { textContent: `${person} ` });
+        const remove = Object.assign(document.createElement("button"), { type: "button", textContent: "Remove" });
+        remove.addEventListener("click", () => {
+          show(people.filter((_, other) => other !== at));
+          note.textContent = "Removed from the team";
+        });
+        row.append(remove);
+        return row;
+      }),
+    );
+  fetch("team.json").then((answer) => answer.json()).then(show);
+}
+'''
+
+[bugs.removes-the-first]
+what = "Whoever's button is pressed, the first person is taken off."
+file = "team.js"
+find = "other !== at"
+put = "other !== 0"
+
+[bugs.removes-everybody]
+what = "One press takes the whole team off."
+file = "team.js"
+find = "show(people.filter((_, other) => other !== at));"
+put = "show([]);"
+
+[drafts.good]
+what = "It names the row by the text the page has, which only somebody who saw the whole page can do."
+usable = true
+caught = ["removes-everybody", "removes-the-first"]
+
+[[drafts.good.checks]]
+id = "removes-that-person"
+label = "passes only with the feature"
+description = "Pressing \"Remove\" takes that person off the team, says so, and leaves the others"
+steps = [{ action = "click", target = { role = "button", name = "Remove", within = { text = "Grace Hopper, Editor" } } }]
+expect = [
+  { kind = "visible", target = { text = "Removed from the team" } },
+  { kind = "hidden", target = { text = "Grace Hopper, Editor" } },
+  { kind = "visible", target = { text = "Katherine Johnson, Owner" } },
+  { kind = "visible", target = { text = "Alan Turing, Editor" } },
+  { kind = "no_errors" },
+]
+
+[drafts.invented-names]
+what = "The names were guessed: a new test id, which a coding agent would be told of; a list item where the page has a plain <div>; a wording the goal gives otherwise."
+usable = false
+
+[[drafts.invented-names.checks]]
+id = "by-test-id"
+label = "a new name this app does not have"
+description = "The second person can be removed"
+steps = [{ action = "click", target = { test_id = "remove-member-2" } }]
+expect = [{ kind = "hidden", target = { text = "Grace Hopper, Editor" } }]
+
+[[drafts.invented-names.checks]]
+id = "by-list-item"
+label = "no element"
+description = "Grace Hopper can be removed"
+steps = [{ action = "click", target = { role = "button", name = "Remove", within = { role = "listitem", name = "Grace Hopper" } } }]
+expect = [{ kind = "hidden", target = { text = "Grace Hopper, Editor" } }]
+
+[[drafts.invented-names.checks]]
+id = "other-wording"
+label = "text not found"
+description = "A note says somebody was removed"
+steps = [{ action = "click", target = { css = "#team div:first-child button" } }]
+expect = [{ kind = "visible", target = { text = "Person was removed" } }]
+
+[[drafts.invented-names.checks]]
+id = "team-heading"
+label = "already true before"
+description = "The dashboard has a Team section"
+expect = [{ kind = "visible", target = { role = "heading", name = "Team" } }]

@@ -204,6 +204,10 @@ def _source_excerpt(root: Path, entry_points: list[str], key_files: list[str]) -
             text = (root / rel).read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
+        if len(text) > budget:
+            from contexer.browser.tools import project_masker  # only here: it loads the browser
+
+            text = project_masker(root)(text)
         chunk = text if len(text) <= budget else text[:budget] + "\n... (truncated)"
         parts.append(f"--- {rel} ---\n{chunk}")
         used += len(chunk)
