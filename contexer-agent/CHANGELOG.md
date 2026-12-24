@@ -192,7 +192,8 @@ before you approve (#350, #351, #371). That is the work for the next version.
   out. Only the second was kept. The coding agent was sent the timeout and the 503, added a retry of every request to
   a file the goal has nothing to do with, and learned the real reason one attempt and 13 minutes later. Now:
   - When both replays of a check fail for different reasons, the result is the one that got further, and the other is
-    said beside it: in the terminal, `report.html`, `--json`, the pull request and the repair prompt.
+    said beside it: in the terminal, `report.html`, `--json`, the pull request and the repair prompt. When that other
+    one is a failure in doubt (#346), only that is said: a coding agent told of it would change a right page.
   - A check of the goal that failed while the app's server answered 5xx or stalled is replayed once on a restarted app
     before a repair, whatever a model says of it, together with the earlier checks that failed. An app that really
     answers 500 costs one restart and one replay of that check for the same failure, not one in every attempt.

@@ -23,6 +23,7 @@ import pytest
 
 from contexer.controller.prompts import repair_prompt
 from contexer.controller.shared import signatures
+from contexer.crew.checkfacts import suspected
 from contexer.crew.diagnoser import Failure, _seen, fix_prompt
 from contexer.evidence.report import _criterion_row
 from contexer.observer.network import MAX_TROUBLE, MAX_WRITES, RequestLog
@@ -293,6 +294,52 @@ async def test_the_same_two_failures_have_one_signature_whichever_came_first() -
         await _again(seen.model_copy(deep=True), seen.model_copy(deep=True)),
     ]
     assert len({frozenset(signatures(run_result({CID: result}))) for result in results}) == 1
+
+
+# -- a failure that is no proof that the page is wrong (#346, #350) ------------------------------------------------------
+
+OLDER = 'button "Save profile and spending"'
+TWO_LISTS = 'the heading "Now" may be the title of another list'
+SHOWN = "0 rows"
+
+
+def _doubted(kind: str, **more: Any) -> CheckResult:
+    """A replay a rule doubts: what holds a name was there before, or the page does not tell which item is meant."""
+    if kind == "step":
+        return _not_found(2, not_told=True, near=TWO_LISTS, refused_item='listitem "Milk" under "Now"', **more)
+    result = _judged(False, True, actual=f"visible: {OLDER} holds that name" if kind == "older" else TWO_LISTS, **more)
+    result.outcomes[0].held_before, result.outcomes[0].not_told = kind == "older", kind == "expectation"
+    return result
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("kind", ["older", "expectation", "step"])
+async def test_what_a_doubted_replay_saw_is_not_handed_to_the_coding_agent_beside_another_failure(kind: str) -> None:
+    """No repair is asked for such a failure: told that a longer name is what is left, a coding agent renamed that button."""
+    doubted = _doubted(kind, server_trouble=[BOOM])
+    assert suspected([], doubted) is not None
+    for result in (await _again(doubted, _judged(True, False, actual=SHOWN)), _judged(True, False, actual=SHOWN)):
+        if not result.other_replay:
+            result.takes_over(doubted)  # a later replay in a run, after a restart
+        assert suspected([], result) is None and result.failed_twice  # it is repaired, for its own reason
+        told = [
+            repair_prompt(run_result({CID: result}).contracts[0].contract, run_result({CID: result}), repeated=[], reverted_from=None),
+            fix_prompt([Failure(title="t", check=CHECK, result=result)]),
+            _seen(result),
+            result.summary(),
+        ]
+        for text in told:
+            assert SHOWN in text and OLDER not in text and TWO_LISTS not in text
+            assert "Its other replay failed in a way only a person can judge" in text
+            assert BOOM in text  # a request that failed is the app's own, whatever the check asks for
+
+
+@pytest.mark.anyio
+async def test_a_replay_that_fails_for_more_than_a_doubt_is_quoted_as_before() -> None:
+    both = _doubted("older")
+    both.outcomes[1] = ExpectationOutcome(description="expectation 2", passed=False, actual="an error")
+
+    assert "got an error" in (await _again(both, _judged(True, False, actual=SHOWN))).other_replay
 
 
 # -- what each reader is told ----------------------------------------------------------------------------------------------
