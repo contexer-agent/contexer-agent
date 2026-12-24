@@ -402,7 +402,9 @@ caller must not pass a check on it, nor start a repair.
    begin another list: a short text alone in its block, an empty list, a label
    on a block around the row, or a list of another template.
 2. **Name.** A whole line of the page says X: one text, or neighbouring texts
-   read together. "Car loan B" does not say "Car loan". It has to be the first
+   read together. "Car loan B" does not say "Car loan". Signs that look alike
+   are one: an accent of its own, any dash, a space or a hyphen that does not
+   break the line, marks that nobody sees. X has to be the first
    thing the row says: a manager in the third column names no row, and behind
    "Day 1" the block is a group that has only this row, with a button of its
    own. So a text, a button or the value of a field before X refuses the row,
@@ -426,7 +428,8 @@ caller must not pass a check on it, nor start a repair.
    list holds nothing but rows.
 6. **"No such row"** needs a heading, a list with a row like the others in it
    and nothing else, no group of rows among them (nobody looked into those),
-   no line that says the name and more, nothing empty in the list or beside it
+   no line and no label of a picture that says the name, alone or with more,
+   nothing empty in the list or beside it
    (a wheel, a row that is not filled yet), nothing folded, cut or drawn only
    while in view, and no control that may bring more rows: in the line of the
    heading, over the list or behind it, or a tab that is not open. An empty

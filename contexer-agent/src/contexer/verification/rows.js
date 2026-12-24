@@ -130,8 +130,11 @@
   // -- words ----------------------------------------------------------------------------------------------------------
   const straight = (text) => text.replace(/[\u00ad\u200b]/g, "").replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d]/g, '"');
   const clean = (text) => straight(text || "").replace(/\s+/g, " ").trim();
-  const norm = (text) => clean(text).toLowerCase();
-  const isSentence = (text) => text.split(" ").length > 4 || /[.!?]$/.test(text);
+  // The same words in signs that look alike are one text: an accent of its own, a dash, a hyphen or a space that does not
+  // break the line, marks that nobody sees.
+  const alike = (text) => text.normalize("NFKC").replace(/[\p{Cf}\ufe00-\ufe0f]/gu, "").replace(/[\p{Pd}\u2212]/gu, "-");
+  const norm = (text) => clean(alike(text || "")).toLowerCase();
+  const isSentence = (text) => text.split(" ").length > 4 || /[^.][.!?]$/.test(text); // "Loading..." is none
   const withoutNumbers = (text) => text.replace(/\d[\d.,:/%-]*/g, "#");
   // Words, and not an amount, a time or a sign. Of a name that has no word itself ("1042"), any text may be another.
   const SIGN_IS_WORD = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
@@ -674,11 +677,22 @@
     return listUnder(head, top) ? "it stands beside the list and not in it" : "";
   }
 
-  // The leaves under `head`, up to the next heading that is no smaller and does not name a row.
-  function partUnder(head, top) {
+  // Tells whether an element is under `head`: up to the next heading that is no smaller and does not name a row.
+  function underOf(head) {
     const next = headings(page()).find((h) => before(head, h) && isShown(h) && level(h) <= level(head) && !isRowName(h, head));
-    const isBelow = (l) => !!next && (contains(next, l.el) || before(next, l.el));
-    return leaves(top).filter((l) => before(head, l.el) && !isBelow(l) && !isAnnounced(l.el, head));
+    const isBelow = (el) => !!next && (contains(next, el) || before(next, el));
+    return (el) => before(head, el) && !isBelow(el) && !isAnnounced(el, head);
+  }
+  function partUnder(head, top) {
+    const isUnder = underOf(head);
+    return leaves(top).filter((l) => isUnder(l.el));
+  }
+  // What is said there without a text: the label of a picture, the title of a sign. A person sees the logo.
+  function labelsIn(scope) {
+    const said = (el) => [attr(el, "aria-label"), attr(el, "title")].filter(Boolean).join(" ");
+    const signs = find(scope, "[aria-label],[title]").map((el) => ({ el, text: norm(said(el)) }));
+    const titles = find(scope, "svg title").map((el) => ({ el: parentOf(el), text: norm(textOf(el)) }));
+    return [...signs, ...titles].filter(({ el }) => isShown(el));
   }
   const canBeName = (l) => isWords(l) && !isLabel(l) && hasWord(l.text);
   // Finds the row that one text after the other names, under `head` when there is one. The rows of a list are alike, so one
@@ -710,9 +724,11 @@
   // that were beside it: all of them are there and nothing else is, so no button has to be asked whether it brings more.
   function doubtOfGone(name, head, top, known) {
     if (!head) return "nothing says it, and no heading was asked for that tells in which list it would be";
-    const part = partUnder(head, top).filter((l) => !known || !isIn(known, l.el));
+    const isUnder = underOf(head), isAsked = (el) => isUnder(el) && !(known && isIn(known, el));
+    const part = leaves(top).filter((l) => isAsked(l.el));
     if (part.some((l) => mentions(l.text, name) || mentions(l.seen || "", name))) return "a line there says the name and more";
-    if (part.some((l) => /(\u2026|\.\.\.)$/.test(l.text))) return "a text there is cut, or says that something is not finished";
+    if (labelsIn(top).some(({ el, text }) => mentions(text, name) && isAsked(el))) return "a picture or a label there says the name";
+    if (part.some((l) => /\.\.\.$/.test(l.text))) return "a text there is cut, or says that something is not finished";
     const { rows, why } = known ? { rows: known } : wholeList(name, head, top);
     return why || partDrawn(rows, head, top) || (known ? "" : bringsMore(rows, head, top)) || unreadSaying(name, head, top);
   }
@@ -724,7 +740,7 @@
     if (!others) return { why: "something in the list is no row like the others, and may be this one in another state" };
     if (!others.length) return { why: "one row is there, and it may be this one in another state" };
     const saysWords = (n) => {
-      const text = leaves(n).map((l) => l.text).join(" ");
+      const text = [...labelsIn(n), ...leaves(n)].map((l) => l.text).join(" "); // a logo, and then "ending 42"
       return words.every((word) => mentions(text, word)) || text.replace(/ /g, "").includes(words.join(""));
     };
     const rows = [row.outer, ...others];

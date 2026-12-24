@@ -324,7 +324,27 @@ MORE: list[Shape] = [
     Shape("the links in the footer of the page", f"{LIST}<footer><a href=#>Help</a><a href=#>Terms</a></footer>", "Saved loans", ["Car loan"], "right", gone=["Boat loan"]),
 ]
 
-ATTACKS = TAKEN + DENIED + INVENTED + NOT_GONE + REDRAWN + CLICKED + UNSEEN + GROUPED + MORE
+
+def cards(first: str, name: str, second: str = "<span>Amex Gold</span>") -> str:
+    """Two cards that were saved. What the first one shows is written in `first`, and a person calls it `name`."""
+    return f"<h2>Cards</h2><ul><li data-t='{name}'>{first}<button>Remove</button></li><li data-t='Amex Gold'>{second}<button>Remove</button></li></ul>"
+
+
+# "There is no such row" was told of a name that is in sight, in other signs or in a picture.
+SIGNS: list[Shape] = [
+    *(Shape(f"the name with {what}", cards(f"<span>{said}</span>", name), "Cards", [name, "Amex Gold"], "right") for what, said, name in (
+        ("an accent that is a sign of its own", "Cafe\u0301 card", "Caf\u00e9 card"),
+        ("a hyphen that does not break the line", "E\u2011ticket", "E-ticket"),
+        ("a dash", "Oslo \u2013 Rome", "Oslo - Rome"),
+        ("a space that does not break the line", "Visa\u00a0Blue", "Visa Blue"),
+        ("marks that nobody sees", "\u200eVisa Blue\u200e", "Visa Blue"),
+        ("one sign for two letters", "Of\ufb01ce card", "Office card"),
+    )),
+    *(Shape(f"rows named by {what}", cards(f"{sign.format('Visa')}<span>ending 42</span>", name, f"{sign.format('Amex')}<span>ending 77</span>"), "Cards", [name]) for name in ("Visa", "Visa ending 42") for what, sign in (
+        ("the label of a picture", "<svg role=img aria-label={}></svg>"), ("the title in a picture", "<svg><title>{}</title></svg>"), ("the title of a sign", "<i title={}></i>"))),
+]
+
+ATTACKS = TAKEN + DENIED + INVENTED + NOT_GONE + REDRAWN + CLICKED + UNSEEN + GROUPED + MORE + SIGNS
 
 # Something false is told of these, and it is known: nothing in the page tells them from what they are taken for. A page
 # goes up into the others when the rule learns to refuse it, and test_rows.py says so when one does.
