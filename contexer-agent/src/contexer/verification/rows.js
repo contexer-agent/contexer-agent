@@ -610,7 +610,9 @@
   function headingSaying(wanted) {
     const text = norm(wanted), shown = headings(page()).filter(isShown);
     const read = (h) => [norm(attr(h, "aria-label") || textOf(h)), leaves(h).map((l) => l.text).join(" ")];
-    const isCount = (rest) => /^\s*([([]\s*)?\d{1,3}(,\d{3})*(\s*[)\]])?$/.test(rest);
+    // Behind a number or a letter alone it would go on with the name: "Order 100" and "Order 100 1", "Vitamin B" and "B 12".
+    const isOpen = /\d$|(^| )\p{L}$/u.test(text);
+    const isCount = (rest) => /^ ?[([] ?\d{1,3}(,\d{3})* ?[)\]]$/.test(rest) || (!isOpen && /^ \d{1,3}(,\d{3})*$/.test(rest));
     const isWanted = (words) => words === text || (words.startsWith(text) && isCount(words.slice(text.length)));
     const said = shown.filter((h) => read(h).some(isWanted));
     if (said.length === 1) return { head: said[0] };

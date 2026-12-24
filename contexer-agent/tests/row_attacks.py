@@ -344,7 +344,23 @@ SIGNS: list[Shape] = [
         ("the label of a picture", "<svg role=img aria-label={}></svg>"), ("the title in a picture", "<svg><title>{}</title></svg>"), ("the title of a sign", "<i title={}></i>"))),
 ]
 
-ATTACKS = TAKEN + DENIED + INVENTED + NOT_GONE + REDRAWN + CLICKED + UNSEEN + GROUPED + MORE + SIGNS
+
+def things(*names: str) -> str:
+    return "<ul>" + "".join(f"<li data-t='{name}'><span>{name}</span><button>Open</button></li>" for name in names) + "</ul>"
+
+
+# A row was told to be under a heading that is another list's.
+OTHER_HEADING: list[Shape] = [
+    Shape("a heading whose number has one digit more", f"<h2>Order 1001</h2>{things('Lamp', 'Desk')}", "Order 100", doubted=["Lamp"]),
+    Shape("the same with a digit in an element of its own", f"<h2>Order 100<b>1</b></h2>{things('Lamp', 'Desk')}", "Order 100", doubted=["Lamp"]),
+    Shape("a version that begins like another", f"<h2>Version 2.10</h2>{things('Lamp', 'Desk')}", "Version 2.1", doubted=["Lamp"]),
+    Shape("a heading that goes on with a number behind a letter", f"<h2>Vitamin B 12</h2>{things('Liver', 'Eggs')}", "Vitamin B", doubted=["Liver"]),
+    # a count behind the heading is the page's
+    Shape("a count in brackets behind a number", f"<h2>Order 100 (2)</h2>{things('Lamp', 'Desk')}", "Order 100", ["Lamp", "Desk"], "right"),
+    Shape("a count in an element of its own", f"<h2>Lamps<b>2</b></h2>{things('Lamp', 'Desk')}", "Lamps", ["Lamp", "Desk"], "right"),
+]
+
+ATTACKS = TAKEN + DENIED + INVENTED + NOT_GONE + REDRAWN + CLICKED + UNSEEN + GROUPED + MORE + SIGNS + OTHER_HEADING
 
 # Something false is told of these, and it is known: nothing in the page tells them from what they are taken for. A page
 # goes up into the others when the rule learns to refuse it, and test_rows.py says so when one does.
