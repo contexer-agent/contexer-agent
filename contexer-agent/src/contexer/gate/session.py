@@ -12,7 +12,7 @@ from typing import Any, Protocol
 from urllib.parse import urljoin, urlsplit
 
 from contexer import __version__
-from contexer.addresses import credential_values
+from contexer.addresses import credential_values, without_credentials
 from contexer.appserver import RunningApp
 from contexer.appserver.reset import reset_command, run_reset, unknown_data
 from contexer.browser.tools import sign_in_secrets
@@ -325,7 +325,7 @@ class VerificationSession:
         with masking(self.verifier.runner.secrets), masking(credential_values(app.url)):  # the observer cuts what it reads
             mask = mask_here()
             loaded = await self.observer.observe(asked, **kwargs)
-        self.opened = asked, loaded.landed_url or asked
+        self.opened = asked, loaded.landed_url or without_credentials(asked)  # as a browser says where it is
         self.load = loaded.masked(mask)  # it is kept in result.json, as a check's result is
         if self.load.ui_snapshot and not same_page(*self.opened):
             self.load.ui_snapshot = (
