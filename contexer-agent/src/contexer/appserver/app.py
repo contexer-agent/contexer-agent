@@ -48,7 +48,8 @@ class RunningApp:
     # The `[[app.services]]` Contexer started for this app; None when it started none.
     services: Services | None = None
     # Files of the project changed while what Contexer started was running, and it was not started again since: what
-    # the app answers may be the state of an old process and not the code (#341). The run sets it.
+    # the app answers may be the state of an old process and not the code (#341). The run sets it. A start that did
+    # not work sets it too: a process that runs and answers nothing looks alive, and has to be started again.
     files_changed: bool = False
     # A dependency file changed and what it asks for is not installed yet. The run sets it; only an install that
     # worked clears it, so one that failed is made again by the next attempt, whatever its turn changed.
@@ -65,8 +66,9 @@ class RunningApp:
         A worker behind the app runs old code as the app's own server does, so one is not restarted without the
         other. It may need the new package too, and a running process can hold the files an install replaces, so
         everything is stopped before the install and nothing starts until it is done. Raises what a start raises,
-        and ``files_changed`` then stays: a service may be back and the app not.
+        and ``files_changed`` is then set: a service may be back and the app not.
         """
+        self.files_changed = True
         if self.server is not None and (self.services is not None or self.needs_install):
             self.server.stop()
         if self.services is not None:
@@ -86,13 +88,17 @@ class RunningApp:
 
     def ensure_running(self) -> str:
         """Bring a crashed dev server back, and a service that ended; other kinds are left to their owner."""
-        if self.services is not None:
-            try:
+        try:
+            if self.services is not None:
                 self.services.ensure_running()
-            except ServiceError as exc:
-                raise ServiceStartError(str(exc), exc.log_tail, exc.service, exc.quick) from exc
-        if self.server is not None:
-            self.url = self.server.ensure_running()
+            if self.server is not None:
+                self.url = self.server.ensure_running()
+        except ServiceError as exc:
+            self.files_changed = True
+            raise ServiceStartError(str(exc), exc.log_tail, exc.service, exc.quick) from exc
+        except DevServerError:
+            self.files_changed = True
+            raise
         return self.url
 
 

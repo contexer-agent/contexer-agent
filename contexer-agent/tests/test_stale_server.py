@@ -28,6 +28,7 @@ from contexer.agents import ScriptedAgent
 from contexer.appserver import RunningApp, open_app
 from contexer.appserver.detect import free_port
 from contexer.appserver.devserver import DevServer, DevServerError
+from contexer.appserver.services import ServiceError
 from contexer.cli.run_cli import _CtrlC
 from contexer.contract import Contract, ContractStore
 from contexer.controller import RunOutcome, RunSettings
@@ -545,6 +546,26 @@ async def test_an_app_that_does_not_answer_in_time_is_not_waited_for_twice(tmp_p
     assert ran.starts == 2 and not [m for m in ran.said if "once more" in m]
 
 
+# Never answers on its third start, and says at every request that one failed: the log a restart is asked for by.
+STALLS_ON_ITS_THIRD_START = SERVER.replace(
+    'SAID = {', 'if (root.parent / "starts.log").read_text().count("start") == 3:\n    time.sleep(120)\nSAID = {'
+).replace("    def do_GET(self):\n", "    def do_GET(self):\n        print('GET /api 500', flush=True)\n")
+
+
+async def test_the_attempt_after_a_restart_that_timed_out_starts_the_app_again_though_its_turn_changed_nothing(tmp_path: Path) -> None:
+    """The server of that restart runs and answers nothing. Taken for running, it was what the next attempt was judged on."""
+    project, *contracts = _project(tmp_path)
+    (project / "server.py").write_text(STALLS_ON_ITS_THIRD_START, encoding="utf-8")
+    _waits(project, 8)
+    # The earlier check fails in attempt 1, twice and again alone, so the server is restarted for it: its third start.
+    ran = await _run(project, tuple(contracts), [{"greets.txt": "new"}, {}], rounds=1, failing={"keeps:2", "keeps:3", "keeps:4"})
+
+    assert [m for m in ran.said if "did not restart" in m and "did not answer on port" in m]
+    assert ran.outcome.attempts[1].changed_files == [] and ran.starts == 4
+    assert _check(_result(ran.outcome, 2), GREETS).passed and _check(_result(ran.outcome, 2), KEEPS).passed
+    assert ran.outcome.terminal == "succeeded", ran.outcome.reason
+
+
 async def test_a_change_that_breaks_the_first_page_is_checked_and_not_put_back_as_an_app_that_did_not_start(tmp_path: Path) -> None:
     project, *contracts = _project(tmp_path)
     _waits(project, 8)
@@ -817,6 +838,37 @@ def test_a_start_that_took_all_its_time_is_not_tried_again() -> None:
     ctx, said = _ctx(app)
     assert nodes._start_app(ctx, []) is not None and log == ["restart app"] and app.files_changed
     assert not [m for m in said if "once more" in m]
+
+
+def test_a_restart_that_did_not_work_is_made_again_whoever_asked_for_it(tmp_path: Path) -> None:
+    """Nothing changed since the last start that worked, and the process is alive: a look at it says that it runs."""
+    log: list[str] = []
+    slow: Any = _Process(log, "app", fails=1, quick=False)
+    app = RunningApp(url="x", kind="dev", server=slow)
+    ctx, said = _ctx(app)
+    server_log = tmp_path / "server.log"
+    server_log.write_text("GET /api 500\n", encoding="utf-8")
+
+    assert nodes._restart_after_server_error(app, server_log, 0, said.append) is False and app.files_changed
+    log.clear()
+    assert nodes._start_app(ctx, []) is None and log == ["restart app"] and not app.files_changed
+
+
+@pytest.mark.parametrize("what", ["app", "worker"])
+def test_an_app_or_a_service_that_did_not_come_back_after_a_crash_is_started_again(what: str) -> None:
+    log: list[str] = []
+    server: Any = _Process(log, "app")
+    services: Any = _Process(log, "worker")
+    app = RunningApp(url="x", kind="dev", server=server, services=services)
+    ctx, _said = _ctx(app)
+
+    def crashed() -> str:
+        raise DevServerError("did not answer") if what == "app" else ServiceError("did not get ready", "worker")
+
+    (server if what == "app" else services).ensure_running = crashed
+    assert "did not" in (nodes._start_app(ctx, []) or "") and app.files_changed
+    log.clear()
+    assert nodes._start_app(ctx, []) is None and log == ["stop app", "stop worker", "start worker", "restart app"]
 
 
 # -- the review runs commands in the project, and may replay a check ---------------------------------------------------------

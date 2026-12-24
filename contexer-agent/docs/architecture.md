@@ -2879,7 +2879,9 @@ flowchart LR
   snapshot holds (`_outside_changes`, that turn's list and not the run's), every way
   back to an earlier attempt (`_go_back`), files a review's command wrote and that were
   put back (`_back_to`), and an answer to a question, since the person may have changed
-  anything meanwhile. Only a restart that worked clears it. The next
+  anything meanwhile. A start that did not work sets it as well, whoever asked for it: a
+  process that runs and answers nothing looks alive, and an attempt whose turn changed no
+  file was judged on it. Only a restart that worked clears it. The next
   `_start_app`, before an attempt's replay or before the last look at the checks that
   failed before the run, then restarts what Contexer started, once, services first. A
   changed dependency file restarts with an install instead, not as well: it sets

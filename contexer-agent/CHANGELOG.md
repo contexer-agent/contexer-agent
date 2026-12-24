@@ -24,6 +24,9 @@
   is. **One limit:** the app gets the values Contexer read from `.env` when it started. A name added to `.env` during
   a run reaches the app; a changed value of a name that was there already does not, in an app where a set variable
   wins over the file (dotenv, Vite, Next.js). Start the run again after such a change.
+- **No attempt is judged on an app that a failed restart left without an answer.** When a restart before a replay
+  timed out, its server was still running, so the next attempt took it for the app if its turn changed no file, and
+  every check failed on it. The app is now started again first.
 - **A repair prompt no longer tells the coding agent to stop your server.** When the port the app or a service needs
   is taken, the error asks you to stop what is running on it. The coding agent was sent the same words. It is now
   told that the program there is not part of its task and must not be stopped.
