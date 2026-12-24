@@ -19,7 +19,10 @@ that reads the neighbour's value passes on an app that changed the wrong item.
 The first form of the rule was attacked with saved pages of real sites and with
 component libraries after real clicks: 7 of 155 answers it told were false, and
 17 of 52 after a click. Most of them said that a row was gone while its list
-was loading, on another page or not in sight.
+was loading, on another page or not in sight. A second attack, on the rule as it
+was then, found it false on 1 of 72 pages written without looking at the rule,
+and on 45 of 61 written against it, all in ordinary markup. Each kind it found has
+its pages in `tests/row_attacks.py` and `tests/row_steps.py`.
 
 ## Decision
 
@@ -33,10 +36,10 @@ tell*. Each of the first two needs evidence of its own:
 
 | Told | Only when |
 | --- | --- |
-| This is the row | One heading in sight says Y and is the last before it, nothing between them may begin another list, and X is the first name the row says |
+| This is the row | One heading in sight says Y and is the last before it, nothing between them may begin another list, X is the first thing the row says, and no second row may say X |
 | This is in the row | It is in the smallest block around X that has another beside it which *may* be a row, and no second name is in that block |
-| This is not in the row | It is in a block that *surely* is another row, in a list that holds nothing but rows |
-| There is no such row | The list is there, all of it, holds nothing but rows, none of them a group of rows, and no line of it says X |
+| This is not in the row | It is in a block that *surely* is another row of the same template, in a list that holds nothing but rows |
+| There is no such row | The list is there, all of it, holds nothing but rows, none of them a group of rows, no line or picture of it says X, and no control beside it may bring more rows |
 
 Everything else is not told. That never passes a check and never starts a
 repair: a person decides.
@@ -47,8 +50,8 @@ gives them back with the next question (`RowName.after`):
 
 | Told after a step | Only when |
 | --- | --- |
-| The row is gone | All the other rows are there, in their order, and nothing else came |
-| This form is the row | It stands between the same rows as the row did, and a field shows what the row said |
+| The row is gone | All the other rows are there, in their order, nothing else came, and the controls beside the list are set as they were |
+| This form is the row | It stands between the same rows as the row did, and a field shows the row's whole name, or a number of two digits or more that it said while no field is empty |
 
 A name that was not there before may have pushed the row to the next page of
 the list, so then neither is told.
@@ -83,16 +86,21 @@ of the page. It writes nothing to the page and the page cannot reach it.
 ## Consequences
 
 - Many rows a person sees at once are not told: under a title that is no
-  heading, in a grid with nothing around a row, behind a label that only some
-  rows have. A check on one needs an app that says more, or a person's eye.
+  heading, in a grid with nothing around a row, behind a badge, a time or a
+  label that only some rows have. A check on one needs an app that says more, or
+  a person's eye.
+- "There is no such row" is hardly ever told of a page on its own, because an
+  "Add" button and one that brings more rows look the same. It is told after the
+  row was found once.
 - That the only row of a list was deleted is not told: a text for an empty list
   and one for an error look the same. A check on a delete needs a second row.
 - "There is no such row" is never enough for a check alone, and is asked again
   after a reload.
 - The rule can still be wrong where two different pages have the same markup.
   Those are listed by name as `KNOWN` in `tests/row_attacks.py`, each with its
-  HTML, and any other false answer fails the suite. What is refused is counted
-  and never asserted, so that nobody turns a refusal into a guess.
+  HTML and with what a check on such a page would do, and any other false answer
+  fails the suite. What is refused is counted and never asserted, so that nobody
+  turns a refusal into a guess.
 - A change to the rule can change what an approved check means. The pages in
   `tests/row_pages.py`, `tests/row_attacks.py` and `tests/row_steps.py` are
   there to show it.

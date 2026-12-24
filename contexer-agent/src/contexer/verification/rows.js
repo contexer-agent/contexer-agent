@@ -7,15 +7,18 @@
 // A list is one block drawn again and again, so a row is known by the blocks like it beside it. From that follows what
 // each answer needs:
 //
-//  one      One heading in sight says Y, and it is the last one before the row. X is the first thing the row says, labels
-//           aside. Behind another name it is a detail ("Ann Lee", whose manager is "Bo Chan"), and behind a title the block
-//           is a group that has only this row ("Day 1", and in it "Squats").
+//  one      One heading in sight says Y, and it is the last one before the row, with nothing between them that may begin
+//           another list. X is the first thing the row says, labels aside. Behind another name it is a detail ("Ann Lee",
+//           whose manager is "Bo Chan"), and behind a title the block is a group that has only this row ("Day 1", and in
+//           it "Squats"). No second row may say X.
 //  yes      The target is in the smallest block around X that has another beside it which MAY be a row.
 //  no       The target is in a block that SURELY is another row, and nothing but rows is in that list.
-//  missing  The list is there, all of it, no row of it may hold rows itself, and no line of it says X.
+//  missing  The list is there, all of it, no row of it may hold rows itself, no line of it says X, and no control beside it
+//           may bring more rows.
 //
 // The answer "one" comes with what its list said then. A caller that gives it back asks what became of that row, and the
-// other rows tell: all of them are there and it is not (missing), or fields stand where it stood (one).
+// other rows tell: all of them are there, it is not, and the controls are set as they were (missing), or a form that shows
+// what the row said stands where it stood (one).
 //
 // Everything else is not told. Nothing here depends on where things are on the screen or on the language of the page,
 // and nothing is written to it.

@@ -486,7 +486,8 @@ says what a check that is drafted on such a page would do.
 
 The script keeps nothing between two questions. What was told before is in the
 question, so it outlives a reload, and a Playwright error that quotes the
-selector quotes those names.
+selector quotes those names and what stood in the fields beside the list, a
+search for example. What is in a password field is not read.
 
 The script is a selector engine that `browser/launch.py` registers with each
 Playwright it starts, as a content script: it runs in Playwright's own world

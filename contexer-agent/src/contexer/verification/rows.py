@@ -38,7 +38,8 @@ Says = Literal["yes", "no", "untold"]
 class RowName:
     """How a check says which row it means. ``under`` is the heading over the list, '' when the page has one such row.
 
-    ``seen`` is what the page told when the row was last found, see :meth:`after`: the names of its list, as they were.
+    ``seen`` is what the page told when the row was last found, see :meth:`after`: the names of its list, and how the
+    controls beside it were set, with what stood in their fields. A password is not read.
     """
 
     name: str
@@ -48,8 +49,9 @@ class RowName:
     def after(self, found: Resolved) -> RowName:
         """The same row for the next question, which then can tell more: the rows beside it say what became of it.
 
-        That it is gone is told when all of them are there and nothing else is. A form is the row when it stands where
-        the row stood and shows what the row said. It is the caller who keeps this, so it holds after a reload too.
+        That it is gone is told when all of them are there, nothing else is, and the controls beside the list are set as
+        they were. A form is the row when it stands where the row stood and shows what the row said. It is the caller who
+        keeps this, so it holds after a reload too.
         """
         return replace(self, seen=found.seen or self.seen)
 
