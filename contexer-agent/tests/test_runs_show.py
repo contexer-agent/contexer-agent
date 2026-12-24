@@ -60,6 +60,9 @@ def test_show_begins_with_what_the_last_screen_of_the_run_began_with(tmp_path: P
     path.write_text(json.dumps(data), encoding="utf-8")
     code, out = _show(project, RUN)
     assert code == 0 and f"{RUN} · Checks passed for a model's reading of the goal: Only the amount" in out and "succeeded" not in out
+    path.write_text(json.dumps({**data, "disputed": "delete them"}), encoding="utf-8")
+    code, out = _show(project, RUN)
+    assert code == 0 and f"{RUN} · Checks passed; the review disputes: «delete them»" in out and "succeeded" not in out
 
 
 def test_diff_prints_what_the_whole_run_changed_as_plain_text_when_piped(tmp_path: Path) -> None:

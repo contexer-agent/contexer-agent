@@ -48,6 +48,9 @@ def test_a_run_whose_checks_passed_for_one_reading_is_not_listed_as_succeeded_al
     _write(runs / "20261220-120000-cccc" / "run.json", ended)
     _write(runs / "20261220-130000-dddd" / "run.json", {**ended, "terminal": "failed_checks", "narrowed": [reading]})
     _write(runs / "20261220-140000-eeee" / "run.json", {**ended, "narrowed": "not a list of readings"})  # a file in the project
+    _write(runs / "20261220-150000-ffff" / "run.json", {**ended, "narrowed": [reading], "disputed": "delete\nthem"})
+    _write(runs / "20261220-160000-abcd" / "run.json", {**ended, "narrowed": [{"no": "reading"}], "disputed": ["not a sentence"]})
+    _write(runs / "20261220-170000-bcde" / "result.json", {"decision": {"outcome": "pass", "verified": 2}})  # `contexer verify`
 
     result = CliRunner().invoke(app, ["runs", "--dir", str(tmp_path)], env={"COLUMNS": "200"})
     assert result.exit_code == 0, result.output
@@ -56,8 +59,11 @@ def test_a_run_whose_checks_passed_for_one_reading_is_not_listed_as_succeeded_al
     assert 'Checks passed · read 1 thing before merging: The text "Save" was taken out of app.tsx' in out
 
     rows = json.loads(CliRunner().invoke(app, ["runs", "--json", "--dir", str(tmp_path)]).output)
-    assert [row["outcome"] for row in reversed(rows)] == ["succeeded", "succeeded", "succeeded", "failed_checks", "succeeded"]
-    assert [bool(row["first_line"]) for row in reversed(rows)] == [True, True, False, False, False]
+    assert [row["outcome"] for row in reversed(rows)] == [
+        "succeeded", "succeeded", "succeeded", "failed_checks", "succeeded", "succeeded", "succeeded", "pass"
+    ]
+    assert [bool(row["first_line"]) for row in reversed(rows)] == [True, True, False, False, False, True, False, False]
+    assert rows[2]["first_line"] == "Checks passed; the review disputes: «delete them»"  # first, as on the last screen (#314)
 
 
 def test_no_runs_says_how_to_start(tmp_path: Path) -> None:

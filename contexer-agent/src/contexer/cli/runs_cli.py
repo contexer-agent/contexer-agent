@@ -412,6 +412,7 @@ def _summarise(run_dir: Path) -> dict[str, Any] | None:
         "run_id": run_dir.name,
         "kind": "verify",
         "outcome": str(decision.get("outcome", "")),
+        "first_line": "",  # of a run; every row has the same keys
         "checks": checks,
         "detail": contracts or ((result or {}).get("error") or ""),
         "report": str(report) if report.exists() else "",

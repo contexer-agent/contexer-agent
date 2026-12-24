@@ -230,7 +230,6 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             # Said above the checks when they are shown for approval: a grounded draft is told from a blind one.
             "drafted_from": list(grounding.pages),
             "drafted_seen": grounding.ui_snapshot,
-            "readings_left": list(dict.fromkeys([*state.get("readings_left", []), *result.answered])),
         }
         if result.status != "ok":
             ctx.event("strategy", f"The Intent agent did not finish ({result.error or result.status}); the checks are as they were.")
@@ -1960,9 +1959,9 @@ def _source(ctx: RunContext, commit: str) -> Iterator[str]:
 def _held_readings(existing: Contract | None) -> dict[Narrowed, Narrowed]:
     """The readings of the goal a redraft is told of -> each as the contract holds it.
 
-    One that a person approved with the checks is settled like one they chose, and is told as that. One that a draft
-    closed is told as that while it is open, so that the next draft does not lose it; at an approval a person read it,
-    and it is told no more.
+    One that a person approved with the checks is settled like one they chose, and is told as that. One that only a
+    draft closed is told as that while it is open, so that the next draft does not lose it; at an approval a person
+    read it, and it is told no more.
     """
     if existing is None:
         return {}

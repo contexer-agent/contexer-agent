@@ -51,7 +51,7 @@ from contexer.cli.term import escape
 from contexer.config.project import ProjectConfigError, load_project_config, load_project_env
 from contexer.contract import Contract, ContractStore
 from contexer.contract.models import INSTEAD_OF_A_RUN, unchecked_line, unobservable_line
-from contexer.contract.reading import Narrowed, sentence
+from contexer.contract.reading import Narrowed, left_open_lines, sentence
 from contexer.controller import RunOutcome, RunSettings
 from contexer.crew.budget import unenforceable
 from contexer.crew.context_sources import ContextSource, issue_source
@@ -734,7 +734,7 @@ def _result_headline(outcome: RunOutcome, handoff: Handoff | None, error: str | 
     if outcome.terminal == "succeeded" and decision is not None:
         # "all" only when nothing stands beside the proven checks (the headline is made one plain line where it is posted).
         beside = decision.not_proven(names=3)
-        said = f"⚠️ {sentence(outcome.passed_line)}" if outcome.passed_line else "✅ Done:"  # for which reading of the goal, first (#371)
+        said = f"⚠️ {sentence(outcome.first_line)}" if outcome.first_line else "✅ Done:"  # as the last screen begins (#371)
         headline = f"{said} {decision.proven_count()} proven in a real browser" + (f"; {beside}" if beside else "")
         if outcome.unchecked:  # the checks are not the whole goal, and the issue is where that is read
             headline += f". {unchecked_line(len(outcome.unchecked)).rstrip('.')}"
@@ -747,7 +747,8 @@ def _result_headline(outcome: RunOutcome, handoff: Handoff | None, error: str | 
     # Under "Done": what the run does not know (the project's tests did not finish, the coding turn was stopped).
     # In the two-job flow they come from the build job's hand-over, which the coding agent can write: shown inert.
     unknown = " ".join(f"⚠️ {_md(line)}" for line in outcome.caveats) if outcome.terminal == "succeeded" else ""
-    left_open = " ".join(f"⚠️ {_md(reading.also_means())} {reading.nobody()}" for reading in outcome.narrowed)
+    lines = zip(outcome.narrowed, left_open_lines(outcome.narrowed, outcome.first_line), strict=True)
+    left_open = " ".join(f"⚠️ {_md(said)} {reading.nobody()}" for reading, said in lines)
     covers = " ".join(f"ℹ️ Covers: {_md(reading.without())}" for reading in outcome.approved_readings)
     footer = "\n\n".join(part for part in (left_open, covers, unknown, link, handoff.note.strip() if handoff and handoff.note else "", _run_link()) if part)
     return headline, footer

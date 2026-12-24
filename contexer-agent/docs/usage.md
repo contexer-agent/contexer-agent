@@ -352,7 +352,8 @@ the smaller reading as your choice; any other answer has the checks drafted
 again. The checks then show it beside them ("covers: ...", "does not cover:
 ..."), and approving them approves that. So do `contexer contract approve` and
 the comment on an issue. When a draft says that your correction settled it, that is
-a model's word, and it stands beside the checks in the same way until you approve.
+a model's word, and it stands beside the checks in the same way until you approve. A
+later draft that puts a reading in other words does not replace it: you then see both.
 
 With `--yes` or without a terminal nobody is asked. When every check passes, the
 first line is then "Checks passed for a model's reading of the goal: ..." and not
@@ -501,8 +502,8 @@ agent's code can write, so Contexer also notes what you approved in
 than this check has no such note and is not resumed; start it again.
 `--resume <run> --pr` shows the checks and asks you to approve them again
 before anything runs; when only `--yes` had approved them, your yes is recorded
-as your approval. To change them, use `--correct`: an edit at that question is put
-back and the run is not continued. A run that has finished is not resumed: there is
+as your approval. That question has no `e`, because the run was built against these
+checks: to change them, use `--correct`. A run that has finished is not resumed: there is
 nothing to continue, and its `run.json` is not handed off as a pull request.
 
 Starting the goal again instead of resuming it uses the checks that were

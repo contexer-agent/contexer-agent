@@ -8,8 +8,8 @@ from pydantic import BaseModel, Field
 
 from contexer import __version__
 from contexer.agents.base import AgentTurn
-from contexer.contract.reading import Narrowed, passed_line
-from contexer.crew.reviewer import DEFAULT_COMMAND_TIMEOUT, DISPUTED, CommandRun, ReviewNote
+from contexer.contract.reading import Narrowed, disputed_line, first_line, passed_line
+from contexer.crew.reviewer import DEFAULT_COMMAND_TIMEOUT, CommandRun, ReviewNote
 from contexer.crew.triage import TriageDecision
 from contexer.evidence.test_report import AgentUsage
 from contexer.gate.models import FlakyPolicy, JudgedPolicy, RunResult
@@ -192,12 +192,17 @@ class RunOutcome(BaseModel):
     @property
     def dispute_line(self) -> str:
         """``Checks passed; the review disputes: «the sentence»`` for a run that succeeded and is disputed; '' otherwise."""
-        return f"{DISPUTED}: «{self.disputed}»" if self.terminal == "succeeded" and self.disputed else ""
+        return disputed_line(self.disputed) if self.terminal == "succeeded" else ""
 
     @property
     def passed_line(self) -> str:
-        """What stands in place of "Succeeded" when a run that succeeded left something for a person to know first; '' otherwise."""
+        """For which reading of the goal a run that succeeded did, and what a person has to read first; '' when there is neither."""
         return passed_line(self.narrowed, self.read_first) if self.terminal == "succeeded" else ""
+
+    @property
+    def first_line(self) -> str:
+        """What stands in place of "Succeeded", one of the two above; '' when the run says "Succeeded" or did not."""
+        return first_line(self.narrowed, self.read_first, self.disputed) if self.terminal == "succeeded" else ""
 
     @property
     def records_read(self) -> int:

@@ -19,16 +19,20 @@ PAIR = "\u2068\u05e9\u05dc\u05d5\u05dd\u2069"  # a Hebrew word that a page isola
     ("text", "shown"),
     [
         (f"Rename {PAIR} to Hello", f"Rename {PAIR} to Hello"),
-        (f"\u2067a {PAIR} b\u2069.", f"\u2067a {PAIR} b\u2069."),
+        (f"\u2067a {PAIR} b\u2069.", f"a {PAIR} b."),
+        ("\u2067a \u200fb\u2069 c", "a \u200fb c"),
         ("Merge now \u2067gpj.exe", "Merge now gpj.exe"),
         ("Merge now\u2069 please", "Merge now please"),
         ("\u2069a\u2067b", "ab"),
         (f"\u2066{PAIR}", PAIR),
         ("an override \u202eexe.gpj\u202c is never kept", "an override exe.gpj is never kept"),
     ],
-    ids=["a pair", "a pair in a pair", "never closed", "closes nothing", "the wrong way round", "one of two open", "an override"],
+    ids=[
+        "a pair", "a pair in a pair", "a direction mark in a pair", "never closed", "closes nothing", "the wrong way round",
+        "one of two open", "an override",
+    ],
 )
-def test_an_isolate_stays_when_it_is_closed_and_goes_when_it_is_not(text: str, shown: str) -> None:
+def test_an_isolate_stays_when_it_is_closed_around_plain_text_and_goes_when_it_is_not(text: str, shown: str) -> None:
     assert drawn(text) == shown
 
 

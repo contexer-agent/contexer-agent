@@ -50,8 +50,8 @@ class LoopState(_Always, total=False):
     drafted_from: list[str]
     # What was read of those pages, for the flags on the draft (contract/lint.py). "" when no page was read.
     drafted_seen: str
-    # Questions about the reading of the goal that `reading` does not ask (contract/reading.py): no answer came for
-    # it in this run, or the person answered it before. The reading is shown with the checks. Absent: none.
+    # Questions about the reading of the goal that `reading` does not ask again (contract/reading.py): no answer came
+    # for it in this run. The reading is shown with the checks. Absent: none.
     readings_left: list[str]
     # Corrections that were applied.
     corrections: list[str]

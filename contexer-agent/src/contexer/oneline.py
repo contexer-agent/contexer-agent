@@ -3,7 +3,8 @@
 A model's sentence can be a page long, and it can hold characters that draw nothing and change what is around
 them: a terminal obeys ESC, and a direction override shows the rest of a line backwards. Both are taken out
 here, for every place that shows such text and is no terminal (``cli/term.py: inert`` shows a terminal's).
-What the text itself is written with stays: a pair of isolates around a Hebrew name turns only that name.
+What the text itself is written with stays: a pair of isolates around a Hebrew name turns only that name. One
+that holds another isolate or a direction mark goes, and leaves its text.
 """
 
 from __future__ import annotations
@@ -16,30 +17,21 @@ ONE_LINE = 160  # characters: what is read at a glance
 # C0, DEL and C1 but tab, newline and U+0085 (a next line), and the characters that turn the direction of what follows.
 # Not the joiners: an emoji or a Persian word is made with those.
 _UNSEEN = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x84\x86-\x9f\u202a-\u202e]")
-_ISOLATES = re.compile(r"[\u2066-\u2069]")
-_CLOSES = "\u2069"
+_ISOLATES = "\u2066\u2067\u2068\u2069"  # the last one closes
+_PAIR = re.compile(r"[\u2066-\u2068][^\u2066-\u2069\u200e\u200f\u061c]*\u2069")
 _JOINER = "\u200d"
 
 
 def drawn(text: str) -> str:
-    """``text`` without its control characters, direction overrides and isolates that are not closed. Its lines stay lines."""
+    """``text`` without its control characters, direction overrides and the isolates ``_paired`` takes out. Its lines stay lines."""
     text = _UNSEEN.sub("", text.replace("\r\n", "\n").replace("\r", "\n").replace("\x85", " "))
-    return "\n".join(_closed(line) for line in text.split("\n"))
+    return "\n".join(_paired(line) for line in text.split("\n"))
 
 
-def _closed(line: str) -> str:
-    """``line`` without each isolate that it opens and does not close, or closes and did not open."""
-    opened: list[int] = []
-    alone: set[int] = set()
-    for found in _ISOLATES.finditer(line):
-        if found.group() != _CLOSES:
-            opened.append(found.start())
-        elif opened:
-            opened.pop()
-        else:
-            alone.add(found.start())
-    alone.update(opened)
-    return "".join(char for at, char in enumerate(line) if at not in alone) if alone else line
+def _paired(line: str) -> str:
+    """``line`` with no isolate but the pairs that hold neither another one nor a direction mark."""
+    kept = {at for pair in _PAIR.finditer(line) for at in (pair.start(), pair.end() - 1)}
+    return "".join(char for at, char in enumerate(line) if at in kept or char not in _ISOLATES)
 
 
 def shorten(text: str, limit: int) -> str:
@@ -53,7 +45,7 @@ def shorten(text: str, limit: int) -> str:
     words = cut.rsplit(" ", 1)[0]
     if 2 * len(words) > len(cut):  # else one long word would take nearly all of it away
         cut = words
-    return f"{_closed(cut.rstrip(' ,;:-'))}…"
+    return f"{_paired(cut.rstrip(' ,;:-'))}…"
 
 
 def _goes_on(text: str, at: int) -> bool:

@@ -46,14 +46,19 @@ def read_decision(typed: str) -> tuple[str, str]:
     return "correction", text
 
 
-def _ask_approval(console: Console, *, can_correct: bool = True) -> tuple[str, str]:
-    """Show the keys and ask until the answer is one of them, or a sentence where a sentence can be used."""
-    keys = "y approve · n do not approve · e edit the checks in your editor"
+def _ask_approval(console: Console, *, can_correct: bool = True, can_edit: bool = True) -> tuple[str, str]:
+    """Show the keys and ask until the answer is one of them, or a sentence where a sentence can be used.
+
+    ``can_edit``: false where a run that was built against these checks asks about them again.
+    """
+    keys = f"y approve · n do not approve{' · e edit the checks in your editor' if can_edit else ''}"
     console.print(f"  [dim]{keys}{' · or type what to change' if can_correct else ''}[/]")
     while True:
         kind, text = read_decision(typer.prompt(APPROVE_QUESTION, default="", show_default=False))
         if kind == "unclear":
             console.print(f"  '{escape(text)}' is not one of the keys. Nothing was approved.")
+        elif kind == "edit" and not can_edit:
+            console.print("  This run was built against these checks, so they are not edited here. `--resume` with --correct \"...\" changes them.")
         elif kind == "correction" and not can_correct:
             console.print("  No model is set up to redraft the checks from a sentence. `e` opens them in your editor.")
         else:

@@ -203,7 +203,7 @@ def verdict(result: RunResult, *, then: str) -> str:
         lines.append("Every approved check passed in the browser.")
         unread = unread_readings(held.contract for held in result.contracts)
         if unread:
-            lines.append(unread)
+            lines.append(f"{unread} You cannot approve it.")
     else:
         lines.append(f"Not done: fix what is below. {then} Do not edit the checks.")
         lines.extend(reason for reason in decision.reasons if reason not in lines)

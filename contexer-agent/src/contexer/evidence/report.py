@@ -13,7 +13,7 @@ import html
 import json
 from pathlib import Path
 
-from contexer.contract.reading import first_of, passed_line
+from contexer.contract.reading import first_line, first_of
 from contexer.evidence.rundir import PROMPT_FILE, RunDir, write_whole
 from contexer.evidence.screenshots import image_in_run
 from contexer.gate.models import AgentRunSummary, CommandRow, ContractOutcome, RunResult, records_read_line
@@ -344,12 +344,9 @@ def _agent_run_section(result: RunResult) -> str:
         label = f"{d.proven_count()} proven"
     if run.terminal == "succeeded" and run.caveats:
         cls = "warn"  # proven, and the reason under it says what was not finished: not the colour of "all is well"
-    first = passed_line(run.narrowed, run.read_first) if run.terminal == "succeeded" else ""
-    if first:  # for which reading of the goal, and what to read before merging: before the count (#371, #355)
+    first = first_line(run.narrowed, run.read_first, run.disputed) if run.terminal == "succeeded" else ""
+    if first:  # what the review disputes, for which reading of the goal, what to read: before the count (#314, #371, #355)
         label, cls = first, "warn"
-    if run.terminal == "succeeded" and run.disputed:
-        # The run's own review says a sentence of the goal is not met: a model's word, said before the count (#314).
-        label, cls = f"Checks passed; the review disputes: «{run.disputed}»", "warn"
     rows: list[str] = []
     for a in run.attempts:
         best = " <span class='pill pill-ok'>kept</span>" if a.n == run.best_attempt else ""

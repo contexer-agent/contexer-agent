@@ -79,9 +79,12 @@ def open_readings(contract: Contract) -> list[Narrowed]:
 
 
 def settled_readings(contract: Contract) -> list[Narrowed]:
-    """The readings a person chose, or approved with the checks that take them."""
+    """The readings a person chose, or approved with the checks that take them.
+
+    One they chose stays here when a draft says that a later correction settled it; it is then said in those words.
+    """
     still_open = open_readings(contract)
-    return [reading for reading in contract.narrowed if not reading.settled and reading not in still_open]
+    return [reading for reading in contract.narrowed if (reading.chosen or not reading.settled) and reading not in still_open]
 
 
 def unread_readings(contracts: Iterable[Contract]) -> str:

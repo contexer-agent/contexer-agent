@@ -11,20 +11,22 @@
   terminal `contexer run` asks about it before it shows the checks: `2` or your own words change the draft, `1` or
   Enter takes the smaller reading as your choice. Wherever checks are approved (a run, `contexer contract approve`,
   an issue) the reading stands beside them, "covers: ..." and "does not cover: ...", and a person who approves them
-  settles it: the result then has one calm row, `Covers`. A later draft that does not mention a reading keeps it;
-  one that says your correction settled it is a model's word, shown beside the checks and open until you approve.
+  settles it: the result then has one calm row, `Covers`. A later draft that does not mention a reading keeps it, and
+  one that puts it in other words has both shown. One that says your correction settled it is a model's word, shown
+  beside the checks and open until you approve.
   With `--yes` or without a terminal nobody is asked. The first line of a run whose checks passed is then "Checks
   passed for a model's reading of the goal: ..." instead of "Succeeded", with the other reading under it, and its
   pull request is a draft that says why, until a person approves the contract. The report, the pull request, the
   issue comment, the MCP status and the last `--json` event (`narrowed`, `approved_readings`, `assumed`) say the same,
-  and so do `contexer runs` (`first_line` in its `--json`) and `contexer runs show`. `contexer verify`,
+  and so do `contexer runs` (`first_line` in its `--json`) and `contexer runs show`. Each begins as the last screen
+  does, with what the review disputes (#314) when there is that. `contexer verify`,
   `contexer_verify` and the stop hook add one line to a pass. A choice between two readings that the
   model did not mark is written out in the `Assumed` row. The Reviewer is given what was assumed and says which part
   of the goal the change does not do. Exit codes are unchanged, and a run in which nothing was assumed ends as before.
 
   **A yes at `contexer run --resume RUN --pr` is your approval (#371)** when only `--yes` had approved the checks: it is
-  written into the contract, where the resume used to go on as if nobody had read them. Checks edited at that question
-  are put back and the run is not continued; `--correct` changes what done means.
+  written into the contract, where the resume used to go on as if nobody had read them. That question no longer offers
+  `e`: the run was built against these checks, and `--correct` changes what done means.
 
   **If a merge gate is pinned to an older version** (`uses: contexer-agent/contexer-agent@v0.11.1`, or an older
   `contexer-agent` in the job): it refuses a contract that holds the new key `narrowed`, as it does any key it does

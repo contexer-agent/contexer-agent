@@ -38,7 +38,7 @@ from contexer.checkpoint.shadow import TOOL_LEFTOVERS, left_out
 from contexer.config.project import ProjectConfigError, load_project_config
 from contexer.contract import Contract
 from contexer.contract.models import UNCHECKED_HEADING, unchecked_line, unobservable_line
-from contexer.contract.reading import PASSED_FOR, Narrowed, first_of, read_words, smaller_choices
+from contexer.contract.reading import DISPUTED, PASSED_FOR, Narrowed, first_of, read_words, smaller_choices
 from contexer.contract.store import (
     AUTOMATIC_APPROVAL_UNSEEN,
     CONTEXER_DIR,
@@ -48,7 +48,7 @@ from contexer.contract.store import (
     settled_readings,
 )
 from contexer.crew.review_check import refuted_note
-from contexer.crew.reviewer import DISPUTED, found_by, holds_pull_request, prescan
+from contexer.crew.reviewer import found_by, holds_pull_request, prescan
 from contexer.crew.triage import MOVE_LABELS
 from contexer.evidence.rundir import write_whole
 from contexer.evidence.screenshots import CheckScreenshot, check_screenshots
@@ -1112,7 +1112,9 @@ def pull_request_body(
         lines += [*_refuted_check_lines(outcome), *_not_done_lines(outcome, contract)]
     if outcome.terminal == "succeeded":
         for reading in settled_readings(contract):
-            if reading not in left_open:  # calm: a person read it beside the checks and approved them
+            if reading.settled:  # they chose it, and a later draft says what their correction settled it as
+                lines += ["", f"ℹ️ **Covers:** {_md(reading.without())}"]
+            elif reading not in left_open:  # calm: a person read it beside the checks and approved them
                 covered, not_covered = reading.halves()
                 how = reading.settled_how()
                 lines += ["", f"ℹ️ **Covers:** {_md(covered)} **Not:** {_md(not_covered)} {how[:1].upper()}{how[1:]}."]

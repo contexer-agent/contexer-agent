@@ -87,7 +87,7 @@ from contexer.contract import Contract, ContractError, ContractStore
 from contexer.contract.history import approved_in_last_commit
 from contexer.contract.lint import contract_flags, flagged_lines
 from contexer.contract.models import INSTEAD_OF_A_RUN, UNCHECKED_HEADING, UNOBSERVABLE_HEADING, unobservable_parts
-from contexer.contract.reading import Narrowed, between_two
+from contexer.contract.reading import Narrowed, between_two, left_open_lines
 from contexer.contract.store import AUTOMATIC_APPROVAL, AUTOMATIC_APPROVAL_UNSEEN, approved_automatically
 from contexer.contract.unproven import drop_replaced, note_approval
 from contexer.controller import RunOutcome, RunSettings
@@ -636,7 +636,7 @@ def _asker(
         path = store.path_for(contract_id) if store is not None else None
         drafted: bytes | None = None
         while True:
-            kind, text = _ask_approval(console)
+            kind, text = _ask_approval(console, can_edit=not request.get("again"))
             if kind == "correction":
                 return {"correction": text}
             if kind == "reject" and path is not None and drafted is not None and path.read_bytes() != drafted:
@@ -1255,22 +1255,19 @@ def _render(
         # coding turn). That is not a green tick: a person who reads only the mark must not read "all is well".
         style, mark = "yellow", "warn"
     title = outcome.terminal.replace("_", " ").capitalize()
-    if outcome.dispute_line:
-        # The checks passed, and Contexer's own review says a sentence of the goal is not met. A model's word:
-        # the exit code is the checks'. The first words are not "Succeeded" (#314).
-        style, mark, title = "yellow", "warn", outcome.dispute_line
-    # The checks passed for one reading of the goal and nobody was asked which is meant (#371), or something has to be
-    # read before merging (#355). That is the line; what was proven comes under it, so that neither is read past.
+    if outcome.first_line:
+        # The checks passed, and Contexer's own review says a sentence of the goal is not met: a model's word, the exit
+        # code is the checks' (#314). Or they passed for one reading of the goal and nobody was asked which is meant
+        # (#371), or something has to be read before merging (#355). The first words are not "Succeeded".
+        style, mark, title = "yellow", "warn", outcome.first_line
+    # The last two are a line of their own; what was proven comes under it, so that neither is read past.
     alone = not outcome.dispute_line and outcome.passed_line
-    if alone:
-        style, mark, title = "yellow", "warn", outcome.passed_line
     console.print()
     console.print(f"{term.mark(mark)} [bold {style}]{escape(title)}[/]" + ("" if alone else f" [dim]·[/] {escape(outcome.reason)}"))
 
     rows: list[tuple[str, str]] = [("Checks", escape(outcome.reason))] if alone else []
-    for index, reading in enumerate(outcome.narrowed):
-        # The first line names the first reading that was taken, when it is there; every other is named here.
-        said = reading.also_means() if alone and index == 0 else reading.line()
+    left_open = zip(outcome.narrowed, left_open_lines(outcome.narrowed, outcome.first_line), strict=True)
+    for index, (reading, said) in enumerate(left_open):
         rows.append(("Left open" if index == 0 else " ", escape(said if index else f"{said} {_what_settles(reading, outcome.contract_id)}")))
     for index, reading in enumerate(outcome.approved_readings):  # calm: a person read it beside the checks
         rows.append(("Covers" if index == 0 else " ", escape(reading.without())))

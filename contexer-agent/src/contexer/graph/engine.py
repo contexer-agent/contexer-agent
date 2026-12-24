@@ -203,7 +203,10 @@ class GraphController:
         contract_name = values.get("contract_id") or record.contract_id
         named = f"contract '{contract_name}'" if contract_name else "its contract"
         now, then, kept = guard_digest(ctx.guard), dict(values.get("guard") or {}), record.guard
-        touched = sorted(name for name in set(now) | set(then) | set(kept) if not now.get(name) == then.get(name) == kept.get(name))
+        # The record decides. It is outside the project, where the coding agent's turn does not write (what that is worth:
+        # contract/runrecord.py), and it is written with the files, a step before the checkpoint. So files that match it are
+        # as Contexer left them, and a checkpoint that alone is behind is a run that was stopped between the two.
+        touched = sorted(name for name in set(now) | set(kept) if now.get(name) != kept.get(name))
         if touched:
             rewritten = (
                 " The run's checkpoint agrees with the files but not with what Contexer noted outside the project, "
@@ -332,6 +335,7 @@ class GraphController:
                     if first_question is not None:
                         send = Command(resume=self._answer(ctx, first_question))
                     if ctx.now_theirs:  # last: whoever leaves the question above has a run that resumes as before
+                        await asyncio.sleep(0)  # a Ctrl+C that came with the yes is taken here, before anything is written
                         send = Command(resume=send.resume if send is not None else None, update=self._approve_in_their_name(ctx))
                     while True:
                         # "sync": the checkpoint is on disk before the next node starts, so a killed process loses
@@ -482,7 +486,8 @@ class GraphController:
         """Write the approval the person just gave into the contract; returns what the state has to know of it.
 
         The contract is a file that defines done. Its new digest goes into the record outside the project here and into
-        the checkpoint with the step that follows: a resume that finds either behind says that somebody changed it.
+        the checkpoint with the step that follows. A resume that finds the record behind says that somebody changed the
+        file, and one that finds only the checkpoint behind goes on.
         """
         assert ctx.guard is not None and ctx.contract is not None
         ctx.guard.restore_if_changed()  # what was shown is what is approved, whatever was written since

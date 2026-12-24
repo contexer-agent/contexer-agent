@@ -52,6 +52,7 @@ from langchain_core.tools import StructuredTool
 from pydantic import BaseModel, Field, ValidationError, ValidationInfo, field_validator
 
 from contexer.checkpoint.shadow import cut_diff
+from contexer.contract.reading import disputed_line
 from contexer.crew import proofs
 from contexer.crew.base import SUBMIT_TOOL, AgentResult, AgentSpec, run_agent
 from contexer.crew.budget import Budget
@@ -308,10 +309,6 @@ def holding_notes(notes: Sequence[ReviewNote]) -> list[ReviewNote]:
     return [n for n in notes if n.severity == "high" and not contradicted(n)]
 
 
-# What a run whose checks passed says first when its own review holds that a sentence of the goal is not met.
-DISPUTED = "Checks passed; the review disputes"
-
-
 def disputing_note(notes: Sequence[ReviewNote]) -> ReviewNote | None:
     """The model's note that disputes a success: high, quoting a sentence of the goal, and answered by nothing that ran.
 
@@ -338,8 +335,7 @@ def disputed(notes: Sequence[ReviewNote]) -> str:
 
 def dispute_line(notes: Sequence[ReviewNote]) -> str:
     """``Checks passed; the review disputes: «the sentence»``, or '' when no note disputes the success."""
-    sentence = disputed(notes)
-    return f"{DISPUTED}: «{sentence}»" if sentence else ""
+    return disputed_line(disputed(notes))
 
 
 def reviewer_prompt() -> str:
