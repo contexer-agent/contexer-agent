@@ -46,6 +46,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from contexer.contract.coverage import hollow_checks, normalised, repeated_smoke_checks, unchecked_sentences
 from contexer.contract.models import Unchecked, Unobservable, slugify
+from contexer.contract.owndata import neutral_names
 from contexer.contract.sendback import Drafted, Note, ask_text, notes, settle
 from contexer.crew.base import AgentResult, AgentSpec, AgentStatus, run_agent
 from contexer.crew.budget import Budget
@@ -165,6 +166,7 @@ async def run_intent(
     max_steps: int = DEFAULT_MAX_STEPS,
     start_data: str = "",
     data_names: Sequence[str] | None = None,
+    taken: str = "",
 ) -> IntentResult:
     """Write or update the intent for ``goal``.
 
@@ -175,6 +177,7 @@ async def run_intent(
     ``start_data`` is what ``[app] reset`` puts back before every check (``appserver/reset.py: starting_data``).
     ``data_names`` are the names under ``[app.data]`` a check may give as its ``"data"``; a check that names
     another is sent back like an invalid one. ``None``: the names are not known here, and none is refused.
+    ``taken`` is the text of the project's contracts: a name code gives a check's data is in none of them.
     """
     spec = stored or IntentSpec(id=slugify(goal), goal=goal.strip())
     if correction and correction.strip():
@@ -305,8 +308,10 @@ async def run_intent(
             reasons = {normalised(u.sentence).strip('"'): _capped(" ".join(u.reason.split())) for u in again.output.uncheckable}
     # What code reads in the draft goes back once, last: an expectation that cannot fail, and what no check does.
     # The answer is a proposal. ``settle`` takes what is no worse, and what is still flagged is printed as before.
-    drafts: list[Drafted] = [(c.id, c.description, c.check) for c in result.checks]
     confirmed = {c.id for c in result.checks if c.source == "confirmed"}  # evidence of what the app did: not redrafted
+    # First code gives neutral names to what a check types and would find itself (#321): no model is asked for those.
+    result.checks = _neutral(result, ui_snapshot, confirmed, taken)
+    drafts: list[Drafted] = [(c.id, c.description, c.check) for c in result.checks]
     asked = [note for note in notes(result.spec.goal, drafts, ui_snapshot or None) if note.check_id not in confirmed]
     if asked:
         flagging = AgentSpec(
@@ -331,10 +336,19 @@ async def run_intent(
             ]
             hollow_now = _hollow(settled)
             result.checks = [c for c in settled if c.id in was or c.id not in hollow_now]  # a new check that observes nothing is no check
+            result.checks = _neutral(result, ui_snapshot, confirmed, taken)
     result.unchecked = [
         Unchecked(sentence=sentence, reason=reasons.get(sentence, "")) for sentence in _unexpected(result.spec, result.checks)
     ]
     return result
+
+
+def _neutral(result: IntentResult, ui_snapshot: str, confirmed: set[str], taken: str) -> list[SavedCheck]:
+    """The checks with neutral names for what they type (``contract/owndata.py``). What the person said besides the goal
+    counts with what the page shows: a name either of them has is not one a check made up."""
+    seen = "\n".join([ui_snapshot, *(c.text for c in result.spec.corrections)])
+    named = neutral_names(result.spec.goal, [(c.id, c.description, c.check) for c in result.checks], seen, keep=confirmed, taken=taken)
+    return [c if check is c.check else c.model_copy(update={"check": check}) for c, (_id, _d, check) in zip(result.checks, named, strict=True)]
 
 
 def _add_usage(result: IntentResult, again: AgentResult) -> None:

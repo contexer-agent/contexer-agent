@@ -636,6 +636,7 @@ async def _draft_with_intent(
             secrets=sign_in_secrets(session.auth),
             start_data=starting_data(project, session.reset, session.data),
             data_names=list(session.data),
+            taken=store.text(),
         )
         contract = Contract(
             id=contract_id,

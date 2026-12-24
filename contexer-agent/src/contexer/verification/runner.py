@@ -10,7 +10,7 @@ import os
 import re
 import time
 import weakref
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
@@ -45,9 +45,11 @@ from contexer.verification.checks import (
     allow_secret_names,
     bounded_wait,
     expand_secrets,
+    holds,
     mask_here,
     masked_first,
     masking,
+    only_by_name,
     order_problem,
     rate_limit_total,
     request_parts,
@@ -84,7 +86,9 @@ _VISIBILITY_SCAN_LIMIT = 20
 MAX_WITHIN = 200
 # How many items a failed `count` with `within` names.
 _WITHIN_SHOWN = 3
-# How much of one element's text an `order` reads from the page. Far more than is shown, so that a long token is
+# How many of the elements it counted a failed `count` names; the rest are counted.
+_COUNTED_SHOWN = 10
+# How much of one element's text an `order`, and evidence, reads from the page. Far more than is shown, so that a long token is
 # read whole and masked before the text is cut. White space is one space first, or a run of it would use the limit up.
 _READ_CHARS = 2000
 # What an `order` compares: the text, or one attribute, of each element a person can see, in page order.
@@ -1033,9 +1037,10 @@ class CheckRunner:
             # Behavioural expectations first (they poll); error accounting last
             # so exceptions thrown asynchronously by the interaction are counted.
             outcomes: dict[int, ExpectationOutcome] = {}
+            typed = [step.value for step in check.steps if step.action == "fill" and step.value]  # as written: ${NAME} stays a name
             for i, exp in enumerate(check.expect):
                 if exp.kind != "no_errors":
-                    outcomes[i] = await self._evaluate(page, exp, baselines.get(i))
+                    outcomes[i] = await self._evaluate(page, exp, baselines.get(i), typed)
                     if outcomes[i].passed and exp.target is not None and exp.kind != "hidden":
                         await self._note_names(page, names_of_all(_found(page, exp.target)))
             if any(exp.kind == "no_errors" for exp in check.expect):
@@ -1156,7 +1161,7 @@ class CheckRunner:
 
     # -- expectations ---------------------------------------------------------
 
-    async def _evaluate(self, page: Page, exp: Expectation, before: str | None) -> ExpectationOutcome:
+    async def _evaluate(self, page: Page, exp: Expectation, before: str | None, typed: Sequence[str] = ()) -> ExpectationOutcome:
         deadline = time.monotonic() + self.expect_timeout
         while True:
             passed, actual = await self._probe(page, exp, before)
@@ -1164,7 +1169,8 @@ class CheckRunner:
                 if not passed and actual == NOT_VISIBLE and exp.target is not None:  # what the element is says why (#284)
                     why = await why_not_visible(await _found(page, exp.target), exp.target)
                     actual = f"{actual}: {why}" if why else actual
-                return ExpectationOutcome(description=exp.describe(), passed=passed, actual=actual)
+                by_name = not passed and await _by_own_name(page, exp, typed)
+                return ExpectationOutcome(description=exp.describe(), passed=passed, actual=actual, by_own_name=by_name)
             await asyncio.sleep(0.1)
 
     async def _probe(self, page: Page, exp: Expectation, before: str | None) -> tuple[bool, str]:
@@ -1197,7 +1203,7 @@ class CheckRunner:
                 assert exp.target is not None
                 count = await _counted(page, exp.target)
                 ok = (exp.min is None or count >= exp.min) and (exp.max is None or count <= exp.max)
-                return ok, f"{count} matching"
+                return ok, f"{count} matching" + ("" if ok else await _named_elements(page, exp.target, count))
             if exp.kind in ("visible", "hidden"):
                 assert exp.target is not None
                 shown, said = await _shown(scope, exp.target)
@@ -1273,12 +1279,32 @@ async def _order(page: Page | PWLocator, exp: Expectation) -> tuple[bool, str]:
 # The controls whose label is their name: a text that is only part of one is that control's label, not a text
 # of its own. Seen on a live run: "at most 0 x text Applied" could not pass beside a "Mark applied" button.
 _LABELLED = "button, a, summary, label, [role=button], [role=link], [role=switch], [role=tab], [role=menuitem], [role=checkbox]"
-_OWN_TEXT_JS = """(found, [text, labelled]) => {
+# `text` empty: every element found is counted. With `limit`, what each of them is called comes back in place of
+# their number: its tag, its label and its text. What a person typed into a field is never read: only a button's value
+# is its text.
+_OWN_TEXT_JS = """(found, [text, labelled, limit, most]) => {
   const same = (s) => (s || "").replace(/\\s+/g, " ").trim().toLowerCase();
-  return found.filter((el) => {
+  const counted = !text ? found : found.filter((el) => {
     const control = el.closest(labelled);
     return !control || same(control.innerText) === same(text);
-  }).length;
+  });
+  if (!limit) return counted.length;
+  const short = (s) => String(s || "").replace(/\\s+/g, " ").trim().slice(0, limit);
+  // Code is not text: innerText leaves it out of what is rendered, and gives all of it for what is not.
+  const code = "script, style, noscript, template";
+  const words = (el) => {
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    const pieces = [];
+    while (walker.nextNode()) if (!walker.currentNode.parentElement?.closest(code)) pieces.push(walker.currentNode.nodeValue);
+    return pieces.join("");
+  };
+  const shows = (el) => {
+    if (el.closest(code)) return "";
+    if (el.matches("input[type=button], input[type=submit], input[type=reset]")) return el.value;
+    return el.matches("input, textarea, select") || el.isContentEditable ? "" : (el.getClientRects().length && el.innerText) || words(el);
+  };
+  // A custom element's tag can be a sentence: thirty characters of it are shown.
+  return [counted.length, counted.slice(0, most).map((el) => [el.tagName.toLowerCase().slice(0, 30), short(el.getAttribute("aria-label")), short(shows(el))])];
 }"""
 
 
@@ -1292,7 +1318,101 @@ async def _counted(scope: Page | PWLocator, target: Locator) -> int:
     found = _locate(scope, target)
     if not target.text:
         return await found.count()
-    return int(await found.evaluate_all(_OWN_TEXT_JS, [target.text, _LABELLED]))
+    return int(await found.evaluate_all(_OWN_TEXT_JS, [target.text, _LABELLED, 0]))
+
+
+async def _elements(scope: Page | PWLocator, target: Locator) -> tuple[int, list[list[str]]]:
+    """How many ``_counted`` counted, and the tag, the label and the text of the first of them (``_COUNTED_SHOWN``): text from the page.
+
+    Of thousands the rest are not read: the text of 6,000 paragraphs took nine seconds.
+    """
+    return await _said(_locate(scope, target), target.text or "")
+
+
+async def _said(found: PWLocator, text: str = "") -> tuple[int, list[list[str]]]:
+    total, said = await found.evaluate_all(_OWN_TEXT_JS, [text, _LABELLED, _READ_CHARS, _COUNTED_SHOWN])
+    return int(total), cast("list[list[str]]", said)
+
+
+async def _named_elements(scope: Page | PWLocator, target: Locator, count: int) -> str:
+    """The elements a failed count counted, as evidence: ``: strong "pin-state Al", em "Pinned"``; '' when there is none to name.
+
+    A number alone does not say what was counted (#321): seen live, one of two was the item's own name, and
+    the repair was told to look for a badge shown twice.
+    """
+    try:
+        total, found = await _elements(scope, target) if count else (0, [])
+    except Exception:  # noqa: BLE001 - the page changed: the number was read before, and says what it says
+        return ""
+    if not found or total != count:
+        return ""
+    said: list[str] = []
+    for tag, label, text in found:
+        name = " ".join(masked_first(label if target.role and label else text or label).split())
+        name = name if len(name) <= _NAME_CHARS else name[:_NAME_CHARS].rstrip() + "…"
+        said.append(f'{target.role or tag} "{name}"' if name else target.role or tag)
+    more = f", and {count - len(said)} more" if count > len(said) else ""
+    return f": {', '.join(said)}{more}"
+
+
+def _flat(text: str) -> str:
+    return " ".join(text.split()).casefold()
+
+
+async def _by_own_name(page: Page, exp: Expectation, typed: Sequence[str]) -> bool:
+    """Whether ``exp`` failed only because the item it reads inside is called what it looks for (``ExpectationOutcome.by_own_name``).
+
+    Said when, without the elements that hold the target only in the name the check ``typed`` for the item, the
+    expectation holds in every item it failed in. One mark too many beside the name is the code's, and so is a mark
+    that is missing. So is all of it where a link or a button is labelled with the name: a text there is not
+    counted, so a page that shows the name once passes, and what was counted is something else.
+    """
+    target = exp.target
+    scope = exp.within or (target.within if target is not None else None)
+    item = (scope.name or scope.text or "") if scope is not None else ""
+    if target is None or scope is None or not item or not holds(target, item):
+        return False
+
+    def own(element: list[str]) -> bool:
+        says = [said for said in element[1:] if holds(target, said)]
+        return bool(says) and all(only_by_name(target, said, item, typed) for said in says)
+
+    async def in_a_label(inside: Page | PWLocator) -> bool:
+        # A label may say more than the name ("Open Pinned Al"): the page does not show the name as a text there either.
+        labels = [_flat(label) for label in await inside.locator(_LABELLED).all_inner_texts()] if target.text else []
+        names = [_flat(value) for value in typed if holds(target, value) and _flat(value) in _flat(item)]
+        return any(name in label for label in labels for name in names)
+
+    try:
+        if exp.kind == "hidden":
+            inside, _problem, _gone = await _within(page, target)
+            if inside is not None and await in_a_label(inside):
+                return False
+            shown = await _visible(_locate(inside, target)) if inside is not None else []
+            if len(shown) > _COUNTED_SHOWN:
+                return False
+            read = [(await _said(el))[1][0] for el in shown]
+            return bool(read) and all(own(element) for element in read)
+        if exp.kind != "count" or exp.max is None:
+            return False
+        items = _locate(page, await _as_read(page, scope))
+        total = await items.count()
+        only_names = False
+        for i in range(total if total <= MAX_WITHIN else 0):
+            count, found = await _elements(items.nth(i), target)
+            if (exp.min or 0) <= count <= exp.max:
+                continue
+            if count > len(found):
+                return False  # more than were read: too many to be one name
+            left = sum(1 for element in found if not own(element))
+            if left == len(found) or not (exp.min or 0) <= left <= exp.max:
+                return False
+            if await in_a_label(items.nth(i)):
+                return False
+            only_names = True
+        return only_names
+    except Exception:  # noqa: BLE001 - the page changed under the read: nothing is known, and the failure is the code's as before
+        return False
 
 
 async def _count_within(page: Page, exp: Expectation) -> tuple[bool, str]:
@@ -1312,10 +1432,11 @@ async def _count_within(page: Page, exp: Expectation) -> tuple[bool, str]:
     said: list[str] = []
     for i in wrong[:_WITHIN_SHOWN]:
         try:
-            text = show_item(await items.nth(i).inner_text(timeout=500))
+            _one, [[_tag, _label, whole]] = await _said(items.nth(i))
+            text = show_item(whole)
         except Exception:  # noqa: BLE001 - the item went away: its position still says which it was
             text = '""'
-        said.append(f"item {i + 1} of {total} has {counts[i]} ({text})")
+        said.append(f"item {i + 1} of {total} has {counts[i]}{await _named_elements(items.nth(i), exp.target, counts[i])} ({text})")
     more = len(wrong) - len(said)
     return False, "; ".join(said) + (f"; and {more} more" if more else "")
 

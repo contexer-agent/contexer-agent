@@ -37,13 +37,35 @@
   it named no timeout. Acted on by OpenCode, which ends such a command itself at 120 s: this is for when that did
   not work (#324).
 
+### Changed
+
+- **A failed `count` names what it counted (#321).** `item 1 of 1 has 2: strong "pin-state Alice", span "Pinned"
+  (...)`, and `2 matching: ...` without a `within`: up to ten elements, then how many more. Before it gave a number.
+  Text of a script or a style is not shown, and a tag's name is cut to 30 characters.
+
 ### Fixed
 
+- **A drafted check no longer counts its own test data (#321).** The drafting guide asked for the criterion id in
+  the names a check types, and an id is made of the goal's words: "exactly 1 × text Pinned" inside
+  "pin-entry-shows-pinned-state Alice" counted the badge and the name, and no correct app passed. The guide now
+  asks for a short neutral tag ("q7 alpha"). A `count`, `visible` or `hidden` whose text or role name is held by
+  the name of the item it reads is flagged. Where the name is a slug the check made up, and nothing in the check or
+  the goal could read the name itself (a length, a search, a duplicate, an address), code puts a tag no other
+  contract of the project uses in its place before the draft is tried or shown. No model is asked for it.
+  When a replay shows that the whole name the check typed is the only reason it fails, no coding turn is spent on
+  it and the run ends needs human, as for the other checks no correct page can pass. The draft-time comparison of
+  two checks also knows a data tag that is not the check's id.
+- **An order that puts what the goal lists first after the rest is flagged (#322).** For "pinned entries are listed
+  before the others", a drafted check pinned Beta and Gamma, left Alpha alone and expected ascending order. It
+  is now flagged and goes back once, and the guide says how to prove "X comes first": act on the item that sorts
+  first and leave the other alone. An answer is kept only with the same order expectation, the same control pressed
+  and another item added and left alone. An order the items already have as they are added is flagged too.
 - **A command of OpenCode that runs past its own timeout ends the turn.** A minute after the timeout the command
   asked for, or at `[agent] call_timeout`, the turn ends, names the command and ends its processes with
   Contexer's OpenCode server; the files the turn changed are checked. When it had changed none, a repair round is
-  used to go on in the same session. Every later prompt says not to run that command again in the
-  same way. Seen live: a `find /` given 60 s ran for 700. The coding agent is now told not to search the disk outside the project (#324).
+  used to go on in the same session. Every later prompt says not to run that command again in the same way.
+  Seen live: a `find /` given 60 s ran for 700. The coding agent is now told not to search the disk outside the
+  project (#324).
 - **Every repair is told to keep what the goal asks for**, not only one with a check in doubt: also the repair a
   review asks for and a job restated after a correction. The Diagnoser may not suggest otherwise (#323).
 

@@ -407,7 +407,7 @@ def _failures(result: RunResult, goal: str = "") -> list[Failure]:
             label = f"{outcome.contract.id}/{r.criterion_id}"
             if label in stale or r.check_result.limited:  # the app's rate limit, or signed out: no cause in the code to look for
                 continue
-            read = check_facts(r.criterion_id, criterion.check, others)
+            read = check_facts(r.criterion_id, criterion.check, others, goal=outcome.contract.goal)
             hit = suspected(read, r.check_result) if label not in regressions else None
             failures.append(
                 Failure(

@@ -18,6 +18,11 @@ The model is asked; it is not trusted. What it returns is kept only as far as co
   check expects gone after the same steps) cannot be mended with the same steps. It may come back with
   others, and is taken when that leaves fewer such findings, no more flags and gaps than before, and a
   check that reads no fewer elements of the page.
+- An order against the goal (``owndata.py``, #322) needs other steps, as above, and must still prove it: the same
+  order expectation, the same control pressed in one item, and another item left alone.
+
+A check whose own data holds the word it looks for (#321) is not sent back: only its names have to change, and
+code does that (``owndata.py: neutral_names``).
 
 What is still flagged afterwards is printed as before. Nothing here refuses a draft or an approval.
 """
@@ -30,6 +35,7 @@ from dataclasses import dataclass
 from contexer.contract.filters import HIDDEN_ASK, contradictions, hidden_item_flags
 from contexer.contract.gaps import coverage_gaps
 from contexer.contract.lint import HELD_BEFORE, HELD_ELSEWHERE, cannot_fail, check_flags, scoped_count
+from contexer.contract.owndata import ORDER_ASK, keeps_the_order, order_flags
 from contexer.verification.checks import Check, Locator
 
 # A drafted check as both drafters hold it: its id, what it is said to prove, and the check.
@@ -71,6 +77,7 @@ def notes(goal: str, drafts: Sequence[Drafted], seen: str | None = None) -> list
             text = (expectation.target.text if expectation.target is not None else "") or "Saved"
             found.append(Note(check_id, flag, SAY_WHERE.format(form=scoped_count(text)) if held else SAY_WHAT_THE_APP_DID))
         found += [Note(check_id, flag, HIDDEN_ASK, rewrite=True) for flag in hidden_item_flags(check, goal)]
+        found += [Note(check_id, flag, ORDER_ASK, rewrite=True) for _e, flag in order_flags(check, goal)]
     gaps = coverage_gaps(goal, [(check_id, check) for check_id, _d, check in drafts], seen)
     return found + [Note(gap.check_id, gap.flag, gap.ask, rewrite=bool(gap.check_id)) for gap in gaps]
 
@@ -78,7 +85,8 @@ def notes(goal: str, drafts: Sequence[Drafted], seen: str | None = None) -> list
 def _cannot_pass(goal: str, drafts: Sequence[Drafted]) -> int:
     """How many findings say a check of ``drafts`` cannot pass on a correct app."""
     pairs = contradictions([(check_id, check) for check_id, _d, check in drafts])
-    return len(pairs) + sum(len(hidden_item_flags(check, goal)) for _id, _d, check in drafts)
+    alone = [len(hidden_item_flags(check, goal)) + len(order_flags(check, goal)) for _id, _d, check in drafts]
+    return len(pairs) + sum(alone)
 
 
 def _read(check: Check) -> int:
@@ -118,7 +126,7 @@ def settle(goal: str, drafts: Sequence[Drafted], answered: Sequence[Drafted], se
             # It could not pass as it was, so other steps are allowed: fewer such findings, nothing else worse, no less read.
             fewer = _cannot_pass(goal, candidate) < _cannot_pass(goal, kept)
             no_worse = _flags(goal, candidate, check_id, seen) <= _flags(goal, kept, check_id, seen) and _gaps(goal, candidate, seen) <= _gaps(goal, kept, seen)
-            if fewer and no_worse and check.steps and _read(check) >= max(_read(old), 1):
+            if fewer and no_worse and keeps_the_order(old, check, goal) and check.steps and _read(check) >= max(_read(old), 1):
                 kept = candidate
         said_of.discard(check_id)  # the first answer for a check is the answer
     if any(not note.check_id for note in asked):

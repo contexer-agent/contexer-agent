@@ -34,6 +34,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 
 from contexer.contract import Contract
+from contexer.contract.owndata import neutral_names
 from contexer.contract.sendback import Drafted, ask_text, notes, settle
 from contexer.gate.models import RunResult
 from contexer.verification.checks import Check, CheckResult, Locator
@@ -162,18 +163,19 @@ async def redraft_once(
     ui_snapshot: str = "",
     secrets: Sequence[str] = (),
     origin: str = "",
+    taken: str = "",
 ) -> Tried:
     """``contract`` and its replay ``preview``, or the redraft and its replay when that one is better.
 
     ``trial`` replays a draft on the app as it is (``None`` when it could not). ``ui_snapshot`` is what the
     draft was given of the app's pages, ``secrets`` what is masked in what the model is sent, ``origin`` where
-    a goal nobody typed came from. Nothing here raises: a redraft must never cost a person their draft.
+    a goal nobody typed came from, ``taken`` the project's contracts as text (``owndata.py: neutral_names``). Nothing here raises: a redraft must never cost a person their draft.
     """
     missed = missed_steps(contract, preview)
     if analyzer.llm_provider is None or contract.source == "rules" or origin.strip() or contract.origin.strip():
         return Tried(contract, preview)
     if not missed:
-        return await _flags_once(analyzer, contract, preview, trial, ui_snapshot=ui_snapshot, secrets=secrets, origin=origin)
+        return await _flags_once(analyzer, contract, preview, trial, ui_snapshot=ui_snapshot, secrets=secrets, origin=origin, taken=taken)
     said = f"Redrafted once: {_steps(len(missed))} named what the page does not have."
     checks = {c.id: c.check for c in contract.criteria if c.check is not None}
     asked = [(m.criterion_id, checks[m.criterion_id], m.line, m.near) for m in missed]
@@ -212,6 +214,7 @@ async def _flags_once(
     ui_snapshot: str,
     secrets: Sequence[str],
     origin: str,
+    taken: str,
 ) -> Tried:
     """The one redraft, spent on what code read in the draft: an expectation that cannot fail, a shape no check has."""
     seen = ui_snapshot or None
@@ -224,7 +227,7 @@ async def _flags_once(
         answered = await analyzer.answer_flags(contract.goal, ask_text(asked, drafts), ui_snapshot, secrets, origin)
     except Exception:  # noqa: BLE001 - no answer is no correction; the first draft stands
         answered = []
-    settled = settle(contract.goal, drafts, answered, seen)
+    settled = neutral_names(contract.goal, settle(contract.goal, drafts, answered, seen), seen, taken=taken)
     left = len(notes(contract.goal, settled, seen))
     if left >= len(asked):
         return _not_kept(contract, preview, said, "the model gave nothing that takes a flag away without weakening a check")

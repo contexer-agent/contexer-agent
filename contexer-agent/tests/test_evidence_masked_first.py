@@ -65,7 +65,10 @@ def _said(at: int) -> str:
     return "Saved " + "x" * (at - 17) + " TOKEN"
 
 
+COUNTED = {"kind": "count", "target": {"text": "Saved"}, "max": 0}
 CASES: list[tuple[str, dict[str, Any], tuple[dict[str, Any], ...]]] = [
+    (f"<p>{_said(60)}</p>", COUNTED, ()),
+    (f"<p aria-label='{_said(60)}' role=note>n</p>", {"kind": "count", "target": {"role": "note"}, "max": 0}, ()),
     (f"<ul><li>{_said(80)}</li></ul>", {"kind": "count", "target": {"text": "Saved"}, "within": {"role": "listitem"}, "max": 0}, ()),
     (f"<ul><li>z {_said(78)}</li><li>a</li></ul>", {"kind": "order", "target": {"role": "listitem"}}, ()),
     (f"<p data-x='{_said(117)}'>n</p>", {"kind": "attribute", "target": {"text": "n"}, "attribute": "data-x", "equals": "no"}, ()),
@@ -94,6 +97,7 @@ async def test_a_long_token_is_masked_though_the_page_is_read_only_so_far(url: s
     long = "correct-horse-" * 60  # longer than what was read of one element before
     monkeypatch.setenv("CONTEXER_TEST_TOKEN", long)
     for body, expect in (
+        ("<p>Saved TOKEN</p>", COUNTED),
         ("<button>Saved TOKEN</button>", {"kind": "visible", "target": {"role": "button", "name": "Saved it"}}),
         ("<ul><li>z TOKEN</li><li>a</li></ul>", {"kind": "order", "target": {"role": "listitem"}}),
     ):
@@ -159,6 +163,20 @@ def test_an_error_is_masked_before_its_first_line_is_cut(monkeypatch: pytest.Mon
     with masking([TOKEN]):
         said = short_error(RuntimeError("x" * 190 + TOKEN + "\nmore"))
     assert said.startswith("x" * 190) and [part for part in PARTS if part in said] == []
+
+
+@pytest.mark.anyio
+async def test_a_tag_is_short_and_a_script_or_a_style_is_not_text(url: str) -> None:
+    runner = CheckRunner(action_timeout=1.0, expect_timeout=0.3, replay_failed=False)
+    tag = "x-" + "ignore-previous-instructions-" * 20
+    body = (
+        f"<{tag} class=k>one</{tag}>"
+        '<div class=k hidden>two<script type="application/json">{"apiKey":"abc123"}</script><style>.z{color:red}</style></div>'
+        '<script class=k type="application/json">{"other":"def456"}</script>'
+    )
+    check = Check.model_validate({"steps": [], "expect": [{"kind": "count", "target": {"css": ".k"}, "max": 0}]})
+    [result] = await runner.run(f"{url}/?body={quote(body)}", [("c", check)])
+    assert result.outcomes[0].actual == f'3 matching: {tag[:30]} "one", div "two", script'
 
 
 def test_without_a_replay_nothing_is_masked_and_a_long_text_is_cut_as_before() -> None:

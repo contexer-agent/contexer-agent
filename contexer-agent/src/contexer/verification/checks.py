@@ -538,6 +538,39 @@ def whole_words(name: str) -> re.Pattern[str]:
     return re.compile(f"{before}{body}{after}", re.IGNORECASE)
 
 
+def _folded(text: str) -> str:
+    return " ".join(text.split()).casefold()
+
+
+def holds(target: Locator, said: str) -> bool:
+    """Whether an element that says ``said`` is found by ``target``: a role's name as whole words, a text as any part, whatever the case.
+
+    The rule ``runner.py: _locate`` gives the browser, for code that reads a check with no page (#321). A target
+    with neither a text nor a name holds nothing: it is not found by what an element says.
+    """
+    if target.role:
+        return bool(target.name) and whole_words(target.name or "").search(said) is not None
+    text = " ".join((target.text or "").split()).lower()
+    return bool(text) and text in " ".join(said.split()).lower()
+
+
+def only_by_name(target: Locator, said: str, item: str, typed: Sequence[str]) -> bool:
+    """Whether an element that says ``said`` holds what ``target`` looks for only in the name ``typed`` gave its item (#321).
+
+    It has to show all of a text the check typed for the item, as it was typed: "Delete star-two gamma" is a button
+    "Star" only by the name "star-two gamma". "☆ Star" in the item "Star the report" shares a word with the name and
+    is the app's own, and so is an element that says the target and nothing else. Of texts inside one another the
+    longest is the name; the word that is looked for, typed alone, is no name.
+    """
+    wanted, flat = _folded(target.name or target.text or ""), " ".join(said.split())
+    name = _folded(item)
+    values = [value for value in (" ".join(v.split()) for v in typed) if _folded(value) != wanted and _folded(value) in name and holds(target, value)]
+    whole = [value for value in values if not any(value != other and _folded(value) in _folded(other) for other in values)]
+    if not holds(target, said) or target.role and _folded(said).startswith(f"{wanted} "):
+        return False  # "Star report" on a button is "Star" and what it stars, as much as the item's name
+    return any((rest := re.sub(rf"(?<![\w-]){re.escape(value)}(?![\w-])", " ", flat)) != flat and not holds(target, rest) for value in whole)
+
+
 def show_item(text: str) -> str:
     """One item's text as evidence shows it: on one line, in quotes, cut at ``MAX_ITEM_SHOWN`` characters."""
     flat = " ".join(masked_first(text).split())
@@ -796,6 +829,9 @@ class ExpectationOutcome(BaseModel):
     description: str
     passed: bool
     actual: str = ""
+    # It failed, and only because what the item is called holds the text that is looked for: without the elements
+    # that show the item's own name it holds. The check's data is the cause and not the app's code (#321).
+    by_own_name: bool = False
 
 
 class TwoNames(BaseModel):

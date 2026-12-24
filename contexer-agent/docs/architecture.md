@@ -344,8 +344,13 @@ the target inside it. As a plain `count` does, it counts elements in the
 page whether or not they can be seen. It fails when `within` matches
 nothing, and when it matches more than 200 elements (`MAX_WITHIN`: each is
 one question to the browser). The evidence names up to three items that
-broke it, by position and with the first 80 characters of their text:
-`item 2 of 3 has 2 ("Backend Developer ...")`. A `within` with a name
+broke it, by position, with the elements it counted there (up to ten, the
+rest as a number) and the first 80 characters of the item's text: `item 2
+of 3 has 2: strong "pin-state Al", span "Pinned" ("pin-state Al ...")`; a
+failed `count` with no `within` names them too (`2 matching: p "Save A", p
+"saved"`). A bare number does not say that one of two was the item's own
+name (#321); where that is the only reason it failed, the outcome also has
+`by_own_name` (section on checks no correct page can pass). A `within` with a name
 is one item, which is how a mark on one card is said: `"within": {"role":
 "listitem", "name": "Card A"}` (`tests/test_coverage_gaps.py` runs it
 with the badge and without). `by` and `direction` on
@@ -837,7 +842,10 @@ and a drafted check that names data the project lacks is sent back once.
   then test id, CSS last; one behaviour per check; exact values; verify by
   interacting; each check runs alone in a fresh browser; checks start signed
   in (`"login": false` for signed-out behaviour); server data is shared, so
-  created items get unique names that include the criterion id; cover edge
+  created items get unique names that begin with a short neutral tag
+  ("q7 alpha") and share no word with the goal (#321: the criterion id,
+  asked for before, is made of the goal's words); "X comes first" is
+  proved by acting on the item that sorts first (#322); cover edge
   cases (repeat, toggle back, edit one of many, form rules), each with
   `no_errors`; omit `check` only for criteria a browser cannot decide.
   Expectations are read after the last step, so a filter is proved by a
@@ -1154,14 +1162,27 @@ filter had just hidden, and a sibling check expected that item hidden.
 The Diagnoser answered "the code" each time, its leads told the coding
 agent to change the product, and on one project the correct filter was
 removed, every check passed and the run said Succeeded. Code now reads
-three facts from the checks' steps, with no model: a step acts inside an
+four facts from the checks, with no model: a step acts inside an
 item right after a control whose name has the word "only" was turned on,
 and no earlier step did anything to that item (`hidden_by_only`); another
 check of the contract ends where that step begins and expects the item
 hidden, or none of its kind (`sibling_hidden`); another check has the same
-steps and expects hidden what this one expects visible (`contradicts`).
-Two checks are compared with each one's own id taken out of its names,
-because drafted data is prefixed with it. A fact is the failure
+steps and expects hidden what this one expects visible (`contradicts`);
+and an expectation counts, inside an item, what the item's own name holds
+(`own_name`, #321, section 9). Two checks are compared with each one's
+id taken out of its names, because drafted data was often prefixed
+with it. The id and nothing else: two checks that type "q1" and "q2", or two
+dates, into a search field differ in what they ask, and a review of the first
+version saw a real failure of the second blamed on the check. Setting a check
+aside is meant to be hard: where code is not sure, the run repairs as before.
+`own_name` is the failure only when the replay found it so
+(`ExpectationOutcome.by_own_name`) for every expectation that failed:
+without the elements that show all of a text the check typed for the item,
+and hold what is looked for in nothing else, the count holds
+(`verification/checks.py: only_by_name`). A badge that is still there, a
+"☆ Star" button in the item "Star the report", a button that is missing,
+or a page that shows the name in a link's label, alone or with other words
+(a text count leaves it out, so a right page passes), is repaired as before. A fact is the failure
 (`checkfacts.suspected`) only when the replay stopped at that very step
 because the page did not have the item, and for `hidden_by_only` the
 item's name is nowhere in what the page offered; a check that passed
@@ -1538,10 +1559,13 @@ changed nothing (`go_on_after`), while a repair round is left.
   or `shows only` something (also `lists`, `displays`, `keeps`,
   `leaves`). *Two checks that cannot both pass*: the steps of one are
   the first steps of the other, compared with each check's own data
-  tag taken out (a word of what it types that is its id or a slug of
-  three parts or more), it expects an element `hidden` or counted as
+  tag taken out, it expects an element `hidden` or counted as
   none there, and the other's next step acts on or inside that
-  element. The line names both and begins `across these checks`.
+  element. The tag is its id, or else (`data_tag`) the one short tag
+  ("q7") or slug of three words with no digit it types, where every
+  such name begins with it and goes on; the element that is gone then
+  has to be named with it, because "q1" may also be what the app is
+  asked for. The line names both and begins `across these checks`.
   *A step inside an item the filter hides*: one check, no sibling: a
   step acts `within` an item while a filter the check turned on is
   still on, and no earlier step of that check did anything inside the
@@ -1572,6 +1596,58 @@ changed nothing (`go_on_after`), while a repair round is left.
   (`contract/lint.py: approval_flags`). The contracts of the eight
   benchmark apps get none (`tests/test_contradictory_checks.py`, which
   also holds the four live drafts).
+- **A check whose own data decides it is flagged** (#321, #322,
+  `contract/owndata.py`). Seen in two live drafts that no correct app
+  passed; each run spent three coding turns. *The item's own name*: a
+  `count`, `visible` or `hidden` read inside an item whose name holds the
+  text, or as whole words the role's name, that is looked for
+  (`verification/checks.py: holds`, the replay's own rule):
+  "exactly 1 × text Pinned" inside "pin-entry-shows-pinned-state Alice".
+  With a limit of none or one it cannot pass, with a least of one and no
+  limit it cannot fail; two or more allowed gets no flag. The words say
+  what that depends on, because the checks alone do not: a text is
+  counted where the page shows the name as text (not only as a control's
+  label), a role only if another such element is labelled with the name
+  ("Delete star-two-tasks gamma"). An expectation for the very text the
+  check typed is not flagged, nor one for words of it, as typed, that the
+  goal does not use. *An order against the goal*: an order by text, over
+  the role of the items the steps act inside, that wants an item left
+  alone before one acted on, when a sentence of the goal that names the
+  control gives a place in the list (`first`, `before the others`, `to
+  the top`), does not deny it ("last, not first"), and the goal speaks of
+  no order of its own in any words (`sorted`, `in order of name`, `listed
+  by name`, `A–Z`).
+  An order the items already have as they are added is flagged as well
+  (`order_already_flags`): it passes with a control that does nothing. It
+  does not go back, because in a list that puts new items first it is right.
+  The first is mended by code, before the draft is tried or shown and in
+  both drafters (`neutral_names`), only where the word is a slug the check
+  made up: its own id, or three or more dashed parts, never a plain word.
+  "pin-entry-shows-pinned-state Alice" is "q1 Alice" wherever it stands
+  in the check, and nothing else changes. The tag is in nothing the
+  drafts, the goal, the page or the project's other contracts say.
+  No model is asked: the first version let the drafting model answer with
+  new names, and a review showed it could also turn a quantity of 2 into
+  0, an invalid address into a valid one, or the name into one the page
+  already has. A second review showed that code could too: an app may refuse
+  a title it has, or mark one that says "urgent", so another name is
+  another case. The check stays as it is, with its flag, unless all of
+  this holds. The goal or the page does not say the slug, and the goal
+  does not speak of what reads a name (length, characters, search, sort,
+  initials, duplicates, validation). The check does something to the item,
+  so a mark on it need not come from its name. No two typed values are
+  equal, whatever the case. No part of the slug is in an address, a file,
+  an option, a selector, a pattern or the starting data. Every other
+  expectation is `no_errors`, holds the whole typed name, or is a `count`,
+  `visible` or `hidden` of a role, of the text looked for, or in that item
+  of a mark the goal names. An app that reads the name in a way neither
+  the goal nor the check says is the limit of this. The second goes back
+  in the one round above and may come back
+  with other steps, but only with the same order expectation, the same
+  control pressed in one item, and another item it adds and leaves alone
+  (`keeps_the_order`). Limits: a text looked for anywhere on the page is
+  not compared with what the check typed; an order over a test id is not
+  read; a goal that uses "order" for a purchase gets no order flag.
 - **A check that cannot fail is flagged.** Code reads every check
   (`contract/lint.py: check_flags`) for three shapes. It only reads back
   what its own last `fill` or `select` on that control gave. Its steps
