@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Fixed
+
+- The merge gate and the issue workflow keep the browser they cache apart by processor. An Intel Mac was handed
+  the browser saved by an Apple silicon one (and the other way round), and no check could run.
+
 ## 0.11.0 — 2026-12-22
 
 Read the Security entries first. One closes an advisory (GHSA-cvq9-cfw4-2637): checks drafted from an issue's

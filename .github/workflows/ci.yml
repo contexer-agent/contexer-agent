@@ -69,7 +69,7 @@ jobs:
         if: matrix.browser
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
       - name: Install Chromium
         if: matrix.browser
         run: |
@@ -128,7 +128,7 @@ jobs:
             ~/.cache/ms-playwright
             ~/Library/Caches/ms-playwright
             ~/AppData/Local/ms-playwright
-          key: playwright-install-${{ runner.os }}-${{ hashFiles('contexer-agent/pyproject.toml') }}
+          key: playwright-install-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('contexer-agent/pyproject.toml') }}
       - name: contexer setup --browser
         working-directory: ${{ runner.temp }}
         run: contexer setup --browser
@@ -176,7 +176,7 @@ jobs:
             ~/.cache/ms-playwright
             ~/Library/Caches/ms-playwright
             ~/AppData/Local/ms-playwright
-          key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
       - name: Install Chromium
         run: |
           python -m playwright install chromium

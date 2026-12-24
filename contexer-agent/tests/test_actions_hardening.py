@@ -159,3 +159,14 @@ def test_the_issue_build_gives_each_agent_the_model_the_project_names_for_it(git
     assert seen["model"] == "the-default"
     assert seen["models"] == {"triage": "built:small-one"}
     assert seen["settings"].agent_steps == {"triage": 4}
+
+
+@pytest.mark.parametrize("name", sorted(_texts()))
+def test_a_cached_browser_is_only_given_to_a_machine_with_the_same_processor(name: str) -> None:
+    """``runner.os`` is "macOS" on Intel and on Apple silicon: one was handed the browser of the other, and had none."""
+    parsed = yaml.safe_load(_texts()[name])
+    groups = [parsed["runs"]] if "runs" in parsed else list(parsed["jobs"].values())
+    for step in (step for group in groups for step in group.get("steps", [])):
+        cache = step.get("with", {}) if str(step.get("uses", "")).startswith("actions/cache") else {}
+        if "playwright" in str(cache.get("path")) or "browsers" in str(cache.get("path")):
+            assert "${{ runner.os }}-${{ runner.arch }}-" in cache["key"], f"{name}: {cache['key']}"
