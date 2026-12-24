@@ -276,6 +276,37 @@ taken and several are refused, never chosen among.
   used`. A target missing from it is compared with what that element holds
   (`near.py`): `no button "Archive" in article "Card 2"; closest in it: ...`.
 
+A step names that element afresh at every look, for as long as it waits
+(#372, `runner.py: _Looks`). A page draws a row anew after a save or a
+refetch. A step that had looked the row up a moment earlier waited in the
+one that was gone until its time was over, and a correct page failed.
+
+- The time is what it was: the action timeout for the element to come, and
+  from then on one action timeout for all the rest, however often the
+  element is drawn anew. A cold dev server is slow at both, the row and the
+  page its link opens, so the second does not get only what the first left.
+- Nothing is done twice. A step acts on the very element its last look gave,
+  and looks again only when the driver says that this element had left the
+  page before anything was done to it. A time that ran out says no such
+  thing: the click may have gone through and its page be slow to open. A box
+  is clicked once, and is then read in the row as it is drawn now; the
+  driver's own `check` clicks a second time when the first click drew the
+  row anew with the box not ticked yet.
+- A look may fall between two states of the page. Several elements are waited
+  on for a third of the action timeout, then refused as above; one of several
+  is acted in once it has been alone for 0.3 s. When the element was called
+  exactly the name and goes away, one that stood beside it with a longer name
+  ("Car loan (closed)" for "Car loan") is not taken for it, unless a text of
+  its own is just the name: the row "Car loan" with its button stands beside
+  the open dialog "Car loan", and is the one meant when that has closed. A
+  target seen under its exact name is not replaced by a longer one either.
+- What covers an element is left to the driver, which waits on that element.
+  A page that hides the covered row and shows another in its place, or uses
+  its element for another item, is still read wrongly in that wait.
+- An expectation looks its element up at every read (every 0.1 s). The value
+  `changed` compares with is read once, before the steps; when the element is
+  replaced during that read, it is read again.
+
 Where `within` is written: for a `count` it stays beside the target, where it
 means every element it matches (below); one written in a count's target is
 moved there. For every other kind, and for a step, one written beside the

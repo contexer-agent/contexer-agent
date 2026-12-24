@@ -4,6 +4,15 @@
 
 ### Fixed
 
+- **A step finds its row again when the page draws the row anew while the step waits (#372).** A step with a target
+  `within` an element looked that element up once. After a save the page replaced the row, and the step waited in
+  the old one until its time was over: the check said that a button was not there which a person saw. Every step
+  that takes a target (`click`, `fill`, `press`, `select`, `check`, `uncheck`, `hover`, `upload`) now looks the
+  element up again for as long as it waits, in the time it had before. No action is made twice: a `check` in a row
+  that its own click draws anew was clicked again before, and is now clicked once. When the row goes away, one with a
+  longer name that stood beside it is not taken for it. An element that is there twice is refused with the same
+  words, after a third of the step's time instead of at once (1 s, 2.5 s on a dev server), because the old row may
+  stand beside the new one for a moment.
 - **A name that is split before a comma is found (#349).** A row that a page writes as "Atorvastatin",
   "20 mg", "08:00", ", every day" was not found by the name "Atorvastatin 20 mg 08:00, every day": the pieces
   were read a space apart. Where one element ends inside a line of text, the name may now have a space or not when

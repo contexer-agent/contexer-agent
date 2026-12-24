@@ -11,7 +11,7 @@ import re
 import time
 import weakref
 from collections import Counter
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
@@ -57,7 +57,7 @@ from contexer.verification.near import NOT_VISIBLE, describe_missing, why_not_vi
 from contexer.verification.uploads import Upload, UploadRefused, read_upload, upload_file
 
 if TYPE_CHECKING:
-    from playwright.async_api import Browser, BrowserContext, Page
+    from playwright.async_api import Browser, BrowserContext, ElementHandle, Page
     from playwright.async_api import Locator as PWLocator
 
     from contexer.verification.routes import Route
@@ -76,6 +76,11 @@ _NO_REQUEST = "<no request was made>"
 # A selector that matches nothing: what a target is looked for in when the element it is `within` is not one element.
 _NOWHERE = "contexer-no-such-element"
 _VISIBILITY_SCAN_LIMIT = 20
+# What a step is `within` may be there twice for a moment while the page is drawn anew, the old one beside the new
+# (#372). The step is refused when it has been several for this part of the step's time, and one that is alone again
+# is acted in after it has been alone for this many seconds.
+_SEVERAL_PART = 1 / 3
+_ALONE_SECONDS = 0.3
 # A `count` with `within` asks the browser once for each element `within` matches. More than this many are
 # not counted in, and the expectation fails saying so: it never passes on the part it looked at.
 MAX_WITHIN = 200
@@ -981,7 +986,8 @@ class CheckRunner:
                     if isinstance(exc, ScopeNotOne):
                         # The element the target is `within` is missing, or is several: the step did nothing.
                         # A missing one is compared with what the page has; of several, the check says which.
-                        absent = await _missing(page, step.target) if exc.missing else ("", "")
+                        within = step.target.within
+                        absent = (within.describe(), await describe_missing(page, within)) if exc.missing and within else ("", "")
                         return finish(False, failed_step=failed, ui_at_failure=ui, missing=absent), page
                     target = await _found(page, step.target)
                     if not await _any_visible(target, await target.count()):
@@ -1092,39 +1098,65 @@ class CheckRunner:
             await self._note_holders(page, None)
             await page.keyboard.press(value)
             return
-        if step.action == "upload":
-            found = read_upload(self.project_root, step.value or "")  # the rules again, then one read
-            file_input = _locate(await _step_scope(page, step.target, timeout), step.target)
+        found = read_upload(self.project_root, step.value or "") if step.action == "upload" else None  # the rules again, then one read
+        if step.target.within is not None:
+            await self._perform_within(page, step, value, found, timeout)
+            return
+        if found is not None:
+            file_input = _locate(page, step.target)
             await self._note_holders(page, file_input)
-            await _set_files(page, file_input, found, timeout)
-            self._uploads.setdefault(page, []).append(found.describe())
+            await file_input.first.wait_for(state="attached", timeout=timeout)
+            named = [file_input.nth(i) for i in range(min(await file_input.count(), _VISIBILITY_SCAN_LIMIT))]
+            await self._upload(page, named, found, timeout)
             return
 
-        target, matched = await _step_target(await _step_scope(page, step.target, timeout), step.target)
-        if matched > 1:
-            where = f"in {step.target.within.alone().removeprefix('any ')}" if step.target.within is not None else "on the page"
-            said = f"the step on {step.target.describe()} matched {matched} elements {where}; the first was used"
-            self._ambiguous.setdefault(page, []).append(said)
+        target, matched, _called_so = await _step_target(page, step.target)
+        self._note_several(page, step.target, matched)
         if self._names.get(page):
             # The action would wait for this too. What is noted has to come from a page that has drawn the target.
             began = time.monotonic()
             await target.wait_for(state="attached" if step.action == "press" else "visible", timeout=timeout)
             await self._note_holders(page, target)
             timeout = max(1.0, timeout - (time.monotonic() - began) * 1000)
-        if step.action == "click":
-            await target.click(timeout=timeout)
-        elif step.action == "fill":
-            await target.fill(value, timeout=timeout)
-        elif step.action == "press":
-            await target.press(value, timeout=timeout)
-        elif step.action == "select":
-            await target.select_option(value, timeout=timeout)
-        elif step.action == "check":
-            await target.check(timeout=timeout)
-        elif step.action == "uncheck":
-            await target.uncheck(timeout=timeout)
-        elif step.action == "hover":
-            await target.hover(timeout=timeout)
+        await _act(target, step.action, value, timeout)
+
+    async def _perform_within(self, page: Page, step: Step, value: str, found: Upload | None, timeout: float) -> None:
+        """One step on a target inside an element, which the page may draw anew while the step waits (#372).
+
+        Each look names that element afresh (``_Looks``), so the step never waits in one that is gone. It acts on the
+        very element a look gave, once. It looks again only when the driver says that this element had left the page
+        before anything was done to it. A time that ran out is never a reason to: it may have run out after the
+        click, in the wait for the page the click opened, and the click would be made twice.
+        """
+        looks = _Looks(step, timeout)
+        while True:
+            target, elements, matched = await looks.wait(page)
+            await self._note_holders(page, target)
+            try:
+                if found is not None:
+                    await self._upload(page, elements, found, looks.left())
+                elif step.action in ("check", "uncheck"):
+                    await looks.tick(page, target, elements[0], step.action == "check")
+                else:
+                    await _act(elements[0], step.action, value, looks.left())
+            except Exception as exc:
+                if _had_left(exc) and not looks.over():
+                    continue
+                self._note_several(page, looks.target, matched)
+                raise looks.told(exc) from None
+            self._note_several(page, looks.target, matched)
+            return
+
+    def _note_several(self, page: Page, target: Locator, matched: int) -> None:
+        """For the evidence: a step's target was ``matched`` elements, and the first was used."""
+        where = f"in {target.within.alone().removeprefix('any ')}" if target.within is not None else "on the page"
+        if matched > 1:
+            said = f"the step on {target.describe()} matched {matched} elements {where}; the first was used"
+            self._ambiguous.setdefault(page, []).append(said)
+
+    async def _upload(self, page: Page, named: Sequence[PWLocator | ElementHandle], found: Upload, timeout: float) -> None:
+        await _set_files(page, named, found, timeout)
+        self._uploads.setdefault(page, []).append(found.describe())
 
     async def _note_holders(self, page: Page, target: PWLocator | None) -> None:
         """Just before a step acts on ``target``, or sends a key to what has the focus: what holds each name the check expects to be gone."""
@@ -1266,10 +1298,24 @@ class CheckRunner:
         try:
             if exp.target is None:
                 return await self._read(page, exp)
-            scope, _problem, _gone = await _within(page, exp.target)
-            if scope is None or await _locate(scope, exp.target).count() == 0:
-                return None
-            return await self._read(page, exp, scope)
+            came, ends = False, time.monotonic() + self.expect_timeout
+            while True:
+                scope, _problem, _gone = await _within(page, exp.target)
+                if scope is not None:
+                    came = True
+                    try:
+                        if await _locate(scope, exp.target).count():
+                            return await self._read(page, exp, scope)
+                    except Exception:
+                        if exp.target.within is None:
+                            raise
+                    if exp.target.within is None or await cast("PWLocator", scope).count():
+                        return None  # it is there, and what the check names is not in it
+                # The element that was there is not any more: it is being drawn anew (#372). Beside nothing, `changed`
+                # would hold whatever the app did.
+                if not came or time.monotonic() >= ends:
+                    return None
+                await asyncio.sleep(0.05)
         except Exception:
             return None
 
@@ -1523,16 +1569,225 @@ async def _as_read(page: Page, loc: Locator) -> Locator:
     return loc
 
 
-async def _step_scope(page: Page, loc: Locator, timeout: float) -> Page | PWLocator:
-    """``_within`` for a step: a scope that is not there yet is waited for, as a target is, up to ``timeout`` ms."""
-    deadline = time.monotonic() + timeout / 1000
-    while True:
-        scope, problem, missing = await _within(page, loc)
-        if scope is not None:
-            return scope
-        if not missing or time.monotonic() >= deadline:
-            raise ScopeNotOne(problem, missing=missing)
-        await asyncio.sleep(0.1)
+# What an element says, on one line: how a row that is drawn anew is told from one that stood beside it.
+_SAYS = """const one = (text) => (text || "").replace(/\\s+/g, " ").trim();
+  const says = (el) => one(["aria-label", "aria-labelledby", "title"].map((key) => el.getAttribute(key)).join(" ") + " " + el.textContent);"""
+_SAYS_JS = f"(el) => {{ {_SAYS} return says(el); }}"
+# What each element of ``found`` says that is not among ``called`` and has no text that is just the name.
+_OTHERS_JS = f"""(found, [called, name]) => {{
+  {_SAYS}
+  const just = (el) => {{
+    const texts = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    while (texts.nextNode()) if (one(texts.currentNode.data).toLowerCase() === one(name).toLowerCase()) return true;
+    return false;
+  }};
+  if (!called.every((el) => el.isConnected)) return [];
+  const own = called.map(says);
+  return found.filter((el) => !called.includes(el) && !just(el)).map(says).filter((said) => !own.includes(said));
+}}"""
+
+
+class _Looks:
+    """The looks of one step for its target inside what it is ``within``, until it can act or its time is over (#372).
+
+    A look is what a step that began now would do, with what the earlier ones saw held against it, because the page
+    may be between two states: it does not take the one of several that is drawn first, nor another element for one
+    that went away. Where the target is looked for is ``_within_again``'s to say: here, not there, or several.
+
+    The step has the time it had: ``timeout`` ms for the element to come, and from then on ``timeout`` ms for all the
+    rest, however often the element is drawn anew. A cold server is slow at both, the row and the page its link opens.
+    """
+
+    def __init__(self, step: Step, timeout: float) -> None:
+        assert step.target is not None and step.target.within is not None
+        self.action, self.target, self.timeout = step.action, step.target, timeout
+        self.ends = time.monotonic() + timeout / 1000
+        self.came = False  # what the target is `within` was there
+        self.exactly = False  # the target was in sight, called exactly what the check says
+        self.others: set[str] = set()  # kept for `_within_again`
+        self.several: ScopeNotOne | None = None
+        self.several_from: float | None = None
+        self.several_at = 0.0
+
+    def over(self) -> bool:
+        return time.monotonic() >= self.ends
+
+    def left(self) -> float:
+        """The rest of the step's time in ms; never 0, which the driver takes for no limit."""
+        return max(1.0, (self.ends - time.monotonic()) * 1000)
+
+    async def wait(self, page: Page) -> tuple[PWLocator, list[ElementHandle], int]:
+        """The first ``look`` that finds something to act on; when the time is over, the reason of the last one."""
+        while True:
+            try:
+                return await self.look(page)
+            except Exception as exc:  # not there yet, or the page was replaced under the look
+                now = time.monotonic()
+                lasting = self.several_from is not None and now - self.several_from >= self.timeout / 1000 * _SEVERAL_PART
+                if lasting or now >= self.ends or page.is_closed():
+                    raise self.told(exc) from None
+            await asyncio.sleep(0.1)
+
+    async def look(self, page: Page, *, to_act: bool = True) -> tuple[PWLocator, list[ElementHandle], int]:
+        """The target, the elements it names now and how many a person sees; raises why there is nothing to act on."""
+        scope, problem, missing = await _within_again(page, self.target, self.others)
+        now = time.monotonic()
+        if scope is None and not missing:
+            self.several, self.several_at = ScopeNotOne(problem, missing=False), now
+            self.several_from = self.several_from if self.several_from is not None else now
+            raise self.several
+        self.several_from = None
+        if scope is None:
+            raise ScopeNotOne(problem, missing=True)
+        if self.several is not None and now - self.several_at < _ALONE_SECONDS:
+            raise self.several
+        if not self.came:
+            self.came, self.ends = True, now + self.timeout / 1000
+        if self.action == "upload":  # a file input is very often not visible
+            target, matched = _locate(scope, self.target), 0
+        else:
+            target, matched, exact = await _step_target(scope, self.target, exactly=self.exactly)
+            self.exactly = self.exactly or exact
+        elements = (await target.element_handles())[:_VISIBILITY_SCAN_LIMIT]
+        if not elements or (to_act and not await self._usable(target, matched)):
+            raise self._timed_out()
+        return target, elements, matched
+
+    async def _usable(self, target: PWLocator, matched: int) -> bool:
+        """Whether the driver would act on ``target`` now, as far as a look can tell. What covers it, it finds out itself."""
+        if self.action in ("press", "upload"):
+            return True
+        # Asked of the locator: the driver asks an element that a new page took away without a time limit.
+        return matched > 0 and (self.action == "hover" or await target.is_enabled(timeout=500))
+
+    async def tick(self, page: Page, target: PWLocator, el: ElementHandle, wanted: bool) -> None:
+        """Tick or untick a box with one click at most.
+
+        The driver's own ``check`` clicks again when the box it clicked was replaced by one that is not ticked. A page
+        that draws the row at once, and ticks the box when the app has answered, got two clicks. Here the box is read
+        in the row as it is drawn now, until it says so.
+        """
+        from playwright.async_api import TimeoutError
+
+        try:
+            if await target.is_checked(timeout=500) == wanted:
+                return
+        except TimeoutError as exc:
+            raise _Left from exc
+        await el.click(timeout=self.left(), no_wait_after=True)  # it waits for no page, as the driver's `check`
+        unmoved = self._driver_error("Clicking the checkbox did not change its state")
+        on = await _ticked(target)
+        if on is not None and on != wanted and await _in_page(el):
+            raise unmoved
+        seen = on  # the last that was read of it, however long it has been away
+        while on != wanted:
+            if self.over():
+                raise unmoved if seen is not None else self._timed_out()
+            await asyncio.sleep(0.1)
+            try:
+                on = await _ticked((await self.look(page, to_act=False))[0])
+            except Exception:  # not there, or replaced under the look
+                on = None
+            seen = seen if on is None else on
+
+    def told(self, exc: Exception) -> Exception:
+        """``exc`` in the words of a step that acts on a locator, with the whole time the step had."""
+        from playwright.async_api import Error, TimeoutError
+
+        if _had_left(exc) or isinstance(exc, TimeoutError):
+            return self._timed_out()
+        if isinstance(exc, Error):
+            return self._driver_error(re.sub(r"^(?:ElementHandle|Locator)\.\w+: ", "", str(exc)))
+        return exc
+
+    def _timed_out(self) -> Exception:
+        from playwright.async_api import TimeoutError
+
+        return TimeoutError(f"Locator.{self._call()}: Timeout {self.timeout:.0f}ms exceeded.")
+
+    def _driver_error(self, said: str) -> Exception:
+        from playwright.async_api import Error
+
+        return Error(f"Locator.{self._call()}: {said}")
+
+    def _call(self) -> str:
+        return {"select": "select_option", "upload": "wait_for"}.get(self.action, self.action)
+
+
+async def _ticked(box: PWLocator) -> bool | None:
+    """Whether the box is ticked now; None when there is none to read."""
+    try:
+        return await box.is_checked(timeout=500)
+    except Exception:  # noqa: BLE001 - drawn anew under the read
+        return None
+
+
+async def _in_page(el: ElementHandle) -> bool:
+    try:
+        return bool(await el.evaluate("(el) => el.isConnected"))
+    except Exception:  # noqa: BLE001 - its page is gone
+        return False
+
+
+async def _within_again(page: Page, loc: Locator, others: set[str]) -> tuple[Page | PWLocator | None, str, bool]:
+    """``_within`` for a step that looks more than once, with ``others`` for its memory, empty at the first look (#372).
+
+    An element that was called exactly what the check says may go away while the step waits. One with a longer name
+    that stood beside it ("Car loan (closed)" for "Car loan") is another item, and is not taken for it.
+    """
+    if loc.within is not None:
+        others |= await _others(page, loc.within)
+    scope, problem, missing = await _within(page, loc)
+    if loc.within is None or scope is None or not others:
+        return scope, problem, missing
+    if await cast("PWLocator", scope).evaluate(_SAYS_JS, timeout=500) in others:
+        return None, f"no {loc.within.alone()} on the page to look in", True
+    return scope, problem, missing
+
+
+async def _others(page: Page, loc: Locator) -> set[str]:
+    """What the elements say that hold the name in ``loc`` in a longer one, while one in sight is called exactly that; else nothing.
+
+    One that has the name as a text of its own is none of them: under a dialog called "Car loan" the page keeps the
+    row "Car loan" with its button, and that row is the one meant once the dialog has closed.
+    """
+    scope = await _as_read(page, loc)
+    exact = _locate_exact(page, scope)
+    called = await exact.element_handles() if exact is not None else []
+    if not any([await el.is_visible() for el in called[:_VISIBILITY_SCAN_LIMIT]]):
+        return set()
+    name = loc.name or loc.text or loc.label or loc.placeholder
+    return set(await _locate(page, scope).evaluate_all(_OTHERS_JS, [called, name]))
+
+
+class _Left(Exception):
+    """The element a look gave had left the page before the step did anything to it."""
+
+
+def _had_left(exc: BaseException) -> bool:
+    """Whether the driver says that the element it was given had left the page, so that nothing was done to it.
+
+    For a click, a hover, a key, a text and an option it finds that out before it acts, and not after. The first line
+    only: what follows is its log, with text of the page.
+    """
+    return isinstance(exc, _Left) or _short(exc).endswith(": Element is not attached to the DOM")
+
+
+async def _act(on: PWLocator | ElementHandle, action: str, value: str, timeout: float) -> None:
+    if action == "click":
+        await on.click(timeout=timeout)
+    elif action == "check":
+        await on.check(timeout=timeout)
+    elif action == "uncheck":
+        await on.uncheck(timeout=timeout)
+    elif action == "fill":
+        await on.fill(value, timeout=timeout)
+    elif action == "press":
+        await on.press(value, timeout=timeout)
+    elif action == "select":
+        await on.select_option(value, timeout=timeout)
+    elif action == "hover":
+        await on.hover(timeout=timeout)
 
 
 async def _found(page: Page, loc: Locator) -> PWLocator:
@@ -1700,23 +1955,25 @@ async def _visible(loc: PWLocator) -> list[PWLocator]:
     return [loc.nth(i) for i in range(min(count, _VISIBILITY_SCAN_LIMIT)) if await loc.nth(i).is_visible()]
 
 
-async def _step_target(page: Page | PWLocator, loc: Locator) -> tuple[PWLocator, int]:
-    """The element a step acts on, and how many visible elements it could have been.
+async def _step_target(page: Page | PWLocator, loc: Locator, *, exactly: bool = False) -> tuple[PWLocator, int, bool]:
+    """The element a step acts on, how many visible elements it could have been, and whether they are called exactly that.
 
     A name in a check is matched as whole words of a name (``checks.py: whole_words``), so a check written from what a
     person sees still finds its button. Seen on a real project: a click on the button named "Upload" pressed "Cancel
     upload", which came first on the page. So an element whose name is exactly what the check says is
     taken before one that only contains it. When several are left, the first is used, as before, and
-    the count is returned so the result can say so.
+    the count is returned so the result can say so. ``exactly``: an earlier look of the step saw one called exactly
+    that, so one that only contains the name is another element.
     """
-    found = _locate(page, loc)
     exact = _locate_exact(page, loc)
     candidates = await _visible(exact) if exact is not None else []
+    if candidates:
+        return candidates[0], len(candidates), True
+    found = exact if exactly and exact is not None else _locate(page, loc)
+    candidates = await _visible(found)
     if not candidates:
-        candidates = await _visible(found)
-    if not candidates:
-        return found.first, 0  # nothing to see yet: Playwright's own wait applies
-    return candidates[0], len(candidates)
+        return found.first, 0, False  # nothing to see yet: Playwright's own wait applies
+    return candidates[0], len(candidates), False
 
 
 async def _first_visible(loc: PWLocator) -> PWLocator:
@@ -1740,6 +1997,7 @@ class NoFileInput(Exception):
 # The file input an element stands for: itself, the one its label is for or wraps, or the one inside it.
 _FILE_INPUT_SCRIPT = """
 (el) => {
+  if (!el.isConnected) return null;
   const isFile = (node) => node instanceof HTMLInputElement && node.type === "file";
   if (isFile(el)) return el;
   const label = el.closest("label");
@@ -1749,8 +2007,8 @@ _FILE_INPUT_SCRIPT = """
 """
 
 
-async def _set_files(page: Page, loc: PWLocator, found: Upload, timeout: float) -> None:
-    """Give ``found`` to the file input ``loc`` names.
+async def _set_files(page: Page, named: Sequence[PWLocator | ElementHandle], found: Upload, timeout: float) -> None:
+    """Give ``found`` to the file input among the elements ``named``.
 
     A file input is very often not visible: the page shows a label or a button, and the input is
     ``sr-only`` or ``display: none``. So nothing here waits for the target to be visible, only to be in
@@ -1759,19 +2017,24 @@ async def _set_files(page: Page, loc: PWLocator, found: Upload, timeout: float) 
     given to the file chooser the click opens; when none opens, the target is no way to upload.
     """
     payload: Any = {"name": found.name, "mimeType": found.mime_type, "buffer": found.content}
-    await loc.first.wait_for(state="attached", timeout=timeout)
-    for i in range(min(await loc.count(), _VISIBILITY_SCAN_LIMIT)):
-        file_input = (await loc.nth(i).evaluate_handle(_FILE_INPUT_SCRIPT)).as_element()
+    for el in named:
+        file_input = (await el.evaluate_handle(_FILE_INPUT_SCRIPT)).as_element()
         if file_input is not None:
             await file_input.set_input_files(payload, timeout=timeout)
             return
+    shown = [el for el in named if await el.is_visible()] or named
     try:
         async with page.expect_file_chooser(timeout=timeout) as opened:
-            await (await _first_visible(loc)).click(timeout=timeout)
+            await shown[0].click(timeout=timeout)
         chooser = await opened.value
     except Exception as exc:
+        if _had_left(exc):
+            raise
         raise NoFileInput("the target is not a file input, and clicking it opened no file chooser") from exc
-    await chooser.set_files(payload, timeout=timeout)
+    try:
+        await chooser.set_files(payload, timeout=timeout)
+    except Exception as exc:  # after the click, so it is not said in words that have a step look again
+        raise NoFileInput(f"the file chooser did not take the file ({_short(exc)})") from exc
 
 
 async def _first_missing(page: Page, check: Check, outcomes: list[ExpectationOutcome]) -> tuple[str, str]:
