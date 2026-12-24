@@ -25,6 +25,63 @@
   **What to do:** upgrade. A run folder, a CI artifact, a pull request or an issue comment made by an earlier
   version keeps what it held: where one may show a secret or the start of one, change that secret, and delete the
   old folders in `.contexer/runs/` and the artifacts CI kept.
+- **A user name and password in an address are no longer shown or kept.** With `--url https://name:password@host`
+  they were printed by `contexer test`'s refusal and by the App line, quoted by "Application unreachable" and by
+  the refusal of an address, sent in prompts, and written to `result.json` and `report.html`, which the Actions
+  upload. Every such place now shows the address without them (`addresses.py`), also where a browser's error or a
+  page quotes it. The browser still opens the address with them, and a check's `goto` or `request` to a path of the app
+  now keeps them (it was refused). The password, or a token that stands alone (`https://TOKEN@host`), is masked
+  where the app prints it without the address, too. No trace is kept for such an address unless `--trace on` asks
+  for one. An address whose password has a `/`, `?`, `#` or a space typed as it is is refused with the way to write
+  it. If a report of an earlier version was uploaded or shared, change that password.
+- **A file that holds secrets by its name is in no snapshot, diff or hand-over, ignored by git or not.** The
+  snapshots of `contexer run` left out `.env`, `.env.local`, `.env.*.local` and `.dev.vars`, and otherwise what
+  git ignored. A file such as `.env.production`, `.npmrc`, `*.pem` or `id_rsa` that git did not ignore was
+  copied into `.contexer/shadow.git`, and when the coding agent created, changed or deleted it, its lines were in
+  the run's diff: sent to the Reviewer's and the Diagnoser's model, written to `result.json`, `run.json` and
+  `report.html` (which the Actions upload), and committed by `--pr`. The scan before the push stopped
+  `.env.*` and known key shapes, not an `.npmrc` password or a certificate file. The snapshots now
+  ask the rule every other place asks (`secretfiles.py`), and so do the scan and the hand-over. An ignore file that
+  says `!.env` no longer brings the file in. A snapshot made by an earlier version is read without such files;
+  `contexer restore` names one that is missing on disk, and `contexer runs prune --keep 0` removes what
+  `.contexer/shadow.git` still holds of them.
+- **A secret file the coding agent committed itself is not pushed, whatever is in it.** The scan before a push read
+  lines, so a `.pfx`, a UTF-16 `.env.production` or an empty `id_rsa` passed it, also one deleted in a later
+  commit. Both hand-overs now decide by the file's path.
+- **The project's secret files are copied before a run, and a deleted one is put back.** No snapshot can restore them,
+  and a `.env` that git ignores never could be: an agent that deleted it had deleted the only copy. The copy is in
+  `~/.contexer/kept`, for its owner only. A run puts back a file that is missing, before the checks run, starts
+  the app again with it, names it and makes the pull request a draft. It writes over none: a changed one may hold what you typed since, so it is named with `contexer restore RUN --secrets`,
+  which keeps what is there first and prints the command that goes back. A file that could not be copied is named at
+  the start and at the end. The copy is deleted when nothing changed, and by `runs prune`, which names what only it
+  still has and never deletes the copy of another project. `contexer restore` is refused while a run or
+  `runs prune` works in the project. See `docs/data-and-limits.md`.
+- **What the pull request leaves out.** When a turn changes a secret file, the verdict, the report and the pull request
+  name it and the pull request is a draft, as for `.env` before. To commit a change to such a file (a tracked
+  `.npmrc`, a test certificate), commit it yourself. The rule now knows `*.jks`, `.pgpass` and backups
+  (`.npmrc.bak`), and no longer takes `id_rsa_helper.ts`, `bin/id_gen`, `example.env`, `.env.dist`, `.env.schema`,
+  `.env.defaults`, `.env.d.ts` or `.env.example.local` for one. A repair made in such a file is not called flaky.
+  The note says of a secret file that it was left out, that a commit holds it or that the branch deletes it, never two.
+- **The merge gate no longer holds its token where the pull request's app runs.** The replay step had
+  `GITHUB_TOKEN` in the environment of the process that starts the app. The app's own environment did not have it,
+  but on Linux a process can read the environment of another one of the same user, so a pull request's code could
+  take the token and post a passing `contexer/acceptance`. `contexer init --ci` now writes two jobs: the one that
+  runs the app can only read, and a second one, which runs nothing of the project, posts the status with the new
+  `status` action. **A workflow you already have keeps working and is only partly protected**: its replay step
+  holds no token and a later step posts, but a process the app leaves running, or a file it changed, can still
+  reach a token of that job.
+  Run `contexer init --ci` again (move the old file away first) or copy the two jobs from `docs/usage.md`. In both
+  forms the verdict is made on the machine the app ran on, so code written to deceive the gate can still falsify
+  its own result. Two jobs need runners that are not kept between jobs. `contexer replay --github` and `verify
+  --github` in a workflow of your own still put the token beside the app: post with the `status` action instead.
+- **A gate that crashed or was cancelled is posted as an error.** Before, nothing was posted, and an older passing
+  status on the same commit stayed. With two jobs this also holds for a gate that never started; with one job, not
+  when a step before the action failed. The gate action has a new output, `description`, and its `outcome` is
+  `error`, never `pass` or empty, when the replay step did not succeed without saying why.
+- **The gate's Chromium is cached before the app runs**, not at the end of the job, when the app could have changed
+  it. The cache has a new key, so the first run downloads the browser again.
+- **The app is not given the paths of the Actions runner's files** (`GITHUB_ENV`, `GITHUB_PATH`, `GITHUB_OUTPUT`,
+  `GITHUB_STATE`, `GITHUB_STEP_SUMMARY`), which set the environment and the outputs of later steps.
 
 ### Added
 

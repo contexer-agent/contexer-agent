@@ -28,6 +28,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from contexer.addresses import without_credentials
 from contexer.appserver.detect import shell_argv
 from contexer.appserver.devserver import port_in_use
 from contexer.config.project import ServiceSettings
@@ -87,7 +88,7 @@ def service_command(settings: ServiceSettings) -> str:
 def describe_service(settings: ServiceSettings) -> str:
     """One service in a line, for ``contexer doctor``: its name, its command, where it runs and what says it is ready."""
     where = f" in {settings.cwd}/" if settings.cwd else ""
-    ready = settings.ready_url or f"port {settings.port}"
+    ready = without_credentials(settings.ready_url or "") or f"port {settings.port}"
     return f"{settings.name}: `{service_command(settings)}`{where}, ready at {ready} within {settings.ready_timeout:.0f}s"
 
 
@@ -200,7 +201,7 @@ class Service:
 
     def _wait_until_ready(self) -> None:
         deadline = time.monotonic() + self.settings.ready_timeout
-        where = self.settings.ready_url or f"port {self.settings.port}"
+        where = without_credentials(self.settings.ready_url or "") or f"port {self.settings.port}"
         with httpx.Client(timeout=5.0, follow_redirects=False) as client:
             while True:
                 leave_if_stopping()

@@ -128,7 +128,7 @@ class Verifier:
                 extra["timeout_scale"] = timeout_scale
             if on_progress is not None:
                 extra["on_progress"] = on_progress
-            check_results = await self.runner.run(observation.url, pairs, **extra)
+            check_results = await self.runner.run(observation.address, pairs, **extra)
             for criterion, outcome in zip(asserted, check_results):
                 results.append(
                     CriterionResult(

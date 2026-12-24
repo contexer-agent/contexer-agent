@@ -18,6 +18,7 @@ from rich.padding import Padding
 from rich.table import Table
 
 from contexer import __version__
+from contexer.addresses import without_credentials
 from contexer.cli import term
 from contexer.cli.term import escape
 from contexer.github.api import github_token
@@ -365,11 +366,11 @@ def _sign_in_finding(project: Path, auth: AuthSettings) -> Finding:
         return Finding(
             "Sign-in",
             "warn",
-            f"[auth] signs in at {auth.url} with credentials written in contexer.toml",
+            f"[auth] signs in at {without_credentials(auth.url)} with credentials written in contexer.toml",
             'Use a test account and reference it as value = "${CONTEXER_TEST_PASSWORD}"',
         )
     using = f" with {', '.join(secrets)}" if secrets else ""
-    return Finding("Sign-in", "ok", f"[auth] signs in at {auth.url}{using}")
+    return Finding("Sign-in", "ok", f"[auth] signs in at {without_credentials(auth.url)}{using}")
 
 
 def _agent_findings(project: Path, settings: ProjectConfig) -> list[Finding]:
@@ -460,7 +461,7 @@ def _model_findings(provider: str, model: str) -> list[Finding]:
         try:
             listed = ask_provider(choice)
             if listed is not None:
-                reached.append(Finding("Provider", "ok", f"{choice.spec.label} answers at {choice.base_url}"))
+                reached.append(Finding("Provider", "ok", f"{choice.spec.label} answers at {without_credentials(choice.base_url)}"))
         except discovery.DiscoveryError as exc:
             listed = []  # it was asked once: the record below does not ask again
             cannot = isinstance(exc, discovery.ProviderUnreachable) or "rejected the key" in str(exc)

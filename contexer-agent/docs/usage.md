@@ -433,6 +433,14 @@ to the best attempt (or to how it was), and the unfinished work is kept:
 `contexer restore <run> --stopped` brings it back, `--attempt N` any attempt,
 and `--undo` reverses a restore.
 
+Files that hold secrets (`.env`, `.npmrc`, a key) are in no snapshot. A run
+copies them outside the project before its first coding turn. One the agent
+deleted is put back. One that changed is left as it is, because the change may
+be yours, and the run prints `contexer restore <run> --secrets`: it puts back
+only those files, keeps what was there and prints the command that goes back.
+Every other restore leaves them alone. No restore runs while a run or
+`contexer runs prune` works in the project.
+
 `contexer run --resume <run>` continues it. Everything that finished is kept:
 the approved checks, every attempt with its snapshot and verdict, what was
 spent. A coding turn that was cut off is continued too, not started from
@@ -992,10 +1000,12 @@ name: Acceptance gate
 on: [pull_request]
 permissions:
   contents: read
-  statuses: write
 jobs:
-  gate:
+  gate:                                        # runs the app; its token can only read
     runs-on: ubuntu-latest
+    outputs:
+      outcome: ${{ steps.contexer.outputs.outcome }}
+      description: ${{ steps.contexer.outputs.description }}
     env:                                       # only if contexer.toml has [auth]
       CONTEXER_TEST_EMAIL: ${{ secrets.CONTEXER_TEST_EMAIL }}
       CONTEXER_TEST_PASSWORD: ${{ secrets.CONTEXER_TEST_PASSWORD }}
@@ -1004,11 +1014,25 @@ jobs:
       - uses: actions/setup-node@v7.0.0        # if your app needs Node
         with: { node-version: "22" }
       - uses: contexer-agent/contexer-agent@v0.11.0
+        id: contexer
         with:
           working-directory: .
+          post-status: "false"
+  status:                                      # posts the status; runs nothing of the project
+    needs: gate
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      statuses: write
+    steps:
+      - uses: contexer-agent/contexer-agent/status@v0.11.0
+        with:
+          result: ${{ needs.gate.result }}
+          outcome: ${{ needs.gate.outputs.outcome }}
+          description: ${{ needs.gate.outputs.description }}
 ```
 
-The action does four things:
+The workflow does four things:
 
 1. Replays every approved contract against the PR's code.
 2. Posts a `contexer/acceptance` commit status that links to the evidence.
@@ -1025,6 +1049,45 @@ In CI a check that fails and then passes on its second replay does not pass
 the gate: the job fails and names the check. To let such a check pass, put
 `flaky = "pass"` under `[gate]` in `contexer.toml`
 ([Flaky checks](#flaky-checks)).
+
+### Why two jobs, and what they do not stop
+
+The gate runs the pull request's own code. Code that runs in a job can get at
+that job's token, and with `statuses: write` it could post a passing
+`contexer/acceptance` itself, on any commit. So the job that runs the app can
+only read, and a second job posts the status. If the gate crashes, is
+cancelled or never starts, the second job posts an error.
+
+- Use GitHub-hosted runners, or self-hosted ones that are thrown away after
+  each job. On a machine that is kept, what the app left there meets the
+  second job.
+- The first job's token still reads the whole repository, other branches
+  included, and the app can reach it. Give that job no more permissions, and
+  not `id-token: write`: every step of the job could then ask for an identity
+  token.
+- Do not put `continue-on-error` on the gate: its job would end green with
+  the checks refuted.
+
+A workflow with one job (`statuses: write` on the job, `post-status` left
+"true") still works. The replay no longer holds the token there, and a later
+step posts the status, but a process the app leaves running, or a file it
+changed (the Python interpreter, the script that posts), can still reach a
+token of that job. When a step before the action fails, such as an install,
+nothing is posted, and an older status on that commit stays. An existing
+workflow does not become two jobs by itself: copy the two jobs above, or move
+the file away and run `contexer init --ci` again.
+
+`contexer replay --github` or `contexer verify --github` in a workflow of your
+own still puts the token beside the app. Leave out `--github` and the token,
+and post from a second job with the `status` action: its `outcome` is
+`decision.outcome` of the `--json` output, its `result` the first job's
+`needs.<job>.result`.
+
+Neither form makes the verdict safe from code written to deceive it: the app
+and Contexer run on the same machine, so such code can falsify the result the
+second job posts for its own commit. Someone who can push a branch can also
+edit the workflow. The gate finds behaviour that broke; it does not replace
+reading a change from someone you do not trust.
 
 ### A pull request that changes what defines done
 

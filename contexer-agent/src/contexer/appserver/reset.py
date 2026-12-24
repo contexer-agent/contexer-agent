@@ -18,6 +18,7 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from urllib.parse import urlparse
 
+from contexer.addresses import without_credentials_in
 from contexer.appserver.detect import shell_argv
 from contexer.checkpoint.shadow import ignored_by_git, left_out
 from contexer.procutil import ProcessTree, child_env, run_tree
@@ -157,6 +158,7 @@ def run_reset(
     that goes on after its limit changes the app's data under the checks that follow. ``started`` is given
     the tree, so a run that is stopped while it waits here can end the command.
     """
+    shown = without_credentials_in(command)  # `{url}` in it is the app's address as it was given
     try:
         proc = run_tree(
             shell_argv(command),
@@ -166,12 +168,12 @@ def run_reset(
             started=started,
         )
     except subprocess.TimeoutExpired:
-        return f"`{command}` did not finish within {timeout:.0f}s"
+        return f"`{shown}` did not finish within {timeout:.0f}s"
     except OSError as exc:
-        return f"`{command}` could not start: {exc}"
+        return f"`{shown}` could not start: {without_credentials_in(str(exc))}"
     if proc.returncode != 0:
-        said = _first_lines(proc.stdout.decode("utf-8", errors="replace"))
-        return f"`{command}` exited with code {proc.returncode}" + (f": {said}" if said else "")
+        said = _first_lines(without_credentials_in(proc.stdout.decode("utf-8", errors="replace")))
+        return f"`{shown}` exited with code {proc.returncode}" + (f": {said}" if said else "")
     return None
 
 

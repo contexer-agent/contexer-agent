@@ -704,7 +704,11 @@ use), and `result`.
 `appserver/app.py: open_app` is a context manager that yields a `RunningApp`
 (`url`, `kind`, `repo_context`, `log_tail`, `command`, `server`):
 
-1. `--url` → `external`: used as is.
+1. `--url` → `external`: used as is. A user name and password in it
+   (`https://name:password@host`) sign the browser in and are shown nowhere:
+   `RunningApp.url` is what is opened, `RunningApp.shown_url` what is printed,
+   kept or sent (`addresses.py`). An address no browser would read the same
+   way, such as one with a `/` typed as it is in the password, is refused.
 2. A static site without `[app] start` → `static`: `workflow/app_server.py`,
    a threaded HTTP server on `127.0.0.1`, OS-assigned port,
    `Cache-Control: no-store`. A static site has an `index.html` and no
@@ -739,7 +743,8 @@ always stopped on exit.
   and `CI=1`.
 - The install, the server and the reset command get `procutil.child_env`:
   the person's environment without a hosting agent session's variables,
-  without repository tokens, without `LANGFUSE_*`, and without the keys and
+  without repository tokens, without the Actions runner's files
+  (`RUNNER_FILES`), without `LANGFUSE_*`, and without the keys and
   choices `contexer setup` saved (those are Contexer's). A variable that is
   exported, or set in the project's `.env`, still reaches them, model keys
   and `[auth]` credentials included. `[app] env` is applied last.
@@ -2245,8 +2250,48 @@ changed nothing (`go_on_after`), while a repair round is left.
   `core.longpaths=true`, `gc.auto=0`. `info/exclude`: `/.contexer/`,
   `node_modules/`, `.next/`, `.nuxt/`, `.svelte-kit/`, `.turbo/`, `.vercel/`,
   `.cache/`, `dist/`, `coverage/`, `.venv/`, `venv/`, `__pycache__/`, `*.log`.
-  The project's own `.gitignore` files apply too, so `.env` is never
-  snapshotted or restored.
+  The project's own `.gitignore` files apply too.
+- A file that holds secrets by name (`secretfiles.py: is_secret_file`) is
+  never snapshotted, diffed or restored, whether or not git ignores it. That
+  is decided for each path before `git add` (`_stage`), not by a pattern: a
+  `!.env.production` in a `.gitignore` would win over one. A turn that
+  changed one is named (`checkpoint/outside.py`) and the pull request is a
+  draft. A snapshot from before this rule may hold one: every diff and
+  restore reads it without those files (`_without_secrets`), and
+  `contexer restore RUN --attempt N` names those missing on disk and writes
+  them back with `--secrets`, never over a file that is there.
+- Because no snapshot can bring a secret file back, the run copies each one
+  before its first coding turn (`checkpoint/kept.py`, `graph/kept_secrets.py`)
+  to `~/.contexer/kept/<project hash>/<run id>/`: outside the project, which
+  a workflow uploads from, and in no git store. That copy is made once and
+  never changed. After each coding turn, before the checks, and when the run
+  ends, stops or is resumed, a file that is missing is put back. After a turn
+  it still counts as a change no snapshot holds, named and a draft: an app at
+  `--url` that reloaded during the turn may run on without the file, and the
+  checks then pass on that. An app that Contexer started is started again
+  with it (`RunningApp.files_changed`). No file is written over: a changed
+  one may hold what the person typed since, so it is left and named with
+  `contexer restore RUN --secrets`. A file made during the run is left and
+  named. The put-back runs on the event loop's thread, so nothing still writes
+  when a Ctrl+C ends the run.
+- Only `restore --secrets` writes over a secret file. It first keeps what is
+  there under the next number, no number is used twice, and it prints the
+  command that goes back, `--secrets --kept N`. A file that changes between
+  the two is left. Every other restore, `--undo` too, leaves these files
+  alone. Every restore holds the run lock: a run writes the same files, and
+  prune deletes what a restore keeps.
+- A file that cannot be copied (a full disk, over 20 MB, `CONTEXER_HOME`
+  inside the project, where a copy would be in the diff) is named before the
+  first turn, and at the end when it changed; no command is named for it. For
+  a link the bytes behind it are copied and a change there is named, but the
+  file behind it is never written: it can be outside the project. Where a copy
+  is, a path in the home folder and a digest of the secret, is printed only by
+  `restore --secrets` and `runs prune`, never in what a run says: that reaches
+  the pull request. The copy is deleted as the last act of the run when every
+  file is as it was, and with the run by `runs prune`. The agent's code runs as the same person and
+  can write there: a path that is no secret file inside the project is not
+  written, nor one that a link or junction leads out of it, and a copy whose
+  bytes do not have the SHA-256 it is named for is not used.
 - The work tree is the project folder, so the snapshot repository reads only
   the ignore files inside it. At each snapshot the person's own repository,
   when the project is in one, is asked what it ignores in the project folder
@@ -2299,7 +2344,14 @@ grow until a person prunes.
   stay. A symlink or a Windows junction is never entered and is left where it
   is, also when it is named like a run; a `runs` folder or a `.contexer` that
   is itself a link is refused. Other folders and files are left and named.
-  Nothing outside `runs/` and `shadow.git` is opened for writing.
+  Outside `runs/` and `shadow.git`, only the run's record and its copy of
+  secret files in the per-user folder are removed. So is a copy whose run
+  folder is gone, also when there are no runs. The copy of another project
+  that is not where it was is named with its folder and never deleted: the
+  project may be renamed or on a disk that is not connected. Every
+  version of a secret file that is not what the project holds now, in a copy
+  or in a snapshot an earlier version made, is named before the question, with
+  the command that writes it back.
 - **Unfinished runs are kept.** A run older than the newest N stays when it
   has `stopped.ref`, when its `run.json` ends in `cancelled` or
   `internal_error`, or when it has a checkpoint and no `run.json` (killed):
@@ -2410,7 +2462,8 @@ session, the blocks in a row (the stop goes through after `--max-blocks`,
 else `[hook] max_blocks` in `contexer.toml`, else three, with a message to
 the person; a `contexer.toml` that cannot be used leaves three, and the
 replay says what is wrong with the file), and a fingerprint of the
-project's files (the snapshot repository's tree id) and approved contracts,
+project's files (the snapshot repository's tree id, and the size and time of
+the secret files it leaves out) and approved contracts,
 so nothing is replayed when nothing changed since a pass. It always exits
 0, and an exception inside Contexer lets the stop through. Claude Code and
 Codex parse the hook's whole output as one object when it ends, so the hook
@@ -3020,7 +3073,12 @@ What it replaces is exactly this, and nothing else:
    `${NAME}` whose name does (`browser/tools.py: credential_secrets`). They
    are named for the agents of `contexer run` (`graph/context.py:
    RunContext.secrets`), of `contexer test` and of `contexer issue draft`,
-   for check drafting without tools and for the server log. The benchmark
+   for check drafting without tools and for the server log. With a password
+   in `--url`, or a token alone (`https://TOKEN@host`): that secret, as typed
+   and decoded, and what a Basic `Authorization` header holds of it
+   (`addresses.py: credential_values`), in the agents' prompts and in every
+   check result; one under six characters or the same as the user name is
+   masked only in its address and that header. The benchmark
    (`bench/`) names them for its Tester only. The email or user name of the
    test account is never masked: an agent may need to see it;
 2. the exact values of the provider keys Contexer knows by variable name
@@ -3194,8 +3252,9 @@ flowchart LR
   `RunningApp.files_changed`: a turn whose snapshot differs, or that changed what no
   snapshot holds (`_outside_changes`, that turn's list and not the run's), every way
   back to an earlier attempt (`_go_back`), files a review's command wrote and that were
-  put back (`_back_to`), and an answer to a question, since the person may have changed
-  anything meanwhile. A start that did not work sets it as well, whoever asked for it: a
+  put back (`_back_to`), a secret file that was gone and was put back
+  (`graph/kept_secrets.py: _put`), and an answer to a question, since the person may have
+  changed anything meanwhile. A start that did not work sets it as well, whoever asked for it: a
   process that runs and answers nothing looks alive, and an attempt whose turn changed no
   file was judged on it. Only a restart that worked clears it. The next
   `_start_app`, before an attempt's replay or before the last look at the checks that
@@ -3367,7 +3426,7 @@ wants (`tests/test_guardrails.py`). The plan is in
 | --- | --- |
 | Report a bug that is not there | `browser/freeze.py`: a finding that does not reproduce on replay is never shown. `crew/challenger.py`: a second look at each confirmed bug can set it aside as the tester's doing (the steps skipped a condition the intent states, or the app said why it refused); it can only remove, needs a reason, and what it removes is listed with that reason |
 | Spend without limit | `crew/budget.py`: one `Budget` per run, shared by every agent, checked before each model call (`[limits] tokens`, `--max-tokens`, default 1,500,000). At most 25 tool calls run from one reply, and the same call four times in a row is refused |
-| A replayed check leaves the app | `verification/runner.py`: a `goto` to another site is refused, and so is an address with a backslash, a control character, a user name or `${NAME}` in it (a browser and Python do not read every address alike). A check stops at the first step after the page has left the app's origin; the `[auth]` sign-in may pass through another site. `[auth]` cannot name a repository token, a model key or a tracing key |
+| A replayed check leaves the app | `verification/runner.py`: a `goto` to another site is refused, and so is an address with a backslash, a control character, a user name of its own or `${NAME}` in it (a browser and Python do not read every address alike). A check stops at the first step after the page has left the app's origin; the `[auth]` sign-in may pass through another site. `[auth]` cannot name a repository token, a model key or a tracing key |
 | Leave the app and act elsewhere | `browser/tools.py`: `goto` to another origin is refused; an action that leaves the origin is undone, not recorded, and marks the recording unreliable; pop-ups are closed |
 | Click and type on a live site | `cli/live_site.py`: `test`, `verify GOAL`, `contract draft`, `run GOAL` with no crew model, `run --yes` and a replay of a contract that is not approved as it is now need `--allow-remote` for a `--url` that is not this machine or a private network (`docs/usage.md` lists what counts). A replay of approved contracts there goes on and says that its steps are real. The Checker's one check is replayed on the address the run was given, with no further question |
 | Change the project | No agent has a write tool (the table below, enforced by a test); a full run leaves every file outside `.contexer/` unchanged |
@@ -3557,6 +3616,21 @@ rev-parse HEAD`): `pass`→`success`, `fail` and `needs_action`→`failure`
 the workflow run. In Actions it also writes a per-check markdown table to
 `$GITHUB_STEP_SUMMARY`.
 
+The gate action does not use `--github`: the token would be in the environment
+of the process that starts the app. It posts with `status/post.py` after the
+replay (§17, §19). Only outcome `pass` of a step or job the runner reports as
+`success` becomes `success`; an empty or unknown outcome, a crash, a
+cancelled or a skipped replay is posted as `error`. In a workflow with one job
+that holds from the action's first step on: when an earlier step of the job
+fails, the action never starts and nothing is posted. Server errors, 429 and
+connection errors are tried three times. When GitHub refuses the
+status (a pull request from a fork has a read-only token) a pass is a warning
+and anything else also fails the step.
+
+`replay --github` and `verify --github` keep the token in the process that
+starts the app. They are for a machine or a project you trust; in a workflow
+of your own, leave the flag out and post with the status action.
+
 ### REST client and token (`github/api.py`)
 
 `GitHubClient` (httpx, API version 2022-11-28): issues, issue comments (paged,
@@ -3614,7 +3688,10 @@ tampered or cancelled, and only when files changed:
    created during the run is not in that list and is committed; one that
    an earlier turn of a resumed run made is in it, and is known as the
    run's by `RunOutcome.created_files` (what the first snapshot did not
-   hold, `ShadowRepo.created_paths`). The
+   hold, `ShadowRepo.created_paths`). A file that holds secrets by name is
+   in no snapshot, so it is not in the commit; one the agent staged itself is
+   taken out of the index and named (`_unstage_secret_files`), and one it
+   committed itself stops the push (`crew/reviewer.py: prescan`). The
    untracked files that remain and that the commit is beside or names
    (`left_behind.py`: the folder of a committed file, a quoted path or a
    Python import on an added line) are named in the note and in the pull
@@ -4179,6 +4256,7 @@ processes and nothing else, and a name `[auth]` uses is read from there by the s
 | A contract is swapped after it was approved | `finalize` runs the tamper guard once more, and a change it finds ends the run `tampered`; `RunOutcome.approved_hash` is what the run approved and `hand_off` refuses a contract that differs |
 | A stopped run's folder is rewritten before `--resume` | The run folder is in the project, so the contract, its approval, the checkpoint and `run.json` can all be rewritten while a run is stopped. Each run keeps the hashes a person approved and the digest of the files that define done in `~/.contexer/runs/<project hash>/<run id>.json` (`contract/runrecord.py`); a resume whose project copies disagree with it is refused, naming the contract, and so is one with no record (a run started by an earlier version). `--resume --pr` shows the checks and asks for them to be approved again. A finished run is never resumed, so a `run.json` is never handed off as written. Defence in depth: the agent's code runs as the same user and could write that folder too |
 | A secret is pushed | `hand_off` scans the whole staged change (`git diff --cached`), not the run's cut diff; a hit is committed locally and not pushed |
+| The app posts its own passing status | The app a pull request brings runs as the same user as Contexer, and on Linux can read the environment of the process that started it (`/proc/<pid>/environ`), though its own holds no token. Up to 0.11.0 that process held a token with `statuses: write`. In the workflow `contexer init --ci` writes, the job that runs the app has `contents: read` only; a second job with `statuses: write` checks out nothing, installs nothing and posts what the first said (`status/action.yml`, `status/post.py`). In a workflow with one job the replay step has no token (the three names Contexer reads are set empty, so one set for the whole job is not inherited) and a later step posts, after what the app wrote to `GITHUB_ENV`, `GITHUB_PATH` and `GITHUB_OUTPUT` is dropped. That is less than two jobs: the checkout stores the job's token unless `persist-credentials: false`, a process the app leaves running can read the later step's environment, a file it changed (the Python interpreter, `post.py`) runs in that step, and with `sudo`, which GitHub's own runners allow, it can read the runner's memory. Two jobs are apart only on separate machines: GitHub-hosted or ephemeral runners, not a self-hosted one that keeps its processes and files between jobs. The read token stays within the app's reach and reads the whole repository, other branches included. A job with `id-token: write` gives every step a way to ask for an identity token (`ACTIONS_ID_TOKEN_REQUEST_TOKEN`), which the action does not take away: do not give that permission to the job that runs the app. The `outcome` output is `error` when it would say pass and the replay step did not succeed, so an app that writes `outcome=pass` and ends the step's shell gains nothing from a `continue-on-error`. Not covered by either: the verdict is made on the machine the app ran on, so code written to deceive the gate can change Contexer or its result there and have a pass posted for its own commit. Two jobs keep the token away (no status on another commit or under another name), not the verdict honest. Someone who can push a branch can also change the workflow file. The gate finds broken behaviour; it does not replace reading a change from someone you do not trust |
 | A required check passes on "neutral" | Contexer never reports neutral; undecided is `failure` |
 | Ctrl+C leaves an agent running | The agent's tree is killed (or its OpenCode session aborted) and the project restored |
 | A commit or pull request carries a secret | Before a run, `riskscan.py` warns about an environment file (`.env`, `.env.*`, `.dev.vars`) that git does not ignore or that is committed, and about a secret in a committed file; `contexer doctor` shows the same. After a run, the review's scan finds a secret the change added and keeps the pull request a draft. Both report and neither prints the value |
@@ -4285,14 +4363,23 @@ Results and method: [bench/RESULTS.md](../bench/RESULTS.md).
 | Workflow | Triggers | Does |
 | --- | --- | --- |
 | `ci.yml` | push to main and `feat/**`, pull requests | Python 3.12 + Node 22, `pip install -e ".[dev]"`, Chromium (apt only if it will not start). Two jobs in parallel, each with its own time limit: `Tests` (ruff, pyright, the test suite without the live OpenCode test) and `Seeded-bug benchmark` (`contexer bench --repeats 2`). They were one job until the tests alone took 18 minutes and the job was cancelled at its 30-minute limit with nothing failing. The tests run on one worker process per core (`pytest -n auto`, pytest-xdist): 12 minutes for the Ubuntu job on 2026-11-26, where one process took 33 |
-| `acceptance-gate.yml` | the same | Runs the root action on `contexer-agent/bench/fixtures/todo/app`: Contexer gating its own fixture |
+| `acceptance-gate.yml` | the same | Runs the root action on `contexer-agent/bench/fixtures/todo/app`: Contexer gating its own fixture. A second job posts the status with `./status`, from the pull request's own copy of it |
 | `release.yml` | push to main and `v*` tags (path-filtered), manual | Build: tag matches version, `python -m build`, `twine check --strict`, install the wheel in a fresh venv and run it. Release gates (tags, and manual runs): `contexer bench --repeats 2` on the commit, then `python -m contexer.bench.gates`, which fails unless every seeded bug was caught, no clean run failed and the latest CI run a push started on the commit passed. Publish (tags only, needs the gates): PyPI trusted publishing in the `pypi` environment. Release (tags only, after publish): a GitHub release with the benchmark report and the gate summary attached. The gates that need a model key are a person's step (`bench/README.md`) |
 
 **Acceptance-gate action** (`action.yml`): inputs `working-directory`, `url`,
 `post-status`, `github-token`, `python-version`; installs Contexer from the
-action's own checkout, caches Chromium by Playwright version, runs `contexer
-replay --dir . --json [--url] [--github]`, exposes `outcome`, uploads
-`.contexer/runs/` as `contexer-report`.
+action's own checkout, caches Chromium by processor and Playwright version (saved
+right after the install, before the app runs), runs `contexer
+replay --dir . --json [--url]` with no token, exposes `outcome` and
+`description` (`github/status.py: action_output`), posts the commit status in
+a step of its own unless `post-status` is "false", uploads `.contexer/runs/`
+as `contexer-report`.
+
+**Gate status action** (`status/action.yml`): inputs `result` (the gate job's
+`needs.<job>.result`), `outcome`, `description`, `github-token`; runs
+`status/post.py`, which needs only the runner's `python3`. `contexer init
+--ci` writes a workflow with one job for each action; the second always runs.
+A workflow written before the split keeps working as one job.
 
 **Issue action** (`issue/action.yml`): inputs `agent`, `model`,
 `working-directory`, `label`, `github-token`, `python-version`,

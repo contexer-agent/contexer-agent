@@ -33,6 +33,7 @@ import typer
 from rich.console import Console
 
 from contexer import __version__
+from contexer.addresses import credential_values, without_credentials, without_credentials_in
 from contexer.appserver import AppStartError, RunningApp, open_app
 from contexer.appserver.reset import starting_data
 from contexer.browser.freeze import Confirmed, ReplayReport, draft_contract, freeze, replay_findings, write_unconfirmed
@@ -222,7 +223,7 @@ def test(
         term.note(
             console,
             "warn",
-            f"{escape(url)} is not on this machine or a private network. The tester clicks, types and submits "
+            f"{escape(without_credentials(url))} is not on this machine or a private network. The tester clicks, types and submits "
             "for real, so it can change or delete data there. Point it at a local or staging copy, or add "
             "--allow-remote if this is one you may test freely.",
         )
@@ -394,8 +395,8 @@ async def run_test(
     try:
         with open_app(project, url, log_path=run.server_log, on_status=status) as app:
             on_app_started(app)
-            result.app_url = app.url
-            term.fields(console, [("App", f"{escape(app.url)} [dim]({app.kind})[/]")])
+            result.app_url = app.shown_url
+            term.fields(console, [("App", f"{escape(app.shown_url)} [dim]({app.kind})[/]")])
             # A route that cannot be used: nothing is opened without it, or the request would go to the live service.
             state = await session.signed_in_state(app) if session.routes_error is None else None
             if session.routes_error is not None:
@@ -436,6 +437,7 @@ class _Job:
         self.scale = DEV_SERVER_TIMEOUT_SCALE if app.kind == "dev" else 1.0
         self.reset = session.reset_before_each(app)
         self.credentials = credential_secrets(session.auth.as_check()) if session.auth is not None else []
+        self.credentials += credential_values(app.url)
         self.intents = IntentStore(project)
         self.contracts = ContractStore(project)
         # What [agents.<name>] gives an agent: its own model (built when first needed) and its step cap.
@@ -514,7 +516,7 @@ class _Job:
         except Exception as exc:
             from contexer.observer.browser import browser_problem
 
-            result.error = browser_problem(str(exc)) or f"The app could not be opened in Chromium: {str(exc).splitlines()[0]}"
+            result.error = browser_problem(str(exc)) or f"The app could not be opened in Chromium: {without_credentials_in(str(exc)).splitlines()[0]}"
             return
         try:
             if mode == "explore":

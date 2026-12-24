@@ -50,6 +50,7 @@ from typing import Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
+from contexer.addresses import without_credentials
 from contexer.observer.network import DEFAULT_NETWORK_ERRORS, NetworkErrors
 from contexer.verification.checks import (
     _LOCATOR_KEY_ALIASES,
@@ -904,6 +905,8 @@ def _problems(exc: ValidationError) -> str:
         why = why[0].lower() + why[1:] if why else "is not valid"
         given = error.get("input")
         quotable = isinstance(given, (str, int, float, bool)) and len(str(given)) <= 60 and where[:1] != ["auth"]
+        if isinstance(given, str) and "://" in given:
+            given = without_credentials(given)
         said.append(f"{name}: {why}" + (f" (it is {given!r})" if quotable else ""))
     more = len(exc.errors()) - len(said)
     return "; ".join(said) + (f"; and {more} more" if more > 0 else "")

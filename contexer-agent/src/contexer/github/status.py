@@ -121,6 +121,19 @@ def status_description(decision: GateDecision) -> str:
     return text if len(text) <= 140 else text[:137] + "..."
 
 
+def action_output(result_json: str) -> str:
+    """``result_json`` as the gate action's step outputs: the outcome, and one line that says why.
+
+    The action posts the status in a later step or job, which gets these two and not the file. One line each,
+    whatever a reason holds: a line break in it would add an output of its own.
+    """
+    try:
+        decision = GateDecision.model_validate(json.loads(result_json)["decision"])
+    except (ValueError, KeyError, TypeError):
+        return "outcome=error\n"
+    return f"outcome={decision.outcome}\ndescription={' '.join(status_description(decision).split())}\n"
+
+
 def step_summary(result: RunResult) -> str:
     """Markdown for ``$GITHUB_STEP_SUMMARY``."""
     d = result.decision

@@ -13,6 +13,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from contexer.addresses import without_credentials
 from contexer.cli import term
 from contexer.cli.term import escape
 from contexer.config.user import (
@@ -100,7 +101,7 @@ def setup(
     else:
         # A local server needs no key, but it must be running: asked now, not after a model is chosen for it.
         _check_key(console, spec, None, url, ask=not yes)
-        console.print(f"[green]✓[/] {escape(spec.label)} answered at {escape(url)}")
+        console.print(f"[green]✓[/] {escape(spec.label)} answered at {escape(without_credentials(url))}")
     # A key the provider accepted is kept from here on, so a model that fails does not cost typing it again.
     keep_key = bool(pasted and api_key)
     if keep_key:
@@ -550,7 +551,7 @@ def _show(console: Console) -> None:
     else:
         console.print(f"  drafting  {escape(settings.provider)} · {escape(settings.model or 'default model')}")
         if settings.base_url:
-            console.print(f"  endpoint  {escape(settings.base_url)}")
+            console.print(f"  endpoint  {escape(without_credentials(settings.base_url))}")
         console.print(f"  building  {escape(settings.agent or 'not chosen')}{f' · {escape(settings.agent_model)}' if settings.agent_model else ''}")
     try:
         for name, value in load_credentials(strict=True).items():

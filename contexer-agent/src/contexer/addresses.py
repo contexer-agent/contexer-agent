@@ -1,0 +1,104 @@
+"""An address without the user name and password in it (``https://name:password@host``).
+
+A site behind HTTP Basic sign-in is given to Contexer that way (``--url``), and only what opens a page or
+sends a request needs the address as it is. Whatever is printed, kept in a run folder, put in a prompt or
+sent takes it from here: :func:`without_credentials` for one address, :func:`without_credentials_in` for a text
+that may quote some, such as a browser's error or a page. ``llm/base.py: sanitize_sensitive_text`` calls the
+second, so every text the ``Masker`` and ``clean_error`` pass is covered.
+
+It lives here, at the bottom of the package, because every group shows addresses. It imports nothing of it.
+"""
+
+from __future__ import annotations
+
+import base64
+import re
+from typing import Annotated
+from urllib.parse import unquote, urlsplit
+
+from pydantic import AfterValidator
+
+# What stands before the user name: a scheme and two slashes (a browser takes a backslash for one), or a web scheme
+# with fewer, which a browser opens all the same.
+_HEAD = re.compile(r"\s*(?:(?:[a-z][a-z0-9+.-]*:)?[/\\]{2,}|(?:https?|wss?|ftps?):[/\\]?)", re.IGNORECASE)
+# A host, and a port when there is one. Anything else in its place is the start of a user name and password.
+_HOST = re.compile(r"(?:\[[0-9a-f:.]+(?:%[\w.~%-]+)?\]|[^\s:@\[\]\\]+)(?::\d*)?", re.IGNORECASE)
+# In a text: up to the last `@` before the host ends. Only web addresses: the user of `ssh://git@host` is no secret.
+_IN_TEXT = re.compile(r"""((?:https?|wss?):(?:\\?/){2})[^\s/?#"<>`]*@""", re.IGNORECASE)
+# The same inside another address (`/login?next=https%3A%2F%2Fname%3Apassword%40host`), encoded once or more often.
+_ENCODED_IN_TEXT = re.compile(
+    r"""((?:https?|wss?)(?::|%(?:25)*3a)%(?P<deep>(?:25)*)2f%(?P=deep)2f)"""
+    r"""(?:(?!%(?P=deep)(?:2f|3f|23|26))[^\s/?#&"<>`])*(?:@|%(?P=deep)40)""",
+    re.IGNORECASE,
+)
+
+_SHORTEST_SECRET = 6
+
+
+def without_credentials(address: str) -> str:
+    """``address`` without its user name and password; the same text when it has none.
+
+    It never raises, because what is refused as no address is shown too. A ``/``, ``?`` or ``#`` typed as it is in a
+    password ends the host for every parser: what is left before it is then no host and port, and all up to the
+    last ``@`` goes. The limit: a password that begins with digits and then has one (``name:12/3@host``) reads as
+    a port and a path, to this code and to a browser.
+    """
+    found = _HEAD.match(address)
+    head = found.group() if found else ""
+    rest = address[len(head) :]
+    if not head and rest[:1] in ("/", "?", "#", "."):  # a path of the app
+        return address
+    while "@" in rest:
+        authority = re.split(r"[/?#]", rest, maxsplit=1)[0]
+        if "@" in authority:
+            rest = rest[authority.rindex("@") + 1 :]
+        elif _HOST.fullmatch(authority):
+            break
+        else:
+            rest = rest[rest.rindex("@") + 1 :]
+    return head + rest
+
+
+def has_credentials(address: str) -> bool:
+    """Whether ``address`` has a user name or a password in it."""
+    return without_credentials(address) != address
+
+
+def with_credentials_of(address: str, given: str) -> str:
+    """``address`` with the user name and password of ``given``, to open another page of the same site.
+
+    A browser says where it is without them, and a page asked for so is refused. The caller has seen that both
+    addresses are one site: they are sent to no other.
+    """
+    user, at, _ = urlsplit(given).netloc.rpartition("@")
+    parts = urlsplit(address)
+    return parts._replace(netloc=user + at + parts.netloc.rpartition("@")[2]).geturl()
+
+
+def credential_values(address: str) -> list[str]:
+    """What a mask has to know of ``address``: its secret as typed and decoded, and what an ``Authorization`` header holds.
+
+    A page or a server's log can show either without the address around it. The secret is the password, or the
+    user name when there is none (``https://TOKEN@host``). One that is the user name of its password or has under
+    six characters is left out: masked, ``admin`` would be gone from every sentence about an admin page.
+    """
+    if not has_credentials(address):
+        return []
+    head = _HEAD.match(address)
+    rest = address[head.end() if head else 0 :]
+    typed = rest[: len(rest) - len(without_credentials(rest))].removesuffix("@")
+    user, _, password = typed.partition(":")
+    secret, known = (password, (user, unquote(user))) if password else (user, ())
+    if not secret:
+        return []
+    pair = base64.b64encode(f"{unquote(user)}:{unquote(password)}".encode()).decode()
+    return [*(s for s in dict.fromkeys((secret, unquote(secret))) if len(s) >= _SHORTEST_SECRET and s not in known), pair]
+
+
+def without_credentials_in(text: str) -> str:
+    """``text`` with every web address in it as :func:`without_credentials` gives it, encoded ones too."""
+    return _ENCODED_IN_TEXT.sub(r"\1", _IN_TEXT.sub(r"\1", text)) if text else text
+
+
+# A field of a result that is written to a file: an address, kept without its user name and password.
+ShownAddress = Annotated[str, AfterValidator(without_credentials)]

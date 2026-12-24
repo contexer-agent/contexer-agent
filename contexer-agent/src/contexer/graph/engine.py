@@ -39,6 +39,7 @@ from contexer.graph.build import CHECKPOINT_FILE, build_graph, step_limit
 from contexer.graph.context import STOPPED_FILE, AskFn, DetailFn, EventFn, RunContext, RunEvent, guard_digest
 from contexer.graph.cut_off import cut_off_turn, take_turn
 from contexer.graph.endings import crashed_outcome, stopped_outcome
+from contexer.graph.kept_secrets import put_back_missing
 from contexer.graph.state import UNSCORED, LoopState
 from contexer.intent.store import IntentStore
 from contexer.verification.checks import masking
@@ -270,6 +271,8 @@ class GraphController:
         if not current:
             return
         found = ctx.shadow.snapshot(f"{ctx.run.run_id}/before-resume", "the files as they were when the run was resumed")
+        # The secret files are in no snapshot: only one that is missing is put back. A changed one may be the person's.
+        put_back_missing(ctx)
         if "guard_snapshot" in next_nodes:
             # The coding agent's turn had returned and only its snapshot was missing. That work is what the
             # next node must see: after an orderly stop it is in the `stopped` snapshot, after a kill it is
