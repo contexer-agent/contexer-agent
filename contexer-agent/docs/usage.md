@@ -297,6 +297,7 @@ contexer init --ci     # detect how the app starts; add the GitHub merge-gate wo
 #    with fewer steps that could not run is kept, and one line says so ("Redrafted once: ...").
 #    "Drafted from: /, /reports" above the checks names the pages it read: the first page,
 #    pages the goal names by path, and pages behind a link whose name is in the goal.
+#    When the checks could not be tried, a line says so and why ("The checks were not tried ...").
 contexer contract draft "Users can add a task and complete it, and the count updates"
 
 # 2. Read the checklist and lock it in. Commit .contexer/contracts/.
@@ -314,6 +315,10 @@ contexer verify --contract <id>
 # 4. Or let a coding agent build or fix it until every check is proven.
 contexer run --contract <id> --agent claude-code
 ```
+
+`--contract` is needed: what stands alone after `verify` or `run` is a goal.
+When it is exactly the id of a contract of the project, both stop with exit
+code 2 and print the command with `--contract`; nothing is drafted.
 
 Or do it all in one step:
 `contexer run "Users can add a task and complete it, and the count updates"`.
@@ -522,7 +527,7 @@ environment (CI secrets) or the project's `.env`. They are never written to
 contracts, and typed secrets and password fields are masked in reports and in
 what the coding agent sees.
 
-Three things real projects ran into:
+What real projects ran into:
 
 - **The app only lets people sign in from one address.** Many do: a list of
   trusted origins, an OAuth callback, a cookie set for one host. Contexer
@@ -536,6 +541,27 @@ Three things real projects ran into:
   ```
 
   A sign-in that fails says where the app was opened and what the page said.
+- **The sign-in fails before checks are drafted.** Checks drafted from the
+  signed-out site name what its pages do not have, so nothing is drafted and
+  no model is called. `contexer contract draft`, `contexer verify "GOAL"` and
+  `contexer issue draft` stop with exit code 3 and `contexer run` with exit
+  code 2, with the reason and where `sign-in.jpg` is. A `${NAME}` that is not
+  set is named, and nothing is opened.
+
+  When the goal is to build or repair the sign-in itself, its steps cannot
+  work yet: take `[auth]` out of `contexer.toml`, draft and build, and put it
+  back once the sign-in works. A goal about a sign-in page that works needs
+  nothing of this.
+- **The first sign-in on a dev server is slow.** The first visit compiles each
+  page and API route. When Contexer started the server, its first try gives
+  the steps up to 60 s between them for their pages to load and show what the
+  step is about, also behind a splash screen. Each `expect` has 20 s as
+  always, and more, until those 60 s are over, while code or a slow answer is
+  on its way. A page without the field is reported within seconds. A refused
+  password takes about 20 s to report, and a sign-in that never answers, or a
+  page that keeps a request open (long polling), can take over a minute.
+  A page that never finishes loading (an endless stream) fails the sign-in
+  after 60 s on a cold server.
 - **When the sign-in fails after a coding turn.** `contexer run` signs in once
   before the first turn; if that fails the run ends there, with nothing built.
   When the same steps fail after a coding turn, the sign-in is tried again
@@ -1015,11 +1041,15 @@ from Contexer's own environment. A second job, which holds the write token
 and runs nothing from the repository, checks the change, pushes it and opens
 the pull request. This two-job workflow has not been run on GitHub yet.
 
-The workflow is not given the `${NAME}` values that `[auth]` types, and `init`
-says so. The job that would need them is the one in which the coding agent and
-the code it writes run, steered by an issue's text, and both could read them.
-Signed-in checks therefore cannot pass in it. Only if the account is a test
-account with nothing to lose, add its names to the `env:` of the `build` job.
+**An app behind a sign-in cannot be built this way yet.** The workflow is not
+given the `${NAME}` values that `[auth]` types, on purpose, and `init` says so:
+the coding agent and the code it writes run in the same job, steered by an
+issue's text, and both could read them. So when `contexer.toml` has an `[auth]`
+that types such values, the draft stops and the comment names the variables
+that are not set. Use `contexer run --issue N` on your own machine, with the
+values in the environment or in `.env`. Only if the account is a test account
+with nothing to lose, add its names to the `env:` of the `build` job.
+
 
 An older workflow with one job still drafts. Its builds stop
 and say why: run `contexer init --issues` again for the two-job workflow, or

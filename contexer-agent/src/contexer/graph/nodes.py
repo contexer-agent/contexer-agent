@@ -1660,11 +1660,11 @@ async def _sign_in_problem(ctx: RunContext) -> str | None:
     if session.sign_in_error is None:
         ctx.signed_in_before = True
         return None
-    return (
+    said = (
         f"Could not sign in with the [auth] flow in contexer.toml: {session.sign_in_error}. Nothing was built and "
-        "nothing was spent on the coding agent. Fix the [auth] steps or the test account, then run again "
-        "(what the browser showed: sign-in.jpg in the run folder)."
+        f"nothing was spent on the coding agent. {session.sign_in_advice}"
     )
+    return said + (" What the browser showed: sign-in.jpg in the run folder." if session.sign_in_screenshot is not None else "")
 
 
 def _judge_sign_in(ctx: RunContext, state: LoopState, result: RunResult, auth: AuthSettings) -> None:
@@ -1706,7 +1706,9 @@ async def _grounding(ctx: RunContext, goal: str = "") -> Grounding:
         return Grounding()
     session = VerificationSession(ctx.project, ctx.run, config=ctx.config())
     try:
-        await session.observe(ctx.app)
+        # The sign-in worked a moment ago (`_sign_in_problem`); one that fails now is said, and nothing is read signed out.
+        session.sign_in_tries = SIGN_IN_TRIES if ctx.signed_in_before else 1
+        await session.observe_to_draft(ctx.app)
     except Exception as exc:  # a page that will not load must not stop the drafting
         ctx.event("app", f"The app could not be read before drafting: {exc}")
         return Grounding()

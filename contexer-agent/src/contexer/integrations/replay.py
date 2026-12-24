@@ -135,6 +135,8 @@ async def replay(project: Path, contracts: list[Contract], runner: CheckRunner, 
 async def probe(session: VerificationSession, app: RunningApp, contracts: list[Contract]) -> AccessReport:
     """The signed-out probe of what the contracts' signed-in pages read. It reports; it never decides."""
     state = await session.signed_in_state(app)
+    if session.sign_in_error is not None:
+        return AccessReport(note="The access probe did not run: the [auth] sign-in failed.")
     if session.auth is None or state is None:
         return AccessReport(
             note="The access probe needs an [auth] sign-in in contexer.toml: it compares what a signed-in account and a visitor are given."

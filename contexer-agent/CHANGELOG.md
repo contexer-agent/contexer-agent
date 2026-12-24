@@ -108,6 +108,30 @@
   out in it is named by its line and, when npm knows it, its setting; no other text of the file is repeated. One
   in a comment, in an address (as its user or password) or in `_auth[]` is found too. The file is still kept from models, uploads
   and diffs by its name.
+- **A sign-in that fails before a draft is said, and nothing is drafted from the signed-out site (#337).**
+  `contract draft` and `verify "GOAL"` drafted from whatever the signed-out app showed and did not mention it.
+  Both now stop before a model is called, with the reason, the path of the screenshot and **exit code 3**. So
+  does `contexer issue draft`, which says it on the issue, and `run "GOAL"` with no crew model, which paid for
+  the draft first (exit code 2, as every run that cannot sign in). For a goal that builds the sign-in itself,
+  the message says to take `[auth]` out of `contexer.toml` until it works.
+- **The first sign-in on a dev server waits for the page to be compiled (#337).** A cold Vite app shows a blank
+  page or a splash after it has loaded, and the first step gave up after 3 s; a Next.js app compiles its sign-in
+  route and the page after it only when the form is sent. The steps of the first try now have up to 60 s between
+  them, and an `expect` of `[auth]` is retried past its 20 s, within those 60 s, while an answer is on its way.
+  The page a step opens is waited for before anything is judged on it. A page without the field is
+  still reported within seconds and a refused password after about 20 s, and the password is typed once.
+- **No credential in the address of a sign-in error (#337).** A sign-in form sent as GET puts what was typed in
+  the address, escaped (`p%40ss+w0rd%21`), and the error named that address. Its query is left out, and masking
+  finds a value written that way, also when it was escaped more than once.
+- **The issue workflow says why it cannot sign in (#337).** It is not given the values `[auth]` types, on purpose;
+  the comment on the issue now says so and names the variables, when checks are drafted and when they are built.
+- **A draft whose checks were not tried says so, and why (#337).** The section "Tried on the app as it is now"
+  was left out without a word when the trial ended in an error.
+- **`contexer verify ID` and `contexer run ID` no longer draft a new contract (#339).** What stands there is a
+  goal, so the id of a saved contract was sent to a model, which drafted checks about something else, saved
+  them as `ID-2` and tested those. Text that is exactly the id of a contract of the project (spaces around it
+  and case aside) now stops with **exit code 2** before anything starts, and names the command that was meant:
+  `contexer verify --contract ID`, with `--dir` when it was given. A goal that only contains an id is still a goal.
 
 ## 0.11.0 — 2026-12-22
 

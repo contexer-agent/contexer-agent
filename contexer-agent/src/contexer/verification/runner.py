@@ -101,6 +101,23 @@ SIGN_IN_EXPECT_SECONDS = 20.0
 # A sign-in that is tried again (gate/session.py: SIGN_IN_TRIES) first waits this long, at most, for the page
 # to go quiet: no request under way, as after a dev server has compiled the page it just restarted for (#286).
 SIGN_IN_QUIET_SECONDS = 10.0
+# Seconds between two looks at a sign-in page a dev server is still compiling (`_first_page`).
+_FIRST_PAGE_POLL = 0.2
+# A page is quiet when no request was under way for this long, as Playwright's "networkidle" counts it.
+_SILENT = 0.5
+# An answer that takes longer than this is one a dev server is compiling, not one of a page that polls.
+_SLOW_ANSWER = 2.0
+# Code or a slow answer that came this lately may still lead to the page the sign-in ends on.
+_STEADY = 5.0
+# Whether a page shows anything yet: a text, or something a person could see or use.
+_SHOWS_SCRIPT = """
+() => {
+  const body = document.body;
+  if (!body) return false;
+  if ((body.innerText || "").trim()) return true;
+  return [...body.querySelectorAll("input,button,select,textarea,img,svg,canvas")].some((el) => el.getClientRects().length > 0);
+}
+"""
 # A check that failed while the app answered 429 is replayed once more, alone, after the Retry-After the app
 # gave (#283). With no Retry-After it waits this default, in seconds. The wait is what the app asked for or
 # none at all (#293): `limit_wait`, and verification/checks.py for what one check and one replay wait at most.
@@ -398,6 +415,9 @@ class CheckRunner:
         self.action_timeout = action_timeout
         self.expect_timeout = expect_timeout
         self.settle_ms = settle_ms
+        # Set for the first sign-in on a dev server. A click otherwise waits, within its own time, for a page it leads
+        # to, which such a server may still have to compile; that page is waited for after the step (`_opened`).
+        self.cold = False
         self.trace = trace
         # What the last `request` step of the check on each page was answered with: status and body.
         self._responses: weakref.WeakKeyDictionary[Any, tuple[int, str]] = weakref.WeakKeyDictionary()
@@ -707,6 +727,7 @@ class CheckRunner:
         screenshot: Path | None = None,
         timeout_scale: float = 1.0,
         quiet_first: bool = False,
+        first_load: float = 0.0,
     ) -> dict[str, Any]:
         """Run the login flow once and return the signed-in browser state.
 
@@ -717,6 +738,8 @@ class CheckRunner:
 
         ``timeout_scale`` stretches every wait, and ``quiet_first`` waits for the page to go quiet before the
         first step (at most ``SIGN_IN_QUIET_SECONDS``): for a sign-in that is tried again (#286).
+        ``first_load`` is how long, in seconds, the pages of the sign-in may take together to load and show
+        what a step is about, on a dev server that has not compiled them yet (`_first_page`, #337).
         """
         allow_secret_names(flow.secrets())  # the sign-in steps come from contexer.toml, which the person wrote
 
@@ -726,11 +749,12 @@ class CheckRunner:
                 # A copy with more patience: the checks that follow wait as they always did.
                 patient = copy.copy(self)
                 patient.expect_timeout = max(self.expect_timeout, SIGN_IN_EXPECT_SECONDS)
-                patient.navigation_timeout *= timeout_scale
+                patient.navigation_timeout = max(patient.navigation_timeout * timeout_scale, first_load)
                 patient.action_timeout *= timeout_scale
                 patient.expect_timeout *= timeout_scale
+                patient.cold = first_load > 0
                 result, page = await patient._exercise(
-                    context, urljoin(base_url, path), "sign-in", flow, stay_on_app=False, quiet_first=quiet_first
+                    context, urljoin(base_url, path), "sign-in", flow, stay_on_app=False, quiet_first=quiet_first, first_load=first_load
                 )
                 if not result.passed:
                     problem = [result.summary()]
@@ -747,7 +771,7 @@ class CheckRunner:
                             except Exception as exc:
                                 logger.debug("Sign-in screenshot skipped: %s", exc)
                     with masking(self.secrets), masking(_typed_values(flow)):
-                        raise SignInError(masked_first("; ".join(problem)))
+                        raise SignInError(_without_queries(masked_first("; ".join(problem))))
                 # Where the app put the person it just signed in: the page checks are drafted from.
                 self.signed_in_url = page.url if page is not None else ""
                 return cast(dict[str, Any], await context.storage_state())
@@ -832,11 +856,12 @@ class CheckRunner:
         stay_on_app: bool = True,
         signed_in: bool | None = None,
         quiet_first: bool = False,
+        first_load: float = 0.0,
     ) -> tuple[CheckResult, Page | None]:
         """One replay. What cuts a text of the page inside it masks it first, and nothing of that outlives it."""
         typed: list[str] = []  # expanded ${NAME} values, each from when it is typed
         with masking(self.secrets), masking(typed):
-            return await self._steps_and_expectations(context, url, criterion_id, check, stay_on_app, signed_in, quiet_first, typed)
+            return await self._steps_and_expectations(context, url, criterion_id, check, stay_on_app, signed_in, quiet_first, first_load, typed)
 
     async def _steps_and_expectations(
         self,
@@ -847,6 +872,7 @@ class CheckRunner:
         stay_on_app: bool,
         signed_in: bool | None,
         quiet_first: bool,
+        first_load: float,
         secret_values: list[str],
     ) -> tuple[CheckResult, Page | None]:
         started = time.monotonic()
@@ -940,6 +966,7 @@ class CheckRunner:
             # The app's own origin is where the check starts: the address the app is served at for this run.
             watch_requests(page, url, self.network_errors, network_errors)
             watch_rate_limits(page, url, limits)
+            under_way = _UnderWay(page) if first_load else None
 
             async def answer(dialog: Any) -> None:
                 # A confirm, alert or prompt. A step of the check may have said how to answer the next one;
@@ -982,6 +1009,11 @@ class CheckRunner:
                     # clicked there: a check proves the app it was started on. The sign-in from contexer.toml
                     # is the person's own and may pass through a login page elsewhere.
                     return finish(False, failed_step=f"step {n} '{step.describe()}' (the page left the app for {elsewhere}; a check stays on the app under test)"), page
+                left = first_load - (time.monotonic() - started)  # one deadline for every step: each can open a new route
+                if under_way is not None and left <= 0:
+                    self.cold = False  # nothing waits for a page after the step any more, so the step does
+                elif under_way is not None and step.target is not None:
+                    await _first_page(page, step.target, left, under_way)
                 try:
                     await self._perform(page, step, url)
                     opened, acted = (step.value or "", False) if step.action == "goto" else (opened, True)
@@ -1013,6 +1045,11 @@ class CheckRunner:
                         description=f"step {n} '{step.describe()}' takes effect", passed=False, actual=actual
                     )
                     return finish(False, [outcome], ui_at_failure=ui, blocked=False), page
+                if under_way is not None and self.cold and step.action in ("click", "press"):
+                    # The page that was left says nothing about the answer, and a step taken on it can cancel it.
+                    if not await _opened(page, first_load - (time.monotonic() - started), under_way):
+                        late = f"step {n} '{step.describe()}' (the page it opens did not come within the {first_load:g} s a first sign-in has)"
+                        return finish(False, failed_step=late), page
 
             await page.wait_for_timeout(self.settle_ms)
             if armed:
@@ -1025,9 +1062,14 @@ class CheckRunner:
             # Behavioural expectations first (they poll); error accounting last
             # so exceptions thrown asynchronously by the interaction are counted.
             outcomes: dict[int, ExpectationOutcome] = {}
+
+            def coming() -> bool:
+                # Seen on a Next.js app: its sign-in route and the page after it are compiled once the form is sent.
+                return under_way is not None and time.monotonic() - started < first_load and under_way.compiling(_STEADY)
+
             for i, exp in enumerate(check.expect):
                 if exp.kind != "no_errors":
-                    outcomes[i] = await self._evaluate(page, exp, baselines.get(i))
+                    outcomes[i] = await self._evaluate(page, exp, baselines.get(i), coming)
             if any(exp.kind == "no_errors" for exp in check.expect):
                 await self._wait_for_quiet(page)
             for i, exp in enumerate(check.expect):
@@ -1118,11 +1160,11 @@ class CheckRunner:
             said = f"the step on {step.target.describe()} matched {matched} elements {where}; the first was used"
             self._ambiguous.setdefault(page, []).append(said)
         if step.action == "click":
-            await target.click(timeout=timeout)
+            await target.click(timeout=timeout, no_wait_after=self.cold)
         elif step.action == "fill":
             await target.fill(value, timeout=timeout)
         elif step.action == "press":
-            await target.press(value, timeout=timeout)
+            await target.press(value, timeout=timeout, no_wait_after=self.cold)
         elif step.action == "select":
             await target.select_option(value, timeout=timeout)
         elif step.action == "check":
@@ -1134,11 +1176,14 @@ class CheckRunner:
 
     # -- expectations ---------------------------------------------------------
 
-    async def _evaluate(self, page: Page, exp: Expectation, before: str | None) -> ExpectationOutcome:
+    async def _evaluate(
+        self, page: Page, exp: Expectation, before: str | None, coming: Callable[[], bool] = lambda: False
+    ) -> ExpectationOutcome:
+        """``coming`` says whether what the expectation is about is still on its way when its own time is over (#337)."""
         deadline = time.monotonic() + self.expect_timeout
         while True:
             passed, actual = await self._probe(page, exp, before)
-            if passed or time.monotonic() >= deadline:
+            if passed or (time.monotonic() >= deadline and not coming()):
                 if not passed and actual == NOT_VISIBLE and exp.target is not None:  # what the element is says why (#284)
                     why = await why_not_visible(await _found(page, exp.target), exp.target)
                     actual = f"{actual}: {why}" if why else actual
@@ -1417,6 +1462,95 @@ async def _found(page: Page, loc: Locator) -> PWLocator:
     return _locate(scope, loc) if scope is not None else page.locator(_NOWHERE)
 
 
+async def _target_shows(page: Page, loc: Locator) -> bool:
+    """Whether a person could see an element ``loc`` names on the page now."""
+    found = await _found(page, loc)
+    return await _any_visible(found, await found.count())
+
+
+class _UnderWay:
+    """The requests of a page that are under way, to tell a page that is still being compiled from one that is there."""
+
+    _CODE = ("document", "script", "stylesheet")
+
+    def __init__(self, page: Page) -> None:
+        self._page = page
+        self._began: dict[Any, float] = {}
+        self._last = self._last_code = self._document_at = float("-inf")
+        self._document: Any = None  # the page being opened in place of this one
+        page.on("request", self._begins)
+        page.on("requestfinished", self._ends)
+        page.on("requestfailed", self._ends)
+
+    def _begins(self, request: Any) -> None:
+        if request.resource_type == "eventsource":
+            return  # stays open for as long as the page does
+        if request.resource_type == "document" and request.frame == self._page.main_frame:
+            self._began.clear()  # another page: the browser does not always say that what the last one asked ended
+            self._document, self._document_at = request, time.monotonic()
+        self._began[request] = time.monotonic()
+        self._note(request, 0.0)
+
+    def _ends(self, request: Any) -> None:
+        if request is self._document:
+            self._document, self._document_at = None, time.monotonic()
+        began = self._began.pop(request, None)
+        if began is not None:
+            self._note(request, time.monotonic() - began)
+
+    def _note(self, request: Any, took: float) -> None:
+        self._last = time.monotonic()
+        if request.resource_type in self._CODE or took >= _SLOW_ANSWER:
+            self._last_code = self._last
+
+    def opening(self, since: float | None = None) -> bool:
+        """Another page is on its way; with ``since``, also for a moment after it and the last one, as one may follow."""
+        moment = since is not None and time.monotonic() - max(since, self._document_at) < _SILENT
+        return self._document is not None or moment
+
+    def silent(self, since: float) -> bool:
+        """Nothing under way, and nothing for a moment after ``since`` and the last request."""
+        return not self._began and time.monotonic() - max(since, self._last) >= _SILENT
+
+    def compiling(self, seconds: float | None = None) -> bool:
+        """Code or a slow answer is on its way, or came within ``seconds`` (``_SILENT``). A page that polls has neither."""
+        now = time.monotonic()
+        return now - self._last_code < (_SILENT if seconds is None else seconds) or any(
+            request.resource_type in self._CODE or now - began >= _SLOW_ANSWER for request, began in self._began.items()
+        )
+
+
+async def _opened(page: Page, seconds: float, under_way: _UnderWay) -> bool:
+    """Wait for the page a click or key press opens, at most ``seconds``; False when it is still on its way then."""
+    started = time.monotonic()
+    while time.monotonic() - started < seconds and under_way.opening(started) and not page.is_closed():
+        await asyncio.sleep(0.1)
+    return not under_way.opening()
+
+
+async def _first_page(page: Page, target: Locator, seconds: float, under_way: _UnderWay) -> None:
+    """Wait until a page that a dev server is still compiling shows ``target``, at most ``seconds`` (#337).
+
+    Seen on a real app: ``load`` had fired, the page was blank until its modules were compiled, and the
+    sign-in gave up on its first field after a step's 3 s. Only a page that is still coming is waited for, so
+    that broken steps are said soon: one that shows something and is quiet is there, and after
+    ``SIGN_IN_QUIET_SECONDS`` only one whose code or answers are still on their way is waited for, whatever it
+    shows meanwhile (a splash). Not told from that: a page that holds one request open for good.
+    Nothing is decided here: the step that follows finds its element or fails as it would have.
+    """
+    started = time.monotonic()
+    while (waited := time.monotonic() - started) < seconds and not page.is_closed():
+        try:
+            if await _target_shows(page, target):
+                return
+            shows = bool(await page.evaluate(_SHOWS_SCRIPT))
+        except Exception:  # noqa: BLE001 - the page is being loaded again, as Vite does after it compiled
+            shows = False
+        if (shows and under_way.silent(started)) or (waited >= SIGN_IN_QUIET_SECONDS and not under_way.compiling()):
+            return
+        await asyncio.sleep(_FIRST_PAGE_POLL)
+
+
 async def _missing(page: Page, loc: Locator) -> tuple[str, str]:
     """A target that was not found, in the check's words, and the closest things there: in its scope, or the scope itself."""
     scope, _problem, _missing_scope = await _within(page, loc)
@@ -1678,6 +1812,11 @@ def _put_back(kept: list[tuple[Path, Path]], owned: set[str]) -> None:
                 os.replace(aside, path)
         except OSError as exc:
             logger.debug("Evidence of the first replay not put back: %s", type(exc).__name__)
+
+
+def _without_queries(text: str) -> str:
+    """``text`` with the query and the fragment taken off each address: a form sent as GET puts what was typed there."""
+    return re.sub(r"(https?://[^\s?#\"'<>]+)[?#][^\s\"'<>]*", r"\1", text)
 
 
 def _typed_values(flow: Check) -> list[str]:

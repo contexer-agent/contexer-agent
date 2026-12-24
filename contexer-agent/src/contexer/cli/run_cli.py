@@ -29,12 +29,15 @@ from contexer.cli.gate_cli import (
     compiler_llm,
     from_origin,
     headed_refusal,
+    id_for_a_goal,
     print_checklist,
     print_draft_preview,
     print_drafted_by,
     print_drafted_from,
+    sign_in_remedy,
     try_draft,
     warn_if_weak_draft,
+    why_not_tried,
 )
 from contexer.cli.leftover import contract_left, left_line, use_leftover
 from contexer.cli.run_approval import (
@@ -92,11 +95,11 @@ from contexer.crew.budget import Budget, unenforceable
 from contexer.evidence import RunDir
 from contexer.evidence.otel import export_trace
 from contexer.evidence.rundir import TRACE_FILE
-from contexer.gate import RunResult
+from contexer.gate import GateDecision, RunResult
 from contexer.gate.decision import flaky_policy, running_in_ci
 from contexer.gate.grounding import read_goal_pages
 from contexer.gate.models import records_read_line
-from contexer.gate.session import VerificationSession
+from contexer.gate.session import SignInFailed, VerificationSession
 from contexer.github.api import GitHubClient, GitHubError, github_token
 from contexer.github.handoff import (
     Handoff,
@@ -216,6 +219,9 @@ def run(
             "give a GOAL, --contract ID, --issue N or --resume RUN: exactly one of them says what to run",
             '`contexer run "what should be true when the work is done"`, or `contexer run --help` for the others.',
         )
+    named = ContractStore(project_dir).id_of(goal) if goal else None
+    if named:  # an id read as a goal drafts, and builds, something else (#339)
+        refuse(*id_for_a_goal("run", named, project_dir))
     try:
         one_engine(engine)
     except typer.BadParameter as exc:
@@ -396,7 +402,10 @@ def run(
         check_free_quota(console, drafting, agent, yes)
         from_issue = ISSUE_ORIGIN.format(number=issue) if issue is not None else ""
         grounded_on = []
-        contract, graph_preview, graph_analyzer = _draft(console, project, store, goal, url, drafting, draft_id, from_issue, grounded_on, seen)
+        try:
+            contract, graph_preview, graph_analyzer = _draft(console, project, store, goal, url, drafting, draft_id, from_issue, grounded_on, seen)
+        except SignInFailed as exc:  # the run would stop on it too, after the draft was paid for (#337)
+            refuse(str(exc), sign_in_remedy(exc.advice, exc.screenshot))
         if not contract.nothing_tests_the_goal():
             contract = _from_issue(store, contract, issue)
     if contract is not None and contract.nothing_tests_the_goal():
@@ -1021,6 +1030,7 @@ def _draft(
     """Draft the checks the 0.4 way. ``grounded_on``, when given, is filled with the pages the draft was grounded on.
 
     ``seen``, when given, is filled with what was read of those pages, for the flags on the draft (``contract/lint.py``).
+    Raises ``SignInFailed`` when the app runs and ``[auth]`` does not sign in: the caller says it in its own form.
     """
     analyzer = GoalAnalyzer(llm_provider=drafting)
 
@@ -1030,7 +1040,7 @@ def _draft(
         cid = contract_id or store.unique_id(goal)
         try:
             with open_app(project, url) as app:
-                await session.observe(app)
+                await session.observe_to_draft(app)
                 grounding = await read_goal_pages(session, app, goal)
                 if grounded_on is not None:
                     grounded_on.extend(grounding.pages)
@@ -1038,9 +1048,14 @@ def _draft(
                     seen.append(grounding.ui_snapshot)
                 drafted = await session.compile(goal, analyzer, cid, app.repo_context, origin, ui_snapshot=grounding.ui_snapshot)
                 return await try_draft(session, app, analyzer, drafted, grounding.ui_snapshot, origin)
-        except AppStartError:
+        except AppStartError as exc:
             # nothing runs yet: the checks define the contract
-            return from_origin(await session.compile(goal, analyzer, cid, origin=origin), origin), None
+            drafted = from_origin(await session.compile(goal, analyzer, cid, origin=origin), origin)
+            if why_not_tried(drafted):
+                return drafted, None
+            why = str(exc).partition("\n")[0]
+            not_started = GateDecision(outcome="error", reasons=[f"the app did not start ({why})"])
+            return drafted, session.result(None, [], not_started, require_approval=False)
 
     with console.status("[dim]Compiling the goal into checks, then trying them on the app as it is...[/dim]"):
         contract, preview = asyncio.run(compile_contract())
@@ -1063,7 +1078,7 @@ def _approve(
     if grounded_on is not None:  # None: these checks were not drafted just now
         print_drafted_from(console, grounded_on)
     print_checklist(console, contract, seen=seen)
-    print_draft_preview(console, preview, analyzer.redraft_line if analyzer else "")
+    print_draft_preview(console, preview, analyzer.redraft_line if analyzer else "", why_not_tried(contract) if grounded_on is not None else "")
     if analyzer is not None:
         print_drafted_by(console, analyzer)
     warn_if_weak_draft(console, contract, analyzer.last_error if analyzer else None)

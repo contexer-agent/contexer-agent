@@ -618,7 +618,26 @@ before the first turn (#304; there the first try also gets
 one before, waits for the page to go quiet first (`networkidle`, at most
 `SIGN_IN_QUIET_SECONDS`, 10 s) and gives every wait `SIGN_IN_RETRY_SCALE`
 (2.5) times as long. Everywhere else one try stands: a wrong password typed
-three times can lock a test account. `RunResult` keeps `sign_in_tries`, and
+three times can lock a test account. That one try is patient on a dev server
+(#337): with `first_load` (`DEV_SERVER_LOAD_TIMEOUT`, 60 s) the page may take
+that long to load, and `_first_page` waits before each step that names an
+element until it is there, with one deadline for all steps. It stops earlier
+when the page shows something and is quiet, and after `SIGN_IN_QUIET_SECONDS`
+unless code is on its way or an answer takes over 2 s (`_UnderWay`), so wrong
+steps are not slow to report and a splash is waited behind. A click or key
+press does not wait for the page it opens within its own 3 s
+(`CheckRunner.cold`); `_opened` waits for it after the step, with what is left
+of the deadline, and the step fails when it does not come: the page that was
+left says nothing about the answer. Only a page load is waited for that way,
+not a `fetch`. The expectations are judged one after another, as in every
+check, and each has its own 20 s; past them it is asked again while code or a
+slow answer is on its way, or came within `_STEADY` (5 s), until the deadline.
+A page that stands still is not taken for a refusal: it may wait for a
+websocket or a timer. A later try has none of this. The error keeps no
+address's query or fragment, and `redact` also finds a typed value as an
+address escapes it, once or more: a form sent as GET puts it there, and `issue
+draft` posts the error. Whatever drafts reads the app with `observe_to_draft`,
+which raises `SignInFailed` where `observe` would read the signed-out site. `RunResult` keeps `sign_in_tries`, and
 `sign_in_failed` when the sign-in is why no check ran (#286).
 
 ### Observation (`observer/playwright.py`)

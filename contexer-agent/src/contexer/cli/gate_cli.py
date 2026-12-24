@@ -41,10 +41,11 @@ from contexer.gate.definition import BaseComparison, compare_with_base, contract
 from contexer.gate.grounding import Grounding, drafted_from, read_goal_pages
 from contexer.gate.models import FlakyPolicy
 from contexer.gate.redraft import redraft_once
-from contexer.gate.session import VerificationSession
+from contexer.gate.session import SignInFailed, VerificationSession
 from contexer.integrations.replay import probe as probe_access
 from contexer.intent.store import IntentStore
 from contexer.llm.base import LLMProvider, same_model
+from contexer.llm.chat import clean_error
 from contexer.verification.access import AccessReport
 from contexer.verification.runner import CheckRunner
 from contexer.verification.verifier import Verifier
@@ -167,6 +168,10 @@ def verify(
     """Prove the running app against contracts; exit 0 pass, 1 fail, 2 needs action, 3 error."""
     if not goal and not contract and not all_contracts:
         raise typer.BadParameter("give a GOAL, --contract ID, or --all")
+    named = ContractStore(project_dir).id_of(goal) if goal else None
+    if named:  # before a model is called or a file is written: it used to draft another contract (#339)
+        term.error(Console(stderr=json_output), "Not started", *id_for_a_goal("verify", named, project_dir), 2)
+        raise typer.Exit(code=2)
     if judged not in (None, "advisory", "block"):
         raise typer.BadParameter("--judged must be 'advisory' or 'block'")
     if trace not in ("off", "on", "on-failure"):
@@ -200,6 +205,16 @@ def verify(
     )
     _report_to_github(result, console, project_dir, post=github, compared=compared)
     _finish(result, console, json_output, open_report)
+
+
+def id_for_a_goal(command: str, contract_id: str, project_dir: Path) -> tuple[str, str]:
+    """Why ``contexer <command> ID`` does not start, and the command that was meant, for the project that was named."""
+    folder = f'"{project_dir}"' if " " in str(project_dir) else str(project_dir)
+    where = f" --dir {folder}" if project_dir != Path(".") else ""
+    return (
+        f"'{contract_id}' is the id of a contract of this project, and `contexer {command}` reads what stands there as a goal",
+        f"`contexer {command} --contract {contract_id}{where}` uses that contract. To draft checks for a goal, say it in a sentence.",
+    )
 
 
 def replay(
@@ -354,7 +369,8 @@ async def run_verification(
             with console.status("[dim]Loading the app...[/dim]"):
                 await session.observe(app)
             not_tested: str | None = None
-            if goal:
+            signed_out = bool(goal) and session.sign_in_error is not None  # nothing is drafted from the signed-out site (#337)
+            if goal and not signed_out:
                 analyzer = GoalAnalyzer(llm_provider=llm or compiler_llm(project))
                 with console.status("[dim]Compiling the goal into executable checks...[/dim]"):
                     drafted = await session.compile(goal, analyzer, store.unique_id(goal), app.repo_context)
@@ -365,7 +381,12 @@ async def run_verification(
                     term.fields(console, [("Draft", escape(term.path(path)))])
                     warn_if_weak_draft(console, drafted, analyzer.last_error)
                     contracts = [drafted, *(c for c in contracts if c.id != drafted.id)]  # not the draft it replaced
-            if not_tested and not contracts:
+            if signed_out:
+                nothing = f"No check was drafted and no model was called. {sign_in_remedy(session.sign_in_advice, session.sign_in_screenshot)}"
+                decision = GateDecision(outcome="error", reasons=[session.sign_in_failure(app), nothing])
+                result = session.result(app, [], decision, require_approval=False)
+                result.sign_in_failed = session.sign_in_error or ""
+            elif not_tested and not contracts:
                 result = session.result(app, [], GateDecision(outcome="needs_action", reasons=[not_tested]), require_approval=False)
             else:
                 with console.status(f"[dim]Running {sum(len(c.criteria) for c in contracts)} checks in Chromium...[/dim]"):
@@ -420,8 +441,25 @@ def _resolve_contracts(store: ContractStore, refs: list[str], all_contracts: boo
     return contracts
 
 
+def sign_in_remedy(advice: str, screenshot: Path | None) -> str:
+    """What to do about a sign-in that failed before a draft, with the place of the picture of it."""
+    return advice + (f" What the browser showed: {term.path(screenshot)}" if screenshot is not None else "")
+
+
+def why_not_tried(contract: Contract) -> str:
+    """The rule by which ``preview_draft`` runs nothing of ``contract``; '' when it tries it."""
+    if not any(c.check for c in contract.criteria):
+        return "none of them runs in a browser"
+    if contract.origin.strip():
+        return f"the goal came from {contract.origin.strip()}, and such checks run only once they are approved"
+    return ""
+
+
 async def preview_draft(session: VerificationSession, app: RunningApp, contract: Contract) -> RunResult | None:
-    """Run a draft's checks once on the app as it is now, so its reviewer sees how they fare."""
+    """Run a draft's checks once on the app as it is now, so its reviewer sees how they fare.
+
+    None when a rule says it is not run (``why_not_tried``). A trial that broke is an error with its reason.
+    """
     if not any(c.check for c in contract.criteria):
         return None
     if contract.origin.strip():
@@ -429,8 +467,9 @@ async def preview_draft(session: VerificationSession, app: RunningApp, contract:
         return None
     try:
         return await session.verify(app, [contract], require_approval=False)
-    except Exception:  # a preview must never cost the user their draft
-        return None
+    except Exception as exc:  # a preview must never cost the user their draft
+        why = session.verifier.runner.masker()(f"{type(exc).__name__}: {clean_error(exc)}")
+        return session.result(app, [], GateDecision(outcome="error", reasons=[why]), require_approval=False)
 
 
 def from_origin(contract: Contract, origin: str) -> Contract:
@@ -465,12 +504,18 @@ async def try_draft(
     return tried.contract, tried.preview
 
 
-def print_draft_preview(console: Console, result: RunResult | None, redrafted: str = "") -> None:
-    """Facts for the person approving a draft: which checks already pass, fail, or cannot run yet.
+def print_draft_preview(console: Console, result: RunResult | None, redrafted: str = "", not_tried: str = "") -> None:
+    """Facts for the person approving a draft: which checks already pass, fail, or cannot run yet, or that none was tried.
 
     ``redrafted``: the one line that says the draft was drafted once more after its replay, and which was kept.
+    ``not_tried``: why there is no ``result`` (``why_not_tried``); '' for a contract that was not drafted just now.
     """
+    if result is not None and result.decision.outcome == "error":
+        not_tried = " ".join(result.decision.reasons) or "the trial ended in an error"
     if result is None or result.decision.outcome == "error":
+        if not_tried:  # said: the checklist above reads as if its checks had been run (#337)
+            console.print()
+            term.note(console, "warn", f"The checks were not tried on the app as it is now: {escape(not_tried)}")
         return
     executed = [
         r
@@ -879,16 +924,21 @@ def contract_draft(
         session = VerificationSession(project_dir, run)
         try:
             with open_app(project_dir, url) as app:
-                await session.observe(app)
+                await session.observe_to_draft(app)
                 grounding = await read_goal_pages(session, app, goal)  # and the pages the goal names
                 drafted = await session.compile(goal, analyzer, cid, app.repo_context, ui_snapshot=grounding.ui_snapshot)
                 return await try_draft(session, app, analyzer, drafted, grounding.ui_snapshot)
         except AppStartError as exc:
             term.note(console, "warn", f"{escape(str(exc))} [dim]Drafting without the live UI.[/]")
-            return await session.compile(goal, analyzer, cid), None
+            not_started = GateDecision(outcome="error", reasons=["the app did not start"])  # why is in the line above
+            return await session.compile(goal, analyzer, cid), session.result(None, [], not_started, require_approval=False)
 
-    with console.status("[dim]Compiling the goal into checks, then trying them on the app as it is...[/dim]"):
-        contract, preview = asyncio.run(_draft())
+    try:
+        with console.status("[dim]Compiling the goal into checks, then trying them on the app as it is...[/dim]"):
+            contract, preview = asyncio.run(_draft())
+    except SignInFailed as exc:  # before a model is called, as `run` and `verify` stop on it (#337)
+        term.error(console, "Nothing was drafted", str(exc), sign_in_remedy(exc.advice, exc.screenshot), 3)
+        raise typer.Exit(code=3) from exc
     if contract.nothing_tests_the_goal():
         # A draft of page loads under these descriptions would be approved by somebody. It is not written.
         term.error(console, "No contract was saved", unobservable_parts(contract.unobservable_lines()), INSTEAD_OF_A_RUN, 2)
@@ -896,7 +946,7 @@ def contract_draft(
     path = store.save(contract)
     print_drafted_from(console, grounding.pages)
     print_checklist(console, contract, seen=grounding.ui_snapshot)
-    print_draft_preview(console, preview, analyzer.redraft_line)
+    print_draft_preview(console, preview, analyzer.redraft_line, why_not_tried(contract))
     print_drafted_by(console, analyzer)
     warn_if_weak_draft(console, contract, analyzer.last_error)
     console.print()
