@@ -76,6 +76,7 @@ def test_a_text_the_failure_named_and_the_repair_took_out_is_a_note_for_a_person
 
     assert note.file == PAGE and f'"{LABEL}"' in note.explanation and "attempt 3" in note.explanation
     assert (note.source, note.severity, note.backed, note.for_person) == ("scan", "medium", True, True)
+    assert "the goal does not name it" in note.explanation  # what code can see; what the goal asks for it cannot
     # It never starts a repair, and it holds no pull request: whether the text may go is a person's to say.
     assert blocking_notes([note]) == [] and not holds_pull_request([note])
 
@@ -115,6 +116,88 @@ def test_other_changes_are_no_such_note(turns: list[RepairTurn], change: str, go
     assert taken_out(turns, change, [goal]) == []
 
 
+TWO = f'The click matched 2 elements: button "Save", button "{LABEL}".'
+BUTTON = f"  <Button>{LABEL}</Button>"
+
+
+@pytest.mark.parametrize(
+    ("failure", "removed", "added", "goal"),
+    [
+        ('the page has button "Post comment"', ["<button>Post comment</button>"], ["<button>Send</button>"], 'The button should read "Send"'),
+        (TWO, [BUTTON], ["  <Button", "    disabled={saving}", "  >", "    Save profile", "    and spending", "  </Button>"], GOAL),
+        (TWO, [BUTTON], ["  <Button>", '    Save profile{" "}', "    and spending", "  </Button>"], GOAL),
+        (TWO, [BUTTON], ["  <Button><Icon /> Save profile and spending ✓</Button>"], GOAL),
+        (TWO, [BUTTON], ["  <Button>Save Profile and Spending</Button>"], GOAL),
+        (TWO, [BUTTON], ["  <Button>{t('profile.save')}</Button>"], GOAL),
+        (TWO, ["  label={`Save profile and spending`}"], ["  label={`Save ${name}`}"], GOAL),
+        (TWO, ["  <b>{{ 'Save profile and spending' }}</b>"], ["  <b>{{ label }}</b>"], GOAL),
+        (
+            'Pressing "Enter" did nothing; request "POST" /api failed; button "Enter" is there',
+            ["  if (e.key === 'Enter') {", "  method: 'POST',"],
+            ["  if (submit) {", "  method: 'PUT',"],
+            GOAL,
+        ),
+        ('button "Terms &amp; rates" and button "Terms & rates"', ["<button>Terms & rates</button>"], ["<button>Terms &amp; rates</button>"], GOAL),
+    ],
+    ids=[
+        "the goal asked for the new text",
+        "wrapped over two lines",
+        "wrapped with a space in braces",
+        "an icon in the same tag",
+        "another case",
+        "a key of a message file",
+        "a template literal",
+        "a template of the server",
+        "a key and a method in code",
+        "written as an entity",
+    ],
+)
+def test_what_a_program_cannot_be_sure_of_is_no_fact(failure: str, removed: list[str], added: list[str], goal: str) -> None:
+    diff = _diff("src/Profile.tsx", removed, added)
+    assert taken_out([RepairTurn(1, failure, diff)], diff, [goal]) == []
+
+
+def test_code_beside_the_new_text_does_not_hide_that_the_old_one_is_gone() -> None:
+    """A handler, a style or a class is no value that could bring the text back."""
+    added = ["  <Button onClick={() => { update(form) }} disabled={busy} style={{ color: tone }}>", "    Update details", "  </Button>"]
+    diff = _diff("src/Profile.tsx", [BUTTON], added)
+    assert len(taken_out([RepairTurn(1, TWO, diff)], diff, [GOAL], final=lambda: added)) == 1
+
+
+def test_a_text_that_still_stands_in_a_file_the_change_did_not_touch_was_not_taken_out() -> None:
+    diff = _diff("src/Old.tsx", [BUTTON], [])
+    turns = [RepairTurn(1, TWO, diff)]
+    looked: list[int] = []
+
+    def source(*texts: str) -> Any:
+        return lambda: looked.append(1) or iter(texts)
+
+    assert taken_out(turns, diff, [GOAL], final=source("const a = 1;", "<b>\n  Save profile\n  and spending\n</b>")) == []
+    assert len(taken_out(turns, diff, [GOAL], final=source("const a = 1;", "Save profile and spendings"))) == 1
+    assert len(looked) == 2
+    # The source is read only when there is a text to look for.
+    assert taken_out(turns, diff, [f"{GOAL}: {LABEL}"], final=source()) == [] and len(looked) == 2
+
+
+def test_a_word_of_the_goal_that_only_holds_the_text_does_not_name_it() -> None:
+    diff = _diff("src/P.tsx", ["  <button>Add</button>"], ["  <button>New</button>"])
+    failure = 'matched 2 elements: button "Add", button "Add loan".'
+    assert len(taken_out([RepairTurn(1, failure, diff)], diff, ["The address of the borrower can be edited"])) == 1
+    assert taken_out([RepairTurn(1, failure, diff)], diff, ["The borrower can add a loan"]) == []
+    # One word is code as often as it is a text: any use of it, spelt the same, leaves it open.
+    assert len(taken_out([RepairTurn(1, failure, diff)], diff, [GOAL], final=lambda: ["list.add(1); address"])) == 1
+    assert taken_out([RepairTurn(1, failure, diff)], diff, [GOAL], final=lambda: ["<p>Add</p>"]) == []
+
+
+def test_a_name_that_was_cut_is_completed_from_the_source_and_masked_again() -> None:
+    """The failure holds the first 60 characters of a name, so a password after them was never there to be masked."""
+    name = "Sign in with the demo account demo@example.test and password hunter2-password"
+    diff = _diff("src/L.tsx", [f"  <button>{name}</button>"], ["  <button>Demo</button>"])
+    [note] = taken_out([RepairTurn(1, f'matched 2: button "{name[:59]}…"', diff)], diff, [GOAL], secrets=["hunter2-password"])
+    assert "hunter2" not in note.explanation and "Sign in with the demo account" in note.explanation
+    assert "hunter2" not in " ".join(to_read([note]))
+
+
 def test_a_name_that_is_only_part_of_a_longer_text_was_not_taken_out() -> None:
     """The check's own name, "Save", is in the line that went; the page had no text "Save"."""
     assert [note.explanation.count('"Save"') for note in taken_out([RepairTurn(3, FAILURE, RENAMED)], RENAMED, [GOAL])] == [0]
@@ -128,13 +211,39 @@ def _note(**over: Any) -> ReviewNote:
     return ReviewNote.model_validate({**note, **over})
 
 
+NOT_DONE = {"file": "", "line": 0, "for_person": True, "explanation": "Only the amount has a field. The rate has none."}
+
+
 def test_a_program_s_fact_comes_before_a_model_s_reading_and_each_says_which_it_is() -> None:
     [gone] = taken_out([RepairTurn(3, FAILURE, RENAMED)], RENAMED, [GOAL])
-    assert to_read([_note(severity="high", category="security", explanation="Anyone can read it."), _note(), gone]) == [
+    left_out = _note(**NOT_DONE, goal_says="correct the values")
+    assert to_read([_note(severity="high", category="security", explanation="Anyone can read it."), left_out, gone]) == [
         f'The text "{LABEL}" was taken out of profile/page.tsx',
         "api/financial-data.ts:116, a model's reading: Anyone can read it",
-        "api/financial-data.ts:116, a model's reading: The rate is dropped",
+        "a model's reading: Only the amount has a field",
     ]
+    # Its own test failed when a program ran it. What the note says is a model's all the same.
+    [said] = to_read([_note(severity="high", backed=True)])
+    assert said == "api/financial-data.ts:116, a model's reading: The rate is dropped"
+
+
+def test_a_medium_opinion_is_a_row_and_does_not_turn_the_first_line_yellow(tmp_path: Path) -> None:
+    """All three good runs on record had one. A warning on every run is read by nobody."""
+    notes = [_note(), _note(line=9, backed=True), _note(**NOT_DONE)]  # the last quotes nothing of the goal
+    assert to_read(notes) == []
+    lines = _screen(_outcome(tmp_path, review=notes, read_first=to_read(notes)))
+    assert lines[0].endswith("Succeeded · Every check proven in the browser.")
+    rows = [line for line in lines if "The rate is dropped" in line or "Only the amount" in line]
+    assert len(rows) == 3 and all("a model's reading:" in row for row in rows)
+
+
+def test_a_model_s_note_is_one_line_on_the_screen_and_whole_in_the_report(tmp_path: Path) -> None:
+    long = "The rate is dropped " + "and the term too " * 30 + "at the end."
+    outcome = _outcome(tmp_path, review=[_note(explanation=long)])
+    [row] = [line for line in _screen(outcome) if "The rate is dropped" in line]
+    assert "…" in row and "at the end." not in row and len(row) < 260
+    write_run_evidence(tmp_path, outcome, RunDir(run_id=outcome.run_id, path=Path(outcome.run_dir)))
+    assert "at the end." in (Path(outcome.run_dir) / "report.html").read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize(
@@ -154,14 +263,14 @@ def test_a_note_that_asks_nothing_of_a_person_is_not_among_them(over: dict[str, 
 
 
 def test_a_long_note_is_cut_at_a_word_and_shows_that_it_was() -> None:
-    [said] = to_read([_note(explanation="The interest rate " + "of the saved loan " * 20)])
+    [said] = to_read([_note(severity="high", explanation="The interest rate " + "of the saved loan " * 20)])
     assert said.endswith("loan…") or said.endswith("saved…") or said.endswith("the…") or said.endswith("of…")
     assert len(said) <= 160
 
 
 def test_the_note_the_headline_disputes_with_is_not_said_twice() -> None:
     disputes = _note(severity="high", goal_says="correct the values of a saved loan")
-    assert to_read([disputes, _note(line=9)]) == ["api/financial-data.ts:9, a model's reading: The rate is dropped"]
+    assert to_read([disputes, _note(line=9, severity="high")]) == ["api/financial-data.ts:9, a model's reading: The rate is dropped"]
 
 
 # -- the first line, in every place ------------------------------------------------------------------
@@ -196,7 +305,7 @@ def _screen(outcome: RunOutcome) -> list[str]:
 
 
 def test_the_notes_are_right_under_the_first_line_that_counts_them(tmp_path: Path) -> None:
-    notes = [_note()]
+    notes = [_note(severity="high")]
     lines = _screen(_outcome(tmp_path, review=notes, read_first=to_read(notes), assumed=["The list starts empty"]))
     assert lines[0].endswith("Checks passed · read 1 thing before merging: api/financial-data.ts:116, a model's reading: The rate is dropped")
     assert lines[1].split()[0] == "Checks" and "Every check proven in the browser." in lines[1]

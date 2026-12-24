@@ -91,6 +91,7 @@ from contexer.contract.store import AUTOMATIC_APPROVAL, AUTOMATIC_APPROVAL_UNSEE
 from contexer.contract.unproven import drop_replaced, note_approval
 from contexer.controller import RunOutcome, RunSettings
 from contexer.crew.budget import Budget, unenforceable
+from contexer.crew.to_read import A_MODELS
 from contexer.evidence import RunDir
 from contexer.evidence.otel import export_trace
 from contexer.evidence.rundir import TRACE_FILE
@@ -118,6 +119,7 @@ from contexer.graph import GraphController, ResumeError
 from contexer.graph.context import RunEvent
 from contexer.intent.store import IntentStore
 from contexer.llm import discovery
+from contexer.oneline import one_line
 from contexer.riskscan import scan_project
 from contexer.verification.runner import CheckRunner
 from contexer.workflow.criteria import GoalAnalyzer
@@ -1224,7 +1226,9 @@ def _review_rows(outcome: RunOutcome) -> list[tuple[str, str]]:
     for index, note in enumerate(sorted(outcome.review, key=lambda n: order.get(n.severity, 3))[:4]):
         where = f"{note.file}:{note.line}" if note.file and note.line else note.file
         style = "red" if note.severity == "high" else "yellow" if note.severity == "medium" else "dim"
-        text = f"[{style}]{note.severity}[/] {escape(where)} [dim]·[/] {escape(note.explanation)}" if where else f"[{style}]{note.severity}[/] {escape(note.explanation)}"
+        # A model's sentence is one line here and marked as its own, whatever a program did with it: all of it is in the report.
+        said = f"{A_MODELS}: {one_line(note.explanation)}" if note.source == "reviewer" else note.explanation
+        text = f"[{style}]{note.severity}[/] " + (f"{escape(where)} [dim]·[/] " if where else "") + escape(said)
         rows.append(("Review" if index == 0 else " ", text))
     if len(outcome.review) > 4:
         rows.append((" ", f"[dim]and {len(outcome.review) - 4} more in the report[/]"))

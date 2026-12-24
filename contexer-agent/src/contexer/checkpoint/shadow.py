@@ -29,7 +29,7 @@ import shutil
 import subprocess
 import tempfile
 import time
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 
 from contexer.procutil import REPOSITORY_TOKENS, run_to_the_end
@@ -218,6 +218,23 @@ class ShadowRepo:
             return self._git("cat-file", "blob", blob)
         except (SnapshotError, ValueError):
             return None
+
+    def texts(self, commit: str, max_bytes: int = 2_000_000) -> Iterator[tuple[str, str]]:
+        """(path, text) of each text file ``commit`` holds, read from the work tree: ask while it is what ``commit`` is.
+
+        Not a link, a binary file (one with a NUL in its first bytes, as git tells) or one over ``max_bytes``.
+        """
+        for entry in self._git("ls-tree", "-r", "-l", "-z", commit).split("\0"):
+            about, _tab, path = entry.partition("\t")
+            mode, _kind, _blob, size = about.split() if len(about.split()) == 4 else ("", "", "", "-")
+            if mode not in ("100644", "100755") or int(size) > max_bytes:
+                continue
+            try:
+                data = (self.work_tree / path).read_bytes()
+            except OSError:
+                continue
+            if b"\0" not in data[:8000]:
+                yield path, data.decode("utf-8", errors="replace")
 
     def diff(self, a: str, b: str, max_chars: int = 200_000) -> str:
         text = self._git("diff", "--no-ext-diff", "--no-textconv", "--no-color", "--stat", "--patch", a, b)

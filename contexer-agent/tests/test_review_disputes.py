@@ -132,12 +132,11 @@ async def test_a_run_with_no_notes_says_what_it_said_before(project: Path) -> No
     assert saved["disputed"] == ""
 
 
-async def test_a_note_that_quotes_nothing_the_goal_says_disputes_nothing_and_is_named_to_be_read(project: Path) -> None:
+async def test_a_note_that_quotes_nothing_the_goal_says_leaves_the_headline_alone(project: Path) -> None:
     outcome = await _run(project, _todo_note(project, goal_says="The count is always right, whatever happens."))
 
     assert outcome.terminal == "succeeded" and outcome.disputed == ""
     [note] = outcome.review
     assert note.severity == "medium"  # lowered, as before
     assert "disputes" not in _summary(outcome)
-    assert outcome.read_first == ["app.js:3, a model's reading: The count leaves out the done ones"]  # (#355)
-    assert f"Checks passed · read 1 thing before merging: {outcome.read_first[0]}" in _summary(outcome)
+    assert outcome.read_first == [] and "Succeeded" in _summary(outcome)  # a medium opinion is in the Review rows (#355)

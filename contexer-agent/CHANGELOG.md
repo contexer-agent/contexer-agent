@@ -26,12 +26,13 @@
   reading to say; every other contract stays readable for older versions.
 - **The first line of a run says what a person has to read before merging (#355).** To pass a check, a repair turn
   renamed a button the goal never mentioned; the run said "Succeeded" and only the diff showed it. After a repair
-  turn code now looks for a text of the app that the failure named, that is gone from the source and that the goal
-  does not name, and notes it. The review's open notes of medium or high severity count too, each marked as a
-  model's reading. A run with any of them begins "Checks passed · read 2 things before merging: ...", names at most
-  two, and has the notes right under it; the pull request, the report, the issue comment, the MCP status and the
-  last `--json` event (`read_first`) say the same. Such a note starts no repair, and exit codes are unchanged. A
-  run with nothing to read ends as before.
+  turn code now looks for a text of the app that the failure named, that is gone from the whole source and that the
+  goal does not name, and notes it; where it cannot be sure, it says nothing. A high note of the review counts too,
+  and a part of the goal that a model quotes as not done. A run with any of them begins "Checks passed · read 2
+  things before merging: ...", names at most two, and has the notes right under it; the pull request, the report,
+  the issue comment, the MCP status and the last `--json` event (`read_first`) say the same. A medium opinion stays
+  in the `Review` row, one line marked "a model's reading", and the first line stays "Succeeded". Such a note starts
+  no repair, and exit codes are unchanged. A run with nothing to read ends as before.
 - **No control or direction character reaches a pull request, an issue comment or the MCP answer (#371).** What an
   app, a model or a file wrote could hold ESC sequences and characters that show the rest of a line backwards. They
   are taken out where such text is made harmless for GitHub and for MCP; the terminal shows a direction character as

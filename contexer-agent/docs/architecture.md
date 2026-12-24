@@ -1916,18 +1916,25 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   a medium note for a person (`for_person`: no repair, and no test is
   asked for it); not found, it is low. At most 3 (`MAX_NOT_DONE`).
   Before that, code looks for a text of the app that a repair took out
-  so that a check passes (#355, `crew/to_read.py: taken_out`). A text in
-  double quotes in the failure a repair turn was sent for, that stood
-  whole in a source file before the run, that the turn's diff removes and
-  the run's diff does not put back anywhere, and that neither the goal
-  nor a correction names, is a medium note for a person (`for_person`),
-  and the Reviewer is given it. A test file does not count, and neither
-  does an attribute's value such as "true" or an id. A text the app
-  builds from parts, or keeps outside its source, is not found.
+  so that a check passes (#355, `crew/to_read.py: taken_out`). A text
+  that the failure a repair turn was sent for names as an element's
+  (`button "Save profile"`), that stood whole in a source file before the
+  run, that the turn's diff and the run's diff remove, that is nowhere in
+  the source at the end, and that neither the goal nor a correction
+  names, is a medium note for a person (`for_person`), and the Reviewer
+  is given it. The source is compared with its white space collapsed and
+  by whole words. Code says nothing where it is not sure: the text in
+  another case or as an entity, a value put in its place that can bring
+  it back (`{t("save")}`), a new text the goal names, one word that stood
+  in quotes and not between tags. A name the failure cut is completed
+  from the source and masked after that. A test file does not count.
   Three things are said at the end beside that decision (#314, #355).
-  Medium and high notes that are still open are what a person has to
-  read: `to_read` makes one short line of each, facts first, a model's
-  marked "a model's reading". The first line of a run that succeeded is
+  What the first line names is what code saw, a high note, and a part of
+  the goal a model quotes as not done, while they are open: `to_read`
+  makes one short line of each, facts first, a model's marked "a model's
+  reading". A model's other medium notes are in the Review rows and in
+  the report, and change nothing of the first line: the three good runs
+  on record each had one. The first line of a run that succeeded is
   then "Checks passed · read 2 things before merging: ..." and names at
   most two, where an open reading of the goal is one of them; all of
   them are `read_first` in `run.json`, `result.json` and the `--json` end

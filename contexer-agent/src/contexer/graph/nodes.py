@@ -23,7 +23,7 @@ import copy
 import json
 import re
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -91,6 +91,7 @@ from contexer.crew.reviewer import (
     disputed,
     failing_before_line,
     holding_notes,
+    is_test_path,
     name_agents_files,
     proven_notes,
     review,
@@ -1008,7 +1009,9 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             behaviours=ctx.behaviours(state),  # what a note may quote as the goal's, beside the goal and the checks (#314)
             assumed=[*(reading.line() for reading in contract.narrowed), *ctx.assumed(state)],
             # A text of the app that a repair took out after a failure that named it: by code, for a person (#355).
-            known=taken_out(_repair_turns(ctx, state), change, ctx.asked_for(state)),
+            known=taken_out(
+                _repair_turns(ctx, state), change, ctx.asked_for(state), final=lambda: _source(ctx, passed), secrets=ctx.secrets()
+            ),
             sources=ctx.sources(state) if ctx.model_for("reviewer") is not None else (),
             # Where the work was said to be: the files named here are the ones the change was expected to touch.
             plan="\n".join([state.get("brief", ""), *(" ".join(lead.values()) for lead in state.get("leads", {}).values())]),
@@ -1942,6 +1945,11 @@ def _repair_turns(ctx: RunContext, state: LoopState) -> list[RepairTurn]:
         failure = masked_for_agent(failure_report(shown), ctx.secrets())
         turns.append(RepairTurn(after.n, failure, ctx.shadow.diff(snapshots[str(stood)], after.snapshot, max_chars=_REVIEW_DIFF_CHARS)))
     return turns
+
+
+def _source(ctx: RunContext, commit: str) -> Iterator[str]:
+    """The text of each file of the app that passed: no test, and nothing of Contexer's own."""
+    return (text for path, text in ctx.shadow.texts(commit) if not is_test_path(path) and not path.startswith(".contexer/"))
 
 
 def _held_readings(existing: Contract | None) -> dict[Narrowed, Narrowed]:

@@ -454,9 +454,39 @@ def changed_files(diff: str) -> list[str]:
     return list(dict.fromkeys(f.path for f in _parse(diff) if f.path))
 
 
-def changed_lines(diff: str) -> list[tuple[str, list[str], list[str]]]:
-    """Each changed file with the lines it gained and the lines it lost."""
-    return [(f.path, [text for _n, text in f.added], [text for _n, text in f.removed]) for f in _parse(diff) if f.path]
+def changed_blocks(diff: str) -> list[tuple[str, str, str]]:
+    """(file, the lines a change removed, the lines it put in their place), one for each run of changed lines in the app's own files.
+
+    Not of a test file, nor of Contexer's own: neither holds a text of the app.
+    """
+    blocks: list[tuple[str, str, str]] = []
+    path, old, removed, added = "", "", list[str](), list[str]()
+
+    def end() -> None:
+        if (removed or added) and path and not is_test_path(path) and not path.startswith(".contexer/"):
+            blocks.append((path, "\n".join(removed), "\n".join(added)))
+        removed.clear()
+        added.clear()
+
+    in_hunk = False
+    for raw in diff.splitlines():
+        if raw.startswith("diff --git "):
+            end()
+            path, old, in_hunk = "", "", False
+        elif raw.startswith("@@"):
+            end()
+            in_hunk = True
+        elif not in_hunk:
+            old = _path(raw[4:]) if raw.startswith("--- ") else old
+            path = (_path(raw[4:]) or old) if raw.startswith("+++ ") else path
+        elif raw.startswith("-"):
+            removed.append(raw[1:])
+        elif raw.startswith("+"):
+            added.append(raw[1:])
+        elif not raw.startswith("\\"):
+            end()
+    end()
+    return blocks
 
 
 def secret_kind(line: str) -> str:

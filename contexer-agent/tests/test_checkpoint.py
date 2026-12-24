@@ -37,6 +37,21 @@ def test_restore_reverts_edits_deletions_and_new_files(tmp_path: Path) -> None:
     assert "broken" in (tmp_path / "src" / "app.js").read_text(encoding="utf-8")
 
 
+def test_the_texts_of_a_snapshot_are_its_text_files_and_nothing_it_left_out(tmp_path: Path) -> None:
+    _write(tmp_path, ".gitignore", "secret.txt\n")
+    _write(tmp_path, "secret.txt", "not read")
+    _write(tmp_path, ".env", "KEY=not-read")
+    _write(tmp_path, "src/caf\u00e9 page.tsx", "<b>Gr\u00fc\u00dfe</b>\n")
+    _write(tmp_path, "logo.png", "PNG\0\0")
+    _write(tmp_path, "big.json", "x" * 200)
+    shadow = ShadowRepo(tmp_path)
+    snapshot = shadow.snapshot("run/0")
+    _write(tmp_path, "later.txt", "no part of it")
+
+    texts = dict(shadow.texts(snapshot, max_bytes=100))
+    assert texts == {".gitignore": "secret.txt\n", "src/caf\u00e9 page.tsx": "<b>Gr\u00fc\u00dfe</b>\n"}
+
+
 def test_ignored_and_heavy_files_survive_restore(tmp_path: Path) -> None:
     _write(tmp_path, ".gitignore", ".env\n")
     _write(tmp_path, ".env", "SECRET=1\n")

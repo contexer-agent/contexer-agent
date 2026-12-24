@@ -200,15 +200,17 @@ The first line of a run whose checks passed says what to do with it:
 | --- | --- |
 | `Succeeded · Every check proven in the browser.` | Nothing was found that you have to read first |
 | `Checks passed for a model's reading of the goal: ...` | Your goal can also mean more than was built and checked, and nobody was asked; what, is under it. The pull request is a draft |
-| `Checks passed · read 2 things before merging: ...` | The review has medium or high notes; the first two are named, all are under it |
+| `Checks passed · read 2 things before merging: ...` | A high note of the review, a part of your goal that is not done, or a text of your app that is gone; the first two are named, all are under it |
 | `Checks passed; the review disputes: «...»` | A model read the change and says it does not do that sentence of your goal |
 
 In all four the run succeeded, and the exit code is 0. "A model's reading" in
-front of a note means that no program checked it. A note without it is what a
-program saw: a project command that fails, for example, or a text of your app
-that a repair turn removed after a failure that named it, when your goal does not
-mention that text (a button renamed so that a check passes). `--no-review` turns
-the review off, and with it these notes.
+front of a note means that the sentence is a model's; the report says whether a
+program ran a test for it. A note without it is what a program saw: a project
+command that fails, for example, or a text of your app that a repair turn removed
+after a failure that named it, when it is nowhere in the source any more and your
+goal does not name it (a button renamed so that a check passes). A model's medium
+note stays in the `Review` row and does not change the first line. `--no-review`
+turns the review off, and with it these notes.
 
 A `Covers` row says for which reading of your goal the checks are, when you chose
 it or approved the checks with it. An `Assumed` row writes out what was taken
