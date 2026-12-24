@@ -20,16 +20,17 @@ from contexer.contract.gaps import NOT_TWICE, gap_flags
 from contexer.controller.prompts import RULES, repair_prompt
 from contexer.crew.checkfacts import check_facts, suspected
 from contexer.crew.intent import intent_prompt
-from contexer.gate.redraft import missed_steps, renames_only
+from contexer.gate.redraft import missed_steps
 from contexer.graph.doubt import doubted_labels, only_doubted
 from contexer.verification.checks import Check, CheckResult, ExpectationOutcome, Locator, Step
 from contexer.verification.models import AcceptanceCriterion
-from contexer.verification.runner import CheckRunner
+from contexer.verification.runner import CheckRunner, same_missing_target
 from contexer.workflow.app_server import StaticAppServer
 from contexer.workflow.criteria import CHECK_DSL_GUIDE, parse_check
 from tests.test_repair_prompt import run_result, todo
 
 NOW, DAY, NAME = "Current medicines", "Today's medicines", "Atorvastatin 20 mg"
+STOPPED = "Stopped medicines"
 
 
 def item(heading: str = NOW, name: str = NAME) -> dict[str, Any]:
@@ -243,27 +244,76 @@ async def test_the_reason_says_what_stands_in_the_way(tmp_path: Path) -> None:
     for name, reason in said.items():
         result = results[name]
         assert not result.passed and result.blocked and reason in (result.failed_step or "") and reason in result.near, result.summary()
-        # A page with no such heading is the app's to repair; what a page does not tell is a person's to decide.
-        assert result.not_told == (name != "a title that is no heading"), result.summary()
+        # The item is named for the facts read from the steps, and not as a target the drafting model is to name again.
+        assert result.refused_item == f'listitem "{NAME}" under "{NOW}"' and not result.missing_target, result.summary()
+        # No such heading, or the item told to be elsewhere, is the app's to repair; what a page does not tell is a person's to decide.
+        assert result.not_told == (name not in ("a title that is no heading", "the item in the other list only")), result.summary()
 
 
 @pytest.mark.anyio
-async def test_an_expectation_the_page_does_not_tell_is_doubted_and_one_that_is_not_met_is_repaired(tmp_path: Path) -> None:
-    pages = {"told": DOSES + CURRENT, "gone": DOSES + CURRENT.replace(HERE, ""), "no heading": DOSES}
+async def test_a_row_is_not_read_past_a_row_that_titles_another_group(tmp_path: Path) -> None:
+    def table(first: str) -> str:
+        row = f"<tr><td>{NAME}</td><td><b data-testid=mark>here</b></td></tr>"
+        return f"<section>{H}<table>{first}{row}</table></section>"
+
+    pages = {
+        "a header row": table("<tr><th>Name</th><th>Dose</th></tr>"),
+        "a title row": table("<tr><th colspan=2>Stopped</th></tr>"),
+        "a title row in a body of its own": table("<tbody><tr><td colspan=2>Stopped</td></tr></tbody>"),
+    }
     _serve(tmp_path, {"index.html": "", **{f"p{n}.html": body for n, body in enumerate(pages.values())}})
-    low = {"kind": "text", "target": inside({"test_id": "mark"}), "equals": "12 left"}
-    count = {"kind": "count", "target": {"text": "12 left"}, "within": item(), "min": 1}
-    checks = [
-        (f"{name}: {what}", {"steps": [{"action": "goto", "value": f"/p{n}.html"}], "expect": [expectation]})
-        for n, name in enumerate(pages)
-        for what, expectation in (("text", low), ("count", count))
-    ]
+    mark = {"test_id": "mark", "within": {"role": "row", "name": NAME, "under": NOW}}
+    results = await _run(
+        tmp_path,
+        [(name, {"steps": [{"action": "goto", "value": f"/p{n}.html"}], "expect": [{"kind": "text", "target": mark, "equals": "here"}]}) for n, name in enumerate(pages)],
+    )
+    assert [name for name, result in results.items() if result.passed] == ["a header row"]
+    assert all(results[name].outcomes[0].not_told and "may be the title of another list" in results[name].outcomes[0].actual for name in pages if "title" in name)
+
+
+# -- the goal moves an item: what is repaired, and what a person decides ----------------------------------
+
+GONE = CURRENT.replace(HERE, "")
+HS = f"<h2>{STOPPED}</h2>"
+EMPTY = f"<section>{HS}<p>None</p></section>"
+CARDS = "".join(f"<li><h3>{name}</h3> <b data-testid=mark>card</b> <button>Stop</button></li>" for name in ("Bisoprolol 5 mg", NAME))
+# "Stop" was pressed, and the medicine is expected under "Stopped medicines". True: the page tells that it is not
+# there, so the app is repaired. False: the medicine did move, on a page laid out in a way the rules cannot tell.
+AFTER_STOP: dict[str, tuple[str, bool]] = {
+    "not moved": (DOSES + CURRENT + EMPTY, True),
+    "not moved, one flat page": (f"<main><h2>{DAY}</h2><ul>{li('dose')}</ul>{H}<ul>{HERE}</ul>{HS}<p>None</p></main>", True),
+    "not moved, items with headings of their own": (f"<section>{H}<ul>{CARDS}</ul></section>{EMPTY}", True),
+    "deleted": (GONE + f"<section>{HS}<ul>{li('other', 'Ibuprofen 400 mg')}</ul></section>", True),
+    "left only in the other list": (DOSES + GONE + EMPTY, True),
+    "no such heading": (DOSES + CURRENT, True),
+    "a line of description": (DOSES + GONE + f"<section>{HS}<p>You no longer take these</p><ul>{HERE}</ul></section>", False),
+    "a list in its own section": (DOSES + GONE + HS + f"<section><ul>{HERE}</ul></section>", False),
+    "a row of headings over columns": (f"<div><div>{H}{HS}</div><div><ul>{OTHER}</ul><ul>{HERE}</ul></div></div>", False),
+    "a folded list": (DOSES + GONE + f"<details><summary>{HS}</summary><p>Not taken now</p><ul>{HERE}</ul></details>", False),
+    "a lower heading under ours": (DOSES + GONE + f"<section>{HS}<h4>This year</h4><ul>{HERE}</ul></section>", False),
+    "called more there": (DOSES + GONE + f"<section>{HS}<p>Not taken now</p><ul>{li('here', NAME + ' (tablet)')}</ul></section>", False),
+    "its name split there": (DOSES + GONE + f"<section>{HS}<p>Not taken now</p><ul><li><b>Atorvastatin</b><i>20 mg</i> <button>Stop</button></li></ul></section>", False),
+}
+
+
+@pytest.mark.anyio
+async def test_an_item_that_did_not_move_is_repaired_and_one_the_page_does_not_tell_is_doubted(tmp_path: Path) -> None:
+    _serve(tmp_path, {"index.html": "", **{f"p{n}.html": body for n, (body, _) in enumerate(AFTER_STOP.values())}})
+    checks = []
+    for n, name in enumerate(AFTER_STOP):
+        opened = {"action": "goto", "value": f"/p{n}.html"}
+        checks += [
+            (f"{name}: visible", {"steps": [opened], "expect": [{"kind": "visible", "target": inside(STOP, STOPPED)}]}),
+            (f"{name}: count", {"steps": [opened], "expect": [{"kind": "count", "target": STOP, "within": item(STOPPED), "min": 1}]}),
+            (f"{name}: a step", {"steps": [opened, {"action": "click", "target": inside(STOP, STOPPED)}], "expect": [{"kind": "no_errors"}]}),
+        ]
     results = await _run(tmp_path, checks)
     assert not any(result.passed for result in results.values())
-    assert {name for name, result in results.items() if result.outcomes[0].not_told} == {"gone: text", "gone: count"}
+    wrong = [f"{name}: {result.summary()}" for name, result in results.items() if (suspected([], result) is None) != AFTER_STOP[name.rpartition(": ")[0]][1]]
+    assert not wrong, "\n\n".join(wrong)
 
 
-# -- a page that does not tell the item: a person decides, with no browser ------------------------------
+# -- what happens to a refusal, with no browser -------------------------------------------------------------
 
 TWICE = f'2 headings on the page say "{NOW}"; "under" has to name one'
 
@@ -288,23 +338,31 @@ def test_no_coding_turn_is_spent_on_a_page_that_does_not_tell_the_item(result: C
     assert TWICE not in repair_prompt(todo(), run, doubted={label: fact_line}, repeated=[], reverted_from=None)
 
 
-def test_a_missing_heading_is_repaired() -> None:
+def test_an_item_that_is_told_to_be_elsewhere_is_repaired() -> None:
     assert suspected([], STEP.model_copy(update={"not_told": False})) is None
 
 
-def test_a_draft_the_page_refuses_goes_back_to_the_model_before_a_person_sees_it() -> None:
+def test_a_step_in_an_item_a_filter_just_hid_is_still_doubted() -> None:
+    only = {"action": "check", "target": {"role": "checkbox", "name": "Show stopped only"}}
+    check = Check.model_validate({"steps": [only, {"action": "click", "target": inside(STOP)}], "expect": [{"kind": "no_errors"}]})
+    refused = _refused(failed_step="step 2 'click'", blocked=True, refused_item=f'listitem "{NAME}" under "{NOW}"', ui_at_failure='- heading "Current medicines"')
+    fact = suspected(check_facts("mine", check, {"mine": check}), refused)
+    assert fact is not None and fact.kind == "hidden_by_only"
+
+
+def test_a_step_that_is_refused_is_not_sent_back_to_the_drafting_model() -> None:
     check = Check.model_validate({"steps": [{"action": "click", "target": inside(STOP)}], "expect": [{"kind": "no_errors"}]})
     criterion = AcceptanceCriterion(id="complete-decrements", description="d", verification_method="interactive_test", check=check)
-    draft = Contract(id="c", goal='Each medicine has a "Stop" button', criteria=[criterion])
-    tried = STEP.model_copy(update={"missing_target": check.steps[0].target.within.describe(), "near": TWICE})  # type: ignore[union-attr]
-    [missed] = missed_steps(draft, run_result({"complete-decrements": tried}))  # though the goal names "Stop"
-    assert missed.near == TWICE
+    draft = Contract(id="c", goal="A medicine that is no longer taken is put away", criteria=[criterion])
+    for not_told in (True, False):
+        tried = STEP.model_copy(update={"not_told": not_told, "near": TWICE, "refused_item": f'listitem "{NAME}" under "{NOW}"'})
+        assert missed_steps(draft, run_result({"complete-decrements": tried})) == []
 
-    def to(scope: dict[str, Any]) -> Check:
-        return Check.model_validate({"steps": [{"action": "click", "target": {**STOP, "within": scope}}], "expect": [{"kind": "no_errors"}]})
 
-    assert renames_only(check, to(item("My medicines")))
-    assert not renames_only(check, to({"role": "listitem", "name": NAME}))  # two lists have it: that would be a guess
+def test_checks_refused_for_one_same_item_are_not_all_replayed_again() -> None:
+    check = Check.model_validate({"steps": [{"action": "click", "target": inside(STOP)}], "expect": [{"kind": "no_errors"}]})
+    refused = STEP.model_copy(update={"not_told": False, "refused_item": f'listitem "{NAME}" under "{NOW}"'})
+    assert same_missing_target([("a", check), ("b", check)], [refused, refused]) == f'listitem "{NAME}" under "{NOW}"'
 
 
 # -- after a step ---------------------------------------------------------------------------------
@@ -379,10 +437,10 @@ async def test_an_item_that_moved_is_read_under_its_new_heading(tmp_path: Path) 
         tmp_path,
         [
             (heading, {"steps": steps, "expect": [{"kind": "text", "target": inside({"test_id": "left"}, heading), "equals": "12 left"}]})
-            for heading in ("Stopped medicines", NOW, DAY)
+            for heading in (STOPPED, NOW, DAY)
         ],
     )
-    assert [name for name, result in results.items() if result.passed] == ["Stopped medicines"]
+    assert [name for name, result in results.items() if result.passed] == [STOPPED]
 
 
 @pytest.mark.anyio

@@ -18,8 +18,10 @@ is still held by an older element with a longer name, which no step acted on. "S
 "Save profile and spending" was not; the coding agent renamed that button to make the check pass.
 
 So is a fifth (``not_told``, #350): the check names an item ``under`` a heading, and the page has the heading and does
-not tell which item is meant: another heading says the same, a text stands between them, or there is no such item. A
-page that is right can be like that, and a coding agent asked to repair it would rearrange it.
+not tell which item is meant: another heading says the same, a text stands between them, or the item is hidden. A
+page that is right can be like that, and a coding agent asked to repair it would rearrange it. An item that is nowhere
+on the page, or told by the same rules to be under other headings, is not in doubt: the app did not move it, or lost
+it, and that is repaired.
 
 A fact is about the check as written. :func:`suspected` says when a failure the browser saw is that fact
 (the step is the one that failed, and the page did not have the item): only then does a run stop repairing
@@ -63,7 +65,8 @@ class CheckFact:
     kind: FactKind
     line: str
     step: int = 0
-    # The item the step acts inside, as a failed replay names what it missed (``CheckResult.missing_target``).
+    # The item the step acts inside, as a failed replay names what it missed (``CheckResult.missing_target``, or
+    # ``refused_item`` for one under a heading).
     item: str = ""
     # For ``contradicts``: the expectation of this check, as an outcome describes it.
     expectation: str = ""
@@ -256,7 +259,7 @@ def suspected(facts: Sequence[CheckFact], result: CheckResult) -> CheckFact | No
     """The fact that IS the failure the browser saw, or None.
 
     A step fact: the replay stopped at that step because the page did not have the item the step acts inside
-    (``missing_target``), and for ``hidden_by_only`` the item's name is nowhere in what the page offered, so it
+    (``missing_target``, ``refused_item``), and for ``hidden_by_only`` the item's name is nowhere in what the page offered, so it
     is gone and not merely unnamed. ``contradicts``: that expectation is the one that did not hold. A check
     that fails anywhere else, or whose item is on the page, is repaired as before.
 
@@ -292,7 +295,7 @@ def suspected(facts: Sequence[CheckFact], result: CheckResult) -> CheckFact | No
             if not failed_at and fact.expectation in missed:
                 return fact
             continue
-        if failed_at != fact.step or not result.blocked or result.missing_target != fact.item:
+        if failed_at != fact.step or not result.blocked or fact.item not in (result.missing_target, result.refused_item):
             continue
         if fact.kind == "sibling_hidden":
             return fact

@@ -54,7 +54,7 @@ from contexer.verification.checks import (
     word_edges,
 )
 from contexer.verification.near import NOT_VISIBLE, describe_missing, why_not_visible
-from contexer.verification.under import INNER_ITEMS, heading_xpath, item_xpath
+from contexer.verification.under import INNER_ITEMS, LAST_HEADING, heading_xpath, item_xpath
 from contexer.verification.uploads import Upload, UploadRefused, read_upload, upload_file
 
 if TYPE_CHECKING:
@@ -248,7 +248,7 @@ def same_missing_target(checks: list[tuple[str, Check]], results: list[CheckResu
     that passed uses that target: then the page has it some of the time, which is what a second replay is for.
     """
     failed = [result for result in results if not result.passed and not result.limited]  # a rate limit hid the page
-    missed = {result.missing_target for result in failed}
+    missed = {result.missing_target or result.refused_item for result in failed}
     if len(failed) < 2 or len(missed) != 1 or "" in missed:
         return ""
     [target] = missed
@@ -485,7 +485,7 @@ class CheckRunner:
                             and self.replay_failed
                             and not (check.login is True and storage_state is None)
                         ):
-                            if result.missing_target:
+                            if result.missing_target or result.refused_item:
                                 held[len(results)] = time.monotonic() - began
                                 results.append(result)
                                 continue  # it is said to be done once it is known whether it is replayed again
@@ -854,6 +854,7 @@ class CheckRunner:
             blocked: bool | None = None,
             missing: tuple[str, str] = ("", ""),
             not_told: bool = False,
+            refused_item: str = "",
         ) -> CheckResult:
             moved = ("", "") if passed or page is None or acted else _redirect(opened, page.url, url, check, signed_in)
             if limits.requests:
@@ -878,6 +879,7 @@ class CheckRunner:
                 missing_target=missing[0],
                 near=missing[1],
                 not_told=not_told and not out,
+                refused_item="" if out else refused_item,
                 page_errors=list(page_errors),
                 console_errors=list(console_errors),
                 network_errors=list(network_errors),
@@ -984,10 +986,12 @@ class CheckRunner:
                     if isinstance(exc, ScopeNotOne):
                         # The element the target is `within` is missing, or is several: the step did nothing.
                         # A missing one is compared with what the page has; of several, the check says which.
-                        under = step.target.within is not None and bool(step.target.within.under)
-                        absent = await _missing(page, step.target) if exc.missing or under else ("", "")
-                        told = not await _not_told(page, step.target)
-                        return finish(False, failed_step=failed, ui_at_failure=ui, missing=absent, not_told=not told), page
+                        within = step.target.within
+                        if within is not None and within.under:  # the reason is said, and the step is not drafted again
+                            doubt = await _not_told(page, step.target)
+                            return finish(False, failed_step=failed, ui_at_failure=ui, missing=("", str(exc)), not_told=doubt, refused_item=within.describe()), page
+                        absent = await _missing(page, step.target) if exc.missing else ("", "")
+                        return finish(False, failed_step=failed, ui_at_failure=ui, missing=absent), page
                     target = await _found(page, step.target)
                     if not await _any_visible(target, await target.count()):
                         # The target is not on the page: either the feature is
@@ -1448,18 +1452,61 @@ async def _not_told(page: Page, loc: Locator, *, compares: bool = False) -> bool
     """Whether the page has the heading ``loc``'s item is ``under`` and still does not tell which item that is (#350).
 
     The app may be right and laid out in another way, so the check is doubted and no repair is asked for
-    (``crew/checkfacts.py``). A page without the heading is not that: the check names what the app has to show.
+    (``crew/checkfacts.py``). A page without the heading is not that: the check names what the app has to show. Nor is
+    one that tells the item to be elsewhere (``_told_elsewhere``): "Stop" was pressed, and the medicine did not move.
     ``compares``: the item is told now, and was not when the page was opened, so `changed` has nothing to go by.
     """
     if loc.within is None or not loc.within.under:
         return False
+    refused = False
     try:
         if not await page.locator(f"xpath={heading_xpath(loc.within.under)}").count():
             return False
-        return compares or (await _under(page, loc))[0] is None
-    except Exception as exc:  # noqa: BLE001 - the page is being replaced: nothing is known
+        refused = compares or (await _under(page, loc))[0] is None
+        return refused and (compares or not await _told_elsewhere(page, loc.within))
+    except Exception as exc:  # noqa: BLE001 - the page is being replaced: a refused item is not told to be elsewhere
         logger.debug("What is under a heading not read: %s", exc)
+        return refused
+
+
+# What a heading says, and its level (0: not known).
+_HEADING_JS = """(el) => [
+  el.textContent, Number(el.getAttribute("role") === "heading" ? el.getAttribute("aria-level") : el.nodeName.slice(1)) || 0
+]"""
+
+
+async def _told_elsewhere(page: Page, item: Locator) -> bool:
+    """Whether the page tells that ``item`` is not under its heading: it is nowhere, or each one is under another (#350).
+
+    Every item that holds the name is asked, a hidden one and one called more too. Each has to be in sight, with a last
+    heading before it that is in sight, is not a part of ours (a lower one may be), and that ``item_xpath`` gives it to.
+    An item our heading is the last one before is not told elsewhere, whatever keeps it from being told to be ours.
+    """
+    assert item.name and item.under
+    ours = page.locator(f"xpath={heading_xpath(item.under)}")
+    if await ours.count() != 1 or not await ours.is_visible():
         return False
+    scope = await _as_read(page, item, hidden=True)
+    named = _locate(page, scope, hidden=True)
+    spelled = scope._spelled or whole_words(item.name)  # noqa: SLF001 - an item whose name is split another way is not in `named`
+    for pieces in await page.get_by_role(cast(Any, item.role), include_hidden=True).evaluate_all(_PIECES_JS):
+        if _spelling(item.name, pieces) is not None and not spelled.search("".join(pieces)):
+            return False
+    items = named.filter(has_not=named)
+    total = await items.count()
+    if not total:
+        return True
+    _said, our_level = await ours.evaluate(_HEADING_JS, timeout=500)
+    for one in [items.nth(i) for i in range(min(total, _VISIBILITY_SCAN_LIMIT))]:
+        title = one.locator(f"xpath={LAST_HEADING}")
+        if await title.count() != 1 or not await title.is_visible() or not await one.is_visible():
+            return False
+        said, level = await title.evaluate(_HEADING_JS, timeout=500)
+        if not said.strip() or not 0 < level <= our_level or not await one.locator(f"xpath={item_xpath(said)}").count():
+            return False
+        if " ".join(said.split()) == item.under:  # drawn since it was refused
+            return False
+    return total <= _VISIBILITY_SCAN_LIMIT
 
 
 # The text of each element in pieces, as the driver puts it together for `has_text`: with the label of an input button and

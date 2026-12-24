@@ -307,6 +307,7 @@ found by its name and its heading, never by its position):
   such a page is refused too.
 - The block the heading is in has no other heading: two headings in a row over
   two columns say nothing of either column.
+- No table row before the item titles a group: one cell across several columns.
 
 The heading and exactly one such item have to be in sight, and what the
 target finds in it may not be in an item inside it. When an item on the page
@@ -324,21 +325,30 @@ list" this way; an item that moved is read under its new heading. A list
 whose title is no heading cannot be named, and neither can one whose heading
 changes with the data ("Current medicines (3)").
 
-What it reads wrongly: a next list or group whose title is an `<li>` or a
-table row ("Stopped" as the first row), is only the `aria-label` of the list,
+What it reads wrongly: a next list or group whose title is an `<li>`, is a
+table row whose one cell spans nothing, is only the `aria-label` of the list,
 or is plain text in the heading's own block. Code sees one list under one
-heading there. And when the item is on the page no more, an item under the
-heading that mentions it ("Bisoprolol 5 mg, not with Atorvastatin 20 mg") is
-taken for it, as with a plain `within`.
+heading there. In a flat grid, `<h2>A</h2><h2>B</h2><ul/><ul/>`, the first
+list is read under "B", and an item expected under "A" is told to be missing.
+And when the item is on the page no more, another one under the heading that
+mentions it ("Bisoprolol 5 mg, not with Atorvastatin 20 mg", or a message in
+a list, "Atorvastatin 20 mg stopped") is taken for it, as with a plain
+`within`.
 
 A page that has the heading and does not tell the item (`runner.py:
 _not_told`, `not_told` on the outcome or the result) may be a right one,
 so the check is one in doubt (section 9) and never a repair: a coding
 agent asked for it would rearrange the page. With no such heading on the page
 the failure is an ordinary one, because the check names what the app has to
-show. A drafted check that such a page refuses at a step goes back to the
-drafting model once, when the draft is tried on the app (`gate/redraft.py`),
-with the reason; a correction that leaves the heading out is not kept.
+show. So it is when the page tells that the item is not there
+(`_told_elsewhere`): "Stop" was pressed, and the medicine is still under
+"Current medicines", or nowhere. Then no item has the name, hidden ones
+counted, or each that has it is in sight and under another heading by the
+rules above, one that is no lower than ours: an `h4` may be a part of our
+`h2`. An item our heading is the last one before is in doubt, whatever is
+between them, and so is one that is hidden. A step that is refused says why
+to the person who reads the draft (`near`), and is not sent back to the
+drafting model: it has a `refused_item` and no `missing_target`.
 
 A key of a target that the language does not have (`exact`, `nth`, `inside`)
 fails validation by name, in a draft too: `"inside" is not a key of a
@@ -1227,8 +1237,8 @@ steps and expects hidden what this one expects visible (`contradicts`).
 A fourth fact is what the replay saw: all that failed is a name expected to
 be gone that only an older element with a longer name still holds
 (`held_before`, #346, section 5). A fifth is that the page has the heading an
-item is `under` and does not tell the item (`not_told`, #350, section 5); it
-counts whatever else of the check failed.
+item is `under` and does not tell where the item is (`not_told`, #350,
+section 5); it counts whatever else of the check failed.
 Two checks are compared with each one's own id taken out of its names,
 because drafted data is prefixed with it. A fact is the failure
 (`checkfacts.suspected`) only when the replay stopped at that very step

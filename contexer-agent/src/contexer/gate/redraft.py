@@ -79,14 +79,10 @@ def _results(preview: RunResult | None) -> dict[str, CheckResult]:
     }
 
 
-def _not_found(contract: Contract, preview: RunResult | None) -> list[tuple[MissedStep, Locator | None]]:
-    """Every step of ``contract`` whose target the replay did not find on the page, with that target.
-
-    None for a step whose item is not told by the heading it is ``under`` (#350): what the goal adds is in that item,
-    and the item is what the check has to name another way.
-    """
+def _not_found(contract: Contract, preview: RunResult | None) -> list[tuple[MissedStep, Locator]]:
+    """Every step of ``contract`` whose target the replay did not find on the page, with that target."""
     results = _results(preview)
-    found: list[tuple[MissedStep, Locator | None]] = []
+    found: list[tuple[MissedStep, Locator]] = []
     for criterion in contract.criteria:
         result = results.get(criterion.id)
         if criterion.check is None or result is None or result.passed or result.limited:
@@ -99,7 +95,7 @@ def _not_found(contract: Contract, preview: RunResult | None) -> list[tuple[Miss
             continue
         step = criterion.check.steps[position - 1]
         if step.target is not None:
-            found.append((MissedStep(criterion.id, position, step.describe(), result.near), None if result.not_told else step.target))
+            found.append((MissedStep(criterion.id, position, step.describe(), result.near), step.target))
     return found
 
 
@@ -115,11 +111,7 @@ def _goal_names(target: Locator, goal: str) -> bool:
 
 def missed_steps(contract: Contract, preview: RunResult | None) -> list[MissedStep]:
     """The steps of ``contract`` that go back to the model: not found on the page, and not named by the goal."""
-    return [step for step, target in _not_found(contract, preview) if target is None or not _goal_names(target, contract.goal)]
-
-
-def _heading(target: Locator | None) -> str:
-    return target.within.under or "" if target is not None and target.within is not None else ""
+    return [step for step, target in _not_found(contract, preview) if not _goal_names(target, contract.goal)]
 
 
 def _key(target: Locator | None) -> str:
@@ -142,8 +134,6 @@ def renames_only(first: Check, second: Check) -> bool:
         if (old.action, old.value) != (new.action, new.value) or (old.target is None) != (new.target is None):
             return False
         if renamed.setdefault(_key(old.target), _key(new.target)) != _key(new.target):
-            return False
-        if _heading(old.target) and not _heading(new.target):  # two lists have the item: this would be a guess
             return False
     for old_e, new_e in zip(first.expect, second.expect, strict=True):
         apart = {"target", "within"}

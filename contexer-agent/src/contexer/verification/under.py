@@ -12,10 +12,12 @@ An item is under the last heading above it, and nothing is guessed when the page
 * no other text stands between the heading and the item, outside other items and outside the heading's own block. It may
   be the title of another list, written as no heading: when the list of "Current medicines" is empty and not drawn, the
   next list on the page is not that one. A line of description there cannot be told from such a title;
-* the heading's own block has no other heading: a row of two headings over two columns tells nothing of either.
+* the heading's own block has no other heading: a row of two headings over two columns tells nothing of either;
+* no table row before the item titles a group: a row of one cell across several columns.
 
-What it cannot see: a title that is itself an item (an ``<li>`` or a table row that says "Stopped"), that is only an
-``aria-label`` of the list, or that is plain text in the heading's own block.
+What it cannot see: a title that is itself an item (an ``<li>`` that says "Stopped", a table row whose one cell spans
+nothing), that is only an ``aria-label`` of the list, or that is plain text in the heading's own block. And two headings
+followed by their two lists, all side by side in one element: the first list is read under the second heading.
 
 Written as XPath, so the answer is read from the page again each time the item is looked for. An index or a node kept
 from before would be another row after a re-sort. What is in sight is asked by the runner.
@@ -43,6 +45,13 @@ _HEADING = "((self::h1 or self::h2 or self::h3 or self::h4 or self::h5 or self::
 _NO_TITLE = _any("select textarea script style noscript template title", "status alert") + " or @aria-live"
 # Every item inside the one the search starts from.
 INNER_ITEMS = f".//*[{_ITEM}]"
+# The last heading before the item the search starts from, by the same rule as below: one inside another item is not it.
+LAST_HEADING = " | ".join(
+    f"self::*[count(ancestor::*[{_ITEM}])={depth}]/preceding::*[{_HEADING}][count(ancestor::*[{_ITEM}])={depth}][1]"
+    for depth in range(_MAX_DEPTH + 1)
+)
+# A row before the item, in its part of the table or an earlier one, that is one cell across several columns.
+_TITLE_ROW = "(preceding-sibling::tr | ../preceding-sibling::*[self::tbody or self::thead]/tr)[count(*)=1 and */@colspan > 1]"
 
 
 def _literal(text: str) -> str:
@@ -86,6 +95,7 @@ def item_xpath(heading: str, *, titled: bool = True) -> str:
         if titled:
             # What follows the heading's own block, up to the item: as much as follows the item.
             rules += [f"count({own_block}/{text})=count({text})", f"count({own_block}/descendant-or-self::*[{_HEADING}])=1"]
+            rules.append(f"not({_TITLE_ROW})")
         ways.append(f"({' and '.join(rules)})")
     same_block = f"count(ancestor::*[{_BLOCK}])=count({one}/ancestor::*[{_BLOCK}])"
     in_block = f"(not(ancestor::*[{_BLOCK}]) or ancestor::*[{_BLOCK}][1]//*{named})"

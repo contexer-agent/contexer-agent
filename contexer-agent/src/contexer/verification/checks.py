@@ -808,6 +808,9 @@ class CheckResult(BaseModel):
     near: str = ""
     # As `ExpectationOutcome.not_told`, for the step that could not act.
     not_told: bool = False
+    # The item, named with the heading it is ``under``, that a step was refused for; `near` then says why (#350). Not
+    # `missing_target`: a step with that goes back to the drafting model (gate/redraft.py), which would guess again.
+    refused_item: str = ""
     # The requests of this replay that the app's own server answered 429, as "GET /auth/me" (at most
     # observer/network.py: MAX_RATE_LIMITED), and the longest Retry-After it gave, in seconds (#283). A check
     # that failed with one is `limited`: the app's rate limit stopped the replay, and nothing was proven.
@@ -993,6 +996,7 @@ class CheckResult(BaseModel):
                 "dialogs": [mask(d) for d in self.dialogs],
                 "redirect": mask(self.redirect),
                 "missing_target": mask(self.missing_target),
+                "refused_item": mask(self.refused_item),
                 "rate_limited": [mask(r) for r in self.rate_limited],
                 "signed_out": mask(self.signed_out),
                 "second_replay_stopped": mask(self.second_replay_stopped),
