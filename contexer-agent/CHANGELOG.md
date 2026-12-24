@@ -21,8 +21,9 @@ What behaves differently:
 - A run starts the app again before it judges a change, so what a service kept in memory is gone between attempts.
   A run whose app or service finds its port taken ends and asks a person, instead of paying for repair turns.
 
-Not better yet: on a page with many similar rows most drafted checks still name the wrong place, so read them
-before you approve (#350, #351, #371). That is the work for the next version.
+Not solved yet: on a page with many similar rows most drafted checks named the wrong place. A check can now say
+which of two lists it means (#350), but no live run has measured how much that helps, so read the checks before
+you approve (#351, #371). That is the work for the next version.
 
 ### Security
 
