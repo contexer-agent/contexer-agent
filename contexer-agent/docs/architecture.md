@@ -455,6 +455,14 @@ before and after at 120 characters each.
   `GET /api/boom 500`, kept in `CheckResult.network_errors`. The agents'
   browser (`browser/tools.py`) and the first look at the app
   (`observer/playwright.py`) use the same rule.
+- What the app's own server failed to do in time, and what it was sent, is noted as evidence
+  (`observer/network.py: RequestLog`, #353). `CheckResult.server_trouble` holds a 5xx answer (not
+  with `network_errors = "off"`), a connection that was refused or dropped, a request with no answer
+  for as long as an expectation waits, and an answer that took longer than a click waits.
+  `CheckResult.writes` holds every request that is no `GET`, `HEAD` or `OPTIONS` with how it ended.
+  Each is method, path (masked, then cut at 120 characters) and status, never the query or a body, at
+  most five of each. An event stream, a socket, an image and a slow page load are not trouble. They
+  are kept for a check that passed too, fail nothing, and are not in `signatures()`.
 - The app's own rate limit (`observer/network.py: watch_rate_limits`): a 429
   from the app's own server is noted under every `network_errors` mode, as
   the request without its query and the largest `Retry-After`
@@ -528,8 +536,22 @@ before and after at 120 characters each.
   made and why, in `summary()`, `failure_report()`, the repair prompt
   (`controller/prompts.py: _bundle`) and the draft preview. The screenshot
   and trace are the first replay's: later replays write the same file names,
-  so `_set_aside` moves them away first and `_put_back` restores them. When
+  so `set_evidence_aside` moves them away first and `put_evidence_back` restores them. When
   the stop was a 429 the next check is held as after any limited check.
+- Two replays that fail for different reasons (#353, `CheckRunner._replay`). On a real app the first
+  replay failed an expectation with every request answered; in the second the dev server stalled for
+  20.9 s and a click timed out. The second replaced the first, and the coding agent repaired the stall.
+  The result is the replay that got further, by `CheckResult.reached()`, compared in this order:
+  `got_to` (0: the page did not open or the check could not start; n: it ended at step n; one more than
+  the steps: all were carried out and a dialog the check waited for never opened; two more: every
+  expectation was looked at); a target that was found and did nothing over one that was not found; the
+  number of expectations that held; no `server_trouble`. When they are equal it is the later one, as
+  before. So the replay that is not the result ended at a point the result got past: nothing seen is
+  hidden, and "could not run" never stands over an expectation that failed. A replay the app limited is
+  never compared: it stands for nothing. `CheckResult.beside()` quotes the other one in `other_replay`
+  when it failed on something else, and `other_line()` says it in `summary()`, `failure_report()`, the
+  repair prompt, the fix prompt, `report.html` and the draft preview. Signatures come from the result
+  alone, so the same two failures in the other order are the same failure to Triage.
 - A replay the app signs out (#290, `verification/runner.py:
   on_sign_in_page`): a check that ran signed in, failed with no 429 and
   ended at the `[auth]` url (same site and path, by the address alone) has

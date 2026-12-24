@@ -21,6 +21,8 @@ from contexer.observer.network import (
     DEFAULT_NETWORK_ERRORS,
     NetworkErrors,
     RateLimits,
+    RequestLog,
+    watch_answers,
     watch_rate_limits,
     watch_requests,
 )
@@ -398,6 +400,8 @@ class CheckRunner:
         self.trace = trace
         # What the last `request` step of the check on each page was answered with: status and body.
         self._responses: weakref.WeakKeyDictionary[Any, tuple[int, str]] = weakref.WeakKeyDictionary()
+        # What the app's own server was asked by the check on each page, and how it answered (#353).
+        self._asked: weakref.WeakKeyDictionary[Any, RequestLog] = weakref.WeakKeyDictionary()
 
     async def run(
         self,
@@ -571,12 +575,18 @@ class CheckRunner:
         ``first`` is the result: the check ran and failed once, so it is failed, and ``second_replay_stopped``
         says the replay that tells flaky from failed could not be made, and why. Its screenshot and trace are
         the first replay's: a later replay writes the same files, so they are set aside and put back.
+
+        Two replays can fail for different reasons (#353). Seen on a real app: the first failed an expectation
+        with every request answered; in the second the dev server stalled and a click timed out, and that
+        replaced the first, so the coding agent was sent the stall and repaired something else. The result is
+        the replay that got further (``CheckResult.reached``), whichever came first, and the later one when they
+        got as far. The other is quoted beside it (``CheckResult.beside``). Both failed, so the check failed.
         """
         if self.pause > 0:
             await asyncio.sleep(self.pause)
         if await _put_data_back(before_each, check):
             return first, storage_state, None  # the app could not be reset, so a second replay would prove nothing
-        aside = _set_aside(first)
+        aside = set_evidence_aside(first)
         mine: set[str] = set()  # the evidence files the result owns; the first replay's are put back for the others
         try:
             last = await self._run_one(browser, url, criterion_id, check, artifacts_dir, storage_state)
@@ -597,9 +607,16 @@ class CheckRunner:
                 last.flaky = True
                 last.first_failure = first.summary()
                 last.trace = last.trace or first.trace  # the trace of the replay that failed
+            elif first.reached() > last.reached():
+                mine = set()
+                first.duration_seconds = last.duration_seconds
+                first.beside(last)
+                return first, storage_state, None
+            else:
+                last.beside(first)
             return last, storage_state, None
         finally:
-            _put_back(aside, mine)
+            put_evidence_back(aside, mine)
 
     async def _replay_limited(
         self,
@@ -841,6 +858,16 @@ class CheckRunner:
         armed: list[str] = []  # how to answer the next dialogs, in order
         stubbed: list[str] = []  # the routes that answered a request of this check from a fixture
         limits = RateLimits()  # the requests the app's own server answered 429
+        # What the app's server did not answer in time, and what the check sent it (#353): evidence, never a failure.
+        mask = self.masker()
+        asked = RequestLog(
+            url,
+            self.network_errors,
+            slow_after=self.action_timeout,
+            unanswered_after=self.expect_timeout,
+            mask=lambda text: mask(redact(text, secret_values)),
+        )
+        got_to = 0  # how far the check got (CheckResult.got_to)
 
         def finish(
             passed: bool,
@@ -882,6 +909,9 @@ class CheckRunner:
                 rate_limited=list(limits.requests),
                 retry_after=limits.retry_after,
                 signed_out=out,
+                got_to=got_to,
+                server_trouble=asked.trouble(),
+                writes=asked.writes(),
                 duration_seconds=time.monotonic() - started,
             ).redacted(secret_values).masked(self.masker())
 
@@ -920,6 +950,8 @@ class CheckRunner:
             # The app's own origin is where the check starts: the address the app is served at for this run.
             watch_requests(page, url, self.network_errors, network_errors)
             watch_rate_limits(page, url, limits)
+            watch_answers(page, asked)
+            self._asked[page] = asked
 
             async def answer(dialog: Any) -> None:
                 # A confirm, alert or prompt. A step of the check may have said how to answer the next one;
@@ -953,6 +985,7 @@ class CheckRunner:
                     baselines[i] = await self._read_or_none(page, exp)
 
             for n, step in enumerate(check.steps, 1):
+                got_to = n
                 if step.action in DIALOG_ACTIONS:
                     armed.append(DIALOG_ACTIONS[step.action])
                     continue
@@ -994,6 +1027,7 @@ class CheckRunner:
                     )
                     return finish(False, [outcome], ui_at_failure=ui, blocked=False), page
 
+            got_to = len(check.steps) + 1
             await page.wait_for_timeout(self.settle_ms)
             if armed:
                 # The check said a dialog would open and none did: the app never asked.
@@ -1019,6 +1053,7 @@ class CheckRunner:
                         actual="; ".join(errors[:3]) if errors else "no errors",
                     )
 
+            got_to = len(check.steps) + 2
             ordered = [outcomes[i] for i in range(len(check.expect))]
             return finish(all(o.passed for o in ordered), ordered, missing=await _first_missing(page, check, ordered)), page
         except Exception as exc:
@@ -1073,9 +1108,17 @@ class CheckRunner:
                 raise ValueError(f"request would go to another site ({_site(address)}); a check stays on the app under test")
             # The context's own client: it sends the cookies the check's session has, and stores what it is sent.
             # A redirect is reported, not followed: the check is about what this address answers.
-            response = await page.context.request.fetch(
-                address, method=method, timeout=self.navigation_timeout * 1000, max_redirects=0, fail_on_status_code=False
-            )
+            asked = self._asked.get(page)
+            try:
+                response = await page.context.request.fetch(
+                    address, method=method, timeout=self.navigation_timeout * 1000, max_redirects=0, fail_on_status_code=False
+                )
+            except Exception:
+                if asked is not None:
+                    asked.asked(method, address, None)
+                raise
+            if asked is not None:
+                asked.asked(method, address, response.status)
             try:
                 body = (await response.text())[:MAX_RESPONSE_CHARS]
             except Exception:  # not text
@@ -1630,7 +1673,7 @@ any_visible = _any_visible
 describe_failed_action = _describe_failed_action
 
 
-def _set_aside(first: CheckResult) -> list[tuple[Path, Path]]:
+def set_evidence_aside(first: CheckResult) -> list[tuple[Path, Path]]:
     """Move the evidence files of ``first`` out of the way of the replay after it, which writes the same names."""
     kept: list[tuple[Path, Path]] = []
     for name in (first.screenshot, first.trace):
@@ -1647,8 +1690,8 @@ def _set_aside(first: CheckResult) -> list[tuple[Path, Path]]:
     return kept
 
 
-def _put_back(kept: list[tuple[Path, Path]], owned: set[str]) -> None:
-    """Undo ``_set_aside``: a file the result owns (``owned``) stays; any other is the first replay's again."""
+def put_evidence_back(kept: list[tuple[Path, Path]], owned: set[str]) -> None:
+    """Undo ``set_evidence_aside``: a file the result owns (``owned``) stays; any other is the first replay's again."""
     for path, aside in kept:
         try:
             if str(path) in owned:

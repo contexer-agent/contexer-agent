@@ -716,6 +716,10 @@ def _and(names: list[str]) -> str:
     return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
 
 
+# How much of the other failure of a check that failed twice is quoted beside its result (#353).
+_MAX_OTHER_CHARS = 240
+
+
 class ExpectationOutcome(BaseModel):
     """What the browser observed for one expectation."""
 
@@ -803,6 +807,51 @@ class CheckResult(BaseModel):
     # how, in the words of `stopped_how`. Everything else here is the first replay's: the check ran and failed
     # once, so it is failed, never "could not be checked" and never flaky (#295).
     second_replay_stopped: str = ""
+    # How far this replay got: 0 when the app's page did not open or the check could not start, n when it ended
+    # at step n (1 for the first), one more than its steps when it carried out all of them and ended before the
+    # expectations were looked at (a dialog that never opened), two more when every expectation was looked at.
+    got_to: int = 0
+    # What the app's own server did not answer, answered too late for a click, or answered 5xx, as
+    # "GET /api/expenses 503 after 20.9 s", and what the check sent it to change something, as
+    # "POST /api/loans 200" (observer/network.py: RequestLog; a few of each, no query, no body). Kept for a check
+    # that passed too. Evidence only: neither fails a check, and neither is in what two attempts are compared by.
+    server_trouble: list[str] = Field(default_factory=list)
+    writes: list[str] = Field(default_factory=list)
+    # A failed check only: what another replay of it on the same files ended with, when that was something else,
+    # as "failed differently: ...". `reached` says which of the two is the result (#353).
+    other_replay: str = ""
+
+    def reached(self) -> tuple[int, bool, int, bool]:
+        """How far a replay that failed got, to compare two of one check: the larger is the result (#353).
+
+        First ``got_to``. Then, at one step, a target that was found and did nothing before a target that was not
+        found: the first was seen, the second is no proof of anything. Then how many expectations held, and last a
+        replay in which the app's server answered everything in time. The rule never hides a failure: what the
+        other replay stopped at, this one got past.
+        """
+        return self.got_to, not self.failed_step, sum(o.passed for o in self.outcomes), not self.server_trouble
+
+    def failed_on(self) -> tuple[str, tuple[tuple[str, str], ...], str]:
+        """What this failure is about, to tell two apart: the step, the expectations that did not hold, the exception."""
+        failed = tuple((o.description, o.actual) for o in self.outcomes if not o.passed)
+        return self.failed_step or "", failed, self.page_errors[0] if self.page_errors else ""
+
+    def beside(self, other: CheckResult) -> None:
+        """Quote ``other``, another replay of this check that failed too, when it failed for another reason."""
+        if self.passed or other.passed or other.limited or other.failed_on() == self.failed_on():
+            return
+        said = " ".join((f"{other._what_happened()}; {other.near}" if other.near else other._what_happened()).split())
+        said = said if len(said) <= _MAX_OTHER_CHARS else said[:_MAX_OTHER_CHARS].rstrip() + "..."
+        self.other_replay = f"failed differently: {said}" + (f" ({', '.join(other.server_trouble[:2])})" if other.server_trouble else "")
+
+    def other_line(self) -> str:
+        """For a failure whose other replay ended differently, one line that says how; '' for any other check."""
+        return f"Its other replay {self.other_replay}" if self.other_replay and not self.passed else ""
+
+    def request_lines(self) -> list[str]:
+        """The requests behind a failure, each said once: what the server did, then the others that count as errors."""
+        rest = [e for e in self.network_errors if not any(t == e or t.startswith(f"{e} ") for t in self.server_trouble)]
+        return [*self.server_trouble, *rest]
 
     @property
     def limited(self) -> bool:
@@ -900,7 +949,7 @@ class CheckResult(BaseModel):
         if self.passed and self.limit_line():
             return f"{self._what_happened()} ({self.limit_line()})"
         happened = self._what_happened() if self.passed or not self.near else f"{self._what_happened()}; {self.near}"
-        once = f". {self.once_line()}" if self.once_line() else ""
+        once = "".join(f". {line}" for line in (self.once_line(), self.other_line()) if line)
         if self.passed or not self.redirect:
             return happened + once
         told = f"{happened} (the app sent the browser {self.redirect} before the check did anything there"
@@ -959,6 +1008,9 @@ class CheckResult(BaseModel):
                 "rate_limited": [mask(r) for r in self.rate_limited],
                 "signed_out": mask(self.signed_out),
                 "second_replay_stopped": mask(self.second_replay_stopped),
+                "server_trouble": [mask(r) for r in self.server_trouble],
+                "writes": [mask(w) for w in self.writes],
+                "other_replay": mask(self.other_replay),
                 "near": mask(self.near),
                 "outcomes": [
                     o.model_copy(update={"actual": mask(o.actual), "description": mask(o.description)}) for o in self.outcomes
@@ -978,13 +1030,16 @@ class CheckResult(BaseModel):
             lines.append(f"  could not perform {self.failed_step}")
         if self.near:
             lines.append(f"  {self.near}")
-        if self.ui_at_failure:
-            lines.append("  the page offered instead:")
-            lines.extend(f"    {line}" for line in self.ui_at_failure.splitlines()[:20])
         for o in self.outcomes:
             if not o.passed:
                 lines.append(f"  expected: {o.description}")
                 lines.append(f"  actual:   {o.actual}")
+        if self.other_line():
+            lines.append(f"  {self.other_line()}")
+        shown = [o.actual for o in self.outcomes if not o.passed]  # `no_errors` names the requests it counted itself
+        lines.extend(f"  request: {said}" for said in self.server_trouble[:3] if not any(said in actual for actual in shown))
+        if self.writes:
+            lines.append(f"  sent to the app: {', '.join(self.writes)}")
         for err in self.page_errors[:3]:
             lines.append(f"  uncaught exception: {err}")
         if self.uploads:
@@ -1001,6 +1056,10 @@ class CheckResult(BaseModel):
         if self.once_line():
             lines.append(f"  {self.once_line()}")
         lines.extend(self.dialog_lines())
+        if self.ui_at_failure:
+            # Last: it is long, and `contexer verify` prints the first lines of this report.
+            lines.append("  the page offered instead:")
+            lines.extend(f"    {line}" for line in self.ui_at_failure.splitlines()[:20])
         return "\n".join(lines)
 
     def dialog_lines(self) -> list[str]:
