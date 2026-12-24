@@ -372,3 +372,36 @@ def test_a_tree_ended_in_order_is_no_longer_the_watchers(tmp_path: Path) -> None
     finally:
         tree.kill(grace=2)
     assert tree.pid not in procutil._WATCHDOG.groups
+
+
+# -- a command its parent put in a group of its own (#324) ---------------------------------
+
+
+def test_the_groups_below_a_process_are_those_its_descendants_lead() -> None:
+    # pid, parent, group: 10 is the tree; 11 its child in the same group; 20 a detached command, 21 its child.
+    rows = "10 1 10\n11 10 10\n20 11 20\n21 20 20\n30 1 30\n31 30 30\n40 11 30\nnot a row\n"
+    # 40 is below the tree but sits in a stranger's group: that group is never signalled.
+    assert procutil._groups_below(10, rows) == [20]
+    assert procutil._groups_below(99, rows) == []
+    assert procutil._groups_below(10, "10 11 10\n11 10 11\n") == [11]  # a loop in what was read does not hang it
+
+
+@POSIX
+@pytest.mark.parametrize("detached_too", [True, False])
+def test_a_tree_ends_a_detached_command_only_when_it_is_told_to(tmp_path: Path, detached_too: bool) -> None:
+    child = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(120)"
+    leader = (
+        f"import subprocess, sys, time\nc = subprocess.Popen([sys.executable, '-c', {child!r}], start_new_session=True)\n"
+        "print(c.pid, flush=True)\ntime.sleep(120)\n"
+    )
+    tree = procutil.spawn_tree([sys.executable, "-c", leader], tmp_path)
+    tree.ends_detached = detached_too
+    assert tree.proc.stdout is not None
+    pid = int(tree.proc.stdout.readline())
+    try:
+        time.sleep(0.5)  # the child has set its handler
+        tree.kill(grace=1)
+        assert _gone([pid], within=5 if detached_too else 1) is detached_too
+    finally:
+        if _running(pid):
+            os.kill(pid, signal.SIGKILL)  # type: ignore[attr-defined,unused-ignore]

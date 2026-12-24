@@ -496,6 +496,32 @@ def test_a_restore_does_not_say_so_of_a_database_that_it_put_back(shop: Path) ->
     assert 'Not put back: "app.db". It was' in said
 
 
+def test_a_database_that_went_back_with_its_log_is_not_named(shop: Path) -> None:
+    """The log the restore wrote has a time after the snapshot's, and the snapshot holds it."""
+    (shop / ".gitignore").write_text("*.db*\n!seed.db\n", encoding="utf-8")
+    seed = _create(shop, "seed.db")
+    app_connection = _read(seed)
+    _add(seed)  # in the log alone, and so in the snapshot
+    _of_an_hour_ago(shop)
+    app_connection.close()
+    _add(seed, "four")
+
+    said = _said(shop)
+
+    assert Path(f"{seed}-wal").stat().st_size and "put back" not in said
+    app_connection = _read(seed)
+    assert [text for (text,) in app_connection.execute("select text from notes")] == ["one", "two", "three"]
+    app_connection.close()
+
+
+def test_a_database_the_restore_had_to_leave_is_named_once(shop: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """One the snapshot does not hold and git does not ignore is removed, unless a program opened it meanwhile."""
+    _add(shop / "app.db")
+    monkeypatch.setattr(ShadowRepo, "restore", lambda _shadow, _commit: ["app.db"])
+    said = _said(shop)
+    assert "Not restored: app.db." in said and "put back" not in said
+
+
 def test_only_a_later_second_is_after_a_snapshot(tmp_path: Path) -> None:
     """A snapshot's time is in whole seconds: what was written in that second can be of before it."""
     path = _create(tmp_path)
@@ -522,7 +548,7 @@ def test_a_name_is_shown_in_quotes_cut_and_without_its_control_characters(shop: 
 
 
 def _nothing_is_read(*_args: Any, **_kwargs: Any) -> str:
-    raise AssertionError("a database behind a link was read")
+    raise AssertionError("a database was read")
 
 
 @pytest.fixture
@@ -587,6 +613,24 @@ def test_a_database_in_a_folder_that_leads_out_of_the_project_is_not_read(tmp_pa
     _add(shared)
     assert changed(before, fingerprint(root)) == ["data/real.db"]
     app_connection.close()
+
+
+# -- files that hold secrets --------------------------------------------------------------------------------------
+
+
+def test_who_asks_for_the_files_that_hold_secrets_has_no_database_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The stop hook asks each time a coding agent stops, and a run asks for its copy of them."""
+    _create(tmp_path)
+    (tmp_path / ".env").write_text("FLAG=off\n", encoding="utf-8")
+    monkeypatch.setattr(sqlitefile, "_held", _nothing_is_read)
+    assert list(outside_module.secret_files(tmp_path)) == [".env"]
+
+
+def test_a_file_that_holds_secrets_is_not_read_when_it_is_called_like_a_database(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    key = tmp_path / "id_rsa.db"
+    key.write_text("a key by its name\n", encoding="utf-8")
+    monkeypatch.setattr(sqlitefile, "_held", _nothing_is_read)
+    assert fingerprint(tmp_path) == {"id_rsa.db": f"{key.stat().st_size}:{key.stat().st_mtime_ns}"}
 
 
 # -- a check that passes sometimes -------------------------------------------------------------------------------

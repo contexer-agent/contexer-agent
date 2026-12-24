@@ -26,6 +26,7 @@ from langchain_core.tools import BaseTool, StructuredTool
 from pydantic import BaseModel, Field
 
 from contexer.secretfiles import is_secret_file
+from contexer.verification.checks import masked_first
 
 # What the read tools never open: Contexer's own files, version control, dependencies, secrets. Which files hold
 # secrets is ``secretfiles.is_secret_file``: what the tools read goes to a model provider, and from there it can
@@ -93,7 +94,9 @@ for path, name in job["files"]:
         if not match:
             continue
         if found < job["most"]:
-            print(json.dumps([name, number, searched, match.start(), match.end() - match.start(), len(line) > len(searched)]), flush=True)
+            # More of the line than was searched, so that a secret at the end of that is whole when it is masked.
+            given = line[: 2 * job["searched"]]
+            print(json.dumps([name, number, given, match.start(), match.end() - match.start(), len(line) > len(given)]), flush=True)
             found += 1
             continue
         more += 1
@@ -182,7 +185,7 @@ def project_tools(project_dir: Path) -> list[BaseTool]:
         last = min(total, first + max(1, min(lines, _MAX_READ_LINES)) - 1)
         if lines >= DEFAULT_READ_LINES and total - last <= _READ_SLACK and total - first < _MAX_READ_LINES:
             last = total
-        body = [f"{n}: {content[n - 1][:_MAX_LINE_CHARS]}" for n in range(first, last + 1)]
+        body = [f"{n}: {masked_first(content[n - 1])[:_MAX_LINE_CHARS]}" for n in range(first, last + 1)]
         # One closing line, always: which lines these are of how many, and the call that gives the next ones.
         if last < total:
             asked = " ".join(path.split())[:_MAX_LINE_CHARS]
@@ -352,7 +355,7 @@ def _match_line(line: str, at: int, length: int, longer: bool = False) -> str:
 
     ``at`` and ``length`` say where the match is in ``line``; ``longer`` that the line goes on past what was given.
     """
-    text = line.strip()
+    text = masked_first(line.strip())
     if len(text) <= GREP_LINE_CHARS and not longer:
         return text
     at = max(0, at - (len(line) - len(line.lstrip())))

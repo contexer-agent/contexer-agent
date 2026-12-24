@@ -26,6 +26,7 @@ from contexer.gate import ContractOutcome, RunResult, decide
 from contexer.github.handoff import _commit_message, pull_request_body
 from contexer.graph import GraphController, facts
 from contexer.graph import nodes as nodes_module
+from contexer.graph import replays as replays_module
 from contexer.verification.checks import CheckResult, ExpectationOutcome
 from contexer.verification.models import CriterionResult, VerificationResult
 from contexer.verification.runner import CheckRunner
@@ -391,13 +392,13 @@ async def test_a_check_that_passes_in_the_last_replay_is_proven_by_that_replay(t
 async def test_the_checks_that_could_not_be_checked_are_replayed_once_more_and_no_oftener(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     project, contract = _project(tmp_path, (0, 10**6), {"greets": GREETS, "shows": SHOWS})  # /auth/me never answers
     replays: list[set[str]] = []
-    real = nodes_module._replay_only
+    real = replays_module._replay_only
 
-    async def counted(ctx: Any, folder: Any, labels: set[str], *, second_try: bool) -> Any:
+    async def counted(ctx: Any, n: int, labels: set[str]) -> Any:
         replays.append(set(labels))
-        return await real(ctx, folder, labels, second_try=second_try)
+        return await real(ctx, n, labels)
 
-    monkeypatch.setattr(nodes_module, "_replay_only", counted)
+    monkeypatch.setattr(replays_module, "_replay_only", counted)
     controller = GraphController(project, ScriptedAgent([RIGHT]), RunSettings(max_repair_rounds=2, review=False), runner=_runner())
     outcome = await controller.run(contract, [])
 

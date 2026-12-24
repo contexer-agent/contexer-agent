@@ -10,7 +10,7 @@ from langchain_core.messages import HumanMessage
 
 from contexer.contract.store import ensure_contexer_dir
 from contexer.crew.intent import MAX_QUESTIONS, run_intent
-from contexer.intent.store import IntentSpec, IntentStore, SavedCheck
+from contexer.intent.store import IntentError, IntentSpec, IntentStore, SavedCheck
 from contexer.verification.checks import Check
 from tests.fakes import ScriptedChatModel, submit
 
@@ -121,6 +121,37 @@ def test_the_index_lists_every_feature_and_the_latest_is_the_one_last_saved(tmp_
     assert store.latest().id == "todo-basics"  # type: ignore[union-attr]
     with pytest.raises(Exception, match="no-such-feature"):
         store.load("no-such-feature")
+
+
+def _not_utf8(store: IntentStore, goal: str) -> Path:
+    """The intent file of ``goal``, saved by an editor in another encoding."""
+    path = store.save(IntentSpec(id=store.id_for(goal), goal=goal))
+    path.write_bytes(path.read_text(encoding="utf-8").replace("## Behaviours", "- Paid at the café\n\n## Behaviours").encode("cp1252"))
+    return path
+
+
+def test_a_file_that_is_not_utf8_is_an_intent_that_cannot_be_read(tmp_path: Path) -> None:
+    store = IntentStore(tmp_path)
+    path = _not_utf8(store, GOAL)
+
+    readers = (lambda: store.load(path.stem), lambda: store.find(GOAL), lambda: store.id_for(GOAL), lambda: store.old_file_line(GOAL), store.list, store.latest)
+    for read in readers:
+        with pytest.raises(IntentError, match=path.name):
+            read()
+    assert store.digest(GOAL) == ""
+
+
+def test_a_file_that_cannot_be_read_does_not_stop_another_intent_from_being_saved(tmp_path: Path) -> None:
+    """The index lists every file, and is written when a run has already paid for a draft."""
+    store = IntentStore(tmp_path)
+    broken = _not_utf8(store, GOAL)
+    before = broken.read_bytes()
+
+    store.save(IntentSpec(id="sign-in", goal="Members can sign in and out"))
+    index = (store.root / "index.md").read_text(encoding="utf-8")
+    assert "[sign-in](sign-in.md): Members can sign in and out" in index
+    assert f"[{broken.stem}]({broken.name}): could not be read" in index
+    assert broken.read_bytes() == before
 
 
 def test_checks_are_stored_next_to_the_intent_and_load_unchanged(tmp_path: Path) -> None:

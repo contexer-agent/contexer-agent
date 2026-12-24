@@ -483,7 +483,7 @@ def test_the_end_of_a_run_says_a_check_a_rule_doubted_once() -> None:
     assert passed.startswith("A rule doubted a check after attempt 1 and it passes now")
     assert f"[{DOUBTED}] check starred-only-empty expects the item hidden." in passed and "before you merge" in passed
     failed = doubt.rule_doubt_line(known, succeeded=False, reason="Not all checks passed after 2 repair round(s).")
-    assert failed.startswith("A rule doubts a check, by its steps alone") and f"`contexer contract approve {STAR}`" in failed
+    assert failed.startswith("A rule doubts a check, and no model said so") and f"`contexer contract approve {STAR}`" in failed
     # The reason that stopped the run holds the fact already: it is not said twice.
     assert doubt.rule_doubt_line(known, succeeded=False, reason="Stopped: check starred-only-empty expects the item hidden.") == ""
     assert doubt.rule_doubt_line({}, succeeded=True) == ""

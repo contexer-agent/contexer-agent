@@ -177,8 +177,9 @@ class ClaudeCodeAgent(CodingAgentAdapter):
         budget_usd: float | None = None,
         on_progress: ProgressFn | None = None,
         silence_timeout: float = 0.0,
+        call_timeout: float = 0.0,
     ) -> AgentTurn:
-        # silence_timeout is accepted for the interface and not acted on (see the module's text): only
+        # silence_timeout and call_timeout are accepted for the interface and not acted on (see the module's text): only
         # `timeout` ends a turn here.
         try:
             return await asyncio.to_thread(
@@ -375,12 +376,21 @@ def _counts(usage: Any, calls: int | None = 1) -> TokenCounts | None:
 
 
 def agent_env() -> dict[str, str]:
-    """The environment for a spawned agent: the user's, minus a parent agent session's plumbing and repository tokens."""
+    """The environment for a spawned agent: the user's, minus a parent agent session's plumbing, repository tokens and
+    the addresses a project's .env gave.
+
+    An agent keeps credentials in files of its own and chooses what it sends. Contexer can answer for the key of the
+    same .env and not for those, so an address that is not the person's choice goes to no agent.
+    """
+    from contexer.config.project import addresses_from_files
+
+    addresses = addresses_from_files()
     env = {
         k: v
         for k, v in os.environ.items()
         if k not in _PARENT_SESSION_VARS
         and k not in _REPOSITORY_TOKENS
+        and k not in addresses
         and not k.startswith(_PARENT_SESSION_PREFIXES)
     }
     env.setdefault("CI", "1")

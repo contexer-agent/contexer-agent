@@ -1,0 +1,37 @@
+name: Contexer acceptance gate, commit status
+description: >-
+  The second job of the gate. It holds the token that may post a commit status and runs nothing of the
+  project: it posts contexer/acceptance from what the gate's job said. Use it in a job with
+  statuses: write that needs the gate's job and always runs.
+author: murtuza777
+branding:
+  icon: check-circle
+  color: green
+
+inputs:
+  result:
+    description: "How the gate's job ended: needs.<job>.result. Only success can become a passing status."
+    required: true
+  outcome:
+    description: The gate action's outcome output, passed on by its job. Empty is posted as an error.
+    default: ""
+  description:
+    description: The gate action's description output, passed on by its job.
+    default: ""
+  github-token:
+    description: Token used to post the commit status (needs the statuses write permission).
+    default: ${{ github.token }}
+
+runs:
+  using: composite
+  steps:
+    - name: Post the commit status
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        CONTEXER_OUTCOME: ${{ inputs.outcome }}
+        CONTEXER_DESCRIPTION: ${{ inputs.description }}
+        CONTEXER_RESULT: ${{ inputs.result }}
+        CONTEXER_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      # The runner's own Python; the script needs its standard library only.
+      run: python3 -I "${{ github.action_path }}/post.py"

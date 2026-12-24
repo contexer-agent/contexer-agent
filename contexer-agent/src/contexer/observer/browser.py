@@ -6,14 +6,20 @@ message; surfaced naively it reads as "application unreachable".
 
 from __future__ import annotations
 
+import re
 import sys
+from pathlib import Path
 
-from contexer.browser.launch import chromium
+from contexer.browser.launch import START_TIMEOUT_SECONDS, BrowserStartError, chromium
 
 # Playwright has to be run with the Python that Contexer is installed in. After `uv tool install` or `pipx`
 # that is not the `python` on PATH, so the hints never say `python -m playwright`.
 INSTALL_COMMAND = "contexer setup --browser"
-INSTALL_HINT = f"Chromium for Playwright is not installed. Run: {INSTALL_COMMAND}"
+INSTALL_ADVICE = f". Run: {INSTALL_COMMAND}"
+INSTALL_HINT = f"Chromium for Playwright is not installed{INSTALL_ADVICE}"
+# How a browser that is there is described when it does not start: another download may help, a plain install does not.
+DOES_NOT_START = "Chromium is installed and does not start"
+SLOW_HINT = f"Chromium did not start within {START_TIMEOUT_SECONDS:.0f} s; the machine may be short of memory"
 LINUX_DEPS_HINT = (
     "Chromium cannot start: system libraries are missing. Run: "
     f'"{sys.executable}" -m playwright install-deps chromium'
@@ -25,6 +31,7 @@ _MISSING_MARKERS = (
     "please run the following command to download new browsers",
 )
 _DEPS_MARKERS = ("host system is missing dependencies", "error while loading shared libraries")
+_PROGRAM = re.compile(r"(?:doesn't exist at |<launching> )(.+?)(?= --|$)", re.MULTILINE)
 
 
 def browser_problem(error: str | None) -> str | None:
@@ -39,6 +46,13 @@ def browser_problem(error: str | None) -> str | None:
     return None
 
 
+def _folder_of(error: str) -> Path | None:
+    """The folder Playwright keeps the browser in (``ms-playwright/chromium-1234``), by the program it named, when it is there."""
+    program = _PROGRAM.search(error)
+    folder = next((parent for parent in Path(program[1]).parents if parent.name.startswith("chromium")), None) if program else None
+    return folder if folder is not None and folder.is_dir() else None
+
+
 async def chromium_status() -> tuple[bool, str]:
     """(ok, detail): whether Chromium can actually launch here."""
     try:
@@ -48,5 +62,10 @@ async def chromium_status() -> tuple[bool, str]:
     try:
         async with chromium(headless=True) as browser:
             return True, f"Chromium {browser.version}"
+    except BrowserStartError:
+        return False, SLOW_HINT
     except Exception as exc:
-        return False, browser_problem(str(exc)) or f"Chromium failed to start: {str(exc).splitlines()[0][:200]}"
+        problem, folder = browser_problem(str(exc)), _folder_of(str(exc))
+        if folder is not None and problem != LINUX_DEPS_HINT:
+            return False, f"{DOES_NOT_START}. It is in {folder} and answered: {str(exc).splitlines()[0][:300]}"
+        return False, problem or f"Chromium failed to start: {str(exc).splitlines()[0][:200]}"

@@ -12,6 +12,7 @@ from typing import Any
 
 import httpx
 
+from contexer.addresses import without_credentials, without_credentials_in
 from contexer.llm.catalog import ProviderSpec, is_azure, normalize_endpoint
 
 ANTHROPIC_VERSION = "2023-06-01"
@@ -51,22 +52,23 @@ def _headers(spec: ProviderSpec, api_key: str | None) -> dict[str, str]:
 def _get(
     url: str, spec: ProviderSpec, api_key: str | None, transport: httpx.BaseTransport | None, timeout: float = REQUEST_TIMEOUT
 ) -> Any:
+    shown = without_credentials(url)
     try:
         with httpx.Client(timeout=timeout, transport=transport) as client:
             response = client.get(url, headers=_headers(spec, api_key))
     except (httpx.HTTPError, httpx.InvalidURL) as exc:  # InvalidURL is not an HTTPError: a malformed address
-        raise ProviderUnreachable(f"could not reach {spec.label} at {url}: {exc}") from exc
+        raise ProviderUnreachable(f"could not reach {spec.label} at {shown}: {without_credentials_in(str(exc))}") from exc
     if response.status_code in (401, 403) and not api_key:
         raise DiscoveryError(f"{spec.label} wants a key and no key was sent: set {spec.key_env} or run `contexer setup --provider {spec.id}`.")
     if response.status_code in (401, 403):
-        raise DiscoveryError(f"{spec.label} rejected the key (HTTP {response.status_code}). Check it at {spec.keys_url or url}.")
+        raise DiscoveryError(f"{spec.label} rejected the key (HTTP {response.status_code}). Check it at {spec.keys_url or shown}.")
     if response.status_code >= 400:
         detail = response.text.strip().replace(api_key or "\0", "••••")[:200]
-        raise DiscoveryError(f"{spec.label} answered HTTP {response.status_code} for {url}: {detail}")
+        raise DiscoveryError(f"{spec.label} answered HTTP {response.status_code} for {shown}: {detail}")
     try:
         return response.json()
     except ValueError as exc:
-        raise DiscoveryError(f"{spec.label} did not answer with JSON at {url}") from exc
+        raise DiscoveryError(f"{spec.label} did not answer with JSON at {shown}") from exc
 
 
 def list_models(

@@ -189,6 +189,18 @@ def span(seconds: float) -> str:
     return f"{minutes}m {secs:02d}s" if minutes else f"{secs}s"
 
 
+_MAX_COMMAND_CHARS = 200
+
+
+def quoted_command(command: str, mask: Callable[[str], str]) -> str:
+    """A command a model wrote, as it can be put between double quotes: masked, then one line, then cut.
+
+    In that order: a masker knows a secret only whole, so a key the cut goes through would be kept in part.
+    """
+    flat = " ".join("".join(ch if ch.isprintable() else " " for ch in mask(command)).split()).replace('"', "'")
+    return flat if len(flat) <= _MAX_COMMAND_CHARS else f"{flat[: _MAX_COMMAND_CHARS - 1].rstrip()}…"
+
+
 class AgentTurn(BaseModel):
     """What one agent turn reported. Informational; never a verdict."""
 
@@ -226,6 +238,10 @@ class AgentTurn(BaseModel):
     # Why Contexer ended the turn before the agent said it was done, other than the time limit (which is
     # the status `timeout`): "its model sent nothing for 4m 00s". Empty when the agent ended its own turn.
     stopped_early: str = ""
+    # The command that turn was ended for, when it was one that did not end (#324). An adapter gives it whole and
+    # as it is, and nowhere else: the run knows the secrets, masks and cuts it (`quoted_command`), and only then
+    # puts it into `error` and `stopped_early`.
+    stopped_command: str = ""
 
     @model_validator(mode="after")
     def _total_of_the_parts(self) -> AgentTurn:
@@ -262,6 +278,7 @@ class CodingAgentAdapter(ABC):
         budget_usd: float | None = None,
         on_progress: ProgressFn | None = None,
         silence_timeout: float = 0.0,
+        call_timeout: float = 0.0,
     ) -> AgentTurn:
         """Run ``prompt``; continue ``session_id`` if given, else start fresh.
 
@@ -269,6 +286,8 @@ class CodingAgentAdapter(ABC):
         agent sends nothing at all: after that many seconds with no sign of it the turn may be ended early,
         with an error that names the model and the time (0: never). An adapter acts on it only where it can
         tell a silent model from an agent inside a long command; one that cannot leaves the turn to ``timeout``.
+        ``call_timeout`` is the seconds one shell command may run when it names no timeout of its own (0: commands
+        are not timed). An adapter acts on it only where it sees a command begin and end and what it asked for.
         """
 
     def describe(self) -> str:

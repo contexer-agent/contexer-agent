@@ -25,6 +25,10 @@ first turn (`graph/nodes.py: baseline`).
   and is not sent to the coding agent. It is listed as not proven on every
   verdict, in `run.json`, in the report and in the pull request, and the
   last line of the run counts them (`gate/decision.py: decide`).
+- A check that failed then, of a contract known to have never passed, is
+  neither: it was never delivered (#319, added 2026-12-24). It is said once
+  and left out. The checks of such a contract that passed then are earlier
+  checks like any other (`graph/facts.py: take_up`).
 - `contexer verify`, `contexer replay`, the MCP server and the stop hook
   have no baseline. There a failing approved check fails, as before.
 

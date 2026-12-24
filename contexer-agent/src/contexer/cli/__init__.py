@@ -9,6 +9,7 @@ restore, replay, issue, models and bench. Those render through ``cli/term.py``.
 from __future__ import annotations
 
 import sys
+from collections.abc import Callable
 from typing import Any
 
 import typer
@@ -30,7 +31,7 @@ def _configure_terminal_encoding() -> None:
 
 
 class _Commands(TyperGroup):
-    """Every command, with one place where a contract that cannot be read is said.
+    """Every command, with one place where a contract or an intent that cannot be read is said.
 
     Most commands read the project's contracts (``run`` and ``test`` to replay or name the others), and a
     file that was cut off, or a ``.contexer`` that is a file, ended each of them in a traceback. Here it is
@@ -42,12 +43,13 @@ class _Commands(TyperGroup):
 
     def invoke(self, ctx: Any) -> Any:
         from contexer.contract import ContractError
+        from contexer.intent.store import IntentError
         from contexer.procutil import ended_as_ctrl_c
 
         try:
             with ended_as_ctrl_c():
                 return super().invoke(ctx)
-        except ContractError as exc:
+        except (ContractError, IntentError) as exc:
             from rich.console import Console
 
             from contexer.cli import term
@@ -97,12 +99,30 @@ def main(
     gate code: 0 pass, 1 fail, 2 needs action, 3 error.
     """
     _configure_terminal_encoding()
-    from contexer.config.project import load_nearest_env
+    from contexer.config.project import load_nearest_env, tell_left_out
     from contexer.config.user import apply_user_settings
 
+    tell_left_out(_left_out_of_env())
     # Precedence: exported variables, then the nearest .env, then `contexer setup`.
     load_nearest_env()
     apply_user_settings()
+
+
+def _left_out_of_env() -> Callable[[str, str], None]:
+    """Says once for each name of a .env what was not done with it, and why. On stderr: stdout can be JSON, or `mcp`'s protocol."""
+    said: set[str] = set()
+
+    def say(name: str, what: str) -> None:
+        if name in said:
+            return
+        said.add(name)
+        from rich.console import Console
+
+        from contexer.cli import term
+
+        term.note(Console(stderr=True), "warn", term.escape(f"{name} in .env {what}"))
+
+    return say
 
 
 # The two commands a coding agent starts by itself: `mcp` once a session, `hook` at every stop. Neither calls

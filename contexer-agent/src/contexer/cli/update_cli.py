@@ -29,6 +29,7 @@ import typer
 from rich.console import Console
 
 from contexer import __version__
+from contexer.addresses import without_credentials
 from contexer.cli import term
 from contexer.cli.term import escape
 
@@ -60,7 +61,7 @@ def detect(prefix: Path, direct_url: str | None, installer: str | None, has_pip:
             source = str(json.loads(direct_url).get("url", ""))
         except (ValueError, AttributeError):
             source = ""
-        return Install("source", [], source=source or "a local copy")
+        return Install("source", [], source=without_credentials(source) or "a local copy")
     if (prefix / "uv-receipt.toml").is_file():
         return Install("uv tool", ["uv", "tool", "upgrade", PACKAGE])
     if (prefix / "pipx_metadata.json").is_file():

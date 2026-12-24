@@ -6,13 +6,15 @@ import base64
 import logging
 import re
 import time
+from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
+from contexer.addresses import with_credentials_of, without_credentials, without_credentials_in
 from contexer.browser.launch import chromium
 from contexer.observer.models import BrowserObservation
-from contexer.observer.network import DEFAULT_NETWORK_ERRORS, NetworkErrors, watch_requests
+from contexer.observer.network import DEFAULT_NETWORK_ERRORS, NetworkErrors, _own, page_address, site, watch_requests
 
 if TYPE_CHECKING:
     from playwright.async_api import ConsoleMessage, Page
@@ -47,15 +49,18 @@ def record_console_error(msg: ConsoleMessage, sink: list[str]) -> None:
 
 
 UI_SNAPSHOT_MAX_CHARS = 4000
+# How much of an element's text is shown beside its test id, and of a control among the interactive elements.
+_EXTRA_TEXT_CHARS = 40
+_CONTROL_TEXT_CHARS = 60
 
 _LOCATOR_EXTRAS_JS = """() => {
-    const out = [];
+    const out = [];  // [a line, the page's text that ends it]: the text is masked and then cut in Python
     document.querySelectorAll('[data-testid]').forEach(el => {
-        const text = (el.innerText || '').trim().replace(/\\s+/g, ' ').slice(0, 40);
-        out.push(`[data-testid="${el.getAttribute('data-testid')}"] text="${text}"`);
+        const text = (el.innerText || '').trim().replace(/\\s+/g, ' ').slice(0, 2000);
+        out.push([`[data-testid="${el.getAttribute('data-testid')}"] text=`, text]);
     });
     document.querySelectorAll('input[placeholder], textarea[placeholder]').forEach(el => {
-        out.push(`placeholder="${el.getAttribute('placeholder')}"`);
+        out.push([`placeholder="${el.getAttribute('placeholder')}"`, null]);
     });
     // The names of the attributes the page makes up for itself, so a check on one of them can be told from
     // a check on one nobody has written yet (contract/lint.py). Names only, never values.
@@ -66,7 +71,7 @@ _LOCATOR_EXTRAS_JS = """() => {
         }
     });
     const shown = out.slice(0, 60);
-    if (made.size) shown.push(`data attributes on the page: ${Array.from(made).sort().slice(0, 40).join(', ')}`);
+    if (made.size) shown.push([`data attributes on the page: ${Array.from(made).sort().slice(0, 40).join(', ')}`, null]);
     return shown;
 }"""
 
@@ -76,7 +81,10 @@ async def capture_ui_snapshot(page: Page) -> str:
 
     The ARIA tree comes from the same accessible-name computation that
     ``get_by_role`` matches against, so names copied from it resolve.
+    What is cut is masked first (``checks.py: masked_first``).
     """
+    from contexer.verification.checks import masked_first  # verification/ imports this module
+
     parts: list[str] = []
     try:
         parts.append(await page.locator("body").aria_snapshot(timeout=3000))
@@ -85,17 +93,28 @@ async def capture_ui_snapshot(page: Page) -> str:
     try:
         extras = await page.evaluate(_LOCATOR_EXTRAS_JS)
         if isinstance(extras, list) and extras:
-            parts.append("\n".join(f"- {item}" for item in extras))
+            lines = [line if text is None else f'{line}"{masked_first(text)[:_EXTRA_TEXT_CHARS]}"' for line, text in extras]
+            parts.append("\n".join(f"- {line}" for line in lines))
     except Exception as e:
         logger.debug("Locator extras unavailable: %s", e)
     snapshot = "\n".join(p for p in parts if p).strip()
     snapshot = await _mask_password_values(page, snapshot)
     if len(snapshot) > UI_SNAPSHOT_MAX_CHARS:
-        snapshot = snapshot[:UI_SNAPSHOT_MAX_CHARS] + "\n- ... (truncated)"
+        snapshot = masked_first(snapshot)[:UI_SNAPSHOT_MAX_CHARS] + "\n- ... (truncated)"
     return snapshot
 
 
-_PASSWORD_VALUES_JS = "() => Array.from(document.querySelectorAll('input[type=password]'), i => i.value).filter(Boolean)"
+# With its password shown a field is `type=text`, and says what it is for in `autocomplete`. A locator also reads the
+# fields in an open shadow root, as the tree does.
+_PASSWORD_FIELDS = "input[type=password], input[autocomplete~=current-password], input[autocomplete~=new-password]"
+_VALUES_JS = "fields => fields.map(field => field.value).filter(Boolean)"
+
+
+def _as_printed(value: str) -> set[str]:
+    """How the tree prints the value of a field: white space as one space, and in quotes when YAML would read it as something else."""
+    plain = " ".join(value.split())
+    escaped = "".join(f"\\{c}" if c in '\\"' else f"\\x{ord(c):02x}" if ord(c) < 32 or 127 <= ord(c) < 160 else c for c in plain)
+    return {value, plain, f'"{escaped}"'}
 
 
 async def _mask_password_values(page: Page, snapshot: str) -> str:
@@ -104,13 +123,13 @@ async def _mask_password_values(page: Page, snapshot: str) -> str:
     The snapshot ends up in reports, result.json and prompts to the coding agent's model.
     """
     try:
-        values = await page.evaluate(_PASSWORD_VALUES_JS)
+        values = await page.locator(_PASSWORD_FIELDS).evaluate_all(_VALUES_JS)
     except Exception as e:
         logger.debug("Password fields unavailable: %s", e)
         return snapshot
     if not isinstance(values, list) or not values:
         return snapshot
-    suffixes = {f": {v}" for v in values if isinstance(v, str)}
+    suffixes = {f": {printed}" for v in values if isinstance(v, str) and v.strip() for printed in _as_printed(v)}
     lines = snapshot.splitlines()
     for i, line in enumerate(lines):
         for suffix in suffixes:
@@ -122,6 +141,85 @@ async def _mask_password_values(page: Page, snapshot: str) -> str:
 
 # The longest a page is waited on to stop asking the app for things, before it is read as it is.
 SETTLE_LIMIT_MS = 6000
+# The same for a page a draft is made from, in seconds from the start. What one slow answer leads to can be another
+# page (#342), and a dev server compiles both the first time they are asked for.
+DRAFT_LIMIT = 30.0
+# How long after that first limit a page that already shows something is waited for: what is open then is a stream, and a
+# draft reads up to four pages.
+_SHOWN_LIMIT = 10.0
+# On such a page, a request to an address that answered this often is a poll.
+_POLL = 3
+_SHOWS_JS = "() => (document.body ? document.body.innerText : '').trim()"
+
+
+class Answers:
+    """The requests of a page to its own app that are still open and may change what it shows."""
+
+    _KINDS = ("document", "script", "stylesheet", "fetch", "xhr")
+
+    def __init__(self, page: Page, app_url: str) -> None:
+        self._page, self._app_url = page, app_url
+        self._open: set[Any] = set()
+        self._answered: Counter[str] = Counter()
+        self._last = dict.fromkeys((False, True), time.monotonic())  # when the last answer came: False no poll's, True a poll's
+        page.on("request", self._begins)
+        page.on("requestfinished", self._ends)
+        page.on("requestfailed", self._ends)
+
+    def _begins(self, request: Any) -> None:
+        if request.resource_type not in self._KINDS or not _own(request.url, self._app_url):
+            return
+        if request.resource_type == "document" and request.frame == self._page.main_frame:
+            self._open.clear()  # another page: the browser does not always say that what the last one asked ended
+        self._open.add(request)
+
+    def _ends(self, request: Any) -> None:
+        if request in self._open:
+            self._open.remove(request)
+            self._last[self._polls(request)] = time.monotonic()
+            self._answered[page_address(request.url)] += 1
+
+    def _polls(self, request: Any) -> bool:
+        """Whether its address answered often. Never a POST: a GraphQL server has one address for every question."""
+        return request.method != "POST" and self._answered[page_address(request.url)] >= _POLL
+
+    async def awaited(self, shown_until: float) -> bool:
+        """Whether one is worth waiting for, or came within the last half second and may lead to the next.
+
+        On a page that shows something a poll is not, and nothing is after ``shown_until``.
+        """
+        now = time.monotonic()
+        if not self._open and now - max(self._last.values()) >= 0.5:
+            return False
+        try:
+            shows = await self._page.evaluate(_SHOWS_JS)
+        except Exception:  # noqa: BLE001 - another page is being opened
+            shows = ""
+        if not shows:
+            return True
+        return now < shown_until and (now - self._last[False] < 0.5 or any(not self._polls(request) for request in self._open))
+
+
+class _WentOn(Exception):
+    """The app opened another page while one was read, so what was read is of two pages."""
+
+
+async def settled(page: Page, answers: Answers | None, deadline: float) -> None:
+    """Wait for what the page shows once it has loaded, not its loading screen.
+
+    Quiet means no request for half a second; a page that never is quiet (a live feed) is read when the limit is
+    up. With ``answers``, what ``Answers.awaited`` says is worth it is waited for then, until ``deadline`` at most.
+    """
+    from playwright.async_api import Error as PlaywrightError
+
+    try:
+        await page.wait_for_load_state("networkidle", timeout=SETTLE_LIMIT_MS)
+    except PlaywrightError:
+        pass
+    shown_until = time.monotonic() + _SHOWN_LIMIT
+    while answers is not None and time.monotonic() < deadline and await answers.awaited(shown_until):
+        await page.wait_for_timeout(200)
+    await page.wait_for_timeout(250)  # what the last answer made the page draw
 
 
 class PlaywrightObserver:
@@ -146,8 +244,9 @@ class PlaywrightObserver:
         screenshot: bool = True,
         screenshot_dir: str | Path | None = None,
         storage_state: dict[str, Any] | None = None,
+        patient: bool = False,
     ) -> BrowserObservation:
-        """Navigate to URL and capture runtime page state, errors, and DOM."""
+        """Navigate to URL and capture runtime page state, errors, and DOM. ``patient``: checks are drafted from it."""
         from playwright.async_api import Error as PlaywrightError
 
         console_errors: list[str] = []
@@ -181,22 +280,23 @@ class PlaywrightObserver:
                 )
                 watch_requests(page, url, self.network_errors, network_errors)
 
+                answers = Answers(page, url) if patient else None
+                deadline = time.monotonic() + min(timeout, DRAFT_LIMIT)
                 response = await page.goto(
                     url,
                     timeout=int(timeout * 1000),
                     wait_until="domcontentloaded",
                 )
-                # A client-rendered app shows a loading screen until it has fetched what it needs: read half a
-                # second in, the page was that screen, and checks were drafted from it. Quiet means no request
-                # for half a second; a page that never is quiet (a live feed) is read when the limit is up.
-                try:
-                    await page.wait_for_load_state("networkidle", timeout=SETTLE_LIMIT_MS)
-                except PlaywrightError:
-                    pass
-                await page.wait_for_timeout(250)  # what the last answer made the page draw
+                await settled(page, answers, deadline)
+                landed = page_address(page.url)
 
                 status_code = response.status if response else None
-                page_title = await page.title()
+                try:
+                    page_title = await page.title()
+                except PlaywrightError:  # a page that crashed, unless it is another one by now
+                    if patient and page_address(page.url) != landed:
+                        raise _WentOn(page.url) from None
+                    raise
 
                 # Extract visible text from body
                 try:
@@ -216,18 +316,20 @@ class PlaywrightObserver:
                     extracted_els = await page.evaluate("""() => {
                         const elements = [];
                         document.querySelectorAll('button, a, input, select, textarea, form, [role="button"]').forEach(el => {
-                            const text = (el.innerText || el.value || el.placeholder || el.getAttribute('aria-label') || '').trim();
+                            const text = (el.innerText || el.value || el.placeholder || el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim();
                             const tag = el.tagName.toLowerCase();
                             const id = el.id ? `#${el.id}` : '';
                             const type = el.type ? `[type="${el.type}"]` : '';
                             if (text || id || tag === 'input' || tag === 'button') {
-                                elements.push(`${tag}${type}${id}: "${text.slice(0, 60)}"`);
+                                elements.push([`${tag}${type}${id}: `, text.slice(0, 2000)]);
                             }
                         });
                         return elements.slice(0, 40);
                     }""")
                     if isinstance(extracted_els, list):
-                        interactive_elements = [str(item) for item in extracted_els]
+                        from contexer.verification.checks import masked_first  # verification/ imports this module
+
+                        interactive_elements = [f'{line}"{masked_first(text)[:_CONTROL_TEXT_CHARS]}"' for line, text in extracted_els]
                 except Exception as e:
                     logger.debug("Failed to extract interactive elements: %s", e)
 
@@ -247,12 +349,17 @@ class PlaywrightObserver:
                 except Exception as e:
                     logger.debug("Failed to extract headings: %s", e)
 
+                if patient and page_address(page.url) != landed:
+                    raise _WentOn(page.url)
+
                 # Capture screenshot
                 shot_path_str: str | None = None
                 shot_b64: str | None = None
                 if screenshot:
                     try:
                         shot_bytes = await page.screenshot(type="png")
+                        if patient and page_address(page.url) != landed:
+                            raise RuntimeError("it is of another page than the one that was read")
                         shot_b64 = base64.b64encode(shot_bytes).decode("ascii")
 
                         out_dir = Path(screenshot_dir) if screenshot_dir else Path(".contexer") / "screenshots"
@@ -266,6 +373,7 @@ class PlaywrightObserver:
 
                 return BrowserObservation(
                     url=url,
+                    landed_url=landed,
                     page_title=page_title,
                     visible_text=visible_text.strip(),
                     html=html,
@@ -282,11 +390,17 @@ class PlaywrightObserver:
                     success=True,
                 )
 
+        except _WentOn as left:  # read where it ended, once
+            where = with_credentials_of(str(left), url) if site(str(left)) == site(url) else str(left)
+            seen = await self.observe(where, timeout, screenshot, screenshot_dir, storage_state)
+            # Why that failed would name the address with its query.
+            failed = seen.error and "The page the app went on to could not be read."
+            return seen.model_copy(update={"url": without_credentials(url), "address": url, "error": failed})
         except PlaywrightError as exc:
             return BrowserObservation(
                 url=url,
                 success=False,
-                error=f"Playwright navigation failed: {exc}",
+                error=f"Playwright navigation failed: {without_credentials_in(str(exc))}",
                 console_errors=console_errors,
                 page_errors=page_errors,
                 network_errors=network_errors,
@@ -295,7 +409,7 @@ class PlaywrightObserver:
             return BrowserObservation(
                 url=url,
                 success=False,
-                error=f"Observer error: {exc}",
+                error=f"Observer error: {without_credentials_in(str(exc))}",
                 console_errors=console_errors,
                 page_errors=page_errors,
                 network_errors=network_errors,

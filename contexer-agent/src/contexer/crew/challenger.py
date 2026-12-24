@@ -34,6 +34,7 @@ from contexer.browser.freeze import Confirmed
 from contexer.crew.base import AgentSpec, AgentStatus, run_agent
 from contexer.crew.budget import Budget
 from contexer.crew.untrusted import untrusted
+from contexer.verification.checks import knows_secrets
 
 _PROMPT = Path(__file__).resolve().parent / "prompts" / "challenger.md"
 _MAX_REASON_CHARS = 400
@@ -74,6 +75,7 @@ def challenger_prompt() -> str:
     return _PROMPT.read_text(encoding="utf-8")
 
 
+@knows_secrets
 async def challenge(
     confirmed: Sequence[Confirmed],
     intent: str,

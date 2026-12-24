@@ -63,6 +63,7 @@ class TurnEvents:
         self.watcher = TurnWatcher(self.tell)
         # What the agent says can quote a page or a file; the secrets the run knows are not passed on.
         self._mask = Masker(ctx.secrets()).text
+        self._mask_cut = Masker(ctx.secrets()).cut_text  # the adapter cuts a call's target, and knows no secret
         self._heard = time.monotonic()
         self._busy = False
         # The turn's first model call and its latest, from the counts that ride on what is reported (issue 241).
@@ -93,14 +94,14 @@ class TurnEvents:
             # A call that is not running was over when it was reported; one that began before it may still run.
             self._busy = self._busy or progress.running
             # A command line can hold a key or a password, and `--plain` prints every call: masked like the rest.
-            target = self._mask(progress.target) if progress.target else ""
+            target = self._mask_cut(progress.target) if progress.target else ""
             call: dict[str, Any] = {name: value for name, value in (("tool", progress.tool), ("target", target)) if value}
             if progress.running:
                 call["running"] = True
             if progress.records or names_records(progress.text, progress.target):
                 self.records_read += 1
                 call["records"] = True
-            self.ctx.event("agent", self._mask(progress.text), **call, **counts)
+            self.ctx.event("agent", self._mask_cut(progress.text), **call, **counts)
         elif progress.kind == "busy":
             self._busy = True
             self.ctx.event("agent-busy", self._mask(progress.text), **counts)
@@ -119,7 +120,7 @@ class TurnEvents:
             if counts:
                 self.ctx.detail("agent-usage", **counts)
         elif progress.text:
-            self.ctx.event("agent-notice" if progress.kind == "notice" else "agent-note", self._mask(progress.text))
+            self.ctx.event("agent-notice" if progress.kind == "notice" else "agent-note", self._mask_cut(progress.text))
 
     async def say_when_quiet(self) -> None:
         """Runs beside the turn, and is cancelled when the turn ends."""

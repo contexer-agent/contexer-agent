@@ -46,6 +46,7 @@ from contexer.llm.base import (
     LLMProvider,
     LLMRateLimitError,
     LLMResponse,
+    sanitize_sensitive_text,
 )
 from contexer.llm.structured import parse_json_object
 
@@ -132,7 +133,7 @@ def run_claude(prompt: str, model: str | None, timeout: float = DEFAULT_TIMEOUT)
             raise LLMError(f"could not start claude: {exc}") from exc
     result = _result_line(output)
     if result is None:
-        raise _failure(output.strip()[-400:] or f"exit code {returncode}")
+        raise _failure(sanitize_sensitive_text(output.strip())[-400:] or f"exit code {returncode}")
     if result.get("is_error") or str(result.get("subtype") or "success") != "success":
         raise _failure(str(result.get("result") or result.get("subtype") or "error"))
     usage = result.get("usage") or {}
@@ -180,6 +181,7 @@ def _result_line(output: str) -> dict[str, Any] | None:
 
 
 def _failure(detail: str) -> LLMError:
+    detail = sanitize_sensitive_text(detail)  # before it is cut below
     low = detail.lower()
     if any(sign in low for sign in ("not logged in", "/login", "invalid api key", "authentication", "oauth")):
         return LLMAuthenticationError(f"claude is not signed in: run `claude` once and sign in. ({detail[:200]})")

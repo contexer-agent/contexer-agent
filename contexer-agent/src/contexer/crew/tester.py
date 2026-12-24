@@ -29,7 +29,7 @@ from contexer.crew.base import AgentSpec, AgentStatus, run_agent
 from contexer.crew.budget import Budget
 from contexer.crew.untrusted import untrusted
 from contexer.skills.store import MAX_PROPOSED, Skill, skills_text
-from contexer.verification.checks import Expectation, Step
+from contexer.verification.checks import Expectation, Step, knows_secrets
 
 DEFAULT_MAX_STEPS = 40
 DEFAULT_TIMEOUT = 900.0
@@ -112,6 +112,7 @@ def tester_prompt() -> str:
     return _PROMPT.read_text(encoding="utf-8")
 
 
+@knows_secrets
 async def run_tester(
     intent: str,
     model: BaseChatModel,

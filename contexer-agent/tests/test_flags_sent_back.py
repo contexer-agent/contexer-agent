@@ -180,6 +180,22 @@ def test_the_one_redraft_goes_to_the_flags_when_every_step_found_its_target(fake
         assert said in prompt, said
 
 
+def test_a_redraft_that_closes_what_was_asked_is_kept_though_it_reveals_another_gap(fake_llm: Any) -> None:
+    # One flag was asked about and one is left, another one: the number says nothing changed (#326).
+    goal, note = "Users can add, edit and delete notes", {"label": "Note"}
+    typed = [{"action": "fill", "target": note, "value": "old one"}, {"action": "click", "target": {"role": "button", "name": "Save"}}]
+    saves = {"steps": typed, "expect": [{"kind": "visible", "target": {"text": "old one"}}]}
+    edit = {"action": "click", "target": {"role": "button", "name": "Edit"}}
+    replaced = {
+        "steps": [*typed, edit, {**typed[0], "value": "new one"}, typed[1]],
+        "expect": [{"kind": "visible", "target": {"text": "new one"}}, {"kind": "hidden", "target": {"text": "old one"}}],
+    }
+    first = _contract({"saves": saves}).model_copy(update={"goal": goal})
+    tried = asyncio.run(redraft_once(GoalAnalyzer(llm_provider=fake_llm(_answer({"replaced": replaced}))), first, None, _Trials()))
+    assert [c.id for c in tried.contract.criteria] == ["saves", "replaced"], tried.line
+    assert tried.line == "Redrafted once: 1 flag said what the checks cannot see. The redraft is kept: 1 flag is left."
+
+
 def test_a_redraft_that_closes_nothing_keeps_the_first_draft_and_says_so(fake_llm: Any) -> None:
     first = _contract(LIVE)
     for reply in (_answer({}), "not json", _answer({"hides": {"steps": [], "expect": [NO_ERRORS]}}), AssertionError("no answer")):

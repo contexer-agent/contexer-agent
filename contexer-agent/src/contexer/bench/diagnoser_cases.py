@@ -264,7 +264,7 @@ async def case_input(case: DiagnoserCase, workspace: Workspace, *, runner: Check
     run_dir = RunDir.create(project)
     session = VerificationSession(project, run_dir, verifier=Verifier(llm_provider=None, runner=runner or CheckRunner()))
     result: RunResult | None = None
-    with open_app(project, log_path=run_dir.server_log) as running:
+    with open_app(project, log_path=run_dir.server_log, strict=True) as running:
         if case.kind == "bug":
             result = await session.verify(running, contracts)
         else:

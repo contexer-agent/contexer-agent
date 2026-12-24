@@ -1,9 +1,9 @@
 """The reviewer benchmark: does the review flag an issue planted in a diff, and is it quiet on a clean one?
 
 ``bench/reviewer/<case>/`` holds ``before/`` and ``after/`` (a few small
-files each) and ``case.json`` with the goal of the change. Ten cases have one
+files each) and ``case.json`` with the goal of the change. Thirteen cases have one
 planted issue: its file, the categories a note about it may carry, and
-whether a scan by code can see it. Ten are clean changes, some of them
+whether a scan by code can see it. Thirteen are clean changes, some of them
 written to look suspicious (a key read from the environment, a placeholder
 in a README, an error that is logged).
 
@@ -41,6 +41,7 @@ from pydantic import BaseModel, Field
 
 from contexer.bench.sample import sample_line, spread
 from contexer.bench.stats import Rate, Spend, cached, sentence
+from contexer.contract.claims import unshown_claims
 from contexer.crew.reviewer import ReviewNote, review
 
 # How far from the planted line a model's note may point and still be at it. The cases are files of a
@@ -227,7 +228,9 @@ async def run_reviewer_bench(
     for repeat, case in ((r, c) for r in range(repeats) for c in cases):
         began = time.monotonic()
         # The cases have no dependencies installed and no scripts: commands are a different question.
-        found = await review(case_diff(case), case.path / "after", model, intent=case.goal, run_project_commands=False)
+        # A case has no checks, so whatever its goal claims is uncovered: worked out as a run does it.
+        uncovered = [claim.line() for claim in unshown_claims(case.goal, [])]
+        found = await review(case_diff(case), case.path / "after", model, intent=case.goal, uncovered=uncovered, run_project_commands=False)
         run = CaseRun(name=case.name, repeat=repeat, planted=case.planted is not None, notes=found.notes, status=found.status)
         if case.planted is not None:
             planted = case.planted

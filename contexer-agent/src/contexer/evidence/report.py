@@ -285,6 +285,13 @@ def _criterion_row(
                 f"<tr><td>{_e(o.description)}</td><td class='bad'>{_e(o.actual)}</td></tr>" for o in failed
             )
             details.append(f"<table class='diff'><tr><th>Expected</th><th>Actual</th></tr>{table}</table>")
+        if check.other_line():  # its two replays failed for different reasons (#353)
+            details.append(f"<p class='warn'>{_e(check.other_line())}</p>")
+        if verdict != "verified" and check.request_lines():
+            asked = "".join(f"<li>{_e(r)}</li>" for r in check.request_lines()[:5])
+            details.append(f"<p>Requests that failed or were slow:</p><ul class='errors'>{asked}</ul>")
+        if verdict != "verified" and check.writes:
+            details.append(f"<p class='muted'>Sent to the app: {_e(', '.join(check.writes))}</p>")
         if check.page_errors:
             errs = "".join(f"<li>{_e(e)}</li>" for e in check.page_errors[:5])
             details.append(f"<p class='bad'>Uncaught exceptions:</p><ul class='errors'>{errs}</ul>")

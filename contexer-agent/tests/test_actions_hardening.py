@@ -37,7 +37,7 @@ _OWN = re.compile(r"^contexer-agent/contexer-agent(/[\w/-]+)?@v\d+\.\d+\.\d+$")
 
 def _templates() -> dict[str, str]:
     return {
-        "WORKFLOW": init_cli.WORKFLOW.format(node_setup=init_cli.NODE_SETUP.format(working_directory="."), working_directory="."),
+        "WORKFLOW": init_cli.WORKFLOW.format(env="", setup=init_cli.NODE_SETUP + init_cli.PYTHON_SETUP.format(working_directory=".", install="pip install ."), working_directory="."),
         "ISSUES_WORKFLOW": init_cli.ISSUES_WORKFLOW.format(working_directory="."),
     }
 
@@ -83,7 +83,7 @@ def test_no_script_has_an_input_or_event_value_written_into_it(name: str) -> Non
 def test_the_action_files_still_parse_and_pass_their_inputs_as_environment() -> None:
     gate = yaml.safe_load((REPO / "action.yml").read_text(encoding="utf-8"))
     replay = next(step for step in gate["runs"]["steps"] if step.get("id") == "gate")
-    assert replay["env"]["CONTEXER_URL"] == "${{ inputs.url }}" and replay["env"]["POST_STATUS"] == "${{ inputs.post-status }}"
+    assert replay["env"]["CONTEXER_URL"] == "${{ inputs.url }}"
     assert '"$CONTEXER_URL"' in replay["run"]
     issue = yaml.safe_load((REPO / "issue" / "action.yml").read_text(encoding="utf-8"))
     for step in issue["runs"]["steps"]:
@@ -159,3 +159,14 @@ def test_the_issue_build_gives_each_agent_the_model_the_project_names_for_it(git
     assert seen["model"] == "the-default"
     assert seen["models"] == {"triage": "built:small-one"}
     assert seen["settings"].agent_steps == {"triage": 4}
+
+
+@pytest.mark.parametrize("name", sorted(_texts()))
+def test_a_cached_browser_is_only_given_to_a_machine_with_the_same_processor(name: str) -> None:
+    """``runner.os`` is "macOS" on Intel and on Apple silicon: one was handed the browser of the other, and had none."""
+    parsed = yaml.safe_load(_texts()[name])
+    groups = [parsed["runs"]] if "runs" in parsed else list(parsed["jobs"].values())
+    for step in (step for group in groups for step in group.get("steps", [])):
+        cache = step.get("with", {}) if str(step.get("uses", "")).startswith("actions/cache") else {}
+        if "playwright" in str(cache.get("path")) or "browsers" in str(cache.get("path")):
+            assert "${{ runner.os }}-${{ runner.arch }}-" in cache["key"], f"{name}: {cache['key']}"

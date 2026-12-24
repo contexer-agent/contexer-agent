@@ -39,7 +39,7 @@ never calls a model.
 | --- | --- |
 | [Claude Code](https://code.claude.com) (`claude`) | Logged in, or `ANTHROPIC_API_KEY` set |
 | [Codex](https://github.com/openai/codex) (`codex`) | `codex login`, or `CODEX_API_KEY` set. Runs in the `workspace-write` sandbox with network on. Codex reports no cost, so `--budget` doesn't apply and `--max-usd` is refused at the start; rounds and the time limit still do |
-| [OpenCode](https://opencode.ai) (`opencode`, `npm i -g opencode-ai`) | With no model chosen it builds on Contexer's own provider and model (`azure/<deployment>`, `openrouter/...`), and the run's header says so. Where OpenCode has no such provider, it uses the free `openrouter/nvidia/nemotron-3-ultra-550b-a55b:free` with `OPENROUTER_API_KEY` set, and otherwise the run is refused before it starts. `--model provider/model`, `contexer setup --agent-model` or `OPENCODE_MODEL_ID` (with `OPENCODE_MODEL_PROVIDER`) name one. OpenCode's own free models answer nothing headless, so they are used only when you name one. No cost is reported for its turns, so `--max-usd` is refused at the start. Tested with 1.4.3 and 1.19.4 |
+| [OpenCode](https://opencode.ai) version 1 (`opencode`, `npm i -g opencode-ai@1`; version 2 is [not supported yet](https://github.com/contexer-agent/contexer-agent/issues/385)) | With no model chosen it builds on Contexer's own provider and model (`azure/<deployment>`, `openrouter/...`), and the run's header says so. Where OpenCode has no such provider, it uses the free `openrouter/nvidia/nemotron-3-ultra-550b-a55b:free` with `OPENROUTER_API_KEY` set, and otherwise the run is refused before it starts. `--model provider/model`, `contexer setup --agent-model` or `OPENCODE_MODEL_ID` (with `OPENCODE_MODEL_PROVIDER`) name one. OpenCode's own free models answer nothing headless, so they are used only when you name one. No cost is reported for its turns, so `--max-usd` is refused at the start. Tested with 1.4.3 and 1.19.4 |
 
 ## Commands
 
@@ -48,7 +48,13 @@ current directory); `setup`, `models` and `bench` do not. The commands that
 start the app (`test`, `run`, `verify`, `replay`, `contract draft` and
 `issue draft`) also take `--url URL`. Use `--url` when you already run the
 app; otherwise Contexer serves static sites itself and starts the project's
-dev server.
+dev server. A URL that is not on this machine or a private network needs
+`--allow-remote` where checks nobody has approved would run: `test`,
+`verify "GOAL"`, `contract draft`, `run "GOAL"` when Contexer's own agents
+have no model, `run --yes`, and `verify` or `replay` with a contract that is a
+draft or changed since its approval. Replaying an approved contract there
+needs no flag; the command says that its steps act for real.
+[What counts as this machine or a private network](docs/usage.md#check-an-app-that-already-runs).
 
 The same groups as `contexer --help`:
 
@@ -75,17 +81,17 @@ The same groups as `contexer --help`:
 | `contexer runs show RUN` | The attempts of one agent run, each with the tokens its coding turn used, and for a stopped run where `--resume` would continue from. `--diff` prints what the run changed, `--diff --attempt N` what one attempt changed; coloured and paged in a terminal, a plain diff into a pipe |
 | `contexer runs row RUN` / `runs compare BEFORE AFTER` | One agent run as a row: checks proven, attempts, and the model calls, fresh and cached input, output and largest call of the coding agent and of each of Contexer's agents (`--rows FILE` adds it to a file, as `contexer bench --suite repair --rows` writes its runs). `compare` sets two such files side by side with the difference, and exits 1 when a case proved fewer checks: that is never called a saving |
 | `contexer runs prune --keep N` | Remove all but the newest N run folders (20 by default) and their snapshots. Lists them with sizes and asks first; `--dry-run` only lists, `--yes` does not ask. A stopped run that can still be resumed is kept unless `--include-unfinished` is given |
-| `contexer restore RUN --attempt N` / `--stopped` / `--undo` | Put the files back to a snapshot a run took |
+| `contexer restore RUN --attempt N` / `--stopped` / `--undo` / `--secrets` | Put the files back to a snapshot a run took; `--secrets`: only `.env`, `.npmrc` and keys, as before the run (what is there is kept first) |
 | `contexer mcp` | Serve the approved checks to the coding agent you already work in, over MCP (see below) |
 | `contexer init --agent NAME` | Set up the coding agent you work in: the MCP server, a stop hook, a deny rule for `.contexer/` and its instructions (see below) |
 | **CI and GitHub** | |
-| `contexer replay [--github]` | `verify --all` for CI. `--github` posts a `contexer/acceptance` commit status. In a pull request's job it also compares the contracts and `contexer.toml` with the base branch: a change to what defines done is named and needs action (exit 2) |
+| `contexer replay [--github]` | `verify --all` for CI. `--github` posts a `contexer/acceptance` commit status, with the token in the process that starts the app: in a workflow use the action, which does not ([why](docs/usage.md#why-two-jobs-and-what-they-do-not-stop)). In a pull request's job it also compares the contracts and `contexer.toml` with the base branch: a change to what defines done is named and needs action (exit 2) |
 | `contexer issue draft N` / `build N --by LOGIN` / `event` | Post an issue's checks for approval; build them once approved; in Actions, act on the triggering event |
 | `contexer issue event --hand-over DIR` / `issue publish DIR` | The issue workflow in two jobs: the first builds with a token that cannot write and leaves the change as a patch in DIR; the second checks the patch, pushes it and opens the pull request, and runs nothing of the project |
 | **More** | |
 | `contexer models [--provider P] [--free] [--search S]` | A provider's models; `--providers` lists every provider and the keys you have |
 | `contexer bench [--live]` | Seeded-bug benchmark: catch rate and false-failure rate |
-| `contexer bench --suite repair\|reviewer\|tester\|agent` | The other suites: repairs per engine, the review of a diff, the exploring tester, one of Contexer's own agents alone on fixed cases (`--agent triage\|intent`) |
+| `contexer bench --suite repair\|reviewer\|tester\|agent\|draft` | The other suites: repairs per engine, the review of a diff, the exploring tester, one of Contexer's own agents alone on fixed cases (`--agent triage\|intent`), checks drafted before a feature exists replayed on the app that has it (`--live` asks your model) |
 
 Useful options:
 
@@ -453,12 +459,12 @@ python -m pytest -q -p no:cacheprovider --deselect tests/test_opencode_integrati
 contexer bench --repeats 2
 ```
 
-The suite (about 2,500 tests, about half an hour on a laptop) runs real Chromium against fixture apps, real Node process trees
+The suite (about 6,200 tests, about 40 minutes on four cores) runs real Chromium against fixture apps, real Node process trees
 for the dev-server tests, and real git for snapshots. It needs no network and
 no model. The benchmark's React + Vite fixture runs `npm ci` once, so the
 benchmark needs network the first time. Live-service tests skip themselves when their prerequisites are
 missing. CI runs both commands on Linux, the tests with `-n auto` (pytest-xdist, in the `dev` extra:
-one worker process per core, about 11 minutes on a 4-core runner). On Windows and macOS it runs the
+one worker process per core, about 40 minutes on a 4-core runner). On Windows and macOS it runs the
 tests that start no browser (`pytest --no-browser` skips a test at the moment
 it starts one), installs the package cleanly and runs `contexer demo`, and
 runs the benchmark once a week; see

@@ -32,7 +32,7 @@ def run_lock(project_dir: str | Path, run: str = "") -> Iterator[None]:
     """Hold the project's run lock for the length of the block. Raises :class:`RunLocked` if a live run has it."""
     path = Path(project_dir).resolve() / LOCK_FILE
     path.parent.mkdir(parents=True, exist_ok=True)
-    _take(path, json.dumps({"pid": os.getpid(), "run": run, "started": _started(os.getpid())}))
+    _take(path, json.dumps({"run": run, **this_process()}))
     try:
         yield
     finally:
@@ -51,7 +51,7 @@ def _take(path: Path, body: str) -> None:
             handle = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
         except FileExistsError:
             holder = _holder(path)
-            if holder is not None and _still_running(holder):
+            if holder is not None and still_running(holder):
                 raise RunLocked(
                     f"run {holder.get('run') or '(unnamed)'} is already working in this project (process {_pid(holder)}). "
                     "Wait for it, or stop it with Ctrl+C in its terminal."
@@ -91,7 +91,12 @@ def _holder(path: Path) -> dict[str, object] | None:
     return data if isinstance(data, dict) else None
 
 
-def _still_running(holder: dict[str, object]) -> bool:
+def this_process() -> dict[str, object]:
+    """What a file says about the process that holds it: its id and when it started."""
+    return {"pid": os.getpid(), "started": _started(os.getpid())}
+
+
+def still_running(holder: dict[str, object]) -> bool:
     """Whether the process that wrote the lock is still the one running under its id.
 
     A killed run leaves its lock, and the system gives the id to the next program that starts: the id alone

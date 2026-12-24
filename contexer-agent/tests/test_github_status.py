@@ -55,6 +55,15 @@ def test_refused_status_raises() -> None:
         post_status(TARGET, GateDecision(outcome="pass"), client=client)
 
 
+def test_a_pass_on_an_install_that_failed_is_not_a_quiet_one() -> None:
+    """The status is what a merge is decided on, and often the only line that is read (#360)."""
+    result = RunResult(run_id="r", project_dir="p", started_at="now", decision=GateDecision(outcome="pass"), install_problem="The install failed (E401).")
+    said = status_description(result.told(GateDecision(outcome="pass", verified=3, flaky=["cart/" + "x" * 140])))
+    assert said.startswith("All checks proven in a browser: 3 verified, 0 refuted, 0 unverified, the app's install did not finish, 1 flaky (cart/x")
+    assert len(said) <= 140
+    assert "- The install failed" in step_summary(result.model_copy(update={"decision": result.told(result.decision)}))
+
+
 def test_description_fits_githubs_limit_and_explains_needs_action() -> None:
     long_reason = "x" * 500
     text = status_description(GateDecision(outcome="needs_action", reasons=[long_reason]))

@@ -5,13 +5,14 @@ from __future__ import annotations
 import asyncio
 import re
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from functools import partial
 from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import urljoin, urlsplit
 
 from contexer import __version__
+from contexer.addresses import credential_values, without_credentials
 from contexer.appserver import RunningApp
 from contexer.appserver.reset import reset_command, run_reset, unknown_data
 from contexer.browser.tools import sign_in_secrets
@@ -21,10 +22,12 @@ from contexer.config.project import (
     ProjectConfigError,
     load_project_config,
     load_project_env,
+    with_app_values,
 )
 from contexer.contract.models import Contract, utc_now
 from contexer.evidence.rundir import RunDir
 from contexer.gate.decision import decide
+from contexer.gate.landing import place, same_page
 from contexer.gate.models import BrowserUsed, ContractOutcome, FlakyPolicy, GateDecision, JudgedPolicy, RunResult
 from contexer.llm.chat import clean_error
 from contexer.observer.browser import browser_problem
@@ -32,7 +35,13 @@ from contexer.observer.models import BrowserObservation
 from contexer.observer.network import DEFAULT_NETWORK_ERRORS, NetworkErrors
 from contexer.observer.playwright import PlaywrightObserver
 from contexer.procutil import ProcessTree
-from contexer.verification.checks import DEV_SERVER_TIMEOUT_SCALE, RATE_LIMIT_WAIT, allow_secret_names
+from contexer.verification.checks import (
+    DEV_SERVER_TIMEOUT_SCALE,
+    RATE_LIMIT_WAIT,
+    allow_secret_names,
+    mask_here,
+    masking,
+)
 from contexer.verification.routes import Route, RouteRefused, load_routes
 from contexer.verification.runner import ReplayProgress, SignInError
 from contexer.verification.verifier import Verifier
@@ -53,9 +62,32 @@ SIGN_IN_RETRY_PAUSE = 2.0
 # password; still, one that fails is the last, and a check asks for one once.
 SIGN_IN_AGAIN_MAX = 2
 DEV_SERVER_LOAD_TIMEOUT = 60.0
+# What to do about a sign-in that fails before anything is drafted, in every command that drafts. A goal that
+# builds the sign-in has steps that cannot work yet, and is drafted and built without them.
+FIX_THE_SIGN_IN = "Fix the [auth] steps or the test account, then run this again."
+BUILDS_THE_SIGN_IN = "If the goal is to build or repair the sign-in itself, take [auth] out of contexer.toml until it works."
 
 # Who watches a replay: told the contract's id with each thing the runner reports.
 CheckWatcher = Callable[[str, ReplayProgress], None]
+
+
+def unset_sign_in_values(auth: AuthSettings | None) -> list[str]:
+    """The variables ``auth`` names that neither the environment nor the project's .env sets."""
+    known = with_app_values()
+    return [name for name in auth.as_check().secrets() if name not in known] if auth is not None else []
+
+
+class SignInFailed(Exception):
+    """The ``[auth]`` sign-in failed before a draft, so nothing is drafted: its text says why (#337).
+
+    ``advice`` is what to do about it, ``unset`` the variables ``[auth]`` names that are not set.
+    """
+
+    def __init__(self, why: str, advice: str = "", screenshot: Path | None = None, unset: Sequence[str] = ()) -> None:
+        super().__init__(why)
+        self.advice = advice
+        self.screenshot = screenshot
+        self.unset = tuple(unset)
 
 
 class ResetBeforeEach(Protocol):
@@ -135,6 +167,8 @@ class VerificationSession:
         self._started = time.monotonic()
         self._started_at = utc_now()
         self.load: BrowserObservation | None = None
+        # The address `load` was asked for and the one it ended on, as they are: compared, and never said or stored.
+        self.opened: tuple[str, str] = ("", "")
         self.sign_in_error: str | None = None
         # How often the sign-in may be tried (1, or SIGN_IN_TRIES where the caller knows the steps worked
         # before), and how often it was.
@@ -181,6 +215,8 @@ class VerificationSession:
                             screenshot=self.run.path / "sign-in.jpg",
                             timeout_scale=max(SIGN_IN_RETRY_SCALE, self.sign_in_scale) if again else self.sign_in_scale,
                             quiet_first=again,
+                            # A dev server compiles the sign-in page when it is first asked for (#337).
+                            first_load=DEV_SERVER_LOAD_TIMEOUT if app.kind == "dev" and not again else 0.0,
                         )
                         # From here a check that ends on this address was signed out, and may be replayed after
                         # a new sign-in (verification/runner.py: on_sign_in_page, _replay_signed_out).
@@ -192,7 +228,7 @@ class VerificationSession:
                     except Exception as exc:
                         # The browser closing, a timeout outside a step, a page that will not load: to the run they
                         # are all "could not sign in", and it goes on to say so instead of ending in a traceback.
-                        problem = f"{type(exc).__name__}: {clean_error(exc)}"
+                        problem = f"{type(exc).__name__}: {clean_error(exc, self.verifier.runner.masker(app.url))}"
                 self.sign_in_error = problem
                 return None
             finally:
@@ -225,8 +261,55 @@ class VerificationSession:
             self.sign_in_seconds += time.monotonic() - started
         return self._signed_in_state
 
-    async def observe(self, app: RunningApp) -> BrowserObservation:
-        """Load the app once (signed in, if configured): reachability, page errors, UI vocabulary."""
+    @property
+    def sign_in_screenshot(self) -> Path | None:
+        """What the browser showed when the sign-in failed; None when there is no picture of it."""
+        shot = self.run.path / "sign-in.jpg"
+        return shot if shot.is_file() else None
+
+    @property
+    def unset_sign_in_values(self) -> list[str]:
+        """The variables ``[auth]`` names that neither the environment nor the project's .env sets."""
+        return unset_sign_in_values(self.auth)
+
+    @property
+    def sign_in_advice(self) -> str:
+        """What a person does about a sign-in that failed before a draft or a run."""
+        unset = self.unset_sign_in_values
+        fix = f"Set {' and '.join(unset)} in the environment or in the project's .env, then run this again." if unset else FIX_THE_SIGN_IN
+        return f"{fix} {BUILDS_THE_SIGN_IN}"
+
+    def sign_in_failure(self, app: RunningApp) -> str:
+        """The failed sign-in as a person is told of it: what was tried, why it failed, and where the app was opened."""
+        tried = f" ({self.sign_in_tried} tries)" if self.sign_in_tried > 1 else ""
+        said = f"Could not sign in with the [auth] flow in contexer.toml{tried}: {self.sign_in_error}. "
+        if self.unset_sign_in_values:  # nothing was opened or typed, so nothing else can be what is wrong
+            return said.rstrip()
+        said += "Check the test credentials and the [auth] steps"
+        if app.kind == "dev":
+            # Seen on a real app: it refused the sign-in because of the address, not the password.
+            said += (
+                f". Contexer opened the app at {app.shown_url}; if the app only lets people sign in from one "
+                "address, set that address's `host` and `port` under [app] in contexer.toml"
+            )
+        if self.sign_in_screenshot is not None:
+            said += " (screenshot: sign-in.jpg in the run folder)"
+        return said + "."
+
+    async def observe_to_draft(self, app: RunningApp) -> BrowserObservation:
+        """``observe`` for a draft: raises ``SignInFailed`` where the signed-out site would be read instead (#337).
+
+        Checks drafted from the signed-out site name what its pages do not have, and look like any others.
+        """
+        if self.routes_error is None and await self.signed_in_state(app) is None and self.sign_in_error is not None:
+            raise SignInFailed(self.sign_in_failure(app), self.sign_in_advice, self.sign_in_screenshot, self.unset_sign_in_values)
+        return await self.observe(app, patient=True)
+
+    async def observe(self, app: RunningApp, *, patient: bool = False) -> BrowserObservation:
+        """Load the app once (signed in, if configured): reachability, page errors, UI vocabulary.
+
+        ``patient``: checks are drafted from the page, so a slow answer is waited for longer (``observer/playwright.py``).
+        """
         if self.routes_error is not None:
             return BrowserObservation(url=app.url, success=False, error=self.routes_error)  # no page is opened
         state = await self.signed_in_state(app)
@@ -235,10 +318,21 @@ class VerificationSession:
             kwargs["storage_state"] = state
         if app.kind == "dev":
             kwargs["timeout"] = DEV_SERVER_LOAD_TIMEOUT
+        if patient:
+            kwargs["patient"] = True
         home = self._signed_in_home(app) if state is not None else ""
-        loaded = await self.observer.observe(urljoin(app.url, home) if home else app.url, **kwargs)
-        self.load = loaded.masked(self.verifier.runner.masker())  # it is kept in result.json, as a check's result is
-        if home and self.load.ui_snapshot:
+        asked = urljoin(app.url, home) if home else app.url
+        with masking(self.verifier.runner.secrets), masking(credential_values(app.url)):  # the observer cuts what it reads
+            mask = mask_here()
+            loaded = await self.observer.observe(asked, **kwargs)
+        self.opened = asked, loaded.landed_url or without_credentials(asked)  # as a browser says where it is
+        self.load = loaded.masked(mask)  # it is kept in result.json, as a check's result is
+        if self.load.ui_snapshot and not same_page(*self.opened):
+            self.load.ui_snapshot = (
+                f"Page address: {place(self.opened[1], app.url, mask)} (where the app sent the browser when it opened "
+                f"{place(asked, app.url, mask)}; a check starts at /)\n" + self.load.ui_snapshot
+            )
+        elif home and self.load.ui_snapshot:
             # Seen on a real app: "/" was a public landing page even signed in, checks were drafted from
             # it, and the model never saw the app's own menu. The page shown is where sign-in lands, and
             # the drafting model is told its address, because a check still starts at "/".
@@ -252,7 +346,7 @@ class VerificationSession:
         """The path sign-in ended on, when it is on the app and is not the page the app opens anyway."""
         landed = urlsplit(getattr(self.verifier.runner, "signed_in_url", "") or "")
         base = urlsplit(app.url)
-        if not landed.path or landed.netloc != base.netloc or landed.path.rstrip("/") == base.path.rstrip("/"):
+        if not landed.path or landed.netloc.rpartition("@")[2] != base.netloc.rpartition("@")[2] or landed.path.rstrip("/") == base.path.rstrip("/"):
             return ""
         return landed.path
 
@@ -284,9 +378,10 @@ class VerificationSession:
             started: list[ProcessTree] = []
             began = time.monotonic()
             try:
-                problem = await asyncio.to_thread(
-                    run_reset, reset_command(template, app.url), self.project_dir, self._app_env, started=started
-                )
+                with masking(self.verifier.runner.secrets), masking(credential_values(app.url)):  # what the command printed is cut to a few lines
+                    problem = await asyncio.to_thread(
+                        run_reset, reset_command(template, app.url), self.project_dir, self._app_env, started=started
+                    )
             except asyncio.CancelledError:
                 for tree in started:  # Ctrl+C: otherwise the worker thread, and the process, wait for the command
                     tree.kill(grace=0)
@@ -370,23 +465,10 @@ class VerificationSession:
         if not load.success:
             # The browser's own call log ("navigating to ..., waiting until ...") says nothing a person can act on.
             why = " ".join(str(load.error or "").split("Call log")[0].split())
-            app_error = browser_problem(load.error) or f"Application unreachable at {app.url}: {why}"
+            app_error = browser_problem(load.error) or f"Application unreachable at {app.shown_url}: {why}"
         elif self.sign_in_error is not None:
-            tried = f" ({self.sign_in_tried} tries)" if self.sign_in_tried > 1 else ""
-            app_error = (
-                f"Could not sign in with the [auth] flow in contexer.toml{tried}: {self.sign_in_error}. "
-                "Check the test credentials and the [auth] steps"
-            )
+            app_error = self.sign_in_failure(app)
             sign_in_failed = self.sign_in_error
-            if app.kind == "dev":
-                # Seen on a real app: it refused the sign-in because of the address, not the password.
-                app_error += (
-                    f". Contexer opened the app at {app.url}; if the app only lets people sign in from one "
-                    "address, set that address's `host` and `port` under [app] in contexer.toml"
-                )
-            if (self.run.path / "sign-in.jpg").is_file():
-                app_error += " (screenshot: sign-in.jpg in the run folder)"
-            app_error += "."
         else:
             state = await self.signed_in_state(app)
             before_each = self.reset_before_each(app)
@@ -436,7 +518,7 @@ class VerificationSession:
         require_approval: bool = True,
         error: str | None = None,
     ) -> RunResult:
-        return RunResult(
+        made = RunResult(
             run_id=self.run.run_id,
             project_dir=str(self.project_dir),
             app_url=app.url if app else "",
@@ -454,7 +536,10 @@ class VerificationSession:
             sign_in_seconds=round(self.sign_in_seconds, 2),
             sign_in_tries=self.sign_in_tried,
             browser=self.browser,
+            install_problem=app.install_problem if app else "",
         )
+        made.decision = made.told(decision)
+        return made
 
 
 def _project_config(project_dir: Path) -> ProjectConfig | None:

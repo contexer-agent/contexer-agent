@@ -23,7 +23,7 @@ def stop(
         None,
         "--max-blocks",
         min=0,
-        help="How many times in a row the agent is kept working before the stop goes through. Default: [hook] max_blocks in contexer.toml, else 3.",
+        help="How many times in a row the agent is kept working before the stop goes through. Default: \\[hook] max_blocks in contexer.toml, else 3.",
     ),
     agent: str = typer.Option(
         "claude-code", "--agent", help="Whose shape to answer in: claude-code and codex (a hook decision) or opencode (for Contexer's plugin)."

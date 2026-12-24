@@ -1,0 +1,102 @@
+app = "budget-react"
+shape = "a value that depends on two others, in an app that runs a dev server"
+goal = '''Add a "Monthly limit" field. When the expenses add up to more than the limit, say by how much, such as "Over budget by $5.00". At the limit or under it, or with no limit filled in, say nothing.'''
+
+[[after]]
+file = "src/App.jsx"
+find = '''  const [error, setError] = useState("");'''
+put = '''
+  const [error, setError] = useState("");
+  const [limit, setLimit] = useState("");'''
+
+[[after]] # whole cents: 1.10 + 2.20 is a little more than 3.30 when added as they are
+file = "src/App.jsx"
+find = '''  const total = expenses.reduce((sum, expense) => sum + expense.amount, 0);'''
+put = '''
+  const total = expenses.reduce((sum, expense) => sum + expense.amount, 0);
+  const cents = (value) => Math.round(Number(value) * 100);
+  const over = limit === "" ? 0 : cents(total) - cents(limit);'''
+
+[[after]]
+file = "src/App.jsx"
+find = '''      <label className="filter">'''
+put = '''
+      <label>
+        Monthly limit
+        <input type="number" step="0.01" value={limit} onChange={(e) => setLimit(e.target.value)} />
+      </label>
+
+      <label className="filter">'''
+
+[[after]]
+file = "src/App.jsx"
+find = '''
+      </p>
+    </main>'''
+put = '''
+      </p>
+      {over > 0 && <p role="status">Over budget by {money(over / 100)}</p>}
+    </main>'''
+
+[bugs.at-the-limit]
+what = "At exactly the limit the page already says it is over by $0.00."
+file = "src/App.jsx"
+find = "{over > 0 && "
+put = "{limit !== \"\" && over >= 0 && "
+
+[bugs.no-limit-is-zero]
+what = "An empty limit counts as 0, so any expense is over it."
+file = "src/App.jsx"
+find = '''limit === "" ? 0 : cents(total)'''
+put = "cents(total)"
+
+[drafts.good]
+what = "Over the limit, at it, and with the limit taken away again."
+usable = true
+caught = ["at-the-limit", "no-limit-is-zero"]
+
+[[drafts.good.checks]]
+id = "says-how-much-over"
+label = "passes only with the feature"
+description = "Over the limit the page says by how much"
+steps = [
+  { action = "fill", target = { label = "Monthly limit" }, value = "20" },
+  { action = "fill", target = { label = "Description" }, value = "Train ticket" },
+  { action = "fill", target = { label = "Amount" }, value = "25" },
+  { action = "click", target = { role = "button", name = "Add expense" } },
+]
+expect = [{ kind = "visible", target = { text = "Over budget by $5.00" } }, { kind = "no_errors" }]
+
+[[drafts.good.checks]]
+id = "nothing-at-the-limit"
+label = "passes only with the feature"
+description = "At exactly the limit the page says nothing"
+steps = [
+  { action = "fill", target = { label = "Monthly limit" }, value = "3.30" },
+  { action = "fill", target = { label = "Description" }, value = "Train ticket" },
+  { action = "fill", target = { label = "Amount" }, value = "1.10" },
+  { action = "click", target = { role = "button", name = "Add expense" } },
+  { action = "fill", target = { label = "Description" }, value = "Lunch" },
+  { action = "fill", target = { label = "Amount" }, value = "2.20" },
+  { action = "click", target = { role = "button", name = "Add expense" } },
+]
+expect = [
+  { kind = "text", target = { test_id = "total" }, equals = "$3.30" },
+  { kind = "hidden", target = { text = "Over budget" } },
+]
+
+[[drafts.good.checks]]
+id = "nothing-without-a-limit"
+label = "passes only with the feature"
+description = "Taking the limit away takes the message away"
+steps = [
+  { action = "fill", target = { label = "Monthly limit" }, value = "20" },
+  { action = "fill", target = { label = "Description" }, value = "Train ticket" },
+  { action = "fill", target = { label = "Amount" }, value = "25" },
+  { action = "click", target = { role = "button", name = "Add expense" } },
+  { action = "fill", target = { label = "Monthly limit" }, value = "" },
+]
+expect = [
+  { kind = "text", target = { test_id = "total" }, equals = "$25.00" },
+  { kind = "hidden", target = { text = "Over budget" } },
+]

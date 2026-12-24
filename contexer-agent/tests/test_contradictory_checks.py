@@ -26,6 +26,7 @@ from contexer.contract import Contract
 from contexer.contract.filters import CANNOT_BOTH, HIDDEN_BY_FILTER, NOT_READ_ON
 from contexer.contract.gaps import NO_EMPTY_STATE, NOT_AFTER_RELOAD, NOT_CANCELLED, coverage_gaps, gap_flags
 from contexer.contract.lint import approval_flags, check_flags, contract_flags, contract_gaps, flagged_lines
+from contexer.contract.owndata import HELD_BY_NAME
 from contexer.contract.sendback import ask_text, notes, settle
 from contexer.crew.intent import run_intent
 from contexer.verification.checks import Check
@@ -105,8 +106,11 @@ def test_the_star_contract_has_two_checks_that_cannot_both_pass_and_both_are_nam
     [both] = [line for line in contract_gaps(star) if CANNOT_BOTH in line]
     assert "[starred-only-empty]" in both and "[star-while-filtered]" in both
     assert 'listitem "starred-only-empty alpha" is hidden' in both and "step 4" in both
-    # The same check, read alone: it presses inside an item the filter it just turned on hides.
-    flags = contract_flags(star)
+    # The same check, read alone: it presses inside an item the filter it just turned on hides. Two others are
+    # flagged for their own data and for nothing else: "star-task beta" holds "Star" (tests/test_own_data_in_checks.py).
+    named = {name: [flag for flag in found if HELD_BY_NAME in flag] for name, found in contract_flags(star).items()}
+    assert [name for name, found in named.items() if found] == ["star-task", "unstar-task"]
+    flags = {name: found for name, found in contract_flags(star).items() if not named[name]}
     assert list(flags) == ["star-while-filtered"]
     [hidden] = flags["star-while-filtered"]
     assert HIDDEN_BY_FILTER in hidden and "step 4" in hidden and 'checkbox "Starred only"' in hidden and 'listitem "star-while-filtered alpha"' in hidden

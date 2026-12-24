@@ -61,8 +61,11 @@ from contexer.crew.proofs import Proof
 from contexer.crew.quotes import NEAR_LINES, flat, found_at
 from contexer.crew.readtools import existing_files, project_tools
 from contexer.crew.review_check import REFUTED, ReviewCheck, repair_lines
-from contexer.crew.untrusted import untrusted
+from contexer.crew.untrusted import KEEP_THE_GOAL, untrusted
+from contexer.llm.base import GITHUB_TOKEN
 from contexer.procutil import spawn_tree, without_agent_session
+from contexer.secretfiles import is_secret_file
+from contexer.verification.checks import knows_secrets, masked_first
 
 Severity = Literal["low", "medium", "high"]
 Category = Literal["security", "tests", "debug", "logic", "convention", "other"]
@@ -352,12 +355,13 @@ _TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|specs?|e2e)(/|$)|\.(test|spec)\
 _KNOWN_SECRETS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("an AWS access key", re.compile(r"\b(AKIA|ASIA)[0-9A-Z]{16}\b")),
     ("an API key (sk-...)", re.compile(r"\bsk-[A-Za-z0-9_-]{20,}")),
-    ("a GitHub token", re.compile(r"\b(ghp|gho|ghs|ghu)_[A-Za-z0-9]{30,}|\bgithub_pat_[A-Za-z0-9_]{30,}")),
+    ("a GitHub token", GITHUB_TOKEN),
     ("a Slack token", re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}")),
     ("a private key", re.compile(r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----")),
 )
+# Nothing is read before the word, and little after it: a bundle is one line, and the scans read files of any size.
 _ASSIGNED = re.compile(
-    r"(?i)\b[\w.-]*(api[_-]?key|[a-z0-9]+[_-]key|secret|token|passwd|password|credential|private[_-]?key)[\w-]*[\"']?\s*[:=]\s*[\"'`]([^\"'`\s]{16,})[\"'`]"
+    r"(?i)(api[_-]?key|(?<![a-z0-9])[a-z0-9]+[_-]key|secret|token|passwd|password|credential|private[_-]?key)[\w-]{0,80}[\"']?\s*[:=]\s*[\"'`]([^\"'`\s]{16,})[\"'`]"
 )
 _PLACEHOLDER = re.compile(r"(?i)example|placeholder|your[-_ ]|changeme|dummy|sample|test|fake|xxxx|\.\.\.|[<>{}$/\\ ]")
 _FOCUSED = re.compile(r"\b(?:it|test|describe|context)\.only\s*\(|\b(?:fit|fdescribe)\s*\(")
@@ -367,7 +371,7 @@ _CONFIRM = re.compile(r"\bconfirm\s*\(")
 # What a pattern can know of a validation: a field that must be filled or has a length or a pattern, a call
 # to something named like a validator (not `invalidate...`, which empties a cache), a ValidationError raised.
 _VALIDATION = re.compile(
-    r"\brequired\b|\b(?i:min|max)(?i:length)\b|\bpattern\s*=|\b(?!\w*[Ii]nvalid)\w*[Vv]alid\w*\s*\(|\braise\s+\w*ValidationError\b"
+    r"\brequired\b|\b(?i:min|max)(?i:length)\b|\bpattern\s*=|\b(?!\w{0,80}[Ii]nvalid)\w{0,80}[Vv]alid\w{0,80}\s*\(|\braise\s+\w*ValidationError\b"
 )
 # Where a removed `required` is code or markup, and not a sentence in a document.
 _CODE_PATH = re.compile(r"\.(?:[cm]?[jt]sx?|vue|svelte|astro|html?|ejs|hbs|erb|py|rb|php|go|java|cs)$")
@@ -485,10 +489,8 @@ def prescan(diff: str) -> list[ReviewNote]:
             if tests:
                 add(file.path, 0, "medium", "tests", "A test file was deleted. Tests are removed only when what they test is removed.")
             continue
-        name = file.path.rsplit("/", 1)[-1]
-        if name == ".env" or name.startswith(".env."):
-            if not name.endswith((".example", ".sample", ".template")):
-                add(file.path, 0, "high", "security", "An environment file is part of the change. They hold secrets and do not belong in a commit.")
+        if is_secret_file(file.path):
+            add(file.path, 0, "high", "security", "A file that holds secrets by its name is part of the change. It does not belong in a commit.")
             continue
         for line, text in file.added:
             found = secret_kind(text)
@@ -504,7 +506,7 @@ def prescan(diff: str) -> list[ReviewNote]:
             elif tests and _SKIPPED.search(text):
                 add(file.path, line, "medium", "tests", "A test is switched off with `skip`.")
             elif not tests and _DEBUG.search(text):
-                add(file.path, line, "low", "debug", f"Leftover debug code: `{text.strip()[:80]}`.")
+                add(file.path, line, "low", "debug", f"Leftover debug code: `{masked_first(text.strip())[:80]}`.")
         if not tests:
             asked_before = [(line, text) for line, text in file.removed if _CONFIRM.search(text)]
             asks_now = sum(1 for _line, text in file.added if _CONFIRM.search(text))
@@ -567,7 +569,7 @@ def _were(count: int) -> str:
 
 def _shown(lines: Sequence[tuple[int, str]]) -> str:
     """The first removed lines with their numbers in the file as it was. A line that holds a secret is numbered, not quoted."""
-    parts = [f"line {number}" if secret_kind(text) else f"line {number} `{text.strip()[:_MAX_SHOWN_CHARS]}`" for number, text in lines[:_MAX_SHOWN_LINES]]
+    parts = [f"line {number}" if secret_kind(text) else f"line {number} `{masked_first(text.strip())[:_MAX_SHOWN_CHARS]}`" for number, text in lines[:_MAX_SHOWN_LINES]]
     more = len(lines) - _MAX_SHOWN_LINES
     return ", ".join(parts) + (f" and {more} more" if more > 0 else "")
 
@@ -863,7 +865,7 @@ def _run(project_dir: Path, name: str, shown: str, argv: Sequence[str], timeout:
         command=shown,
         status=status,
         exit_code=code,
-        output_tail=text[-tail:],
+        output_tail=masked_first(text)[-tail:],
         seconds=round(time.monotonic() - started, 2),
         limit=timeout,
     )
@@ -1389,6 +1391,7 @@ class _NoArgs(BaseModel):
     pass
 
 
+@knows_secrets
 async def review(
     diff: str,
     project_dir: Path,
@@ -1410,6 +1413,7 @@ async def review(
     on_command: OnCommand | None = None,
     commands_before: Sequence[CommandRun] = (),
     behaviours: Sequence[str] = (),
+    uncovered: Sequence[str] = (),
 ) -> ReviewResult:
     """Review ``diff`` (the change from the baseline to the project as it is now in ``project_dir``).
 
@@ -1425,6 +1429,8 @@ async def review(
     and fails now is a low note, and asks for no repair (#281).
     ``behaviours`` is what the Intent agent drafted from the goal (``intent/store.py: IntentSpec.behaviours``):
     the Reviewer is shown them, so a sentence it quotes from them counts as one the goal states (#314).
+    ``uncovered`` is each part of the goal no check covers (``Contract.unchecked_lines``, ``unobservable_lines``):
+    the Reviewer reads the code for each (#327).
     """
     result = ReviewResult()
     if not diff.strip():
@@ -1465,7 +1471,7 @@ async def review(
         hand_in_at_tokens=REVIEWER_HAND_IN_TOKENS,
     )
     ran = await run_agent(
-        spec, model, tools, _task(diff, intent, checks, result, sources), run_dir=run_dir, secrets=list(secrets), budget=budget
+        spec, model, tools, _task(diff, intent, checks, result, sources, uncovered), run_dir=run_dir, secrets=list(secrets), budget=budget
     )
     result.status = ran.status
     result.steps, result.tokens_in, result.tokens_out = ran.steps, ran.tokens_in, ran.tokens_out
@@ -1535,6 +1541,7 @@ def referee_prompt() -> str:
     return _REFEREE_PROMPT.read_text(encoding="utf-8")
 
 
+@knows_secrets
 async def referee_tests(
     notes: Sequence[ReviewNote],
     model: BaseChatModel,
@@ -1576,7 +1583,7 @@ async def referee_tests(
             "The test:",
             untrusted("test", proof.code.strip()),
             "What it printed when it failed:",
-            untrusted("command-output", note.evidence.strip()[-_MAX_SHOWN_OUTPUT:]),
+            untrusted("command-output", masked_first(note.evidence.strip())[-_MAX_SHOWN_OUTPUT:]),
             "",
         ]
     parts.append("Decide each test and hand in your verdicts.")
@@ -1678,6 +1685,7 @@ def existing_tests(project_dir: Path, limit: int = _MAX_LISTED_TESTS) -> list[st
     return found[:limit]
 
 
+@knows_secrets
 async def ask_for_tests(
     notes: Sequence[ReviewNote],
     project_dir: Path,
@@ -1753,12 +1761,17 @@ def _prover_task(notes: Sequence[ReviewNote], project_dir: Path, intent: str, ch
     return "\n".join(parts)
 
 
-def _task(diff: str, intent: str, checks: Sequence[str], found: ReviewResult, sources: Sequence[ContextSource] = ()) -> str:
+def _task(
+    diff: str, intent: str, checks: Sequence[str], found: ReviewResult, sources: Sequence[ContextSource] = (), uncovered: Sequence[str] = ()
+) -> str:
     parts = ["## What the change is for", intent.strip() or "(not stated)", ""]
     if sources:
         parts += [context_section(sources), ""]
     if checks:
         parts += ["## The checks that passed in the browser", *[f"- {line}" for line in checks][:40], ""]
+    if uncovered:
+        # The goal's own words, and a goal can be an issue anyone wrote: quoted as data.
+        parts += ["## What the checks do not cover", untrusted("goal", "\n".join(f"- {line}" for line in uncovered)), ""]
     if found.notes:
         parts += ["## Already found by a program (do not repeat these)"]
         parts += [f"- {_where(n) or 'the project'}: {n.explanation}" for n in found.notes]
@@ -1828,7 +1841,7 @@ def _accepted(
         if len(explanation) > MAX_EXPLANATION_CHARS:
             explanation = explanation[: MAX_EXPLANATION_CHARS - 3].rstrip() + "..."
         severity, lowered = note.severity, ""
-        goal_says = " ".join(note.goal_says.split()) if proofs.quoted_in(note.goal_says, texts) else ""
+        goal_says = " ".join(note.goal_says.split()) if proofs.quoted_in_goal(note.goal_says, texts) else ""
         if note.category == "convention":
             stated, said = stated_line(note.convention, sources)
             if not stated:
@@ -1921,7 +1934,7 @@ def _shown_quote(text: str) -> str:
     """A line of the project as a note carries it: on one line, capped, and never one that holds a secret."""
     if secret_kind(text):
         return "(not shown: the line holds what looks like a secret)"
-    shown = flat(text)
+    shown = masked_first(flat(text))
     return shown if len(shown) <= MAX_QUOTE_SHOWN else shown[: MAX_QUOTE_SHOWN - 3].rstrip() + "..."
 
 
@@ -1977,7 +1990,7 @@ def review_repair_prompt(notes: Sequence[ReviewNote]) -> str:
             review_section(notes),
             "Fix these points with the smallest change that does it. Every check passed with the code as it is: "
             "they are run again after this turn, and if any of them fails, this turn is undone. Do not weaken, skip "
-            "or delete a test to make a command pass, and do not edit anything under .contexer/.",
+            f"or delete a test to make a command pass, and do not edit anything under .contexer/. {KEEP_THE_GOAL}",
             "When you are done, reply with one line saying what you changed.",
         ]
     )

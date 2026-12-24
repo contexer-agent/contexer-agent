@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from rich.console import Console
@@ -102,3 +103,112 @@ def test_the_demo_asks_nobody_when_nobody_is_there(chromium: list[list[str]], tm
     monkeypatch.setattr(setup_cli.typer, "confirm", lambda *_a, **_k: pytest.fail("nobody to ask"))
     CliRunner().invoke(app, ["demo", "--dir", str(tmp_path / "demo")])
     assert chromium == []
+
+
+# -- a browser that is there and does not start (#365) ------------------------------------------------------------------
+
+INSTALL = [sys.executable, "-m", "playwright", "install", "chromium"]
+# What Playwright 1.62 answered for a browser folder with no program in it, a damaged program, and one that ends at once.
+GONE = "BrowserType.launch: Executable doesn't exist at {exe}\n╔═════╗\n║ Looks like Playwright was just installed or updated. ║"
+DAMAGED = "BrowserType.launch: spawn UNKNOWN\nCall log:\n  - <launching> {exe} --headless --no-sandbox\n"
+ENDS = "BrowserType.launch: Target page, context or browser has been closed\nBrowser logs:\n\n<launching> {exe} --headless\n<launched> pid=7\n"
+
+
+def _setup_browser(monkeypatch: pytest.MonkeyPatch, *answers: Exception | None, exit_code: int = 0) -> tuple[int, str, list[list[str]]]:
+    """`contexer setup --browser` with a Chromium that gives ``answers`` in turn (None: it starts)."""
+    from contextlib import asynccontextmanager
+
+    left, calls = list(answers), []
+
+    @asynccontextmanager
+    async def start(headless: bool = True):
+        answer = left.pop(0)
+        if answer is not None:
+            raise answer
+        yield SimpleNamespace(version="140.0")
+
+    monkeypatch.setattr("contexer.observer.browser.chromium", start)
+    monkeypatch.setattr(setup_cli.subprocess, "call", lambda argv: calls.append(argv) or exit_code)
+    result = CliRunner().invoke(app, ["setup", "--browser"])
+    assert left == [] and isinstance(result.exception, SystemExit | None), result.output
+    return result.exit_code, " ".join(result.output.split()), calls
+
+
+def _folder(tmp_path: Path) -> tuple[Path, Path]:
+    folder = tmp_path / "ms playwright" / "chromium_headless_shell-1234"  # a home folder can have a space in its name
+    folder.mkdir(parents=True)
+    return folder, folder / "chrome-headless-shell-win64" / "chrome-headless-shell.exe"
+
+
+@pytest.mark.parametrize("answer", [GONE, DAMAGED, ENDS], ids=["its program is gone", "damaged", "ends at once"])
+def test_an_installed_browser_that_does_not_start_is_downloaded_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answer: str) -> None:
+    """Without `--force` Playwright sees the folder, says nothing, downloads nothing and ends well."""
+    _, exe = _folder(tmp_path)
+    code, said, calls = _setup_browser(monkeypatch, Exception(answer.format(exe=exe)), None)
+
+    assert calls == [[*INSTALL, "--force"]]
+    assert code == 0 and "Chromium 140.0" in said
+    assert "downloaded again" in said and WORKS_ANYWHERE not in said
+
+
+@pytest.mark.parametrize("was_there", [True, False], ids=["downloaded again", "downloaded for the first time"])
+@pytest.mark.parametrize("answer", [GONE, DAMAGED, ENDS], ids=["its program is gone", "damaged", "ends at once"])
+def test_a_browser_that_does_not_start_after_its_download_is_named_with_its_folder_and_its_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answer: str, was_there: bool
+) -> None:
+    folder, exe = _folder(tmp_path)
+    broken = Exception(answer.format(exe=exe))
+    code, said, calls = _setup_browser(monkeypatch, broken if was_there else Exception(GONE.format(exe="/not/there")), broken)
+
+    assert code == 1 and len(calls) == 1  # about 150 MB, never twice for one command
+    told = said.replace(" ", "")  # the terminal folds a long path
+    assert str(folder).replace(" ", "") in told and answer.splitlines()[0].format(exe=exe).replace(" ", "") in told
+    assert WORKS_ANYWHERE not in said
+
+
+def test_a_browser_that_is_not_found_after_its_download_is_said_without_the_command(monkeypatch: pytest.MonkeyPatch) -> None:
+    unknown = Exception(GONE.format(exe="/somewhere/else/chrome"))
+    code, said, calls = _setup_browser(monkeypatch, unknown, unknown)
+    assert code == 1 and calls == [INSTALL] and "does not find it" in said and WORKS_ANYWHERE not in said
+
+
+def test_missing_system_libraries_are_no_reason_for_a_download(monkeypatch: pytest.MonkeyPatch) -> None:
+    libraries = Exception("Host system is missing dependencies to run browsers")
+    code, said, calls = _setup_browser(monkeypatch, libraries, libraries)
+    assert code == 1 and calls == [INSTALL] and "install-deps chromium" in said  # not forced: it downloads what is not there
+
+
+def test_a_start_that_ran_out_of_time_is_no_reason_for_a_download(monkeypatch: pytest.MonkeyPatch) -> None:
+    from contexer.browser.launch import BrowserStartError
+
+    slow = BrowserStartError("the browser did not start within 90 s; or `contexer setup --browser` may be needed")
+    code, said, calls = _setup_browser(monkeypatch, slow, slow)
+    assert code == 1 and calls == [INSTALL] and "within 90 s" in said and WORKS_ANYWHERE not in said
+
+
+def test_a_download_again_that_fails_says_what_to_look_at(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    code, said, calls = _setup_browser(monkeypatch, Exception(GONE.format(exe=_folder(tmp_path)[1])), exit_code=1)
+    assert code == 1 and len(calls) == 1 and "did not install" in said and "network" in said
+
+
+@pytest.mark.parametrize(
+    ("answer", "says", "fix"),
+    [
+        (GONE, "does not start", "contexer setup --browser (downloads it again)"),
+        (DAMAGED, "spawn UNKNOWN", "contexer setup --browser (downloads it again)"),
+        ("Host system is missing dependencies to run browsers", "install-deps chromium", ""),
+    ],
+    ids=["its program is gone", "damaged", "system libraries"],
+)
+def test_doctor_says_what_is_wrong_with_the_browser_and_what_helps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answer: str, says: str, fix: str
+) -> None:
+    from contexer.cli import doctor_cli
+
+    def start(headless: bool = True):
+        raise Exception(answer.format(exe=_folder(tmp_path)[1]))
+
+    monkeypatch.setattr("contexer.observer.browser.chromium", start)
+    browser = next(f for f in doctor_cli.environment_findings() if f.area == "Browser")
+    assert browser.status == "fail" and says in browser.detail and browser.fix == fix
+    assert "is not installed" not in browser.detail

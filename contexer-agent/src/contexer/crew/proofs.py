@@ -31,6 +31,8 @@ from typing import Literal
 
 from pydantic import BaseModel
 
+from contexer.contract.gaps import plain
+
 # refused: code would not run it. broken: it ran and proved nothing. failed: it backs the note.
 # passed: it ran and found nothing wrong. set_aside: it failed, and a second reading found that the goal
 # does not require what it asserts. After the repair: kept (it passes now), still_fails, or dropped (it passes
@@ -164,6 +166,17 @@ def quoted_in(quote: str, texts: Sequence[str]) -> bool:
     return len(wanted) >= MIN_QUOTE_CHARS and any(wanted in _flat(text).lower() for text in texts)
 
 
+def quoted_in_goal(quote: str, texts: Sequence[str]) -> bool:
+    """``quoted_in`` for texts a person wrote: the goal, a behaviour, a check's description. Both sides without Markdown emphasis.
+
+    The Reviewer is given parts of the goal without it (``contract/claims.py``), and a long part cut with "...". What is
+    left has to be long enough by itself and hold words: marks alone quote nothing. Code is compared with ``quoted_in``,
+    where ``*args`` is not ``args``.
+    """
+    said = plain(quote).strip("\"'` .…")
+    return any(letter.isalnum() for letter in said) and quoted_in(said, [plain(text) for text in texts])
+
+
 def refusal(proof: Proof, project_dir: Path, texts: Sequence[str], *, test_path: bool) -> str:
     """Why code will not run this test, or '' when it will. Nothing is written and nothing is run here.
 
@@ -195,7 +208,7 @@ def refusal(proof: Proof, project_dir: Path, texts: Sequence[str], *, test_path:
         return "the test does not assert anything"
     if _REACHES_OUT.search(proof.code):
         return "the test reaches for files, the environment, another program or the network, which a unit test of the code does not need"
-    if not quoted_in(proof.quote, texts):
+    if not quoted_in_goal(proof.quote, texts):
         return "the quote is not a sentence of the goal or of an approved check, word for word"
     return ""
 

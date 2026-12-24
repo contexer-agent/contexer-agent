@@ -26,7 +26,8 @@ jobs:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     # On one process the suite took 29 to 35 minutes on Ubuntu. On one worker per core (-n auto, below)
-    # the job took 12 minutes on Ubuntu (4 cores), 8 on Windows (4) and 9 on macOS (3) on 2026-11-26.
+    # the job took 12 minutes on Ubuntu (4 cores), 8 on Windows (4) and 9 on macOS (3) on 2026-11-26. The
+    # suite has grown since: 30 to 37 minutes on Ubuntu in the last 12 green runs before 2026-12-24.
     # The limit leaves room for the apt step, which adds about 9 minutes when Chromium will not start.
     timeout-minutes: 45
     strategy:
@@ -39,7 +40,10 @@ jobs:
           - os: windows-latest
             name: Tests (Windows, no browser)
             browser: false
-          - os: macos-latest
+          # Intel, not macos-latest: on 2026-12-24 GitHub was short of Apple silicon machines and cancelled
+          # this job again and again after 15 minutes in the queue, which reads as a failed test. These
+          # tests are Python alone. The clean install below still runs on Apple silicon after each merge.
+          - os: macos-15-intel
             name: Tests (macOS, no browser)
             browser: false
     defaults:
@@ -66,7 +70,7 @@ jobs:
         if: matrix.browser
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
       - name: Install Chromium
         if: matrix.browser
         run: |
@@ -101,7 +105,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # A pull request takes an Intel Mac, for the reason above. Every push to main and the weekly run take Apple
+        # silicon, as most Macs are: there a missing machine holds up nobody's change.
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest", "windows-latest", "macos-15-intel"]' || '["ubuntu-latest", "windows-latest", "macos-latest"]') }}
     defaults:
       run:
         shell: bash
@@ -123,7 +129,7 @@ jobs:
             ~/.cache/ms-playwright
             ~/Library/Caches/ms-playwright
             ~/AppData/Local/ms-playwright
-          key: playwright-install-${{ runner.os }}-${{ hashFiles('contexer-agent/pyproject.toml') }}
+          key: playwright-install-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('contexer-agent/pyproject.toml') }}
       - name: contexer setup --browser
         working-directory: ${{ runner.temp }}
         run: contexer setup --browser
@@ -140,7 +146,7 @@ jobs:
     # Every push: Ubuntu. Weekly and when started by hand: all three systems.
     name: ${{ matrix.os == 'ubuntu-latest' && 'Seeded-bug benchmark' || format('Seeded-bug benchmark ({0})', matrix.os) }}
     runs-on: ${{ matrix.os }}
-    # About 18 minutes on Ubuntu, 23 on Windows and macOS.
+    # About 18 minutes on Ubuntu, 23 on Windows and macOS, before the draft suite was added (#352).
     timeout-minutes: 40
     strategy:
       fail-fast: false
@@ -171,7 +177,7 @@ jobs:
             ~/.cache/ms-playwright
             ~/Library/Caches/ms-playwright
             ~/AppData/Local/ms-playwright
-          key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
       - name: Install Chromium
         run: |
           python -m playwright install chromium
@@ -179,9 +185,15 @@ jobs:
             || python -m playwright install-deps chromium
       - name: Benchmark (catch rate and false failures)
         run: contexer bench --repeats 2 --out bench-results.json
+      # Recorded drafts, no model: a drafted check with a known fault must still be scored as one.
+      - name: Draft suite (the scoring, on recorded drafts)
+        if: always() # a gate benchmark that failed says nothing about the scoring
+        run: contexer bench --suite draft --out draft-results.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: ${{ matrix.os == 'ubuntu-latest' && 'bench-results' || format('bench-results-{0}', matrix.os) }}
-          path: contexer-agent/bench-results.json
+          path: |
+            contexer-agent/bench-results.json
+            contexer-agent/draft-results.json
           if-no-files-found: ignore

@@ -13,7 +13,7 @@ gate in CI (`action.yml`) and from GitHub issues (`issue/action.yml`).
 | `contexer-agent/tests/` | The suite: real Chromium, real git, no network, no model. See its `CONTEXT.md` |
 | `contexer-agent/docs/` | Reference: `architecture.md`, `decisions/`, `data-and-limits.md`, `usage.md` |
 | `contexer-agent/bench/` | Seeded-bug benchmark apps and `RESULTS.md` |
-| `action.yml`, `issue/` | The GitHub Actions for the merge gate and the issue workflow |
+| `action.yml`, `status/`, `issue/` | The GitHub Actions for the merge gate, its commit status and the issue workflow |
 | `.github/workflows/` | CI, release and the acceptance gate on this repository |
 
 ## Read down, and stop when you have enough
@@ -45,7 +45,7 @@ From `CONTRIBUTING.md` ("Rules for the code"); a pull request that breaks one is
 
 - Tests first, and see them fail for the right reason before writing the fix.
 - Run the test files you touched and the ones that import the modules you changed, not the whole suite
-  (it takes about 11 minutes with `-n auto`; CI runs it on Linux, macOS and Windows).
+  (it takes about 40 minutes with `-n auto` on four cores; CI runs it on Linux, macOS and Windows).
 - Before committing, from `contexer-agent/`:
 
   ```bash

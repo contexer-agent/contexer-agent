@@ -82,6 +82,7 @@ from contexer.llm.capabilities import capabilities_of
 from contexer.llm.catalog import PROVIDERS, is_azure
 from contexer.llm.chat import agent_cache_key, clean_error, describe_model, effort_refused, tool_calling_error
 from contexer.llm.structured import CALL_ARGUMENT_KEYS, parse_json_object, parse_printed_call, strict_parameters
+from contexer.verification.checks import masked_first, masking
 
 AgentStatus = Literal["ok", "step_limit", "timeout", "invalid_output", "model_error", "budget_exhausted"]
 
@@ -221,8 +222,9 @@ async def run_agent(
     run = _Run(spec, model, tools, Transcript(run_dir, spec.name, masker), budget, Trace(run_dir, masker))
     started = time.monotonic()
     try:
-        async with asyncio.timeout(spec.timeout):
-            await run.loop(user_input)
+        with masking(masker.secrets):  # what a tool cuts (a line of a file, the page) is masked first
+            async with asyncio.timeout(spec.timeout):
+                await run.loop(masked_first(user_input))
     except TimeoutError:
         run.result.status = "timeout"
         run.result.error = f"{spec.name} did not finish within {spec.timeout:g} seconds"
@@ -359,7 +361,7 @@ class _Run:
             except Exception as exc:
                 refused = tool_calling_error(exc, self.model)
                 result.status = "model_error"
-                result.error = str(refused) if refused else clean_error(exc)
+                result.error = str(refused) if refused else clean_error(exc, masked_first)
                 self.transcript.write(
                     "model", step=result.steps, seconds=_elapsed(called), error=result.error
                 )
@@ -385,7 +387,7 @@ class _Run:
                 text=str(reply.text),
                 tool_calls=[{"name": call["name"], "args": call["args"]} for call in reply.tool_calls],
                 invalid_tool_calls=[
-                    {"name": call.get("name") or "", "error": str(call.get("error") or "")[:200]}
+                    {"name": call.get("name") or "", "error": self.transcript.masker.text(str(call.get("error") or ""))[:200]}
                     for call in reply.invalid_tool_calls
                 ],
                 finish_reason=finish,
@@ -603,7 +605,7 @@ class _Run:
             if done:
                 self.messages.append(ToolMessage("Not run: the answer was already handed in.", tool_call_id=call_id))
                 continue
-            problem = self.transcript.masker.text(self._unreadable(name, str(call.get("error") or "")))
+            problem = self._unreadable(name, self.transcript.masker.text(str(call.get("error") or "")))
             self.transcript.write("tool", step=self.result.steps, name=name, args=call.get("args"), status="error", result=problem, seconds=0.0)
             self._trace_tool(name, "failed", 0.0)
             self.messages.append(ToolMessage(f"Error: {problem}", tool_call_id=call_id, name=name, status="error"))
@@ -775,8 +777,8 @@ class _Run:
         try:
             value = await tool.ainvoke(args)
         except Exception as exc:  # the model gets the error; the run goes on
-            return f"Error: {type(exc).__name__}: {clean_error(exc)}", "error"
-        return _as_text(value), "success"
+            return f"Error: {type(exc).__name__}: {clean_error(exc, masked_first)}", "error"
+        return _as_text(value, masked_first), "success"
 
     def _trace_model(self, called: float, reply: AIMessage | None, error: str = "") -> None:
         """One model call in the run's trace: who was asked, what it used and what it cost. No text."""
@@ -1048,7 +1050,7 @@ def _counted_tokens(reply: AIMessage) -> int:
     return int(usage.get("input_tokens") or 0) + int(usage.get("output_tokens") or 0)
 
 
-def _as_text(value: Any) -> str:
+def _as_text(value: Any, mask: Callable[[str], str]) -> str:
     if isinstance(value, str):
         text = value
     else:
@@ -1057,7 +1059,7 @@ def _as_text(value: Any) -> str:
         except (TypeError, ValueError):
             text = str(value)
     if len(text) > MAX_TOOL_RESULT_CHARS:
-        text = text[:MAX_TOOL_RESULT_CHARS] + f"\n[cut: {len(text) - MAX_TOOL_RESULT_CHARS} more characters]"
+        text = mask(text)[:MAX_TOOL_RESULT_CHARS] + f"\n[cut: {len(text) - MAX_TOOL_RESULT_CHARS} more characters]"
     return text
 
 

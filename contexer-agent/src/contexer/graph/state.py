@@ -39,6 +39,8 @@ class LoopState(_Always, total=False):
 
     # -- what done means ------------------------------------------------------------------
     other_ids: list[str]
+    # The approved contracts that had never passed when the run began (#319). Absent in an older checkpoint.
+    unproven_ids: list[str]
     # The content hash the person approved. "" until they have.
     approved_hash: str
     # sha256 of every file that says what done means, as Contexer last wrote or accepted them.
@@ -50,6 +52,9 @@ class LoopState(_Always, total=False):
     drafted_from: list[str]
     # What was read of those pages, for the flags on the draft (contract/lint.py). "" when no page was read.
     drafted_seen: str
+    # Set when a page the goal names was answered with another one (gate/grounding.py: Grounding.warning, .held).
+    drafted_warning: str
+    drafted_held: bool
     # Corrections that were applied.
     corrections: list[str]
     # Set when a correction arrived after work began: the next prompt restates the whole job.
@@ -64,6 +69,7 @@ class LoopState(_Always, total=False):
     # The replay of the other approved contracts on the project as it was found: whether it ran, and the
     # checks ("contract/check") that passed and that failed then. Absent until it was taken; taken once.
     # A check that passed here and fails after an attempt is a regression; one that failed here is stale.
+    # "never_passed" holds the ones that did not pass of a contract that never did: no promise, so not stale.
     baseline: dict[str, Any]
     # The project's own commands (test, lint, typecheck) as they ended on the project as it was found (#281).
     # Absent until they were run; run once, and [] when the review is off or the project has none. One that
@@ -98,10 +104,19 @@ class LoopState(_Always, total=False):
     # began (None: the turn started a session). A provider's cache lives for minutes: `facts.py: session_cost`.
     turn_ended: float
     turn_idle: float | None
+    # The commands turns were stopped in because they did not end (#324), masked and cut, the last ones: every
+    # prompt after that names them once.
+    stopped_commands: list[str]
+    # The attempt whose turn was stopped in a command before it changed a file: there is nothing to check, and
+    # `guard_snapshot` leads back to `coder_turn`, which uses a repair round.
+    go_on_after: int
     changed: list[str]
     # Files no snapshot holds that changed during a coding turn, over the whole run (checkpoint/outside.py).
     outside_changes: list[str]
+    put_back: list[str]  # secret files a turn deleted, put back before the checks (kept_secrets.py)
     app_error: str | None
+    # A dependency file changed and the install it asks for has not worked yet: a resume makes it (#360). Absent: none is due.
+    needs_install: bool
     # The [auth] sign-in worked on the project as it was found, before the first turn. Absent: there is no
     # [auth], the app did not start then, or the run began before this was kept. A sign-in that fails after
     # a turn is tried again, and may be "could not be checked", only when this is set (#286).
@@ -118,9 +133,18 @@ class LoopState(_Always, total=False):
     # Checks a rule doubted, by their steps alone (doubt.py): "contract/check" -> the fact and the attempt it
     # was first seen in. No coding turn is spent on one; the end of the run says each.
     doubted: dict[str, dict[str, Any]]
-    # The attempt whose failing checks passed when they were replayed after the Diagnoser found no cause in
-    # the code: `diagnose` leads back to `score` for it, and no coding turn is spent. None or absent otherwise.
-    replay_passed: int | None
+    # The attempt whose failing checks passed, or failed for another reason, when they were replayed because the
+    # Diagnoser found no cause in the code: `diagnose` leads back to `score` for it. None or absent otherwise.
+    score_again: int | None
+    # What stood before attempt "n" was scored first ("best", "best_score", "stalled", "last_signatures"), so that
+    # scoring it again counts nothing twice.
+    before_score: dict[str, Any]
+    # The failing checks of attempt "n" that were replayed before a repair (graph/replays.py, #353): "checks", which
+    # an attempt does once each; "said", what came of it, for the repair prompt; "again", the failures such a replay
+    # ended with (`_failure_keys`): a check that fails as one of them in a later attempt is not replayed for it; and
+    # "left", every check of the run whose failure went away on data nobody had put back, for the caveat. One that a
+    # person corrects or removes is taken out of it.
+    replayed: dict[str, Any] | None
     # How often the checks the app stopped were replayed once more before the run ended on them (nodes.py:
     # NOT_CHECKED_REPLAYS). Absent: never.
     not_checked_replays: int

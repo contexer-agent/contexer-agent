@@ -69,7 +69,7 @@ def _flat(output: str) -> str:
     return " ".join(output.split())
 
 
-def test_doctor_names_missing_sign_in_secrets_and_reads_the_env_file(tmp_path: Path) -> None:
+def test_doctor_names_missing_sign_in_secrets_and_reads_the_env_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     (tmp_path / "index.html").write_text("<h1>hi</h1>", encoding="utf-8")
     (tmp_path / "contexer.toml").write_text(SIGN_IN, encoding="utf-8")
     missing = CliRunner().invoke(app, ["doctor", "--dir", str(tmp_path)])
@@ -77,6 +77,7 @@ def test_doctor_names_missing_sign_in_secrets_and_reads_the_env_file(tmp_path: P
     assert "DOCTOR_EMAIL, DOCTOR_PASSWORD" in _flat(missing.output) and "not set" in _flat(missing.output)
 
     (tmp_path / ".env").write_text("DOCTOR_EMAIL=a\nDOCTOR_PASSWORD=b\n", encoding="utf-8")
+    monkeypatch.setattr("contexer.config.project._env_loaded", set())  # a second command is a new process: each reads the file once
     ready = CliRunner().invoke(app, ["doctor", "--dir", str(tmp_path)])
     assert "signs in at /login with DOCTOR_EMAIL, DOCTOR_PASSWORD" in _flat(ready.output)
 

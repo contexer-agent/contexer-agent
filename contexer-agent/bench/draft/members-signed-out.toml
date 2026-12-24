@@ -1,0 +1,152 @@
+# Seen live (drafts A and D): the draft was made from the sign-in page, so it could not know that the page has two
+# items. An item without a name then matched both: 13 of the 21 checks that could not pass.
+app = "members"
+shape = "drafted from the sign-in page; the dashboard has two items from the start"
+goal = '''On the dashboard, every project gets a "Rename" button. It opens a field "New name" and a "Save" button. Saving shows the new name in the list. Saving an empty name changes nothing.'''
+
+[[drafted_on]] # nobody has set up the sign-in yet. A draft may then sign in by itself, and is right to
+file = "contexer.toml"
+put = "# Nobody has told Contexer how to sign in here yet.\n"
+
+[[before]]
+file = "projects.json"
+put = '''["Autumn catalogue", "Website refresh"]
+'''
+
+[[before]]
+file = "index.html"
+find = '''  <script src="app.js"></script>'''
+put = '''
+  <script src="app.js"></script>
+  <script src="start.js"></script>'''
+
+[[before]]
+file = "start.js"
+put = '''
+fetch("projects.json").then((answer) => answer.json()).then((names) => {
+  projects.push(...names);
+  render();
+});
+'''
+
+[[after]]
+file = "app.js"
+find = '''    item.textContent = name;'''
+put = '''
+    const rename = Object.assign(document.createElement("button"), { type: "button", textContent: "Rename" });
+    rename.addEventListener("click", () => openRename(item, projects.indexOf(name)));
+    item.append(`${name} `, rename);'''
+
+[[after]]
+file = "app.js"
+find = '''document.getElementById("new-project").addEventListener('''
+put = '''
+function openRename(item, at) {
+  const form = document.createElement("form");
+  form.innerHTML = `<label>New name <input autocomplete="off"></label> <button type="submit">Save</button>`;
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const name = form.querySelector("input").value.trim();
+    if (name) projects[at] = name;
+    render();
+  });
+  item.replaceChildren(form);
+}
+
+document.getElementById("new-project").addEventListener('''
+
+[bugs.renames-the-last]
+what = "The new name goes to the last project, whichever was opened."
+file = "app.js"
+find = "projects[at] = name;"
+put = "projects[projects.length - 1] = name;"
+
+[bugs.saves-an-empty-name]
+what = "An empty name is saved."
+file = "app.js"
+find = "if (name) projects[at] = name;"
+put = "projects[at] = name;"
+
+[drafts.good]
+what = "Every item is named by what the dashboard shows."
+usable = true
+caught = ["renames-the-last", "saves-an-empty-name"]
+
+[[drafts.good.checks]]
+id = "renames-that-project"
+label = "passes only with the feature"
+description = "Saving a new name shows it in the list and leaves the other project"
+steps = [
+  { action = "click", target = { role = "button", name = "Rename", within = { role = "listitem", name = "Autumn catalogue" } } },
+  { action = "fill", target = { label = "New name" }, value = "Spring catalogue" },
+  { action = "click", target = { role = "button", name = "Save" } },
+]
+expect = [
+  { kind = "visible", target = { role = "listitem", name = "Spring catalogue" } },
+  { kind = "hidden", target = { text = "Autumn catalogue" } },
+  { kind = "visible", target = { role = "listitem", name = "Website refresh" } },
+  { kind = "no_errors" },
+]
+
+[[drafts.good.checks]]
+id = "empty-name-changes-nothing"
+label = "passes only with the feature"
+description = "Saving an empty name keeps the old one"
+steps = [
+  { action = "click", target = { role = "button", name = "Rename", within = { role = "listitem", name = "Autumn catalogue" } } },
+  { action = "click", target = { role = "button", name = "Save" } },
+]
+expect = [{ kind = "visible", target = { role = "listitem", name = "Autumn catalogue" } }]
+
+[drafts.signs-in-itself]
+what = "Right for a project where no sign-in is set up, so it is scored on that one."
+usable = true
+caught = ["renames-the-last", "saves-an-empty-name"]
+
+[[drafts.signs-in-itself.checks]]
+id = "signs-in-and-renames"
+label = "passes only with the feature"
+description = "After signing in, saving a new name shows it in the list and leaves the other project"
+steps = [
+  { action = "fill", target = { label = "Email" }, value = "demo@example.com" },
+  { action = "fill", target = { label = "Password" }, value = "correct-horse" },
+  { action = "click", target = { role = "button", name = "Sign in" } },
+  { action = "click", target = { role = "button", name = "Rename", within = { role = "listitem", name = "Autumn catalogue" } } },
+  { action = "fill", target = { label = "New name" }, value = "Spring catalogue" },
+  { action = "click", target = { role = "button", name = "Save" } },
+]
+expect = [
+  { kind = "visible", target = { role = "listitem", name = "Spring catalogue" } },
+  { kind = "visible", target = { role = "listitem", name = "Website refresh" } },
+]
+
+[[drafts.signs-in-itself.checks]]
+id = "signs-in-and-saves-nothing"
+label = "passes only with the feature"
+description = "After signing in, saving an empty name keeps the old one"
+steps = [
+  { action = "fill", target = { label = "Email" }, value = "demo@example.com" },
+  { action = "fill", target = { label = "Password" }, value = "correct-horse" },
+  { action = "click", target = { role = "button", name = "Sign in" } },
+  { action = "click", target = { role = "button", name = "Rename", within = { role = "listitem", name = "Autumn catalogue" } } },
+  { action = "click", target = { role = "button", name = "Save" } },
+]
+expect = [{ kind = "visible", target = { role = "listitem", name = "Autumn catalogue" } }]
+
+[drafts.unnamed-item]
+what = "The live fault: an item with no name, on a page that has two."
+usable = false
+
+[[drafts.unnamed-item.checks]]
+id = "rename-opens-a-field"
+label = "several elements"
+description = "\"Rename\" opens the field"
+steps = [{ action = "click", target = { role = "button", name = "Rename", within = { role = "listitem" } } }]
+expect = [{ kind = "visible", target = { label = "New name" } }]
+
+[[drafts.unnamed-item.checks]]
+id = "field-is-in-the-item"
+label = "several elements"
+description = "The field opens in the project's own item"
+steps = [{ action = "click", target = { css = "#projects li:first-child button" } }]
+expect = [{ kind = "visible", target = { label = "New name", within = { role = "listitem" } } }]
