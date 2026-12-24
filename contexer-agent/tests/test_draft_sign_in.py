@@ -571,7 +571,7 @@ async def test_a_step_that_opens_a_page_does_not_wait_for_a_cold_server(monkeypa
 # -- nothing the sign-in types is in what is said ----------------------------------------------------------
 
 ODD = "p@ss w0rd!"
-QUERIES = ["p%40ss+w0rd%21", "p%40ss%20w0rd!", "p@ss%20w0rd!", "p%40ss%20w0rd%21", ODD]
+QUERIES = ["p%2540ss%2Bw0rd%2521", "p%252540ss%252520w0rd%252521", "p%40ss+w0rd%21", "p%40ss%20w0rd!", "p@ss%20w0rd!", "p%40ss%20w0rd%21", ODD]
 
 
 @pytest.mark.parametrize("written", QUERIES)

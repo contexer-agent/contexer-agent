@@ -17,7 +17,7 @@
   field, or a refused password, is reported within seconds, and the password is typed once.
 - **No credential in the address of a sign-in error (#337).** A sign-in form sent as GET puts what was typed in
   the address, escaped (`p%40ss+w0rd%21`), and the error named that address. Its query is left out, and masking
-  finds a value written that way, in every report and transcript too.
+  finds a value written that way, also when it was escaped more than once.
 - **The issue workflow says why it cannot sign in (#337).** It is not given the values `[auth]` types, on purpose;
   the comment on the issue now says so and names the variables, in place of "drafting the checks".
 - **A draft whose checks were not tried says so, and why (#337).** The section "Tried on the app as it is now"

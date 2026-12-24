@@ -671,7 +671,8 @@ _MIN_REDACTED_LENGTH = 3
 def redact(text: str, values: list[str]) -> str:
     """Replace every occurrence of a sensitive value with :data:`MASK`, also as an address writes it.
 
-    A form sent as GET puts what was typed in the query: ``p@ss w0rd!`` as ``p%40ss+w0rd%21`` (#337).
+    A form sent as GET puts what was typed in the query: ``p@ss w0rd!`` as ``p%40ss+w0rd%21`` (#337). An address
+    inside an address is escaped again: ``p%2540ss``.
     """
     for value in sorted({v for v in values if len(v) >= _MIN_REDACTED_LENGTH}, key=len, reverse=True):
         text = re.sub(_as_written(value), MASK, text)
@@ -686,8 +687,8 @@ def _as_written(value: str) -> str:
 def _character(c: str) -> str:
     if c.isascii() and (c.isalnum() or c in "-._"):  # what no encoder escapes
         return re.escape(c)
-    escaped = "".join(f"%{byte:02X}" for byte in c.encode("utf-8", "surrogatepass"))
-    return f"(?:{re.escape(c)}|(?i:{escaped}){'|[+]' if c == ' ' else ''})"
+    escaped = "".join(f"%(?:25)*{byte:02X}" for byte in c.encode("utf-8", "surrogatepass"))
+    return f"(?:{re.escape(c)}|(?i:{escaped}){'|[+]|(?i:%(?:25)*2B)' if c == ' ' else ''})"
 
 
 # Seconds an `expect:` is retried before it counts as not met (`CheckRunner.expect_timeout`), and what every
