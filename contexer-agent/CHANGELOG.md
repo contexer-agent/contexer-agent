@@ -182,9 +182,11 @@
   human" with that reason: before the first turn when it is known by then, else after the attempt that met it, whose
   files stay in place. `contexer verify --contract ID` checks them once the port is free. That includes an app whose
   own command leaves it running, such as `docker compose up web`: checks on it would prove the old code.
-- **A fix made only in `.env`, a local database or `node_modules` is not called flaky.** The check failed, the next
-  turn changed no file a snapshot holds, and the check passed: that was reported as "flaky, not fixed", and failed
-  the run under `flaky = "fail"`. Each attempt in `run.json` now lists such changes in `outside_changes`.
+- **A fix made only in `.env` or `node_modules` is not called flaky.** The check failed, the next turn changed no
+  file a snapshot holds, and the check passed: that was reported as "flaky, not fixed", and failed the run under
+  `flaky = "fail"`. Each attempt in `run.json` now lists such changes in `outside_changes`. A local database that
+  changed is not taken for a fix, since the running app writes it by itself: the check is named flaky as before, and
+  the reason now names the database, so that you can tell a migration from chance.
 - **Ctrl+C while a run waits for the app or a service to start ends that wait.** Before, the run stopped only when
   the wait was over, which can take all of `ready_timeout`. An install that is running is still waited for. A
   further press says that the run is still stopping, and no longer that it is putting the project back already.

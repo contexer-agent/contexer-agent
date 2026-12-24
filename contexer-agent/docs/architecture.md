@@ -3232,7 +3232,10 @@ flowchart LR
   gets the values of `.env` that Contexer read when it started (`procutil.child_env`), so a
   restart brings it a new name and not the new value of an old one, unless it reads the
   file itself. `Attempt.outside_changes` keeps what a turn changed outside the snapshots: a
-  pass after such a turn is a fix and not flaky (`_flaky_on_the_same_files`). There is no
+  pass after a turn that changed `.env` or a package is a fix and not flaky
+  (`_flaky_on_the_same_files`). A local database alone (`outside.py: is_database`) does not
+  count as one, since the running app writes it by itself: the check is flaky, and the reason
+  names the database, because a migration can be the fix. There is no
   restart when nothing changed, for an app at `--url`, or for a static site with no
   services. The first sign-in on a dev server gets `DEV_SERVER_TIMEOUT_SCALE`, as its
   checks do: that page is compiled then too. A flaky check stays flaky: no failure is a

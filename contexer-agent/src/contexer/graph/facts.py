@@ -11,6 +11,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from contexer.checkpoint.outside import is_database
 from contexer.config.project import AuthSettings
 from contexer.contract import Contract
 from contexer.controller.models import Attempt
@@ -174,7 +175,18 @@ def _flaky_caveats(attempts: list[Attempt], best: int | None) -> list[str]:
     if not flaky:
         return []
     named = ", ".join(flaky)
-    return [f"{named} failed once and then passed on the same files (flaky), so {'it is' if len(flaky) == 1 else 'they are'} proven less firmly than the rest."]
+    line = f"{named} failed once and then passed on the same files (flaky), so {'it is' if len(flaky) == 1 else 'they are'} proven less firmly than the rest."
+    return [f"{line} {only_a_database_line(kept)}".strip()]
+
+
+def only_a_database_line(attempt: Attempt | None) -> str:
+    """For a person who judges a flaky check of ``attempt``: its turn changed a local database and nothing else; else ''."""
+    if attempt is None or attempt.changed_files or not attempt.outside_changes or not all(map(is_database, attempt.outside_changes)):
+        return ""
+    return (
+        f"The turn of attempt {attempt.n} changed no file but a local database ({', '.join(attempt.outside_changes)}). The app may have "
+        "written that itself; if it was a migration, that may be the fix."
+    )
 
 
 def _check_rows(result: RunResult, contract_id: str) -> list[dict[str, Any]]:

@@ -33,7 +33,7 @@ from contexer.agents.base import AgentTurn, quoted_command
 from contexer.appserver import AppStartError, RunningApp, ServiceStartError, open_app
 from contexer.appserver.reset import starting_data
 from contexer.checkpoint.outside import changed as changed_outside
-from contexer.checkpoint.outside import fingerprint, outside_line
+from contexer.checkpoint.outside import fingerprint, is_database, outside_line
 from contexer.config.project import (
     CONFIG_FILE,
     AuthSettings,
@@ -141,6 +141,7 @@ from contexer.graph.facts import (
     no_baseline_line,
     no_baseline_why,
     no_check_ran,
+    only_a_database_line,
     only_not_checked,
     port_taken,
     port_taken_line,
@@ -1343,8 +1344,9 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             one = len(gate.flaky) == 1
             reason = (
                 f"Every check passed, but {', '.join(gate.flaky)} passed only on a second replay (flaky), and "
-                f'[gate] flaky = "fail" in contexer.toml does not count {"that" if one else "those"} as passed.'
-            )
+                f'[gate] flaky = "fail" in contexer.toml does not count {"that" if one else "those"} as passed. '
+                + only_a_database_line(next((a for a in attempts if a.n == proven), None))
+            ).strip()
         last_replay = 0.0  # the seconds of the one replay this node makes itself
 
         # Leave the project in the best state that was reached, and never worse than it was found.
@@ -2416,11 +2418,16 @@ def _flaky_on_the_same_files(ctx: RunContext, state: LoopState, result: RunResul
     The turn began from the files of the attempt before it, or of the one they were put back to; with no file
     changed those are the files this attempt replayed. A pass there says the check passes sometimes, not that
     anything was fixed (REL-20). A turn that changed only what no snapshot holds (a name in ``.env``, a package)
-    changed what the app runs, so its pass is a fix.
+    changed what the app runs, so its pass is a fix. A local database is not a sign of that: the running app writes
+    it by itself, also while the coding agent works. The check is flaky then, and the person is told of the database,
+    since a migration can be a real fix.
     """
     attempts = _attempts(state)
-    if len(attempts) < 2 or state.get("changed") or attempts[-1].changed_files or attempts[-1].outside_changes:
+    outside = attempts[-1].outside_changes if attempts else []
+    if len(attempts) < 2 or state.get("changed") or attempts[-1].changed_files or not all(map(is_database, outside)):
         return
+    names = ", ".join(outside)
+    since = f", with a local database that changed since ({names})" if outside else ""
     before = attempts[-2]
     base = before.reverted_to if before.reverted_to is not None else before.n
     earlier = ctx.result(base)
@@ -2434,7 +2441,7 @@ def _flaky_on_the_same_files(ctx: RunContext, state: LoopState, result: RunResul
         if label in failed_then and r.verdict == "verified" and not (r.check_result is not None and r.check_result.flaky)
     )
     for label in flaky:
-        _flaky(now[label], f"failed in attempt {base} on the same files: {failed_then[label].evidence}")
+        _flaky(now[label], f"failed in attempt {base} on the same files{since}: {failed_then[label].evidence}")
     if flaky:
         # The same verdicts, decided again so that the attempt's decision names them as well (#216).
         _decide_again(ctx, state, result)
@@ -2443,7 +2450,8 @@ def _flaky_on_the_same_files(ctx: RunContext, state: LoopState, result: RunResul
         ctx.event(
             "strategy",
             f"{len(flaky)} check{'' if one else 's'} that failed in attempt {base} passed in attempt {state['n']}, whose turn "
-            f"changed no file: {', '.join(flaky)}. {'It is' if one else 'They are'} flaky, not fixed.",
+            f"changed no file{f' but a local database ({names})' if outside else ''}: {', '.join(flaky)}. {'It is' if one else 'They are'} flaky, not fixed"
+            + (", unless that was a migration the app needed." if outside else "."),
         )
 
 

@@ -721,7 +721,11 @@ log shows a server error since the checks began. If one passes, every check
 is replayed once more in order: one that passes there too is flaky and asks
 for no repair, and one that fails by itself, or again with the others, is a
 failure as before. And a check that failed in one attempt and passes in the
-next, after a coding turn that changed no file, is flaky, not fixed.
+next, after a coding turn that changed no file, is flaky, not fixed. A turn
+that changed `.env` or `node_modules` did change what the app runs, so that is
+a fix. A local database is not a sign of one, since the app writes it by
+itself: the check is flaky, and the reason names the database, in case the
+turn ran a migration.
 
 Each attempt is proven on an app that was started on its files. When files
 changed since the app started, `contexer run` says "Restarting the app on

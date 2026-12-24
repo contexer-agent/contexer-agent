@@ -336,6 +336,43 @@ async def test_a_fix_made_only_outside_the_snapshots_is_not_called_flaky(tmp_pat
     assert ran.outcome.attempts[1].changed_files == [] and _result(ran.outcome, 2).decision.flaky == []
 
 
+# The two replays of the check in attempt 1 fail, whatever the app says; the one in attempt 2 passes.
+BY_CHANCE = {"greets:1", "greets:2"}
+DATABASE = "data/app.db"
+
+
+@pytest.mark.parametrize("policy", ["fail", "pass"])
+async def test_a_check_that_failed_by_chance_is_flaky_also_when_the_apps_database_changed(tmp_path: Path, policy: str) -> None:
+    """An app writes its database by itself, also while the coding agent works. That is no sign that a turn fixed anything."""
+    project, *contracts = _project(tmp_path)
+    (project / ".gitignore").write_text("data/\n", encoding="utf-8")
+    turns: list[dict[str, str | None]] = [{"greets.txt": "new"}, {DATABASE: "one more row"}]
+    ran = await _run(project, tuple(contracts), turns, rounds=1, failing=BY_CHANCE, flaky_policy=policy)
+
+    outcome = ran.outcome
+    assert [a.outside_changes for a in outcome.attempts] == [[], [DATABASE]] and outcome.attempts[1].changed_files == []
+    assert _result(outcome, 2).decision.flaky == [GREETS]
+    assert (outcome.terminal == "succeeded") == (policy == "pass"), outcome.reason
+    # A migration is a fix that is only in the database: the person is told what to look at.
+    [told] = [part for part in (outcome.caveats if policy == "pass" else [outcome.reason]) if "flaky" in part]
+    assert DATABASE in told and "migration" in told
+    found = _check(_result(outcome, 2), GREETS)
+    assert "attempt 1" in found.first_failure and DATABASE in found.first_failure
+    [said] = [m for m in ran.said if "not fixed" in m]
+    assert DATABASE in said and "migration" in said
+
+
+@pytest.mark.parametrize("beside", [".env", "node_modules/left-pad/index.js"])
+async def test_a_turn_that_changed_what_no_app_writes_by_itself_is_a_fix_also_beside_the_database(tmp_path: Path, beside: str) -> None:
+    project, *contracts = _project(tmp_path)
+    (project / ".gitignore").write_text(".env\ndata/\nnode_modules/\n", encoding="utf-8")
+    turns: list[dict[str, str | None]] = [{"greets.txt": "new"}, {DATABASE: "one more row", beside: "FLAG=on\n"}]
+    ran = await _run(project, tuple(contracts), turns, rounds=1, failing=BY_CHANCE, flaky_policy="fail")
+
+    assert ran.outcome.terminal == "succeeded", ran.outcome.reason
+    assert _result(ran.outcome, 2).decision.flaky == []
+
+
 async def test_what_the_person_changed_at_a_question_is_in_the_app_of_the_next_attempt(tmp_path: Path) -> None:
     project, *contracts = _project(tmp_path)
     (project / "server.py").write_text(READS_ENV, encoding="utf-8")
