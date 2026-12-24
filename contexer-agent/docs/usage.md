@@ -790,7 +790,11 @@ When `package.json` or a lockfile changed, the app is stopped, the
 dependencies are installed while the services still run (a `postinstall` may
 need the database), and then the services and the app start again. An install
 that fails at once is made once more with the services stopped too. If it
-fails again, the status line says why and the app is started without it. The
+fails again, the status line says why and the app is started without it. What
+was seen then may rest on packages that are missing or old, so the result
+says it as well, on a pass too: a caveat of `contexer verify` and of the run,
+a sentence in the answer of `contexer_verify` and of the stop hook, and a
+warning of `contexer doctor --start`. The
 next attempt that changes a file makes it again, and so does a resume.
 
 The first start of a command installs when `node_modules` is missing or

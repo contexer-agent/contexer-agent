@@ -866,7 +866,14 @@ always stopped on exit.
   installs nothing through a `node_modules` that is a link (`npm ci` empties
   the target).
 - An install that failed does not end a start: the app may run without it, and
-  the status line says so. If a service or the app then does not start, the
+  the status line says so. Only a person who watches reads that, so
+  `RunningApp.install_problem` keeps the sentence until an install works (also
+  when none was made through a link). `VerificationSession.result` copies it to
+  `RunResult.install_problem` and into `decision.caveats` (`RunResult.told`,
+  through which a decision made again goes too); the MCP server's and the stop
+  hook's text, `doctor --start` and the warning above a draft
+  (`Grounding.warning`) have it. `open_app(strict=True)`, which the benchmark
+  uses, takes it for an error. If a service or the app then does not start, the
   error and the log are the install's. Only an install that ran into its limit
   and left some packages where there were none ends the start: the app could
   run on half of them. While no
@@ -1433,7 +1440,8 @@ the project's own commands, or the coding turn of the attempt that is handed
 over was stopped at `turn_timeout` (`AgentTurn.status == "timeout"`), the run
 still ends `succeeded` with exit code 0, and its reason goes on in plain
 words: the project's tests are not known to pass, or the agent's work may be
-unfinished. The terminal prints that last line with the warning mark instead
+unfinished. The same goes for an attempt whose install failed and whose app ran
+without it (`RunResult.install_problem`). The terminal prints that last line with the warning mark instead
 of the tick, and the same sentences are in `run.json` (`caveats`), the
 report, the pull request body and the `end` event of `--json`. A stopped
 turn whose checks failed and that a later repair turn completed is not said

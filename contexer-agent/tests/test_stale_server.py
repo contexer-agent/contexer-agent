@@ -805,6 +805,39 @@ async def test_a_project_whose_install_always_fails_passes_at_the_first_attempt(
     assert ran.outcome.terminal == "succeeded", ran.outcome.reason
     assert [a.outcome for a in ran.outcome.attempts] == ["pass"] and done == ["failed"]
     assert [m for m in ran.said if "The install failed" in m and "husky was not found" in m]
+    # And whoever reads only how the run ended: the checks were proven on the packages from before the change.
+    assert [c for c in ran.outcome.caveats if "husky was not found" in c] and "husky was not found" in ran.outcome.reason
+
+
+async def test_a_run_that_does_not_pass_after_a_failed_install_ends_with_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    project, *contracts = _with_packages(tmp_path)
+    _installs(monkeypatch, *[DevServerError("npm exited with code 1: husky was not found", quick=True)] * 9)
+    ran = await _run(project, tuple(contracts), [{"package.json": _packages("a") + "\n", "greets.txt": "almost"}], rounds=0)
+
+    assert ran.outcome.terminal == "failed_checks" and "husky was not found" in ran.outcome.reason
+
+
+async def test_an_install_that_works_at_the_next_attempt_leaves_a_clean_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    project, *contracts = _with_packages(tmp_path)
+    done = _installs(monkeypatch, DevServerError("the install timed out"))
+    turns: list[dict[str, str | None]] = [{"package.json": _packages("a") + "\n", "greets.txt": "almost"}, {"greets.txt": "new"}]
+    ran = await _run(project, tuple(contracts), turns, rounds=1)
+
+    assert ran.outcome.terminal == "succeeded" and done == ["failed", "installed"]
+    assert "timed out" in _result(ran.outcome, 1).install_problem and _result(ran.outcome, 2).install_problem == ""
+    assert ran.outcome.caveats == [] and "timed out" not in ran.outcome.reason
+
+
+async def test_an_attempt_that_is_decided_again_still_names_its_failed_install(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An earlier check that failed with the others and passed alone: the decision is made anew from the verdicts."""
+    project, *contracts = _with_packages(tmp_path)
+    _installs(monkeypatch, *[DevServerError("npm exited with code 1: husky was not found", quick=True)] * 9)
+    turn: dict[str, str | None] = {"package.json": _packages("a") + "\n", "greets.txt": "new"}
+    ran = await _run(project, tuple(contracts), [turn], rounds=0, failing={"keeps:2", "keeps:3"})
+
+    first = _result(ran.outcome, 1)
+    assert ran.outcome.terminal == "succeeded" and first.decision.flaky == [KEEPS], ran.outcome.reason
+    assert [c for c in first.decision.caveats if "husky was not found" in c]
 
 
 async def test_a_run_whose_service_misses_what_did_not_install_ends_with_the_installs_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

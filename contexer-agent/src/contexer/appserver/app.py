@@ -72,6 +72,9 @@ class RunningApp:
     needs_install: bool = False
     # Why the last restart did not work; '' when it did, or when there was none.
     problem: str = ""
+    # For whoever reads what was seen on this app: it runs though its last install failed, or could not be made. ''
+    # when that is not so. A result, a draft and `doctor` say it: `on_status` is heard only where a person watches.
+    install_problem: str = ""
 
     @property
     def kept_services(self) -> list[str]:
@@ -96,10 +99,12 @@ class RunningApp:
             due = self.needs_install or self.server.install_due()
             target = linked_to(self.server.plan.cwd) if due else None
             if target is not None:
-                self.server.skip_install(
+                why = (
                     f"`node_modules` is a link to {target}, and an install could empty that folder, so none is made here. "
                     "When a package is missing, install it in the project that folder belongs to"
                 )
+                self.server.skip_install(why)
+                self.install_problem = f"{why}."
                 due = self.needs_install = False
         failed, missing = self._install_beside_the_services() if due else (None, False)
         self._start_services(failed)
@@ -178,7 +183,7 @@ class RunningApp:
                 raise
             exc.quick = exc.quick and not last  # nobody tries a third time
             return exc
-        self.needs_install = False
+        self.needs_install, self.install_problem = False, ""
         return None
 
     def _start_server(self, failed: DevServerError | None) -> str:
@@ -193,6 +198,11 @@ class RunningApp:
                     raise
                 why = f"{failed}. The app does not start without it: {exc}"
                 raise DevServerError(why, self.server.log_tail(160), failed.quick and exc.quick) from exc
+            if failed is not None:
+                self.install_problem = (
+                    f"The install failed ({failed}). The app was started without it, so what was seen of it may rest on "
+                    "packages that are missing or old."
+                )
         self.files_changed = False
         return self.url
 
@@ -228,9 +238,11 @@ def open_app(
     on_status: Callable[[str], None] | None = None,
     started: StartedServices | None = None,
     needs_install: bool = False,
+    strict: bool = False,
 ) -> Iterator[RunningApp]:
     """Yield a running app; anything Contexer started is stopped on exit. ``needs_install``: a dependency changed, so
-    install though ``node_modules`` is there.
+    install though ``node_modules`` is there. ``strict``: an install that fails is an error though the app runs without
+    it, for a caller that measures (``contexer bench``). Any other reads ``RunningApp.install_problem``.
 
     Resolution order: an explicit ``url`` (the caller runs the app), a static
     site (served by Contexer), then the project's dev server. ``started``: for
@@ -293,6 +305,8 @@ def open_app(
             raise
         if no_plan is not None:
             raise AppStartError(str(no_plan)) from no_plan
+        if strict and app.install_problem:
+            raise AppStartError(app.install_problem, app.log_tail())
         if static:
             app.url = stack.enter_context(StaticAppServer(project)).url
         yield app

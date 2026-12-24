@@ -1452,6 +1452,12 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             caveats.append(kept)
         elif kept:
             reason = f"{reason} {kept}".strip()
+        # So may either be about the packages from before the change, when the install failed and the app ran without it.
+        uninstalled = left.install_problem if left is not None and terminal != "tampered" else ""
+        if uninstalled and terminal == "succeeded":
+            caveats.append(uninstalled)
+        elif uninstalled and uninstalled not in reason:
+            reason = f"{reason} {uninstalled}".strip()
         # What code and the coding agent doubted, beside the result and on a success too (#250, #312). Lines to
         # read: the verdict above was made without them, and stays.
         doubted = state.get("doubted") or {}
@@ -1872,7 +1878,7 @@ def _judge_sign_in(ctx: RunContext, state: LoopState, result: RunResult, auth: A
     result.sign_in_touched = sign_in_files(changed, ctx.shadow.diff(before, now), auth)
     reason = could_not_sign_in(result, signed_in_before=True)
     if reason:
-        result.decision = GateDecision(outcome="needs_action", reasons=[reason])
+        result.decision = result.told(GateDecision(outcome="needs_action", reasons=[reason]))
     elif result.decision.reasons:
         shown = ", ".join(result.sign_in_touched[:5]) + (f" and {len(result.sign_in_touched) - 5} more" if len(result.sign_in_touched) > 5 else "")
         result.decision.reasons[0] += (
@@ -2204,7 +2210,7 @@ def _gate(
         unjudged_why=unjudged_why,
         flaky=ctx.settings.flaky_policy,  # [gate] flaky = "fail" is asked here, once: no turn can repair a pass
     )
-    return again if result.decision.outcome == "pass" else result.decision
+    return result.told(again) if result.decision.outcome == "pass" else result.decision
 
 
 def _commands_before(ctx: RunContext, state: LoopState) -> list[dict[str, Any]]:
@@ -2303,15 +2309,18 @@ def _decide_again(ctx: RunContext, state: LoopState, result: RunResult, n: int |
     """Decide ``result`` (attempt ``n``; the latest unless given) again from its verdicts, with what the baseline says.
 
     The checks that were failing before the first turn are left out; with no baseline, an earlier check that
-    fails is left out as not judged (``facts.py: _unjudged``).
+    fails is left out as not judged (``facts.py: _unjudged``). A restart since may have tried an install that failed.
     """
-    result.decision = decide(
-        result.contracts,
-        require_approval=result.require_approval,
-        judged_policy=ctx.settings.judged_policy,
-        stale=_stale(ctx, state),
-        unjudged=_unjudged(ctx, state, n),
-        unjudged_why=no_baseline_why(state),
+    result.install_problem = result.install_problem or (ctx.app.install_problem if ctx.app is not None else "")
+    result.decision = result.told(
+        decide(
+            result.contracts,
+            require_approval=result.require_approval,
+            judged_policy=ctx.settings.judged_policy,
+            stale=_stale(ctx, state),
+            unjudged=_unjudged(ctx, state, n),
+            unjudged_why=no_baseline_why(state),
+        )
     )
 
 
@@ -2497,7 +2506,7 @@ async def _replay_after_restart(ctx: RunContext, state: LoopState, result: RunRe
     _decide_again(ctx, state, trial)
     if trial.decision.outcome != "pass":
         return f"Contexer then {how} {count} once: {'it' if len(failed) == 1 else 'they'} passed, and the attempt still does not pass for another reason."
-    result.contracts, result.decision = trial.contracts, trial.decision
+    result.contracts, result.decision, result.install_problem = trial.contracts, trial.decision, trial.install_problem
     result.decision.regressions = _regressions(state, result)
     ctx.save_result(n, result)
     one = len(failed) == 1

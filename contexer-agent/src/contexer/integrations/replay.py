@@ -155,6 +155,8 @@ async def probe_project(project: Path, contracts: list[Contract]) -> AccessRepor
     try:
         with open_app(project, None, log_path=run.server_log) as app:
             report = await probe(session, app, contracts)
+            if app.install_problem:
+                report.note = f"{report.summary()} {app.install_problem}"
     except AppStartError as exc:
         report = AccessReport(note=f"The access probe could not run: the app did not start ({exc}).")
     (run.path / "access.json").write_text(json.dumps(report.as_dict(), indent=2), encoding="utf-8")
@@ -201,6 +203,9 @@ def verdict(result: RunResult, *, then: str) -> str:
         lines.append("Every approved check passed in the browser.")
     else:
         lines.append(f"Not done: fix what is below. {then} Do not edit the checks.")
+    if result.install_problem:  # on a pass too: it is what the browser saw, on packages that may not be the project's
+        lines.append(result.install_problem)
+    if decision.outcome != "pass":
         lines.extend(reason for reason in decision.reasons if reason not in lines)
         if failures:
             lines.append("\nWhat the browser saw:")

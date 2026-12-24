@@ -12,6 +12,7 @@ folder for each dependency and then the file real npm writes when the packages a
 from __future__ import annotations
 
 import _thread
+import ast
 import asyncio
 import json
 import shutil
@@ -24,10 +25,20 @@ from pathlib import Path
 import httpx
 import pytest
 
-from contexer import procutil
+from contexer import bench, procutil
 from contexer.appserver import AppStartError, ServiceStartError, installs, open_app
 from contexer.appserver.detect import free_port
+from contexer.cli.doctor_cli import start_findings
+from contexer.contract import Contract, ContractStore
+from contexer.evidence import RunDir
+from contexer.gate.grounding import read_goal_pages
+from contexer.gate.session import VerificationSession
+from contexer.integrations.replay import replay, verdict
+from contexer.integrations.stop_hook import answer_stop
+from contexer.observer.models import BrowserObservation
+from contexer.observer.playwright import PlaywrightObserver
 from tests.test_devserver import _pid_alive
+from tests.test_stale_server import _contract, _HttpRunner
 
 NPM = """
 import json, os, pathlib, shutil, socket, sys, time
@@ -344,6 +355,88 @@ def test_a_package_json_that_installs_nothing_is_installed_once_and_not_at_every
     assert _installs(clone) == 1
 
 
+# -- who is told of an install that failed --------------------------------------------------------------------------------
+
+FAILED = "husky was not found"
+
+
+@pytest.fixture
+def approved(clone: Path, monkeypatch: pytest.MonkeyPatch) -> Contract:
+    """A `prepare` script that never works, and one approved check that passes. No browser: it is asked over HTTP."""
+
+    async def observe(_self: object, url: str, **_kwargs: object) -> BrowserObservation:
+        return BrowserObservation(url=url, success=True, ui_snapshot='- heading "Hello"')
+
+    monkeypatch.setattr(PlaywrightObserver, "observe", observe)
+    (clone / "fails.txt").write_text("x", encoding="utf-8")
+    (clone / "greets").write_text("new", encoding="utf-8")
+    return _contract(ContractStore(clone), "the-goal", "greets")
+
+
+def _runner() -> _HttpRunner:
+    return type("_Runner", (_HttpRunner,), {"asked": [], "limited": set(), "failing": set()})()
+
+
+def test_a_replay_that_passes_after_a_failed_install_names_it(clone: Path, approved: Contract) -> None:
+    """`contexer mcp` and the stop hook give no `on_status`: the pass read like any other."""
+    result = asyncio.run(replay(clone, [approved], _runner()))
+    assert result.decision.outcome == "pass" and result.decision.reasons == []
+    assert FAILED in result.install_problem and result.decision.caveats == [result.install_problem]
+    said = verdict(result, then="Call contexer_verify again.")
+    assert FAILED in said and "Every approved check passed" in said
+    for name in ("result.json", "report.html"):
+        assert FAILED in (Path(result.run_dir) / name).read_text(encoding="utf-8")
+
+
+def test_a_replay_that_fails_after_a_failed_install_names_it_too(clone: Path, approved: Contract) -> None:
+    (clone / "greets").write_text("old", encoding="utf-8")
+    result = asyncio.run(replay(clone, [approved], _runner()))
+    assert result.decision.outcome == "fail" and FAILED not in " ".join(result.decision.reasons)
+    assert "The install failed" in verdict(result, then="").split("What the browser saw")[0]
+
+
+def test_a_stop_that_goes_through_after_a_failed_install_is_not_silent(clone: Path, approved: Contract) -> None:
+    answer = answer_stop(clone, {"session_id": "s1"}, make_runner=_runner)
+    assert not answer.block and FAILED in answer.message and "the 1 approved check passed" in answer.message
+
+
+def test_doctor_start_warns_of_an_install_that_failed(clone: Path, approved: Contract) -> None:
+    ran, install = start_findings(clone)
+    assert ran.status == "ok" and install.status == "warn" and FAILED in install.detail and install.fix
+
+
+@pytest.mark.parametrize("page_seen", [True, False])
+def test_who_approves_a_draft_reads_that_the_install_failed(clone: Path, approved: Contract, page_seen: bool) -> None:
+    async def grounded() -> tuple[str, bool]:
+        with open_app(clone) as app:
+            session = VerificationSession(clone, RunDir.create(clone))
+            if page_seen:
+                await session.observe(app)
+            read = await read_goal_pages(session, app, approved.goal)
+            return read.warning, read.held
+
+    warning, held = asyncio.run(grounded())
+    assert FAILED in warning and not held
+
+
+def test_an_install_that_works_later_is_not_held_against_the_app(clone: Path, approved: Contract) -> None:
+    with open_app(clone, needs_install=True) as app:
+        assert FAILED in app.install_problem
+        (clone / "fails.txt").unlink()
+        app.needs_install = True
+        app.restart()
+        assert app.install_problem == ""
+
+
+def test_a_measurement_does_not_go_on_without_its_packages(clone: Path, approved: Contract) -> None:
+    """`contexer bench` would count what a missing package does as a bug that was found, or a false alarm."""
+    with pytest.raises(AppStartError, match=FAILED), open_app(clone, strict=True):
+        pass
+    sources = [ast.parse(path.read_text(encoding="utf-8")) for path in Path(bench.__file__).parent.glob("*.py")]
+    opened = [n for tree in sources for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "open_app"]
+    assert opened and all("strict" in [keyword.arg for keyword in call.keywords] for call in opened)
+
+
 # -- an install that was cut off ---------------------------------------------------------------------------------------
 
 
@@ -613,6 +706,7 @@ def test_no_first_start_installs_through_a_link(clone: Path, tmp_path: Path) -> 
     _app_needs_its_package(clone)
     said: list[str] = []
     with open_app(clone, on_status=said.append, needs_install=True) as app:
+        assert "is a link" in app.install_problem  # a dependency changed, and nothing was installed for it
         app.restart()
     assert _installs(clone) == 0 and (shared / "a" / "index.js").exists()
     assert "is a link" in said[0] and str(shared.resolve()) in said[0]

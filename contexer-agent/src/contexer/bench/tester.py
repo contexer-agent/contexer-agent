@@ -358,7 +358,7 @@ async def _run_variant(agent: TesterAgent, goal: str, variant: Variant, repeat: 
     if hasattr(agent, "variant_label"):
         agent.variant_label = f"{variant.app}-{variant.kind}-{variant.name}-{repeat + 1}"  # type: ignore[attr-defined]
     try:
-        with open_app(work, log_path=RunDir.create(work).server_log) as running:
+        with open_app(work, log_path=RunDir.create(work).server_log, strict=True) as running:
             exploration = await agent.explore(goal, running, work)
             replayed = await _replay(work, running, goal, exploration.findings)
     except AppStartError as exc:
@@ -408,7 +408,7 @@ async def _run_variant(agent: TesterAgent, goal: str, variant: Variant, repeat: 
 
 async def _replay_on_good(workspace: Workspace, goal: str, findings: list[Finding]) -> list[Replay]:
     work = workspace.materialise()
-    with open_app(work, log_path=RunDir.create(work).server_log) as running:
+    with open_app(work, log_path=RunDir.create(work).server_log, strict=True) as running:
         return await _replay(work, running, goal, findings)
 
 

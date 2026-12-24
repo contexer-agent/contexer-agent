@@ -343,6 +343,10 @@ before you approve (#350, #351, #371). That is the work for the next version.
 - **An install that fails no longer ends the command when the app runs without it.** The status line says why it
   failed, and the app is started. Before, the first start failed and the second one worked, because `node_modules`
   was there by then. When the app or a service does not start either, the error is the install's, with its log.
+  Whoever reads only the result is told too: a caveat of the decision (terminal, `result.json`, `report.html`, job
+  summary) and of a run's reason, a sentence in what `contexer_verify` and the stop hook say, also on a pass, a
+  warning of `contexer doctor --start`, and a line above a draft that is to be approved. `contexer bench` still stops
+  there.
 - **An install that did not finish is made again at the next start (#360).** That is one ended by Ctrl+C, its time
   limit, a kill or a power cut, and one that failed half way, also over packages that were there. Before, the
   half-filled `node_modules` was taken for a complete one. It is made again until one works, or until you install by
