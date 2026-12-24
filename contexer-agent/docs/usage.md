@@ -315,6 +315,10 @@ contexer verify --contract <id>
 contexer run --contract <id> --agent claude-code
 ```
 
+`--contract` is needed: what stands alone after `verify` or `run` is a goal.
+When it is exactly the id of a contract of the project, both stop with exit
+code 2 and print the command with `--contract`; nothing is drafted.
+
 Or do it all in one step:
 `contexer run "Users can add a task and complete it, and the count updates"`.
 Contexer shows the checklist and asks you to approve it before any code

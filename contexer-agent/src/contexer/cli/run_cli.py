@@ -29,6 +29,7 @@ from contexer.cli.gate_cli import (
     compiler_llm,
     from_origin,
     headed_refusal,
+    id_for_a_goal,
     print_checklist,
     print_draft_preview,
     print_drafted_by,
@@ -211,6 +212,9 @@ def run(
             "give a GOAL, --contract ID, --issue N or --resume RUN: exactly one of them says what to run",
             '`contexer run "what should be true when the work is done"`, or `contexer run --help` for the others.',
         )
+    named = ContractStore(project_dir).id_of(goal) if goal else None
+    if named:  # an id read as a goal drafts, and builds, something else (#339)
+        refuse(*id_for_a_goal("run", named))
     try:
         one_engine(engine)
     except typer.BadParameter as exc:

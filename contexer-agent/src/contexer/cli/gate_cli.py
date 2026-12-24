@@ -163,6 +163,10 @@ def verify(
     """Prove the running app against contracts; exit 0 pass, 1 fail, 2 needs action, 3 error."""
     if not goal and not contract and not all_contracts:
         raise typer.BadParameter("give a GOAL, --contract ID, or --all")
+    named = ContractStore(project_dir).id_of(goal) if goal else None
+    if named:  # before a model is called or a file is written: it used to draft another contract (#339)
+        term.error(Console(stderr=json_output), "Not started", *id_for_a_goal("verify", named), 2)
+        raise typer.Exit(code=2)
     if judged not in (None, "advisory", "block"):
         raise typer.BadParameter("--judged must be 'advisory' or 'block'")
     if trace not in ("off", "on", "on-failure"):
@@ -193,6 +197,14 @@ def verify(
     )
     _report_to_github(result, console, project_dir, post=github, compared=compared)
     _finish(result, console, json_output, open_report)
+
+
+def id_for_a_goal(command: str, contract_id: str) -> tuple[str, str]:
+    """Why ``contexer <command> ID`` does not start, and the command that was meant."""
+    return (
+        f"'{contract_id}' is the id of a contract of this project, and `contexer {command}` reads what stands there as a goal",
+        f"`contexer {command} --contract {contract_id}` uses that contract. To draft checks for a goal, say it in a sentence.",
+    )
 
 
 def replay(
