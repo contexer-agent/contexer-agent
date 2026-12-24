@@ -295,7 +295,8 @@ async def test_a_wrong_kind_of_element_is_said_at_once_and_in_the_words_it_had(r
     await page.evaluate("draw('<button>Edit</button>')")
     alone, _took = await failed(runner, page, step("fill", {"role": "button", "name": "Edit"}, "9123"))
     exc, took = await failed(runner, page, step("fill", EDIT, "9123"))
-    assert short_error(exc) == short_error(alone) and took < 1.0
+    said, said_alone = (short_error(one).partition(".")[2] for one in (exc, alone))  # after "Locator." or "ElementHandle."
+    assert said == said_alone and "is not an <input>" in said and took < 1.0
 
 
 # -- nothing is done twice --------------------------------------------------------------------------
@@ -383,10 +384,48 @@ async def test_a_box_the_app_never_ticks_is_clicked_once_and_fails(runner: Check
     assert await did(page) == ["click"]
 
 
-async def test_a_box_that_is_ticked_already_is_left_alone(runner: CheckRunner, page: Any) -> None:
-    await page.evaluate("""draw('<input type="checkbox" checked aria-label="Paid" onclick="did.push(1)">')""")
-    await runner.perform(page, step("check", {"label": "Paid", "within": CAR}), "http://127.0.0.1")
+@pytest.mark.parametrize(
+    ("action", "box"),
+    [
+        ("check", '<input type="checkbox" checked>'),
+        ("check", '<input type="checkbox" checked disabled>'),
+        ("check", '<input type="checkbox" checked style="display:none"><i>on</i>'),
+        ("check", '<input type="radio" checked disabled>'),
+        ("uncheck", '<input type="checkbox" disabled>'),
+    ],
+    ids=["ticked", "ticked and locked", "ticked and drawn by its label", "chosen and locked", "unticked and locked"],
+)
+async def test_a_box_that_is_as_wanted_is_left_alone_whether_or_not_it_can_be_clicked(runner: CheckRunner, page: Any, action: str, box: str) -> None:
+    await page.evaluate("(box) => { draw('<label>' + box + ' Paid</label>'); document.querySelector('label').onclick = () => did.push('click'); }", box)
+    started = time.monotonic()
+    await runner.perform(page, step(action, {"label": "Paid", "within": CAR}), "http://127.0.0.1")
+    assert time.monotonic() - started < 1.0
     assert await did(page) == []
+
+
+@pytest.mark.parametrize("ticked", [True, False])
+async def test_a_box_that_waits_for_the_answer_is_read_until_the_time_is_over(runner: CheckRunner, page: Any, ticked: bool) -> None:
+    """The page holds the box as it was and ticks the same box when the app has answered, or never does."""
+    await page.evaluate(
+        "(ticked) => { draw('<label><input type=checkbox> Paid</label>'); const box = document.querySelector('input');"
+        " box.onclick = (e) => { did.push('click'); e.preventDefault(); setTimeout(() => { box.checked = ticked; }, 400); }; }",
+        ticked,
+    )
+    done = step("check", {"label": "Paid", "within": CAR})
+    if ticked:
+        await runner.perform(page, done, "http://127.0.0.1")
+    else:
+        exc, took = await failed(runner, page, done)
+        assert short_error(exc) == "Locator.check: Clicking the checkbox did not change its state" and 1.4 < took < 2.6
+    assert await did(page) == ["click"]
+
+
+@pytest.mark.parametrize("target", [{"label": "Paid"}, {"text": "Paid"}])
+async def test_a_chosen_radio_is_not_clicked_to_unchoose_it(runner: CheckRunner, page: Any, target: dict[str, Any]) -> None:
+    await page.evaluate("draw('<label><input type=radio checked onclick=\"did.push(1)\"> Paid</label>')")
+    exc, took = await failed(runner, page, step("uncheck", {**target, "within": CAR}))
+    assert await did(page) == []
+    assert "Cannot uncheck radio button" in short_error(exc) and took < 1.0
 
 
 # -- and nothing is done in another row -------------------------------------------------------------
@@ -403,6 +442,91 @@ async def test_a_longer_name_that_stood_beside_the_row_is_not_taken_when_the_row
     exc, _took = await failed(runner, page, step("click", EDIT))
     assert await did(page) == []
     assert isinstance(exc, ScopeNotOne) and str(exc) == 'no text "Car loan" on the page to look in'
+
+
+def items(*said: str, row: str = "<li>{said} {button}</li>") -> str:
+    """Rows with a button in them, so that no row is called exactly its name. What a button does says whose it is."""
+    button = "<button onclick=\"did.push(this.parentNode.textContent.replace('Edit', '').trim())\">Edit</button>"
+    return "".join(row.format(said=one, button=button) for one in said)
+
+
+@pytest.mark.parametrize(
+    ("role", "name", "drawn"),
+    [
+        ("listitem", "Milk", "<ul>" + items("Milk", "Milk shake") + "</ul>"),
+        ("listitem", "Milk", "<ul>" + items("Milk", "Milk shake", row='<li style="display:contents">{said} {button}</li>') + "</ul>"),
+        ("listitem", "Milk 2 pcs", "<ul>" + items("<b>Milk</b><i>2 pcs</i>", "<b>Milk</b><i>2 pcs of shake</i>") + "</ul>"),
+        ("row", "Milk", "<table>" + items("Milk", "Milk shake", row="<tr><td>{said}</td><td>{button}</td></tr>") + "</table>"),
+    ],
+    ids=["li", "li without a box", "li with its name in pieces", "tr"],
+)
+async def test_the_longer_neighbour_of_a_row_with_a_button_is_not_taken_when_the_row_goes(
+    runner: CheckRunner, page: Any, role: str, name: str, drawn: str
+) -> None:
+    """The name fits both rows, so the step waits. A wrong app then drops the one that is called just that."""
+    await page.evaluate("(drawn) => { list.innerHTML = drawn; }", drawn)
+    await later(page, 300, "document.querySelector('li, tr').remove()")
+    exc, _took = await failed(runner, page, step("click", {"role": "button", "name": "Edit", "within": {"role": role, "name": name}}))
+    assert await did(page) == []
+    assert isinstance(exc, ScopeNotOne) and exc.missing and str(exc) == f'no {role} "{name}" on the page to look in'
+
+
+async def test_an_added_item_that_the_app_drops_again_fails_the_check(tmp_path: Path, runner: CheckRunner) -> None:
+    """The whole check on the wrong app: the step pressed "Done" of the item that was there before, and that held."""
+    script = (
+        "<script>let done = 0; const list = document.querySelector('ul');"
+        "const add = (said) => { list.insertAdjacentHTML('afterbegin', '<li>' + said + ' <button>Done</button></li>');"
+        " list.firstChild.querySelector('button').onclick = () => { document.querySelector('p').textContent = ++done + ' done'; }; };"
+        "add('Milk shake'); document.getElementById('add').onclick = () => { add(document.querySelector('input').value);"
+        " setTimeout(() => list.firstChild.remove(), 500); };</script>"
+    )
+    page = "<label>New item <input></label><button id=add>Add</button><p>0 done</p><ul></ul>"
+    (tmp_path / "index.html").write_text(HEAD + page + script + "</body></html>", encoding="utf-8")
+    check = Check.model_validate(
+        {
+            "steps": [
+                {"action": "fill", "target": {"label": "New item"}, "value": "Milk"},
+                {"action": "click", "target": {"role": "button", "name": "Add"}},
+                {"action": "click", "target": {"role": "button", "name": "Done", "within": {"role": "listitem", "name": "Milk"}}},
+            ],
+            "expect": [{"kind": "visible", "target": {"text": "1 done"}}],
+        }
+    )
+    with StaticAppServer(tmp_path) as server:
+        [result] = await runner.run(server.url, [("dropped", check)])
+    assert not result.passed and result.blocked
+    assert (result.failed_step or "").endswith('(no listitem "Milk" on the page to look in)')
+
+
+@pytest.mark.parametrize(
+    "drawn",
+    [
+        "<ul><li id=gone>Milk was added</li>" + items("Milk") + "</ul>",
+        "<ul><li id=gone hidden>Milk</li>" + items("Milk, 2 litres") + "</ul>",
+        "<ul><li id=gone style='visibility:hidden'>Milk</li>" + items("Milk, 2 litres") + "</ul>",
+    ],
+    ids=["a message that names it", "a template nobody sees", "one kept out of sight"],
+)
+async def test_what_is_no_neighbour_does_not_keep_a_step_from_its_row(runner: CheckRunner, page: Any, drawn: str) -> None:
+    await page.evaluate("(drawn) => { list.innerHTML = drawn; }", drawn)
+    await later(page, 300, "document.getElementById('gone').remove()")
+    await runner.perform(page, step("click", {"role": "button", "name": "Edit", "within": {"role": "listitem", "name": "Milk"}}), "http://127.0.0.1")
+    assert len(await did(page)) == 1
+
+
+async def test_the_element_is_taken_after_everything_that_is_read_before_the_act(
+    runner: CheckRunner, page: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A list that keeps its elements by position gives them to other items, here while the step notes what the check
+    expects to be gone. The element the look saw is the other loan's by then."""
+    await page.evaluate("(drawn) => { list.innerHTML = drawn; }", "<ul>" + items("Car loan", "Boat loan") + "</ul>")
+
+    async def noted(*args: Any) -> None:
+        await page.evaluate("[...document.querySelectorAll('li')].forEach((li, i) => { li.firstChild.data = ['Boat loan ', 'Car loan '][i]; })")
+
+    monkeypatch.setattr(runner, "_note_holders", noted)
+    await runner.perform(page, step("click", {"role": "button", "name": "Edit", "within": {"role": "listitem", "name": "Car loan"}}), "http://127.0.0.1")
+    assert await did(page) == ["Car loan"]
 
 
 async def test_a_longer_name_that_comes_with_the_form_is_no_other_row(runner: CheckRunner, page: Any) -> None:
@@ -429,8 +553,8 @@ async def test_a_control_with_a_longer_name_is_not_taken_for_one_that_went_away(
 
 
 async def test_of_two_rows_the_one_that_is_drawn_first_is_not_taken(runner: CheckRunner, page: Any) -> None:
-    """Two loans hold the name, so the check cannot say which. For a moment the page has drawn only one of them."""
-    one = '<div>Car loan {n}<span><button onclick="did.push({n})">Edit</button></span></div>'
+    """Two loans have the name, so the check cannot say which. For a moment the page has drawn only one of them."""
+    one = '<div>Car loan<span><button onclick="did.push({n})">Edit</button></span></div>'
     await page.evaluate("(both) => { row.innerHTML = both; }", one.format(n=1) + one.format(n=2))
     await later(page, 150, "window.second = row.lastChild; second.remove()")
     await later(page, 300, "row.append(second)")

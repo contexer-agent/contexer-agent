@@ -285,21 +285,29 @@ one that was gone until its time was over, and a correct page failed.
   from then on one action timeout for all the rest, however often the
   element is drawn anew. A cold dev server is slow at both, the row and the
   page its link opens, so the second does not get only what the first left.
-- Nothing is done twice. A step acts on the very element its last look gave,
-  and looks again only when the driver says that this element had left the
-  page before anything was done to it. A time that ran out says no such
-  thing: the click may have gone through and its page be slow to open. A box
-  is clicked once, and is then read in the row as it is drawn now; the
-  driver's own `check` clicks a second time when the first click drew the
-  row anew with the box not ticked yet.
+- Nothing is done twice. A step acts on one very element, taken after
+  everything it reads first, and looks again only when the driver says that
+  this element had left the page before anything was done to it. A time that
+  ran out says no such thing: the click may have gone through and its page be
+  slow to open. A box is clicked once, and is then read in the row as it is
+  drawn now until it is as wanted or the time is over; the driver's own
+  `check` clicks a second time when the first click drew the row anew with
+  the box not ticked yet. A box that is as wanted already is not clicked, so
+  it may be locked.
 - A look may fall between two states of the page. Several elements are waited
   on for a third of the action timeout, then refused as above; one of several
-  is acted in once it has been alone for 0.3 s. When the element was called
-  exactly the name and goes away, one that stood beside it with a longer name
-  ("Car loan (closed)" for "Car loan") is not taken for it, unless a text of
-  its own is just the name: the row "Car loan" with its button stands beside
-  the open dialog "Car loan", and is the one meant when that has closed. A
-  target seen under its exact name is not replaced by a longer one either.
+  is acted in once it has been alone for 0.3 s.
+- An element that goes away while the step waits is not replaced by a longer
+  name that stood beside it: not "Milk" by "Milk shake" when the app drops
+  the item it had just added. This holds when the one that went was called
+  just the name, exactly or as a text of its own beside a button or a price.
+  Of "Milk (1)" and "Milk shake (3)" neither is, the check does not say which
+  it means, and the one that is left is taken. A target seen under its exact
+  name is not replaced by a longer one either.
+- The other side of that: over a row whose text says more ("Car loan, due on
+  the 5th"), a form titled just "Car loan" is what the step sees first, and
+  when the form closes the row can be refused as another item. A row with
+  "Car loan" as a text of its own is taken.
 - What covers an element is left to the driver, which waits on that element.
   A page that hides the covered row and shows another in its place, or uses
   its element for another item, is still read wrongly in that wait.

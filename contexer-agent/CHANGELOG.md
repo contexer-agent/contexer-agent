@@ -9,8 +9,9 @@
   the old one until its time was over: the check said that a button was not there which a person saw. Every step
   that takes a target (`click`, `fill`, `press`, `select`, `check`, `uncheck`, `hover`, `upload`) now looks the
   element up again for as long as it waits, in the time it had before. No action is made twice: a `check` in a row
-  that its own click draws anew was clicked again before, and is now clicked once. When the row goes away, one with a
-  longer name that stood beside it is not taken for it. An element that is there twice is refused with the same
+  that its own click draws anew was clicked again before, and is now clicked once, and read for as long as the
+  step waits. When a row called just the name goes away, one with a longer name that stood beside it is not taken for
+  it ("Milk shake" for a "Milk" the app dropped again). An element that is there twice is refused with the same
   words, after a third of the step's time instead of at once (1 s, 2.5 s on a dev server), because the old row may
   stand beside the new one for a moment.
 - **A name that is split before a comma is found (#349).** A row that a page writes as "Atorvastatin",

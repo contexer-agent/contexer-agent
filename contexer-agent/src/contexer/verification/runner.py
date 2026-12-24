@@ -1123,16 +1123,20 @@ class CheckRunner:
     async def _perform_within(self, page: Page, step: Step, value: str, found: Upload | None, timeout: float) -> None:
         """One step on a target inside an element, which the page may draw anew while the step waits (#372).
 
-        Each look names that element afresh (``_Looks``), so the step never waits in one that is gone. It acts on the
-        very element a look gave, once. It looks again only when the driver says that this element had left the page
-        before anything was done to it. A time that ran out is never a reason to: it may have run out after the
-        click, in the wait for the page the click opened, and the click would be made twice.
+        Each look names that element afresh (``_Looks``), so the step never waits in one that is gone. It acts on one
+        very element, once. It looks again only when the driver says that this element had left the page before
+        anything was done to it. A time that ran out is never a reason to: it may have run out after the click, in
+        the wait for the page the click opened, and the click would be made twice.
         """
         looks = _Looks(step, timeout)
         while True:
-            target, elements, matched = await looks.wait(page)
+            target, matched = await looks.wait(page)
             await self._note_holders(page, target)
             try:
+                # Taken last: a list that keeps its elements by position may have given one to another item meanwhile.
+                elements = (await target.element_handles())[:_VISIBILITY_SCAN_LIMIT]
+                if not elements:
+                    raise _Left
                 if found is not None:
                     await self._upload(page, elements, found, looks.left())
                 elif step.action in ("check", "uncheck"):
@@ -1573,17 +1577,25 @@ async def _as_read(page: Page, loc: Locator) -> Locator:
 _SAYS = """const one = (text) => (text || "").replace(/\\s+/g, " ").trim();
   const says = (el) => one(["aria-label", "aria-labelledby", "title"].map((key) => el.getAttribute(key)).join(" ") + " " + el.textContent);"""
 _SAYS_JS = f"(el) => {{ {_SAYS} return says(el); }}"
-# What each element of ``found`` says that is not among ``called`` and has no text that is just the name.
+# What each element of ``found`` says that only holds the name, while one in sight is called just that: one of ``called``,
+# or one that has the name as a text of its own beside a button or a price, in one piece or in several (#313).
 _OTHERS_JS = f"""(found, [called, name]) => {{
   {_SAYS}
+  const bare = (text) => text.replace(/\\s+/g, "").toLowerCase();
   const just = (el) => {{
-    const texts = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-    while (texts.nextNode()) if (one(texts.currentNode.data).toLowerCase() === one(name).toLowerCase()) return true;
-    return false;
+    const texts = [], walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    while (walk.nextNode()) texts.push(bare(walk.currentNode.data));
+    return texts.some((_, i) => {{
+      let run = "";
+      while (i < texts.length && run.length < bare(name).length) run += texts[i++];
+      return run === bare(name);
+    }});
   }};
-  if (!called.every((el) => el.isConnected)) return [];
-  const own = called.map(says);
-  return found.filter((el) => !called.includes(el) && !just(el)).map(says).filter((said) => !own.includes(said));
+  const inSight = (el) => el.checkVisibility({{ visibilityProperty: true }}) || getComputedStyle(el).display === "contents";
+  const named = found.filter((el) => called.includes(el) || just(el));
+  if (!called.every((el) => el.isConnected) || !named.some(inSight)) return [];
+  const own = named.map(says);
+  return found.filter((el) => !named.includes(el)).map(says).filter((said) => !own.includes(said));
 }}"""
 
 
@@ -1616,7 +1628,7 @@ class _Looks:
         """The rest of the step's time in ms; never 0, which the driver takes for no limit."""
         return max(1.0, (self.ends - time.monotonic()) * 1000)
 
-    async def wait(self, page: Page) -> tuple[PWLocator, list[ElementHandle], int]:
+    async def wait(self, page: Page) -> tuple[PWLocator, int]:
         """The first ``look`` that finds something to act on; when the time is over, the reason of the last one."""
         while True:
             try:
@@ -1628,8 +1640,8 @@ class _Looks:
                     raise self.told(exc) from None
             await asyncio.sleep(0.1)
 
-    async def look(self, page: Page, *, to_act: bool = True) -> tuple[PWLocator, list[ElementHandle], int]:
-        """The target, the elements it names now and how many a person sees; raises why there is nothing to act on."""
+    async def look(self, page: Page, *, to_act: bool = True) -> tuple[PWLocator, int]:
+        """The target and how many elements of that name a person sees; raises why there is nothing to act on."""
         scope, problem, missing = await _within_again(page, self.target, self.others)
         now = time.monotonic()
         if scope is None and not missing:
@@ -1648,15 +1660,16 @@ class _Looks:
         else:
             target, matched, exact = await _step_target(scope, self.target, exactly=self.exactly)
             self.exactly = self.exactly or exact
-        elements = (await target.element_handles())[:_VISIBILITY_SCAN_LIMIT]
-        if not elements or (to_act and not await self._usable(target, matched)):
+        if not await target.count() or (to_act and not await self._usable(target, matched)):
             raise self._timed_out()
-        return target, elements, matched
+        return target, matched
 
     async def _usable(self, target: PWLocator, matched: int) -> bool:
         """Whether the driver would act on ``target`` now, as far as a look can tell. What covers it, it finds out itself."""
         if self.action in ("press", "upload"):
             return True
+        if self.action in ("check", "uncheck") and await _ticked(target) == (self.action == "check"):
+            return True  # nothing to click, so it may be locked, or drawn by its label
         # Asked of the locator: the driver asks an element that a new page took away without a time limit.
         return matched > 0 and (self.action == "hover" or await target.is_enabled(timeout=500))
 
@@ -1665,7 +1678,7 @@ class _Looks:
 
         The driver's own ``check`` clicks again when the box it clicked was replaced by one that is not ticked. A page
         that draws the row at once, and ticks the box when the app has answered, got two clicks. Here the box is read
-        in the row as it is drawn now, until it says so.
+        in the row as it is drawn now, until it says so or the time is over.
         """
         from playwright.async_api import TimeoutError
 
@@ -1674,44 +1687,25 @@ class _Looks:
                 return
         except TimeoutError as exc:
             raise _Left from exc
+        if not wanted and await el.evaluate("(el) => (el.closest('label')?.control ?? el).type === 'radio'"):
+            return await el.uncheck(timeout=self.left())  # the driver refuses, with its reason and no click
         await el.click(timeout=self.left(), no_wait_after=True)  # it waits for no page, as the driver's `check`
-        unmoved = self._driver_error("Clicking the checkbox did not change its state")
         on = await _ticked(target)
-        if on is not None and on != wanted and await _in_page(el):
-            raise unmoved
-        seen = on  # the last that was read of it, however long it has been away
         while on != wanted:
             if self.over():
-                raise unmoved if seen is not None else self._timed_out()
+                raise self._timed_out() if on is None else _NotDone(f"Locator.{self.action}: Clicking the checkbox did not change its state")
             await asyncio.sleep(0.1)
             try:
                 on = await _ticked((await self.look(page, to_act=False))[0])
             except Exception:  # not there, or replaced under the look
                 on = None
-            seen = seen if on is None else on
 
     def told(self, exc: Exception) -> Exception:
-        """``exc`` in the words of a step that acts on a locator, with the whole time the step had."""
-        from playwright.async_api import Error, TimeoutError
-
-        if _had_left(exc) or isinstance(exc, TimeoutError):
-            return self._timed_out()
-        if isinstance(exc, Error):
-            return self._driver_error(re.sub(r"^(?:ElementHandle|Locator)\.\w+: ", "", str(exc)))
-        return exc
+        """``exc``; for a time that ran out with the whole of it, not with what the last look had left."""
+        return self._timed_out() if _had_left(exc) or _short(exc).endswith("ms exceeded.") else exc
 
     def _timed_out(self) -> Exception:
-        from playwright.async_api import TimeoutError
-
-        return TimeoutError(f"Locator.{self._call()}: Timeout {self.timeout:.0f}ms exceeded.")
-
-    def _driver_error(self, said: str) -> Exception:
-        from playwright.async_api import Error
-
-        return Error(f"Locator.{self._call()}: {said}")
-
-    def _call(self) -> str:
-        return {"select": "select_option", "upload": "wait_for"}.get(self.action, self.action)
+        return _NotDone(f"Locator.{self.action}: Timeout {self.timeout:.0f}ms exceeded.")
 
 
 async def _ticked(box: PWLocator) -> bool | None:
@@ -1722,18 +1716,11 @@ async def _ticked(box: PWLocator) -> bool | None:
         return None
 
 
-async def _in_page(el: ElementHandle) -> bool:
-    try:
-        return bool(await el.evaluate("(el) => el.isConnected"))
-    except Exception:  # noqa: BLE001 - its page is gone
-        return False
-
-
 async def _within_again(page: Page, loc: Locator, others: set[str]) -> tuple[Page | PWLocator | None, str, bool]:
     """``_within`` for a step that looks more than once, with ``others`` for its memory, empty at the first look (#372).
 
-    An element that was called exactly what the check says may go away while the step waits. One with a longer name
-    that stood beside it ("Car loan (closed)" for "Car loan") is another item, and is not taken for it.
+    An element that is called just what the check says may go away while the step waits. One with a longer name that
+    stood beside it ("Car loan (closed)" for "Car loan") is another item, and is not taken for it.
     """
     if loc.within is not None:
         others |= await _others(page, loc.within)
@@ -1746,18 +1733,23 @@ async def _within_again(page: Page, loc: Locator, others: set[str]) -> tuple[Pag
 
 
 async def _others(page: Page, loc: Locator) -> set[str]:
-    """What the elements say that hold the name in ``loc`` in a longer one, while one in sight is called exactly that; else nothing.
+    """What the elements say that hold the name in ``loc`` in a longer one, while one in sight is called just that; else nothing.
 
-    One that has the name as a text of its own is none of them: under a dialog called "Car loan" the page keeps the
-    row "Car loan" with its button, and that row is the one meant once the dialog has closed.
+    "Milk" with a button beside it is called just that, though nothing on the page is exactly "Milk". Of two such
+    elements neither is another one: under a dialog called "Car loan" the page keeps the row "Car loan" with its
+    button, and that row is the one meant once the dialog has closed.
     """
+    name = loc.name or loc.text or loc.label or loc.placeholder
+    if not name:
+        return set()
     scope = await _as_read(page, loc)
     exact = _locate_exact(page, scope)
     called = await exact.element_handles() if exact is not None else []
-    if not any([await el.is_visible() for el in called[:_VISIBILITY_SCAN_LIMIT]]):
-        return set()
-    name = loc.name or loc.text or loc.label or loc.placeholder
     return set(await _locate(page, scope).evaluate_all(_OTHERS_JS, [called, name]))
+
+
+class _NotDone(Exception):
+    """A step that did not take effect, in the words the driver has for it."""
 
 
 class _Left(Exception):
