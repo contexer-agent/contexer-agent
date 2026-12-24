@@ -104,7 +104,17 @@ async def capture_ui_snapshot(page: Page) -> str:
     return snapshot
 
 
-_PASSWORD_VALUES_JS = "() => Array.from(document.querySelectorAll('input[type=password]'), i => i.value).filter(Boolean)"
+# With its password shown a field is `type=text`, and says what it is for in `autocomplete`. A locator also reads the
+# fields in an open shadow root, as the tree does.
+_PASSWORD_FIELDS = "input[type=password], input[autocomplete~=current-password], input[autocomplete~=new-password]"
+_VALUES_JS = "fields => fields.map(field => field.value).filter(Boolean)"
+
+
+def _as_printed(value: str) -> set[str]:
+    """How the tree prints the value of a field: white space as one space, and in quotes when YAML would read it as something else."""
+    plain = " ".join(value.split())
+    escaped = "".join(f"\\{c}" if c in '\\"' else f"\\x{ord(c):02x}" if ord(c) < 32 or 127 <= ord(c) < 160 else c for c in plain)
+    return {value, plain, f'"{escaped}"'}
 
 
 async def _mask_password_values(page: Page, snapshot: str) -> str:
@@ -113,13 +123,13 @@ async def _mask_password_values(page: Page, snapshot: str) -> str:
     The snapshot ends up in reports, result.json and prompts to the coding agent's model.
     """
     try:
-        values = await page.evaluate(_PASSWORD_VALUES_JS)
+        values = await page.locator(_PASSWORD_FIELDS).evaluate_all(_VALUES_JS)
     except Exception as e:
         logger.debug("Password fields unavailable: %s", e)
         return snapshot
     if not isinstance(values, list) or not values:
         return snapshot
-    suffixes = {f": {v}" for v in values if isinstance(v, str)}
+    suffixes = {f": {printed}" for v in values if isinstance(v, str) and v.strip() for printed in _as_printed(v)}
     lines = snapshot.splitlines()
     for i, line in enumerate(lines):
         for suffix in suffixes:
