@@ -101,6 +101,7 @@ def _verb_item(target: Locator) -> tuple[str, str]:
     verb, _, item = _folded(target.name or target.text or target.label or "").partition(" ")
     scope = target.within
     inside = _folded((scope.name or scope.text or scope.label or scope.test_id or "") if scope is not None else "")
+    inside += f" under {_folded(scope.under)}" if scope is not None and scope.under else ""  # the item of that list (#350)
     return verb, " ".join(part for part in (item, f"in {inside}" if inside else "") if part)
 
 

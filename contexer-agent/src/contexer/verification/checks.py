@@ -26,6 +26,7 @@ from typing import Any, Literal, ParamSpec, TypeVar, cast
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
 from contexer.observer.network import answered_late, stalled
+from contexer.verification.under import ITEM_ROLES
 from contexer.verification.uploads import upload_value
 
 # Roles accepted by Playwright's ``get_by_role``.
@@ -80,6 +81,9 @@ class Locator(BaseModel):
     ``within`` is another locator, one level deep: the one element this one is looked for in (#308). A key
     this model does not have is refused, by name. It used to be ignored, and a target says which element is
     meant: a draft that scoped every click to its card was approved, and replayed, without the scope.
+
+    ``under`` belongs to a ``within`` that names one item of a list: the heading the item is under, for a page that
+    has an item of that name in two lists (#350; ``under.py``).
     """
 
     model_config = ConfigDict(extra="ignore", coerce_numbers_to_str=True)
@@ -96,6 +100,7 @@ class Locator(BaseModel):
     test_id: str | None = None
     css: str | None = None
     within: Locator | None = None
+    under: str | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -126,6 +131,10 @@ class Locator(BaseModel):
             raise ValueError(f"unknown ARIA role '{self.role}'")
         if self.within is not None and self.within.within is not None:
             raise ValueError("'within' is one level deep: the element a target is inside has no 'within' of its own")
+        if self.under is not None:
+            self.under = " ".join(self.under.split())
+            if not (self.under and self.name and self.role in ITEM_ROLES):
+                raise ValueError(f"'under' takes the text of a heading, beside the 'name' of one item: a {', '.join(ITEM_ROLES)}")
         return self
 
     def describe(self) -> str:
@@ -137,7 +146,8 @@ class Locator(BaseModel):
     def alone(self) -> str:
         """What is looked for, without where."""
         if self.role:
-            return f'{self.role} "{self.name}"' if self.name else f"any {self.role}"
+            under = f' under "{self.under}"' if self.under else ""
+            return f'{self.role} "{self.name}"{under}' if self.name else f"any {self.role}"
         if self.text:
             return f'text "{self.text}"'
         if self.label:
@@ -147,6 +157,15 @@ class Locator(BaseModel):
         if self.test_id:
             return f'[data-testid="{self.test_id}"]'
         return f"css `{self.css}`"
+
+    def bare(self) -> Locator:
+        """The same item wherever it is on the page: without its ``under``."""
+        return self.model_copy(update={"under": None})
+
+    def refuse_under(self) -> None:
+        """A target is not ``under`` a heading itself: that says which item a target is inside."""
+        if self.under is not None:
+            raise ValueError("'under' says which item a target is inside: it goes in the 'within' of the target")
 
 
 StepAction = Literal[
@@ -208,6 +227,8 @@ class Step(BaseModel):
     def _validate_shape(self) -> Step:
         if self.action in _TARGET_REQUIRED and self.target is None:
             raise ValueError(f"'{self.action}' needs a target")
+        if self.target is not None:
+            self.target.refuse_under()
         if self.action in _VALUE_REQUIRED and self.value is None:
             raise ValueError(f"'{self.action}' needs a value")
         if self.action == "wait":
@@ -325,6 +346,8 @@ class Expectation(BaseModel):
         if self.kind in _NEEDS_TARGET and self.target is None:
             raise ValueError(f"'{self.kind}' expectation needs a target")
         self._one_place_for_within()
+        if self.target is not None:
+            self.target.refuse_under()
         if self.kind == "attribute" and not self.attribute:
             raise ValueError("'attribute' expectation needs an attribute name")
         if self.kind == "css" and not self.css_property:
@@ -862,6 +885,9 @@ class ExpectationOutcome(BaseModel):
     # A failed "it is gone" only: all that keeps it from holding is an older element with a longer name, and the check
     # may be about another one, which is gone (runner.py: _held_before, #346). Such a check is doubted (crew/checkfacts.py).
     held_before: bool = False
+    # A failed one only: its item is named ``under`` a heading the page has, and the page does not tell which item that
+    # is (runner.py: _not_told, #350). Such a check is doubted too: the page may be right.
+    not_told: bool = False
 
 
 class TwoNames(BaseModel):
@@ -926,6 +952,11 @@ class CheckResult(BaseModel):
     # page does have (verification/near.py, #257). `near` is text from the page: short, one line, masked.
     missing_target: str = ""
     near: str = ""
+    # As `ExpectationOutcome.not_told`, for the step that could not act.
+    not_told: bool = False
+    # The item, named with the heading it is ``under``, that a step was refused for; `near` then says why (#350). Not
+    # `missing_target`: a step with that goes back to the drafting model (gate/redraft.py), which would guess again.
+    refused_item: str = ""
     # The requests of this replay that the app's own server answered 429, as "GET /auth/me" (at most
     # observer/network.py: MAX_RATE_LIMITED), and the longest Retry-After it gave, in seconds (#283). A check
     # that failed with one is `limited`: the app's rate limit stopped the replay, and nothing was proven.
@@ -1013,6 +1044,8 @@ class CheckResult(BaseModel):
         No coding turn is spent on such a failure (``crew/checkfacts.py: suspected``). The text holds nothing of the page.
         """
         failed = [o for o in self.outcomes if not o.passed]
+        if self.not_told or any(o.not_told for o in failed):
+            return "the page does not tell which item the check means"
         if failed and not self.failed_step and all(o.held_before for o in failed):
             return "what still holds a name it expects to be gone was there before its steps"
         return ""
@@ -1224,6 +1257,7 @@ class CheckResult(BaseModel):
                 "dialogs": [mask(d) for d in self.dialogs],
                 "redirect": mask(self.redirect),
                 "missing_target": mask(self.missing_target),
+                "refused_item": mask(self.refused_item),
                 "rate_limited": [mask(r) for r in self.rate_limited],
                 "signed_out": mask(self.signed_out),
                 "second_replay_stopped": mask(self.second_replay_stopped),

@@ -28,6 +28,17 @@
 
 ### Added
 
+- **A check can say which of two lists an item is in (#350).** `"within": {"role": "listitem", "name":
+  "Atorvastatin 20 mg", "under": "Current medicines"}` is the item under that heading, on a page that has one of
+  that name in two lists. Until now such a check could not run. It never takes the first of several: with no such
+  heading, two of them, or not exactly one item in sight under it, a step does nothing and every expectation
+  fails, `hidden` and a maximum of 0 too. When the page has the heading and does not tell the item, the check is
+  doubted and a person decides: the coding agent is not asked to rearrange a page that may be right. When the item
+  is nowhere on the page, or plainly under another heading, the app did not move it, and that is repaired.
+  Contracts written before this load and hash as they did.
+- **A control in a row that is a plain `<div>` is drafted with the row's name in its own.** The drafting models are
+  told to name a control the goal adds to such rows "Edit Car loan", and the coding agent to leave the shorter text
+  a person sees as it is.
 - **`contexer bench --suite draft` measures whether drafted checks can be used as they are (#352).**
   Checks are drafted on an app before a feature exists and replayed, unedited, on the correct app that has
   it. The suite rates the drafts that are usable and catch every seeded bug, and counts the checks that pass
