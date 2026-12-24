@@ -38,7 +38,9 @@ Gets the target app running for a verification, and puts its data back. Group: P
 - A service is started before the app and stopped after it on every way out. One that is not ready is an error
   that names it (`ServiceStartError`), never an app started without it. Its folder is inside the project.
 - A first start is `RunningApp.start`: services, install when due, app; an install script may need a service. If a
-  service fails and an install is due, it is `restart`: stop all, install, services, app (#341, #360).
+  service fails and an install is due, `restart` goes on, with nothing running (#360).
+- `RunningApp.restart`: stop the app, install when due beside the services, then services and app again: they all ran
+  old code (#341). An install that fails is made once more the other way round, without the services or beside them.
 - An app may run without an install that failed: it is started, and the error is the install's if it does not run.
 - An error that is `quick` (a process ended, a port was held) may be tried again; a wait that ran out is not.
 - A wait calls `procutil.leave_if_stopping`: Ctrl+C reaches a run only through it while the wait holds the loop.

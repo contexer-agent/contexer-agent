@@ -28,7 +28,7 @@ from contexer.graph import GraphController, nodes
 from contexer.graph.facts import _failures, _passing
 from contexer.graph.routing import EDGES, TARGETS
 from contexer.verification.checks import CheckResult, ExpectationOutcome
-from tests.fakes import AgentScript, calls, submit
+from tests.fakes import AgentScript, StandInServer, calls, submit
 from tests.loop_helpers import CONTRACT_ID, COUNT_BUG_JS, GOOD_JS, RecordingAgent, contract, copy_todo, fast_runner
 from tests.test_repair_prompt import _refuted, run_result
 
@@ -178,29 +178,17 @@ async def test_a_cause_in_the_code_or_an_unknown_one_starts_no_replay(project: P
 # -- the restart ---------------------------------------------------------------------------------------------
 
 
-class _Server:
-    def __init__(self, fails: bool = False) -> None:
-        self.restarts = 0
-        self.fails = fails
-
-    def restart(self, install: bool = False) -> str:
-        self.restarts += 1
-        if self.fails:
-            raise RuntimeError("port 5173 is taken")
-        return "http://127.0.0.1:5999"
-
-
 def test_only_a_server_contexer_started_is_restarted_and_a_failed_restart_means_no_replay() -> None:
     said: list[str] = []
-    server = _Server()
-    app = RunningApp(url="http://127.0.0.1:5173", kind="dev", server=server)  # type: ignore[arg-type]
+    server = StandInServer()
+    app = RunningApp(url="http://127.0.0.1:5173", kind="dev", server=server)
 
     assert nodes._restart_before_replay(app, said.append) is True
     assert server.restarts == 1 and app.url == "http://127.0.0.1:5999" and not said
     # A static site and an app at --url are someone else's to restart: the checks are replayed on it as it runs.
     assert nodes._restart_before_replay(RunningApp(url="x", kind="static"), said.append) is False and not said
     # A server that does not come back is not replayed on: the next attempt starts it and says why it could not.
-    assert nodes._restart_before_replay(RunningApp(url="x", kind="dev", server=_Server(fails=True)), said.append) is None  # type: ignore[arg-type]
+    assert nodes._restart_before_replay(RunningApp(url="x", kind="dev", server=StandInServer("port 5173 is taken")), said.append) is None
     assert said and "port 5173 is taken" in said[0]
 
 

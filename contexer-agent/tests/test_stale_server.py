@@ -27,9 +27,10 @@ from rich.console import Console
 from contexer.agents import ScriptedAgent
 from contexer.appserver import RunningApp, open_app
 from contexer.appserver.detect import free_port
-from contexer.appserver.devserver import DevServer, DevServerError
+from contexer.appserver.devserver import DevServer, DevServerError, port_in_use
 from contexer.appserver.services import ServiceError
 from contexer.cli.run_cli import _CtrlC
+from contexer.config.project import load_project_config
 from contexer.contract import Contract, ContractStore
 from contexer.controller import RunOutcome, RunSettings
 from contexer.crew.review_check import ReviewCheck
@@ -41,7 +42,7 @@ from contexer.observer.models import BrowserObservation
 from contexer.observer.playwright import PlaywrightObserver
 from contexer.verification.checks import DEV_SERVER_TIMEOUT_SCALE, CheckResult, ExpectationOutcome
 from contexer.verification.runner import CheckRunner, _put_data_back
-from tests.fakes import AgentScript, submit
+from tests.fakes import AgentScript, StandInServer, submit
 
 pytestmark = pytest.mark.anyio
 
@@ -650,6 +651,45 @@ async def test_a_package_a_service_needs_is_installed_before_the_service_starts(
     assert done == ["installed"] and ran.starts == 2
 
 
+@pytest.mark.parametrize(
+    ("npm", "service_ran"),
+    [
+        ("waits for the service", [True]),
+        ("goes on without the service", [True]),
+        ("replaces a file the service holds", [True, False]),
+        ("runs a wrong migration, and then a right one", [True, False, True]),
+    ],
+)
+async def test_an_install_is_made_beside_the_services_and_again_without_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, npm: str, service_ran: list[bool]
+) -> None:
+    """A `postinstall` that migrates the database, as `wait-on && migrate` or `migrate || true`, needs it to run. A program
+    that runs holds its files on Windows, and an install that replaces one ends with an error."""
+    project, *contracts = _with_a_worker(tmp_path)
+    port = load_project_config(project).app.services[0].port
+    _installs(monkeypatch)
+    install, ran_then = DevServer._install, []
+
+    def beside(self: DevServer) -> None:
+        ran_then.append(port_in_use(port or 0))
+        if npm.startswith("waits") and not ran_then[-1]:
+            raise DevServerError("the install timed out")
+        if npm.startswith("replaces") and ran_then[-1]:
+            raise DevServerError("npm exited with code 1: EBUSY", quick=True)
+        install(self)
+        if npm.startswith("runs") and not (ran_then[-1] and (project / "right.txt").exists()):
+            raise DevServerError("npm exited with code 1: postinstall", quick=True)  # the packages are there by then
+
+    monkeypatch.setattr(DevServer, "_install", beside)
+    turns: list[dict[str, str | None]] = [ADDS_A_PACKAGE]
+    if npm.startswith("runs"):  # the app starts without what failed, so the first turn has to be wrong too
+        turns = [{**ADDS_A_PACKAGE, "greets.txt": "almost"}, {"right.txt": "x", "greets.txt": "new"}]
+    ran = await _run(project, tuple(contracts), turns, rounds=len(turns) - 1)
+
+    assert ran.outcome.terminal == "succeeded", ran.outcome.reason  # the new worker has its new package
+    assert ran_then == service_ran and ran.starts == 1 + len(turns)
+
+
 async def test_an_install_that_failed_is_made_again_by_the_next_attempt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     project, *contracts = _with_a_worker(tmp_path)
     done = _installs(monkeypatch, DevServerError("the install timed out"))  # a time limit is not tried twice
@@ -779,21 +819,16 @@ async def test_ctrl_c_during_a_restart_does_not_wait_for_the_app(tmp_path: Path)
 # -- which app is restarted ------------------------------------------------------------------------------------------
 
 
-class _Process:
-    """A dev server, or the services, that only counts."""
+class _Process(StandInServer):
+    """A dev server, or the services, that only says what was asked of it."""
 
     def __init__(self, log: list[str], name: str, fails: int = 0, quick: bool = True) -> None:
+        super().__init__()
         self.log, self.name, self.fails, self.quick = log, name, fails, quick
         self.on_status: Any = log.append
 
     def install(self) -> None:
         self.log.append(f"install {self.name}")
-
-    def wait_for_another_install(self) -> None:
-        pass
-
-    def install_due(self) -> bool:
-        return False
 
     def start(self) -> None:
         self.log.append(f"start {self.name}")
@@ -899,7 +934,7 @@ def test_every_restart_of_a_run_covers_the_services(tmp_path: Path) -> None:
     for restart in installs:
         log.clear()
         restart()
-        assert log == ["stop app", "stop worker", "install app", "start worker", "restart app"] and not app.needs_install
+        assert log == ["stop app", "install app", "stop worker", "start worker", "restart app"] and not app.needs_install
     restarts: list[Any] = [
         lambda: nodes._restart_after_server_error(app, server_log, 0, _said.append),
         lambda: nodes._restart_before_replay(app, _said.append),
@@ -933,6 +968,34 @@ def test_an_install_after_a_revert_has_the_same_one_retry_and_a_failure_is_not_f
     log.clear()
     app.files_changed = True  # the next turn
     assert nodes._start_app(ctx, []) is None and log == ["stop app", "install app", "restart app"] and not app.needs_install
+
+
+@pytest.mark.parametrize("asked_by", ["an attempt", "a revert", "a server error", "a diagnosis"])
+def test_a_fault_of_contexer_is_not_told_as_an_app_that_did_not_restart(tmp_path: Path, asked_by: str) -> None:
+    """It went to the coding agent as the app's, to repair. A run ends on it, and says that it is Contexer's."""
+    server = StandInServer()
+    server.wait_for_another_install = lambda: server.no_such_method()  # type: ignore[attr-defined, method-assign]
+    app = RunningApp(url="x", kind="dev", server=server, files_changed=True)
+    ctx, said = _ctx(app)
+    ctx.shadow = SimpleNamespace(changed_paths=lambda _a, _b: ["package.json"])
+    log = tmp_path / "server.log"
+    log.write_text("GET /api 500\n", encoding="utf-8")
+    asks: dict[str, Any] = {
+        "an attempt": lambda: nodes._start_app(ctx, []),
+        "a revert": lambda: nodes._restart_if_dependencies_changed(ctx, "a", "b"),
+        "a server error": lambda: nodes._restart_after_server_error(app, log, 0, said.append),
+        "a diagnosis": lambda: nodes._restart_before_replay(app, said.append),
+    }
+    with pytest.raises(AttributeError):
+        asks[asked_by]()
+    assert not [m for m in said if "did not" in m]
+
+    def refused() -> None:
+        raise ValueError("embedded null character")  # what Popen says to a NUL in a value of .env: the project's
+
+    server.wait_for_another_install = refused  # type: ignore[method-assign]
+    asks[asked_by]()
+    assert [m for m in said if "did not restart" in m and "embedded null character" in m]
 
 
 def test_a_start_that_took_all_its_time_is_not_tried_again() -> None:

@@ -79,7 +79,7 @@ class RunningApp:
 
         The services come first because the scripts of an install may wait for one (a ``postinstall`` that migrates the
         database). One that does not start while an install is due may itself run from the packages, as the worker of a
-        fresh clone does: then the install is made first, as :meth:`restart` does.
+        fresh clone does: then :meth:`restart` makes the install first, with nothing running.
         """
         due = False
         if self.server is not None:
@@ -106,10 +106,12 @@ class RunningApp:
         """Start all that Contexer starts again, on the files as they are now, after an install when one is due.
 
         A worker behind the app runs old code as the app's own server does, so one is not restarted without the
-        other. It may run from the app's ``node_modules`` too, and a running process can hold the files an install
-        replaces, so everything is stopped before the install and nothing starts until it is done. An install that
-        fails is made once more when the services run: its scripts may need one. Raises what a start raises, and
-        ``files_changed`` is then set: a service may be back and the app not.
+        other, and it may need the new package too: it starts again after the install. Until then the services run,
+        because a script of the install may need one (a ``postinstall`` that migrates the database). A running
+        process can also hold a file the install replaces. So an install that ends with an error is made once more
+        the other way round: with the services stopped if they ran, and once they run if they did not (a first start
+        that comes here). Raises what a start raises, and ``files_changed`` is then set: a service may be back and
+        the app not.
         """
         self.files_changed = True
         if self.server is not None:
@@ -117,12 +119,16 @@ class RunningApp:
         due = self.server is not None and (self.needs_install or self.server.install_due())
         if self.server is not None and (self.services is not None or due):
             self.server.stop()
-        if self.services is not None:
-            self.services.stop()
+        beside = self.services is not None and self.services.is_alive()
         failed = self._install() if due else None
         if self.services is not None:
-            if self.server is not None and failed is not None and failed.quick:
-                self.server.on_status(f"The install failed ({failed}); it is made again once the services run, in case it needs one of them")
+            again = failed is not None and failed.quick
+            if self.server is not None and again:
+                how = "with the services stopped, in case one holds a file" if beside else "when the services run, in case it needs one of them"
+                self.server.on_status(f"The install failed ({failed}); it is made once more {how}")
+            self.services.stop()
+            if again and beside:
+                failed = self._install(last=True)
             try:
                 self.services.start()
             except ServiceError as exc:
@@ -130,13 +136,11 @@ class RunningApp:
                     raise ServiceStartError(str(exc), exc.log_tail, exc.service, exc.quick) from exc
                 why = f"{failed}. A service does not start without it: {exc}"
                 raise ServiceStartError(why, f"{failed.log_tail}\n{exc.log_tail}", exc.service, failed.quick and exc.quick, FIX_THE_INSTALL) from exc
-            if failed is not None and failed.quick:
-                failed = self._install()
-                if failed is not None:
-                    failed.quick = False  # that was the second try
+            if again and not beside:
+                failed = self._install(last=True)
         return self._start_server(failed)
 
-    def _install(self) -> DevServerError | None:
+    def _install(self, last: bool = False) -> DevServerError | None:
         """Make the install that is due. The error of one that failed is given back, for a start that goes on without it:
         an app may run without what failed (a ``prepare`` script that never works, a package only a build needs)."""
         assert self.server is not None
@@ -145,6 +149,7 @@ class RunningApp:
         except DevServerError as exc:
             if exc.stops:
                 raise
+            exc.quick = exc.quick and not last  # nobody tries a third time
             return exc
         self.needs_install = False
         return None

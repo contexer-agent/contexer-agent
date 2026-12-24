@@ -247,6 +247,10 @@ class Services:
             except Exception:  # one that cannot be ended must not leave the others running
                 continue
 
+    def is_alive(self) -> bool:
+        """Whether one of them runs."""
+        return any(service.is_alive() for service in self.services)
+
     def ensure_running(self) -> None:
         """Start again a service that ended since (its own crash, or a coding turn that ended it)."""
         for service in self.services:

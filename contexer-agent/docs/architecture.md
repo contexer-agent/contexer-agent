@@ -736,13 +736,16 @@ always stopped on exit.
 - The run loop restarts with a reinstall when an attempt (or a revert)
   changes `package.json` or a lockfile (`DEPENDENCY_FILES`). An install is due
   on `RunningApp.needs_install` or `DevServer.install_due`. Every restart of a
-  run is `RunningApp.restart`: all is stopped, the install runs, then the
-  services start, then the dev server. An install that ends with an error is
-  made once more when the services run (#360). The first start is
-  `RunningApp.start`: services, install, dev server, because an install script
-  may wait for a service (a `postinstall` that migrates the database). No code
-  can tell from a command whether a service needs the packages, so one that
-  does not start while an install is due leads to `restart`. A first start
+  run is `RunningApp.restart`: the dev server stops, the install runs while the
+  services still do, since its scripts may need one, then the services stop and
+  start, then the dev server starts. The first start is `RunningApp.start`:
+  services, install, dev server, for the same reason (a `postinstall` that
+  migrates the database). No code can tell from a command whether a service
+  needs the packages, so one that does not start while an install is due leads
+  to `restart`, with nothing running. An install that ends with an error is made
+  once more the other way round: with the services stopped if they ran, because
+  on Windows a running program holds its files, and when they run if they did
+  not (#360). A first start
   installs nothing through a `node_modules` that is a link (`npm ci` empties
   the target).
 - An install that failed does not end a start: the app may run without it, and

@@ -163,14 +163,17 @@ def test_an_install_script_finds_the_service_it_is_for(clone: Path, monkeypatch:
     assert not [m for m in _opened(clone) if "nstall" in m]
 
 
-def test_an_install_during_a_run_finds_the_service_at_its_second_try(clone: Path) -> None:
+@pytest.mark.parametrize("runs", [True, False], ids=["the service runs", "the service ended"])
+def test_an_install_during_a_run_finds_the_service(clone: Path, runs: bool) -> None:
     (clone / "node_modules" / "a").mkdir(parents=True)
     (clone / "postinstall.txt").write_text(f"needs {_with_a_service(clone, 'database')}", encoding="utf-8")
     with open_app(clone) as app:
-        assert _installs(clone) == 0
+        assert _installs(clone) == 0 and app.services is not None
+        if not runs:
+            app.services.stop()
         app.needs_install = True
         app.restart()
-        assert httpx.get(app.url).status_code == 200 and not app.needs_install and _installs(clone) == 2
+        assert httpx.get(app.url).status_code == 200 and not app.needs_install and _installs(clone) == (1 if runs else 2)
 
 
 # -- an install that fails ----------------------------------------------------------------------------------------------

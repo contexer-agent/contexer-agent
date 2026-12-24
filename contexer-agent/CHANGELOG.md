@@ -16,8 +16,10 @@
   changed files. Data a service holds only in memory is gone after it: seed it in `[app] reset` or when the service
   starts. An app at `--url` and a static site are left alone. Every other restart in a run covers the services too;
   before, a worker kept running old code. The first sign-in of a replay on a dev server has the same longer waits as
-  its checks. When `package.json` or a lockfile changed, everything is stopped, the install runs, and then the
-  services and the app start; an install that failed is made again by the next attempt that changed a file.
+  its checks. When `package.json` or a lockfile changed, the app is stopped and the install runs beside the
+  services, since a `postinstall` may need one (a migration of the database); then the services and the app start
+  again. An install that fails at once is made once more with the services stopped too: on Windows a program that
+  runs holds its files. One that failed is made again by the next attempt that changed a file.
   An app that was ready earlier in the run and answers only server errors for 15 seconds after a restart counts as
   running, so the checks say what is wrong with a change that broke its first page. 502, 503 and 504 say that it is
   still starting (Nuxt answers 503 while it builds): it is waited for up to `[app] ready_timeout`, as a first start
@@ -33,7 +35,7 @@
   were started before the app's `node_modules` was installed, so a worker run from there ended the command. When a
   service does not start and an install is due, everything is now stopped, the packages are installed, and the
   services and the app start. The first start keeps its order otherwise, services first: an install script may need
-  one, such as a `postinstall` that migrates the database. In a restart, which installs first, an install that ends
+  one, such as a `postinstall` that migrates the database. An install that was made with nothing running and ends
   with an error is made once more when the services run.
 - **An install that fails no longer ends the command when the app runs without it.** The status line says why it
   failed, and the app is started. Before, the first start failed and the second one worked, because `node_modules`
@@ -50,6 +52,8 @@
 - **No attempt is judged on an app that a failed restart left without an answer.** When a restart before a replay
   timed out, its server was still running, so the next attempt took it for the app if its turn changed no file, and
   every check failed on it. The app is now started again first.
+- **A fault in Contexer while the app starts again ends the run as one.** It was taken for an app that did not
+  start, and the coding agent was asked to repair it.
 - **A repair prompt no longer tells the coding agent to stop your server.** When the port the app or a service needs
   is taken, the error asks you to stop what is running on it. The coding agent was sent the same words. It is now
   told that the program there is not part of its task and must not be stopped.
