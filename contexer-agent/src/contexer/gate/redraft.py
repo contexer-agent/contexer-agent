@@ -225,9 +225,10 @@ async def _flags_once(
     except Exception:  # noqa: BLE001 - no answer is no correction; the first draft stands
         answered = []
     settled = settle(contract.goal, drafts, answered, seen)
-    left = len(notes(contract.goal, settled, seen))
-    if left >= len(asked):
+    # ``settle`` takes only what closes something. The number of flags does not say it: a check that closes one may reveal another (#326).
+    if settled == drafts:
         return _not_kept(contract, preview, said, "the model gave nothing that takes a flag away without weakening a check")
+    left = len(notes(contract.goal, settled, seen))
     checks = {check_id: check for check_id, _d, check in settled}
     known = {c.id for c in contract.criteria}
     criteria = [c.model_copy(update={"check": checks[c.id]}) if c.id in checks else c for c in contract.criteria]

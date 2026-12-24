@@ -1493,7 +1493,10 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   an expectation is taken back under the same id only with the same
   steps, with every expectation that could fail still in it, and with
   fewer flags. A check nothing was said about is never replaced. A new
-  check is taken only when fewer gaps are left with it and it has no
+  check is taken only when it closes a gap (one that only its new
+  names reveal does not count against it, #326; and never more new
+  checks than gaps asked about plus gaps those checks reveal, so an
+  answer cannot grow the draft without end) and it has no
   flag of its own; a gap is closed only by a check that reads an
   element, so one that expects `no_errors` or an address closes
   nothing. `tests/test_coverage_gaps.py` scripts a model that ignores
@@ -1535,6 +1538,63 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   `Cancel`, `Close`, `Dismiss` or `Discard`, where some check types
   into a field and no check types, presses it and expects the typed
   text `hidden` (or counted as none).
+  Four more came from a run where five seeded bugs passed eight checks
+  (#326). *An edit*: the checks name a control that begins `Edit` or
+  `Rename` (not one a check expects gone) and some check types a value,
+  or the goal gives the edit to a user ("can edit", "add, edit and
+  delete", "when editing a note") or puts the control on the page ("an
+  'Edit' button"). "edit" in other words gets nothing: an order to the
+  coding agent, "cannot be edited", an edit form, date or history, a
+  control that is hidden or removed. Asked for: a check that saves another
+  value and expects the new one there and the old one gone; one that
+  opens the edit and reads the saved text as the field's `value`; and,
+  where the goal or a check names a control that cancels, one that types
+  over the text, cancels and expects the old one. A goal that says "edit"
+  and names no control is asked for the first only. *Two items keep
+  their own values*: the goal says `each` or `every` something (not a
+  time, a click or a user), a check types into an item (`within` a
+  listitem, article, row or treeitem), the checks or the page name a
+  second one, and no check gives two of them a text and expects each
+  text inside its own item. "Each result card has a Save button" gives a
+  card no value and gets nothing; a value typed with no `within` is not
+  seen. And *the empty state* no longer needs an opposite pair: for a
+  filter, a control named like what it keeps ("Add note", "With notes
+  only") makes the match. A filter over the data the app starts with is
+  still left alone. A field is not a read-back (`lint.py`), and is
+  read as the opened edit, only when a press that may save lies between the
+  typing and the edit (Enter, or a click on anything but a switch, a
+  cancel, a delete or an edit) and the field is not for searching or sorting. The
+  names are not judged: "Track" may save, and "Edit profile" may be the
+  edit of a bio, and a good check that is flagged is dropped. Known
+  limits: a check that types, presses "Add photo" or "New folder" and
+  opens an edit with nothing saved is not flagged, nor one that saves a
+  note, presses "Edit address" and reads the note; before #326 both
+  were. And a gap can close because a check made its rule unsure: a
+  check that presses "Edit applied" beside "Mark applied" and "Undo
+  applied" ends the pair, as it did before.
+- **A claim of the goal no check can show is named**
+  (#327, `contract/claims.py: unshown_claims`). A live run's "private
+  note" was kept under one `localStorage` key for every user of the
+  browser, and the run ended Succeeded: each check runs as one user. Code
+  reads the goal for words that say who may see something (`private`,
+  `only me`, `only the owner can see`, `nobody else can see`, `hidden from
+  other users`, `my own` where it is seen, listed or kept, `their own` of
+  users, `saved per user`). `private` counts after "is" or "keep it", or
+  before something a user writes or keeps (a note, a list, an order), and
+  not in a private room, lesson or key, a badge or filter, or words a page
+  prints. Not `my` alone, nor `add my own tags`, a name in quotes, or
+  `orders per user` as a number. A claim is shown by a check that signs
+  in, saves something, signs out, signs in under another name and expects
+  it gone, with nothing deleted in between and a text long enough to be
+  that text. The marks of Markdown emphasis are not read. Otherwise that part of the goal, in its own words, is
+  one more line under "Stated in the goal, checked by nothing"
+  (`Contract.unchecked_lines`): at approval, in `contexer contract
+  approve`, the issue comment and the pull request, and by name in the
+  last line of a run that succeeded. It is worked out from the goal and
+  the checks each time and is not in the contract file, so no approval
+  changes. It is not sent back to the drafting model, which has no second
+  account to write the check with. `KINDS` holds one entry for each sort
+  of claim: its words, what check shows it, and why the others do not.
 - **Checks no correct app can pass, and a filter nothing reads, are
   flagged** (#312, `contract/filters.py`). Seen in three live drafts in
   a row; in one the repair loop changed a correct filter until the
@@ -1757,7 +1817,9 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   - the Reviewer agent, when a model is configured: `read_file`, `grep`
     and `list_changed_files`, all read-only. Its notes must name a file
     the diff touches, are capped at 20 notes, and repeat nothing the
-    scan found. Once its calls have carried
+    scan found. It is given the parts of the goal no check covers
+    (`Contract.unchecked_lines` and `unobservable_lines`, quoted as data)
+    and told to read the code for each (#327). Once its calls have carried
     `REVIEWER_HAND_IN_TOKENS` (60,000) its next call offers only
     `submit`, as at its step cap; its prompt, like the Planner's, says
     to ask for the reads it already knows it needs in one reply.
@@ -1777,6 +1839,9 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
       only when `goal_says` is in the goal, in a behaviour the Intent
       agent drafted from it (read from the intent store, which the guard
       puts back after every turn) or in an approved check, word for word.
+      The marks of Markdown emphasis are left out on both sides, as they
+      are in the uncovered parts it is given (#327), and marks alone quote
+      nothing.
       Otherwise it is medium: it asks for behaviour nobody stated. The
       sentence code found is kept on the note (`goal_says`). Until #314
       the behaviours were shown to the Reviewer and not looked in: a
@@ -3925,8 +3990,8 @@ raises is recorded as `error` and the benchmark goes on. Results:
 
 **Reviewer suite** (`bench/reviewer.py`, `contexer bench --suite reviewer
 --agent scan|reviewer`): `bench/reviewer/<case>/` has `before/`, `after/`
-and `case.json`. Twelve cases have one planted issue (its file, the
-categories a note may carry, whether a scan can see it); twelve are clean
+and `case.json`. Thirteen cases have one planted issue (its file, the
+categories a note may carry, whether a scan can see it); thirteen are clean
 changes, some written to look suspicious. A planted issue is **flagged**
 when a note points at its file with a fitting category; the wording is not
 judged. A **false high** is a high-severity note on a clean diff. `scan`

@@ -1412,6 +1412,7 @@ async def review(
     on_command: OnCommand | None = None,
     commands_before: Sequence[CommandRun] = (),
     behaviours: Sequence[str] = (),
+    uncovered: Sequence[str] = (),
 ) -> ReviewResult:
     """Review ``diff`` (the change from the baseline to the project as it is now in ``project_dir``).
 
@@ -1427,6 +1428,8 @@ async def review(
     and fails now is a low note, and asks for no repair (#281).
     ``behaviours`` is what the Intent agent drafted from the goal (``intent/store.py: IntentSpec.behaviours``):
     the Reviewer is shown them, so a sentence it quotes from them counts as one the goal states (#314).
+    ``uncovered`` is each part of the goal no check covers (``Contract.unchecked_lines``, ``unobservable_lines``):
+    the Reviewer reads the code for each (#327).
     """
     result = ReviewResult()
     if not diff.strip():
@@ -1467,7 +1470,7 @@ async def review(
         hand_in_at_tokens=REVIEWER_HAND_IN_TOKENS,
     )
     ran = await run_agent(
-        spec, model, tools, _task(diff, intent, checks, result, sources), run_dir=run_dir, secrets=list(secrets), budget=budget
+        spec, model, tools, _task(diff, intent, checks, result, sources, uncovered), run_dir=run_dir, secrets=list(secrets), budget=budget
     )
     result.status = ran.status
     result.steps, result.tokens_in, result.tokens_out = ran.steps, ran.tokens_in, ran.tokens_out
@@ -1757,12 +1760,17 @@ def _prover_task(notes: Sequence[ReviewNote], project_dir: Path, intent: str, ch
     return "\n".join(parts)
 
 
-def _task(diff: str, intent: str, checks: Sequence[str], found: ReviewResult, sources: Sequence[ContextSource] = ()) -> str:
+def _task(
+    diff: str, intent: str, checks: Sequence[str], found: ReviewResult, sources: Sequence[ContextSource] = (), uncovered: Sequence[str] = ()
+) -> str:
     parts = ["## What the change is for", intent.strip() or "(not stated)", ""]
     if sources:
         parts += [context_section(sources), ""]
     if checks:
         parts += ["## The checks that passed in the browser", *[f"- {line}" for line in checks][:40], ""]
+    if uncovered:
+        # The goal's own words, and a goal can be an issue anyone wrote: quoted as data.
+        parts += ["## What the checks do not cover", untrusted("goal", "\n".join(f"- {line}" for line in uncovered)), ""]
     if found.notes:
         parts += ["## Already found by a program (do not repeat these)"]
         parts += [f"- {_where(n) or 'the project'}: {n.explanation}" for n in found.notes]
@@ -1832,7 +1840,7 @@ def _accepted(
         if len(explanation) > MAX_EXPLANATION_CHARS:
             explanation = explanation[: MAX_EXPLANATION_CHARS - 3].rstrip() + "..."
         severity, lowered = note.severity, ""
-        goal_says = " ".join(note.goal_says.split()) if proofs.quoted_in(note.goal_says, texts) else ""
+        goal_says = " ".join(note.goal_says.split()) if proofs.quoted_in_goal(note.goal_says, texts) else ""
         if note.category == "convention":
             stated, said = stated_line(note.convention, sources)
             if not stated:

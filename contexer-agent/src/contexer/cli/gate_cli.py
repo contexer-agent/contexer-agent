@@ -819,6 +819,8 @@ def contract_approve(
         term.note(console, "warn", f"\\[{escape(criterion)}] {FLAG_LABEL}{escape('; '.join(flags))}")
     for gap in contract_gaps(_load_or_exit(store, contract_id)):
         term.note(console, "warn", f"{FLAG_LABEL}{escape(gap)}")
+    for line in _load_or_exit(store, contract_id).unchecked_lines():  # approving these checks approves leaving this out
+        term.note(console, "warn", f"{UNCHECKED_HEADING} {escape(line)}")
     before = _load_or_exit(store, contract_id)
     if before.approval is None and before.source != "user" and not approved_in_last_commit(store.project_dir, before.id):
         # The first approval of checks Contexer drafted: nothing was built against them yet (#319).

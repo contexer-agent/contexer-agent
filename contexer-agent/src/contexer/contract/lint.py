@@ -64,7 +64,7 @@ from collections.abc import Sequence
 
 from contexer.contract.coverage import about_loading_or_errors, smoke_check
 from contexer.contract.filters import hidden_item_flags
-from contexer.contract.gaps import gap_flags
+from contexer.contract.gaps import gap_flags, opened_after_a_save
 from contexer.contract.models import Contract
 from contexer.verification.checks import Check, Expectation, Locator, Step, count_option, whole_words
 
@@ -432,8 +432,10 @@ def _reads_back(steps: list[Step], expectation: Expectation) -> bool:
     """True when ``expectation`` holds for the very text the last ``fill`` or ``select`` on its target gave."""
     if expectation.kind not in ("value", "text") or expectation.changed is not None:
         return False
-    given = [s.value for s in steps if s.action in ("fill", "select") and s.target == expectation.target]
-    return bool(given) and given[-1] is not None and expectation.compare(given[-1])
+    given = [(at, s.value) for at, s in enumerate(steps) if s.action in ("fill", "select") and s.target == expectation.target]
+    if not given or opened_after_a_save(steps, given[-1][0]):
+        return False  # saved and opened again to edit: the app put the text there, and one that opens empty fails (#326)
+    return given[-1][1] is not None and expectation.compare(given[-1][1])
 
 
 def _undone(steps: list[Step], expectation: Expectation) -> bool:

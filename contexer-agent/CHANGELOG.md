@@ -56,6 +56,24 @@
   earlier version is found by its goal, or by its title when you edited the goal and no run has saved the file since.
   When an earlier version did save it after the edit, nothing in it says which goal it was made for: the goal gets a
   new intent, and the run names the old file so that you can copy your corrections over.
+- **Drafted checks are asked to cover editing, two items' own values, and a filter with no match (#326).** On
+  a goal with "Edit note" and a note on each item, five seeded bugs passed all eight checks. Now a goal or a
+  check that names an edit is asked for a check that replaces the saved value, one that reads the saved value
+  in the opened field, and, where there is a Cancel, one that cancels an edit and expects the old value. A
+  goal that says "each" or "every", where a check types into an item, is asked for two items that keep their
+  own values. A filter is asked for the empty case also when no pair of opposite buttons makes its state. Each
+  goes back to the drafting model once with the others and is a `flag:` line when it stays. A field read after
+  its text was saved and its edit opened is no longer flagged as reading back what the check typed. A check
+  that closes a gap is kept also when a control it names reveals another, in a run and in `contract draft`,
+  and an answer adds no more checks than there were gaps to close.
+- **A goal that says "private" no longer ends as if it were all checked (#327).** A part of the goal that says
+  who may see something (private, only me, my own orders, per user) needs a second user, and every check runs
+  as one. That part is now listed under "Stated in the goal, checked by nothing" at approval, in `contexer
+  contract approve`, the issue comment and the pull request, and is named in the last line of a run that
+  succeeded and in `run.json` (`unchecked`). `contract approve` now also lists the quoted sentences no check
+  expects. The verdict, the exit code and existing approvals are unchanged. The Reviewer is given every part of
+  the goal no check covers and told to read the code for each; its benchmark has a planted and a clean case for it. A note
+  may quote the goal without its Markdown emphasis.
 
 ## 0.11.0 — 2026-12-22
 
