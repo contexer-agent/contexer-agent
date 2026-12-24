@@ -333,7 +333,9 @@ changes with the data ("Current medicines (3)").
 What it reads wrongly: a next list or group whose title is an `<li>`, is a
 table row whose one cell spans nothing, is only the `aria-label` of the list,
 or is plain text in the heading's own block. Code sees one list under one
-heading there. And when the item is on the page no more, another one under the heading that
+heading there. So it does in a grid of two titles and then their two lists
+when the first title is no heading: the first list is read under the second.
+And when the item is on the page no more, another one under the heading that
 mentions it ("Bisoprolol 5 mg, not with Atorvastatin 20 mg", or a message in
 a list, "Atorvastatin 20 mg stopped") is taken for it, as with a plain
 `within`.

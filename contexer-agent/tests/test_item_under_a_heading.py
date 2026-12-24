@@ -143,9 +143,15 @@ H = f"<h2>{NOW}</h2>"
 D = f"<h2>{DAY}</h2>"
 
 
-def grid(*cells: str, columns: str = "1fr 1fr") -> str:
+def grid(*cells: str, columns: str = "1fr 1fr", style: str = "") -> str:
     """Side by side on the screen, one after the other in the page."""
-    return f'<div style="display:grid;grid-template-columns:{columns}">{"".join(cells)}</div>'
+    return f'<div style="display:grid;grid-template-columns:{columns}">{style}{"".join(cells)}</div>'
+
+
+# The lists lie partly under the headings, as when these stick to the top of a page that was scrolled.
+STUCK = "<style>ul { margin-top: -30px }</style>"
+# A list item without a box of its own: its place is that of what is in it.
+NO_BOX = "<style>li { display: contents }</style>"
 
 
 # (the page, the heading a check names, the mark of the item it reads; "" when it may read none)
@@ -169,7 +175,22 @@ PAGES: dict[str, tuple[str, str, str]] = {
     "a heading beside items with their own": (
         grid(H, f"<ul><li><h3>Bisoprolol 5 mg</h3></li><li><h3>{NAME}</h3><b data-testid=mark>here</b></li></ul>", columns="12em 1fr"), NOW, "here",
     ),
+    "a grid, lists partly under the headings, the second": (grid(D, H, f"<ul>{OTHER}</ul>", f"<ul>{HERE}</ul>", style=STUCK), NOW, "here"),
+    "a grid, items without a box, the second list": (grid(D, H, f"<ul>{OTHER}</ul>", f"<ul>{HERE}</ul>", style=NO_BOX), NOW, "here"),
+    "a heading off the page, for a screen reader": (
+        f"<section>{D}<ul>{li('dose')}</ul></section><section><h2 style='position:absolute;top:-9999px'>{NOW}</h2><ul>{HERE}</ul></section>", NOW, "here",
+    ),
+    "beside its list, a heading nobody sees above that": (
+        grid(H, f"<div><ul>{HERE}</ul></div>", columns="12em 1fr") + f"<h2 style='visibility:hidden;position:absolute;top:0;left:14em'>{DAY}</h2>", NOW, "here",
+    ),
+    "a dialog over a page with a heading there": (
+        f"<h2 style='margin-left:14em'>{DAY}</h2><div role=dialog aria-label=Medicines style='position:absolute;top:0;left:0;right:0;background:white'>"
+        + grid(f"<h2 style='margin-top:0'>{NOW}</h2>", f"<ul style='margin-top:4em'>{HERE}</ul>", columns="12em 1fr") + "</div>", NOW, "here",
+    ),
     # Nothing below may be read.
+    "a grid, the first heading a level higher": (grid(D, f"<h3>{NOW}</h3>", f"<ul>{HERE}</ul>", f"<ul>{OTHER}</ul>"), NOW, ""),
+    "a grid, lists partly under the headings": (grid(D, H, f"<ul>{HERE}</ul>", f"<ul>{OTHER}</ul>", style=STUCK), NOW, ""),
+    "a grid, items without a box": (grid(D, H, f"<ul>{HERE}</ul>", f"<ul>{OTHER}</ul>", style=NO_BOX), NOW, ""),
     "a grid, the first list": (grid(D, H, f"<ul>{HERE}</ul>", f"<ul>{OTHER}</ul>"), NOW, ""),
     "a grid, the first list by its own heading": (grid(D, H, f"<ul>{HERE}</ul>", f"<ul>{OTHER}</ul>"), DAY, ""),
     "a grid, the second list not drawn": (grid(D, H, f"<ul>{HERE}</ul>"), NOW, ""),

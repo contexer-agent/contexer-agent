@@ -18,7 +18,8 @@ An item is under the last heading above it, and nothing is guessed when the page
   headings and then their two lists, the last heading before the first list is the second one, and not its title.
 
 What it cannot see: a title that is itself an item (an ``<li>`` that says "Stopped", a table row whose one cell spans
-nothing), that is only an ``aria-label`` of the list, or that is plain text in the heading's own block.
+nothing), that is only an ``aria-label`` of the list, or that is plain text in the heading's own block. Nor, in a grid
+of two titles and then their two lists, a first title that is no heading: the first list is read under the second.
 
 Written as XPath, so the answer is read from the page again each time the item is looked for. An index or a node kept
 from before would be another row after a re-sort. What is in sight is asked by the runner.
@@ -56,21 +57,25 @@ _TITLE_ROW = "(preceding-sibling::tr | ../preceding-sibling::*[self::tbody or se
 
 
 # Called on what a locator of one item finds, with the XPath of the heading it was given to. An item that is gone by then
-# is none, and is looked for again as any other. True when that heading is not above the item on the
-# screen, nor in line with it, and another one is: of the same level or a lower one, no further up than ours, and not a
-# heading inside another item. A heading beside its list has none like that above the list.
+# is none, and is looked for again as any other. True when that heading is not in line with the item on the screen, above
+# it or below, and another one is: above the item or in the same row as ours (a list can lie partly under a heading that
+# sticks to the top), and no further up than ours. A heading beside its list has none like that above the list. One inside
+# this item or another, hidden, or on the page behind the item's dialog is not asked. An item without a box is where its content is.
 OTHER_ABOVE = f"""(found, ours) => found.some((item) => {{
   const title = document.evaluate(ours, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue;
   if (!title) return false;
-  const box = item.getBoundingClientRect(), own = title.getBoundingClientRect();
+  const content = document.createRange();
+  content.selectNodeContents(item);
+  const box = (getComputedStyle(item).display === "contents" ? content : item).getBoundingClientRect();
+  const own = title.getBoundingClientRect();
   const inLine = (rect) => rect.width > 0 && rect.height > 0 && rect.left < box.right - 1 && rect.right > box.left + 1;
   if (inLine(own)) return false;
-  const level = (el) => Number(el.getAttribute("role") === "heading" ? el.getAttribute("aria-level") : el.nodeName.slice(1)) || 2;
   const items = "li, tr, article, {', '.join(f'[role={role}]' for role in ITEM_ROLES)}";
-  return [...document.querySelectorAll("h1, h2, h3, h4, h5, h6, [role=heading]")].some((other) => {{
+  const dialog = item.closest("dialog, [role=dialog], [role=alertdialog]") || document;
+  return [...dialog.querySelectorAll("h1, h2, h3, h4, h5, h6, [role=heading]")].some((other) => {{
     const rect = other.getBoundingClientRect(), holder = other.closest(items);
-    return other !== title && inLine(rect) && rect.bottom <= box.top + 1 && rect.bottom > own.top + 1
-      && level(other) >= level(title) && (!holder || holder.contains(item));
+    return other !== title && inLine(rect) && rect.bottom > own.top + 1 && (rect.bottom <= box.top + 1 || rect.top < own.bottom - 1)
+      && getComputedStyle(other).visibility === "visible" && (!holder || (holder !== item && holder.contains(item)));
   }});
 }})"""
 
