@@ -9,7 +9,7 @@ Group: Records (`docs/decisions/0004-where-code-lives.md`).
 | --- | --- |
 | `shadow.py` | `ShadowRepo`: snapshots in a private git repository at `.contexer/shadow.git`; `left_out`, `ignored_by_git`, `cut_diff` |
 | `lock.py` | `run_lock`, `RunLocked`: one run at a time in a project |
-| `outside.py` | `fingerprint`, `changed`, `outside_line`: what the app loads that no snapshot holds, around each turn |
+| `outside.py` | `fingerprint`, `changed`, `is_database`, `outside_line`: what the app loads that no snapshot holds, around each turn |
 | `kept.py` | `KeptSecrets`: the secret files' bytes from before a run, in the per-user folder; `keep`, `put`, `compare`, `versions`, `every_copy` |
 
 ## Inputs

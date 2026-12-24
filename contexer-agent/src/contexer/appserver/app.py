@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 from contexer.addresses import without_credentials
 from contexer.appserver.detect import StartPlanError, plan_start
 from contexer.appserver.devserver import DevServer, DevServerError
-from contexer.appserver.services import ServiceError, Services, running_services
+from contexer.appserver.services import ServiceError, Services, StartedServices, running_services
 from contexer.browser.tools import sign_in_secrets
 from contexer.config.project import AppSettings, ProjectConfigError, load_project_config
 from contexer.workflow.app_server import StaticAppServer
@@ -56,6 +56,13 @@ class RunningApp:
     # A dependency file changed and what it asks for is not installed yet. The run sets it; only an install that
     # worked clears it, so one that failed is made again by the next attempt, whatever its turn changed.
     needs_install: bool = False
+    # Why the last restart did not work; '' when it did, or when there was none.
+    problem: str = ""
+
+    @property
+    def kept_services(self) -> list[str]:
+        """The services that outlived their command and run as they were before the last restart, by name."""
+        return self.services.kept() if self.services is not None else []
 
     @property
     def restartable(self) -> bool:
@@ -73,6 +80,15 @@ class RunningApp:
         ``files_changed`` is then set: a service may be back and the app not.
         """
         self.files_changed = True
+        try:
+            self._start_again()
+        except (AppStartError, DevServerError) as exc:
+            self.problem = str(exc)
+            raise
+        self.files_changed, self.problem = False, ""
+        return self.url
+
+    def _start_again(self) -> None:
         if self.server is not None and (self.services is not None or self.needs_install):
             self.server.stop()
         if self.server is not None and self.needs_install:
@@ -95,8 +111,6 @@ class RunningApp:
                 raise ServiceStartError(str(exc), exc.log_tail, exc.service, exc.quick) from exc
         if self.server is not None:
             self.url = self.server.restart()
-        self.files_changed = False
-        return self.url
 
     @property
     def shown_url(self) -> str:
@@ -128,11 +142,13 @@ def open_app(
     settings: AppSettings | None = None,
     log_path: Path | None = None,
     on_status: Callable[[str], None] | None = None,
+    started: StartedServices | None = None,
 ) -> Iterator[RunningApp]:
     """Yield a running app; anything Contexer started is stopped on exit.
 
     Resolution order: an explicit ``url`` (the caller runs the app), a static
-    site (served by Contexer), then the project's dev server.
+    site (served by Contexer), then the project's dev server. ``started``: for
+    a caller that may open the app again (``services.py: StartedServices``).
     """
     project = Path(project_dir).resolve()
     context = repo_context or RepositoryInspector().inspect(project)
@@ -167,6 +183,7 @@ def open_app(
                         log_dir=log_path.parent if log_path is not None else None,
                         on_status=on_status,
                         secrets=_sign_in_secrets(project),
+                        started=started,
                     )
                 )
             except ServiceError as exc:

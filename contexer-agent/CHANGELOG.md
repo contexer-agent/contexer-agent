@@ -147,27 +147,39 @@
   `package.json` above the app, or `packages` in a `pnpm-workspace.yaml`, lists its folder, the lockfile or
   `packageManager` there names the package manager, and the app is no longer installed and started with npm. A
   lockfile above a folder that no workspace lists changes nothing. `init` says that a workspace's install can change
-  files above the project folder.
+  files above the project folder. A CI job you wrote by hand for such an app now needs pnpm or yarn on the runner:
+  add `corepack enable` after `actions/setup-node`, or run `contexer init --ci` again.
 - **A failed `count` names what it counted (#321).** `item 1 of 1 has 2: strong "pin-state Alice", span "Pinned"
   (...)`, and `2 matching: ...` without a `within`: up to ten elements, then how many more. Before it gave a number.
   Text of a script or a style is not shown, and a tag's name is masked, then cut to 30 characters.
 
 ### Fixed
 
-- The merge gate and the issue workflow keep the browser they cache apart by processor. An Intel Mac was handed
-  the browser saved by an Apple silicon one (and the other way round), and no check could run.
+- **A restore no longer takes rows out of a local SQLite database.** Snapshots left out `*.db`, `*.sqlite` and
+  `*.sqlite3`, but not the `-wal` file SQLite keeps beside one, which holds the newest rows. In a project whose
+  `.gitignore` does not name it, `contexer restore` and the revert at the end of a run put the older file back: the
+  rows written since were gone (350 became 50 in a test) and the restore said that it had worked. On Windows, with
+  the app running, the restore failed. The `-wal`, `-shm` and `-journal` files are left out now, and one that a
+  snapshot of an earlier version holds without its database is not put back.
+- The merge gate and the issue workflow keep the browser they cache apart by processor, so a runner is not handed
+  one saved on a machine with another processor (ARM or x64), with which no check can run.
 - **The contract of a run that was stopped is no longer an earlier promise (#319).** `contexer run --yes` approves
   the checks before the coding agent starts, so a stopped run leaves an approved contract for something nobody
   built. The next run replayed it, reported it as "already failing before this change" and told the coding agent it
   "must keep working". The first approval of a contract, in a run or, for one Contexer drafted, with
   `contexer contract approve`, now leaves a note in `~/.contexer/unproven/`, and the note goes when every check of
-  the contract passes, in a run, `contexer verify` or `contexer replay`. Until then other runs leave the contract out
-  and say so once, with how to build it or drop it. A run of the same goal uses it with `--yes`; at a terminal it
+  the contract passes, in a run, `contexer verify` or `contexer replay`. Until then other runs replay the contract
+  before their first turn. The checks that pass there are guarded like any earlier check, since the app may have the
+  behaviour already. The others are not counted, not repaired and said once, with the reason and how to build the
+  contract or drop it. When that first replay cannot run, the run names the contract, and a check of it that fails is
+  listed as not judged. A run of the same goal uses it with `--yes`; at a terminal it
   shows the checks and asks, and a yes to checks that only `--yes` had approved approves them in your name. When the
   goal's intent changed since, the checks are drafted again, and approving them removes the old contract and says so.
   A contract the last commit holds approved is never removed: it is named, with the command that drops it.
   `contexer contract approve` removes nothing and names it too. Notes are of one machine and one project folder. A run that does not succeed says that
-  its approved contract is still in the project (`contract_left` in the last `--json` event). The merge gate still
+  its approved contract is still in the project (`contract_left` in the last `--json` event). An intent file that
+  cannot be read (it is not UTF-8, say) does not stop an approval, and a run, `contexer test` or an issue's draft that
+  needs it stops before a model is called and names the file. The merge gate still
   replays every approved contract, and one with no note (written by hand, or from an earlier version) counts as an
   earlier one, as before.
 - **Two goals that begin with the same words no longer share one intent (#328).** The id of an intent is the first
@@ -184,7 +196,8 @@
   in the opened field, and, where there is a Cancel, one that cancels an edit and expects the old value. A
   goal that says "each" or "every", where a check types into an item, is asked for two items that keep their
   own values. A filter is asked for the empty case also when no pair of opposite buttons makes its state. Each
-  goes back to the drafting model once with the others and is a `flag:` line when it stays. A field read after
+  goes back to the drafting model once with the others and is a `flag:` line when it stays. A goal that takes
+  editing away ("remove the ability to edit tasks", "make tasks read-only") is not asked for any of them. A field read after
   its text was saved and its edit opened is no longer flagged as reading back what the check typed. A check
   that closes a gap is kept also when a control it names reveals another, in a run and in `contract draft`,
   and an answer adds no more checks than there were gaps to close.
@@ -250,7 +263,11 @@
   a question. A restart that fails at once (a process that ended, a port still held) is tried once more; then it is
   the attempt's result, as for an app that does not start. It costs one start of the app for each attempt that
   changed files. Data a service holds only in memory is gone after it: seed it in `[app] reset` or when the service
-  starts. An app at `--url` and a static site are left alone. Every other restart in a run covers the services too;
+  starts. A service can outlive its command: ending `docker compose up db` leaves the container on its port. When a
+  service that was ready earlier in the run is found there at a restart, the run goes on with it, says so once, and
+  the result says that it may run code from before the change; the end of the run names what still runs and its port.
+  Contexer ends no program by its port, and at the first start a port that is taken is refused as before.
+  An app at `--url` and a static site are left alone. Every other restart in a run covers the services too;
   before, a worker kept running old code. The first sign-in of a replay on a dev server has the same longer waits as
   its checks. When `package.json` or a lockfile changed, the app is stopped and the install runs beside the
   services, since a `postinstall` may need one (a migration of the database); then the services and the app start
@@ -259,18 +276,25 @@
   An app that was ready earlier in the run and answers only server errors for 15 seconds after a restart counts as
   running, so the checks say what is wrong with a change that broke its first page. 502, 503 and 504 say that it is
   still starting (Nuxt answers 503 while it builds): it is waited for up to `[app] ready_timeout`, as a first start
-  is. **One limit:** the app gets the values Contexer read from `.env` when it started. A name added to `.env` during
+  is. An app that does not listen on the port it was given is looked for where the first start found it, so only
+  that first start tries the given port alone for 30 seconds.
+  **One limit:** the app gets the values Contexer read from `.env` when it started. A name added to `.env` during
   a run reaches the app; a changed value of a name that was there already does not, in an app where a set variable
   wins over the file (dotenv, Vite, Next.js). Start the run again after such a change.
 - **No attempt is judged on an app that a failed restart left without an answer.** When a restart before a replay
   timed out, its server was still running, so the next attempt took it for the app if its turn changed no file, and
   every check failed on it. The app is now started again first.
-- **A repair prompt no longer tells the coding agent to stop your server.** When the port the app or a service needs
-  is taken, the error asks you to stop what is running on it. The coding agent was sent the same words. It is now
-  told that the program there is not part of its task and must not be stopped.
-- **A fix made only in `.env`, a local database or `node_modules` is not called flaky.** The check failed, the next
-  turn changed no file a snapshot holds, and the check passed: that was reported as "flaky, not fixed", and failed
-  the run under `flaky = "fail"`. Each attempt in `run.json` now lists such changes in `outside_changes`.
+- **A port that is taken ends the run instead of buying repair turns.** When the port the app or a service needs is
+  taken, the error asks you to stop what is running on it. The coding agent was sent the same words, once for each
+  turn left, and then the change was put back. No change of the code frees a port, so the run now ends as "needs
+  human" with that reason: before the first turn when it is known by then, else after the attempt that met it, whose
+  files stay in place. `contexer verify --contract ID` checks them once the port is free. That includes an app whose
+  own command leaves it running, such as `docker compose up web`: checks on it would prove the old code.
+- **A fix made only in `.env` or `node_modules` is not called flaky.** The check failed, the next turn changed no
+  file a snapshot holds, and the check passed: that was reported as "flaky, not fixed", and failed the run under
+  `flaky = "fail"`. Each attempt in `run.json` now lists such changes in `outside_changes`. A local database that
+  changed is not taken for a fix, since the running app writes it by itself: the check is named flaky as before, and
+  the reason now names the database, so that you can tell a migration from chance.
 - **Ctrl+C while a run waits for the app or a service to start ends that wait.** Before, the run stopped only when
   the wait was over, which can take all of `ready_timeout`. An install that is running is still waited for. A
   further press says that the run is still stopping, and no longer that it is putting the project back already.

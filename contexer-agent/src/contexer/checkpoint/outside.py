@@ -41,6 +41,12 @@ def loadable(name: str) -> bool:
     return low.startswith((".env", ".dev.vars")) or low.endswith(_DATABASES)
 
 
+def is_database(path: str) -> bool:
+    """Whether ``path``, as a fingerprint names it, is a local database: the one kind the running app writes by itself."""
+    folder, _, name = path.lower().rpartition("/")
+    return "node_modules" not in folder.split("/") and not name.startswith((".env", ".dev.vars")) and name.endswith(_DATABASES)
+
+
 def secret_files(project: str | Path) -> dict[str, str]:
     """The part of :func:`fingerprint` that is about files that hold secrets, for the stop hook: a snapshot's id
     does not change when one of them does."""

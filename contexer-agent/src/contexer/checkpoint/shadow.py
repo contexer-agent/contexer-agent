@@ -54,6 +54,12 @@ TOOL_LEFTOVERS = (
 )
 # Not here: .opencode/. `contexer init --agent opencode` writes .opencode/plugins/contexer.js, which is the project's to commit.
 
+# A local database, and the files SQLite keeps beside it. A `-wal` holds rows that are not in the main file yet, so
+# it is as private as the database, and an older one put back beside a newer database takes rows out of it.
+DATABASES = (".db", ".sqlite", ".sqlite3")
+_LOCAL_DATA = tuple(f"*{ending}{beside}" for ending in DATABASES for beside in ("", "-wal", "-shm", "-journal"))
+_LOG = re.compile(rf"(?:{'|'.join(map(re.escape, DATABASES))})(-wal|-shm|-journal)$", re.IGNORECASE)
+
 # Heavy or generated directories that should never be snapshotted, even in a
 # project with no .gitignore of its own.
 DEFAULT_EXCLUDES = (
@@ -75,9 +81,7 @@ DEFAULT_EXCLUDES = (
     # and they must never reach a diff, a prompt or a pull request.
     *SECRET_FILES,
     *_TEMPLATES,
-    "*.db",
-    "*.sqlite",
-    "*.sqlite3",
+    *_LOCAL_DATA,
     *(f"{folder}/" for folder in TOOL_LEFTOVERS),
 )
 # Paths git ignored at some snapshot of this project. Once here, a path stays out of every later snapshot.
@@ -189,10 +193,25 @@ class ShadowRepo:
     def restore(self, commit: str) -> None:
         """Make the work tree match ``commit`` (ignored files and secret files are left alone)."""
         self._ensure()
+        wanted = self._without_lone_logs(self._without_secrets(commit))  # no secret file passes through the index
         # Index the current state first so files created since the snapshot
         # are known to git and get removed by the reset.
         self._stage()
-        self._git("read-tree", "-u", "--reset", self._without_secrets(commit))
+        self._git("read-tree", "-u", "--reset", wanted)
+
+    def _without_lone_logs(self, commit: str) -> str:
+        """``commit``, or its tree without each log of a database that ``commit`` does not hold.
+
+        Versions up to 0.11.0 recorded such logs. An older one, put back beside the database as it is now, takes
+        out the rows written since. A database the project keeps in git goes back together with its log.
+        """
+        held = set(self._git("ls-tree", "-r", "-z", "--name-only", commit).split("\0"))
+        lone = [name for name in held if (log := _LOG.search(name)) and name[: log.start(1)] not in held]
+        if not lone:
+            return commit
+        self._git("read-tree", commit)  # the index alone; `_stage` puts the files of today into it again
+        self._git("rm", "--cached", "--force", "--quiet", "--", *(f":(literal){name}" for name in sorted(lone)))
+        return self._git("write-tree").strip()
 
     def resolve(self, ref: str) -> str | None:
         """The commit a snapshot ref (``<run>/<n>``) points to, if it exists."""
@@ -449,8 +468,8 @@ class ShadowRepo:
         """Give a snapshot repository that an earlier version made the list of today (``DEFAULT_EXCLUDES``).
 
         The list is written when the repository is made, and the project a leak was found in already had one.
-        What an earlier run recorded in a folder that is now left out is forgotten, not deleted: the files
-        stay on disk, and no later diff or revert sees them.
+        What an earlier run recorded in a folder that is now left out, or beside a database, is forgotten, not
+        deleted: the files stay on disk, and no later diff or revert sees them.
         """
         exclude = self.git_dir / "info" / "exclude"
         try:
@@ -461,7 +480,7 @@ class ShadowRepo:
             return
         exclude.parent.mkdir(parents=True, exist_ok=True)
         exclude.write_text("\n".join([*DEFAULT_EXCLUDES, *sorted(known)]) + "\n", encoding="utf-8")
-        inside = [f":(glob)**/{folder}/**" for folder in TOOL_LEFTOVERS]
+        inside = [*(f":(glob)**/{folder}/**" for folder in TOOL_LEFTOVERS), *(f":(glob)**/{name}" for name in _LOCAL_DATA)]
         self._git("rm", "--cached", "-r", "--force", "--quiet", "--ignore-unmatch", "--", *inside)
 
     def _seal(self) -> None:

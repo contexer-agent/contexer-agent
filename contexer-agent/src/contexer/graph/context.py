@@ -21,6 +21,7 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from contexer.addresses import credential_values
 from contexer.agents.base import CodingAgentAdapter
 from contexer.appserver import RunningApp
+from contexer.appserver.services import StartedServices
 from contexer.browser.tools import sign_in_secrets
 from contexer.checkpoint import ShadowRepo
 from contexer.checkpoint.kept import KeptSecrets
@@ -133,7 +134,11 @@ class RunContext:
     announced: str = ""
     guard: ContractGuard | None = None
     contract: Contract | None = None
+    # The earlier contracts, which this run must not break.
     others: list[Contract] = field(default_factory=list)
+    # Approved ones that never passed (contract/unproven.py), while nothing says what of them works: until the
+    # replay before the first turn, and for the whole run when that could not run (facts.py: take_up).
+    unbuilt: list[Contract] = field(default_factory=list)
     stack: ExitStack = field(default_factory=ExitStack)
     app: RunningApp | None = None
     # Why the app did not start when that was last tried; '' when it started, or when nothing was tried yet.
@@ -142,6 +147,8 @@ class RunContext:
     service_error: str = ""
     # The copy of the project's secret files from before the first turn (graph/kept_secrets.py).
     kept: KeptSecrets | None = None
+    # The services this run had ready so far: what one left on its port is the run's own when it is found again.
+    services_started: StartedServices = field(default_factory=StartedServices)
     outcome: RunOutcome | None = None
     # The state as the last finished node left it; what a stopped run is reported from.
     mirror: dict[str, Any] = field(default_factory=dict)
@@ -349,6 +356,8 @@ class RunContext:
     def close_app(self) -> None:
         self.stack.close()
         self.app = None
+        for line in self.services_started.left_running():
+            self.event("app", line)
 
 
 def guard_digest(guard: ContractGuard) -> dict[str, str]:

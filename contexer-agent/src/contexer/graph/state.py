@@ -39,6 +39,8 @@ class LoopState(_Always, total=False):
 
     # -- what done means ------------------------------------------------------------------
     other_ids: list[str]
+    # The approved contracts that had never passed when the run began (#319). Absent in an older checkpoint.
+    unproven_ids: list[str]
     # The content hash the person approved. "" until they have.
     approved_hash: str
     # sha256 of every file that says what done means, as Contexer last wrote or accepted them.
@@ -67,6 +69,7 @@ class LoopState(_Always, total=False):
     # The replay of the other approved contracts on the project as it was found: whether it ran, and the
     # checks ("contract/check") that passed and that failed then. Absent until it was taken; taken once.
     # A check that passed here and fails after an attempt is a regression; one that failed here is stale.
+    # "never_passed" holds the ones that did not pass of a contract that never did: no promise, so not stale.
     baseline: dict[str, Any]
     # The project's own commands (test, lint, typecheck) as they ended on the project as it was found (#281).
     # Absent until they were run; run once, and [] when the review is off or the project has none. One that

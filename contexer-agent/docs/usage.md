@@ -757,7 +757,11 @@ log shows a server error since the checks began. If one passes, every check
 is replayed once more in order: one that passes there too is flaky and asks
 for no repair, and one that fails by itself, or again with the others, is a
 failure as before. And a check that failed in one attempt and passes in the
-next, after a coding turn that changed no file, is flaky, not fixed.
+next, after a coding turn that changed no file, is flaky, not fixed. A turn
+that changed `.env` or `node_modules` did change what the app runs, so that is
+a fix. A local database is not a sign of one, since the app writes it by
+itself: the check is flaky, and the reason names the database, in case the
+turn ran a migration.
 
 Each attempt is proven on an app that was started on its files. When files
 changed since the app started, `contexer run` says "Restarting the app on
@@ -767,7 +771,9 @@ to an earlier attempt, a change to `.env`, `node_modules` or a local
 database, and the time the run waited for your answer to a question. A
 restart that fails at once (the process ended, the port is still held) is
 tried once more; if that fails too, or the app does not answer within
-`[app] ready_timeout`, the attempt ends as "App did not start". An app that
+`[app] ready_timeout`, the attempt ends as "App did not start". When the
+reason is a port that is taken, the run ends there as "needs human" and leaves
+the files in place, since no coding turn can free a port. An app that
 answered before and gives only server errors for 15 seconds after a restart
 counts as running, so that the checks say what is wrong. 502, 503 and 504 mean
 that it is still starting, and it is waited for. An app at `--url` is yours to
@@ -788,6 +794,15 @@ failed is made again by the next attempt.
 The `[[app.services]]` are restarted with it. Data that a service holds only
 in memory is lost each time, so put it back in `[app] reset`, or have the
 service load it when it starts.
+
+Some commands leave their service running when they are stopped:
+`docker compose up db` ends, and the container keeps the port. The run then
+goes on with that container, says so, and the result says that it may run code
+from before the change. For a database that is what you want. For a worker
+that runs your code it is not: start it with a command that ends what it
+started. When the run is over it names what still runs and on which port.
+Stop it before the next run (`docker compose stop db`), which is refused a
+port that is taken when it starts.
 
 The review treats the project's own commands the same way: a command such as
 `npm run test` that fails once and passes when it is run again is called
