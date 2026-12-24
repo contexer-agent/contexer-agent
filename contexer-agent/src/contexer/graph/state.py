@@ -118,13 +118,16 @@ class LoopState(_Always, total=False):
     # Checks a rule doubted, by their steps alone (doubt.py): "contract/check" -> the fact and the attempt it
     # was first seen in. No coding turn is spent on one; the end of the run says each.
     doubted: dict[str, dict[str, Any]]
-    # The attempt whose failing checks passed when they were replayed after the Diagnoser found no cause in
-    # the code: `diagnose` leads back to `score` for it, and no coding turn is spent. None or absent otherwise.
-    replay_passed: int | None
-    # The latest attempt's replay of the goal's checks that failed while the app's server failed or stalled (#353):
-    # the attempt ("n") and what came of it, as a sentence for the repair prompt ("said"). An attempt gets one such
-    # replay: with this set, the Diagnoser's `not_in_code` starts none. None: there was no server trouble.
-    server_replay: dict[str, Any] | None
+    # The attempt whose failing checks passed, or failed for another reason, when they were replayed because the
+    # Diagnoser found no cause in the code: `diagnose` leads back to `score` for it. None or absent otherwise.
+    score_again: int | None
+    # What stood before attempt "n" was scored first ("best", "best_score", "stalled", "last_signatures"), so that
+    # scoring it again counts nothing twice.
+    before_score: dict[str, Any]
+    # The failing checks of attempt "n" that were replayed before a repair (graph/replays.py, #353): "checks", which
+    # an attempt does once each; "said", what came of it, for the repair prompt; and "again", the signatures of the
+    # failures such a replay ended with. A check that fails as one of them in a later attempt is not replayed for it.
+    replayed: dict[str, Any] | None
     # How often the checks the app stopped were replayed once more before the run ended on them (nodes.py:
     # NOT_CHECKED_REPLAYS). Absent: never.
     not_checked_replays: int

@@ -488,7 +488,7 @@ before and after at 120 characters each.
   the repair prompt and in Triage's findings (`controller/prompts.py:
   not_checked_note`), in Contexer's words and never the page's. When it is
   all that keeps an attempt from a pass, `score` first replays those checks
-  once more on that attempt's files (`graph/nodes.py: _replay_not_checked`,
+  once more on that attempt's files (`graph/replays.py: _replay_not_checked`,
   `NOT_CHECKED_REPLAYS` 1 a run), after the app's `Retry-After` when it gave
   one that `[checks] rate_limit_wait` allows (the whole wait or none). The verdicts of that replay
   replace the old ones and the gate decides again: a pass there is a check
@@ -538,7 +538,7 @@ before and after at 120 characters each.
   made and why, in `summary()`, `failure_report()`, the repair prompt
   (`controller/prompts.py: _bundle`) and the draft preview. The screenshot
   and trace are the first replay's: later replays write the same file names,
-  so `set_evidence_aside` moves them away first and `put_evidence_back` restores them. When
+  so `_set_aside` moves them away first and `_put_back` restores them. When
   the stop was a 429 the next check is held as after any limited check.
 - Two replays that fail for different reasons (#353, `CheckRunner._replay`). On a real app the first
   replay failed an expectation with every request answered; in the second the dev server stalled for
@@ -1386,8 +1386,8 @@ Before the first turn, `approve` leads to `plan` and `plan` to `baseline`,
 once: while the earlier contracts have not been replayed, or the project's
 own commands have not been run (`baseline_commands` is not in the state).
 After that `plan` leads to `coder_turn`. Checks approved again after work began go from `approve` straight to
-`coder_turn`. `diagnose` leads to `score` and not to `coder_turn` when the failing checks
-passed on the replay it makes for a cause that is not in the code, or could only not be checked (`replay_passed`
+`coder_turn`. `diagnose` leads to `score` and not to `coder_turn` when a failing check
+passed, or failed for another reason, on the replay it makes for a cause that is not in the code (`score_again`
 in the state).
 
 | Node | Does | Asks a model |
@@ -2925,41 +2925,60 @@ flowchart LR
   checks do: that page is compiled then too. A flaky check stays flaky: no failure is a
   reason for this restart. The cost is one start of the app for each attempt that changed
   files.
-  **A server that failed while a check ran** (`graph/nodes.py: _replay_after_server_trouble`,
-  #353). In the `test` node, before anything is scored and before any model reads the
-  failure, the goal's own checks that failed with `server_trouble` are replayed once.
-  The app is restarted first although it may be new for the attempt: a 5xx, a request
-  with no answer or a dropped connection says the process may be what is broken. It is
-  not restarted when every line of trouble is a late answer (`network.py: answered_late`:
-  a new process is cold and as late), when the earlier checks' replay just restarted it,
-  or when Contexer did not start it. It is the restart that changed files get
-  (`_restart`): tried once more when it failed at once, and an app that answers 502, 503
-  or 504 after it is still starting and is waited for. One that fails replays nothing and
-  leaves the evidence there was. `_replay_again` then puts what the browser saw last into the
-  attempt's result, before the score, the signatures, Triage, the Diagnoser and the
-  prompt read it, with the server log from after the restart. `_later_failure` keeps the
-  old failure only when it got further, and a replay the app limited replaces nothing.
-  A check that passes is not passed yet: when nothing else fails every check is replayed
-  in order, and only one that passes there too counts, as flaky. When another check
-  fails, a turn is due anyway: the check stays failed and says it passed alone. Another
-  check that fails in the replay of them all is a failure of the attempt. State
-  `server_replay` holds the attempt and the sentence for the prompt; with it set the
-  Diagnoser's `not_in_code` starts no second replay.
-  **A cause that is not in the code** (`graph/nodes.py: _replay_after_restart`). One
+  **Failing checks are replayed before a repair** (`graph/replays.py`). Twice on real apps a
+  check failed on the dev server and not on the code: one of an earlier contract, on a 500,
+  which passed after a coding turn that changed nothing (REL-20), and one of the goal, while
+  the server stalled for 20.9 s, whose repair was a retry of every request (#353). So the
+  `test` node replays once, before anything is scored and before any model reads a failure
+  (`_replay_before_repair`): the earlier checks that failed, and the goal's own that failed
+  with `server_trouble`. A check of the goal that failed with every request answered is not
+  replayed: a repair is for it.
+  One restart is decided for all of them. It is made when the app's server answered 5xx, did
+  not answer or dropped a connection (`CheckResult.server_failed`), or when an earlier check
+  failed and the server's log has an error since the checks began, although the app may be
+  new for the attempt: the process may be what is broken. A server whose answers were only
+  late (`network.py: answered_late`) is not restarted, since a new process is cold and as
+  late, and neither is an app Contexer did not start. It is the restart that changed files
+  get (`_restart`): tried once more when it failed at once, and an app that answers 502, 503
+  or 504 after it is still starting and is waited for. After one that fails nothing is
+  replayed on what is left (`_app_answers`), here or for a check that could not be checked:
+  the evidence there was stands, and the next replay restarts first.
+  Then each check is replayed alone, with no second try, and what the browser saw last takes
+  the place of the old evidence in the attempt's result, its rows and what sums them up
+  (`verifier.py: put_verdicts`). So the score, the signatures, Triage, the Diagnoser, the
+  prompt and `result.json` hold that, with the server log from after the restart.
+  `_later_failure` keeps the old failure only when it got further, and a replay the app
+  limited replaces nothing. A check that passes alone is not passed yet. Every check is
+  replayed in order, for an earlier check always and for one of the goal when nothing else
+  fails (a turn is due anyway otherwise); only one that passes there too counts, as flaky,
+  and says "failed twice, then passed after a restart of the app". Another check that fails
+  in that replay is a failure of the attempt.
+  A pass counts only when the check's data was put back before it (`_data_put_back`): by
+  `[app] reset`, by the check's own `data`, or because the app is a static site alone. A list
+  page that answers 500 while nothing is stored passes once a later check has stored a row,
+  alone and with the others, and the crash is in the code. Without the reset such a check
+  stays failed, says "passed when replayed on the data the other checks left", and goes to a
+  repair with its 500 and its log.
+  State `replayed` holds the checks this attempt replayed, the sentence for the prompt, and
+  the signatures of the failures that such a replay ended with. A check is replayed once in
+  an attempt, and not at all when it fails as it did on the replay in the attempt before: an
+  app that really answers 500 pays for one restart and one replay in a run. Each replay
+  writes in a folder of its own, `attempt-N/replay-K/`, so the screenshot of a failure that
+  stands is not written over.
+  **A cause that is not in the code** (`graph/replays.py: _replay_without_a_cause`). One
   real diagnosis read the route, the query and the page, found nothing wrong, and was
   right: the dev server had answered 500. The run printed that as a likely cause and
   paid for a coding turn that changed no file. On `not_in_code` the `diagnose` node
-  replays the failing checks once, alone and then with every check in order, with no
-  second try (`_replay_again`, as above). The app is restarted first only when it is
-  older than the attempt (`RunContext.app_is_new`): one that was started for it and
-  answered every request would show the same again (#353). When each passes both times
-  and the gate, deciding again, says pass, the verdicts are kept as flaky, the node leads
-  back to `score`, and no coding turn is spent. Otherwise what the replay showed is in
-  the attempt's result, its counts and its signatures, and the repair prompt, written
-  after it, holds that and not what it replaced. When a check now fails for another
-  reason than the one the Diagnoser read about, its reading is dropped and no second one
-  is paid for. The brief only asks for the replay: once for an attempt, not after a
-  revert, and what the checks do decides.
+  replays the failing checks that were not replayed yet, by the same function and the same
+  rules. The app is restarted first only when it is older than the attempt
+  (`RunContext.app_is_new`) or does not run: one that was started for it and answered every
+  request would show the same again. When a check passes, or fails for another reason, the
+  node sets `score_again` and leads back to `score`: the attempt is scored on what stands,
+  and Triage and the Diagnoser read the failure there is now. `score` starts that second
+  time from what stood before the first (`before_score`), so no repair is counted twice.
+  When nothing changed, the repair prompt holds the evidence and the sentence, without a
+  cause. The brief only asks for the replay, not after a revert, and what the checks do
+  decides.
   **A check no page can pass** (`found: check`, #250). On a live run the checks could
   not pass (a count of a text also counted a button whose label contains it), and the
   Diagnoser, with no way to say so, named a cause in the code twice; the coding agent

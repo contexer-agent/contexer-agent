@@ -36,12 +36,13 @@ from contexer.crew.review_check import ReviewCheck
 from contexer.crew.reviewer import ReviewNote
 from contexer.gate.models import RunResult
 from contexer.gate.session import VerificationSession
-from contexer.graph import GraphController, nodes
+from contexer.graph import GraphController, nodes, replays
 from contexer.observer.models import BrowserObservation
 from contexer.observer.playwright import PlaywrightObserver
 from contexer.verification.checks import DEV_SERVER_TIMEOUT_SCALE, CheckResult, ExpectationOutcome
 from contexer.verification.runner import CheckRunner, _put_data_back
 from tests.fakes import AgentScript, submit
+from tests.test_repair_prompt import run_result
 
 pytestmark = pytest.mark.anyio
 
@@ -782,7 +783,7 @@ def test_the_services_of_a_static_site_are_restarted() -> None:
     assert nodes._start_app(ctx, ["package.json"]) is None and log == ["stop worker", "start worker"] and len(said) == 1
 
 
-def test_every_restart_of_a_run_covers_the_services(tmp_path: Path) -> None:
+def test_every_restart_of_a_run_covers_the_services() -> None:
     """A worker behind the app runs the old code as the app does."""
     log: list[str] = []
     server: Any = _Process(log, "app")
@@ -790,8 +791,6 @@ def test_every_restart_of_a_run_covers_the_services(tmp_path: Path) -> None:
     app = RunningApp(url="x", kind="dev", server=server, services=services)
     ctx, _said = _ctx(app)
     ctx.shadow = SimpleNamespace(changed_paths=lambda _a, _b: ["package.json"])
-    server_log = tmp_path / "server.log"
-    server_log.write_text("GET /api 500\n", encoding="utf-8")
     installs: list[Any] = [
         lambda: nodes._start_app(ctx, ["package.json"]),
         lambda: nodes._restart_if_dependencies_changed(ctx, "a", "b"),
@@ -800,14 +799,9 @@ def test_every_restart_of_a_run_covers_the_services(tmp_path: Path) -> None:
         log.clear()
         restart()
         assert log == ["stop app", "stop worker", "install app", "start worker", "restart app"] and not app.needs_install
-    restarts: list[Any] = [
-        lambda: nodes._restart_after_server_error(app, server_log, 0, _said.append),
-        lambda: nodes._restart_before_replay(ctx, app),
-    ]
-    for restart in restarts:
-        log.clear()
-        restart()
-        assert log == ["stop app", "stop worker", "start worker", "restart app"]
+    log.clear()
+    replays._restart(ctx, app, "before the failing checks are replayed")
+    assert log == ["stop app", "stop worker", "start worker", "restart app"]
 
 
 def test_an_install_after_a_revert_has_the_same_one_retry_and_a_failure_is_not_forgotten() -> None:
@@ -840,18 +834,36 @@ def test_a_start_that_took_all_its_time_is_not_tried_again() -> None:
     assert not [m for m in said if "once more" in m]
 
 
-def test_a_restart_that_did_not_work_is_made_again_whoever_asked_for_it(tmp_path: Path) -> None:
+async def test_a_restart_that_did_not_work_is_made_again_whoever_asked_for_it() -> None:
     """Nothing changed since the last start that worked, and the process is alive: a look at it says that it runs."""
     log: list[str] = []
     slow: Any = _Process(log, "app", fails=1, quick=False)
     app = RunningApp(url="x", kind="dev", server=slow)
     ctx, said = _ctx(app)
-    server_log = tmp_path / "server.log"
-    server_log.write_text("GET /api 500\n", encoding="utf-8")
+    ctx.app_is_new = True
+    failed: Any = {GREETS: None}
+    so_far: dict[str, Any] = {"n": 1, "said": "", "checks": [], "again": []}
 
-    assert nodes._restart_after_server_error(app, server_log, 0, said.append) is False and app.files_changed
+    # A server error had the app restarted before a replay, and it did not come up in its time.
+    assert await replays._replay_failing(ctx, {"n": 1}, None, failed, so_far, restart=True, why="Why") == so_far  # type: ignore[arg-type]
+    assert app.files_changed and not ctx.app_is_new and "nothing was replayed" in said[-1]
     log.clear()
     assert nodes._start_app(ctx, []) is None and log == ["restart app"] and not app.files_changed
+
+
+async def test_a_check_that_could_not_be_checked_is_not_replayed_on_an_app_that_did_not_come_back() -> None:
+    """Every check fails on a dead server: "could not be checked" would become a failure of the change."""
+    limited = CheckResult(criterion_id="complete-decrements", passed=False, rate_limited=["GET /auth/me"], retry_after=30.0)
+    result = run_result({"complete-decrements": limited})
+    assert result.not_checked()
+    before = result.model_dump_json()
+    log: list[str] = []
+    server: Any = _Process(log, "app")
+    ctx, said = _ctx(RunningApp(url="x", kind="dev", server=server, files_changed=True))
+
+    assert await replays._replay_not_checked(ctx, {"n": 1}, result) == ""  # and the 30 s are not waited for
+    assert await replays._replay_only(ctx, 1, {"any/check"}) == {}
+    assert result.model_dump_json() == before and said == [] and log == []
 
 
 @pytest.mark.parametrize("what", ["app", "worker"])

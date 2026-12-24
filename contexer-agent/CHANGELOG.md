@@ -43,16 +43,25 @@
   - When both replays of a check fail for different reasons, the result is the one that got further, and the other is
     said beside it: in the terminal, `report.html`, `--json`, the pull request and the repair prompt.
   - A check of the goal that failed while the app's server answered 5xx or stalled is replayed once on a restarted app
-    before a repair, whatever a model says of it. An app that really answers 500 costs one restart and one replay of
-    that check for each attempt.
+    before a repair, whatever a model says of it, together with the earlier checks that failed. An app that really
+    answers 500 costs one restart and one replay of that check in a run, not one in every attempt.
+  - **A check that passes on such a replay counts only when its data was put back first**, by `[app] reset` or by the
+    check's own `data`; a static site needs neither. Before, a page that crashed while nothing was stored could pass on
+    a row another check had left, and the run succeeded. Without a reset the check stays failed, says "passed when
+    replayed on the data the other checks left", and goes to a repair. This holds for the earlier checks too: a project
+    with a dev server and no `[app] reset` now gets a repair for one that failed and then passes alone.
+  - A check that failed on both of its replays and passed after the restart says "failed twice, then passed after a
+    restart of the app", and no longer "failed once".
   - What a check shows after such a replay replaces what it showed before: in the attempt's result, its score, what
     Triage and the Diagnoser read, and the prompt. Before, the prompt held the old evidence and said the check "still
-    fails".
+    fails". The `reason`, `failures` and `passed` that `result.json` holds for a contract follow the verdicts too.
   - When the Diagnoser finds no cause in the code, the app is restarted for its replay only if it is older than the
-    attempt.
+    attempt. When a check then fails for another reason, Triage and the Diagnoser read that one.
+  - After a restart that failed, nothing is replayed on the app that did not come back.
   - A check result has three new fields. `server_trouble` lists requests to the app that failed, were never answered or
     were answered too late for a click, with the seconds; `writes` lists what the check sent and the status; and
-    `other_replay` says how the other replay ended. They fail nothing by themselves and hold no query and no body.
+    `other_replay` says how the other replay ended. They fail nothing by themselves and hold no query and no body. A
+    long poll is not listed as a server that stalled.
 
 ## 0.11.0 — 2026-12-22
 

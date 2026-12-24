@@ -26,10 +26,11 @@ from contexer.appserver import RunningApp
 from contexer.appserver.devserver import DevServerError
 from contexer.controller import RunOutcome, RunSettings
 from contexer.gate.models import RunResult
-from contexer.graph import GraphController, nodes
+from contexer.graph import GraphController, replays
 from contexer.graph.facts import _failures, _passing
 from contexer.graph.routing import EDGES, TARGETS
 from contexer.verification.checks import CheckResult, ExpectationOutcome
+from contexer.verification.models import CriterionResult
 from tests.fakes import AgentScript, calls, submit
 from tests.loop_helpers import CONTRACT_ID, COUNT_BUG_JS, GOOD_JS, RecordingAgent, contract, copy_todo, fast_runner
 from tests.test_repair_prompt import _refuted, run_result
@@ -155,14 +156,14 @@ async def test_a_check_that_passes_alone_and_fails_with_the_others_still_goes_to
 
 
 async def test_a_diagnoser_that_always_says_not_in_the_code_cannot_pass_a_run_or_stop_its_repairs(project: Path) -> None:
-    """Assume the model is compromised: its `not_in_code` buys one replay an attempt, and the verdict stays the checks'."""
+    """Assume the model is compromised: its `not_in_code` buys one replay of a failure, and the verdict stays the checks'."""
     model = AgentScript(diagnoser=[NOT_IN_CODE, NOT_IN_CODE, NOT_IN_CODE])
     agent = RecordingAgent([BUILT, {"app.js": GOOD_JS + "\n// two\n"}, {"app.js": GOOD_JS + "\n// three\n"}])
     controller, runner, _events = _run(project, agent, set(range(1, 40)), model)
     outcome = await controller.run(contract(project))
 
     assert outcome.terminal == "failed_checks" and len(agent.prompts) == 3  # every repair round was used
-    assert runner.calls == 8  # two for each attempt, and one replay after each of the two diagnoses
+    assert runner.calls == 7  # two for each attempt, and one replay: attempt 2 fails as that replay did
 
 
 async def test_a_cause_in_the_code_or_an_unknown_one_starts_no_replay(project: Path) -> None:
@@ -193,35 +194,61 @@ class _Server:
         return "http://127.0.0.1:5999"
 
 
-def test_only_a_server_contexer_started_is_restarted_and_a_failed_restart_means_no_replay() -> None:
+async def test_only_a_server_contexer_started_is_restarted_and_a_failed_restart_means_no_replay(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     said: list[str] = []
-    ctx: Any = SimpleNamespace(event=lambda _kind, message: said.append(message))
-    server: Any = _Server()
-    app = RunningApp(url="http://127.0.0.1:5173", kind="dev", server=server)
+    replayed: list[set[str]] = []
 
-    assert nodes._restart_before_replay(ctx, app) is True
-    assert server.restarts == 1 and app.url == "http://127.0.0.1:5999" and len(said) == 1
-    said.clear()
+    async def replay(_ctx: Any, _n: int, labels: set[str]) -> dict[str, Any]:
+        replayed.append(labels)
+        return {}
+
+    monkeypatch.setattr(replays, "_replay_only", replay)
+    monkeypatch.setattr(replays, "_put_rows", lambda *_: None)
+    monkeypatch.setattr(replays, "_failing_now", lambda *_: {})
+    row = CriterionResult(criterion_id=COMPLETE_ID, description="d", passed=False, method="assertion", check_result=_refuted(COMPLETE_ID))
+    result, so_far = run_result({COMPLETE_ID: _refuted(COMPLETE_ID)}), {"n": 1, "said": "", "checks": [], "again": []}
+
+    approved = contract(copy_todo(tmp_path))
+
+    async def ask(app: RunningApp) -> tuple[Any, dict[str, Any]]:
+        said.clear()
+        replayed.clear()
+        ctx: Any = SimpleNamespace(
+            app=app,
+            app_is_new=True,
+            contract=approved,
+            others=[],
+            run=SimpleNamespace(server_log=tmp_path / "server.log"),
+            event=lambda _kind, message, **_: said.append(message),
+        )
+        return ctx, await replays._replay_failing(ctx, {"n": 1}, result, {COMPLETE: row}, so_far, restart=True, why="Why")
+
+    server: Any = _Server()
+    ctx, came = await ask(RunningApp(url="http://127.0.0.1:5173", kind="dev", server=server))
+    assert server.restarts == 1 and ctx.app.url == "http://127.0.0.1:5999" and replayed == [{COMPLETE}] and came["checks"] == [COMPLETE]
     # A static site and an app at --url are someone else's to restart: the checks are replayed on it as it runs.
-    assert nodes._restart_before_replay(ctx, RunningApp(url="x", kind="static")) is False and not said
-    # A server that does not come back is not replayed on: the next attempt starts it and says why it could not.
+    await ask(RunningApp(url="x", kind="static"))
+    assert replayed == [{COMPLETE}] and not any("estart" in message for message in said)
+    # A server that does not come back is not replayed on: the next replay, or the next attempt, starts it first.
     gone: Any = _Server(fails=1)
-    assert nodes._restart_before_replay(ctx, RunningApp(url="x", kind="dev", server=gone)) is None
+    ctx, came = await ask(RunningApp(url="x", kind="dev", server=gone))
     assert gone.restarts == 1 and "port 5173 is taken" in said[-1]  # a wait that ran out would run out again
+    assert replayed == [] and came == so_far and not ctx.app_is_new and not replays._app_answers(ctx)
     # One that failed at once, on a port the old process still held, is tried once more, as every restart of a run is.
     held: Any = _Server(fails=1, quick=True)
-    assert nodes._restart_before_replay(ctx, RunningApp(url="x", kind="dev", server=held)) is True and held.restarts == 2
+    ctx, _came = await ask(RunningApp(url="x", kind="dev", server=held))
+    assert held.restarts == 2 and replayed == [{COMPLETE}] and ctx.app_is_new
 
 
 # -- the edge, and what the nodes read from a result ------------------------------------------------------------
 
 
-def test_a_replay_that_passed_leads_to_the_score_and_anything_else_to_the_coding_turn() -> None:
+def test_a_replay_that_changed_what_fails_leads_to_the_score_and_anything_else_to_the_coding_turn() -> None:
     assert set(TARGETS["diagnose"]) == {"coder_turn", "score", "finalize"}
-    assert EDGES["diagnose"]({"n": 2, "replay_passed": 2}) == "score"  # type: ignore[typeddict-item]
-    assert EDGES["diagnose"]({"n": 3, "replay_passed": 2}) == "coder_turn"  # type: ignore[typeddict-item]
-    assert EDGES["diagnose"]({"n": 2, "replay_passed": None}) == "coder_turn"  # type: ignore[typeddict-item]
-    assert EDGES["diagnose"]({"n": 2, "replay_passed": 2, "terminal": "cancelled"}) == "finalize"  # type: ignore[typeddict-item]
+    assert EDGES["diagnose"]({"n": 2, "score_again": 2}) == "score"  # type: ignore[typeddict-item]
+    assert EDGES["diagnose"]({"n": 3, "score_again": 2}) == "coder_turn"  # type: ignore[typeddict-item]
+    assert EDGES["diagnose"]({"n": 2, "score_again": None}) == "coder_turn"  # type: ignore[typeddict-item]
+    assert EDGES["diagnose"]({"n": 2, "score_again": 2, "terminal": "cancelled"}) == "finalize"  # type: ignore[typeddict-item]
 
 
 def test_a_failure_is_named_as_the_run_names_it_with_the_attempt_that_broke_it_and_the_passing_checks_too() -> None:

@@ -37,6 +37,16 @@ def _dump(attempts: list[Attempt]) -> list[dict[str, Any]]:
     return [a.model_dump(mode="json") for a in attempts]
 
 
+def _contract(ctx: RunContext) -> Contract:
+    if ctx.contract is None:
+        raise RuntimeError("the run has no approved contract")  # routing makes this unreachable
+    return ctx.contract
+
+
+def _contracts(ctx: RunContext) -> list[Contract]:
+    return [_contract(ctx), *ctx.others]
+
+
 def left_by_a_stop(state: Mapping[str, Any]) -> str:
     """The snapshot a stopped run leaves in the project: the best attempt reached, else the project as it was found."""
     snapshots = state.get("snapshots", {})
@@ -164,16 +174,15 @@ def _flaky_caveats(attempts: list[Attempt], best: int | None) -> list[str]:
         result = RunResult.model_validate_json((Path(kept.result_dir) / "run-result.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return []
-    flaky = sorted(
-        f"{outcome.contract.id}/{r.criterion_id}"
-        for outcome in result.contracts
-        for r in (outcome.verification.criteria_results if outcome.verification else [])
-        if r.passed and r.check_result is not None and r.check_result.flaky
-    )
-    if not flaky:
-        return []
-    named = ", ".join(flaky)
-    return [f"{named} failed once and then passed on the same files (flaky), so {'it is' if len(flaky) == 1 else 'they are'} proven less firmly than the rest."]
+    flaky: dict[str, list[str]] = {}
+    for outcome in result.contracts:
+        for r in outcome.verification.criteria_results if outcome.verification else []:
+            if r.passed and r.check_result is not None and r.check_result.flaky:
+                flaky.setdefault(r.check_result.flaky_how or "failed once and then passed", []).append(f"{outcome.contract.id}/{r.criterion_id}")
+    return [
+        f"{', '.join(sorted(labels))} {how} on the same files (flaky), so {'it is' if len(labels) == 1 else 'they are'} proven less firmly than the rest."
+        for how, labels in flaky.items()
+    ]
 
 
 def _check_rows(result: RunResult, contract_id: str) -> list[dict[str, Any]]:

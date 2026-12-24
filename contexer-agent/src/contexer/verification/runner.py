@@ -586,7 +586,7 @@ class CheckRunner:
             await asyncio.sleep(self.pause)
         if await _put_data_back(before_each, check):
             return first, storage_state, None  # the app could not be reset, so a second replay would prove nothing
-        aside = set_evidence_aside(first)
+        aside = _set_aside(first)
         mine: set[str] = set()  # the evidence files the result owns; the first replay's are put back for the others
         try:
             last = await self._run_one(browser, url, criterion_id, check, artifacts_dir, storage_state)
@@ -616,7 +616,7 @@ class CheckRunner:
                 last.beside(first)
             return last, storage_state, None
         finally:
-            put_evidence_back(aside, mine)
+            _put_back(aside, mine)
 
     async def _replay_limited(
         self,
@@ -1673,7 +1673,7 @@ any_visible = _any_visible
 describe_failed_action = _describe_failed_action
 
 
-def set_evidence_aside(first: CheckResult) -> list[tuple[Path, Path]]:
+def _set_aside(first: CheckResult) -> list[tuple[Path, Path]]:
     """Move the evidence files of ``first`` out of the way of the replay after it, which writes the same names."""
     kept: list[tuple[Path, Path]] = []
     for name in (first.screenshot, first.trace):
@@ -1690,8 +1690,8 @@ def set_evidence_aside(first: CheckResult) -> list[tuple[Path, Path]]:
     return kept
 
 
-def put_evidence_back(kept: list[tuple[Path, Path]], owned: set[str]) -> None:
-    """Undo ``set_evidence_aside``: a file the result owns (``owned``) stays; any other is the first replay's again."""
+def _put_back(kept: list[tuple[Path, Path]], owned: set[str]) -> None:
+    """Undo ``_set_aside``: a file the result owns (``owned``) stays; any other is the first replay's again."""
     for path, aside in kept:
         try:
             if str(path) in owned:

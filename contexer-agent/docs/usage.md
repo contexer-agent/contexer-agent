@@ -683,24 +683,31 @@ Where a flaky check is marked:
   summary has it under "Why", and the commit status ends
   `1 flaky (contract/check)`.
 
-`contexer run` finds two more kinds. The checks of earlier contracts that
-fail in an attempt (not those that were already failing before the run) are
-replayed once more by themselves, after a restart of the dev server when its
-log shows a server error since the checks began. If one passes, every check
-is replayed once more in order: one that passes there too is flaky and asks
-for no repair, and one that fails by itself, or again with the others, is a
-failure as before. And a check that failed in one attempt and passes in the
-next, after a coding turn that changed no file, is flaky, not fixed.
+`contexer run` finds two more kinds. Before a repair is asked for it replays
+some failing checks once more, by themselves: the checks of earlier contracts
+that failed in the attempt (not those that were already failing before the
+run), and a check of the goal that failed while the app's server answered 5xx
+or stalled. The dev server is restarted first when it answered 5xx or did not
+answer, or when its log shows a server error since the checks began. What the
+check shows then is its result, and what the coding agent is told; the old
+failure stays only if the new replay stopped at an earlier step, met a failing
+server or was rate limited. If a check passes, every check is replayed once
+more in order: one that passes there too is flaky and asks for no repair, and
+says "failed twice, then passed after a restart of the app". One that fails by
+itself, or again with the others, is a failure as before. And a check that
+failed in one attempt and passes in the next, after a coding turn that changed
+no file, is flaky, not fixed.
 
-A check of the goal itself that failed while the app's server answered 5xx
-or stalled is replayed once more too, before a repair is asked for. The dev
-server is restarted first, unless every one of those requests was answered and
-only late, or it was already restarted for this attempt's earlier checks. What the check shows then is
-its result, and what the coding agent is told; the old failure stays only if
-the new replay stopped at an earlier step or was rate limited. A check that
-passes then, alone and with every check again, is flaky and asks for no
-repair. An app that really answers 500 costs one restart and one replay of
-that check for each attempt.
+Such a pass counts only when the check started from its own data: set
+`[app] reset` in `contexer.toml`, or give the check `data`. Without it the
+check runs on what the other checks left, and a page that crashes while
+nothing is stored would pass. It then stays failed, says "passed when replayed
+on the data the other checks left", and goes to a repair. A static site keeps
+nothing on a server and needs no reset.
+
+An app that really answers 500 costs one restart and one replay of that check
+in a run: when it fails the same way in the next attempt, it is not replayed
+again.
 
 Each attempt is proven on an app that was started on its files. When files
 changed since the app started, `contexer run` says "Restarting the app on
