@@ -259,19 +259,26 @@ def agent_chosen_by(project: AgentSettings, flag_name: str | None) -> str:
 
 
 def agent_not_installed(name: str, project: AgentSettings, flag_name: str | None) -> tuple[str, str] | None:
-    """Why and what to do when coding agent ``name`` runs a command that is not on the PATH; None when it is there.
+    """Why and what to do when coding agent ``name`` runs a command that is not on the PATH, or is an OpenCode whose
+    server Contexer cannot talk to (#385); None when it can be used.
 
     Asked before anything is drafted or spent (issue 178): the adapter finds out only when its first turn starts.
     """
-    from contexer.agents.installed import INSTALL, installed_agents, missing_command
+    from contexer.agents.installed import INSTALL, installed_agents, missing_command, too_new
 
     command = missing_command(name)
-    if command is None:
+    newer = too_new(name)
+    if command is None and newer is None:
         return None
     name = "claude-code" if name == "claude" else name
     chosen_by = agent_chosen_by(project, flag_name)
     who = chosen_by or "a run uses when none is chosen"
-    why = f"{name}, the coding agent {who}, is not installed: there is no `{command}` command on the PATH"
+    if newer:
+        why = f"{name}, the coding agent {who}, is OpenCode {newer}, which Contexer cannot drive yet: it works with OpenCode 1"
+        get = f"remove it and install version 1 (`{INSTALL[name]}`)"
+    else:
+        why = f"{name}, the coding agent {who}, is not installed: there is no `{command}` command on the PATH"
+        get = f"install it (`{INSTALL[name]}`)"
     others = [other for other in installed_agents() if other != name]
     instead = (
         "choose one that is installed: " + " or ".join(f"--agent {other}" for other in others)
@@ -279,7 +286,7 @@ def agent_not_installed(name: str, project: AgentSettings, flag_name: str | None
         else "install another and choose it with --agent"
     )
     saved = "; `contexer setup --agent NAME` changes the saved one" if chosen_by.startswith("saved") else ""
-    return why, f"install it (`{INSTALL[name]}`), or {instead}{saved}."
+    return why, f"{get}, or {instead}{saved}."
 
 
 # OpenCodeAgent.model_source, in words, for a model nobody named on the way to the adapter.
@@ -457,7 +464,7 @@ def agent_hint(outcome: RunOutcome) -> str | None:
         return f"the agent's account cannot run it; `{free}` runs it on a free model of your OpenRouter key."
     if os.environ.get("OPENROUTER_API_KEY"):
         return (
-            "the agent's account cannot run it. Install OpenCode (npm i -g opencode-ai) and use "
+            "the agent's account cannot run it. Install OpenCode (npm i -g opencode-ai@1) and use "
             f"`{free}` to run it on a free model of your OpenRouter key."
         )
     return "the agent's account cannot run it: log in to it, add credit, or choose another with --agent."

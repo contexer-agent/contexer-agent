@@ -6,17 +6,20 @@ model calls, `contexer run` stopped with "could not start codex: [WinError 2]".
 
 from __future__ import annotations
 
+import io
+import os
 import re
 import shutil
 from pathlib import Path
 from typing import Any
 
 import pytest
+from rich.console import Console
 from typer.testing import CliRunner
 
 from contexer.agents import installed
 from contexer.cli import app as cli
-from contexer.cli import issue_cli, run_cli
+from contexer.cli import issue_cli, run_cli, setup_cli
 from contexer.cli.doctor_cli import Finding, project_findings
 from contexer.contract import ContractStore
 from tests.loop_helpers import copy_todo
@@ -203,3 +206,65 @@ def test_doctor_says_nothing_more_when_the_chosen_agent_is_installed(project: Pa
     machine_with(monkeypatch, "codex")
     saved_by_setup(provider="azure", model="gpt-5.4", base_url=AZURE_ROOT, agent="codex")
     assert _agent_finding(project) is None
+
+
+# -- OpenCode 2 took the server away that Contexer talks to (#385) ---------------------------------------------------------
+
+
+def _opencode_says(monkeypatch: pytest.MonkeyPatch, version: str) -> None:
+    machine_with(monkeypatch, "opencode")
+    monkeypatch.setattr(installed, "version_of", lambda _command: version)
+
+
+def test_a_run_with_opencode_2_stops_before_any_model_is_called(
+    project: Path, asked: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It ended after a minute with "opencode serve did not become healthy", the checks drafted, paid for and approved."""
+    _opencode_says(monkeypatch, "2.6.7")
+    saved_by_setup(provider="azure", model="gpt-5.4", base_url=AZURE_ROOT, agent="codex")
+
+    result = CliRunner().invoke(cli, ["run", "--dir", str(project), "--agent", "opencode", "Tasks can be archived"])
+    out = _plain(result.output)
+    assert result.exit_code == 2, result.output
+    assert (
+        "Not started: opencode, the coding agent chosen with --agent, is OpenCode 2.6.7, which Contexer cannot drive yet: "
+        "it works with OpenCode 1 Next: remove it and install version 1 (`npm i -g opencode-ai@1`), "
+        "or install another and choose it with --agent. Exit code 2."
+    ) in out
+    assert asked == [] and not (project / ".contexer" / "runs").exists()
+
+
+@pytest.mark.parametrize("version", ["1.4.3", "1.19.6", ""], ids=["old", "new", "not said"])
+def test_opencode_1_and_one_that_does_not_say_its_version_are_let_through(monkeypatch: pytest.MonkeyPatch, version: str) -> None:
+    _opencode_says(monkeypatch, version)
+    assert installed.too_new("opencode") is None
+
+
+def test_no_version_is_asked_of_an_agent_or_a_server_that_is_not_started_here(monkeypatch: pytest.MonkeyPatch) -> None:
+    machine_with(monkeypatch, "opencode", "codex")
+    monkeypatch.setattr(installed, "version_of", lambda command: pytest.fail(f"{command} was started"))
+    assert installed.too_new("codex") is None and installed.too_new("scripted") is None
+    monkeypatch.setenv("OPENCODE_SERVER_URL", "http://opencode.internal:4096")
+    assert installed.too_new("opencode") is None
+
+
+@pytest.mark.parametrize(("says", "version"), [("2.6.7", "2.6.7"), ("opencode v2.6.7 (dev)", "2.6.7"), ("no idea", "")])
+def test_the_version_is_read_from_the_command_itself(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, says: str, version: str) -> None:
+    command = tmp_path / ("opencode.cmd" if os.name == "nt" else "opencode")
+    command.write_text(f"@echo {says}\r\n" if os.name == "nt" else f"#!/bin/sh\necho '{says}'\n", encoding="utf-8")
+    command.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
+    assert installed.version_of("opencode") == version
+
+
+def test_doctor_and_setup_say_that_opencode_2_cannot_be_used(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _opencode_says(monkeypatch, "2.6.7")
+    saved_by_setup(provider="azure", model="gpt-5.4", base_url=AZURE_ROOT, agent="opencode")
+    finding = _agent_finding(project)
+    assert finding is not None and finding.status == "fail"
+    assert "is OpenCode 2.6.7, which Contexer cannot drive yet" in finding.detail and "opencode-ai@1" in finding.fix
+
+    told = io.StringIO()
+    setup_cli._say_if_not_installed(Console(file=told, width=400), "opencode")
+    assert "opencode is OpenCode 2.6.7, which Contexer cannot drive yet" in told.getvalue()
+    assert "`npm i -g opencode-ai@1`" in told.getvalue()

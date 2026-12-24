@@ -163,7 +163,7 @@ def setup(
     if chosen_agent:
         console.print(f"  building  {escape(chosen_agent)}{f' · {escape(agent_choice)}' if agent_choice else ''}")
     else:
-        console.print("  building  [yellow]no coding agent installed[/] [dim](npm i -g opencode-ai, then run setup again)[/]")
+        console.print("  building  [yellow]no coding agent installed[/] [dim](npm i -g opencode-ai@1, then run setup again)[/]")
     if pasted and api_key:
         console.print(f"  key       {escape(spec.key_env)} {escape(mask(api_key))} [dim]in {escape(str(contexer_home()))}, never in a project[/]")
     ensure_browser(console, ask=not yes)
@@ -437,10 +437,11 @@ def _choose_model(
 
 def _say_if_not_installed(console: Console, name: str) -> None:
     """Saved all the same, as it can be installed later; said now, not when `contexer run` cannot start it (issue 178)."""
-    from contexer.agents.installed import INSTALL, installed_agents, missing_command
+    from contexer.agents.installed import INSTALL, installed_agents, missing_command, too_new
 
     command = missing_command(name)
-    if command is None:
+    newer = too_new(name)
+    if command is None and newer is None:
         return
     others = [other for other in installed_agents() if other != name]
     instead = (
@@ -448,10 +449,11 @@ def _say_if_not_installed(console: Console, name: str) -> None:
         if others
         else "install another and run setup again with --agent"
     )
-    console.print(
-        f"[yellow]![/] {escape(name)} is not installed: there is no `{command}` command on the PATH, so `contexer run` "
-        f"will not start with it. Install it (`{INSTALL[name]}`), or {instead}."
-    )
+    if newer:
+        why, get = f"is OpenCode {newer}, which Contexer cannot drive yet", "Remove it and install version 1"
+    else:
+        why, get = f"is not installed: there is no `{command}` command on the PATH", "Install it"
+    console.print(f"[yellow]![/] {escape(name)} {why}, so `contexer run` will not start with it. {get} (`{INSTALL[name]}`), or {instead}.")
 
 
 def _choose_agent(
