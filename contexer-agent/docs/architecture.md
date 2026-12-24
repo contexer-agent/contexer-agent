@@ -4254,8 +4254,8 @@ credential that is sent there comes from the same file (`config/project.py: _not
 
 - its key is in the file and is not empty;
 - no other credential that goes along is exported or saved (`_sent_along`): `ANTHROPIC_AUTH_TOKEN` and
-  `ANTHROPIC_CUSTOM_HEADERS` for Anthropic; `CODEX_API_KEY`, `CODEX_ACCESS_TOKEN` and `OPENAI_CUSTOM_HEADERS` for
-  OpenAI; `OPENAI_CUSTOM_HEADERS` for every other address Contexer calls; `AZURE_API_KEY` for any Azure resource;
+  `ANTHROPIC_CUSTOM_HEADERS` for Anthropic; `OPENAI_CUSTOM_HEADERS` for every other address Contexer calls;
+  `AZURE_API_KEY` for any Azure resource. `CODEX_API_KEY` is sent by Codex alone, which is not given the address;
 - `CONTEXER_LLM_BASE_URL` goes with the key of the provider in effect: the exported one, then the file's, then the
   saved one. A second `.env` read by the same command does not change the provider of an address that was taken.
 

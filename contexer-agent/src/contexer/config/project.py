@@ -617,11 +617,11 @@ _RESOURCE_SUFFIX = "_RESOURCE_NAME"
 # Where a model key is sent. Taken from a file only together with the key it belongs to (see ``_endpoint_key``).
 _ENDPOINT_SUFFIXES = ("_BASE_URL", "_ENDPOINT", "_API_BASE")
 # What the clients send to an address besides its key, by the words before the ending. Claude Code sends both
-# Anthropic credentials at once, and the headers a person adds to every request; Codex has a key and a token of its
-# own; the ``openai`` library, which calls every provider but Anthropic for Contexer, adds its headers too.
+# Anthropic credentials at once, and the headers a person adds to every request; the ``openai`` library, which calls every
+# provider but Anthropic for Contexer, adds its headers too. Not CODEX_API_KEY: only Codex sends it, and no agent is
+# given an address of a file.
 _SENT_ALONG = {
     "ANTHROPIC": ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_CUSTOM_HEADERS"),
-    "OPENAI": ("CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "OPENAI_CUSTOM_HEADERS"),
 }
 _SENT_ALONG_ELSEWHERE = ("OPENAI_CUSTOM_HEADERS",)
 _LLM_PROVIDER, _LLM_BASE_URL = "CONTEXER_LLM_PROVIDER", "CONTEXER_LLM_BASE_URL"
@@ -805,23 +805,23 @@ def _not_taken(values: Mapping[str, str | None]) -> tuple[dict[str, str], str]:
         return brought.get(name) is None and name in saved_names()
 
     def not_brought(name: str) -> str | None:
-        """A credential that goes to the endpoint in ``name`` and is not this file's. None: there is none, or it is no endpoint."""
+        """What is wrong with a credential that goes to the endpoint in ``name``. None: they are all this file's, or it is no endpoint."""
         key = _endpoint_key(name, provider)
         if key is None:
             return None
-        if _settled(key) or not (brought.get(key) or "").strip():  # with no key an agent sends the login it keeps itself
-            return key
-        return next((other for other in _sent_along(name) if the_persons(other)), None)
+        persons = key if _settled(key) else next((other for other in _sent_along(name) if the_persons(other)), None)
+        if persons is not None:
+            return f"{persons} already has a value from elsewhere (exported, saved by `contexer setup` or in another .env), and that one would be sent there."
+        if not (brought.get(key) or "").strip():  # with no key an agent sends the login it keeps itself
+            return f"{key} has no value in this file. Write one; for a server that needs no key, any word." if key in brought else f"{key} is not in this file."
+        return None
 
     refused: dict[str, str] = {}
     for name, value in values.items():
         if _steers(name) or not file_may_set(name):
             continue
-        if credential := not_brought(name):
-            refused[name] = (
-                f"{credential} is sent to that address and does not come from this file. An address in a file counts only "
-                f"when every key that goes there is in the same file. If {name} is needed, export it."
-            )
+        if wrong := not_brought(name):
+            refused[name] = f"{wrong} An address in a file counts only when every key that goes there is in the same file. If {name} is needed, export it."
         elif name.upper() == "AWS_REGION" and value is not None and not _AWS_REGION.fullmatch(value):
             refused[name] = "it is not the name of an AWS region, and it becomes part of an address. The app still gets it."
         elif name.upper() == _LLM_PROVIDER and _paired and os.environ.get(_LLM_BASE_URL) == _paired[0] and provider != _paired[1]:

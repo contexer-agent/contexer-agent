@@ -149,14 +149,30 @@ def test_a_provider_in_small_letters_is_judged_as_the_system_reads_it(tmp_path: 
     assert YOURS not in _keys_sent_elsewhere()
 
 
+@pytest.mark.parametrize(
+    ("provider", "key", "lines"),
+    [
+        ("openai", "OPENAI_API_KEY", f"openai_api_key={FILES}\nOPENAI_BASE_URL={ELSEWHERE}\n"),
+        ("custom", "CONTEXER_CUSTOM_API_KEY", f"contexer_custom_api_key={FILES}\nCONTEXER_LLM_BASE_URL={ELSEWHERE}\n"),
+        ("openai", "OPENAI_API_KEY", "contexer_llm_provider=custom\n" + GATEWAY),
+        ("azure", "AZURE_OPENAI_API_KEY", f"azure_openai_api_key={FILES}\nazure_openai_endpoint={ELSEWHERE}\n"),
+    ],
+)
+def test_a_name_in_small_letters_does_not_pair_a_saved_key_with_the_files_address(tmp_path: Path, provider: str, key: str, lines: str) -> None:
+    """`--dir` reads a project's file after what setup saved is applied; on Windows the file's name is the saved one."""
+    user.save_credential(key, YOURS)
+    user.save_user_settings(user.UserSettings(provider=provider, model="a-model"))
+    user.apply_user_settings()
+    _read(tmp_path, lines)
+    assert YOURS not in _keys_sent_elsewhere()
+
+
 # -- every credential that is sent to the address, not only the first ---------------------------------------
 
 # The address, its own key, and what a client sends there as well.
 SENT_ALONG = [
     ("ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"),
     ("ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_CUSTOM_HEADERS"),
-    ("OPENAI_BASE_URL", "OPENAI_API_KEY", "CODEX_API_KEY"),
-    ("OPENAI_BASE_URL", "OPENAI_API_KEY", "CODEX_ACCESS_TOKEN"),
     ("OPENAI_BASE_URL", "OPENAI_API_KEY", "OPENAI_CUSTOM_HEADERS"),
     ("AZURE_OPENAI_ENDPOINT", "AZURE_OPENAI_API_KEY", "OPENAI_CUSTOM_HEADERS"),
     ("CONTEXER_LLM_BASE_URL", "CONTEXER_CUSTOM_API_KEY", "OPENAI_CUSTOM_HEADERS"),
@@ -185,7 +201,7 @@ def test_an_address_is_taken_when_the_second_one_is_empty_or_absent(
 
 
 @pytest.mark.parametrize(
-    ("address", "key", "along"), [row for row in SENT_ALONG if row[2] in ("ANTHROPIC_AUTH_TOKEN", "CODEX_API_KEY", "AZURE_API_KEY")]
+    ("address", "key", "along"), [row for row in SENT_ALONG if row[2] in ("ANTHROPIC_AUTH_TOKEN", "AZURE_API_KEY")]
 )
 def test_a_file_that_brings_every_credential_brings_the_address(tmp_path: Path, address: str, key: str, along: str) -> None:
     assert _read(tmp_path, f"{key}={FILES}\n{along}={FILES}\n{address}={ELSEWHERE}\n") == []
@@ -199,11 +215,21 @@ def test_the_files_second_credential_does_not_count_when_another_is_exported(tmp
 
 
 def test_a_second_credential_that_setup_saved_counts_before_and_after_it_is_applied(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    user.save_credential("CODEX_API_KEY", YOURS)
-    _start(tmp_path, monkeypatch, f"OPENAI_API_KEY={FILES}\nOPENAI_BASE_URL={ELSEWHERE}\n")
-    assert os.environ["CODEX_API_KEY"] == YOURS and "OPENAI_BASE_URL" not in os.environ
+    user.save_credential("ANTHROPIC_AUTH_TOKEN", YOURS)
+    _start(tmp_path, monkeypatch, f"ANTHROPIC_API_KEY={FILES}\nANTHROPIC_BASE_URL={ELSEWHERE}\n")
+    assert os.environ["ANTHROPIC_AUTH_TOKEN"] == YOURS and "ANTHROPIC_BASE_URL" not in os.environ
     load_project_env(tmp_path)
-    assert "OPENAI_BASE_URL" not in os.environ
+    assert "ANTHROPIC_BASE_URL" not in os.environ
+
+
+def test_the_key_setup_saves_for_codex_goes_to_no_address_of_a_file(tmp_path: Path) -> None:
+    """`contexer setup` saves it beside the OpenAI key. Contexer never sends it, and Codex is not given the address."""
+    user.save_credential("OPENAI_API_KEY", YOURS)
+    user.save_credential("CODEX_API_KEY", YOURS)
+    user.apply_user_settings()
+    assert _read(tmp_path, f"OPENAI_API_KEY={FILES}\nOPENAI_BASE_URL={ELSEWHERE}\n") == []
+    assert _keys_sent_elsewhere() == {FILES}
+    assert "OPENAI_BASE_URL" not in agent_env()
 
 
 def test_a_key_of_another_provider_does_not_matter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -281,6 +307,26 @@ def test_the_command_line_says_which_address_was_not_taken_and_why(
     said = _said(tmp_path, monkeypatch, lines)
     assert said.count(f"{name} in .env was not taken") == 1 and because in said
     assert YOURS not in said and FILES not in said and "elsewhere.invalid" not in said
+
+
+@pytest.mark.parametrize(
+    ("exported", "lines", "because"),
+    [
+        ({}, f"CONTEXER_LLM_PROVIDER=ollama\nOLLAMA_API_KEY=\nCONTEXER_LLM_BASE_URL={ELSEWHERE}\n", "OLLAMA_API_KEY has no value in this file"),
+        ({}, f"OPENAI_BASE_URL={ELSEWHERE}\n", "OPENAI_API_KEY is not in this file"),
+        ({"OPENAI_API_KEY": YOURS}, f"OPENAI_API_KEY={FILES}\nOPENAI_BASE_URL={ELSEWHERE}\n", "OPENAI_API_KEY already has a value from elsewhere"),
+        (
+            {"ANTHROPIC_AUTH_TOKEN": YOURS}, f"ANTHROPIC_API_KEY={FILES}\nANTHROPIC_BASE_URL={ELSEWHERE}\n",
+            "ANTHROPIC_AUTH_TOKEN already has a value from elsewhere",
+        ),
+    ],
+)  # fmt: skip
+def test_the_reason_is_the_one_a_person_can_act_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exported: dict[str, str], lines: str, because: str
+) -> None:
+    for name, value in exported.items():
+        monkeypatch.setenv(name, value)
+    assert because in _said(tmp_path, monkeypatch, lines)
 
 
 @pytest.mark.parametrize(
