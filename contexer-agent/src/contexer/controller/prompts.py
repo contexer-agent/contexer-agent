@@ -16,6 +16,7 @@ from contexer.crew.untrusted import quoted_goal, untrusted
 from contexer.gate.models import RunResult
 from contexer.verification.checks import DEV_SERVER_TIMEOUT_SCALE, EXPECT_TIMEOUT
 from contexer.verification.models import CriterionResult, VerificationResult, format_contract
+from contexer.verification.pagecut import cut_page
 from contexer.workflow.inspector import RepositoryContext
 
 RULES = """\
@@ -347,9 +348,10 @@ def _bundle(contract_id: str, result: CriterionResult, said: dict[str, str]) -> 
     if check.once_line():  # it failed once, and the app stopped the replay that tells flaky from failed (#295)
         lines.append(f"  {check.once_line()}")
     if check.ui_at_failure and check.blocked:
-        offered = [f"    {line}" for line in check.ui_at_failure.splitlines()[:_MAX_UI_LINES]]
-        first = said.setdefault("the page offered:\n" + "\n".join(offered), label)
-        lines.extend(["  the page offered instead:", *offered] if first == label else [f"  the page offered the same as [{first}]"])
+        offered = cut_page(check.ui_at_failure, check.looked_for, max_lines=_MAX_UI_LINES)  # around what the step names (#376)
+        shown = [f"    {line}" for line in offered.lines]
+        first = said.setdefault("the page offered:\n" + "\n".join(shown), label)
+        lines.extend([f"  {offered.heading()}", *shown] if first == label else [f"  the page offered the same as [{first}]"])
     return "\n".join(lines)
 
 

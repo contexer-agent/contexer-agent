@@ -739,8 +739,10 @@ class CheckResult(BaseModel):
     # A step could not act on its target. Either the feature is missing or the
     # check named it differently, so this is not proof of broken behaviour.
     blocked: bool = False
-    # Locator vocabulary of the page at the moment a step was blocked.
+    # Locator vocabulary of the page at the moment a step was blocked: on a long page, what is around the names in
+    # ``looked_for`` (the element the step's target is inside, then the target), with lines that say what is left out.
     ui_at_failure: str = ""
+    looked_for: list[str] = Field(default_factory=list)
     page_errors: list[str] = Field(default_factory=list)
     console_errors: list[str] = Field(default_factory=list)
     # Requests to the app that count as errors under `[checks] network_errors`: "GET /api/boom 500" (#211).
@@ -1055,6 +1057,8 @@ class CheckResult(BaseModel):
             update={
                 "failed_step": mask(self.failed_step) if self.failed_step else self.failed_step,
                 "ui_at_failure": mask(self.ui_at_failure),
+                "looked_for": [mask(name) for name in self.looked_for],
+                "ambiguous": [mask(said) for said in self.ambiguous],
                 "first_failure": mask(self.first_failure),
                 "page_errors": [mask(e) for e in self.page_errors],
                 "console_errors": [mask(e) for e in self.console_errors],
@@ -1117,8 +1121,10 @@ class CheckResult(BaseModel):
         lines.extend(self.dialog_lines())
         if self.ui_at_failure:
             # Last: it is long, and `contexer verify` prints the first lines of this report.
-            lines.append("  the page offered instead:")
-            lines.extend(f"    {line}" for line in self.ui_at_failure.splitlines()[:20])
+            from contexer.verification.pagecut import cut_page  # it reads this module
+
+            offered = cut_page(self.ui_at_failure, self.looked_for, max_lines=20)
+            lines += [f"  {offered.heading()}", *(f"    {line}" for line in offered.lines)]
         return "\n".join(lines)
 
     def dialog_lines(self) -> list[str]:

@@ -71,11 +71,12 @@ _LOCATOR_EXTRAS_JS = """() => {
 }"""
 
 
-async def capture_ui_snapshot(page: Page) -> str:
+async def capture_ui_snapshot(page: Page, limit: int = UI_SNAPSHOT_MAX_CHARS) -> str:
     """Locator vocabulary of the rendered page: ARIA tree plus test ids, placeholders and ``data-*`` attribute names.
 
     The ARIA tree comes from the same accessible-name computation that
-    ``get_by_role`` matches against, so names copied from it resolve.
+    ``get_by_role`` matches against, so names copied from it resolve. What is over ``limit`` is cut at the end: a
+    caller that knows which part of the page matters asks for more and cuts it itself (``verification/pagecut.py``).
     """
     parts: list[str] = []
     try:
@@ -90,8 +91,8 @@ async def capture_ui_snapshot(page: Page) -> str:
         logger.debug("Locator extras unavailable: %s", e)
     snapshot = "\n".join(p for p in parts if p).strip()
     snapshot = await _mask_password_values(page, snapshot)
-    if len(snapshot) > UI_SNAPSHOT_MAX_CHARS:
-        snapshot = snapshot[:UI_SNAPSHOT_MAX_CHARS] + "\n- ... (truncated)"
+    if len(snapshot) > limit:
+        snapshot = snapshot[:limit] + "\n- ... (truncated)"
     return snapshot
 
 

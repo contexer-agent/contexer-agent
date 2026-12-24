@@ -236,12 +236,19 @@ taken and several are refused, never chosen among.
   and `near` are about the scope. An expectation fails with `<no matching
   element>: no article ...`; `hidden` holds, because what is inside nothing
   is absent, and its evidence says so.
-- Several: the step, or the expectation (`hidden` too), fails with `region
-  "Twin" matched 2 elements on the page; "within" has to name one`.
+- Several: the step, or the expectation (`hidden` too), fails with
+  `listitem "Atorvastatin 20 mg" matched 2 elements on the page (the first
+  under "Today's medicines", the second under "Current medicines"); "within"
+  has to name one`. `near.py: places` says where at most three of them are:
+  the heading a person reads each under, and the name of the list or section
+  it is in when that is another text. A heading inside another card or
+  section than the element's own is not taken. Where neither is known,
+  only the number is said (#376).
 - One: a target that matches several elements inside it uses the first, and
   the evidence says `matched 2 elements in article "Card 5"; the first was
-  used`. A target missing from it is compared with what that element holds
-  (`near.py`): `no button "Archive" in article "Card 2"; closest in it: ...`.
+  used`, with where they are as above. A target missing from it is compared
+  with what that element holds (`near.py`): `no button "Archive" in article
+  "Card 2"; closest in it: ...`.
 
 Where `within` is written: for a `count` it stays beside the target, where it
 means every element it matches (below); one written in a count's target is
@@ -363,9 +370,23 @@ before it navigates (`MissingSecretError`). Expanded values are redacted to
 snapshot, page and console errors and each outcome.
 
 **Failure report** (`CheckResult.failure_report`): `[id] executable check
-BLOCKED|FAILED`, what could not be performed, up to 20 lines of what the page
-offered instead, expected/actual for each failed expectation, and the first 3
-uncaught exceptions. This text goes to the person and to the repair prompt.
+BLOCKED|FAILED`, what could not be performed, expected/actual for each failed
+expectation, the first 3 uncaught exceptions, and up to 20 lines of what the
+page offered instead. This text goes to the person and to the Diagnoser.
+
+**The page is cut around what the check names** (`verification/pagecut.py`,
+#376). The first lines of a real page are its menu and header. `cut_page` finds
+the names of the step's target (what it is `within`, then its own) as whole
+words, also when neighbouring elements say a name together, and keeps up to
+three places of each: the line itself, the heading above it, the row or card
+it is in, then what is beside it, the nearest first. A line like `- ... (34
+lines left out)` stands wherever lines are missing and counts towards the
+limit. The words before the page say what it was cut around and which name is
+not on it; only when none is there is the page shown from its start. The
+result is cut the same way to 4,000 characters when it is made, after masking,
+so a secret is never cut in half; at most 200,000 characters of a page are
+read. `CheckResult.looked_for` holds the names for the shorter cuts of the
+repair prompt, Triage and the Diagnoser.
 
 An actual value is shown on one line, up to 120 characters. A `text`
 expectation that failed shows up to 320 (`MAX_TEXT_SHOWN`), cut at a word,
@@ -656,7 +677,8 @@ Before drafting, Contexer loads the app (`domcontentloaded`, 15 s, then
 500 ms), and records the status, title, text, up to 40 interactive elements,
 h1–h3 headings, errors and a screenshot. `capture_ui_snapshot` takes
 `body.aria_snapshot()` plus `data-testid` and placeholder extras (up to 60),
-cut at 4,000 characters. Password input values in the snapshot are replaced
+cut at 4,000 characters (a check that failed reads more and cuts it around
+what it looked for, above). Password input values in the snapshot are replaced
 with `••••••` before the snapshot goes anywhere.
 
 ### Verifier and session
@@ -1071,7 +1093,8 @@ Per attempt *n*:
    error or reasons, a failure bundle per failing proven check (failed step,
    expected vs actual, up to 3 exceptions, 3 counted requests (`GET
    /api/boom 500`) and 3 console errors, and when
-   blocked up to 25 lines of what the page offered), the checks already
+   blocked up to 25 lines of what the page offered, cut around what the
+   step names), the checks already
    passing by name (keep them passing), a revert notice, and the repeated
    failures. Each thing is said once: an error line or a page that a later
    check saw too is a pointer to the first check that showed it, and one

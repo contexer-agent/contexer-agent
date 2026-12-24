@@ -278,3 +278,64 @@ def _one_line(text: str, limit: int) -> str:
 
 def _article(word: str) -> str:
     return "an" if word[:1].lower() in "aeiou" else "a"
+
+
+# -- where the elements are that a check could not tell apart (#376) -----------------------------------------------
+
+# How many of them are placed; the rest are counted by the sentence this is put in.
+_PLACED = ("first", "second", "third")
+# The heading an element is read under, and the name of the list, table or section it is in. A heading of another
+# card or section than the element's own says nothing of it.
+_PLACE_JS = """(el) => {
+  const flat = (text) => (text || "").replace(/\\s+/g, " ").trim();
+  const named = (box) => flat(box.getAttribute("aria-label")) || flat((box.getAttribute("aria-labelledby") || "")
+    .split(/\\s+/).filter(Boolean).map((id) => (document.getElementById(id) || {}).textContent || "").join(" "));
+  const boxes = "article, section, aside, nav, dialog, form, li, tr, [role=region], [role=dialog], [role=listitem], [role=row]";
+  const above = Array.from(document.querySelectorAll("h1, h2, h3, h4, h5, h6, [role=heading]")).filter((heading) => {
+    const box = heading.closest(boxes);
+    return heading.getClientRects().length && (!box || box.contains(el)) && heading !== el
+      && (heading.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING);
+  });
+  let inside = "";
+  for (let at = el.parentElement; at && !inside; at = at.parentElement) inside = named(at);
+  return [above.length ? flat(above[above.length - 1].textContent) : "", inside];
+}"""
+
+
+async def places(found: Sequence[PWLocator], within: str = "") -> str:
+    """`` (the first under "Today's medicines", the second under "Current medicines")``, to follow how many there are.
+
+    Told only that a name "matched 2 elements", a coding agent took the list role away from a correct list until
+    one was left. ``within`` is the name of the element they were looked for in, which the sentence says already.
+    Page text, like the rest of this module's: cut short, and masked with the result.
+    """
+    where: list[tuple[str, str]] = []
+    for one in found[: len(_PLACED)]:
+        try:
+            under, inside = await one.evaluate(_PLACE_JS, timeout=1000)
+            where.append((str(under), str(inside)))
+        except Exception as exc:  # noqa: BLE001 - it went away: how many there were is still said
+            logger.debug("Could not place an element: %s", exc)
+            where.append(("", ""))
+    return placed([(under, "" if inside == within else inside) for under, inside in where], len(found))
+
+
+def placed(where: Sequence[tuple[str, str]], total: int) -> str:
+    """The words of :func:`places`, from the heading each element is under and what it is inside; '' when neither is known."""
+
+    def said(under: str, inside: str) -> str:
+        parts = [f'in "{_whole_words_of(inside)}"'] if inside and inside != under else []
+        return " ".join([*parts, *([f'under "{_whole_words_of(under)}"'] if under else [])]) or "under no heading"
+
+    if not any(under or inside for under, inside in where):
+        return ""
+    if total == len(where) and len(set(where)) == 1:
+        return f" (all {said(*where[0])})"
+    each = [f"the {which} {said(*place)}" for which, place in zip(_PLACED, where, strict=False)]
+    return f" ({', '.join(each)}{f', and {total - len(where)} more' if total > len(where) else ''})"
+
+
+def _whole_words_of(text: str) -> str:
+    """``text`` as one line of at most ``MAX_NAME_CHARS``, cut between two words: no masker knows half a secret."""
+    flat = _one_line(text, len(text) + 1)
+    return flat if len(flat) <= MAX_NAME_CHARS else f"{flat[:MAX_NAME_CHARS].rpartition(' ')[0]}…"
