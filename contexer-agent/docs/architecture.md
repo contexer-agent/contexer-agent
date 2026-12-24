@@ -394,7 +394,8 @@ shorter cuts of the repair prompt, Triage and the Diagnoser.
 **Several elements a check could mean.** A `within` that matches several
 elements fails its step or expectation. `CheckResult.several` says where they
 are, in a field of its own: `failed_step` tells one failure from another, and
-a heading can hold a count or a time. The repair prompt and the fix request
+a heading can hold a count or a time. The repair prompt, the fix request, and
+what the MCP server and the stop hook say (`integrations/replay.py: verdict`)
 add, outside the page's text, that each of them may be right and none is to be
 removed, renamed or hidden to leave one (`near.py: LEAVE_THEM`).
 

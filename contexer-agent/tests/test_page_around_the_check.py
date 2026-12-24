@@ -21,6 +21,7 @@ import pytest
 from contexer.controller.prompts import _MAX_UI_LINES, failure_report, masked_for_agent
 from contexer.controller.shared import signatures
 from contexer.crew.diagnoser import _seen
+from contexer.integrations.replay import verdict
 from contexer.observer.playwright import UI_SNAPSHOT_MAX_CHARS
 from contexer.verification.checks import Check, CheckResult, Locator
 from contexer.verification.near import placed
@@ -253,6 +254,15 @@ def test_a_repair_is_told_to_leave_the_elements_a_check_did_not_tell_apart() -> 
     assert "Do not remove, rename or hide one, or change its role, to leave one; say so instead." in said
     assert said.index("say so instead") < said.index("Fix the causes.")
     assert "say so instead" not in _prompt(run_result({"add-shows-task": _blocked(SETTINGS, EDIT)}), brief=None)
+
+
+def test_an_agent_that_asked_for_the_checks_itself_is_told_the_same() -> None:
+    """The MCP server and the stop hook say a verdict, and "fix what is below" does the same harm there."""
+    twins = _twins('the first under "Today", the second under "Current"')
+    told = verdict(run_result({"add-shows-task": twins}), then="Call contexer_verify again.")
+    assert "add-shows-task: the check does not say which of several elements it means. Each of them may be right." in told
+    assert told.index("Do not edit the checks.") < told.index("say so instead") < told.index("What the browser saw:")
+    assert "say so instead" not in verdict(run_result({"add-shows-task": _blocked(SETTINGS, EDIT)}), then="Call contexer_verify again.")
 
 
 # -- the cut itself -----------------------------------------------------------------------------------------------

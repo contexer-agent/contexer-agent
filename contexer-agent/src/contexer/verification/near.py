@@ -309,6 +309,11 @@ LEAVE_THEM = (
 )
 
 
+def leave_them(checks: Sequence[str]) -> str:
+    """What is said, outside the page's text, of ``checks`` that matched several elements; '' when there are none."""
+    return f"{', '.join(checks)}: the check does not say which of several elements it means. {LEAVE_THEM}" if checks else ""
+
+
 async def places(found: Sequence[PWLocator], within: str = "") -> str:
     """``the first under "Today's medicines", the second under "Current medicines"``; '' when nothing says where.
 

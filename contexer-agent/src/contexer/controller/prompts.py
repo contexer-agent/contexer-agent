@@ -16,7 +16,7 @@ from contexer.crew.untrusted import quoted_goal, untrusted
 from contexer.gate.models import RunResult
 from contexer.verification.checks import DEV_SERVER_TIMEOUT_SCALE, EXPECT_TIMEOUT
 from contexer.verification.models import CriterionResult, VerificationResult, format_contract
-from contexer.verification.near import LEAVE_THEM
+from contexer.verification.near import leave_them
 from contexer.verification.pagecut import cut_page
 from contexer.workflow.inspector import RepositoryContext
 
@@ -203,7 +203,7 @@ def repair_prompt(
         parts.append(f"{len(failing)} check(s) did not pass:\n\n" + untrusted("browser", observed))
     unclear = [f"{cid}/{r.criterion_id}" for cid, r in [*broken, *failing] if r.check_result is not None and r.check_result.several]
     if unclear:
-        parts.append(f"{', '.join(unclear)}: the check does not say which of several elements it means. {LEAVE_THEM}")
+        parts.append(leave_them(unclear))
     if doubted:
         # Seen live: told of a check no correct page passes, a coding agent removed the filter the goal asked for (#312).
         parts.append(
