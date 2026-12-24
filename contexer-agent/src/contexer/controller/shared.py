@@ -30,6 +30,10 @@ from contexer.intent.store import INTENT_DIR
 from contexer.skills.store import SKILLS_DIR
 from contexer.verification.routes import RouteRefused, fixture_file, fixture_paths
 
+# The files that say which packages there are. An install may write the lock files itself.
+LOCK_FILES = {"package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb"}
+DEPENDENCY_FILES = {"package.json", *LOCK_FILES}
+
 
 def write_run_evidence(project: Path, outcome: RunOutcome, run: RunDir) -> None:
     """``run.json`` (the whole outcome) and a report for the state the run left behind."""

@@ -31,9 +31,9 @@ from pathlib import Path
 from typing import Any
 
 from contexer.appserver import RunningApp
-from contexer.appserver.installed import DEPENDENCY_FILES
 from contexer.checkpoint import SnapshotError
 from contexer.checkpoint.outside import is_database
+from contexer.controller.shared import DEPENDENCY_FILES
 from contexer.evidence.rundir import write_whole
 from contexer.gate.models import WHOSE_DATA, RunResult
 from contexer.gate.session import VerificationSession

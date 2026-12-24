@@ -42,12 +42,19 @@ them apart, so a person decides, always. The attempt that proved the goal is
 kept, the run ends Needs human, and the pull request is a draft with the check
 at the top.
 
+The next run finds that check failing before its first turn, so it is stale
+there and the run can succeed beside it. Its pull request is a draft all the
+same, and says which run left the check to a person and that nobody has
+settled it. Otherwise running again would be the way around the rule. It is
+settled when the check passes, or when somebody removes it.
+
 ## Alternatives considered
 
 - **Keep failing the run.** Honest and simple. Rejected for a run: it makes
   the agent responsible for a state it did not create.
 - **Open the pull request as a draft when a check is stale.** Not chosen,
-  and cheap to add: the body already has its own heading for them.
+  and cheap to add: the body already has its own heading for them. Chosen on
+  2026-12-25 for one kind: a check an earlier run left to a person (above).
 - **Let the run succeed when a count is seen to grow on both codes** (#370),
   since the replays then store what is counted. Built three times, each time
   narrower, and rejected: a form that now stores two rows for one submit gives
@@ -69,6 +76,7 @@ at the top.
   nothing is wrong with the app. A project avoids that with `[app] reset`.
 - The next run finds such a check failing before its first turn. It is stale
   there, and named as not judged since the run that could not judge it, for
-  as long as that run's folder is there.
+  as long as that run's folder is there. In a new checkout or in CI nothing is
+  known of it, and the pull request of a run there is an ordinary one.
 - A check that fails at the baseline only because it is flaky stays stale
   for the whole run.

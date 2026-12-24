@@ -286,7 +286,7 @@ def run(
         refuse(str(exc), "correct contexer.toml, then run again.")
     left = _left_by_a_kill(project, resume or "")  # before a draft is paid for; the run asks once more when it starts
     if left:
-        refuse(left, "run one of these commands first.")
+        refuse(left, "do one of these first.")
     store = ContractStore(project)
     chosen_agent, chosen_model = choose_agent(config.agent, agent_name, model)
     try:
@@ -892,7 +892,7 @@ def execute_graph(
         _snapshot_failed(console, activity, exc)
     except FilesNotPutBack as exc:
         activity.stop()
-        _fail(console, "Not started", str(exc), "run one of these commands first.", code=2)
+        _fail(console, "Not started", str(exc), "do one of these first.", code=2)
     except ResumeError as exc:
         activity.stop()
         _fail(console, "Cannot resume", str(exc), "`contexer runs` lists the runs of this project and how each ended.", code=2)

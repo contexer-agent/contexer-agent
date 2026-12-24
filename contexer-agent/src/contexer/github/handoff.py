@@ -5,7 +5,8 @@ verdict, the regression replay, the attempts and what they cost. A run whose
 checks all passed opens a pull request ready for review; any other run with
 changes opens a draft that says what still fails. A run that passed but whose
 review found a high-severity security note is a draft too: the checks did
-pass, and a person looks before it is merged.
+pass, and a person looks before it is merged. So is one beside an earlier check
+that a run before it left to a person (#370).
 
 For a run on the graph engine the description also carries what was
 understood (the intent), each attempt with what was decided after it, and the
@@ -29,7 +30,7 @@ import os
 import re
 import subprocess
 import tempfile
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -430,8 +431,8 @@ def hand_off(
         names, was, it = _own_work_names(mine)
         note += f"{names} {was} in the project before the run and not in git; all of {it} is in the commit, as you answered. "
     automatic = contract.approval is not None and approved_automatically(contract.approval.by)
-    flaky = flaky_checks(outcome)
-    held = holds_pull_request(outcome.review) or automatic or bool(flaky) or bool(outcome.outside_changes)
+    flaky, left_open = flaky_checks(outcome), left_open_checks(outcome)
+    held = holds_pull_request(outcome.review) or automatic or bool(flaky) or bool(left_open) or bool(outcome.outside_changes)
     succeeded = outcome.terminal == "succeeded" and not held
     # Why a draft, said as done only once a pull request was opened (#300); until then it is what is left to do.
     why_draft: list[str] = []
@@ -447,6 +448,8 @@ def hand_off(
                 f"{', '.join(flaky)} failed on the first replay and passed on the second (flaky). "
                 "An intermittent bug looks the same. "
             )
+        if left_open:  # #370
+            why_draft.append(f"{_left_open_words(left_open)} ")
     opened_note = note + "".join(f"Opened as a draft: {why}" for why in why_draft)
     note += "".join(f"Open it as a draft: {why}" for why in why_draft)
     try:
@@ -816,7 +819,13 @@ def publish_patch(
     message = _commit_message(outcome, shown)
     commit = _raw_or_fail(plan.root, *who, "commit-tree", "--no-gpg-sign", "-p", "HEAD", "-m", message, tree).decode().strip()
     automatic = shown.approval is not None and approved_automatically(shown.approval.by)
-    drafted = holds_pull_request(outcome.review) or automatic or bool(flaky_checks(outcome)) or bool(outcome.outside_changes)
+    drafted = (
+        holds_pull_request(outcome.review)
+        or automatic
+        or bool(flaky_checks(outcome))
+        or bool(left_open_checks(outcome))
+        or bool(outcome.outside_changes)
+    )
     succeeded = outcome.terminal == "succeeded" and not drafted
     branch = _free_branch(plan, f"contexer/{contract.id}")
     # Pushed by its id: no local branch, no checkout, and no hook of the repository.
@@ -983,6 +992,26 @@ def flaky_checks(outcome: RunOutcome) -> list[str]:
     return found
 
 
+def left_open_checks(outcome: RunOutcome) -> dict[str, str]:
+    """The earlier checks that fail since an earlier run left them to a person -> that run (#370).
+
+    Such a check fails before the first turn of the next run, which counts it as no fault of its own. Without this, running
+    again would turn the draft of the first run into an ordinary pull request, and nobody would have decided. It ends when
+    the check passes, or is removed. Read from the outcome, so from a ``run.json`` as well.
+    """
+    return {label: run for label in outcome.stale if (run := outcome.not_judged_since.get(label))}
+
+
+def _left_open_words(left_open: Mapping[str, str]) -> str:
+    """Which run left which checks to a person, and that nobody has settled them."""
+    said: list[str] = []
+    for run in dict.fromkeys(left_open.values()):
+        labels = [label for label, since in left_open.items() if since == run]
+        still = "it: it still fails" if len(labels) == 1 else "them: they still fail"
+        said.append(f"run {run} left {', '.join(labels)} to a person, and nobody has settled {still}")
+    return "; ".join(said) + "."
+
+
 # -- the pull request ---------------------------------------------------------------------
 
 
@@ -1070,6 +1099,15 @@ def pull_request_body(
         )
     else:
         lines += [*_refuted_check_lines(outcome), *_to_judge_lines(decision), *_not_done_lines(outcome, contract)]
+        for unknown in outcome.caveats:  # of a run that proved its goal and is left to a person (#370)
+            lines += ["", f"⚠️ {_md(unknown)}"]
+    left_open = left_open_checks(outcome)
+    if left_open and outcome.terminal == "succeeded":
+        lines += [
+            "",
+            f"⚠️ **Opened as a draft:** {_md(_left_open_words(left_open))} The change of that run may be why. "
+            "A person should decide before this is merged: it is settled once it passes again, or is removed.",
+        ]
     if contract.approval is not None and approved_automatically(contract.approval.by):
         unseen = contract.approval.by == AUTOMATIC_APPROVAL_UNSEEN
         lines += [

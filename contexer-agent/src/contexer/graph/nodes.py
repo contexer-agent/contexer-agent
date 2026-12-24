@@ -30,7 +30,6 @@ from langgraph.types import interrupt
 
 from contexer.agents.base import AgentTurn
 from contexer.appserver import AppStartError, RunningApp, ServiceStartError, open_app
-from contexer.appserver.installed import DEPENDENCY_FILES
 from contexer.appserver.reset import starting_data
 from contexer.checkpoint.outside import changed as changed_outside
 from contexer.checkpoint.outside import fingerprint, outside_line
@@ -56,6 +55,7 @@ from contexer.controller.prompts import (
     with_brief,
 )
 from contexer.controller.shared import (
+    DEPENDENCY_FILES,
     check_count,
     kept_over,
     score,
@@ -1382,8 +1382,9 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         not_shown = ctx.contract.unobservable_lines() if ctx.contract is not None else []
         if not_shown and terminal == "succeeded":
             reason = f"{reason} {unobservable_line(len(not_shown))}".strip()
-        # Every check was proven, and nothing more: what the run does not know is said in the same line.
-        caveats = _caveats(state, attempts, best, ctx.settings.turn_timeout) if terminal == "succeeded" else []
+        # Every check was proven, and nothing more: what the run does not know is said in the same line. The person an
+        # earlier check is left to reads it as well.
+        caveats = _caveats(state, attempts, best, ctx.settings.turn_timeout) if terminal == "succeeded" or undecided is not None else []
         # Files the pull request leaves out changed during a turn: the checks may rest on them (#227).
         outside = outside_line(state.get("outside_changes", []))
         if outside and terminal == "succeeded":

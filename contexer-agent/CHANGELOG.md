@@ -94,14 +94,18 @@
     run that is killed in between leaves `asking.json` in its folder. `contexer runs show` then says that the project
     holds the code as it was found and names the `contexer restore` command, and `--resume` puts the files back. While
     the files are as that kill left them, a new `contexer run` or the `--resume` of an older run does not start: it would
-    take that code for the project's own. That is said before a draft is paid for. Once one of the files that attempt
-    changed was edited, or all were put back by hand, the next run says so in one line and starts.
+    take that code for the project's own. That is said before a draft is paid for, with the ways on; one keeps the files
+    as they are now (delete that `asking.json`). Once one of the files that attempt changed was edited, or all were put
+    back by hand, the next run says so in one line and starts.
   - With an app that does not end when it is stopped the code as it was found could not be asked: the attempt's files
     are put back, and the run goes on.
   - A repair that a review asked for is undone when an earlier check then fails on both codes. The run ends on the
     attempt that passed before it, as it does when such a repair breaks a check.
   - The next run names such a check as not judged since the run that could not judge it, and not only as already
-    failing before the change.
+    failing before the change. It can succeed beside it, and **its pull request is a draft too**, with the run that left
+    the check to a person, until the check passes or is removed. Running again is no way around the person.
+  - A run that is left to a person for such a check also says what a run that succeeds says beside its result: a coding
+    turn that was cut off, a flaky check, a check that passed with stubbed responses.
   - **How a real regression is set aside by this, the likeliest way first:** a migration in the change that renames or
     drops what an earlier page reads. The page then fails on the old code too, as the database is already migrated. A
     table made again without its rows, a row the new form stores that an old page cannot show, a delete that no longer
@@ -112,12 +116,6 @@
     other one and the `contexer restore` command that brings it back.
   - New fields: `fails_as_found` (what each check saw on both codes), `fails_as_found_why` and `stale_since` in
     `decision` of `result.json`, and `not_judged_since` in `run.json`.
-- **A start installs when `package.json` or a lock file asks for other packages than the last install did.** It
-  installed only when `node_modules` was missing. A run that was stopped after a turn had added a package, or while it
-  held the code as it was found (#370), left the wrong packages, and the resume started the app with them. Contexer notes
-  each install it makes in `.contexer/installed.json`, which git ignores: a digest of what each package file asks for,
-  never its text. An install that failed or was cut off is made again by the next start. A project Contexer never
-  installed in, or where somebody ran npm, pnpm or yarn since, starts as before.
 
 ## 0.11.0 — 2026-12-22
 

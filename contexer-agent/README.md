@@ -251,7 +251,7 @@ host = "localhost"                       # the name the browser opens the app at
 ready_path = "/"
 ready_timeout = 120
 install = true                           # npm ci (lockfile) / npm install when node_modules is missing,
-                                         # and again when the package files ask for other packages
+                                         # and again when an agent changes dependencies
 reset = "npm run db:reset"               # before every check (see below); {url} and {port} are filled in
 
 [app.data]                               # other starting data, by name, for a check that says "data": "no-reports"

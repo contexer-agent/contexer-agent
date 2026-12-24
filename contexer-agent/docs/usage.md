@@ -398,8 +398,15 @@ attempt's files back. If the run is killed in between, `contexer runs show
 RUN` says so and names the `contexer restore` command that puts them back.
 While the files are as that kill left them, a new `contexer run`, and
 `--resume` of an older run, does not start (exit code 2): it would take the
-old code for your project's own. Once you have edited one of the files that
-attempt changed, or put them back, the next run says so and starts.
+old code for your project's own. The message names the ways on: put the files
+back, resume that run, go on without its work, or delete its `asking.json` to
+go on from the files as they are now. A restore also removes files you made
+since; `contexer restore RUN --undo` brings them back. Once you have edited one
+of the files that attempt changed, or put them back, the next run says so and
+starts.
+The next run finds such a check failing before its first turn, and can succeed
+beside it. Its pull request is a draft too, with the run that left the check
+to a person, until the check passes or is removed.
 An app at `--url` cannot be asked, so there such
 a check counts as broken by the change. The
 commit holds only the files the run changed
@@ -765,10 +772,7 @@ this). Start the run again after such a change.
 
 When `package.json` or a lockfile changed, everything is stopped, the
 dependencies are installed, and then the services and the app start. An
-install that failed is made again by the next attempt. The same holds between
-runs: when `package.json` or a lockfile asks for other packages than
-Contexer's last install did, the next start installs, unless you ran npm, pnpm
-or yarn since.
+install that failed is made again by the next attempt.
 
 The `[[app.services]]` are restarted with it. Data that a service holds only
 in memory is lost each time, so put it back in `[app] reset`, or have the

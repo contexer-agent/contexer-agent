@@ -29,7 +29,6 @@ from typing import IO
 import httpx
 
 from contexer.appserver.detect import StartPlan
-from contexer.appserver.installed import install_due, note_install
 from contexer.appserver.listener import listener_in_tree
 from contexer.crew.transcript import Masker
 from contexer.procutil import ProcessTree, child_env, leave_if_stopping, run_tree, spawn_tree
@@ -118,14 +117,13 @@ class DevServer:
         """Install the dependencies again (they changed). The server is stopped before, and started by the caller."""
         if self.plan.install_argv:
             self._open_log()
-            self._install_and_note()
+            self._install()
 
     def start(self) -> str:
-        """Install the dependencies when they are missing or are not those the package files ask for (``installed.py``),
-        start the server, and wait until it answers."""
+        """Install dependencies if missing, start the server, and wait until it answers."""
         self._open_log()
-        if self.plan.install_argv and install_due(self.plan.cwd):
-            self._install_and_note()
+        if self.plan.install_argv and not (self.plan.cwd / "node_modules").is_dir():
+            self._install()
         # Something already answering on the port would be taken for the app, and every check would run against it.
         deadline = time.monotonic() + 5  # a server just stopped may hold the port for a moment
         while port_in_use(self.plan.port):
@@ -185,12 +183,6 @@ class DevServer:
         if self.log_path is not None and self._log_file is None:
             self.log_path.parent.mkdir(parents=True, exist_ok=True)
             self._log_file = open(self.log_path, "a", encoding="utf-8")  # noqa: SIM115 - closed in stop()
-
-    def _install_and_note(self) -> None:
-        """Noted before and after: an install that failed or was cut off is still due at the next start."""
-        note_install(self.plan.cwd, done=False)
-        self._install()
-        note_install(self.plan.cwd, done=True)
 
     def _install(self) -> None:
         assert self.plan.install_argv is not None

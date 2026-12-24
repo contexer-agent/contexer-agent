@@ -18,6 +18,7 @@ from typing import Any
 
 from contexer.checkpoint import ShadowRepo, SnapshotError
 from contexer.contract.store import CONTEXER_DIR
+from contexer.controller.shared import LOCK_FILES
 from contexer.evidence.rundir import RUNS_DIR
 from contexer.graph.baseline_reuse import earlier_runs
 from contexer.graph.build import CHECKPOINT_FILE, shape_only
@@ -134,7 +135,9 @@ def settle_left_asking(project: Path, resumed: str = "", *, look_only: bool = Fa
         other = f"Run {resumed} would go on from that code" if resumed else "A new run would take that code for the project's own"
         raise FilesNotPutBack(
             f"{asking_line(project, run)} {other}, so it is not started. To go on with run {run} instead: "
-            f"`contexer run --resume {run}`. To go on without its work: `contexer restore {run} --attempt 0`."
+            f"`contexer run --resume {run}`. To go on without its work: `contexer restore {run} --attempt 0`. That also removes files "
+            f"made since, as the restore above does, and `contexer restore {run} --undo` brings them back. To go on from the files as "
+            f"they are now, delete {CONTEXER_DIR}/{RUNS_DIR}/{run}/{ASKING_FILE}."
         )
     if look_only:
         return ""
@@ -149,7 +152,8 @@ def _as_the_kill_left_them(shadow: ShadowRepo, run: str, n: int | None) -> bool:
     """Whether every file that attempt ``n`` changed is still as it was found, or as the attempt had it, and not all are the latter.
 
     Some of each is a kill while the files were being replaced. A file that is neither was changed by somebody since. What
-    the app wrote while the checks ran (its data in a file) says nothing: it writes that on either code.
+    the app wrote while the checks ran (its data in a file) says nothing: it writes that on either code. Nor does a lock
+    file beside other files: the install made for the question, on the package files of that code, may have written it.
     """
     found, turn, held = (shadow.resolve(f"{run}/{name}") for name in ("0", n, "asked"))
     if found is None or held is None:
@@ -157,9 +161,10 @@ def _as_the_kill_left_them(shadow: ShadowRepo, run: str, n: int | None) -> bool:
     changed = set(shadow.changed_paths(found, held))
     turned = changed - set(shadow.changed_paths(turn, held)) if turn is not None else changed
     turned = turned or changed
+    code = {path for path in turned if Path(path).name not in LOCK_FILES}
     now = shadow.snapshot()
-    not_found, not_held = (turned & set(shadow.changed_paths(of, now)) for of in (found, held))
-    return bool(not_held) and not (not_found & not_held)
+    not_found, not_held = ((code or turned) & set(shadow.changed_paths(of, now)) for of in (found, held))
+    return bool(not_held) and not (code & not_found & not_held)
 
 
 def started_lean(project: Path, run_id: str) -> dict[str, Any] | None:

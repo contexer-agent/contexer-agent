@@ -153,7 +153,6 @@ there only because `langchain-anthropic` needs it.
     skills/<name>.md                what Contexer learned about operating the app (advice)
     runs/<run-id>/                  evidence for one verify or run (§13)
     shadow.git/                     private snapshot repository (§10)
-    installed.json                  what Contexer's last install was for (§ dev server)
 ```
 
 ### Contract (`contract/models.py`)
@@ -705,20 +704,9 @@ always stopped on exit.
 
 ### Dev server (`appserver/devserver.py`)
 
-- Installs when an install is due (or on request; 900 s limit), then
+- Installs when `node_modules` is missing (or on request; 900 s limit), then
   spawns the start command as a process tree (§procutil) with `FORCE_COLOR=0`
   and `CI=1`.
-- An install is due (`appserver/installed.py: install_due`) when
-  `node_modules` is missing, when Contexer's last one failed or was cut off,
-  and when a package file in the project's root asks for something else than
-  it did at the last one. That is noted in `.contexer/installed.json` before
-  and after each install: a digest of each lock file and of the parts of
-  `package.json` that name packages, and the times of what npm, pnpm and yarn
-  write into `node_modules`. When one of those records has changed since,
-  somebody else installed, and the note says nothing. Without a note only a
-  missing `node_modules` counts. A run that ended between a change of the
-  packages and the install, or on the code as it was found, is why: the next
-  start ran the new files with the old packages.
 - The install, the server and the reset command get `procutil.child_env`:
   the person's environment without a hosting agent session's variables,
   without repository tokens, without `LANGFUSE_*`, and without the keys and
@@ -1022,11 +1010,15 @@ the attempt (`ask_the_found_code`):
   files are as that kill left them (`resume_point.py: settle_left_asking`): its
   first snapshot would be the old code, and what the attempt made would be in
   no diff and in no file. The message names the ways out: put the files back,
-  resume that run, or `contexer restore RUN --attempt 0` to go on without its
-  work. "As the kill left them" is read from the files the attempt changed,
+  resume that run, `contexer restore RUN --attempt 0` to go on without its
+  work, or delete `asking.json` to go on from the files as they are. A restore
+  also removes files made since, and `--undo` brings them back.
+  "As the kill left them" is read from the files the attempt changed,
   each as in `<run>/0`, or some as in `<run>/asked` when the kill came while
   they were being replaced. What the app wrote while the checks ran is not
-  asked: it writes that on either code. When one of those files is neither, or
+  asked: it writes that on either code. Nor is a lock file beside other files:
+  the install made for the question may have written it. A new file says
+  nothing either. When one of those files is neither, or
   all are the attempt's, somebody went on from there: the run removes
   `asking.json`, says so in one line and starts. `contexer run` asks this once
   before it drafts, under the run lock, because a run that is working has the
@@ -1067,7 +1059,9 @@ how to avoid the question (`GateDecision.to_judge_line`). The pull request is a
 draft with the check at the top. A count that grows from replay to replay on
 both codes looks like proof that the replays store what is counted. It is not:
 a form that now stores two rows for one submit gives 3 and 5 on the change and
-6 and 7 on the code as it was found.
+6 and 7 on the code as it was found. What a run that succeeds says beside its
+result (a coding turn that was cut off, a flaky or a stubbed check:
+`facts.py: _caveats`) such a run says too, for the person who decides.
 
 One such run ends on another attempt. When the repair a review asked for leaves
 an earlier check failing on both codes, and the attempt it was asked on did
@@ -1078,8 +1072,11 @@ succeeds on the attempt that passed, with a caveat that names the check.
 stale there. `RunOutcome.not_judged_since` says which run could not judge it,
 the baseline reads that from the earlier runs' `run.json`
 (`baseline_reuse.py: not_judged_since`), and every place that lists the check
-as already failing says since when it is not judged. Without that folder (a
-new checkout, CI) nothing is known of it.
+as already failing says since when it is not judged. That run can succeed
+beside it, and its pull request is a draft all the same, with the run that
+left the check to a person (`handoff.py: left_open_checks`): otherwise running
+again would be the way around the person. It ends when the check passes or is
+removed. Without that folder (a new checkout, CI) nothing is known of it.
 
 A check that was set aside and passes in a later attempt counts as any that
 ran, and a run that succeeds names it in a caveat: its pass may rest on data
@@ -3583,7 +3580,8 @@ tampered or cancelled, and only when files changed:
    failing] <goal>`, inside the same 100 characters, or `[not done]` when
    the goal's own checks all passed; `_pull_title`. The commit's subject
    stays the goal), and also a draft when the run succeeded but the review holds
-   a high-severity note of any kind (from the scan or from the model); where drafts are not supported, a normal one titled
+   a high-severity note of any kind (from the scan or from the model), or an earlier run left a check to a person that
+   still fails (`left_open_checks`); where drafts are not supported, a normal one titled
    `[Draft] ...`; an existing one for the branch is reused. Without a token,
    the result is the compare link. The request and the compare link use the
    name the repository has now (`GitHubClient.resolve`); when the remote has

@@ -106,6 +106,25 @@ def test_a_change_made_in_one_checkout_is_published_from_another(repos: Repos) -
     assert git(fresh, "status", "--porcelain") == "" and git(fresh, "branch", "--show-current") == "main"
 
 
+@pytest.mark.parametrize("since", ["20261224-100000-aaaa", ""], ids=["left to a person", "settled"])
+def test_a_check_an_earlier_run_left_to_a_person_makes_the_pull_request_a_draft(repos: Repos, since: str) -> None:
+    """The run succeeded beside it, as it was failing before the first turn. This job has the outcome alone, no result file (#370)."""
+    built = repos.clone("built")
+    plan = plan_handoff(built)
+    (built / "app.js").write_text("count = open only\n", encoding="utf-8")
+    ContractStore(built).save(_approved())
+    patch = make_patch(plan, _outcome("app.js"), _approved())
+    assert patch
+    update = {"terminal": "succeeded", "reason": "Every other check proven.", "stale": ["home/greets"], "not_judged_since": {"home/greets": since}}
+    fake = FakeGitHub()
+    handoff = publish_patch(
+        plan_handoff(repos.clone("fresh")), patch, _outcome().model_copy(update=update), _contract(), approved_by="alice", client_factory=fake.client
+    )
+
+    assert handoff.is_pull_request and fake.pulls[0]["draft"] is handoff.draft is bool(since)
+    assert (f"run {since} left home/greets to a person, and nobody has settled it" in fake.pulls[0]["body"]) is bool(since)
+
+
 def test_nothing_changed_makes_no_patch(repos: Repos) -> None:
     built = repos.clone("built")
     plan = plan_handoff(built)  # before the agent works, as in a run

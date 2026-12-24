@@ -8,8 +8,8 @@ stores two rows for one submit does that too. So nothing excuses such a check: t
 and the run ends for a person, always.
 
 And what the question itself may leave behind: a file the app holds open, an app that does not end, a restore that fails, a
-run that is killed while the project holds the code as it was found, packages of the wrong code, and a next run that would
-take the check for one that always failed.
+run that is killed while the project holds the code as it was found, and a next run that would take the check for one that
+always failed, or open an ordinary pull request beside it.
 """
 
 from __future__ import annotations
@@ -40,12 +40,13 @@ from contexer.checkpoint.lock import run_lock
 from contexer.checkpoint.shadow import ShadowRepo, SnapshotError
 from contexer.cli import app as cli
 from contexer.cli import run_cli
+from contexer.cli.issue_cli import _result_headline
 from contexer.contract import Contract, ContractStore
 from contexer.controller import RunSettings
 from contexer.github.handoff import hand_off, plan_handoff, pull_request_body
-from contexer.graph import GraphController, facts
+from contexer.graph import GraphController, facts, resume_point
 from contexer.graph.baseline_reuse import not_judged_since
-from contexer.graph.resume_point import left_asking
+from contexer.graph.resume_point import FilesNotPutBack, left_asking
 from contexer.verification.checks import Check, CheckResult, ExpectationOutcome
 from contexer.verification.models import CriterionResult
 from contexer.verification.runner import CheckRunner
@@ -316,23 +317,51 @@ async def test_a_repair_a_review_asked_for_that_leaves_a_check_to_a_person_is_un
     assert ran.outcome.not_judged_since == {KEEPS: ran.outcome.run_id}
 
 
+class _TimesOut(ScriptedAgent):
+    """A coding agent that is stopped at its time limit, with its files written."""
+
+    async def run_turn(self, *args: Any, **kwargs: Any) -> Any:
+        return (await super().run_turn(*args, **kwargs)).model_copy(update={"status": "timeout"})
+
+
+@pytest.mark.anyio
+async def test_what_a_run_does_not_know_is_said_when_it_is_left_to_a_person_too(tmp_path: Path) -> None:
+    """Beside "succeeded" a coding turn that was cut off is named, and so are flaky and stubbed checks. Who has to decide
+    about an earlier check, and may merge the work, reads them as well.
+    """
+    project, contracts = _app(tmp_path)
+    ran = await _run(project, contracts, [], agent=_TimesOut([{"greets.txt": "new"}]))
+
+    assert ran.outcome.terminal == "needs_human" and ran.outcome.not_judged == [KEEPS], ran.outcome.reason
+    [caveat] = ran.outcome.caveats
+    assert "stopped at its time limit" in caveat and ran.outcome.reason.count(caveat) == 1
+    assert f"⚠️ {caveat}" in pull_request_body(ran.outcome, contracts[0]).splitlines()
+    assert caveat in (Path(ran.outcome.run_dir) / "report.html").read_text(encoding="utf-8")
+    assert caveat in _result_headline(ran.outcome, None, None)[1]  # the comment on the issue
+
+
 # -- what stands in the pull request ----------------------------------------------------------------------------------------------
+
+
+def _on_github(root: Path, project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The project in git, with a remote that takes a push."""
+    git(root, "init", "--quiet", "--bare", str(root / "remote.git"))
+    git(project, "init", "--quiet", "-b", "main")
+    for name, value in (("user.name", "Dev"), ("user.email", "dev@example.com"), ("core.autocrlf", "false")):
+        git(project, "config", name, value)
+    git(project, "add", "-A", "--", ".", ":!.contexer/contracts")
+    git(project, "commit", "--quiet", "-m", "the app")
+    git(project, "remote", "add", "origin", str(root / "remote.git"))
+    git(project, "push", "--quiet", "-u", "origin", "main")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "acme/todo")
+    monkeypatch.setenv("GITHUB_TOKEN", "test-token")
 
 
 @pytest.mark.anyio
 async def test_the_pull_request_is_a_draft_with_the_check_at_the_top(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     old, new, _agent = WRONG["the table is dropped and made again"]
     project, contracts = _with_rows(tmp_path, old)
-    git(tmp_path, "init", "--quiet", "--bare", str(tmp_path / "remote.git"))
-    git(project, "init", "--quiet", "-b", "main")
-    for name, value in (("user.name", "Dev"), ("user.email", "dev@example.com"), ("core.autocrlf", "false")):
-        git(project, "config", name, value)
-    git(project, "add", "-A", "--", ".", ":!.contexer/contracts")
-    git(project, "commit", "--quiet", "-m", "the app")
-    git(project, "remote", "add", "origin", str(tmp_path / "remote.git"))
-    git(project, "push", "--quiet", "-u", "origin", "main")
-    monkeypatch.setenv("GITHUB_REPOSITORY", "acme/todo")
-    monkeypatch.setenv("GITHUB_TOKEN", "test-token")
+    _on_github(tmp_path, project, monkeypatch)
     plan = plan_handoff(project)
     ran = await _run(project, contracts, [{"server.py": new}])
 
@@ -342,6 +371,38 @@ async def test_the_pull_request_is_a_draft_with_the_check_at_the_top(tmp_path: P
     assert handoff is not None and handoff.is_pull_request and handoff.draft and github.pulls[0]["draft"] is True
     top = "\n".join(github.pulls[0]["body"].splitlines()[:5])
     assert KEEPS in top and "also fails on the code as it was found" in top
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("settled", [False, True], ids=["it still fails", "it passes again"])
+async def test_the_pull_request_of_the_next_run_is_a_draft_until_the_check_is_settled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, settled: bool
+) -> None:
+    """The next run finds the check failing before its first turn, so it succeeds beside it. Running again would be the way
+    around the person who has to decide, were its pull request an ordinary one.
+    """
+    old, new, _agent = WRONG["the table is dropped and made again"]
+    project, contracts = _with_rows(tmp_path, old)
+    _on_github(tmp_path, project, monkeypatch)
+    first = await _run(project, contracts, [{"server.py": new}])
+    assert first.outcome.terminal == "needs_human", first.outcome.reason
+    git(project, "commit", "--quiet", "-a", "-m", "the work of that run")
+    git(project, "push", "--quiet", "origin", "main")
+    if settled:  # a person put the row back that the change had lost
+        held = sqlite3.connect(project / "app.db", isolation_level=None)
+        held.execute("insert into tasks(title) values('Milk')")
+        held.close()
+    plan = plan_handoff(project)
+    ran = await _run(project, contracts, [{"notes.txt": "x"}])
+
+    assert ran.outcome.terminal == "succeeded" and ran.outcome.stale == ([] if settled else [KEEPS]), ran.outcome.reason
+    github = FakeGitHub()
+    handoff = hand_off(plan, ran.outcome, contracts[0], client_factory=github.factory)
+    assert handoff is not None and handoff.is_pull_request
+    assert handoff.draft is not settled and github.pulls[0]["draft"] is not settled
+    said = f"run {first.outcome.run_id} left {KEEPS} to a person, and nobody has settled it"
+    for text in (handoff.note, github.pulls[0]["body"]):
+        assert (said in text) is not settled, text
 
 
 # -- a later attempt is held to what the code as it was found showed ----------------------------------------------------------------
@@ -753,6 +814,86 @@ def test_a_new_run_is_refused_only_while_the_files_are_as_the_killed_one_left_th
     assert not mark.exists() and first is not None and ShadowRepo(project).read_file(first, "greets.txt") == files["greets_txt"]
 
 
+@pytest.mark.parametrize("way", ["delete the mark", "restore, and undo"])
+def test_files_a_person_wrote_after_the_kill_can_be_kept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, way: str) -> None:
+    """New files do not say that the project is somebody's again: the rest is still the code as it was found. Every command
+    that puts files back removes them, so the refusal says how to go on without one, and how to get them back.
+    """
+    project, contracts = _app(tmp_path)
+    run, _said = asyncio.run(_left_on_the_found_code(project, contracts, monkeypatch))
+    (project / "mine.txt").write_text("mine", encoding="utf-8")
+    with pytest.raises(FilesNotPutBack) as refused:
+        asyncio.run(_run(project, contracts, [{"greets.txt": "new"}]))
+    said = str(refused.value)
+    assert f"To go on from the files as they are now, delete .contexer/runs/{run}/asking.json." in said
+    assert "also removes files made since" in said and f"`contexer restore {run} --undo` brings them back" in said
+    assert _text(project, "mine.txt") == "mine"
+
+    # Each does what the text says of it.
+    if way == "delete the mark":
+        (project / ".contexer" / "runs" / run / ASKING).unlink()
+    else:
+        for args, there in ((["--attempt", "0"], False), (["--undo"], True)):
+            assert CliRunner().invoke(cli, ["restore", run, *args, "--dir", str(project)]).exit_code == 0
+            assert (project / "mine.txt").exists() is there
+    ran = asyncio.run(_run(project, contracts, [{"notes.txt": "x"}], rounds=0))
+    first = ShadowRepo(project).resolve(f"{ran.outcome.run_id}/0")
+    assert first is not None and ShadowRepo(project).read_file(first, "mine.txt") == "mine" == _text(project, "mine.txt")
+
+
+def test_a_lock_file_the_install_for_the_question_wrote_does_not_end_the_refusal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The code as it was found has no lock file, or an old one, and an install writes it: that is nobody who went on from there."""
+
+    def install(server: DevServer) -> None:
+        lock, wanted = server.plan.cwd / "package-lock.json", " ".join(json.loads(_text(server.plan.cwd, "package.json"))["dependencies"])
+        if not lock.is_file() or lock.read_text(encoding="utf-8") != wanted:
+            lock.write_text(wanted, encoding="utf-8")
+
+    monkeypatch.setattr(DevServer, "_install", install)
+    project, contracts = _app(tmp_path)
+    (project / "package.json").write_text(_packages("a"), encoding="utf-8")
+    (project / ".gitignore").write_text("node_modules/\n", encoding="utf-8")
+    (project / "node_modules" / "a").mkdir(parents=True)
+    turn: dict[str, str | None] = {"greets.txt": "new", "package.json": _packages("a", "b"), "package-lock.json": "a b"}
+    run, _said = asyncio.run(_left_on_the_found_code(project, contracts, monkeypatch, turn))
+    assert _text(project, "package-lock.json") == "a"  # neither code's
+
+    with pytest.raises(FilesNotPutBack):
+        asyncio.run(_run(project, contracts, [{"greets.txt": "new"}]))
+    assert (project / ".contexer" / "runs" / run / ASKING).is_file()
+
+
+LOCKED = {"app.js": "old", "yarn.lock": "1"}
+
+
+@pytest.mark.parametrize(
+    ("turn", "now", "refused"),
+    [
+        pytest.param({"app.js": "new", "yarn.lock": "2"}, {"yarn.lock": "3"}, True, id="another lock file"),
+        pytest.param({"yarn.lock": "2"}, {"yarn.lock": "3"}, True, id="another lock file, and it is all the attempt changed"),
+        # The code itself says that somebody went on from there, whatever an install made of the lock file since.
+        pytest.param({"app.js": "new", "yarn.lock": "2"}, {"app.js": "mine", "yarn.lock": "3"}, False, id="edited"),
+        pytest.param({"app.js": "new", "yarn.lock": "2"}, {"app.js": "new", "yarn.lock": "3"}, False, id="put back by hand"),
+        pytest.param({"yarn.lock": "2"}, {"yarn.lock": "2"}, False, id="the lock file put back, and it is all the attempt changed"),
+    ],
+)
+def test_a_lock_file_does_not_say_whose_the_project_is(tmp_path: Path, turn: dict[str, str], now: dict[str, str], refused: bool) -> None:
+    run, shadow = "20261224-100000-aaaa", ShadowRepo(tmp_path)
+    _a_run(tmp_path, run, asking={"attempt": 1})
+    for files, names in ((LOCKED, ["0"]), (turn, ["1", "asked"]), ({**LOCKED, **now}, [])):
+        for name, text in files.items():
+            (tmp_path / name).write_text(text, encoding="utf-8")
+        for name in names:
+            shadow.snapshot(f"{run}/{name}")
+
+    if refused:
+        with pytest.raises(FilesNotPutBack):
+            resume_point.settle_left_asking(tmp_path)
+    else:
+        assert run in resume_point.settle_left_asking(tmp_path)
+    assert bool(left_asking(tmp_path)) is refused
+
+
 @pytest.mark.parametrize("resumed", ["", "20250101-100000-aaaa"], ids=["a goal", "an older run"])
 def test_contexer_run_refuses_before_a_draft_is_paid_for(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_llm: Any, resumed: str) -> None:
     """With no model for Contexer's own agents the checks are drafted, and approved, before the run asks whether it may start."""
@@ -777,6 +918,7 @@ def test_contexer_run_refuses_before_a_draft_is_paid_for(tmp_path: Path, monkeyp
 
     assert spent == [] and result.exit_code == 2 and "was ended while" in result.output, result.output
     assert f"contexer restore {run} --attempt 0" in result.output and f"contexer run --resume {run}" in result.output
+    assert f"delete .contexer/runs/{run}/asking.json" in result.output
     assert _text(project) == "old" and (project / ".contexer" / "runs" / run / ASKING).is_file()
 
 
@@ -862,35 +1004,6 @@ def test_a_run_that_reached_its_end_left_nothing_to_put_back(tmp_path: Path, ter
     assert bool(left_asking(tmp_path)) is not over
     shown = CliRunner().invoke(cli, ["runs", "show", run, "--dir", str(tmp_path)], env={"COLUMNS": "400"}).output
     assert (f"If it is not running: Run {run} was ended while" in shown) is not over, shown
-
-
-@pytest.mark.anyio
-async def test_a_resume_installs_the_packages_of_the_attempt_when_those_of_the_found_code_are_there(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Stopped while the code as it was found was asked, with that code's packages installed. `node_modules` is not missing,
-    so the attempt was started without the package it added; an app that needs it does not start then.
-    """
-    installed: list[list[str]] = []
-    monkeypatch.setattr(DevServer, "_install", lambda self: installed.append(list(json.loads(_text(self.plan.cwd, "package.json"))["dependencies"])))
-    project, contracts = _app(tmp_path)
-    (project / "package.json").write_text(_packages("a"), encoding="utf-8")
-    (project / ".gitignore").write_text("node_modules/\n", encoding="utf-8")
-    (project / "node_modules" / "a").mkdir(parents=True)
-
-    def stopped(ask: str) -> None:
-        if ask == f"keeps:{2 + IN_AN_ATTEMPT}":
-            assert installed == [["a", "b"], ["a"]]
-            raise asyncio.CancelledError
-
-    with pytest.raises(asyncio.CancelledError):
-        await asyncio.create_task(_run(project, contracts, [{"greets.txt": "new", "package.json": _packages("a", "b")}], before=stopped))
-    [run] = (project / ".contexer" / "runs").iterdir()
-
-    runner = type("_Again", (_Asks,), {"asked": [], "on_disk": [], "project": project, "limited": set(), "failing": set()})
-    controller = GraphController(project, ScriptedAgent([]), RunSettings(max_repair_rounds=1, review=False), runner=runner())
-    outcome = await controller.resume(run.name)
-
-    assert installed[2:] == [["a", "b"], ["a"], ["a", "b"]]  # for the start, for the question, and for what is left
-    assert outcome.terminal == "needs_human" and _check(_result(outcome, 1), "greeting/greets").passed
 
 
 # -- the data that goes back with the code -------------------------------------------------------------------------------------------------
