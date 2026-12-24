@@ -28,6 +28,15 @@
 
 ### Added
 
+- **`contexer bench --suite draft` measures whether drafted checks can be used as they are (#352).**
+  Checks are drafted on an app before a feature exists and replayed, unedited, on the correct app that has
+  it. The suite rates the drafts that are usable and catch every seeded bug, and counts the checks that pass
+  there, that could pass on an app built to their names, and that were already true before. It says for each
+  failing check what the browser saw, lists what the model wrote that became no check, and scores nothing it
+  could not measure. `--live` asks your model, through the code of `contexer contract draft` or, with
+  `--drafter run`, of `contexer run`. Without it recorded drafts are replayed: that tests the scoring, in CI,
+  and measures no drafter.
+  No live result has been measured yet.
 - **A control the goal names in quotes that a person sees under other words is reported.** A goal that asks
   for an 'Unpin' button and a page with `<button aria-label="Unpin">Release</button>`: the checks pass on the
   label, and a caveat now says what the page shows. In a run's summary and pull request, and in
