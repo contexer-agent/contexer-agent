@@ -21,18 +21,19 @@ AppKind = Literal["external", "static", "dev"]
 
 
 class AppStartError(Exception):
-    """The application could not be started or reached."""
+    """The application could not be started or reached. ``quick``: as in ``DevServerError``."""
 
-    def __init__(self, message: str, log_tail: str = "") -> None:
+    def __init__(self, message: str, log_tail: str = "", quick: bool = False) -> None:
         super().__init__(message)
         self.log_tail = log_tail
+        self.quick = quick
 
 
 class ServiceStartError(AppStartError):
     """A service the app needs (``[[app.services]]``) did not start or did not get ready; ``service`` is its name."""
 
-    def __init__(self, message: str, log_tail: str = "", service: str = "") -> None:
-        super().__init__(message, log_tail)
+    def __init__(self, message: str, log_tail: str = "", service: str = "", quick: bool = False) -> None:
+        super().__init__(message, log_tail, quick)
         self.service = service
 
 
@@ -46,16 +47,58 @@ class RunningApp:
     server: DevServer | None = None
     # The `[[app.services]]` Contexer started for this app; None when it started none.
     services: Services | None = None
+    # Files of the project changed while what Contexer started was running, and it was not started again since: what
+    # the app answers may be the state of an old process and not the code (#341). The run sets it. A start that did
+    # not work sets it too: a process that runs and answers nothing looks alive, and has to be started again.
+    files_changed: bool = False
+    # A dependency file changed and what it asks for is not installed yet. The run sets it; only an install that
+    # worked clears it, so one that failed is made again by the next attempt, whatever its turn changed.
+    needs_install: bool = False
+
+    @property
+    def restartable(self) -> bool:
+        """Whether Contexer started a process for this app. An app at ``--url`` and a static site alone have none."""
+        return self.server is not None or self.services is not None
+
+    def restart(self) -> str:
+        """Start again all that Contexer started, the services before the app, after an install when one is due.
+
+        A worker behind the app runs old code as the app's own server does, so one is not restarted without the
+        other. It may need the new package too, and a running process can hold the files an install replaces, so
+        everything is stopped before the install and nothing starts until it is done. Raises what a start raises,
+        and ``files_changed`` is then set: a service may be back and the app not.
+        """
+        self.files_changed = True
+        if self.server is not None and (self.services is not None or self.needs_install):
+            self.server.stop()
+        if self.services is not None:
+            self.services.stop()
+        if self.server is not None and self.needs_install:
+            self.server.install()
+            self.needs_install = False
+        if self.services is not None:
+            try:
+                self.services.start()
+            except ServiceError as exc:
+                raise ServiceStartError(str(exc), exc.log_tail, exc.service, exc.quick) from exc
+        if self.server is not None:
+            self.url = self.server.restart()
+        self.files_changed = False
+        return self.url
 
     def ensure_running(self) -> str:
         """Bring a crashed dev server back, and a service that ended; other kinds are left to their owner."""
-        if self.services is not None:
-            try:
+        try:
+            if self.services is not None:
                 self.services.ensure_running()
-            except ServiceError as exc:
-                raise ServiceStartError(str(exc), exc.log_tail, exc.service) from exc
-        if self.server is not None:
-            self.url = self.server.ensure_running()
+            if self.server is not None:
+                self.url = self.server.ensure_running()
+        except ServiceError as exc:
+            self.files_changed = True
+            raise ServiceStartError(str(exc), exc.log_tail, exc.service, exc.quick) from exc
+        except DevServerError:
+            self.files_changed = True
+            raise
         return self.url
 
 
@@ -109,7 +152,7 @@ def open_app(
                     )
                 )
             except ServiceError as exc:
-                raise ServiceStartError(str(exc), exc.log_tail, exc.service) from exc
+                raise ServiceStartError(str(exc), exc.log_tail, exc.service, exc.quick) from exc
 
         if context.is_static_site and not app_settings.start:
             with StaticAppServer(project) as static:
@@ -128,7 +171,7 @@ def open_app(
             try:
                 ready_url = server.start()
             except DevServerError as exc:
-                raise AppStartError(str(exc), exc.log_tail) from exc
+                raise AppStartError(str(exc), exc.log_tail, exc.quick) from exc
             yield RunningApp(
                 url=ready_url,
                 kind="dev",

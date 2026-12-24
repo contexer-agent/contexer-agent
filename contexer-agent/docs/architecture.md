@@ -709,6 +709,19 @@ always stopped on exit.
 - Ready when the port answers 200–399 or 400–403 (Playwright `webServer`
   semantics), polled every 0.5 s up to `ready_timeout` (120 s), on both
   `127.0.0.1` and `localhost`. An early exit raises with the log tail.
+- An app that was ready before and answers only server errors on the given
+  port after a restart counts as running after 15 s (`_ERROR_IS_AN_ANSWER`, or
+  half of `ready_timeout` when that is less), and the status line says so: a
+  change can break the page that says the app is ready, and the checks then
+  say what is wrong (#341). 502, 503 and 504 do not count: Nuxt's dev server
+  answers 503 until it has built, a proxy 502 or 504 until its app is up, and
+  such an app is waited for up to `ready_timeout`. So is a first start, and an
+  app that had moved to another port.
+- An error of a start is `quick` when a process ended or the port was held,
+  and not when a wait ran out. Only a quick one is tried again in a run. The
+  error of a held port tells the person to stop what runs there; a repair
+  prompt says only that the program there is not part of the task and must not
+  be stopped (`controller/prompts.py: _PORT_HELD`).
 - A server that moved to another port is found through an address its log
   names, and such an address is not proof that it is the app's (a proxy
   target, an API or a database tool started beside the app). It is tried only
@@ -730,7 +743,10 @@ always stopped on exit.
   `/proc`; macOS is not asked). The status line says when such an address is
   used.
 - The run loop restarts with a reinstall when an attempt (or a revert)
-  changes `package.json` or a lockfile (`_DEPENDENCY_FILES`).
+  changes `package.json` or a lockfile (`DEPENDENCY_FILES`). Every restart
+  of a run is `RunningApp.restart`: when an install is due
+  (`RunningApp.needs_install`) all is stopped and the install runs first; then
+  the services start, then the dev server.
 
 ### Services (`appserver/services.py`)
 
@@ -1040,8 +1056,8 @@ Per attempt *n*:
    the previous state the agent started from.
 4. **Agent failure**: a failed turn with no changes ends the run
    (`agent_error`, or `budget_exhausted` when the budget ran out).
-5. **Prove**: start the app once (`open_app`), or restart with a reinstall if
-   dependencies changed, or `ensure_running`. An app that does not start
+5. **Prove**: start the app (`open_app`), or restart it when files changed since it
+   started, with a reinstall if dependencies did, or `ensure_running`. An app that does not start
    becomes an `error` attempt whose log goes into the repair prompt. Otherwise
    all checks run (target plus regression contracts) in
    `runs/<run>/attempt-<n>/`.
@@ -1411,7 +1427,7 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
 | `baseline` | Once, before the first turn. When there are other approved contracts: replays their checks on the project as found and keeps which passed and which failed. Unless the review is off: runs the project's own commands and keeps how each ended (`baseline_commands`). A run resumed after it does neither again | No |
 | `coder_turn` | One turn of the coding agent; before it, the wall-clock and budget limits. After a resume into a turn that was cut off, it continues that turn (see Resuming) | No |
 | `guard_snapshot` | Restores the files that define done if the agent touched them (`tampered`), snapshots the work | No |
-| `ensure_app` | Starts or refreshes the app | No |
+| `ensure_app` | Starts the app, or restarts it when files changed since it started (see "The app runs the files it is judged on") | No |
 | `test` | Replays every approved check in Chromium | No |
 | `score` | Scores the attempt, reverts a worse one to the best, ends the run on a pass or when no round is left | No |
 | `review` | Reads the diff of an attempt that passed: a scan, the project's own commands, the Reviewer. May ask for one repair. A model's note cannot fail the run; a browser check drafted from one, replayed and refuted, ends it as `needs_human` | The Reviewer, the Prover, the Referee and the Checker, when a model is configured |
@@ -3001,11 +3017,39 @@ flowchart LR
   not break; a brief that found no cause gives the files its `read_file` calls opened
   and no "Likely cause" or "Suggested change". With no brief the prompt is
   still complete.
+  **The app runs the files it is judged on** (`graph/nodes.py: _start_app`, #341). A
+  correct app failed three attempts on a dev server that had been running since before
+  the first, and passed on a new one; a server that reads its files when it starts also
+  passes a check the change broke. So whatever changes files under the app sets
+  `RunningApp.files_changed`: a turn whose snapshot differs, or that changed what no
+  snapshot holds (`_outside_changes`, that turn's list and not the run's), every way
+  back to an earlier attempt (`_go_back`), files a review's command wrote and that were
+  put back (`_back_to`), and an answer to a question, since the person may have changed
+  anything meanwhile. A start that did not work sets it as well, whoever asked for it: a
+  process that runs and answers nothing looks alive, and an attempt whose turn changed no
+  file was judged on it. Only a restart that worked clears it. The next
+  `_start_app`, before an attempt's replay or before the last look at the checks that
+  failed before the run, then restarts what Contexer started, once, services first. A
+  changed dependency file restarts with an install instead, not as well: it sets
+  `RunningApp.needs_install`, which only an install that worked clears, so a failed one is
+  made again by the next attempt. A restart that fails at once (`quick`) is tried once more
+  with everything stopped; one that ran out of time is not, since the second wait would be
+  as long. That failure is the attempt's result, as for any app that does not start, and
+  the mark stays, so a service that came back does not hide that the app did not. The app
+  gets the values of `.env` that Contexer read when it started (`procutil.child_env`), so a
+  restart brings it a new name and not the new value of an old one, unless it reads the
+  file itself. `Attempt.outside_changes` keeps what a turn changed outside the snapshots: a
+  pass after such a turn is a fix and not flaky (`_flaky_on_the_same_files`). There is no
+  restart when nothing changed, for an app at `--url`, or for a static site with no
+  services. The first sign-in on a dev server gets `DEV_SERVER_TIMEOUT_SCALE`, as its
+  checks do: that page is compiled then too. A flaky check stays flaky: no failure is a
+  reason for this restart. The cost is one start of the app for each attempt that changed
+  files.
   **A cause that is not in the code** (`graph/nodes.py: _replay_after_restart`). One
   real diagnosis read the route, the query and the page, found nothing wrong, and was
   right: the dev server had answered 500. The run printed that as a likely cause and
   paid for a coding turn that changed no file. On `not_in_code` the `diagnose` node
-  now restarts the dev server (only one Contexer started) and replays the failing
+  restarts the app (only what Contexer started) and replays the failing
   checks once, alone and then with every check in order, with no second try, as the
   `test` node does for an earlier contract's check. When each passes both times and
   the gate, deciding again, says pass, the verdicts are kept as flaky, the node leads
@@ -3826,7 +3870,10 @@ the keys there are `y`, `n` and `e`.
 **Ctrl+C** (`cli/run_cli.py: _CtrlC`). The first press cancels the run's
 task and says so; the engine then stops in order ("Stopping" in the run loop). From then
 on a press prints one line and changes nothing, so the project cannot be
-left half restored and the run lock is released. At a question to the
+left half restored and the run lock is released. A wait for the app or a
+service holds the event loop, so the cancel does not reach it: the first press
+also sets `procutil.STOPPING`, and those waits look at it and end. An install
+(`npm ci`) that runs is waited for, and no other is started. At a question to the
 person Ctrl+C leaves the question. The handler is in place from the
 moment the lock is held until it is released. A stop that waits for the
 current step to finish does not exist: the first press stops the agent

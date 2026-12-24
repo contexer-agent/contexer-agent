@@ -1,6 +1,6 @@
 # graph/
 
-The loop of one run: intent, plan, code, prove, repair, finalize, as a LangGraph graph with a checkpoint after
+One run: intent, plan, code, prove, repair, finalize, as a LangGraph graph with a checkpoint after
 every node. Group: Runs (`docs/decisions/0004-where-code-lives.md`).
 
 ## Files
@@ -23,7 +23,7 @@ every node. Group: Runs (`docs/decisions/0004-where-code-lives.md`).
 
 ## Inputs
 
-- `controller/` for settings, prompts, scoring and the tamper guard; `crew/` for the agents and the budget.
+- `controller/` for settings, prompts, scoring, the tamper guard; `crew/` for the agents.
 - `agents/` for the coding agent; `gate/`, `verification/` and `contract/` for the proof.
 
 ## Outputs
@@ -54,4 +54,5 @@ every node. Group: Runs (`docs/decisions/0004-where-code-lives.md`).
 `tests/test_graph_resume.py`, `tests/test_resume_cut_off_turn.py`, `tests/test_resume_record.py`, `tests/test_graph_review.py`,
 `tests/test_turn_events.py`, `tests/test_run_stop.py`, `tests/test_repair_session.py`,
 `tests/test_diagnose_replay.py`, `tests/test_late_config_change.py`, `tests/test_baseline_reuse.py`,
-`tests/test_commands_before.py`, `tests/test_check_never_seen.py`, `tests/test_kept_attempt.py`, `tests/test_check_doubted.py`. Reference: `docs/architecture.md`.
+`tests/test_commands_before.py`, `tests/test_check_never_seen.py`, `tests/test_kept_attempt.py`, `tests/test_check_doubted.py`,
+`tests/test_stale_server.py`. Reference: `docs/architecture.md`.

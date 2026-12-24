@@ -132,6 +132,38 @@
   them as `ID-2` and tested those. Text that is exactly the id of a contract of the project (spaces around it
   and case aside) now stops with **exit code 2** before anything starts, and names the command that was meant:
   `contexer verify --contract ID`, with `--dir` when it was given. A goal that only contains an id is still a goal.
+- **An attempt is proven on an app started on its files, not on one from before the change (#341).** Seen live: a
+  run ended "3 of 14 checks proven, 5 failed" after three attempts and 43 minutes, and `contexer verify` on the same
+  files, on a dev server it had just started, proved 6 of 6. An old server can also hide what a change broke: on
+  a server that reads its files when it starts, a turn that broke a passing check ended "Succeeded". `contexer run`
+  now restarts what it started, the dev server and its `[[app.services]]`, once before an attempt's replay when files
+  changed since it started: by the coding turn, by a repair a review asked for, by going back to an earlier attempt,
+  in what no snapshot holds (`.env`, `node_modules`, a local database), and while the run waited for your answer to
+  a question. A restart that fails at once (a process that ended, a port still held) is tried once more; then it is
+  the attempt's result, as for an app that does not start. It costs one start of the app for each attempt that
+  changed files. Data a service holds only in memory is gone after it: seed it in `[app] reset` or when the service
+  starts. An app at `--url` and a static site are left alone. Every other restart in a run covers the services too;
+  before, a worker kept running old code. The first sign-in of a replay on a dev server has the same longer waits as
+  its checks. When `package.json` or a lockfile changed, everything is stopped, the install runs, and then the
+  services and the app start; an install that failed is made again by the next attempt, whatever its turn changed.
+  An app that was ready earlier in the run and answers only server errors for 15 seconds after a restart counts as
+  running, so the checks say what is wrong with a change that broke its first page. 502, 503 and 504 say that it is
+  still starting (Nuxt answers 503 while it builds): it is waited for up to `[app] ready_timeout`, as a first start
+  is. **One limit:** the app gets the values Contexer read from `.env` when it started. A name added to `.env` during
+  a run reaches the app; a changed value of a name that was there already does not, in an app where a set variable
+  wins over the file (dotenv, Vite, Next.js). Start the run again after such a change.
+- **No attempt is judged on an app that a failed restart left without an answer.** When a restart before a replay
+  timed out, its server was still running, so the next attempt took it for the app if its turn changed no file, and
+  every check failed on it. The app is now started again first.
+- **A repair prompt no longer tells the coding agent to stop your server.** When the port the app or a service needs
+  is taken, the error asks you to stop what is running on it. The coding agent was sent the same words. It is now
+  told that the program there is not part of its task and must not be stopped.
+- **A fix made only in `.env`, a local database or `node_modules` is not called flaky.** The check failed, the next
+  turn changed no file a snapshot holds, and the check passed: that was reported as "flaky, not fixed", and failed
+  the run under `flaky = "fail"`. Each attempt in `run.json` now lists such changes in `outside_changes`.
+- **Ctrl+C while a run waits for the app or a service to start ends that wait.** Before, the run stopped only when
+  the wait was over, which can take all of `ready_timeout`. An install that is running is still waited for. A
+  further press says that the run is still stopping, and no longer that it is putting the project back already.
 
 ## 0.11.0 — 2026-12-22
 

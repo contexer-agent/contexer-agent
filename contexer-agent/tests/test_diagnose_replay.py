@@ -17,11 +17,11 @@ Which replays of one check fail is scripted in the runner.
 from __future__ import annotations
 
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from contexer.appserver import RunningApp
 from contexer.controller import RunOutcome, RunSettings
 from contexer.gate.models import RunResult
 from contexer.graph import GraphController, nodes
@@ -193,14 +193,14 @@ class _Server:
 def test_only_a_server_contexer_started_is_restarted_and_a_failed_restart_means_no_replay() -> None:
     said: list[str] = []
     server = _Server()
-    app = SimpleNamespace(server=server, url="http://127.0.0.1:5173")
+    app = RunningApp(url="http://127.0.0.1:5173", kind="dev", server=server)  # type: ignore[arg-type]
 
     assert nodes._restart_before_replay(app, said.append) is True
     assert server.restarts == 1 and app.url == "http://127.0.0.1:5999" and not said
     # A static site and an app at --url are someone else's to restart: the checks are replayed on it as it runs.
-    assert nodes._restart_before_replay(SimpleNamespace(server=None, url="x"), said.append) is False and not said
+    assert nodes._restart_before_replay(RunningApp(url="x", kind="static"), said.append) is False and not said
     # A server that does not come back is not replayed on: the next attempt starts it and says why it could not.
-    assert nodes._restart_before_replay(SimpleNamespace(server=_Server(fails=True), url="x"), said.append) is None
+    assert nodes._restart_before_replay(RunningApp(url="x", kind="dev", server=_Server(fails=True)), said.append) is None  # type: ignore[arg-type]
     assert said and "port 5173 is taken" in said[0]
 
 

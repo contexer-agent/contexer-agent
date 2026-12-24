@@ -708,6 +708,34 @@ for no repair, and one that fails by itself, or again with the others, is a
 failure as before. And a check that failed in one attempt and passes in the
 next, after a coding turn that changed no file, is flaky, not fixed.
 
+Each attempt is proven on an app that was started on its files. When files
+changed since the app started, `contexer run` says "Restarting the app on
+the changed files" and restarts the dev server once before it replays the
+checks. That covers a coding turn, a repair the review asked for, going back
+to an earlier attempt, a change to `.env`, `node_modules` or a local
+database, and the time the run waited for your answer to a question. A
+restart that fails at once (the process ended, the port is still held) is
+tried once more; if that fails too, or the app does not answer within
+`[app] ready_timeout`, the attempt ends as "App did not start". An app that
+answered before and gives only server errors for 15 seconds after a restart
+counts as running, so that the checks say what is wrong. 502, 503 and 504 mean
+that it is still starting, and it is waited for. An app at `--url` is yours to
+restart: use a server that reloads, or restart it before `contexer verify`.
+
+One limit with `.env`: the app gets the values Contexer read from it when it
+started. A name that is added during the run reaches the app at the next
+restart. A changed value of a name that was already there does not, in an app
+where a variable that is set wins over the file (dotenv, Vite and Next.js do
+this). Start the run again after such a change.
+
+When `package.json` or a lockfile changed, everything is stopped, the
+dependencies are installed, and then the services and the app start. An
+install that failed is made again by the next attempt.
+
+The `[[app.services]]` are restarted with it. Data that a service holds only
+in memory is lost each time, so put it back in `[app] reset`, or have the
+service load it when it starts.
+
 The review treats the project's own commands the same way: a command such as
 `npm run test` that fails once and passes when it is run again is called
 unstable, in the review and in the last line, and asks for no repair.
