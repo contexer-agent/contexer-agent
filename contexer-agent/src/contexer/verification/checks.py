@@ -738,6 +738,20 @@ def _grew(old: re.Match[str], new: re.Match[str]) -> bool:
     return not new[1] and before.isdecimal() and after.isdecimal() and int(after) > int(before)
 
 
+# A name between its quotes in ``CheckResult.near``, where a name from the page holds no such quote itself.
+_QUOTED = re.compile(r'"([^"]*)"')
+
+
+def _another_count(wanted: str, shown: str) -> bool:
+    """Whether a check that looks for ``wanted`` asks for a count, and ``shown`` is one of the same: "1 task", "Tasks (5)"."""
+
+    def words(text: str) -> set[str]:
+        return {word.lower().rstrip("s") for word in re.findall(r"[^\W\d_]+", text)}
+
+    asks = any(not found[1] and found[0].rstrip(".,:").isdecimal() for found in _WITH_A_NUMBER.finditer(wanted))
+    return asks and words(wanted) <= words(shown) and (bool(words(wanted)) or not words(shown))
+
+
 class ExpectationOutcome(BaseModel):
     """What the browser observed for one expectation."""
 
@@ -849,8 +863,8 @@ class CheckResult(BaseModel):
     failed_twice: bool = False
     other_stalled: bool = False
     # A failed check only: how its numbers changed from one replay to the next on the same files, when both failed in the
-    # same words (`numbers_since`). "more": counts that only grew, as when each replay stores a row (#370). "other": any
-    # other change. "": none, or other words.
+    # same words (`numbers_since`). "more": counts that only grew, one of what the check looks at among them, as when each
+    # replay stores a row (#370). "other": any other change. "": none, or other words.
     numbers: Numbers = ""
 
     def server_failed(self) -> bool:
@@ -918,7 +932,20 @@ class CheckResult(BaseModel):
         if then == now or _WITH_A_NUMBER.sub("\0", then) != _WITH_A_NUMBER.sub("\0", now):  # no page has a \0
             return ""
         pairs = zip(_WITH_A_NUMBER.finditer(then), _WITH_A_NUMBER.finditer(now), strict=True)
-        return "more" if all(_grew(old, new) for old, new in pairs if old[0] != new[0]) else "other"
+        grew = all(_grew(old, new) for old, new in pairs if old[0] != new[0])
+        return "more" if grew and first._counted() != self._counted() else "other"
+
+    def _counted(self) -> str:
+        """The part of ``_seen`` in which a larger number is evidence: what the expectations saw, and the closest elements
+        that show another count of what the check looks for.
+
+        The closest elements are also those of the same role. Beside a row that a migration lost stands "Tasks (5)", which
+        grows with each replay that stores one and says nothing of why the row is gone; nor does a number in an exception.
+        """
+        looked_for, _, closest = self.near.partition("; closest")
+        wanted = _QUOTED.search(looked_for)  # the first is what is looked for, a second one says inside what
+        counts = [name for name in _QUOTED.findall(closest) if wanted is not None and _another_count(wanted[1], name)]
+        return "\n".join([*(actual for _, actual in self.failed_on()[1]), *counts])
 
     def _seen(self) -> str:
         """What a failure is about in one text, the closest elements included."""

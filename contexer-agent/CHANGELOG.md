@@ -76,8 +76,9 @@
   - When it fails there in the same way it is **not judged**: not counted, not sent to a repair, never called proven,
     and named with what it saw on both codes. The attempt is kept. That it fails on both codes does not say why, so
     the run **ends Needs human**, unless two replays on the code as it was found saw a count that only grew ("8 rows",
-    then "9 rows"): then the replays store what is counted, and the run succeeds. Either way the pull request is a
-    draft, with the check at the top.
+    then "9 rows"): then the replays store what is counted, and the run succeeds. A counter that only stands beside
+    what the check looks for ("Tasks (5)" where the row "Milk" is missing) is no such count. Either way the pull request
+    is a draft, with the check at the top.
   - When it passes there it is a regression as before, for the rest of the run, and the repair prompt says that the
     data is not why. When it fails there for another reason, when the app's server fails there (a 5xx is no answer),
     or when it could not be asked, it stays a regression too. Another number is another reason ("0 rows" on the

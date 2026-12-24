@@ -227,8 +227,30 @@ class _Near(_Asks):
         seen = super()._ask(url, cid)
         if not seen.passed:
             said, seen.outcomes[0].actual = seen.outcomes[0].actual, "<no matching element>"
-            seen.missing_target, seen.near = f'text "{cid}"', f'no text "{cid}" on the page; closest: a p with text "{said}"'
+            wanted = "1 row" if said.endswith(" rows") else cid  # a check that asks for a count, and one that does not
+            seen.missing_target, seen.near = f'text "{wanted}"', f'no text "{wanted}" on the page; closest: a p with text "{said}"'
         return seen
+
+
+# Each time the page is shown one more row is stored, as a check that adds one does. It shows Milk, or how many rows there are.
+ADDS_ONE = (
+    '[db().execute("insert into tasks values(\'Eggs\')"), '
+    '"new" if "Milk" in titles() else "%d tasks" % db().execute("select count(*) from tasks").fetchone()[0]][1]'
+)
+
+
+@pytest.mark.anyio
+async def test_a_counter_beside_what_a_migration_lost_is_no_evidence(tmp_path: Path) -> None:
+    """The change renames the column and forgets the page, so Milk is gone on both codes. Beside it stands a counter, which
+    grows as each replay stores a row. That it does says nothing of why Milk is gone.
+    """
+    migrates = 'if "title" in columns(): db().execute("alter table tasks rename column title to name")'
+    project, contracts = _with_rows(tmp_path, _server(keeps=ADDS_ONE))
+    ran = await _run(project, contracts, [{"server.py": _server('"new"', keeps=ADDS_ONE, at_start=migrates)}], base=_Near)
+
+    assert ran.outcome.terminal == "needs_human" and ran.outcome.final.decision.to_judge == [KEEPS], ran.outcome.reason
+    assert ran.outcome.best_attempt == 1 and ran.outcome.regressions == {} and len(ran.prompts) == 1
+    assert [_check(_result(ran.outcome, 1), KEEPS).numbers] == ["other"]
 
 
 @pytest.mark.anyio
@@ -372,14 +394,35 @@ def test_only_a_count_that_became_larger_is_more_of_the_same(first: str, second:
     assert before is not None and after is not None and after.numbers_since(before) == numbers
 
 
-def test_the_number_beside_a_missing_element_counts_too() -> None:
+@pytest.mark.parametrize(
+    ("wanted", "closest", "numbers"),
+    [
+        # The two of the live run's kind: the page shows another number of what the check asks for.
+        ('text "1 symptom logged"', 'a p with text "{} symptoms logged in the last 7 days.", a heading "Log a symptom"', "more"),
+        ('heading "1 task"', 'a heading "Tasks ({})"', "more"),
+        # An element of the same role is among the closest whatever it is called. Its number says nothing of what is missing.
+        ('heading "Milk"', 'a heading "Tasks ({})"', "other"),
+        ('heading "Milk 2"', 'a heading "Tasks ({})"', "other"),
+        ('heading "2"', 'a heading "Tasks ({})"', "other"),
+        ('text "Added in the last 7 days"', 'a p with text "{} added in the last 7 days"', "other"),  # 7 days are no count
+        ('heading "Milk" in region "1 task"', 'a heading "Tasks ({})"', "other"),  # where it looks is not what it looks for
+        # One that grows for each of the two: the count the check asks for is among them.
+        ('text "1 task"', 'a p with text "{0} tasks", a heading "Stored: {0}"', "more"),
+    ],
+)
+def test_a_number_beside_a_missing_element_is_a_count_only_when_the_check_asks_for_it(wanted: str, closest: str, numbers: str) -> None:
     def seen(count: int) -> CheckResult:
-        near = f'no text "1 symptom logged" on the page; closest: a p with text "{count} symptoms logged in the last 7 days."'
-        found = _failure("<no matching element>", near=near).check_result
+        found = _failure("<no matching element>", near=f"no {wanted} on the page; closest: {closest.format(count)}").check_result
         assert found is not None
         return found
 
-    assert seen(10).numbers_since(seen(9)) == "more"
+    assert seen(10).numbers_since(seen(9)) == numbers
+
+
+def test_a_number_in_an_exception_is_no_count() -> None:
+    """A page that fails on a row names it, and the next replay fails on the next one: a migration does that too."""
+    [before, after] = [_failure("not visible", page_errors=[f"TypeError: task {n} has no title"]).check_result for n in (5, 6)]
+    assert before is not None and after is not None and after.numbers_since(before) == "other"
 
 
 @pytest.mark.anyio

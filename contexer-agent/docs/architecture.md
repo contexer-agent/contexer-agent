@@ -1033,7 +1033,10 @@ it saw on both codes and what to look at (`GateDecision.to_judge_line`).
 There is one exception, and it is something that ran: the second replay on
 the code as it was found saw a larger count than the first, and nothing else
 changed (`numbers == "more"`; a time, a date and a number in a name are not
-counts). Then the replays store what is counted, and the run succeeds beside
+counts). The count is one that an expectation read, or one that the closest
+elements show of what the check looks for: "9 tasks" for "1 task", and not
+"Tasks (9)" beside a missing "Milk" (`CheckResult._counted`).
+Then the replays store what is counted, and the run succeeds beside
 the check. The attempt's own replays are no such evidence: the change may be
 what stores the rows. Either way the pull request is a draft with the check
 at the top (`handoff.py: fails_on_both`).
