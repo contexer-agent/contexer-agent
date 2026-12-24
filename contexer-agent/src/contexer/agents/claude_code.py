@@ -177,8 +177,9 @@ class ClaudeCodeAgent(CodingAgentAdapter):
         budget_usd: float | None = None,
         on_progress: ProgressFn | None = None,
         silence_timeout: float = 0.0,
+        call_timeout: float = 0.0,
     ) -> AgentTurn:
-        # silence_timeout is accepted for the interface and not acted on (see the module's text): only
+        # silence_timeout and call_timeout are accepted for the interface and not acted on (see the module's text): only
         # `timeout` ends a turn here.
         try:
             return await asyncio.to_thread(

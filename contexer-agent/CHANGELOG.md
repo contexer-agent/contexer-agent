@@ -26,6 +26,27 @@
   version keeps what it held: where one may show a secret or the start of one, change that secret, and delete the
   old folders in `.contexer/runs/` and the artifacts CI kept.
 
+### Added
+
+- **A control the goal names in quotes that a person sees under other words is reported.** A goal that asks
+  for an 'Unpin' button and a page with `<button aria-label="Unpin">Release</button>`: the checks pass on the
+  label, and a caveat now says what the page shows. In a run's summary and pull request, and in
+  `contexer verify`; `result.json` has it per check (`two_names`). An icon button is not such a case. No verdict
+  or exit code changes (#323).
+- **`[agent] call_timeout`** (600 s, 0 turns it off): how long one shell command of the coding agent may run when
+  it named no timeout. Acted on by OpenCode, which ends such a command itself at 120 s: this is for when that did
+  not work (#324).
+
+### Fixed
+
+- **A command of OpenCode that runs past its own timeout ends the turn.** A minute after the timeout the command
+  asked for, or at `[agent] call_timeout`, the turn ends, names the command and ends its processes with
+  Contexer's OpenCode server; the files the turn changed are checked. When it had changed none, a repair round is
+  used to go on in the same session. Every later prompt says not to run that command again in the
+  same way. Seen live: a `find /` given 60 s ran for 700. The coding agent is now told not to search the disk outside the project (#324).
+- **Every repair is told to keep what the goal asks for**, not only one with a check in doubt: also the repair a
+  review asks for and a job restated after a correction. The Diagnoser may not suggest otherwise (#323).
+
 ## 0.11.0 — 2026-12-22
 
 Read the Security entries first. One closes an advisory (GHSA-cvq9-cfw4-2637): checks drafted from an issue's

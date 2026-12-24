@@ -61,7 +61,7 @@ from contexer.crew.proofs import Proof
 from contexer.crew.quotes import NEAR_LINES, flat, found_at
 from contexer.crew.readtools import existing_files, project_tools
 from contexer.crew.review_check import REFUTED, ReviewCheck, repair_lines
-from contexer.crew.untrusted import untrusted
+from contexer.crew.untrusted import KEEP_THE_GOAL, untrusted
 from contexer.procutil import spawn_tree, without_agent_session
 from contexer.verification.checks import knows_secrets, masked_first
 
@@ -1981,7 +1981,7 @@ def review_repair_prompt(notes: Sequence[ReviewNote]) -> str:
             review_section(notes),
             "Fix these points with the smallest change that does it. Every check passed with the code as it is: "
             "they are run again after this turn, and if any of them fails, this turn is undone. Do not weaken, skip "
-            "or delete a test to make a command pass, and do not edit anything under .contexer/.",
+            f"or delete a test to make a command pass, and do not edit anything under .contexer/. {KEEP_THE_GOAL}",
             "When you are done, reply with one line saying what you changed.",
         ]
     )

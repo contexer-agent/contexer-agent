@@ -436,6 +436,31 @@ before and after at 120 characters each.
   characters, masked with the result. `aria-hidden` is not a reason: it
   hides nothing from the eye, and a `role` target does not find such an
   element at all.
+- A control that a person reads under other words than its label's is
+  noted in the result (`verification/shown_name.py`,
+  `CheckResult.two_names`, #323). Seen live: the goal asked for an
+  'Unpin' button, and a repair made it `<button
+  aria-label="Unpin">Release</button>`; every check found it by its
+  label. The replay reads the label and the visible text of each button,
+  link, tab, menu item, switch or option a check acts on or finds,
+  because only then is the page there; it does not know the goal.
+  `renamed_lines` then compares them with the words the goal puts in
+  quotes, as whole words: a line is said when the quote is the label, or
+  the label's beginning where the goal uses the quote for a control ("an
+  'Unpin' button"), and the visible text does not hold it. Text clipped to
+  a pixel, transparent or not drawn is not visible text. In doubt nothing
+  is said: an icon (no visible text, fewer than two letters, an icon
+  font), a count, a label that holds the visible words ("Delete Milk" on
+  "Delete"), the goal's word in another form ("Saving…"), a busy control
+  and a `title` are not such a case. The line is a
+  caveat of the gate's decision (`gate/decision.py: renamed_controls`)
+  and of a run, or part of the reason of a run that did not succeed. It
+  is a report and changes no verdict: a team may mean it. Both names are
+  text from the page: masked, then one line, cut. What it cannot see: a
+  label written to hold both words ("Unpin Release" on "Release"), a
+  control no check uses, a goal that names the control without quotes,
+  text hidden by its colour or behind another element, and other icon
+  fonts that draw words.
 - Page errors (`pageerror`) and console errors (`console` of type `error`,
   ignoring `/favicon.ico`) are collected; `no_errors` is evaluated last so
   late asynchronous exceptions count.
@@ -873,6 +898,7 @@ model adds, and waiting, stopping and resuming, follow under
 | `budget_usd` | none | `--budget`, `[agent] budget_usd` |
 | `turn_timeout` | 900 s | `[agent] turn_timeout` |
 | `silence_timeout` | 240 s | `[agent] silence_timeout` (0 turns it off; acted on by OpenCode only) |
+| `call_timeout` | 600 s | `[agent] call_timeout` (0 turns it off; acted on by OpenCode only) |
 | `escalate_after` | 2, or rounds − 1 when that is less | `[agent] escalate_after` (used only with `[agent] escalate_model`) |
 | `command_timeout` | 600 s | `[review] command_timeout` (each of the project's own commands in the review) |
 | `wall_clock` | 3600 s | — |
@@ -1347,6 +1373,8 @@ own commands have not been run (`baseline_commands` is not in the state).
 After that `plan` leads to `coder_turn`. Checks approved again after work began go from `approve` straight to
 `coder_turn`. `diagnose` leads to `score` and not to `coder_turn` when the failing checks
 passed on the replay it makes for a cause that is not in the code (`replay_passed` in the state).
+`guard_snapshot` leads back to `coder_turn` when the turn was stopped in a command that did not end and had
+changed nothing (`go_on_after`), while a repair round is left.
 
 | Node | Does | Asks a model |
 | --- | --- | --- |
@@ -2203,7 +2231,7 @@ plugin), the deny rule for `.contexer/` (above), and the instructions (a skill a
 or a block in `AGENTS.md` that starts with a marker so it is added once).
 
 `agents/base.py: CodingAgentAdapter.run_turn(workdir, prompt, *, session_id,
-timeout, budget_usd, on_progress, silence_timeout) -> AgentTurn` with `status`
+timeout, budget_usd, on_progress, silence_timeout, call_timeout) -> AgentTurn` with `status`
 (`completed`, `failed`, `timeout`, `budget_exceeded`, `cancelled`),
 `session_id`, `summary`, `error`, `cost_usd`, `duration_seconds`,
 `num_turns`, `tool_calls`, `tokens` (every token of the turn's model calls,
@@ -2236,7 +2264,8 @@ calls. `AgentTurn.usage`, and `Progress.usage` while the turn runs, hold
 `cache_read`, `cache_write`, `output` (reasoning included) and `calls` (the
 model calls they are of; null where the agent does not say). No part is
 inside another, so the four add up to `tokens`, which is what it always was.
-`usage` is null when the agent said nothing, and in a `run.json` from before
+`usage` is null when the agent said nothing, when a turn was stopped during
+its only model call (no count had arrived yet), and in a `run.json` from before
 it was recorded. The agents count differently, and each adapter brings its
 agent's count to this one:
 
@@ -2277,8 +2306,8 @@ where it can tell a silent model from an agent at work:
   message. The same text is added to a turn that reaches `turn_timeout`.
   A turn that changed nothing ends the run `agent_error` with that sentence
   as its reason; one that changed files is checked like any failed turn.
-  What it cannot see: a model that began a part and then stopped, and a
-  command that hangs. Those wait for `turn_timeout`. A model that thinks
+  What it cannot see: a model that began a part and then stopped. That
+  waits for `turn_timeout`; a command that hangs is below. A model that thinks
   for longer than the limit without the server storing a thought is ended
   too: raise the limit for it, or set 0.
 - **Claude Code and Codex** do not end a turn early. Their streams have
@@ -2286,6 +2315,51 @@ where it can tell a silent model from an agent at work:
   nothing for minutes, the same as one that is gone. The run shows the
   silence (`no answer from <model> for 2m 10s`) and `turn_timeout` ends the
   turn.
+
+**A command that does not end** (`run_turn(call_timeout=)`, from `[agent]
+call_timeout`, 600 s; 0 turns it off; #324). Seen on 2026-12-23 on
+OpenCode 1.4.3 on Windows: `find / -name ...` with a timeout of 60 s ran
+for 700, until `turn_timeout`. The timeout a command asks for is in the
+session: a `bash` part's `state.input.timeout`, in milliseconds, there
+from the moment the call runs. `_ToolWatch` adds up the time it sees a
+command running, look by look, by its own clock (the part's start time is written anew when a call ends),
+and ends the turn a minute (`CALL_GRACE`) after the timeout the command
+asked for. One look adds at most 10 s (`_LOOK_CAP`), so a machine that
+slept does not end an install. A command that named no timeout, or a value
+that is no positive number, gets `call_timeout`. That is a backstop:
+OpenCode ends such a command itself at 120 s, so ten minutes is reached
+only when that failed, or when a person raised OpenCode's own default.
+Only shell commands are timed: an MCP call, a `batch` and a `task` (a
+sub-agent at work) are left to `turn_timeout`.
+OpenCode has no way to end one call, so the turn is `failed` with:
+"OpenCode's command was still running after 2m 01s, past the 1m 00s it
+asked for, so the turn was stopped. The command: "find / ..."." The
+adapter gives the command whole and on its own
+(`AgentTurn.stopped_command`); the run masks it, then cuts it, because a
+masker knows a secret only whole. The session is aborted first; then the
+server Contexer started is ended with every
+process under it (`procutil.ProcessTree`), because the command had
+outlived OpenCode's own limit on it. The next turn starts a server and
+continues the session, which OpenCode keeps on disk. The same is done
+when `turn_timeout` ends a turn inside a tool call. On macOS and Linux
+OpenCode starts a command in a process group of its own, so the groups
+below the server are listed (`ps`) before it is told to stop, and are ended too
+(`ProcessTree.ends_detached`); a process whose parent had ended already is
+not found, nor is any when Contexer is killed outright. Where `ps` is
+missing (slim containers), a detached command is not ended. A server the
+person started (`OPENCODE_SERVER_URL`) is only told to abort, and the
+message says that the command may still be running.
+
+Files the turn had changed are kept and checked. A turn that had changed
+none uses a repair round: `guard_snapshot` leads back to `coder_turn`
+(`go_on_after`), which sends the job again in the same session; with no
+round left the run ends `agent_error`. Every later prompt names the last
+three such commands once and says not to run them again in the same way
+(`stopped_commands`, `prompts.py: stopped_commands_note`), quoted as
+untrusted text.
+
+Claude Code and Codex are
+left to `turn_timeout`.
 
 **Nothing OpenCode asks a person may wait for an answer**
 (`opencode_agent.py: _for_a_run`, `_ToolWatch._refuse_what_is_asked`).
@@ -3765,6 +3839,7 @@ provider's bare error.
 | `[agent] budget_usd` | none | Stop when the agent has spent this much |
 | `[agent] turn_timeout` | 900 | Seconds per agent turn |
 | `[agent] silence_timeout` | 240 | Seconds a turn may go with nothing at all from the agent before it is ended early, with the model and the time in the reason. 0 turns it off. Acted on by OpenCode; Claude Code and Codex are left to `turn_timeout` ([adapters](#11-coding-agent-adapters)) |
+| `[agent] call_timeout` | 600 | Seconds one shell command may run when it named no timeout; one that did gets that and a minute more. Other tool calls are left to `turn_timeout`. Past it the turn is ended, with the command in the reason. 0 turns both off. Acted on by OpenCode ([adapters](#11-coding-agent-adapters)) |
 | `[agent] lean` | `false` | A lean coding turn: for the run, the coding agent goes without MCP servers and its tools for skills, to-do lists, sub-agents and web fetching. `--lean` and `--no-lean` win; a resumed run keeps what it was started with. Read by `run` and `issue build` ([adapters](#11-coding-agent-adapters)) |
 | `[agent] keep_mcp` | `[]` | MCP servers a lean turn keeps, by the names the coding agent's configuration gives them |
 | `[agent] escalate_model` | none | A stronger model for what `model` could not fix ([the run loop](#9-the-run-loop)) |

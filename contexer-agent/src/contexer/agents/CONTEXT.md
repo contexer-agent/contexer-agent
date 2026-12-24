@@ -48,5 +48,5 @@ Group: Agents (`docs/decisions/0004-where-code-lives.md`).
 
 `tests/test_agent_progress.py`, `tests/test_agent_installed.py`, `tests/test_agent_last_step.py`,
 `tests/test_agent_leftovers.py`, `tests/test_agent_setup.py`, `tests/test_claude_code_agent.py`,
-`tests/test_codex_agent.py`, `tests/test_opencode_agent_progress.py`, `tests/test_lean_turn.py`. Reference: `docs/architecture.md`
+`tests/test_codex_agent.py`, `tests/test_opencode_agent_progress.py`, `tests/test_opencode_silence.py`, `tests/test_lean_turn.py`. Reference: `docs/architecture.md`
 (coding agent adapters).
