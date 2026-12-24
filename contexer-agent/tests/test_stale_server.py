@@ -620,6 +620,18 @@ async def test_a_change_that_breaks_the_first_page_is_checked_and_not_put_back_a
     assert ran.outcome.best_attempt == 1 and (project / "greets.txt").read_text(encoding="utf-8") == "almost"
 
 
+async def test_an_app_that_does_not_start_is_told_in_one_line_and_repaired_with_its_log(tmp_path: Path) -> None:
+    """The reason goes into a comment on the issue, 200 characters of it: with the log in it, that was what the app printed."""
+    project, *contracts = _project(tmp_path)
+    crash = 'import sys\nsys.exit("ConfigError: no plan named gold-7f3a")\n'
+    ran = await _run(project, tuple(contracts), [{"server.py": crash}, {"notes.txt": "2"}], rounds=1)
+
+    first = _result(ran.outcome, 1)
+    assert first.decision.outcome == "error" and first.decision.reasons[0].startswith("App did not start: ")
+    assert "gold-7f3a" not in " ".join(first.decision.reasons) and "gold-7f3a" not in ran.outcome.reason
+    assert "gold-7f3a" in first.server_log_tail and "gold-7f3a" in ran.agent.prompts[1]
+
+
 # -- a changed dependency file ---------------------------------------------------------------------------------------------
 
 

@@ -111,11 +111,11 @@ class RunningApp:
         if target is None:
             return True
         why = (
-            f"`node_modules` is a link to {target}, and an install could empty that folder, so none is made here. "
+            "`node_modules` is a link to {}, and an install could empty that folder, so none is made here. "
             "When a package is missing, install it in the project that folder belongs to"
         )
-        self.server.skip_install(why)
-        self.install_problem = f"{why}."
+        self.server.skip_install(why.format(target))
+        self.install_problem = f"{why.format('another folder')}."  # it goes into a pull request: no folder of a person's
         self.needs_install = False
         return False
 

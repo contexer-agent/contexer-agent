@@ -29,7 +29,7 @@ from typing import IO
 import httpx
 
 from contexer.appserver.detect import StartPlan
-from contexer.appserver.installs import being_made, has_packages, made, unfinished
+from contexer.appserver.installs import being_made, has_packages, linked_to, made, unfinished
 from contexer.appserver.listener import listener_in_tree
 from contexer.crew.transcript import Masker
 from contexer.procutil import ProcessTree, child_env, leave_if_stopping, run_tree, spawn_tree
@@ -68,8 +68,17 @@ _LOG_LINES = 400
 _INSTALL_TIMEOUT = 900.0
 # How long a port may stay taken once the process that had it was stopped.
 _FREED_WITHIN = 5.0
-# The code by which npm, pnpm and Yarn name why an install failed (E401, ERR_PNPM_OUTDATED_LOCKFILE, YN0028).
-_INSTALL_CODE = re.compile(r"npm (?:ERR!|error) code (E[A-Z0-9]+|[A-Z]+(?:_[A-Z]+)+)\s*|\W*(ERR_PNPM_[A-Z]+(?:_[A-Z]+)*)(?:\s.*)?|\W*(YN\d{4}):.*")
+# The codes by which npm, pnpm and Yarn name why an install failed. Only known ones, and one word of npm's own at most:
+# a script of a package can print any line, and the coding agent reads this one outside of what is quoted.
+_NPM_CODE = r"E\d{3}|E[A-Z]{2,14}|UNABLE_TO_VERIFY_LEAF_SIGNATURE|UNABLE_TO_GET_ISSUER_CERT_LOCALLY|SELF_SIGNED_CERT_IN_CHAIN|CERT_HAS_EXPIRED"
+_PNPM_CODE = (
+    r"ERR_PNPM_(?:(?:META_)?FETCH_(?:\d{3}|FAIL)|OUTDATED_LOCKFILE|FROZEN_LOCKFILE_WITH_OUTDATED_LOCKFILE|LOCKFILE_CONFIG_MISMATCH"
+    r"|LOCKFILE_BREAKING_CHANGE|NO_LOCKFILE|NO_MATCHING_VERSION(?:_INSIDE_WORKSPACE)?|WORKSPACE_PKG_NOT_FOUND|PEER_DEP_ISSUES"
+    r"|UNSUPPORTED_ENGINE|TARBALL_INTEGRITY|UNEXPECTED_STORE|IGNORED_BUILDS|CONFIG_UNRESOLVED_ENV_VAR|NO_OFFLINE_META)"
+)
+# Yarn's errors (MessageName.ts); it prints a code on every line, also for a step and a warning.
+_YARN_CODE = r"YN00(?:01|09|1[0-2568]|20|28|30|33|35|41|5[5-8]|6[46]|71|78|8[0-2])"
+_INSTALL_CODE = re.compile(rf"npm (?:ERR!|error) code ({_NPM_CODE})\s*|\W*({_PNPM_CODE})(?:\s.*)?|\W*({_YARN_CODE}):.*")
 
 
 def install_error_code(lines: Iterable[str]) -> str:
@@ -81,7 +90,7 @@ def install_error_code(lines: Iterable[str]) -> str:
     for line in lines:
         found = _INSTALL_CODE.fullmatch(_ANSI.sub("", line).strip())
         if found:
-            return next(code for code in found.groups() if code)[:60]
+            return next(code for code in found.groups() if code)
     return ""
 
 
@@ -176,7 +185,7 @@ class DevServer:
     def start(self, install: bool = True) -> str:
         """Install dependencies if missing (unless the caller has seen to that), start the server, and wait until it answers."""
         self._open_log()
-        if install and self.install_due():
+        if install and self.install_due() and linked_to(self.plan.cwd) is None:  # through a link it could empty another folder
             self._install()
         # Something already answering on the port would be taken for the app, and every check would run against it. At a
         # restart too: what an earlier start left there (a container goes on without its client) has the old code.

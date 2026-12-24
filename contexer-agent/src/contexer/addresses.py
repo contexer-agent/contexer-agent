@@ -26,8 +26,13 @@ _HOST = re.compile(r"(?:\[[0-9a-f:.]+(?:%[\w.~%-]+)?\]|[^\s:@\[\]\\]+)(?::\d*)?"
 # In a text: up to the last `@` before the host ends. Only web addresses: the user of `ssh://git@host` is no secret.
 _IN_TEXT = re.compile(r"""((?:https?|wss?):(?:\\?/){2})[^\s/?#"<>`]*@""", re.IGNORECASE)
 # A database's or a queue's (`postgresql://app:password@host`): only the password is a secret, and it is replaced and not
-# dropped, so that whoever reads a change still sees that there is one in it. A place for one (`${DB_PASSWORD}`) is none.
-_PASSWORD_IN_TEXT = re.compile(r"""(:(?:\\?/){2})([^\s/?#"<>`:@]*):(?!\$?\{|\$[A-Z_][A-Z0-9_]*@|%s@|%\()([^\s/?#"<>`]+)@""")
+# dropped, so that whoever reads a change still sees that there is one in it. A place for one (`${DB_PASSWORD}`) is none,
+# and one on this machine lets nobody else in: the coding agent is sent a goal that names the local database as it is.
+_PASSWORD_IN_TEXT = re.compile(
+    r"""(:(?:\\?/){2})([^\s/?#"<>`:]*):(?!\$?\{[^{}\s:]*\}@|\$[A-Z_][A-Z0-9_]*@|%s@|%\(\w+\)s@)"""
+    r"""([^\s/?#"<>`]+)@(?!(?:localhost|127\.0\.0\.1|\[::1\])(?![\w.-]))"""
+)
+_LONGEST_USER_AS_PASSWORD = 16
 # The same inside another address (`/login?next=https%3A%2F%2Fname%3Apassword%40host`), encoded once or more often.
 _ENCODED_IN_TEXT = re.compile(
     r"""((?:https?|wss?)(?::|%(?:25)*3a)%(?P<deep>(?:25)*)2f%(?P=deep)2f)"""
@@ -100,7 +105,7 @@ def credential_values(address: str) -> list[str]:
 
 def _with_password_masked(found: re.Match[str]) -> str:
     head, user, password = found.groups()
-    if password in (user, "password"):  # what an example or a database on this machine has: it lets nobody in
+    if password == "password" or (password == user and len(user) <= _LONGEST_USER_AS_PASSWORD):  # as every example has it
         return found.group()
     return f"{head}{user}:[MASKED]@"
 

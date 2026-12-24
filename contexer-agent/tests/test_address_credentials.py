@@ -112,6 +112,16 @@ def test_an_address_without_its_user_name_and_password(address: str, clean: str)
         ("cannot connect to postgresql://app:p@ss!w0rd@db.example:5432/app?a=1", "cannot connect to postgresql://app:[MASKED]@db.example:5432/app?a=1"),
         ('"mongodb+srv://app:pw@host/x", "redis://:pw@cache:6379"', '"mongodb+srv://app:[MASKED]@host/x", "redis://:[MASKED]@cache:6379"'),
         (r'{"db": "mysql:\/\/app:pw@host\/x"}', r'{"db": "mysql:\/\/app:[MASKED]@host\/x"}'),
+        # A user name can be a mail address, or have the server's name after an "@".
+        ("smtp://me@example.com:mailpw-8@smtp.example.com:587", "smtp://me@example.com:[MASKED]@smtp.example.com:587"),
+        ("postgresql://app@srv1:azurepw-9@srv1.example/app", "postgresql://app@srv1:[MASKED]@srv1.example/app"),
+        # Only a whole place counts as one: a default in it is a password.
+        ("db://a:${DB_PW:-pw15real}@h db://a:{pw16@h db://a:%(pw18@h", "db://a:[MASKED]@h db://a:[MASKED]@h db://a:[MASKED]@h"),
+        ("db://a:%(pw)s@h", "db://a:%(pw)s@h"),
+        # On this machine it lets nobody else in, and the coding agent is sent the goal that names it.
+        ("db://shop:shop123@localhost:5432/s db://a:pw1@127.0.0.1/s db://a:pw1@[::1]:1/s", "db://shop:shop123@localhost:5432/s db://a:pw1@127.0.0.1/s db://a:pw1@[::1]:1/s"),
+        ("db://shop:shop123@localhost.example.com/s", "db://shop:[MASKED]@localhost.example.com/s"),
+        ("db://app-of-the-shop-number-1:app-of-the-shop-number-1@h", "db://app-of-the-shop-number-1:[MASKED]@h"),
         # No secret: a place for one, and what every example has.
         ("db://app:${DB_PASSWORD}@h db://a:$DB_PW@h db://a:%s@h db://a:{pw}@h", "db://app:${DB_PASSWORD}@h db://a:$DB_PW@h db://a:%s@h db://a:{pw}@h"),
         ("postgres://postgres:postgres@localhost db://user:password@host", "postgres://postgres:postgres@localhost db://user:password@host"),

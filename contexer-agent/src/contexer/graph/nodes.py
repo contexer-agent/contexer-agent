@@ -868,7 +868,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             decision = (
                 GateDecision(outcome="needs_action", reasons=[taken])  # nothing is known of the change: `score` ends the run
                 if taken
-                else GateDecision(outcome="error", reasons=[f"App did not start: {error}"])
+                # Its first line: the rest is the end of the log, for the repair and `result.json`, not for a comment on an issue.
+                else GateDecision(outcome="error", reasons=[f"App did not start: {(error or 'it did not say why').splitlines()[0]}"])
             )
             result = session.result(ctx.app, [], decision, error=error)
             if not result.server_log_tail and error:
