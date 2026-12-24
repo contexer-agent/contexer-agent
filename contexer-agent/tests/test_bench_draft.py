@@ -544,6 +544,8 @@ def test_a_draft_made_after_a_sign_in_that_failed_is_not_scored() -> None:
     [run] = _bench_of(GOOD, extra=SIGNS_IN, pages=("/login",))[0].runs
     assert "sign-in failed" in run.error and "/login" in run.error and not run.usable
     assert _bench_of(GOOD, extra=SIGNS_IN, pages=("/ (after sign-in)",))[0].runs[0].usable
+    redirected = "/ (after sign-in; the app sent the browser to /tasks)"  # how gate/grounding.py names such a page
+    assert _bench_of(GOOD, extra=SIGNS_IN, pages=(redirected,))[0].runs[0].usable
 
 
 def test_a_changed_case_is_another_case() -> None:
