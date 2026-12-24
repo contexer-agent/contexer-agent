@@ -22,14 +22,14 @@ import socket
 import subprocess
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 from typing import IO
 
 import httpx
 
 from contexer.appserver.detect import StartPlan
-from contexer.appserver.installs import being_made, has_packages, made, unfinished
+from contexer.appserver.installs import being_made, has_packages, linked_to, made, unfinished
 from contexer.appserver.listener import listener_in_tree
 from contexer.crew.transcript import Masker
 from contexer.procutil import ProcessTree, child_env, leave_if_stopping, run_tree, spawn_tree
@@ -68,8 +68,30 @@ _LOG_LINES = 400
 _INSTALL_TIMEOUT = 900.0
 # How long a port may stay taken once the process that had it was stopped.
 _FREED_WITHIN = 5.0
-# The line in which npm, pnpm, Yarn 1 or Bun says why an install failed; the first one names the reason.
-_INSTALL_ERROR = re.compile(r"\W*(?:npm (?:ERR!|error)|ERR_|error\b)", re.IGNORECASE)
+# The codes by which npm, pnpm and Yarn name why an install failed. Only known ones, and one word of npm's own at most:
+# a script of a package can print any line, and the coding agent reads this one outside of what is quoted.
+_NPM_CODE = r"E\d{3}|E[A-Z]{2,14}|EAI_AGAIN|ERR_SOCKET_TIMEOUT|UNABLE_TO_VERIFY_LEAF_SIGNATURE|UNABLE_TO_GET_ISSUER_CERT_LOCALLY|SELF_SIGNED_CERT_IN_CHAIN|CERT_HAS_EXPIRED"
+_PNPM_CODE = (
+    r"ERR_PNPM_(?:(?:META_)?FETCH_(?:\d{3}|FAIL)|OUTDATED_LOCKFILE|FROZEN_LOCKFILE_WITH_OUTDATED_LOCKFILE|LOCKFILE_CONFIG_MISMATCH"
+    r"|LOCKFILE_BREAKING_CHANGE|NO_LOCKFILE|NO_MATCHING_VERSION(?:_INSIDE_WORKSPACE)?|WORKSPACE_PKG_NOT_FOUND|PEER_DEP_ISSUES"
+    r"|UNSUPPORTED_ENGINE|TARBALL_INTEGRITY|UNEXPECTED_STORE|IGNORED_BUILDS|CONFIG_UNRESOLVED_ENV_VAR|NO_OFFLINE_META)"
+)
+# Yarn's errors (MessageName.ts); it prints a code on every line, also for a step and a warning.
+_YARN_CODE = r"YN00(?:01|09|1[0-2568]|20|28|30|33|35|41|5[5-8]|6[46]|71|78|8[0-2])"
+_INSTALL_CODE = re.compile(rf"npm (?:ERR!|error) code ({_NPM_CODE})\s*|\W*({_PNPM_CODE})(?:\s.*)?|\W*({_YARN_CODE}):.*")
+
+
+def install_error_code(lines: Iterable[str]) -> str:
+    """The package manager's own code for what failed, the first in ``lines``; '' when it gave none.
+
+    It is all that a result says of the output: a script of a package prints what it likes, and npm repeats that in
+    "npm error" lines. The log has the rest.
+    """
+    for line in lines:
+        found = _INSTALL_CODE.fullmatch(_ANSI.sub("", line).strip())
+        if found:
+            return next(code for code in found.groups() if code)
+    return ""
 
 
 def port_in_use(port: int) -> bool:
@@ -163,7 +185,7 @@ class DevServer:
     def start(self, install: bool = True) -> str:
         """Install dependencies if missing (unless the caller has seen to that), start the server, and wait until it answers."""
         self._open_log()
-        if install and self.install_due():
+        if install and self.install_due() and linked_to(self.plan.cwd) is None:  # through a link it could empty another folder
             self._install()
         # Something already answering on the port would be taken for the app, and every check would run against it. At a
         # restart too: what an earlier start left there (a container goes on without its client) has the old code.
@@ -252,8 +274,9 @@ class DevServer:
         leave_if_stopping()  # an install that failed is tried again, and not when the run is being stopped
         self._go_by_folder = proc.returncode == 0 and has_packages(self.plan.cwd)
         if proc.returncode != 0:
-            why = next((line for line in lines if _INSTALL_ERROR.match(line)), lines[-1] if lines else "it printed nothing")
-            raise DevServerError(f"`{display}` exited with code {proc.returncode}: {self._masker.text(why).strip()[:200]}", self.log_tail(), quick=True)
+            why = install_error_code(lines)
+            said = f"`{display}` exited with code {proc.returncode}" + (f": {why}" if why else "")
+            raise DevServerError(said + (f"; {self.log_path.name} says why" if self.log_path is not None else ""), self.log_tail(), quick=True)
 
     def _spawn(self) -> None:
         self._record(f"$ {self.plan.display}")

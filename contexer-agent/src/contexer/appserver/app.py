@@ -93,22 +93,29 @@ class RunningApp:
         database). One that does not start while an install is due may itself run from the packages, as the worker of a
         fresh clone does: the others stay up for the install, and it is started again after that.
         """
-        due = False
-        if self.server is not None:
-            self.server.wait_for_another_install()
-            due = self.needs_install or self.server.install_due()
-            target = linked_to(self.server.plan.cwd) if due else None
-            if target is not None:
-                why = (
-                    f"`node_modules` is a link to {target}, and an install could empty that folder, so none is made here. "
-                    "When a package is missing, install it in the project that folder belongs to"
-                )
-                self.server.skip_install(why)
-                self.install_problem = f"{why}."
-                due = self.needs_install = False
+        due = self._install_is_due()
         failed, missing = self._install_beside_the_services() if due else (None, False)
         self._start_services(failed)
         return self._start_server(self._install_with_all(failed) if missing else failed)
+
+    def _install_is_due(self) -> bool:
+        """Whether an install has to be made now. Never through a link: it could empty the folder of another project."""
+        if self.server is None:
+            return False
+        self.server.wait_for_another_install()
+        if not (self.needs_install or self.server.install_due()):
+            return False
+        target = linked_to(self.server.plan.cwd)
+        if target is None:
+            return True
+        why = (
+            "`node_modules` is a link to {}, and an install could empty that folder, so none is made here. "
+            "When a package is missing, install it in the project that folder belongs to"
+        )
+        self.server.skip_install(why.format(target))
+        self.install_problem = f"{why.format('another folder')}."  # it goes into a pull request: no folder of a person's
+        self.needs_install = False
+        return False
 
     def restart(self) -> str:
         """Start all that Contexer starts again, on the files as they are now, after an install when one is due.
@@ -130,9 +137,7 @@ class RunningApp:
         return self.url
 
     def _start_again(self) -> None:
-        if self.server is not None:
-            self.server.wait_for_another_install()
-        due = self.server is not None and (self.needs_install or self.server.install_due())
+        due = self._install_is_due()
         if self.server is not None and (self.services is not None or due):
             self.server.stop()
         failed, missing = self._install_beside_the_services() if due else (None, False)

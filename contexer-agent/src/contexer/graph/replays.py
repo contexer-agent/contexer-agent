@@ -74,7 +74,7 @@ def _restart(ctx: RunContext, app: RunningApp, why: str) -> None:
     be as long and end the same. Raises what the last one raises.
     """
     what = "the app" if app.services is None else "the app and its services"
-    due = "Dependencies changed; reinstalling and restarting the dev server" if app.needs_install else f"Restarting {what} {why}"
+    due = "Dependencies changed; restarting the dev server" if app.needs_install else f"Restarting {what} {why}"
     ctx.event("app", due)
     try:
         app.restart()

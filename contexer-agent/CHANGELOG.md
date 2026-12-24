@@ -265,6 +265,7 @@
 - **An install that fails no longer ends the command when the app runs without it.** The status line says why it
   failed, and the app is started. Before, the first start failed and the second one worked, because `node_modules`
   was there by then. When the app or a service does not start either, the error is the install's, with its log.
+  It names the package manager's code (`E401`) and never a line of the output.
   Whoever reads only the result is told too: a caveat of the decision (terminal, `result.json`, `report.html`, job
   summary; the commit status names it too) and of a run's reason, a sentence in what `contexer_verify` and the stop
   hook say, also on a pass, a warning of `contexer doctor --start`, and a line above a draft that is to be approved.
@@ -274,8 +275,10 @@
   half-filled `node_modules` was taken for a complete one. It is made again until one works, or until you install by
   hand (with Bun, once more after that). An empty `node_modules` counts as missing. A second Contexer in the same
   project waits for an install that runs, and not for one that ended badly while its own Contexer lives on
-  (`contexer mcp`, a long run). Ctrl+C ends a running install. When `node_modules` is a link to another folder, a
-  first start installs nothing through it and says so: `npm ci` would empty that folder.
+  (`contexer mcp`, a long run). Ctrl+C ends a running install. One that hangs is ended after 15 minutes, at each
+  start that makes it.
+- **Nothing is installed through a `node_modules` that is a link to another folder.** `npm ci` would empty that folder,
+  which may be another checkout's. Contexer says so instead, at a first start and after a change of the dependencies.
 - **An app that first starts after a coding turn has the packages of that turn installed,** and a resumed run makes
   an install that was still due. A project whose install makes no `node_modules` has it once in a run, not at each
   start.

@@ -891,13 +891,14 @@ always stopped on exit.
   did not, once all run (#360). When the second try fails as well, a later install of the
   run that ends with the same error is not made twice (`RunningApp._fails_anyway`).
   A service that itself runs from the packages is not there
-  for the scripts of a first install. A first start
-  installs nothing through a `node_modules` that is a link (`npm ci` empties
-  the target).
+  for the scripts of a first install. Nothing is ever installed through a
+  `node_modules` that is a link (`npm ci` empties the target).
 - An install that failed does not end a start: the app may run without it, and
   the status line says so. Only a person who watches reads that, so
   `RunningApp.install_problem` keeps the sentence until an install works (also
-  when none was made through a link). `VerificationSession.result` copies it to
+  when none was made through a link). It has the package manager's code for what
+  failed and no line of its output (`devserver.install_error_code`);
+  `server.log` has that. `VerificationSession.result` copies it to
   `RunResult.install_problem` and into `decision.caveats` (`RunResult.told`,
   through which a decision made again goes too); the commit status, one line,
   has `decision.install_unfinished`; the MCP server's and the stop

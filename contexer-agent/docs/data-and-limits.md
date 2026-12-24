@@ -185,7 +185,10 @@ Two things about the agents' conversations (`crew/base.py: _Run`):
 The server log is masked the same way as each line is recorded
 (`appserver/devserver.py: DevServer._record`), so `server.log`, the tail in
 `result.json`, the Diagnoser's prompt and the repair prompt hold the masked
-text. What the masker does not recognise passes through there too. What a
+text. What the masker does not recognise passes through there too. Of an
+install that failed, the reason in a result, a pull request and a commit
+message have the package manager's own code only (`E401`), and never a line of
+what it printed (`appserver/devserver.py: install_error_code`). What a
 service of `[[app.services]]` prints is masked the same way into
 `service-<name>.log` (`appserver/services.py: Service._record`); it is kept in
 the run folder and is not sent to any model.
