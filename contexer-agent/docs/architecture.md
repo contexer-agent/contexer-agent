@@ -872,7 +872,8 @@ always stopped on exit.
   `RunningApp.install_problem` keeps the sentence until an install works (also
   when none was made through a link). `VerificationSession.result` copies it to
   `RunResult.install_problem` and into `decision.caveats` (`RunResult.told`,
-  through which a decision made again goes too); the MCP server's and the stop
+  through which a decision made again goes too); the commit status, one line,
+  has `decision.install_unfinished`; the MCP server's and the stop
   hook's text, `doctor --start` and the warning above a draft
   (`Grounding.warning`) have it. `open_app(strict=True)`, which the benchmark
   uses, takes it for an error. If a service or the app then does not start, the

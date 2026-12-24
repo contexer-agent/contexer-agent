@@ -57,8 +57,11 @@ class GateDecision(BaseModel):
     # They count as verified, and prove the app against the fixture only; each has a caveat (#265).
     stubbed: list[str] = Field(default_factory=list)
     flaky_fails: bool = False
-    # What is true of a decision without having decided it: a flaky pass, an install that failed. Never in `reasons`, which say why the
-    # outcome is what it is, and which the MCP server, the stop hook and a repair prompt read as what to fix.
+    # The app ran though its install failed or was not made; the sentence is in `caveats`. For the one line of a commit status.
+    install_unfinished: bool = False
+    # What is true of a decision without having decided it: a flaky pass, an install that failed. Never in `reasons`,
+    # which say why the outcome is what it is, and which the MCP server, the stop hook and a repair prompt read as
+    # what to fix.
     caveats: list[str] = Field(default_factory=list)
     # Checks of earlier contracts that passed before the run and fail now -> the attempt that broke them.
     regressions: dict[str, int] = Field(default_factory=dict)
@@ -341,7 +344,7 @@ class RunResult(BaseModel):
         """
         if not self.install_problem or self.install_problem in decision.caveats:
             return decision
-        return decision.model_copy(update={"caveats": [*decision.caveats, self.install_problem]})
+        return decision.model_copy(update={"caveats": [*decision.caveats, self.install_problem], "install_unfinished": True})
 
     def all_passed(self) -> list[Contract]:
         """The contracts of which every check ran in a browser and passed: nothing is said of one with no check.
