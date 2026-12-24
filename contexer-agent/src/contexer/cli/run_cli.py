@@ -700,6 +700,7 @@ class _CtrlC:
                 before = signal.default_int_handler if sig == signal.SIGINT else signal.SIG_DFL
             signal.signal(sig, before)
         self._before = {}
+        procutil.STOPPING.clear()  # after the handlers: no press can set it again
 
     async def watch(self, run: Coroutine[Any, Any, RunOutcome]) -> RunOutcome:
         """Run ``run`` as the task the first press cancels."""
@@ -730,13 +731,14 @@ class _CtrlC:
             term.note(
                 self.console,
                 "warn",
-                "Still putting the project back. Ctrl+C does not cut that short, so the project is never left half restored.",
+                "Still stopping, and the project is put back. Ctrl+C does not cut that short, so the project is never left half restored.",
             )
             return
         self.stopping = True
         self.activity.stop()
         term.note(self.console, "warn", "Stopping: the agent is stopped, its unfinished work is kept, and the project is put back.")
         self._loop.call_soon_threadsafe(self._task.cancel)
+        procutil.STOPPING.set()  # a wait for the app holds the loop: it looks here (procutil.leave_if_stopping)
 
 
 def execute_graph(

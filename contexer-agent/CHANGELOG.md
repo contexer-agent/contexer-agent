@@ -27,6 +27,9 @@
 - **A fix made only in `.env`, a local database or `node_modules` is not called flaky.** The check failed, the next
   turn changed no file a snapshot holds, and the check passed: that was reported as "flaky, not fixed", and failed
   the run under `flaky = "fail"`. Each attempt in `run.json` now lists such changes in `outside_changes`.
+- **Ctrl+C while a run waits for the app or a service to start ends that wait.** Before, the run stopped only when
+  the wait was over, which can take all of `ready_timeout`. An install that is running is still waited for. A
+  further press says that the run is still stopping, and no longer that it is putting the project back already.
 
 ## 0.11.0 — 2026-12-22
 

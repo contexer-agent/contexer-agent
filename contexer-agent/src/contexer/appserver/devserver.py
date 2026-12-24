@@ -31,7 +31,7 @@ import httpx
 from contexer.appserver.detect import StartPlan
 from contexer.appserver.listener import listener_in_tree
 from contexer.crew.transcript import Masker
-from contexer.procutil import ProcessTree, child_env, run_tree, spawn_tree
+from contexer.procutil import ProcessTree, child_env, leave_if_stopping, run_tree, spawn_tree
 
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 _ANNOUNCED_URL = re.compile(r"https?://(?:localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0):(\d{2,5})")
@@ -123,6 +123,7 @@ class DevServer:
         # Something already answering on the port would be taken for the app, and every check would run against it.
         deadline = time.monotonic() + 5  # a server just stopped may hold the port for a moment
         while port_in_use(self.plan.port):
+            leave_if_stopping()
             if time.monotonic() > deadline:
                 raise DevServerError(
                     f"port {self.plan.port} is already in use, so `{self.plan.display}` cannot start there. Stop what is "
@@ -254,6 +255,7 @@ class DevServer:
         errors_since: float | None = None
         with httpx.Client(timeout=10.0, follow_redirects=False) as client:
             while time.monotonic() < deadline:
+                leave_if_stopping()
                 proc = self._proc
                 code = proc.poll() if proc is not None else "?"
                 if code is not None:

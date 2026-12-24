@@ -11,19 +11,24 @@ checks are asked over HTTP by a runner with no browser; the server, the snapshot
 
 from __future__ import annotations
 
+import asyncio
 import json
+import signal
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import pytest
+from rich.console import Console
 
 from contexer.agents import ScriptedAgent
 from contexer.appserver import RunningApp, open_app
 from contexer.appserver.detect import free_port
 from contexer.appserver.devserver import DevServer, DevServerError
+from contexer.cli.run_cli import _CtrlC
 from contexer.contract import Contract, ContractStore
 from contexer.controller import RunOutcome, RunSettings
 from contexer.crew.review_check import ReviewCheck
@@ -628,6 +633,34 @@ async def test_an_install_that_ends_with_an_error_is_tried_once_more(tmp_path: P
 
     assert ran.outcome.terminal == "succeeded", ran.outcome.reason
     assert done == ["failed", "installed"] and [m for m in ran.said if "once more" in m]
+
+
+# -- Ctrl+C while the app restarts -----------------------------------------------------------------------------------------
+
+
+async def test_ctrl_c_during_a_restart_does_not_wait_for_the_app(tmp_path: Path) -> None:
+    project, *contracts = _project(tmp_path)
+    _waits(project, 60)
+    stop = _CtrlC(Console(quiet=True), SimpleNamespace(stop=lambda: None))
+    pressed: list[float] = []
+
+    def heard(_kind: str, message: str) -> None:
+        if "on the changed files" in message:
+            pressed.append(time.monotonic())
+            stop._pressed(signal.SIGINT, None)  # as the handler is called while the restart holds the event loop
+
+    runner = type("_Runner", (_HttpRunner,), {"asked": []})
+    agent = ScriptedAgent([{"greets.txt": "new", "hangs.txt": "x"}])
+    controller = GraphController(project, agent, RunSettings(max_repair_rounds=0, review=False), runner=runner(), on_event=heard)
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.create_task(stop.watch(controller.run(contracts[0], [contracts[1]])))
+    finally:
+        stop.remove()
+
+    assert len(pressed) == 1 and time.monotonic() - pressed[0] < 30  # the app would have been waited for 60 s
+    assert controller.last_outcome is not None and controller.last_outcome.terminal == "cancelled"
+    assert (project / "greets.txt").read_text(encoding="utf-8") == "old" and not (project / "hangs.txt").exists()
 
 
 # -- which app is restarted ------------------------------------------------------------------------------------------

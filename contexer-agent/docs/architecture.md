@@ -3716,7 +3716,10 @@ the keys there are `y`, `n` and `e`.
 **Ctrl+C** (`cli/run_cli.py: _CtrlC`). The first press cancels the run's
 task and says so; the engine then stops in order ("Stopping" in the run loop). From then
 on a press prints one line and changes nothing, so the project cannot be
-left half restored and the run lock is released. At a question to the
+left half restored and the run lock is released. A wait for the app or a
+service holds the event loop, so the cancel does not reach it: the first press
+also sets `procutil.STOPPING`, and those waits look at it and end. An install
+(`npm ci`) does not look, and is waited for. At a question to the
 person Ctrl+C leaves the question. The handler is in place from the
 moment the lock is held until it is released. A stop that waits for the
 current step to finish does not exist: the first press stops the agent

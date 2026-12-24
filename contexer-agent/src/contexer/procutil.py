@@ -12,6 +12,7 @@ is left when Contexer is killed outright (``procwatch.py``).
 
 from __future__ import annotations
 
+import asyncio
 import os
 import signal
 import stat
@@ -286,6 +287,17 @@ def run_to_the_end(argv: list[str], **kwargs: Any) -> subprocess.CompletedProces
     if failure:
         raise failure[0]
     return result[0]
+
+
+# Set by the first Ctrl+C of a run and cleared when the run is over (cli/run_cli.py: _CtrlC). The wait for an app
+# holds the event loop, so the cancel of the run's task arrives only when that wait has ended by itself.
+STOPPING = threading.Event()
+
+
+def leave_if_stopping() -> None:
+    """In a wait for an app or a service: end it when the run is being stopped, as the cancel would."""
+    if STOPPING.is_set():
+        raise asyncio.CancelledError
 
 
 def termination_signals() -> list[int]:

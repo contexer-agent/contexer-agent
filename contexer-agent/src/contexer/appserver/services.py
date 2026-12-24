@@ -32,7 +32,7 @@ from contexer.appserver.detect import shell_argv
 from contexer.appserver.devserver import port_in_use
 from contexer.config.project import ServiceSettings
 from contexer.crew.transcript import Masker
-from contexer.procutil import ProcessTree, child_env, spawn_tree
+from contexer.procutil import ProcessTree, child_env, leave_if_stopping, spawn_tree
 
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 _READY_STATUSES = set(range(200, 400)) | {400, 401, 402, 403}
@@ -126,6 +126,7 @@ class Service:
         # and gone for the next.
         deadline = time.monotonic() + 5  # a service just stopped may hold the port for a moment
         while port is not None and port_in_use(port):
+            leave_if_stopping()
             if time.monotonic() > deadline:
                 raise ServiceError(
                     f"The service \"{self.name}\" ({SECTION}) cannot start: port {port} is already in use. "
@@ -202,6 +203,7 @@ class Service:
         where = self.settings.ready_url or f"port {self.settings.port}"
         with httpx.Client(timeout=5.0, follow_redirects=False) as client:
             while True:
+                leave_if_stopping()
                 code = self._proc.poll() if self._proc is not None else None
                 if code is not None:
                     if self._reader is not None:

@@ -38,6 +38,7 @@ Gets the target app running for a verification, and puts its data back. Group: P
   that names it (`ServiceStartError`), never an app started without it. Its folder is inside the project.
 - A restart in a run is `RunningApp.restart`: stop all, install when due, services, app. They all ran old code (#341).
 - An error that is `quick` (a process ended, a port was held) may be tried again; a wait that ran out is not.
+- A wait calls `procutil.leave_if_stopping`: Ctrl+C reaches a run only through it while the wait holds the loop.
 - A reset must leave the `[auth]` account in place.
 
 ## Tests
