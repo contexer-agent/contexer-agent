@@ -17,7 +17,13 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from typer.testing import CliRunner
 
-from contexer.addresses import credential_values, has_credentials, without_credentials, without_credentials_in
+from contexer.addresses import (
+    credential_values,
+    has_credentials,
+    local_databases_in,
+    without_credentials,
+    without_credentials_in,
+)
 from contexer.appserver import AppStartError, open_app
 from contexer.appserver.reset import reset_command, run_reset
 from contexer.appserver.services import describe_service
@@ -28,6 +34,7 @@ from contexer.cli.gate_cli import preview_draft
 from contexer.cli.test_cli import is_local_target
 from contexer.config.project import AuthSettings, ProjectConfigError, ServiceSettings, load_project_config
 from contexer.contract import ContractStore
+from contexer.controller.prompts import masked_for_agent
 from contexer.crew.transcript import Masker
 from contexer.evidence.rundir import RunDir
 from contexer.evidence.test_report import ExplorationResult as Tested
@@ -118,10 +125,11 @@ def test_an_address_without_its_user_name_and_password(address: str, clean: str)
         # Only a whole place counts as one: a default in it is a password.
         ("db://a:${DB_PW:-pw15real}@h db://a:{pw16@h db://a:%(pw18@h", "db://a:[MASKED]@h db://a:[MASKED]@h db://a:[MASKED]@h"),
         ("db://a:%(pw)s@h", "db://a:%(pw)s@h"),
-        # On this machine it lets nobody else in, and the coding agent is sent the goal that names it.
-        ("db://shop:shop123@localhost:5432/s db://a:pw1@127.0.0.1/s db://a:pw1@[::1]:1/s", "db://shop:shop123@localhost:5432/s db://a:pw1@127.0.0.1/s db://a:pw1@[::1]:1/s"),
-        ("db://shop:shop123@localhost.example.com/s", "db://shop:[MASKED]@localhost.example.com/s"),
+        ("db://a:${DB_PW-pw23real}@h db://a:${env.PW||'pw24real'}@h", "db://a:[MASKED]@h db://a:[MASKED]@h"),
+        ("db://a:${env.DB_PW}@h", "db://a:${env.DB_PW}@h"),
         ("db://app-of-the-shop-number-1:app-of-the-shop-number-1@h", "db://app-of-the-shop-number-1:[MASKED]@h"),
+        # On this machine too: it may be the end of a tunnel, or name the real host further on.
+        ("db://shop:shop123@localhost:5432/s db://a:p18@ss@127.0.0.1/s", "db://shop:[MASKED]@localhost:5432/s db://a:[MASKED]@127.0.0.1/s"),
         # No secret: a place for one, and what every example has.
         ("db://app:${DB_PASSWORD}@h db://a:$DB_PW@h db://a:%s@h db://a:{pw}@h", "db://app:${DB_PASSWORD}@h db://a:$DB_PW@h db://a:%s@h db://a:{pw}@h"),
         ("postgres://postgres:postgres@localhost db://user:password@host", "postgres://postgres:postgres@localhost db://user:password@host"),
@@ -132,6 +140,37 @@ def test_an_address_without_its_user_name_and_password(address: str, clean: str)
 )
 def test_every_address_in_a_text(text: str, clean: str) -> None:
     assert without_credentials_in(text) == clean == without_credentials_in(clean)
+
+
+LOCAL = "db://shop:shop123@localhost:5432/shop"
+
+
+@pytest.mark.parametrize(
+    ("goal", "kept"),
+    [
+        (f"Store the notes in {LOCAL}.", [LOCAL]),
+        (f'Use "{LOCAL}?a=1", not db://a:pw1@127.0.0.1 or (redis://:pw@[::1]:6379)', [f"{LOCAL}?a=1", "db://a:pw1@127.0.0.1", "redis://:pw@[::1]:6379"]),
+        ("db://a:p18@ss@localhost:5432/x", ["db://a:p18@ss@localhost:5432/x"]),
+        # The host is another one, or the address names one further on.
+        ("postgresql://a:pw14@localhost/x?host=/cloudsql/proj:region:inst", []),
+        ("postgresql://a:pw15@localhost/x?host=prod.example", []),
+        ("mongodb://a:pw12@localhost:27017,prod.example:27017/x mongodb://a:pw12@127.0.0.1,prod.example/x", []),
+        ("db://a:pw@db.example/x db://a:pw@localhost.example.com/x db://a:pw@localhost@db.example/x", []),
+        ("https://a:pw@localhost/x and db://localhost/x", []),
+    ],
+)
+def test_the_local_databases_a_goal_names(goal: str, kept: list[str]) -> None:
+    assert local_databases_in(goal) == kept
+
+
+def test_only_the_coding_agent_is_sent_the_local_database_of_the_goal() -> None:
+    """Masked there, the mask could be written into the app's configuration. A log's address is masked for it too."""
+    prompt = f"Store the notes in {LOCAL}. The log: db://app:pw15real@localhost:5432/other {ADDRESS}"
+    sent = masked_for_agent(prompt, [], keep=[LOCAL])
+    assert LOCAL in sent and "pw15real" not in sent
+    _shows_nothing(sent)
+    assert "shop123" not in masked_for_agent(prompt, [])
+    assert "shop123" not in masked_for_agent(prompt, ["shop123"], keep=[LOCAL])  # it is the password of `[auth]` too
 
 
 # -- the app's address: refused, printed, kept ------------------------------------------------------------

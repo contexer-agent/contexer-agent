@@ -58,7 +58,8 @@ _CANCELLED = ("net::ERR_ABORTED", "NS_BINDING_ABORTED", "cancelled")
 # In a path: what comes after one of these words lets its reader in; 20 characters with a digit are an id, and a
 # signed token begins with "eyJ" and has dots in it.
 _GIVES_ACCESS = re.compile(  # not `presets`, not `footprint`
-    r"invit|(?<!p)reset|magic|verify|token|confirm|activat|(?<![a-z])[ht]?otp|passcode|one-?time|recover|unsubscri", re.IGNORECASE
+    r"invit|(?<!p)reset|magic|verify|token|confirm|activat|(?<![a-z])[ht]?otp|(?-i:Reset|Otp|OTP)|passcode|one-?time|recover|unsubscri",
+    re.IGNORECASE,
 )
 _OPAQUE = re.compile(r"(?=.*\d)[\w-]{20,}|eyJ[\w-]*\.[\w.-]*")
 _PLAIN = re.compile(r"[\w.~*+=-]*")

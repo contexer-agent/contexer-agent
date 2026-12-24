@@ -620,6 +620,16 @@ async def test_a_change_that_breaks_the_first_page_is_checked_and_not_put_back_a
     assert ran.outcome.best_attempt == 1 and (project / "greets.txt").read_text(encoding="utf-8") == "almost"
 
 
+async def test_a_goal_with_a_local_database_reaches_the_coding_agent_as_it_was_typed(tmp_path: Path) -> None:
+    address = "postgres://shop:shop123@localhost:5432/shop"
+    project, goal, earlier = _project(tmp_path)
+    goal = goal.model_copy(update={"goal": f"Store the greeting in {address}."}).approved_by("tester")
+    ContractStore(project).save(goal)
+    ran = await _run(project, (goal, earlier), [{"greets.txt": "wrong"}, {"greets.txt": "new"}], rounds=1)
+    assert ran.outcome.terminal == "succeeded" and address in ran.agent.prompts[0]
+    assert not [prompt for prompt in ran.agent.prompts if "[MASKED]@localhost" in prompt]
+
+
 async def test_an_app_that_does_not_start_is_told_in_one_line_and_repaired_with_its_log(tmp_path: Path) -> None:
     """The reason goes into a comment on the issue, 200 characters of it: with the log in it, that was what the app printed."""
     project, *contracts = _project(tmp_path)

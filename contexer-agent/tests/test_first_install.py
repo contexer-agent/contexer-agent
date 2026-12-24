@@ -410,6 +410,8 @@ def test_what_an_install_printed_is_in_no_result(clone: Path, approved: Contract
     [
         ("npm error code ERESOLVE", "ERESOLVE"),
         ("npm ERR! code E401", "E401"),
+        ("npm error code EAI_AGAIN", "EAI_AGAIN"),
+        ("npm error code ERR_SOCKET_TIMEOUT", "ERR_SOCKET_TIMEOUT"),
         ("npm error code UNABLE_TO_VERIFY_LEAF_SIGNATURE", "UNABLE_TO_VERIFY_LEAF_SIGNATURE"),
         ("\x1b[41m ERR_PNPM_OUTDATED_LOCKFILE \x1b[0m Cannot install with frozen-lockfile", "ERR_PNPM_OUTDATED_LOCKFILE"),
         ("ERR_PNPM_FETCH_401  GET https://registry.npmjs.org/a: Unauthorized", "ERR_PNPM_FETCH_401"),

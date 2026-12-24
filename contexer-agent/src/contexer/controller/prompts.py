@@ -10,11 +10,12 @@ from __future__ import annotations
 import re
 from collections.abc import Collection, Mapping, Sequence
 
+from contexer.addresses import without_credentials_in
 from contexer.contract import Contract
 from contexer.crew.transcript import Masker
 from contexer.crew.untrusted import KEEP_THE_GOAL, quoted_goal, untrusted
 from contexer.gate.models import RunResult
-from contexer.verification.checks import DEV_SERVER_TIMEOUT_SCALE, EXPECT_TIMEOUT
+from contexer.verification.checks import DEV_SERVER_TIMEOUT_SCALE, EXPECT_TIMEOUT, redact
 from contexer.verification.models import CriterionResult, VerificationResult, format_contract
 from contexer.workflow.inspector import RepositoryContext
 
@@ -288,7 +289,7 @@ def restated_prompt(contract: Contract, others: list[Contract], correction: str,
     )
 
 
-def masked_for_agent(prompt: str, secrets: Sequence[str]) -> str:
+def masked_for_agent(prompt: str, secrets: Sequence[str], keep: Sequence[str] = ()) -> str:
     """A prompt as the coding agent is sent it, and as it is kept: with every secret the run knows replaced.
 
     The coding agent is another program, and what it reads goes to its own provider. A repair prompt quotes
@@ -300,8 +301,16 @@ def masked_for_agent(prompt: str, secrets: Sequence[str]) -> str:
     or Google key. A secret outside those, such as a session cookie or another service's token that a page
     prints, is not recognised and is sent as it is. A password that is also an ordinary word is masked
     wherever that word stands, in the rules and the checks too.
+
+    ``keep``: addresses of a database on this machine that the person named in the goal or in a check. The agent
+    is sent those as they are (``addresses.py: local_databases_in``), unless one holds a secret the run knows.
     """
-    return Masker(secrets).text(prompt)
+    masker = Masker(secrets)
+    masked = masker.text(prompt)
+    for address in keep:
+        if redact(address, masker.values) == address:
+            masked = masked.replace(without_credentials_in(address), address)
+    return masked
 
 
 def _results(verification: VerificationResult | None) -> list[CriterionResult]:

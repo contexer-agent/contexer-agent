@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from functools import partial
@@ -18,7 +18,7 @@ from typing import Any
 
 from langchain_core.language_models.chat_models import BaseChatModel
 
-from contexer.addresses import credential_values
+from contexer.addresses import credential_values, local_databases_in
 from contexer.agents.base import CodingAgentAdapter
 from contexer.appserver import RunningApp
 from contexer.appserver.services import StartedServices
@@ -35,6 +35,7 @@ from contexer.config.project import (
 from contexer.contract import Contract, ContractStore
 from contexer.contract.runrecord import keep_guard
 from contexer.controller.models import RunOutcome, RunSettings
+from contexer.controller.prompts import masked_for_agent
 from contexer.controller.shared import ContractGuard
 from contexer.crew.budget import Budget
 from contexer.crew.context_sources import ContextSource, instruction_sources, intent_source, issue_source, sources_read
@@ -97,6 +98,14 @@ class CutOffTurn:
     kept: str
     # What the resume would have said about the files it put back, held until it is known whether they return.
     put_back: str = ""
+
+
+def _texts(value: Any) -> Iterator[str]:
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, (Mapping, list, tuple)):
+        for item in value.values() if isinstance(value, Mapping) else value:
+            yield from _texts(item)
 
 
 @dataclass
@@ -183,6 +192,11 @@ class RunContext:
         config = self.config()
         typed = sign_in_secrets(config.auth) if config is not None else []
         return [*typed, *credential_values(self.url or ""), *environment_secrets()]
+
+    def for_the_coder(self, prompt: str) -> str:
+        """``prompt`` as the coding agent is sent it: masked, but for a local database that the contracts name."""
+        named = [text for contract in (self.contract, *self.others) if contract is not None for text in _texts(contract.model_dump())]
+        return masked_for_agent(prompt, self.secrets(), keep=list(dict.fromkeys(local_databases_in("\n".join(named)))))
 
     def config(self) -> ProjectConfig | None:
         """``contexer.toml`` as the guard keeps it, the one every replay of this run uses; None when it is not valid.

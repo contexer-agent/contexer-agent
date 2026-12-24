@@ -584,7 +584,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         # Every prompt to the coding agent passes here: the first instruction, a repair, a restated job. What is
         # sent is masked, and the same text is kept as evidence in the run folder (never in a snapshot or a hand-off).
         stopped_in = state.get("stopped_commands") or []
-        sent = masked_for_agent("\n\n".join([state["prompt"], *([stopped_commands_note(stopped_in)] if stopped_in else [])]), ctx.secrets())
+        sent = ctx.for_the_coder("\n\n".join([state["prompt"], *([stopped_commands_note(stopped_in)] if stopped_in else [])]))
         prompt_file = ctx.attempt_dir(n).path / PROMPT_FILE
         begun = prompt_file.is_file()  # by an earlier process, which was stopped or killed in this turn
         keep_before_the_first_turn(ctx, begun=begun or n > 1)
@@ -1392,7 +1392,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         if answer:
             prompt += "\n\nThe person you are working for was asked about these failures and answered:\n" + answer
         # Kept in the graph's state, and so in the checkpoint a workflow uploads: masked as it is when it is sent.
-        updates.update(prompt=masked_for_agent(prompt, ctx.secrets()), answer="")
+        updates.update(prompt=ctx.for_the_coder(prompt), answer="")
         return updates
 
     # -- finalize: leave the best state, and say what happened ------------------------------------
@@ -1957,11 +1957,11 @@ def _stored_contract(ctx: RunContext, contract_id: str) -> Contract | None:
 def _job_prompt(ctx: RunContext, contract: Contract, state: LoopState, correction: str) -> str:
     """The whole job: for a first turn, or restated after a correction changed it in the middle of a run. Masked."""
     if state.get("n", 0) > 0:
-        return masked_for_agent(restated_prompt(contract, ctx.others, correction or "The checks changed.", start=ctx.app_start()), ctx.secrets())
+        return ctx.for_the_coder(restated_prompt(contract, ctx.others, correction or "The checks changed.", start=ctx.app_start()))
     prompt = implement_prompt(contract, ctx.repo, ctx.others, start=ctx.app_start())
     if correction:
         prompt += f"\n\nA correction from the person you are working for:\n{correction.strip()}"
-    return masked_for_agent(prompt, ctx.secrets())
+    return ctx.for_the_coder(prompt)
 
 
 def _never_passed(ctx: RunContext, state: LoopState, found: dict[str, Any], cannot: set[str], causes: str) -> dict[str, Any]:
@@ -1990,7 +1990,7 @@ def _never_passed(ctx: RunContext, state: LoopState, found: dict[str, Any], cann
         line = not_a_promise_line(said, [label for c in said for label in failed[c.id]], causes)
         ctx.event("strategy", line, never_passed=[c.id for c in said])
     guarded = take_up(ctx, found)
-    return {"prompt": masked_for_agent(f"{state['prompt']}\n\n{must_keep(guarded)}", ctx.secrets())} if guarded else {}
+    return {"prompt": ctx.for_the_coder(f"{state['prompt']}\n\n{must_keep(guarded)}")} if guarded else {}
 
 
 async def _review_check(ctx: RunContext, state: LoopState, contract: Contract, found: Any) -> dict[str, Any]:

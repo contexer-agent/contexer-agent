@@ -421,6 +421,8 @@ def test_a_one_time_link_in_a_path_is_not_quoted() -> None:
         ("/s/eyJhbGciOi.eyJzdWIi.c2ln", "/s/…"),
         ("/api/passwordReset/kXpQ", "/api/passwordReset/…"),
         ("/api/totp/kXpQ", "/api/totp/…"),
+        ("/api/loginOtp/483920", "/api/loginOtp/…"),
+        ("/api/appReset/kXpQ", "/api/appReset/…"),
         # Words that only have one in them: a repair needs the route.
         ("/api/presets/3/items", "/api/presets/3/items"),
         ("/api/footprint/3", "/api/footprint/3"),

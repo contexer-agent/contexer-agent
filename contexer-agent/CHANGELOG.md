@@ -473,9 +473,10 @@ before you approve (#350, #351, #371). That is the work for the next version.
   signed token now read "…" (`POST /reset/… 500`), as in a page's address. A short key after another word still shows.
 - **The password in the address of a database is masked where it can be told.** `postgresql://app:password@host`, and
   the like of any other scheme, reads `postgresql://app:[MASKED]@host` in logs, results and prompts, the coding
-  agent's too; only web addresses were covered. So keep such an address in `.env` and name the variable in a goal. One
-  on `localhost` stays as it is, and so do a place (`${DB_PASSWORD}`), the word `password` and a short password that
-  is the user name. Not found: a password with a `/`, `#` or `?` typed as it is, and one after `?password=`.
+  agent's too; only web addresses were covered. So keep such an address in `.env` and name the variable in a goal. The
+  coding agent is still sent the address of a database on `localhost` that your goal or a check names. Left as they are:
+  a place (`${DB_PASSWORD}`), the word `password`, and a short password that is the user name. Not found: a password
+  with a `/`, `#` or `?` typed as it is, and one after `?password=`.
 - When the app does not start after a coding turn, the reason is one line. It had the end of the app's log too, and the
   first 200 characters of both went into the comment on an issue. The log is in `result.json` and the repair prompt.
 - `contexer bench --suite tester` closes every browser it opens. It started two for each variant and closed one, so

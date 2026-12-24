@@ -26,12 +26,12 @@ _HOST = re.compile(r"(?:\[[0-9a-f:.]+(?:%[\w.~%-]+)?\]|[^\s:@\[\]\\]+)(?::\d*)?"
 # In a text: up to the last `@` before the host ends. Only web addresses: the user of `ssh://git@host` is no secret.
 _IN_TEXT = re.compile(r"""((?:https?|wss?):(?:\\?/){2})[^\s/?#"<>`]*@""", re.IGNORECASE)
 # A database's or a queue's (`postgresql://app:password@host`): only the password is a secret, and it is replaced and not
-# dropped, so that whoever reads a change still sees that there is one in it. A place for one (`${DB_PASSWORD}`) is none,
-# and one on this machine lets nobody else in: the coding agent is sent a goal that names the local database as it is.
+# dropped, so that whoever reads a change still sees that there is one in it. A place for one (`${DB_PASSWORD}`) is none.
 _PASSWORD_IN_TEXT = re.compile(
-    r"""(:(?:\\?/){2})([^\s/?#"<>`:]*):(?!\$?\{[^{}\s:]*\}@|\$[A-Z_][A-Z0-9_]*@|%s@|%\(\w+\)s@)"""
-    r"""([^\s/?#"<>`]+)@(?!(?:localhost|127\.0\.0\.1|\[::1\])(?![\w.-]))"""
+    r"""(:(?:\\?/){2})([^\s/?#"<>`:]*):(?!\$?\{[\w.()]*\}@|\$[A-Z_][A-Z0-9_]*@|%s@|%\(\w+\)s@)([^\s/?#"<>`]+)@"""
 )
+_DATABASE = re.compile(r"""(?<![a-z0-9+.-])(?!https?:|wss?:)[a-z][a-z0-9+.-]*://[^\s"'<>`]+""", re.IGNORECASE)
+_ON_THIS_MACHINE = re.compile(r"(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?", re.IGNORECASE)
 _LONGEST_USER_AS_PASSWORD = 16
 # The same inside another address (`/login?next=https%3A%2F%2Fname%3Apassword%40host`), encoded once or more often.
 _ENCODED_IN_TEXT = re.compile(
@@ -118,6 +118,22 @@ def without_credentials_in(text: str) -> str:
     if "@" not in text and "40" not in text:
         return text
     return _PASSWORD_IN_TEXT.sub(_with_password_masked, _ENCODED_IN_TEXT.sub(r"\1", _IN_TEXT.sub(r"\1", text)))
+
+
+def local_databases_in(text: str) -> list[str]:
+    """The addresses in ``text``, with a password in them, of a database on this machine.
+
+    For the goal a person typed: the coding agent has to be sent the address as it is, or the mask could be written
+    into the app's configuration. Not one that names another host as well (`localhost,db.example`, `?host=db.example`).
+    """
+    found: list[str] = []
+    for address in _DATABASE.findall(text):
+        address = address.rstrip(".,;:!)")  # what ends the sentence around it
+        where = re.split(r"[/?#]", address.partition("://")[2], maxsplit=1)[0]
+        _, at, host = where.rpartition("@")
+        if at and _ON_THIS_MACHINE.fullmatch(host) and "," not in address and "host" not in address.partition(where)[2].lower():
+            found.append(address)
+    return found
 
 
 # A field of a result that is written to a file: an address, kept without its user name and password.
