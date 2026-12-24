@@ -303,6 +303,8 @@
   that adds a secret read the same shapes; they missed the new form, and `ghr_`.
 - **Every repair is told to keep what the goal asks for**, not only one with a check in doubt: also the repair a
   review asks for and a job restated after a correction. The Diagnoser may not suggest otherwise (#323).
+- `contexer bench --suite tester` closes every browser it opens. It started two for each variant and closed one, so
+  a run of 50 variants could use up the memory of the machine. `contexer test` was not affected.
 
 ## 0.11.0 — 2026-12-22
 

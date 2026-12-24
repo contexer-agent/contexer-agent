@@ -146,7 +146,7 @@ class LiveTester:
             await browser.start()
         except Exception as exc:
             return Exploration(error=f"the app could not be opened in the browser: {str(exc).splitlines()[0]}")
-        async with browser:
+        try:  # not `async with`: that starts a second browser, and the first is then never closed
             tested = await run_tester(
                 goal,
                 model,  # type: ignore[arg-type]
@@ -155,6 +155,8 @@ class LiveTester:
                 max_steps=self.max_steps or DEFAULT_MAX_STEPS,
                 secrets=credential_secrets(session.auth.as_check()) if session.auth is not None else [],
             )
+        finally:
+            await browser.close()
         if self.keep_dir is not None and tested.transcript is not None and tested.transcript.is_file():
             import shutil
 
