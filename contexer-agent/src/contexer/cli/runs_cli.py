@@ -836,6 +836,15 @@ def restore(
     if commit is None:
         console.print(f"[red]No snapshot '{escape(name)}' for run {escape(run_id)}.[/] `contexer runs` lists the runs.")
         raise typer.Exit(code=1)
+    in_use = shadow.open_databases(commit)
+    if in_use:
+        what = f"[red]Nothing was restored:[/] a program has {escape(_names(in_use))} open, so it cannot be put back."
+        term.note(console, "fail", f"{what} Stop your app, close whatever else uses it, and run the command again.")
+        raise typer.Exit(code=2)
     shadow.snapshot(f"{run_id}/undo", "before a restore")  # so the restore itself can be undone
     shadow.restore(commit)
     console.print(f"[green]✓[/] Files restored to {escape(run_id)} {escape(name)}. Undo: `contexer restore {escape(run_id)} --undo`")
+
+
+def _names(paths: list[str]) -> str:
+    return ", ".join(paths[:6]) + (f" and {len(paths) - 6} more" if len(paths) > 6 else "")
