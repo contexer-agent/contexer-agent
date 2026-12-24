@@ -438,7 +438,12 @@ def test_a_route_with_an_address_answers_a_request_that_carries_them() -> None:
         ("https://name:password@host", ["password", "bmFtZTpwYXNzd29yZA=="]),
         ("https://admin:admin@host", ["YWRtaW46YWRtaW4="]),  # masking `admin` would spoil every text about an admin page
         ("https://name:pw@host", ["bmFtZTpwdw=="]),
-        ("https://name@host", []),
+        ("https://name:12345@host", ["bmFtZToxMjM0NQ=="]),
+        # A token with no password is what a browser sends as the user name, with nothing after the colon.
+        ("https://tok%2Den-4f1c@host/x", ["tok%2Den-4f1c", "tok-en-4f1c", "dG9rLWVuLTRmMWM6"]),
+        ("https://token-4f1c:@host", ["token-4f1c", "dG9rZW4tNGYxYzo="]),
+        ("https://admin@host", ["YWRtaW46"]),
+        ("https://token-4f1c:x-oauth@host", ["x-oauth", "dG9rZW4tNGYxYzp4LW9hdXRo"]),  # with a password, the user name is no secret
         (CLEAN, []),
         ("", []),
     ],
@@ -523,6 +528,12 @@ async def test_a_run_masks_the_password_in_what_its_agents_are_sent(tmp_path: Pa
     context.project, context.url, context.guard = copy_todo(tmp_path), ADDRESS, None
     text = Masker(context.secrets()).text(f"the log says {' '.join(_whole(ADDRESS))}")
     assert not [word for word in _whole(ADDRESS) if word in text]
+
+
+@pytest.mark.parametrize("address", ["https://token-4f1c@host", "https://token-4f1c:@host"])
+def test_a_token_that_stands_alone_as_the_user_is_masked_in_a_result(address: str) -> None:
+    said = CheckRunner().masker(address)(f"token-4f1c, Basic dG9rZW4tNGYxYzo= and {address}/x")
+    assert "token-4f1c" not in said and "dG9rZW4tNGYxYzo" not in said and "https://host/x" in said
 
 
 # -- the other places that show an address ----------------------------------------------------------------

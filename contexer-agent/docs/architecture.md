@@ -2704,7 +2704,12 @@ What it replaces is exactly this, and nothing else:
    `${NAME}` whose name does (`browser/tools.py: credential_secrets`). They
    are named for the agents of `contexer run` (`graph/context.py:
    RunContext.secrets`), of `contexer test` and of `contexer issue draft`,
-   for check drafting without tools and for the server log. The benchmark
+   for check drafting without tools and for the server log. With a password
+   in `--url`, or a token alone (`https://TOKEN@host`): that secret, as typed
+   and decoded, and what a Basic `Authorization` header holds of it
+   (`addresses.py: credential_values`), in the agents' prompts and in every
+   check result; one under six characters or the same as the user name is
+   masked only in its address and that header. The benchmark
    (`bench/`) names them for its Tester only. The email or user name of the
    test account is never masked: an agent may need to see it;
 2. the exact values of the provider keys Contexer knows by variable name

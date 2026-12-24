@@ -32,7 +32,7 @@ _ENCODED_IN_TEXT = re.compile(
     re.IGNORECASE,
 )
 
-_SHORTEST_PASSWORD = 6
+_SHORTEST_SECRET = 6
 
 
 def without_credentials(address: str) -> str:
@@ -65,10 +65,11 @@ def has_credentials(address: str) -> bool:
 
 
 def credential_values(address: str) -> list[str]:
-    """What a mask has to know of ``address``: its password as typed and decoded, and what an ``Authorization`` header holds.
+    """What a mask has to know of ``address``: its secret as typed and decoded, and what an ``Authorization`` header holds.
 
-    A page or a server's log can show either without the address around it. A password that is the user name or
-    has under six characters is left out: masked, ``admin`` would be gone from every sentence about an admin page.
+    A page or a server's log can show either without the address around it. The secret is the password, or the
+    user name when there is none (``https://TOKEN@host``). One that is the user name of its password or has under
+    six characters is left out: masked, ``admin`` would be gone from every sentence about an admin page.
     """
     if not has_credentials(address):
         return []
@@ -76,11 +77,11 @@ def credential_values(address: str) -> list[str]:
     rest = address[head.end() if head else 0 :]
     typed = rest[: len(rest) - len(without_credentials(rest))].removesuffix("@")
     user, _, password = typed.partition(":")
-    if not password:
+    secret, known = (password, (user, unquote(user))) if password else (user, ())
+    if not secret:
         return []
     pair = base64.b64encode(f"{unquote(user)}:{unquote(password)}".encode()).decode()
-    known = [p for p in dict.fromkeys((password, unquote(password))) if len(p) >= _SHORTEST_PASSWORD and p not in (user, unquote(user))]
-    return [*known, pair]
+    return [*(s for s in dict.fromkeys((secret, unquote(secret))) if len(s) >= _SHORTEST_SECRET and s not in known), pair]
 
 
 def without_credentials_in(text: str) -> str:
