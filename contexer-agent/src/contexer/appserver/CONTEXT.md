@@ -36,7 +36,8 @@ Gets the target app running for a verification, and puts its data back. Group: P
 - The whole tree is stopped, not the first process.
 - A service is started before the app and stopped after it on every way out. One that is not ready is an error
   that names it (`ServiceStartError`), never an app started without it. Its folder is inside the project.
-- A restart in a run is `RunningApp.restart`: the services too, which run old code as the app does (#341).
+- A restart in a run is `RunningApp.restart`: stop all, install when due, services, app. They all ran old code (#341).
+- An error that is `quick` (a process ended, a port was held) may be tried again; a wait that ran out is not.
 - A reset must leave the `[auth]` account in place.
 
 ## Tests

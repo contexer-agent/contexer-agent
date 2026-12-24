@@ -11,6 +11,7 @@ checks are asked over HTTP by a runner with no browser; the server, the snapshot
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,8 +23,11 @@ import pytest
 from contexer.agents import ScriptedAgent
 from contexer.appserver import RunningApp, open_app
 from contexer.appserver.detect import free_port
+from contexer.appserver.devserver import DevServer, DevServerError
 from contexer.contract import Contract, ContractStore
 from contexer.controller import RunOutcome, RunSettings
+from contexer.crew.review_check import ReviewCheck
+from contexer.crew.reviewer import ReviewNote
 from contexer.gate.models import RunResult
 from contexer.gate.session import VerificationSession
 from contexer.graph import GraphController, nodes
@@ -39,9 +43,10 @@ NEW, EARLIER = "greeting", "earlier"
 GREETS, KEEPS = f"{NEW}/greets", f"{EARLIER}/keeps"
 
 # Reads its files once: what it answers after a change is the old text until it is started again. It does not start
-# while `wont-start.txt` is there, and fails one start for a `fails-once.txt`.
+# while `wont-start.txt` is there, fails one start for a `fails-once.txt` and never answers with a `hangs.txt`. With a
+# `home.txt` its first page answers with the status in it.
 SERVER = """
-import http.server, pathlib, socketserver, sys
+import http.server, pathlib, socketserver, sys, time
 root = pathlib.Path(__file__).parent
 with open(root.parent / "starts.log", "a") as f:
     f.write("start\\n")
@@ -50,11 +55,14 @@ if (root / "wont-start.txt").exists():
 if (root / "fails-once.txt").exists() and not (root.parent / "failed").exists():
     (root.parent / "failed").touch()
     sys.exit("a lock of the old process is still there")
+if (root / "hangs.txt").exists():
+    time.sleep(120)
+HOME = int((root / "home.txt").read_text()) if (root / "home.txt").exists() else 200
 SAID = {"/" + name: (root / f"{name}.txt").read_bytes() for name in ("greets", "keeps", "adds") if (root / f"{name}.txt").exists()}
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         body = SAID.get(self.path, b"home")
-        self.send_response(200)
+        self.send_response(HOME if self.path == "/" else 200)
         self.send_header("content-length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -157,6 +165,7 @@ async def _run(
     review: bool = False,
     model: Any = None,
     agent: ScriptedAgent | None = None,
+    ask: Any = None,
     **settings: Any,
 ) -> SimpleNamespace:
     runner = type("_Runner", (_HttpRunner,), {"asked": [], "limited": limited or set(), "failing": failing or set()})
@@ -169,6 +178,7 @@ async def _run(
         runner=runner(),
         model=model,
         on_event=lambda kind, message: events.append((kind, message)),
+        ask=ask,
     )
     outcome = await controller.run(contracts[0], [contracts[1]])
     starts = (project.parent / "starts.log").read_text(encoding="utf-8").count("start")
@@ -260,7 +270,7 @@ async def test_a_check_the_app_limited_first_is_asked_again_on_the_new_server(tm
     assert ran.outcome.terminal == "succeeded", ran.outcome.reason
 
 
-@pytest.mark.parametrize("path", [".env", "data/app.db", "node_modules/greeter/index.js"])
+@pytest.mark.parametrize("path", ["data/app.db", "node_modules/greeter/index.js"])
 async def test_a_change_no_snapshot_holds_restarts_the_app_too(tmp_path: Path, path: str) -> None:
     project, *contracts = _project(tmp_path)
     reads = SERVER.replace("Quick((", f"SAID['/greets'] = (root / {path!r}).read_bytes()\nQuick((")
@@ -273,6 +283,56 @@ async def test_a_change_no_snapshot_holds_restarts_the_app_too(tmp_path: Path, p
     assert ran.outcome.attempts[0].changed_files == []  # nothing a snapshot holds
     assert ran.outcome.terminal == "succeeded", ran.outcome.reason
     assert ran.starts == 2
+
+
+# Reads `.env` as dotenv, Vite and Next.js do: a variable that is set already wins over the file.
+READS_ENV = SERVER.replace(
+    "Quick((",
+    "import os\nfile = dict(line.split('=') for line in (root / '.env').read_text().split())\n"
+    "SAID['/greets'] = os.environ.get('STALE_GREETS', file.get('STALE_GREETS', 'nothing')).encode()\nQuick((",
+)
+
+
+async def test_a_name_added_to_env_reaches_the_app(tmp_path: Path) -> None:
+    project, *contracts = _project(tmp_path)
+    (project / "server.py").write_text(READS_ENV, encoding="utf-8")
+    (project / ".env").write_text("OTHER=1\n", encoding="utf-8")
+    (project / ".gitignore").write_text(".env\n", encoding="utf-8")
+    ran = await _run(project, tuple(contracts), [{".env": "OTHER=1\nSTALE_GREETS=new\n"}], rounds=0)
+
+    assert ran.outcome.terminal == "succeeded", ran.outcome.reason
+    assert ran.starts == 2
+
+
+async def test_a_changed_value_in_env_does_not_reach_an_app_that_lets_the_environment_win(tmp_path: Path) -> None:
+    """A limit, written down in docs/usage.md: the app is given the values Contexer read when it started."""
+    project, *contracts = _project(tmp_path)
+    (project / "server.py").write_text(READS_ENV, encoding="utf-8")
+    (project / ".env").write_text("STALE_GREETS=before\n", encoding="utf-8")
+    (project / ".gitignore").write_text(".env\n", encoding="utf-8")
+    ran = await _run(project, tuple(contracts), [{".env": "STALE_GREETS=new\n"}], rounds=0)
+
+    assert ran.starts == 2  # it was restarted, and it still has the value from before
+    assert _check(_result(ran.outcome, 1), GREETS).outcomes[0].actual == "before"
+
+
+async def test_what_the_person_changed_at_a_question_is_in_the_app_of_the_next_attempt(tmp_path: Path) -> None:
+    project, *contracts = _project(tmp_path)
+    (project / "server.py").write_text(READS_ENV, encoding="utf-8")
+    (project / ".env").write_text("OTHER=1\n", encoding="utf-8")
+    (project / ".gitignore").write_text(".env\n", encoding="utf-8")
+    asked: list[str] = []
+
+    def ask(request: dict[str, Any]) -> dict[str, Any]:
+        asked.append(request["question"])
+        (project / ".env").write_text("OTHER=1\nSTALE_GREETS=new\n", encoding="utf-8")
+        return {"answer": "The key is in .env now."}
+
+    model = AgentScript(triage=[submit(move="ask_user", reason="Which key?")])
+    ran = await _run(project, tuple(contracts), [{"notes.txt": "x"}, {}], rounds=1, model=model, ask=ask)
+
+    assert len(asked) == 1 and ran.starts == 3
+    assert _check(_result(ran.outcome, 2), GREETS).passed
 
 
 async def test_a_change_outside_the_snapshots_counts_for_its_own_turn_only(tmp_path: Path) -> None:
@@ -453,14 +513,121 @@ async def test_a_restart_that_fails_twice_is_the_attempts_result_and_the_next_at
     assert ran.outcome.terminal == "succeeded", ran.outcome.reason
 
 
+def _waits(project: Path, seconds: int) -> None:
+    config = project / "contexer.toml"
+    config.write_text(config.read_text(encoding="utf-8").replace("ready_timeout = 30", f"ready_timeout = {seconds}"), encoding="utf-8")
+
+
+async def test_an_app_that_does_not_answer_in_time_is_not_waited_for_twice(tmp_path: Path) -> None:
+    project, *contracts = _project(tmp_path)
+    _waits(project, 8)
+    ran = await _run(project, tuple(contracts), [{"greets.txt": "new", "hangs.txt": "x"}], rounds=0)
+
+    assert _result(ran.outcome, 1).decision.outcome == "error"
+    assert ran.starts == 2 and not [m for m in ran.said if "once more" in m]
+
+
+async def test_a_change_that_breaks_the_first_page_is_checked_and_not_put_back_as_an_app_that_did_not_start(tmp_path: Path) -> None:
+    project, *contracts = _project(tmp_path)
+    _waits(project, 8)
+    ran = await _run(project, tuple(contracts), [{"greets.txt": "almost", "home.txt": "500"}], rounds=0)
+
+    first = _result(ran.outcome, 1)
+    assert first.decision.outcome == "fail" and _check(first, GREETS).outcomes[0].actual == "almost"
+    assert _check(first, KEEPS).passed
+    assert ran.starts == 2 and [m for k, m in ran.events if k == "app" and "server error" in m]
+    assert ran.outcome.best_attempt == 1 and (project / "greets.txt").read_text(encoding="utf-8") == "almost"
+
+
+# -- a changed dependency file ---------------------------------------------------------------------------------------------
+
+
+# A service that needs the packages named in `need.txt`, as a worker needs its imports.
+WORKER = """
+import http.server, pathlib, socketserver, sys
+root = pathlib.Path(__file__).parent
+for name in (root / "need.txt").read_text().split():
+    if not (root / "node_modules" / name).exists():
+        sys.exit("Cannot find module " + name)
+class Quick(http.server.ThreadingHTTPServer):
+    server_bind = socketserver.TCPServer.server_bind  # without looking the machine's own name up
+Quick(("127.0.0.1", int(sys.argv[1])), http.server.SimpleHTTPRequestHandler).serve_forever()
+"""
+
+
+def _packages(*names: str) -> str:
+    return json.dumps({"dependencies": dict.fromkeys(names, "1")})
+
+
+def _with_a_worker(root: Path) -> tuple[Path, Contract, Contract]:
+    port = free_port()
+    service = f"[[app.services]]\nname = \"worker\"\nstart = '\"{sys.executable}\" worker.py {{port}}'\nport = {port}\nready_timeout = 15\n"
+    project, new, earlier = _project(root, extra=service)
+    (project / "worker.py").write_text(WORKER, encoding="utf-8")
+    (project / "need.txt").write_text("a", encoding="utf-8")
+    (project / "package.json").write_text(_packages("a"), encoding="utf-8")
+    (project / "node_modules" / "a").mkdir(parents=True)
+    (project / ".gitignore").write_text("node_modules/\n", encoding="utf-8")
+    return project, new, earlier
+
+
+def _installs(monkeypatch: pytest.MonkeyPatch, *problems: DevServerError) -> list[str]:
+    """Stand in for npm: one folder for each dependency of package.json. The first installs end with ``problems``."""
+    left, done = list(problems), []
+
+    def install(self: DevServer) -> None:
+        done.append("failed" if left else "installed")
+        if left:
+            raise left.pop(0)
+        for name in json.loads((self.plan.cwd / "package.json").read_text(encoding="utf-8"))["dependencies"]:
+            (self.plan.cwd / "node_modules" / name).mkdir(parents=True, exist_ok=True)
+
+    monkeypatch.setattr(DevServer, "_install", install)
+    return done
+
+
+ADDS_A_PACKAGE: dict[str, str | None] = {"package.json": _packages("a", "b"), "need.txt": "a b", "greets.txt": "new"}
+
+
+async def test_a_package_a_service_needs_is_installed_before_the_service_starts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    project, *contracts = _with_a_worker(tmp_path)
+    done = _installs(monkeypatch)
+    ran = await _run(project, tuple(contracts), [ADDS_A_PACKAGE], rounds=0)
+
+    assert ran.outcome.terminal == "succeeded", ran.outcome.reason
+    assert done == ["installed"] and ran.starts == 2
+
+
+async def test_an_install_that_failed_is_made_again_by_the_next_attempt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    project, *contracts = _with_a_worker(tmp_path)
+    done = _installs(monkeypatch, DevServerError("the install timed out"))  # a time limit is not tried twice
+    ran = await _run(project, tuple(contracts), [ADDS_A_PACKAGE, {"notes.txt": "x"}], rounds=1)
+
+    assert _result(ran.outcome, 1).decision.outcome == "error" and "the install timed out" in ran.agent.prompts[1]
+    assert done == ["failed", "installed"]  # the second turn changed no dependency file
+    assert ran.outcome.terminal == "succeeded", ran.outcome.reason
+
+
+async def test_an_install_that_ends_with_an_error_is_tried_once_more(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    project, *contracts = _with_a_worker(tmp_path)
+    done = _installs(monkeypatch, DevServerError("npm exited with code 1: EBUSY", quick=True))
+    ran = await _run(project, tuple(contracts), [ADDS_A_PACKAGE], rounds=0)
+
+    assert ran.outcome.terminal == "succeeded", ran.outcome.reason
+    assert done == ["failed", "installed"] and [m for m in ran.said if "once more" in m]
+
+
 # -- which app is restarted ------------------------------------------------------------------------------------------
 
 
 class _Process:
     """A dev server, or the services, that only counts."""
 
-    def __init__(self, log: list[str], name: str, fails: int = 0) -> None:
-        self.log, self.name, self.fails = log, name, fails
+    def __init__(self, log: list[str], name: str, fails: int = 0, quick: bool = True) -> None:
+        self.log, self.name, self.fails, self.quick = log, name, fails, quick
+
+    def install(self) -> None:
+        self.log.append(f"install {self.name}")
 
     def start(self) -> None:
         self.log.append(f"start {self.name}")
@@ -468,11 +635,11 @@ class _Process:
     def stop(self) -> None:
         self.log.append(f"stop {self.name}")
 
-    def restart(self, install: bool = False) -> str:
+    def restart(self) -> str:
         self.log.append(f"restart {self.name}")
         if self.fails:
             self.fails -= 1
-            raise RuntimeError(f"{self.name} did not get ready")
+            raise DevServerError(f"{self.name} exited", quick=self.quick)
         return "http://127.0.0.1:5999"
 
     def ensure_running(self) -> str:
@@ -524,7 +691,7 @@ def test_a_restart_that_brings_back_only_the_services_leaves_the_app_to_be_resta
     app = RunningApp(url="x", kind="dev", server=server, services=services, files_changed=True)
     ctx, said = _ctx(app)
 
-    assert "app did not get ready" in (nodes._start_app(ctx, []) or "")
+    assert "app exited" in (nodes._start_app(ctx, []) or "")
     once = ["stop app", "stop worker", "start worker", "restart app"]
     assert log == once * 2  # everything is stopped before the second try
     assert app.files_changed and "services" in said[0]
@@ -558,9 +725,15 @@ def test_every_restart_of_a_run_covers_the_services(tmp_path: Path) -> None:
     ctx.shadow = SimpleNamespace(changed_paths=lambda _a, _b: ["package.json"])
     server_log = tmp_path / "server.log"
     server_log.write_text("GET /api 500\n", encoding="utf-8")
-    restarts: list[Any] = [
+    installs: list[Any] = [
         lambda: nodes._start_app(ctx, ["package.json"]),
         lambda: nodes._restart_if_dependencies_changed(ctx, "a", "b"),
+    ]
+    for restart in installs:
+        log.clear()
+        restart()
+        assert log == ["stop app", "stop worker", "install app", "start worker", "restart app"] and not app.needs_install
+    restarts: list[Any] = [
         lambda: nodes._restart_after_server_error(app, server_log, 0, _said.append),
         lambda: nodes._restart_before_replay(app, _said.append),
     ]
@@ -568,3 +741,66 @@ def test_every_restart_of_a_run_covers_the_services(tmp_path: Path) -> None:
         log.clear()
         restart()
         assert log == ["stop app", "stop worker", "start worker", "restart app"]
+
+
+def test_an_install_after_a_revert_has_the_same_one_retry_and_a_failure_is_not_forgotten() -> None:
+    log: list[str] = []
+    server: Any = _Process(log, "app", fails=1)
+    app = RunningApp(url="x", kind="dev", server=server)
+    ctx, said = _ctx(app)
+    ctx.shadow = SimpleNamespace(changed_paths=lambda _a, _b: ["web/package.json"])
+
+    nodes._restart_if_dependencies_changed(ctx, "a", "b")
+    assert log == ["stop app", "install app", "restart app", "restart app"] and not app.needs_install  # installed once
+
+    def broken() -> None:
+        raise DevServerError("the install timed out")
+
+    server.install = broken
+    nodes._restart_if_dependencies_changed(ctx, "a", "b")  # said, and the run goes on
+    assert app.needs_install and "the install timed out" in said[-1]
+    log.clear()
+    del server.install
+    assert nodes._start_app(ctx, []) is None and log == ["stop app", "install app", "restart app"] and not app.needs_install
+
+
+def test_a_start_that_took_all_its_time_is_not_tried_again() -> None:
+    log: list[str] = []
+    slow: Any = _Process(log, "app", fails=1, quick=False)
+    app = RunningApp(url="x", kind="dev", server=slow, files_changed=True)
+    ctx, said = _ctx(app)
+    assert nodes._start_app(ctx, []) is not None and log == ["restart app"] and app.files_changed
+    assert not [m for m in said if "once more" in m]
+
+
+# -- the review runs commands in the project, and may replay a check ---------------------------------------------------------
+
+
+def test_files_a_review_command_wrote_are_put_back_and_only_then_is_the_app_marked() -> None:
+    app = RunningApp(url="x", kind="external")
+    ctx, _said = _ctx(app)
+    restored: list[str] = []
+    written: list[str] = []
+    ctx.shadow = SimpleNamespace(snapshot=lambda: "now", changed_paths=lambda _a, _b: written, restore=restored.append)
+
+    nodes._back_to(ctx, "passed")
+    assert restored == [] and not app.files_changed
+    written.append("app.js")
+    nodes._back_to(ctx, "passed")
+    assert restored == ["passed"] and app.files_changed
+
+
+async def test_the_check_of_a_review_note_is_not_replayed_on_an_app_from_before(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    log: list[str] = []
+    server: Any = _Process(log, "app", fails=1, quick=False)
+    ctx, _said = _ctx(RunningApp(url="x", kind="dev", server=server, files_changed=True))
+    ctx.model_for = lambda _agent: object()
+    ctx.settings = SimpleNamespace(prove_notes=True)
+    ctx.project, ctx.run = tmp_path, SimpleNamespace(path=tmp_path)
+    check = {"steps": [], "expect": [{"kind": "visible", "target": {"role": "heading", "name": "Hello"}}]}
+    note = ReviewNote(explanation="The heading is gone.", check=ReviewCheck(check=check, status="refuted"))
+    contract = _contract(ContractStore(tmp_path), NEW, "greets")
+
+    kept = await nodes._review_check(ctx, {"review_check": note.model_dump(mode="json")}, contract, SimpleNamespace(notes=[]))  # type: ignore[typeddict-item]
+    assert log == ["restart app"]  # the app has to run these files first, and it did not start
+    assert kept["review_check"]["check"]["status"] == "not_run"

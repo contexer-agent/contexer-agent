@@ -152,8 +152,11 @@ def test_restart_reinstalls_when_dependencies_changed(tmp_path: Path) -> None:
     try:
         server.start()
         assert not marker.exists()  # dependencies were already installed
-        server.restart(install=True)
+        server.stop()
+        server.install()
         assert marker.read_text() == "x"
+        server.restart()
+        assert marker.read_text() == "x"  # once
         assert server.is_alive()
     finally:
         server.stop()
@@ -391,6 +394,49 @@ def test_the_app_address_does_not_depend_on_which_name_answers_first(tmp_path: P
 
     assert server._wait_until_ready() == "http://127.0.0.1:5199/"
     assert asked[:2] == ["127.0.0.1", "localhost"]
+
+
+def test_an_app_that_was_ready_before_and_now_answers_only_errors_counts_as_running(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A change can break the page that says the app is ready. The checks say what is wrong with it; a wait cannot (#341)."""
+    _answering(monkeypatch, lambda request: httpx.Response(500))
+    said: list[str] = []
+    server = DevServer(StartPlan(argv=["x"], display="x", port=5199, cwd=tmp_path, ready_timeout=3), on_status=said.append)
+    server._proc = _Running()  # type: ignore[assignment]
+
+    with pytest.raises(DevServerError) as info:  # a first start: an app that answers 5xx is not ready
+        server._wait_until_ready()
+    assert "did not answer" in str(info.value) and not info.value.quick and said == []
+
+    server.url = "http://127.0.0.1:5199/"  # it was ready earlier in this run
+    assert server._wait_until_ready() == "http://127.0.0.1:5199/"
+    assert len(said) == 1 and "server error" in said[0]
+
+
+def test_an_error_that_goes_away_is_waited_for(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    answers = iter([500, 500])
+    _answering(monkeypatch, lambda request: httpx.Response(next(answers, 200)))
+    said: list[str] = []
+    server = DevServer(StartPlan(argv=["x"], display="x", port=5199, cwd=tmp_path, ready_timeout=20), on_status=said.append)
+    server._proc = _Running()  # type: ignore[assignment]
+    server.url = "http://127.0.0.1:5199/"
+    assert server._wait_until_ready() == "http://127.0.0.1:5199/" and said == []
+
+
+def test_only_a_failure_that_comes_at_once_is_marked_quick(tmp_path: Path) -> None:
+    """What a run tries a second time: a process that ended, a port still held. Not a wait that ran out."""
+    ended = plan_start(tmp_path, AppSettings(start=f'"{sys.executable}" -c "raise SystemExit(3)" {{port}}', ready_timeout=20))
+    with pytest.raises(DevServerError) as info:
+        DevServer(ended).start()
+    assert info.value.quick
+
+    slow = plan_start(tmp_path, AppSettings(start=f'"{sys.executable}" -c "import time; time.sleep(60)" {{port}}', ready_timeout=2))
+    server = DevServer(slow)
+    try:
+        with pytest.raises(DevServerError) as info:
+            server.start()
+    finally:
+        server.stop()
+    assert not info.value.quick
 
 
 def test_a_project_can_name_the_address_its_app_is_opened_at(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

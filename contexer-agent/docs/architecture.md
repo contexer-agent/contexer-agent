@@ -687,6 +687,14 @@ always stopped on exit.
 - Ready when the port answers 200–399 or 400–403 (Playwright `webServer`
   semantics), polled every 0.5 s up to `ready_timeout` (120 s), on both
   `127.0.0.1` and `localhost`. An early exit raises with the log tail.
+- An app that was ready before and answers only 5xx on the given port after a
+  restart counts as running after 15 s (`_ERROR_IS_AN_ANSWER`, or half of
+  `ready_timeout` when that is less), and the status line says so: a change
+  can break the page that says the app is ready, and the checks then say what
+  is wrong (#341). A first start waits for `ready_timeout`, and so does an app
+  that had moved to another port.
+- An error of a start is `quick` when a process ended or the port was held,
+  and not when a wait ran out. Only a quick one is tried again in a run.
 - A server that moved to another port is found through an address its log
   names, and such an address is not proof that it is the app's (a proxy
   target, an API or a database tool started beside the app). It is tried only
@@ -708,8 +716,10 @@ always stopped on exit.
   `/proc`; macOS is not asked). The status line says when such an address is
   used.
 - The run loop restarts with a reinstall when an attempt (or a revert)
-  changes `package.json` or a lockfile (`_DEPENDENCY_FILES`). Every restart
-  of a run is `RunningApp.restart`: the services first, then the dev server.
+  changes `package.json` or a lockfile (`DEPENDENCY_FILES`). Every restart
+  of a run is `RunningApp.restart`: when an install is due
+  (`RunningApp.needs_install`) all is stopped and the install runs first; then
+  the services start, then the dev server.
 
 ### Services (`appserver/services.py`)
 
@@ -2861,18 +2871,26 @@ flowchart LR
   the first, and passed on a new one; a server that reads its files when it starts also
   passes a check the change broke. So whatever changes files under the app sets
   `RunningApp.files_changed`: a turn whose snapshot differs, or that changed what no
-  snapshot holds (`_outside_changes`, that turn's list and not the run's), and every way
-  back to an earlier attempt (`_go_back`). Only a restart that worked clears it. The next
+  snapshot holds (`_outside_changes`, that turn's list and not the run's), every way
+  back to an earlier attempt (`_go_back`), files a review's command wrote and that were
+  put back (`_back_to`), and an answer to a question, since the person may have changed
+  anything meanwhile. Only a restart that worked clears it. The next
   `_start_app`, before an attempt's replay or before the last look at the checks that
   failed before the run, then restarts what Contexer started, once, services first. A
-  changed dependency file restarts with an install instead, not as well. A restart that
-  fails is tried once more with everything stopped; the second failure is the attempt's
-  result, as for any app that does not start, and the mark stays, so a service that came
-  back does not hide that the app did not. There is no restart when nothing changed, for
-  an app at `--url`, or for a static site with no services. The first sign-in on a dev
-  server gets `DEV_SERVER_TIMEOUT_SCALE`, as its checks do: that page is compiled then
-  too. A flaky check stays flaky: no failure is a reason for this restart. The cost is one
-  start of the app for each attempt that changed files.
+  changed dependency file restarts with an install instead, not as well: it sets
+  `RunningApp.needs_install`, which only an install that worked clears, so a failed one is
+  made again by the next attempt. A restart that fails at once (`quick`) is tried once more
+  with everything stopped; one that ran out of time is not, since the second wait would be
+  as long. That failure is the attempt's result, as for any app that does not start, and
+  the mark stays, so a service that came back does not hide that the app did not. The app
+  gets the values of `.env` that Contexer read when it started (`procutil.child_env`), so a
+  restart brings it a new name and not the new value of an old one, unless it reads the
+  file itself. There is no
+  restart when nothing changed, for an app at `--url`, or for a static site with no
+  services. The first sign-in on a dev server gets `DEV_SERVER_TIMEOUT_SCALE`, as its
+  checks do: that page is compiled then too. A flaky check stays flaky: no failure is a
+  reason for this restart. The cost is one start of the app for each attempt that changed
+  files.
   **A cause that is not in the code** (`graph/nodes.py: _replay_after_restart`). One
   real diagnosis read the route, the query and the page, found nothing wrong, and was
   right: the dev server had answered 500. The run printed that as a likely cause and

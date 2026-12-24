@@ -46,12 +46,14 @@ def service_log_name(name: str) -> str:
 
 
 class ServiceError(Exception):
-    """A service did not start or did not get ready. ``service`` is its name; ``log_tail`` what it printed, masked."""
+    """A service did not start or did not get ready. ``service`` is its name; ``log_tail`` what it printed, masked;
+    ``quick`` as in ``DevServerError``: it ended, or its port was held, and no wait ran out."""
 
-    def __init__(self, message: str, service: str, log_tail: str = "") -> None:
+    def __init__(self, message: str, service: str, log_tail: str = "", quick: bool = False) -> None:
         super().__init__(message)
         self.service = service
         self.log_tail = log_tail
+        self.quick = quick
 
 
 def service_folder(project: Path, settings: ServiceSettings) -> Path:
@@ -129,6 +131,7 @@ class Service:
                     f"The service \"{self.name}\" ({SECTION}) cannot start: port {port} is already in use. "
                     "Stop what is running on it (the same service, started by hand?) and run again.",
                     self.name,
+                    quick=True,
                 )
             time.sleep(0.25)
         self.on_status(f"Starting the service \"{self.name}\" (`{self.display}`)")
@@ -207,6 +210,7 @@ class Service:
                         f"The service \"{self.name}\" ({SECTION}) exited with code {code} before it was ready (`{self.display}`).",
                         self.name,
                         self.log_tail(),
+                        quick=True,
                     )
                 if self._ready(client):
                     return

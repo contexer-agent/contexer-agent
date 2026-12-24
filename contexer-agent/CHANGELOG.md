@@ -10,12 +10,20 @@
   a server that reads its files when it starts, a turn that broke a passing check ended "Succeeded". `contexer run`
   now restarts what it started, the dev server and its `[[app.services]]`, once before an attempt's replay when files
   changed since it started: by the coding turn, by a repair a review asked for, by going back to an earlier attempt,
-  and in what no snapshot holds (`.env`, `node_modules`, a local database). A restart that fails is tried once more;
-  then it is the attempt's result, as for an app that does not start. It costs one start of the app for each attempt
-  that changed files. Data a service holds only in memory is gone after it: seed it in `[app] reset` or when the
-  service starts. An app at `--url` and a static site are left alone. Every other restart in a run covers the
-  services too; before, a worker kept running old code. The first sign-in of a replay on a dev server has the same
-  longer waits as its checks.
+  in what no snapshot holds (`.env`, `node_modules`, a local database), and while the run waited for your answer to
+  a question. A restart that fails at once (a process that ended, a port still held) is tried once more; then it is
+  the attempt's result, as for an app that does not start. It costs one start of the app for each attempt that
+  changed files. Data a service holds only in memory is gone after it: seed it in `[app] reset` or when the service
+  starts. An app at `--url` and a static site are left alone. Every other restart in a run covers the services too;
+  before, a worker kept running old code. The first sign-in of a replay on a dev server has the same longer waits as
+  its checks. When `package.json` or a lockfile changed, everything is stopped, the install runs, and then the
+  services and the app start; an install that failed is made again by the next attempt, whatever its turn changed.
+  An app that was ready earlier in the run and answers only 5xx for 15 seconds after a restart counts as running, so
+  the checks say what is wrong with a change that broke its first page. A first start still waits up to
+  `[app] ready_timeout` for a page that is no error. **One limit:** the app gets the values Contexer read from
+  `.env` when it started. A name added to `.env` during a run reaches the app; a changed value of a name that was
+  there already does not, in an app where a set variable wins over the file (dotenv, Vite, Next.js). Start the run
+  again after such a change.
 
 ## 0.11.0 — 2026-12-22
 
