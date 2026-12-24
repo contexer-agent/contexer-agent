@@ -54,6 +54,7 @@ TOOL_LEFTOVERS = (
 # it is as private as the database, and an older one put back beside a newer database takes rows out of it.
 DATABASES = (".db", ".sqlite", ".sqlite3")
 _LOCAL_DATA = tuple(f"*{ending}{beside}" for ending in DATABASES for beside in ("", "-wal", "-shm", "-journal"))
+_LOG = re.compile(rf"(?:{'|'.join(map(re.escape, DATABASES))})(-wal|-shm|-journal)$", re.IGNORECASE)
 
 # Heavy or generated directories that should never be snapshotted, even in a
 # project with no .gitignore of its own.
@@ -184,10 +185,25 @@ class ShadowRepo:
     def restore(self, commit: str) -> None:
         """Make the work tree match ``commit`` (ignored files are left alone)."""
         self._ensure()
+        wanted = self._without_lone_logs(commit)
         # Index the current state first so files created since the snapshot
         # are known to git and get removed by the reset.
         self._stage()
-        self._git("read-tree", "-u", "--reset", commit)
+        self._git("read-tree", "-u", "--reset", wanted)
+
+    def _without_lone_logs(self, commit: str) -> str:
+        """``commit``, or its tree without each log of a database that ``commit`` does not hold.
+
+        Versions up to 0.11.0 recorded such logs. An older one, put back beside the database as it is now, takes
+        out the rows written since. A database the project keeps in git goes back together with its log.
+        """
+        held = set(self._git("ls-tree", "-r", "-z", "--name-only", commit).split("\0"))
+        lone = [name for name in held if (log := _LOG.search(name)) and name[: log.start(1)] not in held]
+        if not lone:
+            return commit
+        self._git("read-tree", commit)  # the index alone; `_stage` puts the files of today into it again
+        self._git("rm", "--cached", "--force", "--quiet", "--", *(f":(literal){name}" for name in sorted(lone)))
+        return self._git("write-tree").strip()
 
     def resolve(self, ref: str) -> str | None:
         """The commit a snapshot ref (``<run>/<n>``) points to, if it exists."""

@@ -524,3 +524,39 @@ def test_a_snapshot_repository_that_holds_the_log_of_a_database_forgets_it(tmp_p
 
     assert "app.db-wal" not in shadow._git("ls-tree", "-r", "--name-only", now)
     assert (root / "app.db-wal").stat().st_size > 0  # forgotten, not deleted
+
+
+def test_a_snapshot_of_an_earlier_version_restores_without_the_log_it_holds(tmp_path: Path) -> None:
+    root = _shop(tmp_path)
+    _killed_after(root, 5)
+    shadow = ShadowRepo(root)
+    shadow.tree()
+    shadow._git("add", "--force", "--", "app.db-wal", "app.db-shm")  # as versions up to 0.11.0 recorded them
+    earlier = shadow._git("commit-tree", shadow._git("write-tree").strip(), "-m", "earlier").strip()
+    _killed_after(root, 40)
+    (root / "app.js").write_text("2\n", encoding="utf-8")
+
+    shadow.restore(earlier)
+
+    assert (root / "app.js").read_text(encoding="utf-8") == "1\n"
+    assert shadow._git("ls-files").split() == [".gitignore", "app.js"]  # and no later snapshot takes it up again
+    reader = sqlite3.connect(root / "app.db")
+    assert reader.execute("select count(*) from notes").fetchone() == (45,)
+    reader.close()
+
+
+def test_a_database_the_project_keeps_in_git_is_put_back_with_its_log(tmp_path: Path) -> None:
+    root = _shop(tmp_path)
+    (root / ".gitignore").write_text("!app.db\n!app.db-wal\n!app.db-shm\n", encoding="utf-8")
+    _killed_after(root, 5)
+    shadow = ShadowRepo(root)
+    before = shadow.snapshot("20261224-101010-aaaa/0")
+    assert "app.db-wal" in shadow._git("ls-tree", "-r", "--name-only", before)
+    _killed_after(root, 40)
+
+    shadow.restore(before)
+
+    reader = sqlite3.connect(root / "app.db")
+    assert reader.execute("select count(*) from notes").fetchone() == (5,)
+    assert reader.execute("pragma integrity_check").fetchone() == ("ok",)
+    reader.close()
