@@ -48,16 +48,26 @@ def record_console_error(msg: ConsoleMessage, sink: list[str]) -> None:
 
 UI_SNAPSHOT_MAX_CHARS = 4000
 
-_LOCATOR_EXTRAS_JS = """() => {
-    const out = [];
+# How much of an element's text is shown beside its test id.
+EXTRA_TEXT_CHARS = 40
+# How many test ids and placeholders a snapshot of a limited length lists, and how many characters of them any other.
+_MAX_EXTRAS = 60
+_MAX_EXTRAS_CHARS = 100_000
+
+_LOCATOR_EXTRAS_JS = """([most, room]) => {
+    const out = [];  // [a line, the page's text that ends it]: the text is masked and then cut in Python
+    let size = 0, left = 0;
+    const put = (line, read) => {
+        if (most !== null && out.length >= most || room !== null && size >= room) { left += 1; return; }
+        const text = read && read().trim().replace(/\\s+/g, ' ').slice(0, 2000);
+        out.push([line, text]);
+        size += line.length + (text || '').length;
+    };
     document.querySelectorAll('[data-testid]').forEach(el => {
-        const whole = (el.innerText || '').trim().replace(/\\s+/g, ' ');
-        // Cut between two words: what masks the text later reads whole ones.
-        const text = whole.length > 40 ? whole.slice(0, 41).split(' ').slice(0, -1).join(' ') + '…' : whole;
-        out.push(`[data-testid="${el.getAttribute('data-testid')}"] text="${text}"`);
+        put(`[data-testid="${el.getAttribute('data-testid')}"] text=`, () => el.innerText || '');
     });
     document.querySelectorAll('input[placeholder], textarea[placeholder]').forEach(el => {
-        out.push(`placeholder="${el.getAttribute('placeholder')}"`);
+        put(`placeholder="${el.getAttribute('placeholder')}"`, null);
     });
     // The names of the attributes the page makes up for itself, so a check on one of them can be told from
     // a check on one nobody has written yet (contract/lint.py). Names only, never values.
@@ -67,9 +77,9 @@ _LOCATOR_EXTRAS_JS = """() => {
             if (name.startsWith('data-') && name !== 'data-testid' && name.length <= 60) made.add(name);
         }
     });
-    const shown = out.slice(0, 60);
-    if (made.size) shown.push(`data attributes on the page: ${Array.from(made).sort().slice(0, 40).join(', ')}`);
-    return shown;
+    if (made.size) out.push([`data attributes on the page: ${Array.from(made).sort().slice(0, 40).join(', ')}`, null]);
+    if (left && most === null) out.push([`... (${left} line${left === 1 ? '' : 's'} left out)`, null]);
+    return out;
 }"""
 
 
@@ -78,18 +88,21 @@ async def capture_ui_snapshot(page: Page, limit: int | None = UI_SNAPSHOT_MAX_CH
 
     The ARIA tree comes from the same accessible-name computation that
     ``get_by_role`` matches against, so names copied from it resolve. What is over ``limit`` is cut at the end: a
-    caller that knows which part of the page matters asks for all of it and cuts it itself, after it was masked
-    (``verification/pagecut.py``).
+    caller that knows which part of the page matters asks for all of it, texts of test ids included, and cuts it
+    itself, after it was masked (``verification/pagecut.py``).
     """
+    from contexer.verification.near import shorter  # verification/ imports this module
+
     parts: list[str] = []
     try:
         parts.append(await page.locator("body").aria_snapshot(timeout=3000))
     except Exception as e:
         logger.debug("ARIA snapshot unavailable: %s", e)
     try:
-        extras = await page.evaluate(_LOCATOR_EXTRAS_JS)
+        extras = await page.evaluate(_LOCATOR_EXTRAS_JS, [None, _MAX_EXTRAS_CHARS] if limit is None else [_MAX_EXTRAS, None])
         if isinstance(extras, list) and extras:
-            parts.append("\n".join(f"- {item}" for item in extras))
+            lines = [line if text is None else f'{line}"{text if limit is None else shorter(text, EXTRA_TEXT_CHARS)}"' for line, text in extras]
+            parts.append("\n".join(f"- {line}" for line in lines))
     except Exception as e:
         logger.debug("Locator extras unavailable: %s", e)
     snapshot = "\n".join(p for p in parts if p).strip()

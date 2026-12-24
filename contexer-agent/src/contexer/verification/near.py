@@ -22,7 +22,7 @@ from collections.abc import Mapping, Sequence
 from difflib import SequenceMatcher
 from typing import TYPE_CHECKING, Any
 
-from contexer.verification.checks import Locator, count_option
+from contexer.verification.checks import CheckResult, Locator, count_option
 
 if TYPE_CHECKING:
     from playwright.async_api import Locator as PWLocator
@@ -276,6 +276,18 @@ def _one_line(text: str, limit: int) -> str:
     return flat if len(flat) <= limit else f"{flat[: limit - 1].rstrip()}…"
 
 
+def shorter(text: str, limit: int) -> str:
+    """``text`` in at most ``limit`` characters, cut between two words when it has any there. For text that was masked:
+    no masker knows a part of a secret."""
+    return text if len(text) <= limit else f"{text[:limit].rpartition(' ')[0].rstrip() or text[: limit - 1]}…"
+
+
+def names_unseen(near: str, name: str) -> bool:
+    """Whether ``near`` (:func:`describe_missing`) says that the page has an element called so which nobody sees."""
+    called = _one_line(name, MAX_NAME_CHARS).casefold()
+    return any(called in unseen.casefold() for unseen in re.findall(r'"([^"]*)" \(not visible\)', near))
+
+
 def _article(word: str) -> str:
     return "an" if word[:1].lower() in "aeiou" else "a"
 
@@ -287,11 +299,14 @@ _PLACED = ("first", "second", "third")
 # The heading an element is read under, and the name of the list, table or section it is in. A heading of another
 # card or section than the element's own says nothing of it.
 _PLACE_JS = """(el) => {
-  const flat = (text) => (text || "").replace(/\\s+/g, " ").trim();
+  const flat = (text) => (text || "").replace(/\\s+/g, " ").trim().slice(0, 2000);
+  const root = el.getRootNode();
   const named = (box) => flat(box.getAttribute("aria-label")) || flat((box.getAttribute("aria-labelledby") || "")
-    .split(/\\s+/).filter(Boolean).map((id) => (document.getElementById(id) || {}).textContent || "").join(" "));
+    .split(/\\s+/).filter(Boolean).map((id) => (root.getElementById(id) || {}).textContent || "").join(" "));
   const boxes = "article, section, aside, nav, dialog, form, li, tr, [role=region], [role=dialog], [role=listitem], [role=row]";
-  const above = Array.from(document.querySelectorAll("h1, h2, h3, h4, h5, h6, [role=heading]")).filter((heading) => {
+  // In a shadow root the document's headings have no place before or after the element: none is named.
+  const headings = root === document ? document.querySelectorAll("h1, h2, h3, h4, h5, h6, [role=heading]") : [];
+  const above = Array.from(headings).filter((heading) => {
     const box = heading.closest(boxes);
     return heading.getClientRects().length && (!box || box.contains(el)) && heading !== el
       && (heading.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING);
@@ -307,6 +322,8 @@ _PLACE_JS = """(el) => {
 LEAVE_THEM = (
     "Each of them may be right. Do not remove, rename or hide one, or change its role, to leave one; say so instead."
 )
+# A place in the sentence of ``placed``: its text holds no double quote.
+_NAMED_PLACE = re.compile(r'\b(in|under) "([^"]*)"')
 
 
 def leave_them(checks: Sequence[str]) -> str:
@@ -319,7 +336,8 @@ async def places(found: Sequence[PWLocator], within: str = "") -> str:
 
     Told only that a name "matched 2 elements", a coding agent took the list role away from a correct list until
     one was left. ``within`` is the name of the element they were looked for in, which the sentence says already.
-    Page text, like the rest of this module's: cut short, and masked with the result.
+    Page text, like the rest of this module's, and whole: it is masked with the result, and then shortened
+    (:func:`with_places_cut`).
     """
     where: list[tuple[str, str]] = []
     for one in found[: len(_PLACED)]:
@@ -336,8 +354,8 @@ def placed(where: Sequence[tuple[str, str]], total: int) -> str:
     """The words of :func:`places`, from the heading each element is under and what it is inside; '' when neither is known."""
 
     def said(under: str, inside: str) -> str:
-        parts = [f'in "{_whole_words_of(inside)}"'] if inside and inside != under else []
-        return " ".join([*parts, *([f'under "{_whole_words_of(under)}"'] if under else [])]) or "under no heading"
+        parts = [f'in "{_one_line(inside, len(inside))}"'] if inside and inside != under else []
+        return " ".join([*parts, *([f'under "{_one_line(under, len(under))}"'] if under else [])]) or "under no heading"
 
     if not any(under or inside for under, inside in where):
         return ""
@@ -347,7 +365,10 @@ def placed(where: Sequence[tuple[str, str]], total: int) -> str:
     return f"{', '.join(each)}{f', and {total - len(where)} more' if total > len(where) else ''}"
 
 
-def _whole_words_of(text: str) -> str:
-    """``text`` as one line of at most ``MAX_NAME_CHARS``, cut between two words: no masker knows half a secret."""
-    flat = _one_line(text, len(text) + 1)
-    return flat if len(flat) <= MAX_NAME_CHARS else f"{flat[:MAX_NAME_CHARS].rpartition(' ')[0]}…"
+def with_places_cut(result: CheckResult) -> CheckResult:
+    """``result`` with each place in what it says of several elements at ``MAX_NAME_CHARS``. For a result that was masked."""
+
+    def cut(said: str) -> str:
+        return _NAMED_PLACE.sub(lambda place: f'{place[1]} "{shorter(place[2], MAX_NAME_CHARS)}"', said)
+
+    return result.model_copy(update={"several": cut(result.several), "ambiguous": [cut(said) for said in result.ambiguous]})

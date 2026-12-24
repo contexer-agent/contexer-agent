@@ -8,13 +8,14 @@
   coding agent, Triage and the Diagnoser got the first lines of the page, and in one Triage said that there was no
   Edit button on a page that had two. The page is now cut around what the step names: that element, its heading,
   its row and what is next to it, within the same limit. It says how many lines are left out and where, and when a
-  name is not on the page. The page's start is shown only when nothing the step names is there. `report.html` shows
-  up to 4,000 characters around it.
+  name is not in this outline of the page. The page's start is shown only when nothing the step names is there. Its
+  test ids are looked through too, up to 100,000 characters of them and not only the first 60. `report.html` shows up
+  to 4,000 characters around it.
 - **"matched 2 elements" says where they are (#376)**: `the first under "Today's medicines", the second under
   "Current medicines"`, at most three of them. Told only the number, a coding agent took the list role away from a
   correct list until one element was left. It is also told that each of them may be right, and not to remove, rename
   or hide one to leave one; so is an agent that asks through the MCP server or is stopped by the hook. This text is
-  masked like the rest of a result.
+  masked like the rest of a result, and then shortened.
 - **An attempt is proven on an app started on its files, not on one from before the change (#341).** Seen live: a
   run ended "3 of 14 checks proven, 5 failed" after three attempts and 43 minutes, and `contexer verify` on the same
   files, on a dev server it had just started, proved 6 of 6. An old server can also hide what a change broke: on

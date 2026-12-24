@@ -742,8 +742,9 @@ class CheckResult(BaseModel):
     # Locator vocabulary of the page at the moment a step was blocked: on a long page, what is around the names in
     # ``looked_for`` (the element the step's target is inside, then the target), with lines that say what is left out.
     ui_at_failure: str = ""
-    looked_for: dict[str, str] = Field(default_factory=dict)  # each name with its role, '' when the check gives none
-    absent: list[str] | None = None  # which of them the page does not have; None: nobody looked
+    # Each name with its role, or what else it is (``pagecut.py: names_in``); '' for a text or a label.
+    looked_for: dict[str, str] = Field(default_factory=dict)
+    absent: list[str] | None = None  # which of them are not in the outline of the page; None: nobody looked
     read_to: int = 0  # how many characters of the page were looked through, when it is longer than that
     # Where the elements are that the step's or expectation's ``within`` matched, when it matched several: 'the first
     # under "Today", the second under "Current"'. A field of its own: a heading can hold a count or a time, and

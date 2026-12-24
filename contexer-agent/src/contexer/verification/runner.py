@@ -54,7 +54,7 @@ from contexer.verification.checks import (
     show_item,
     whole_words,
 )
-from contexer.verification.near import NOT_VISIBLE, describe_missing, places, why_not_visible
+from contexer.verification.near import NOT_VISIBLE, describe_missing, places, why_not_visible, with_places_cut
 from contexer.verification.pagecut import names_in, with_page_cut
 from contexer.verification.uploads import Upload, UploadRefused, read_upload, upload_file
 
@@ -920,6 +920,7 @@ class CheckRunner:
                 unanswered=asked.unanswered(),
                 duration_seconds=time.monotonic() - started,
             ).redacted(secret_values).masked(self.masker())
+            result = with_places_cut(result)  # what is shortened is masked first
             return with_page_cut(result, UI_SNAPSHOT_MAX_CHARS) if result.ui_at_failure else result
 
         for n, step in enumerate(check.steps, 1):

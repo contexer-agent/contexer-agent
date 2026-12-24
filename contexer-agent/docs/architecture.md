@@ -380,24 +380,34 @@ words, also when neighbouring elements say a name together, and keeps up to
 three places of each: the line itself, the heading above it, the row or card
 it is in, then what is beside it, the nearest first. An element that is called
 exactly so, with the target's role, comes before one that only holds the name;
-a test id is shown where the element that reads as its text is. A line like `- ... (34
-lines left out)` stands wherever lines are missing and counts towards the
-limit. The words before the page say what it was cut around and which name is
-not on it; only when none is there is the page shown from its start. The
-result is cut the same way to 4,000 characters when it is made, after masking,
-so a secret is never cut in half; at most 200,000 characters of a page are
-looked through, up to the end of a line, and of a longer page the words say
-"not in its first 200,000 characters". `CheckResult.looked_for` holds the
-names with their roles, and `absent` those that are not on the page, for the
-shorter cuts of the repair prompt, Triage and the Diagnoser.
+a test id is shown where the element that reads as its text is, and always with
+its own line. A line like `- ... (34 lines left out)` stands wherever lines are
+missing and counts towards the limit. The words before the page say what it was
+cut around and which name is "not in this outline of the page"; only when none
+is there is the page shown from its start. The outline does not have what a
+frame holds or an open dialog hides, so nothing is said of the page itself. And
+nothing is said of a name when the tree could not be read, when `near` says that
+the page has it unseen, or, for a test id or a placeholder, when the list of
+them was cut. The runner asks for all of them, up to 100,000 characters.
+
+The browser gives whole texts, up to 2,000 characters each. The result is
+masked, and then the page is cut to 4,000 characters, the text beside a test id
+to 40 and the name of a place in `several` and `ambiguous` to 60, so none of
+these cuts goes through a secret. At most 200,000 characters of a page are
+looked through, up to the end of a line and with its test ids, and of a longer
+page the words say how far: "not in its first 187,000 characters".
+`CheckResult.looked_for` holds the names with their roles, and `absent` those
+that are not in the outline, for the shorter cuts of the repair prompt, Triage
+and the Diagnoser.
 
 **Several elements a check could mean.** A `within` that matches several
 elements fails its step or expectation. `CheckResult.several` says where they
 are, in a field of its own: `failed_step` tells one failure from another, and
-a heading can hold a count or a time. The repair prompt, the fix request, and
-what the MCP server and the stop hook say (`integrations/replay.py: verdict`)
-add, outside the page's text, that each of them may be right and none is to be
-removed, renamed or hidden to leave one (`near.py: LEAVE_THEM`).
+a heading can hold a count or a time. For an element in a shadow root no heading
+is named. The repair prompt, the fix request, and what the MCP server and the
+stop hook say (`integrations/replay.py: verdict`) add, outside the page's text,
+that each of them may be right and none is to be removed, renamed or hidden to
+leave one (`near.py: LEAVE_THEM`).
 
 An actual value is shown on one line, up to 120 characters. A `text`
 expectation that failed shows up to 320 (`MAX_TEXT_SHOWN`), cut at a word,
