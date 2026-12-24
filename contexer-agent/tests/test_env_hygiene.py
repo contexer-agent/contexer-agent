@@ -34,6 +34,15 @@ def test_the_environment_for_the_apps_own_processes_has_no_repository_token(monk
     assert child_env({"GITHUB_TOKEN": "explicit"})["GITHUB_TOKEN"] == "explicit"
 
 
+def test_the_app_is_not_told_where_the_runner_reads_the_next_steps_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Written to, these set the environment, the PATH and the outputs of an Actions job's later steps."""
+    files = ("GITHUB_ENV", "GITHUB_PATH", "GITHUB_OUTPUT", "GITHUB_STATE", "GITHUB_STEP_SUMMARY")
+    for name in (*files, "GITHUB_REF_NAME"):
+        monkeypatch.setenv(name, "x")
+    env = child_env()
+    assert not set(env) & set(files) and env["GITHUB_REF_NAME"] == "x"  # what only describes the run stays
+
+
 def test_the_dev_server_and_the_install_get_that_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     for name, value in TOKENS.items():
         monkeypatch.setenv(name, value)

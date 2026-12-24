@@ -70,8 +70,14 @@ REPOSITORY_TOKENS = frozenset(
 )
 
 
+# Where an Actions step writes what the runner gives the job's later steps (their environment and PATH, its own
+# outputs). For the step itself, not for the app it starts. Withheld as tidiness, not as a wall: the app can find the files.
+RUNNER_FILES = frozenset({"GITHUB_ENV", "GITHUB_PATH", "GITHUB_OUTPUT", "GITHUB_STATE", "GITHUB_STEP_SUMMARY"})
+
+
 def child_env(extra: dict[str, str] | None = None) -> dict[str, str]:
-    """The environment for the app's own processes: the person's, without agent-session markers or repository tokens.
+    """The environment for the app's own processes: the person's, without agent-session markers, repository tokens
+    or the files an Actions step speaks to its runner through.
 
     The app runs code a coding agent just wrote (install scripts, the dev server, the reset command). It does not
     get what only Contexer was given: the keys and choices ``contexer setup`` saved, and the ``LANGFUSE_*`` tracing
@@ -86,7 +92,7 @@ def child_env(extra: dict[str, str] | None = None) -> dict[str, str]:
     env = {
         name: value
         for name, value in without_agent_session(with_app_values()).items()
-        if name not in REPOSITORY_TOKENS and not name.startswith(TRACING_PREFIX) and not from_user_settings(name)
+        if name not in REPOSITORY_TOKENS | RUNNER_FILES and not name.startswith(TRACING_PREFIX) and not from_user_settings(name)
     }
     env.update(extra or {})
     return env

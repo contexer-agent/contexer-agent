@@ -713,7 +713,8 @@ always stopped on exit.
   and `CI=1`.
 - The install, the server and the reset command get `procutil.child_env`:
   the person's environment without a hosting agent session's variables,
-  without repository tokens, without `LANGFUSE_*`, and without the keys and
+  without repository tokens, without the Actions runner's files
+  (`RUNNER_FILES`), without `LANGFUSE_*`, and without the keys and
   choices `contexer setup` saved (those are Contexer's). A variable that is
   exported, or set in the project's `.env`, still reaches them, model keys
   and `[auth]` credentials included. `[app] env` is applied last.
@@ -3463,6 +3464,21 @@ rev-parse HEAD`): `pass`→`success`, `fail` and `needs_action`→`failure`
 the workflow run. In Actions it also writes a per-check markdown table to
 `$GITHUB_STEP_SUMMARY`.
 
+The gate action does not use `--github`: the token would be in the environment
+of the process that starts the app. It posts with `status/post.py` after the
+replay (§17, §19). Only outcome `pass` of a step or job the runner reports as
+`success` becomes `success`; an empty or unknown outcome, a crash, a
+cancelled or a skipped replay is posted as `error`. In a workflow with one job
+that holds from the action's first step on: when an earlier step of the job
+fails, the action never starts and nothing is posted. Server errors, 429 and
+connection errors are tried three times. When GitHub refuses the
+status (a pull request from a fork has a read-only token) a pass is a warning
+and anything else also fails the step.
+
+`replay --github` and `verify --github` keep the token in the process that
+starts the app. They are for a machine or a project you trust; in a workflow
+of your own, leave the flag out and post with the status action.
+
 ### REST client and token (`github/api.py`)
 
 `GitHubClient` (httpx, API version 2022-11-28): issues, issue comments (paged,
@@ -4087,6 +4103,7 @@ processes and nothing else, and a name `[auth]` uses is read from there by the s
 | A contract is swapped after it was approved | `finalize` runs the tamper guard once more, and a change it finds ends the run `tampered`; `RunOutcome.approved_hash` is what the run approved and `hand_off` refuses a contract that differs |
 | A stopped run's folder is rewritten before `--resume` | The run folder is in the project, so the contract, its approval, the checkpoint and `run.json` can all be rewritten while a run is stopped. Each run keeps the hashes a person approved and the digest of the files that define done in `~/.contexer/runs/<project hash>/<run id>.json` (`contract/runrecord.py`); a resume whose project copies disagree with it is refused, naming the contract, and so is one with no record (a run started by an earlier version). `--resume --pr` shows the checks and asks for them to be approved again. A finished run is never resumed, so a `run.json` is never handed off as written. Defence in depth: the agent's code runs as the same user and could write that folder too |
 | A secret is pushed | `hand_off` scans the whole staged change (`git diff --cached`), not the run's cut diff; a hit is committed locally and not pushed |
+| The app posts its own passing status | The app a pull request brings runs as the same user as Contexer, and on Linux can read the environment of the process that started it (`/proc/<pid>/environ`), though its own holds no token. Up to 0.11.0 that process held a token with `statuses: write`. In the workflow `contexer init --ci` writes, the job that runs the app has `contents: read` only; a second job with `statuses: write` checks out nothing, installs nothing and posts what the first said (`status/action.yml`, `status/post.py`). In a workflow with one job the replay step has no token (the three names Contexer reads are set empty, so one set for the whole job is not inherited) and a later step posts, after what the app wrote to `GITHUB_ENV`, `GITHUB_PATH` and `GITHUB_OUTPUT` is dropped. That is less than two jobs: the checkout stores the job's token unless `persist-credentials: false`, a process the app leaves running can read the later step's environment, a file it changed (the Python interpreter, `post.py`) runs in that step, and with `sudo`, which GitHub's own runners allow, it can read the runner's memory. Two jobs are apart only on separate machines: GitHub-hosted or ephemeral runners, not a self-hosted one that keeps its processes and files between jobs. The read token stays within the app's reach and reads the whole repository, other branches included. A job with `id-token: write` gives every step a way to ask for an identity token (`ACTIONS_ID_TOKEN_REQUEST_TOKEN`), which the action does not take away: do not give that permission to the job that runs the app. The `outcome` output is `error` when it would say pass and the replay step did not succeed, so an app that writes `outcome=pass` and ends the step's shell gains nothing from a `continue-on-error`. Not covered by either: the verdict is made on the machine the app ran on, so code written to deceive the gate can change Contexer or its result there and have a pass posted for its own commit. Two jobs keep the token away (no status on another commit or under another name), not the verdict honest. Someone who can push a branch can also change the workflow file. The gate finds broken behaviour; it does not replace reading a change from someone you do not trust |
 | A required check passes on "neutral" | Contexer never reports neutral; undecided is `failure` |
 | Ctrl+C leaves an agent running | The agent's tree is killed (or its OpenCode session aborted) and the project restored |
 | A commit or pull request carries a secret | Before a run, `riskscan.py` warns about an environment file (`.env`, `.env.*`, `.dev.vars`) that git does not ignore or that is committed, and about a secret in a committed file; `contexer doctor` shows the same. After a run, the review's scan finds a secret the change added and keeps the pull request a draft. Both report and neither prints the value |
@@ -4193,14 +4210,23 @@ Results and method: [bench/RESULTS.md](../bench/RESULTS.md).
 | Workflow | Triggers | Does |
 | --- | --- | --- |
 | `ci.yml` | push to main and `feat/**`, pull requests | Python 3.12 + Node 22, `pip install -e ".[dev]"`, Chromium (apt only if it will not start). Two jobs in parallel, each with its own time limit: `Tests` (ruff, pyright, the test suite without the live OpenCode test) and `Seeded-bug benchmark` (`contexer bench --repeats 2`). They were one job until the tests alone took 18 minutes and the job was cancelled at its 30-minute limit with nothing failing. The tests run on one worker process per core (`pytest -n auto`, pytest-xdist): 12 minutes for the Ubuntu job on 2026-11-26, where one process took 33 |
-| `acceptance-gate.yml` | the same | Runs the root action on `contexer-agent/bench/fixtures/todo/app`: Contexer gating its own fixture |
+| `acceptance-gate.yml` | the same | Runs the root action on `contexer-agent/bench/fixtures/todo/app`: Contexer gating its own fixture. A second job posts the status with `./status`, from the pull request's own copy of it |
 | `release.yml` | push to main and `v*` tags (path-filtered), manual | Build: tag matches version, `python -m build`, `twine check --strict`, install the wheel in a fresh venv and run it. Release gates (tags, and manual runs): `contexer bench --repeats 2` on the commit, then `python -m contexer.bench.gates`, which fails unless every seeded bug was caught, no clean run failed and the latest CI run a push started on the commit passed. Publish (tags only, needs the gates): PyPI trusted publishing in the `pypi` environment. Release (tags only, after publish): a GitHub release with the benchmark report and the gate summary attached. The gates that need a model key are a person's step (`bench/README.md`) |
 
 **Acceptance-gate action** (`action.yml`): inputs `working-directory`, `url`,
 `post-status`, `github-token`, `python-version`; installs Contexer from the
-action's own checkout, caches Chromium by Playwright version, runs `contexer
-replay --dir . --json [--url] [--github]`, exposes `outcome`, uploads
-`.contexer/runs/` as `contexer-report`.
+action's own checkout, caches Chromium by Playwright version (saved right after
+the install, before the app runs), runs `contexer
+replay --dir . --json [--url]` with no token, exposes `outcome` and
+`description` (`github/status.py: action_output`), posts the commit status in
+a step of its own unless `post-status` is "false", uploads `.contexer/runs/`
+as `contexer-report`.
+
+**Gate status action** (`status/action.yml`): inputs `result` (the gate job's
+`needs.<job>.result`), `outcome`, `description`, `github-token`; runs
+`status/post.py`, which needs only the runner's `python3`. `contexer init
+--ci` writes a workflow with one job for each action; the second always runs.
+A workflow written before the split keeps working as one job.
 
 **Issue action** (`issue/action.yml`): inputs `agent`, `model`,
 `working-directory`, `label`, `github-token`, `python-version`,
