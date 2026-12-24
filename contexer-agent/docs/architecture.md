@@ -458,7 +458,9 @@ caller must not pass a check on it, nor start a repair.
    else is. The controls beside the list have to be set as they were: after
    "Show less", in another filter or with fewer rows on a page the others are
    there too. It is `one`, and a form, when fields stand between the same rows
-   and one shows what the row said.
+   and one shows the whole name of the row, or a number of two digits or more
+   that the row said while no field is empty. A form to add a row stands there
+   too, and begins with "Member" or 1.
    A name is compared with all its pieces ("Report" and "2"). Another name,
    several rows gone at once, a wheel, a question or an error in its place:
    untold. So is a list whose only row was deleted.

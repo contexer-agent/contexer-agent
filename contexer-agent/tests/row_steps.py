@@ -34,6 +34,8 @@ PAGED = f"<h2>Saved loans</h2><table>{lines('Car loan', 'Student loan', 'Boat lo
 HALF = "<p>Report <b>{0}</b></p>"
 PIECES = ("<p><b>Report</b> <b>{0}</b></p>", "<p><b>Report</b> <i>{0}</i></p>", "<b>Report</b> <b>{0}</b>", HALF)
 SECOND = "document.querySelectorAll('.row')[1]"
+MEMBERS = "<h2>Members</h2><div class=list>" + "".join(f"<div class=row data-t={n}><span>{n}</span><i>{r}</i><button>Remove</button></div>" for n, r in (("Grace", "Admin"), ("Hugo", "Member"))) + "</div>"
+CART = "<h2>Cart</h2><div class=list>" + "".join(f"<div class=row data-t={n}><span>{n}</span><i>{q}</i><button>Remove</button></div>" for n, q in (("Pen", 2), ("Ink", 1))) + "</div>"
 
 
 def reports(name: str, *numbers: int) -> str:
@@ -97,7 +99,7 @@ EDITED: list[Shape] = [
     Shape("a form in the row, other values typed", TWO, "Saved loans", ["Car loan", "Student loan"], "open", act=[FIRST + f".innerHTML='{BARE}'", "document.querySelector('.row input').value='700'"]),
     Shape("a <form> in place of the row", THREE, "Saved loans", ["Car loan"], "open", act=FIRST + f".outerHTML=`<form data-t='Car loan'>{FORM.format('Car loan')}</form>`"),
     Shape("all of the list is drawn anew, one row as a form", THREE, "Saved loans", ["Car loan"], "open", act=f"document.querySelector('.list').innerHTML=`<form data-t='Car loan'>{BARE}</form>{STU}{BOAT}`"),
-    Shape("a <tr> with fields", TABLE, "Saved loans", ["Car loan", "Boat loan"], "open", act=FIRST + ".innerHTML = '<td><input value=Auto></td><td><input value=8></td><td><button>Save</button></td>'"),
+    Shape("a <tr> with fields", TABLE.replace("$8", "$8,000"), "Saved loans", ["Car loan", "Boat loan"], "open", act=FIRST + ".innerHTML = '<td><input value=Auto></td><td><input value=8000></td><td><button>Save</button></td>'"),
     Shape("a form, saved, and the row is back", TWO, "Saved loans", ["Car loan", "Student loan"], "open", act=[FIRST + f".innerHTML='{BARE}'", FIRST + f".outerHTML=`{CAR}`"]),
 ]
 
@@ -112,6 +114,14 @@ NOT_ITS_FORM: list[Shape] = [
     Shape("a form comes below the row, and then the row goes", THREE, "Saved loans", ["Student loan"], doubted=["Car loan"], act=[FIRST + f".insertAdjacentHTML('afterend', '<form data-t=\"?\">{BARE}</form>')", FIRST + ".remove()"]),
     Shape("a delete, and a form to add one says its name", THREE, "Saved loans", ["Student loan", "Boat loan"], doubted=["Car loan"], act=FIRST + ".remove(); document.querySelector('.list').insertAdjacentHTML('beforeend', `<form>" + FORM.format("Car loan") + "</form>`)"),
     Shape("a delete, and a form to add one comes where the row was", THREE, "Saved loans", ["Student loan", "Boat loan"], doubted=["Car loan"], act=FIRST + ".remove(); document.querySelector('.list').insertAdjacentHTML('afterbegin', `<form><label>Name <input></label><button>Add</button></form>`)"),
+    # A form to add a row, with what it begins with: the row that was deleted had said the same word or digit.
+    Shape("a line to invite someone comes where the row was", MEMBERS, "Members", ["Grace"], doubted=["Hugo"], act=SECOND + ".outerHTML='<div class=row><input aria-label=Email><select aria-label=Role><option>Admin</option><option selected>Member</option></select><button>Invite</button></div>'"),
+    Shape("the same, and it asks only for the role", MEMBERS, "Members", ["Grace"], doubted=["Hugo"], act=SECOND + ".outerHTML='<div class=row><select aria-label=Role><option>Admin</option><option selected>Member</option></select><button>Invite</button></div>'"),
+    Shape("a line to add one piece comes where the row was", CART, "Cart", ["Pen"], doubted=["Ink"], act=SECOND + ".outerHTML='<div class=row><input placeholder=Item><input type=number value=1><button>Add</button></div>'"),
+    Shape("the same, and it asks only for how many", CART, "Cart", ["Pen"], doubted=["Ink"], act=SECOND + ".outerHTML='<div class=row><input type=number value=1><button>Add</button></div>'"),
+    Shape("ten pieces, and the item is not filled in", CART.replace("<i>1</i>", "<i>10</i>"), "Cart", ["Pen"], doubted=["Ink"], act=SECOND + ".outerHTML='<div class=row><input placeholder=Item><input type=number value=10><button>Add</button></div>'"),
+    Shape("a delete from the open form, and a line to add one comes", TWO, "Saved loans", ["Car loan"], doubted=["Student loan"], act=[SECOND + f".innerHTML='{BARE.replace('8000', '20000')}'", SECOND + ".innerHTML='<label>Name <input></label><button>Add</button>'"]),
+    Shape("a <tr> with fields that show a lone digit", TABLE, "Saved loans", ["Car loan"], act=FIRST + ".innerHTML = '<td><input value=Auto></td><td><input value=8></td><td><button>Save</button></td>'"),
     *pieces("the form names another row", SECOND + ".innerHTML=`<label>Name <input value='Report 3'></label><label>Amount <input value=5></label><button>Save</button>`", doubted=["Report 2"]),
 ]
 

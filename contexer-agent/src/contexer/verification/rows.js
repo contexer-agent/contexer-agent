@@ -599,12 +599,21 @@
     const value = is(el, FIELD) && !is(el, "[type=password]") ? el.value : "";
     return [kind, text, value, !!el.checked, !!el.disabled, ...said, attr(parentOf(el), "class")].join("|");
   }
-  // Whether the fields in `el` were filled from the row: one shows what the row said, "8000" for "$8,000". A form to add
-  // a row is empty.
+  // Whether the fields in `el` may be filled from the row: one shows what the row said, "8000" for "$8,000".
   function isFilledFrom(el, words) {
     const shown = find(el, FIELD).map((f) => wordsOf(f.value));
     return shown.some((said) => said.length > 0 && said.every((word) => words.includes(word)));
   }
+  // Whether the form in `el` surely is the row's: a field shows its whole name, or a number the row said and no field is
+  // empty. A form to add a row begins with a word or a digit that the row may have said too: "Member" is chosen, 1 piece.
+  function isFormOf(el, { words, names, at }) {
+    const isTyped = (f) => isShown(f) && !is(f, "select,[type=date],[type=time],[type=month],[type=week],[type=datetime-local]");
+    const shown = find(el, FIELD).filter(isTyped).map((f) => wordsOf(f.value)), name = wordsOf(names[at]).join(" ");
+    const isNumber = (said) => said.every((word) => words.includes(word)) && said.some((word) => /^\d{2,}$/.test(word));
+    return shown.some((said) => !!name && said.join(" ") === name) || (shown.every((said) => said.length > 0) && shown.some(isNumber));
+  }
+  // What the fields of a form are called. The form that was told stays the row's while someone types in it.
+  const fieldsOf = (el) => find(el, FIELD).filter(isShown).map((f) => `${kindOf(f)} ${nameOf(f)}`).join("|");
   const without = (list, at) => list.filter((_, i) => i !== at);
   // The list as it is now, found by another name of it that stands in a block as it did then.
   function listAgain({ tag, path, names, at }, head, top) {
@@ -633,10 +642,10 @@
       return isSet ? { rows: blocks.filter((_, i) => now[i]) } : { why: "the controls beside the list are not as they were, so it may show other rows" };
     }
     if (!areOthers(without(now, seen.at))) return { why: "more has changed in its list than this row" };
-    if (countFields(el) <= seen.fields || !(seen.isForm || isFilledFrom(el, seen.words))) return { why: "where it stood is something else now" };
+    if (countFields(el) <= seen.fields || !(fieldsOf(el) === seen.form || isFormOf(el, seen))) return { why: "where it stood is something else now" };
     const said = [...leaves(el).map((l) => l.text), ...find(el, FIELD).map((f) => norm(f.value))];
     if (said.some((text) => text && others.some((other) => mentions(other, text)))) return { why: "the fields where it stood say the name of another row" };
-    return { row: { el, inner: el, others: [], seen: { ...seen, isForm: true } } };
+    return { row: { el, inner: el, others: [], seen: { ...seen, form: fieldsOf(el) } } };
   }
 
   // -- the answers ----------------------------------------------------------------------------------------------------
