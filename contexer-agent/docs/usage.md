@@ -839,6 +839,41 @@ What this rule does not see, and what it gets wrong:
 - `contexer test` replays what its agents found with a runner of its own
   and does not have this rule yet.
 
+## Check an app that already runs
+
+`--url` points Contexer at an app you run, here or anywhere. The checks click,
+type and submit there for real. Checks nobody has approved as they are now need
+`--allow-remote`, unless the address is on this machine or a private network.
+That is decided by the name or number in the address; nothing is looked up:
+
+| Counts as local | Examples |
+| --- | --- |
+| This machine | `localhost`, `localhost.`, `*.localhost`, `127.0.0.1`, `127.1`, `[::1]` |
+| A private address | `10.0.0.5`, `192.168.1.20`, `169.254.0.0/16`, `100.64.0.0/10` (shared address space, which Tailscale uses) |
+| A name for private use | `*.test`, `*.local`, `*.internal`, `*.lan` |
+| A name of one word | `http://web:3000`, as Docker Compose names a service |
+
+Any other address counts as live, also when its name leads to a private
+address. An address with a backslash is refused with or without the flag: a
+browser reads the backslash as a slash, so it can open another site than the
+one the address seems to name.
+
+| Command, on a live address | Without `--allow-remote` |
+| --- | --- |
+| `test`, `verify "GOAL"`, `contract draft`, `run "GOAL"` with no crew model | Refused |
+| `run --yes`, unless it runs an approved contract | Refused: nobody read the checks |
+| `verify` or `replay` with a contract that is a draft or changed since its approval | Refused, naming the contract; nothing is opened |
+| `verify` or `replay` with approved contracts; `run` whose checks you approve when asked | Goes on, and says that the checks act for real |
+
+A contract that an earlier `--yes` approved counts as approved for `verify` and
+`replay`, because committed contracts are what gates a preview address.
+
+A run's review may have one check drafted from a note (`[review] prove_notes`)
+and replay it once, before anyone has read it. It runs on the address the run
+was given, which you allowed by approving that run's checks or with
+`--allow-remote`, and it may name only elements, pages, texts and starting data
+that the approved checks name. Set `prove_notes = false` to leave it out.
+
 ## Ask the API as a visitor
 
 ```bash
@@ -857,6 +892,28 @@ some data is public on purpose. It does not see one account reading
 another account's data.
 
 ## Gate merges in CI
+
+`contexer init --ci` writes this workflow for your project, at the top of the
+git repository (`--repo-root PATH` puts it elsewhere), with
+`working-directory` set to the project's folder in it:
+
+- With a `package.json` it sets up Node and makes pnpm, yarn or bun available
+  when the lockfile or `packageManager` names it. In a folder that a workspace
+  above it lists (`workspaces` in `package.json`, `packages` in
+  `pnpm-workspace.yaml`), the workspace's own is used, and its install can
+  change files above the project folder. Contexer installs the
+  packages itself, unless `[app] install = false`: then the job has a step
+  for it.
+- For each `${NAME}` that `[auth]` types it writes an `env:` line that reads
+  `secrets.NAME`, and prints the names. Add those as repository secrets.
+  GitHub gives secrets to no pull request from a fork, so signed-in checks
+  cannot pass there. A repository token, a model key or a name such as
+  `PATH` is not passed; `init` says so.
+- Contexer does not install a Python project's dependencies. The file has a
+  commented step for it; fill it in, on the same Python the gate uses (3.12
+  unless you set `python-version`).
+
+A workflow that is already there is left as it is.
 
 ```yaml
 # .github/workflows/acceptance.yml
@@ -937,9 +994,10 @@ base is held until it is updated. Outside a pull request (a push to `main`,
 `contexer init --issues` adds a workflow that takes GitHub issues to proven
 pull requests:
 
-1. **Label an issue `contexer`.** Contexer drafts the checks from the issue,
-   tries each one on the app as it is, and posts them as a comment. Someone
-   with write access can edit the checks right in that comment.
+1. **Label an issue `contexer`.** Contexer reads the app as it is, drafts the
+   checks from the issue and posts them as a comment. They are not run: anyone
+   can write an issue, so no step of such a draft runs before it is approved.
+   Someone with write access can edit the checks right in that comment.
 2. **Reply `/contexer approve`.** Contexer approves the checks in your name, the
    coding agent builds it, and Contexer proves every check in Chromium,
    repairing if needed. One comment on the issue reports the run when it has
@@ -956,6 +1014,12 @@ token that can only read: code the agent writes could still read a token
 from Contexer's own environment. A second job, which holds the write token
 and runs nothing from the repository, checks the change, pushes it and opens
 the pull request. This two-job workflow has not been run on GitHub yet.
+
+The workflow is not given the `${NAME}` values that `[auth]` types, and `init`
+says so. The job that would need them is the one in which the coding agent and
+the code it writes run, steered by an issue's text, and both could read them.
+Signed-in checks therefore cannot pass in it. Only if the account is a test
+account with nothing to lose, add its names to the `env:` of the `build` job.
 
 An older workflow with one job still drafts. Its builds stop
 and say why: run `contexer init --issues` again for the two-job workflow, or

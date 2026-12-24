@@ -26,14 +26,28 @@
   version keeps what it held: where one may show a secret or the start of one, change that secret, and delete the
   old folders in `.contexer/runs/` and the artifacts CI kept.
 
+### Changed
+
+- **Checks nobody has approved are not run on a live site without `--allow-remote` (#330).** `verify "GOAL"`,
+  `contract draft` and, with no crew model, `run "GOAL"` tried a drafted check's steps on any `--url`. They now
+  stop with **exit code 2** before a model is called or a page is opened when the address is not on this machine
+  or a private network, as `contexer test` does. So do `run --yes`, which approves checks nobody read, and
+  `verify` and `replay` when a selected contract is a draft or changed since its approval: it is named, the
+  outcome is `needs_action`, and `replay` takes the flag too. Approved contracts, and a run whose checks a person
+  approves, go on and say once that the checks act on that host for real.
+- **More addresses count as local, and one with a backslash is refused (#330).** `localhost.`, `127.1`, `*.lan`,
+  `100.64.0.0/10` and a name of one word (`http://web:3000`) need no `--allow-remote`. A browser reads
+  `http://a.example\@localhost/` as `a.example`, so such an address is refused with or without the flag.
+- **A folder of a workspace uses the package manager of that workspace (#329).** When `workspaces` in a
+  `package.json` above the app, or `packages` in a `pnpm-workspace.yaml`, lists its folder, the lockfile or
+  `packageManager` there names the package manager, and the app is no longer installed and started with npm. A
+  lockfile above a folder that no workspace lists changes nothing. `init` says that a workspace's install can change
+  files above the project folder.
+
 ### Fixed
 
 - The merge gate and the issue workflow keep the browser they cache apart by processor. An Intel Mac was handed
   the browser saved by an Apple silicon one (and the other way round), and no check could run.
-- **`contexer init --ci` no longer adds `npm ci` to the gate workflow (#329).** It was written for every app that
-  was not a static site, so a pnpm project and a Python project with no `package.json` stopped before the gate ran,
-  and an npm project with no `package-lock.json` failed the same way. The workflow now sets up Node only when the
-  project has a `package.json`, and Contexer installs the dependencies itself.
 - **The contract of a run that was stopped is no longer an earlier promise (#319).** `contexer run --yes` approves
   the checks before the coding agent starts, so a stopped run leaves an approved contract for something nobody
   built. The next run replayed it, reported it as "already failing before this change" and told the coding agent it
@@ -74,6 +88,26 @@
   expects. The verdict, the exit code and existing approvals are unchanged. The Reviewer is given every part of
   the goal no check covers and told to read the code for each; its benchmark has a planted and a clean case for it. A note
   may quote the goal without its Markdown emphasis.
+- **`contexer init --ci` writes a gate that fits the project (#329).** It added `npm ci` for every app that was
+  not a static site, so the job of a pnpm, Python or lockfile-less project stopped before the gate ran. Node is
+  now set up only with a `package.json`, with pnpm, yarn or bun made available, and Contexer does the install;
+  with `[app] install = false` the job runs the install the lockfile names. Each `${NAME}` that `[auth]` types is
+  passed from `secrets.NAME` and named in the output, never its value. The file goes to the top of the git
+  repository, not to the folder `init` ran in (`--repo-root` still wins). `init` reads `contexer.toml`: it shows
+  the `[app] start` command, and a file that cannot be read stops it with exit code 3. A `Pipfile` or `setup.py`
+  counts as Python, and a repository in a folder such as `José` is found on Windows. The issue workflow is not
+  given the sign-in names, because the coding agent runs in that job, and `init` says so. Thanks to
+  [@jay23606](https://github.com/jay23606), who wrote the first part of this fix (#333).
+- **The README, the guides and the help text say what 0.11.0 does (#331).** The stop hook lets a stop through
+  after three failed tries in a row; the budget in dollars works with Claude Code only; checks drafted from an
+  issue are not run before approval; Codex has not been run against a real account. The benchmark numbers are
+  those of 0.11.0 (46 of 46, 0 of 326), each with its date and version, and the macOS runs are recorded.
+  `--help` no longer drops names in square brackets such as `[hook]` and `[agent]`.
+- **`contexer doctor` and `run` no longer tell people to remove an `.npmrc` that holds no credential (#332).**
+  The file is read: `legacy-peer-deps=true` or `_authToken=${NPM_TOKEN}` is no warning, and a credential written
+  out in it is named by its line and, when npm knows it, its setting; no other text of the file is repeated. One
+  in a comment, in an address (as its user or password) or in `_auth[]` is found too. The file is still kept from models, uploads
+  and diffs by its name.
 
 ## 0.11.0 — 2026-12-22
 

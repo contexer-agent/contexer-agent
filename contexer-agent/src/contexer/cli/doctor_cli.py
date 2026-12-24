@@ -47,7 +47,7 @@ class Finding:
 def doctor(
     project_dir: Path = typer.Option(Path("."), "--dir", "-d", help="Project to check as well.", file_okay=False),
     start: bool = typer.Option(
-        False, "--start", help="Also start the app and its [[app.services]] once, load the first page, and stop them."
+        False, "--start", help="Also start the app and its [\\[app.services]] once, load the first page, and stop them."
     ),
 ) -> None:
     """Check Python, Chromium, git, Node, a drafting model, coding agents and the project setup."""

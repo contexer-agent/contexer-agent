@@ -24,7 +24,7 @@ from contexer.agents.opencode_model import NoCodingModel
 from contexer.appserver import AppStartError, open_app
 from contexer.checkpoint.lock import RunLocked, run_lock
 from contexer.checkpoint.shadow import SnapshotError, unsafe_work_tree
-from contexer.cli import term
+from contexer.cli import live_site, term
 from contexer.cli.gate_cli import (
     compiler_llm,
     from_origin,
@@ -124,7 +124,7 @@ LeanOption = typer.Option(
     None,  # `contexer run` and `contexer issue build` take it; unset, `[agent] lean` in contexer.toml decides
 
     "--lean/--no-lean",
-    help="For this run, the coding agent goes without what its turn cannot use: MCP servers (but [agent] keep_mcp) "
+    help="For this run, the coding agent goes without what its turn cannot use: MCP servers (but \\[agent] keep_mcp) "
     "and its tools for skills, to-do lists, sub-agents and web fetching. Fewer tokens at every step. Off unless asked for.",
 )
 
@@ -200,6 +200,7 @@ def run(
         help="In GitHub Actions, with --pr or --issue: run the coding agent in a job whose token can push. The agent, "
         "and code it writes, can then read that token.",
     ),
+    allow_remote: bool = live_site.AllowRemoteOption,
 ) -> None:
     """Turn a goal into approved checks, have a coding agent build it, prove it, and repair until it passes."""
     # With --json nothing is printed but events; an error then goes to stderr (term.error).
@@ -365,8 +366,22 @@ def run(
                 f"run {GET_A_MODEL}; then run this again. Checks that are already written need no model: "
                 "`contexer run --contract ID`.",
             )
-    draft_id: str | None = None
+    tries_draft = bool(goal) and model_for_crew is None  # `_draft` below; an issue's draft is never tried
     contract: Contract | None = None
+    if contract_id:
+        try:
+            contract = store.load(contract_id)
+        except ContractError as exc:
+            refuse(str(exc), "`contexer contract list` shows the contracts of this project.")
+    # With --yes nobody reads the checks that are drafted or not approved yet; a resume can have some to approve too.
+    unread = yes and (contract is None or contract.status != "approved")
+    # An approved contract, or a person at the prompt: only an address that cannot be read is refused.
+    not_there = live_site.refusal(url, allow_remote) if tries_draft else live_site.unread_refusal(url, allow_remote or not unread)
+    if not_there:
+        refuse(*not_there)
+    if not tries_draft:
+        live_site.say_real(console, url)
+    draft_id: str | None = None
     graph_preview: RunResult | None = None
     graph_analyzer: GoalAnalyzer | None = None
     grounded_on: list[str] | None = None
@@ -376,12 +391,7 @@ def run(
     if goal:  # checks an earlier run of this goal approved and never built are not approved a second time (#319)
         found = use_leftover(console, store, goal, yes=yes, ask=is_interactive() and not json_output)
         contract = _from_issue(store, found, issue) if found is not None else None
-    if contract_id:
-        try:
-            contract = store.load(contract_id)
-        except ContractError as exc:
-            refuse(str(exc), "`contexer contract list` shows the contracts of this project.")
-    elif goal and contract is None and model_for_crew is None:
+    if goal and contract is None and model_for_crew is None:
         # No model for the Intent agent: the checks are drafted the 0.4 way, and approved before the run.
         check_free_quota(console, drafting, agent, yes)
         from_issue = ISSUE_ORIGIN.format(number=issue) if issue is not None else ""

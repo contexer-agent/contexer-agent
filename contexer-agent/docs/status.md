@@ -5,8 +5,8 @@ front page until 2026-11-28; the front page now carries a summary.
 
 ## What works today
 
-Version 0.9.2, and the fixes on `main` since (under "Unreleased" in the
-[changelog](../CHANGELOG.md)). What works today, with about 2,500 tests and CI:
+Version 0.11.0, and the fixes on `main` since (under "Unreleased" in the
+[changelog](../CHANGELOG.md)). What works today, with about 4,300 tests and CI:
 
 - **`contexer test`**: an agent uses the running app against what you said
   it should do; every finding is replayed by code; a fix prompt names the
@@ -22,9 +22,13 @@ Version 0.9.2, and the fixes on `main` since (under "Unreleased" in the
   whether the work is done. With no model configured, fixed rules decide
   each next step and the run still works.
 - **Limits you set**: repair rounds, one budget in dollars for the coding
-  agent and Contexer's agents together, a model and a step cap per agent.
+  agent and Contexer's agents together (with Claude Code only: OpenCode and
+  Codex report no cost, so `--max-usd` is refused with them,
+  [#263](https://github.com/contexer-agent/contexer-agent/issues/263)), a model
+  and a step cap per agent.
   A run says what it can cost at most before it starts.
-- **Coding agents**: Claude Code, Codex and OpenCode.
+- **Coding agents**: Claude Code and OpenCode; Codex, tested only against
+  its protocol with a stand-in program.
 - **Your app**: static files, Vite, Next.js, or a start command in
   `contexer.toml`; apps behind a login (`[auth]`, secrets masked in all
   evidence); apps that keep data on a server (`[app] reset`).
@@ -50,7 +54,8 @@ The failed run is why a sign-in is now tried before anything is spent.
 
 **Measured** on the seeded bugs
 ([results](../bench/RESULTS.md)): replaying hand-written checks
-catches 40 of 40 with no false failure. The Tester, from a one-line intent,
+catches 46 of 46 with no false failure (0.11.0, 2026-12-22). The Tester, from
+a one-line intent,
 finds 25 of 40 on the seven apps it was developed on and 3 of 6 on an app
 written afterwards; that app first showed two false alarms in four runs,
 and none after a rule in code was added for them. A coding agent driven by
@@ -61,9 +66,10 @@ diffs.
 Honest gaps:
 
 - **Not run with Codex against a real account.** The issue workflow has not
-  been run against a real GitHub issue. On macOS the tests that start no
-  browser run in CI; the benchmark missed one seeded bug there on
-  2026-11-26 and has not been run again since the fix.
+  been run against a real GitHub issue. On macOS and Windows every push runs the
+  tests that start no browser; the benchmark runs there once a week. It missed
+  one seeded bug on macOS on 2026-11-26 and caught 46 of 46 on 2026-12-14
+  and 2026-12-21, both before 0.11.0 was released.
 - **The checks of the live runs were approved with `--yes`**, not read by a
   person first. The removed confirmation above is what that costs.
 - **Web apps only**, in Chromium. No visual-design checks. Sign-in sessions
@@ -105,8 +111,9 @@ How 0.5.0 was built, phase by phase with tickets and results:
   a signup form (validation, error states, a submit that reloads the page), a
   notes app (pinning, search in body text, deletes), a members area behind a
   sign-in (welcome, projects, sign-out, a guard for signed-out visitors), a
-  React 19 + Vite 8 budget tracker, and a Next.js 16 guestbook whose entries
-  live on the server. The last two start through their own dev servers.
+  React 19 + Vite 8 budget tracker, a Next.js 16 guestbook whose entries
+  live on the server, and a slot-booking app. The budget tracker and the
+  guestbook start through their own dev servers.
   They live in [`contexer-agent/bench/fixtures`](../bench/fixtures).
   Each bug has a `BUG.md` naming the check expected to catch it, and every
   bug was caught by that check.
