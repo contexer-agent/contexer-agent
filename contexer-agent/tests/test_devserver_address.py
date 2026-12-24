@@ -14,6 +14,7 @@ import socket
 import socketserver
 import sys
 import threading
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -178,6 +179,28 @@ def test_a_dev_server_that_moved_to_another_port_is_found_and_the_run_says_so(tm
         assert httpx.URL(url).port == moved
         assert httpx.get(url).text == "THE APP"
         assert len(said) == 2 and str(server.plan.port) in said[1] and url in said[1], said
+    finally:
+        server.stop()
+
+
+@pytest.mark.parametrize("api", [False, True], ids=["nothing on the given port", "an API on the given port"])
+def test_a_restart_finds_the_app_at_once_where_the_first_start_found_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, api: bool) -> None:
+    """The given port was tried alone for 30 s again, at the restart before every attempt (#341)."""
+    monkeypatch.setattr(devserver, "_OWN_PORT_ALONE", 1.0)
+    moved = free_port()
+    server, said = _stand_in(tmp_path, moved, "--move", *(["--api"] if api else []), "--say", "Local: http://localhost:{other}/")
+    try:
+        url = server.start()
+        monkeypatch.setattr(devserver, "_OWN_PORT_ALONE", 30.0)
+        began = time.monotonic()
+        assert server.restart() == url and httpx.URL(url).port == moved
+        assert time.monotonic() - began < 15, said
+        # What an earlier start left on that port has the old code: it is not taken for the app.
+        server.stop()
+        monkeypatch.setattr(devserver, "port_in_use", lambda port: port == moved)
+        monkeypatch.setattr(devserver, "_FREED_WITHIN", 0.1)
+        with pytest.raises(DevServerError, match=f"port {moved} is already in use"):
+            server.start()
     finally:
         server.stop()
 

@@ -786,7 +786,9 @@ always stopped on exit.
   process of the started tree is the one listening there
   (`appserver/listener.py`: `GetExtendedTcpTable` with the job object, or
   `/proc`; macOS is not asked). The status line says when such an address is
-  used.
+  used. A restart looks there at once, as soon as the given port says what it
+  said then (`DevServer._found`); a port that is still held after the stop is
+  refused there too.
 - The run loop restarts with a reinstall when an attempt (or a revert)
   changes `package.json` or a lockfile (`DEPENDENCY_FILES`). Every restart
   of a run is `RunningApp.restart`: the dev server stops; when an install is

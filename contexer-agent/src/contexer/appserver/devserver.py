@@ -118,6 +118,8 @@ class DevServer:
         self.log_path = log_path
         self.on_status = on_status or (lambda _msg: None)
         self.url: str | None = None
+        # When the app was found on another port than the given one: that port, and what the given one said then.
+        self._found: tuple[int, str] | None = None
         self._proc: ProcessTree | None = None
         self._lines: collections.deque[str] = collections.deque(maxlen=_LOG_LINES)
         self._lock = threading.Lock()
@@ -139,8 +141,10 @@ class DevServer:
             self._install()
         # Something already answering on the port would be taken for the app, and every check would run against it. At a
         # restart too: what an earlier start left there (a container goes on without its client) has the old code.
-        if still_held(self.plan.port):
-            held = f"port {self.plan.port} is already in use, so `{self.plan.display}` cannot start there"
+        for port in [self.plan.port, *([self._found[0]] if self._found else [])]:
+            if not still_held(port):
+                continue
+            held = f"port {port} is already in use, so `{self.plan.display}` cannot start there"
             raise DevServerError(
                 f"{held}. Stop what is running on it (your own dev server?), or pass --url to check an app you already run."
                 if self.url is None
@@ -287,6 +291,12 @@ class DevServer:
                 base, port_says = self._answering(client, self.plan.port, path)
                 if base is not None:
                     return self._settled(client, base, path)
+                # Started again: it is looked for where it was found, which `start` saw free, once the given port says
+                # what it said then (an API that takes that port is up again too).
+                if self._found is not None and port_says == self._found[1] and self._ours(self._found[0]) is not False:
+                    base, _ = self._answering(client, self._found[0], path)
+                    if base is not None:
+                        return self._settled(client, base, path)
                 now = time.monotonic()
                 errors_since = (errors_since or now) if port_says == _ERROR else None
                 if was_here is not None and errors_since is not None and now - errors_since >= error_is_an_answer and self._ours(self.plan.port) is not False:
@@ -299,6 +309,7 @@ class DevServer:
                 if now >= alone_until and (port_says not in (_BUILDING, _ERROR) or self._ours(self.plan.port) is False):
                     moved = self._moved(client, path, last_resort=port_says == _CLOSED)
                     if moved is not None:
+                        self._found = (httpx.URL(moved).port or self.plan.port, port_says)
                         return moved
                 time.sleep(0.5)
         raise DevServerError(

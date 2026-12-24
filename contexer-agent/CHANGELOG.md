@@ -170,7 +170,9 @@
   An app that was ready earlier in the run and answers only server errors for 15 seconds after a restart counts as
   running, so the checks say what is wrong with a change that broke its first page. 502, 503 and 504 say that it is
   still starting (Nuxt answers 503 while it builds): it is waited for up to `[app] ready_timeout`, as a first start
-  is. **One limit:** the app gets the values Contexer read from `.env` when it started. A name added to `.env` during
+  is. An app that does not listen on the port it was given is looked for where the first start found it, so only
+  that first start tries the given port alone for 30 seconds.
+  **One limit:** the app gets the values Contexer read from `.env` when it started. A name added to `.env` during
   a run reaches the app; a changed value of a name that was there already does not, in an app where a set variable
   wins over the file (dotenv, Vite, Next.js). Start the run again after such a change.
 - **No attempt is judged on an app that a failed restart left without an answer.** When a restart before a replay
