@@ -75,6 +75,8 @@ class RunningApp:
     # For whoever reads what was seen on this app: it runs though its last install failed, or could not be made. ''
     # when that is not so. A result, a draft and `doctor` say it: `on_status` is heard only where a person watches.
     install_problem: str = ""
+    # The error of an install that also failed the second time. The next one that ends with it is not made twice.
+    _fails_anyway: str = field(default="", repr=False)
 
     @property
     def kept_services(self) -> list[str]:
@@ -181,9 +183,11 @@ class RunningApp:
         except DevServerError as exc:
             if exc.stops:
                 raise
-            exc.quick = exc.quick and not last  # nobody tries a third time
+            if last:
+                self._fails_anyway = str(exc)
+            exc.quick = exc.quick and str(exc) != self._fails_anyway  # nobody tries a third time, or twice at each attempt
             return exc
-        self.needs_install, self.install_problem = False, ""
+        self.needs_install, self.install_problem, self._fails_anyway = False, "", ""
         return None
 
     def _start_server(self, failed: DevServerError | None) -> str:

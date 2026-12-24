@@ -747,6 +747,16 @@ async def test_an_install_that_ends_with_an_error_is_tried_once_more(tmp_path: P
     assert done == ["failed", "installed"] and [m for m in ran.said if "once more" in m]
 
 
+async def test_an_install_that_always_fails_is_made_twice_only_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Beside the service and with it stopped, at each of three attempts: six installs that could not work."""
+    project, *contracts = _with_a_worker(tmp_path)
+    done = _installs(monkeypatch, *(DevServerError("npm exited with code 1: husky was not found", quick=True) for _ in range(9)))
+    turns: list[dict[str, str | None]] = [{"package.json": _packages("a") + "\n", "greets.txt": "1"}, {"greets.txt": "2"}, {"greets.txt": "3"}]
+    ran = await _run(project, tuple(contracts), turns, rounds=2)
+
+    assert len(ran.outcome.attempts) == 3 and done == ["failed"] * 4
+
+
 async def test_an_app_that_first_starts_after_a_dependency_change_has_it_installed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     project, new, _earlier = _with_packages(tmp_path)
     done = _installs(monkeypatch)

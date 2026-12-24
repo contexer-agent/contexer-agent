@@ -795,7 +795,8 @@ was seen then may rest on packages that are missing or old, so the result
 says it as well, on a pass too: a caveat of `contexer verify` and of the run,
 a sentence in the answer of `contexer_verify` and of the stop hook, and a
 warning of `contexer doctor --start`. The
-next attempt that changes a file makes it again, and so does a resume.
+next attempt that changes a file makes it again, once if it ends with the same
+error, and so does a resume.
 
 The first start of a command installs when `node_modules` is missing or
 empty. The services start before that install. When one of them does not

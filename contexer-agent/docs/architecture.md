@@ -861,7 +861,9 @@ always stopped on exit.
   limit. The one that is missing starts after it. An install that ends with an
   error is made once more the other way round: with the services stopped if any
   ran, because on Windows a running program holds its files, and then, if one
-  did not, once all run (#360). A service that itself runs from the packages is not there
+  did not, once all run (#360). When the second try fails as well, a later install of the
+  run that ends with the same error is not made twice (`RunningApp._fails_anyway`).
+  A service that itself runs from the packages is not there
   for the scripts of a first install. A first start
   installs nothing through a `node_modules` that is a link (`npm ci` empties
   the target).
