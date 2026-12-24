@@ -26,8 +26,9 @@ from rich.pager import Pager, SystemPager
 from rich.table import Table
 from rich.text import Text
 
-from contexer.checkpoint import ShadowRepo, SnapshotError, databases
+from contexer.checkpoint import ShadowRepo, SnapshotError
 from contexer.checkpoint.lock import RunLocked, run_lock
+from contexer.checkpoint.outside import named, written_since
 from contexer.cli import measure_cli as _measure
 from contexer.cli import term
 from contexer.cli.term import escape
@@ -697,7 +698,6 @@ def _prune(console: Console, project: Path, root: Path, keep: int, include_unfin
             _remove_tree(path)
             shadow.drop_run(path.name)  # only once the folder is gone: a run that is still listed keeps its snapshots
             runrecord.forget(project, path.name)  # what a resume of it was checked against (#225): nothing resumes it now
-            databases.forget(project, path.name)
         except (OSError, SnapshotError) as exc:
             failed += 1
             term.note(console, "fail", f"[red]Could not remove {path.name}:[/] {escape(str(exc))}")
@@ -829,7 +829,7 @@ def restore(
 ) -> None:
     """Put the files back to a snapshot a run took. Ignored files such as .env and node_modules are not touched.
 
-    Nor is a local database (*.db, *.sqlite): one that a coding turn changed since that snapshot is named.
+    Nor is a local database (*.db, *.sqlite) the snapshot does not hold: one that was written to since is named.
     """
     if sum((attempt is not None, stopped, undo, before_resume)) != 1:
         raise typer.BadParameter("choose one of --attempt N, --stopped, --before-resume or --undo")
@@ -844,7 +844,9 @@ def restore(
     shadow.snapshot(f"{run_id}/undo", "before a restore")  # so the restore itself can be undone
     shadow.restore(commit)
     console.print(f"[green]✓[/] Files restored to {escape(run_id)} {escape(name)}. Undo: `contexer restore {escape(run_id)} --undo`")
-    left = databases.changed_since(project, run_id, attempt, shadow.taken_at(commit))
-    if left:
-        said = "No snapshot holds a local database; what is in there changed during the coding agent's turns since then."
-        term.note(console, "warn", f"Not put back: {escape(databases.named(left))}. {said}")
+    held = shadow.paths(commit)
+    written = [path for path in written_since(project, shadow.taken_at(commit)) if path not in held]
+    if written:
+        what, them = ("It was", "it") if len(written) == 1 else ("They were", "them")
+        said = f"{what} written to after this snapshot was taken, and the snapshot does not hold {them}."
+        term.note(console, "warn", f"Not put back: {escape(named(written))}. {said}")

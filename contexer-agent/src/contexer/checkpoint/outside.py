@@ -10,12 +10,13 @@ and time change when a program reads it, and need not when one writes to it (#37
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 
-from contexer.checkpoint.sqlitefile import look, same
+from contexer.checkpoint.sqlitefile import look, look_behind, same, written_at
 from contexer.secretfiles import EXAMPLE_ENDINGS
 
 # Folders that hold no file the app loads at run time, or that a snapshot holds: not walked.
@@ -28,8 +29,9 @@ _DATABASES = (".db", ".sqlite", ".sqlite3")
 _MAX_FILES = 300_000
 # How much of the databases one fingerprint may read; those beyond it are compared by size and time.
 _MAX_READ = 256 * 1024 * 1024
-# Paths a sentence names; the rest are counted.
+# Paths a sentence names, and how much of each one a restore names; the rest are counted.
 _MAX_NAMED = 6
+_MAX_NAME = 100
 
 
 def loadable(name: str) -> bool:
@@ -46,11 +48,18 @@ def is_database(path: str) -> bool:
     return "node_modules" not in folder.split("/") and not name.startswith((".env", ".dev.vars")) and name.endswith(_DATABASES)
 
 
-def fingerprint(project: str | Path, packages: bool = True) -> dict[str, str]:
-    """Path in the project -> ``size:mtime`` of each env file, what each database holds, and (with ``packages``)
-    ``node_modules/<package>`` -> a digest of its files' paths, sizes and times. Folders whose name starts with a
-    dot inside ``node_modules`` (``.bin``, ``.vite``, ``.cache``, ``.pnpm``) are a tool's and are left out."""
+def inside(project: Path, path: str) -> bool:
+    """Whether ``path`` is in the project once every link on the way to it is followed (a Windows junction too).
+    ``project`` is resolved."""
+    return (project / path).parent.resolve().is_relative_to(project)
+
+
+def fingerprint(project: str | Path) -> dict[str, str]:
+    """Path in the project -> ``size:mtime`` of each env file, what each database holds, and ``node_modules/<package>`` ->
+    a digest of its files' paths, sizes and times. Folders whose name starts with a dot inside ``node_modules``
+    (``.bin``, ``.vite``, ``.cache``, ``.pnpm``) are a tool's, not a package, and are left out."""
     root = Path(project)
+    real = root.resolve()
     found: dict[str, str] = {}
     budget, unread = [_MAX_FILES], [_MAX_READ]
     for folder, rel in _folders(root, ""):
@@ -60,12 +69,13 @@ def fingerprint(project: str | Path, packages: bool = True) -> dict[str, str]:
             continue
         for entry in entries:
             if entry.name == "node_modules" and _is_dir(entry):
-                for name, package in _packages(Path(entry.path), f"{rel}node_modules/") if packages else ():
+                for name, package in _packages(Path(entry.path), f"{rel}node_modules/"):
                     found[name] = _digest(package, budget)
-            elif loadable(entry.name) and _is_file(entry):
+            elif loadable(entry.name) and (_is_file(entry) or (entry.is_symlink() and is_database(entry.name))):
                 try:
                     if is_database(entry.name):
-                        found[f"{rel}{entry.name}"] = look(Path(entry.path), unread)
+                        there, linked = Path(entry.path), entry.is_symlink() or not inside(real, f"{rel}{entry.name}")
+                        found[f"{rel}{entry.name}"] = look_behind(there) if linked else look(there, unread)
                         continue
                     stat = entry.stat(follow_symlinks=False)
                 except OSError:
@@ -74,14 +84,33 @@ def fingerprint(project: str | Path, packages: bool = True) -> dict[str, str]:
     return found
 
 
-def databases(found: dict[str, str]) -> dict[str, str]:
-    """The local databases of a fingerprint."""
-    return {path: held for path, held in found.items() if is_database(path)}
-
-
 def changed(before: dict[str, str], after: dict[str, str]) -> list[str]:
     """The paths that appeared, went, or changed between two fingerprints, sorted."""
     return sorted(path for path in before.keys() | after.keys() if not same(before.get(path), after.get(path)))
+
+
+def written_since(project: str | Path, second: int) -> list[str]:
+    """The local databases written to after ``second``, counted from 1970: what a snapshot of then has nothing of.
+
+    By the time of the file and of a log beside it with something in it. SQLite also writes when it copies the rows
+    of a log into the file, so none of them need be new. One that is gone, or whose time was set back, is not found.
+    """
+    found: list[str] = []
+    for folder, rel in _folders(Path(project), ""):
+        with contextlib.suppress(OSError):
+            found += [
+                f"{rel}{entry.name}"
+                for entry in os.scandir(folder)
+                if is_database(entry.name) and not _is_dir(entry) and written_at(Path(entry.path)) >= (second + 1) * 10**9
+            ]
+    return sorted(found)
+
+
+def named(paths: Sequence[str]) -> str:
+    """``paths`` in a sentence: in quotes, for a file can be called anything, cut, and the first of them only."""
+    said = [path.replace('"', "'") for path in paths[:_MAX_NAMED]]
+    more = f" and {len(paths) - _MAX_NAMED} more" if len(paths) > _MAX_NAMED else ""
+    return ", ".join(f'"{path[:_MAX_NAME]}{"…" if len(path) > _MAX_NAME else ""}"' for path in said) + more
 
 
 def outside_line(paths: Sequence[str]) -> str:

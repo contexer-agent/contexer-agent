@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from contexer.checkpoint import ShadowRepo, databases
+from contexer.checkpoint import ShadowRepo
 from contexer.checkpoint.lock import run_lock
 from contexer.cli import app
 from contexer.contract import runrecord
@@ -160,22 +160,20 @@ def test_a_stopped_run_is_kept_until_it_is_asked_for(tmp_path: Path) -> None:
     # What a resume is checked against, kept outside the project (#225): it goes with the run, not before.
     runrecord.keep_guard(project, OLD, {".contexer/contracts/todo.json": "abc"})
     record = runrecord.record_path(project, OLD)
-    databases.keep(project, OLD, {"app.db": "1"}, began=1)  # and what its restore says of a local database (#373)
-    turns = databases.folder(project) / f"{OLD}.jsonl"
-    assert record.is_file() and turns.is_file()
+    assert record.is_file()
 
     code, out = _prune(project, "--keep", "1", "--yes")
     assert code == 0, out
     assert _folders(project) == [OLD, NEW]
     assert f"Kept {OLD}" in out and "--resume" in out and "--include-unfinished" in out
     assert ShadowRepo(project).resolve(f"{OLD}/stopped")
-    assert record.is_file() and turns.is_file()
+    assert record.is_file()
 
     code, out = _prune(project, "--keep", "1", "--yes", "--include-unfinished")
     assert code == 0, out
     assert _folders(project) == [NEW]
     assert ShadowRepo(project).resolve(f"{OLD}/stopped") is None
-    assert not record.exists() and not turns.exists()
+    assert not record.exists()
 
 
 def test_a_run_killed_before_it_wrote_an_outcome_counts_as_unfinished(tmp_path: Path) -> None:

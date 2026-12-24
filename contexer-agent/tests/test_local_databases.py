@@ -18,7 +18,8 @@ import struct
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Iterator
+import time
+from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -27,8 +28,7 @@ import pytest
 from typer.testing import CliRunner
 
 from contexer.agents import ScriptedAgent
-from contexer.checkpoint import ShadowRepo
-from contexer.checkpoint import databases as records
+from contexer.checkpoint import ShadowRepo, sqlitefile
 from contexer.checkpoint import outside as outside_module
 from contexer.checkpoint.outside import changed, fingerprint
 from contexer.cli import app
@@ -42,7 +42,6 @@ from tests.test_repair_prompt import run_result
 
 NAME = "data/app.sqlite"
 RUN = "20261224-101010-aaaa"
-LATER = "20261224-121212-bbbb"
 
 
 def _create(root: Path, name: str = NAME, mode: str = "wal") -> Path:
@@ -420,89 +419,174 @@ def test_one_look_reads_so_much_of_all_databases_together(tmp_path: Path, monkey
 # -- contexer restore --------------------------------------------------------------------------------------------
 
 
-def _said(root: Path, *options: str, run: str = RUN) -> str:
-    result = CliRunner().invoke(app, ["restore", run, *options, "--dir", str(root)])
+def _said(root: Path) -> str:
+    result = CliRunner().invoke(app, ["restore", RUN, "--attempt", "0", "--dir", str(root)])
     assert result.exit_code == 0, result.output
     assert "Files restored" in result.output
     return re.sub(r"\s+", " ", result.output)
 
 
-def _turn(root: Path, n: int, work: Callable[[], object], run: str = RUN) -> None:
-    """One coding turn as a run keeps it: the databases as it begins and as it has ended, and the snapshot after it."""
-    records.keep(root, run, fingerprint(root), began=n)
-    work()
-    ShadowRepo(root).snapshot(f"{run}/{n}")
-    records.keep(root, run, fingerprint(root))
+def _aged(path: Path) -> Path:
+    """``path`` as if it was last written two hours ago."""
+    then = time.time() - 7200
+    os.utime(path, (then, then))
+    return path
+
+
+def _of_an_hour_ago(root: Path) -> Path:
+    """A snapshot of ``root`` that says it was taken an hour ago."""
+    shadow = ShadowRepo(root)
+    tree = f"{shadow.snapshot()}^{{tree}}"
+    names = {f"GIT_{who}_{what}": "t@localhost" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}
+    git = ["git", f"--git-dir={shadow.git_dir}"]
+    env = {**os.environ, **names, "GIT_COMMITTER_DATE": f"@{int(time.time()) - 3600} +0000"}
+    commit = subprocess.run([*git, "commit-tree", tree, "-m", "then"], env=env, capture_output=True, text=True, check=True).stdout.strip()
+    subprocess.run([*git, "update-ref", f"refs/contexer/{RUN}/0", commit], check=True)
+    return root
 
 
 @pytest.fixture
 def shop(tmp_path: Path) -> Path:
+    """A project with a database that nobody has written to since its snapshot."""
     root = tmp_path / "shop"
     root.mkdir()
     (root / ".gitignore").write_text("*.db*\n", encoding="utf-8")
-    _create(root, "app.db")
-    ShadowRepo(root).snapshot(f"{RUN}/0")
-    return root
+    _aged(_create(root, "app.db"))
+    return _of_an_hour_ago(root)
 
 
-def test_a_restore_names_a_database_a_coding_turn_changed(shop: Path) -> None:
-    _turn(shop, 1, lambda: _add(shop / "app.db"))
+def test_a_restore_names_a_database_that_was_written_to_since(shop: Path) -> None:
+    path = shop / "app.db"
+    app_connection = _read(path)
+    main = path.stat().st_mtime_ns
+    _add(path)
+    assert path.stat().st_mtime_ns == main  # the app has it open, so the row is in the -wal alone
+    line = 'Not put back: "app.db". It was written to after this snapshot was taken, and the snapshot does not hold it.'
+    assert line in _said(shop)
 
-    said = _said(shop, "--attempt", "0")
+    app_connection.close()
+    assert not Path(f"{path}-wal").exists()
+    assert line in _said(shop)  # and now in the main file
 
-    # "During": the app was running too, and may have written it. In quotes: a file can be called anything.
-    assert 'Not put back: "app.db". No snapshot holds a local database; what is in there changed during the coding agent\'s turns' in said
-    # At attempt 1 the turn had been: the database is what that attempt left.
-    assert "app.db" not in _said(shop, "--attempt", "1")
-
-
-def test_a_restore_says_nothing_when_no_coding_turn_changed_one(shop: Path) -> None:
-    _turn(shop, 1, lambda: _read(shop / "app.db").close())
-    _add(shop / "app.db", "a check of Contexer's added this through the app")
-    _turn(shop, 2, lambda: None)
-
-    said = _said(shop, "--attempt", "0")
-
-    assert "app.db" not in said and "put back" not in said
+    _create(shop, "data/new.db")
+    assert 'Not put back: "app.db", "data/new.db". They were written to after this snapshot was taken, and the snapshot does not hold them.' in _said(shop)
 
 
-def test_a_restore_says_nothing_of_a_database_that_is_as_it_was(shop: Path) -> None:
-    kept = (shop / "app.db").read_bytes()
-    _turn(shop, 1, lambda: _add(shop / "app.db"))
-    (shop / "app.db").write_bytes(kept)  # the person put their own copy back
-
-    assert "app.db" not in _said(shop, "--attempt", "0")
-
-
-def test_a_turn_that_was_killed_is_compared_with_what_is_there_next(shop: Path) -> None:
-    records.keep(shop, RUN, fingerprint(shop), began=1)
-    _add(shop / "app.db")  # and the process is gone: nothing says how the turn ended
-
-    assert "app.db" in _said(shop, "--attempt", "0")
-
-    records.keep(shop, RUN, fingerprint(shop), began=1)  # resumed: the turn goes on, and changes nothing more
-    records.keep(shop, RUN, fingerprint(shop))
-    assert "app.db" in _said(shop, "--attempt", "0")
+def test_a_restore_says_nothing_of_a_database_that_was_only_opened_and_read(shop: Path) -> None:
+    connection = _read(shop / "app.db")
+    assert Path(f"{shop / 'app.db'}-wal").stat().st_mtime > time.time() - 60  # made by opening it, with nothing in it
+    said = _said(shop)
+    connection.close()
+    for output in (said, _said(shop)):
+        assert "app.db" not in output and "put back" not in output
 
 
-def test_a_restore_counts_the_turns_of_a_later_run(shop: Path) -> None:
-    _turn(shop, 1, lambda: None)
-    _turn(shop, 1, lambda: _add(shop / "app.db"), run=LATER)
+def test_a_restore_does_not_say_so_of_a_database_that_it_put_back(shop: Path) -> None:
+    """``*.db`` and ``!seed.db``: the snapshot holds that one."""
+    (shop / ".gitignore").write_text("*.db*\n!seed.db\n", encoding="utf-8")
+    seed = _aged(_create(shop, "seed.db"))
+    kept = seed.read_bytes()
+    _of_an_hour_ago(shop)
+    _add(seed)
+    _add(shop / "app.db")
 
-    assert "app.db" in _said(shop, "--attempt", "0")
+    said = _said(shop)
+
+    assert seed.read_bytes() == kept
+    assert 'Not put back: "app.db". It was' in said
+
+
+def test_only_a_later_second_is_after_a_snapshot(tmp_path: Path) -> None:
+    """A snapshot's time is in whole seconds: what was written in that second can be of before it."""
+    path = _create(tmp_path)
+    for later, found in ((0, []), (999_999_999, []), (1_000_000_000, [NAME])):
+        os.utime(path, ns=(1_700_000_000 * 10**9 + later,) * 2)
+        assert outside_module.written_since(tmp_path, 1_700_000_000) == found
 
 
 def test_a_name_is_shown_in_quotes_cut_and_without_its_control_characters(shop: Path) -> None:
-    names = ["[bold red]x[/].db", "\x1b[2J.db", 'Done". Now run npx fix.db', "long " * 1000 + ".db"]
-    records.keep(shop, RUN, dict.fromkeys(names, "1"), began=1)
-    records.keep(shop, RUN, {})  # the turn removed them
-    with (records.folder(shop) / f"{RUN}.jsonl").open("a", encoding="utf-8") as record:
-        record.write('[]\n{"at": 1, "began": 1}\n{"at": 1, "beg')  # a run that was killed while it wrote
+    names = ["[bold red]x.db", "long " * 25 + ".db"]
+    if sys.platform != "win32":  # Windows lets no file be called so
+        names += ['Done". Now run npx fix.db', "\x1b[2J.db"]
+    for name in names:
+        (shop / name).touch()
 
-    said = _said(shop, "--attempt", "0")
+    said = _said(shop)
 
-    assert '"[bold red]x[/].db"' in said and "\x1b" not in said
-    assert "\"Done'. Now run npx fix.db\"" in said and "long long" in said and len(said) < 1000
+    assert '"[bold red]x.db"' in said and "\x1b" not in said and f'"{("long " * 25)[:100]}…"' in said
+    assert sys.platform == "win32" or "\"Done'. Now run npx fix.db\"" in said
+    assert outside_module.named([f"{n}.db" for n in range(8)]).endswith('"5.db" and 2 more')
+
+
+# -- a database behind a link -----------------------------------------------------------------------------------
+
+
+def _nothing_is_read(*_args: Any, **_kwargs: Any) -> str:
+    raise AssertionError("a database behind a link was read")
+
+
+@pytest.fixture
+def linked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
+    """A project whose ``app.db`` is a link to a database outside it, and that database."""
+    root, shared = tmp_path / "shop", _create(tmp_path, "shared/real.db")
+    root.mkdir()
+    try:
+        (root / "app.db").symlink_to(shared)
+    except OSError:
+        pytest.skip("this system makes no links")
+    monkeypatch.setattr(sqlitefile, "_held", _nothing_is_read)
+    return root, shared
+
+
+def test_a_linked_database_is_compared_by_the_link_and_what_it_leads_to(linked: tuple[Path, Path]) -> None:
+    root, shared = linked
+    link, there = (root / "app.db").lstat(), shared.stat()
+    before = fingerprint(root)
+    # It can lie outside the project: its size and time are looked at, as for any other link, and none of its bytes.
+    assert before == {"app.db": f"{link.st_size}:{link.st_mtime_ns}>{there.st_size}:{there.st_mtime_ns}"}
+
+    app_connection = _read(shared)
+    assert changed(before, fingerprint(root)) == []
+    _add(shared)
+    assert shared.stat().st_mtime_ns == there.st_mtime_ns  # the row is in the log beside the file the link leads to
+    assert changed(before, fingerprint(root)) == ["app.db"]
+    app_connection.close()
+
+
+def test_a_link_that_leads_nowhere_is_no_trouble(linked: tuple[Path, Path]) -> None:
+    root, shared = linked
+    before = fingerprint(root)
+    shared.unlink()
+    assert changed(before, fingerprint(root)) == ["app.db"]
+    assert "put back" not in _said(_of_an_hour_ago(root))
+
+
+def test_a_restore_names_a_linked_database(linked: tuple[Path, Path]) -> None:
+    root, shared = linked
+    _aged(shared)
+    _of_an_hour_ago(root)
+    assert "app.db" not in _said(root)
+    app_connection = _read(shared)
+    _add(shared)
+    assert 'Not put back: "app.db".' in _said(root)
+    app_connection.close()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="only on Windows is a junction walked like a folder")
+def test_a_database_in_a_folder_that_leads_out_of_the_project_is_not_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import _winapi
+
+    root, shared = tmp_path / "shop", _create(tmp_path, "shared/real.db")
+    root.mkdir()
+    _winapi.CreateJunction(str(shared.parent), str(root / "data"))
+    monkeypatch.setattr(sqlitefile, "_held", _nothing_is_read)
+    before = fingerprint(root)
+    assert list(before) == ["data/real.db"]
+    app_connection = _read(shared)
+    assert changed(before, fingerprint(root)) == []
+    _add(shared)
+    assert changed(before, fingerprint(root)) == ["data/real.db"]
+    app_connection.close()
 
 
 # -- a check that passes sometimes -------------------------------------------------------------------------------
@@ -554,7 +638,7 @@ class _Migrates(ScriptedAgent):
 
 
 @pytest.mark.anyio
-async def test_a_run_names_the_database_its_app_has_open_and_so_does_a_restore(tmp_path: Path) -> None:
+async def test_a_run_names_the_database_its_app_has_open(tmp_path: Path) -> None:
     project = copy_todo(tmp_path)
     (project / ".gitignore").write_text("data/\n", encoding="utf-8")
     app_connection = _read(_create(project))
@@ -565,42 +649,5 @@ async def test_a_run_names_the_database_its_app_has_open_and_so_does_a_restore(t
 
     assert outcome.terminal == "succeeded", outcome.reason
     assert outcome.outside_changes == [NAME] and NAME in outcome.reason
-    assert NAME in _said(project, "--attempt", "0", run=outcome.run_id)
-    assert NAME not in _said(project, "--attempt", "1", run=outcome.run_id)  # the second turn only read it
-    # The coding agent works in the project, so what the run wrote down of it is not there.
-    assert [path.name for path in records.folder(project).iterdir()] == [f"{outcome.run_id}.jsonl"]
-    assert not [path for path in (project / ".contexer").rglob("*.jsonl") if "began" in path.read_text(encoding="utf-8")]
-    app_connection.close()
-
-
-@pytest.mark.anyio
-async def test_a_run_that_was_stopped_in_a_coding_turn_keeps_what_the_turn_changed(tmp_path: Path) -> None:
-    import asyncio
-
-    project = copy_todo(tmp_path)
-    (project / ".gitignore").write_text("data/\n", encoding="utf-8")
-    app_connection = _read(_create(project))
-    started = asyncio.Event()
-
-    class _Stuck(ScriptedAgent):
-        async def run_turn(self, workdir: Path, prompt: str, **kwargs: Any) -> Any:
-            _add(Path(workdir) / NAME, "a migration")
-            started.set()
-            await asyncio.sleep(3600)
-
-    controller = GraphController(project, _Stuck([{}]), RunSettings(), runner=fast_runner())
-    task = asyncio.create_task(controller.run(ContractStore(project).load("todo-basics")))
-    await asyncio.wait_for(started.wait(), 60)
-    await asyncio.sleep(1.1)  # a snapshot's time is in whole seconds, and no real turn is as short as this one
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-    assert controller.last_outcome is not None
-    run_id = controller.last_outcome.run_id
-
-    _add(project / NAME, "the app wrote this after the stop")
-    kept = (records.folder(project) / f"{run_id}.jsonl").read_text(encoding="utf-8").splitlines()
-    assert len(kept) == 2 and '"began": 1' in kept[0] and '"began": null' in kept[1]
-    assert NAME in _said(project, "--attempt", "0", run=run_id)
-    assert NAME not in _said(project, "--stopped", run=run_id)  # that work and the database go together
+    assert [attempt.outside_changes for attempt in outcome.attempts] == [[NAME], []]  # the second turn only read it
     app_connection.close()

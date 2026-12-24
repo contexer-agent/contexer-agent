@@ -195,9 +195,13 @@ class ShadowRepo:
         except SnapshotError:
             return None
 
-    def taken_at(self, commit: str) -> float:
-        """When a snapshot was taken, in seconds since 1970."""
-        return float(self._git("show", "--no-patch", "--format=%ct", commit).strip())
+    def taken_at(self, commit: str) -> int:
+        """When a snapshot was taken, in whole seconds since 1970."""
+        return int(self._git("show", "--no-patch", "--format=%ct", commit).strip())
+
+    def paths(self, commit: str) -> set[str]:
+        """The files a snapshot holds."""
+        return set(self._git("ls-tree", "-r", "-z", "--name-only", commit).split("\0")) - {""}
 
     def changed_paths(self, a: str, b: str) -> list[str]:
         out = self._git("diff", "--no-ext-diff", "--no-textconv", "--name-only", "--no-renames", a, b)

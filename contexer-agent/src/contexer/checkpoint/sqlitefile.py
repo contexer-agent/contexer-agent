@@ -7,7 +7,8 @@ on closing. So size and time say "changed" of a database that was read, and noth
 What a log is worth is for SQLite to say: a checksum, a commit that was cut short, the journal of a writer that was
 killed. A database with a log beside it is therefore copied into a temporary folder, for this user alone and gone
 afterwards, where SQLite opens and closes the copy, which leaves everything that counts in its main file. The
-project's own files are only read. Where that cannot be done, size and time are what there is.
+project's own files are only read. Where that cannot be done, size and time are what there is, and of a database
+behind a link they are all that is looked at: it can lie outside the project.
 """
 
 from __future__ import annotations
@@ -54,6 +55,25 @@ def look(path: Path, left: list[int]) -> str:
     return f"{seen}{_HOLDS}{held}" if held else seen
 
 
+def look_behind(path: Path) -> str:
+    """``look`` for a database behind a link: sizes and times, of the link too. None of its bytes is read."""
+    seen = ""
+    with contextlib.suppress(OSError):  # it leads nowhere
+        seen = " ".join(f"{size}:{time}" for size, time in _files(path).values())
+    if not path.is_symlink():  # a folder on the way to it is the link
+        return seen
+    link = os.lstat(path)
+    return f"{link.st_size}:{link.st_mtime_ns}" + (f">{seen}" if seen else "")
+
+
+def written_at(path: Path) -> int:
+    """When a database or a log beside it was last written to, in nanoseconds since 1970; 0 when it is not there."""
+    try:
+        return max(time for _size, time in _files(path).values())
+    except OSError:
+        return 0
+
+
 def same(one: str | None, other: str | None) -> bool:
     """Whether two looks at one path found the same: by digest when both have one, else by size and time."""
     if one is None or other is None:
@@ -63,8 +83,9 @@ def same(one: str | None, other: str | None) -> bool:
 
 
 def _files(path: Path) -> dict[str, tuple[int, int]]:
-    """Size and time of the database and of each log beside it that is a file with something in it."""
+    """Size and time of the database, or of the file a link leads to, and of each log beside that with something in it."""
     found: dict[str, tuple[int, int]] = {}
+    path = Path(os.path.realpath(path)) if path.is_symlink() else path
     for beside in ("", "-wal", "-journal"):
         try:
             there = os.lstat(f"{path}{beside}")  # not a folder's listing: on Windows it lags behind an open file

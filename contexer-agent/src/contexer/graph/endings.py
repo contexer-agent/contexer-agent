@@ -11,8 +11,6 @@ import traceback
 from collections.abc import Callable
 from typing import Any
 
-from contexer.checkpoint import databases
-from contexer.checkpoint.outside import fingerprint
 from contexer.controller.models import Attempt, RunOutcome
 from contexer.controller.shared import write_run_evidence
 from contexer.crew.reviewer import CommandRun, ReviewNote
@@ -124,7 +122,6 @@ def _cut_short(ctx: RunContext, terminal: Any, reason: Callable[[str, str], str]
     scored = [a for a in attempts if a.outcome != "error" or a.result_dir]
     best = state.get("best")
     unfinished = ctx.shadow.snapshot(f"{ctx.run.run_id}/stopped", "stopped before the run ended")
-    databases.keep(ctx.project, ctx.run.run_id, fingerprint(ctx.project, packages=False))  # as a turn that was cut off left them
     target = left_by_a_stop(state)
     put_back = f"attempt {best}, the best one reached" if best is not None else "the project as it was"
     kept = ""

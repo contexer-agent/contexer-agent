@@ -12,8 +12,8 @@
   a running dev server was named nowhere. A run now compares what SQLite finds in the database. One that was only
   opened and read is not named any more either, when that made SQLite copy the `-wal` into it.
   **A run that said nothing before can now name a database, and its pull request then opens as a draft.**
-- **`contexer restore` says which local databases it did not put back (#373)**: those that changed during the coding
-  agent's turns since that snapshot. Runs made by an earlier version kept no record of it, and nothing is said of them.
+- **`contexer restore` says which local databases it did not put back (#373)**: those that were written to after that
+  snapshot was taken, by the coding agent, the app or a check.
 
 ## 0.11.0 — 2026-12-22
 
