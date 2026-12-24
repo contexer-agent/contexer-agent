@@ -55,9 +55,10 @@ WARMS = SPEAKS.replace(
     "HOME = int(", 'READY = time.monotonic() + (2 if (root / "warms.txt").exists() else 0)\nHOME = int('
 ).replace('HOME if self.path == "/" else 200', '503 if time.monotonic() < READY else HOME if self.path == "/" else 200')
 # Its list answers 500 while nothing is stored, until it is `fixed`; asking for `/adds` stores a row, outside the project.
+# While it is `crowded` it also shows that row wrongly, so it fails for another reason once the row is there.
 EMPTY = SPEAKS.replace(
     'body = SAID.get(self.path, b"home")',
-    'rows = root.parent / "rows"\n        if self.path == "/adds":\n            rows.touch()\n        body = SAID.get(self.path, b"home")',
+    'rows = root.parent / "rows"\n        if self.path == "/adds":\n            rows.touch()\n        body = SAID.get(self.path, b"home")\n        body = b"one row too many" if body == b"crowded" and rows.exists() else body',
 ).replace(
     'HOME if self.path == "/" else 200', '500 if self.path == "/greets" and not rows.exists() and body != b"fixed" else HOME if self.path == "/" else 200'
 )
@@ -80,9 +81,10 @@ class _Scripted(CheckRunner):
         asked.append(criterion_id)
         number = asked.count(criterion_id)
         type(self).before(f"{criterion_id}:{number}")
-        status = httpx.get(url.rstrip("/") + f"/{criterion_id}").status_code
+        page = httpx.get(url.rstrip("/") + f"/{criterion_id}")
+        status = page.status_code
         type(self).statuses.append(status)
-        answered = _judged(True, True) if status < 500 else _broke(f"HTTP {status}", *([f"GET /{criterion_id} {status}"] if self.notes_trouble else []))
+        answered = _broke(page.text) if "too many" in page.text else _judged(True, True) if status < 500 else _broke(f"HTTP {status}", *([f"GET /{criterion_id} {status}"] if self.notes_trouble else []))
         saw = copy.deepcopy(type(self).script.get(criterion_id, {}).get(number, answered))
         shot = Path(artifacts_dir) / f"{criterion_id}.jpg"
         shot.write_text(str(number), encoding="utf-8")  # every replay in one folder writes the same name
@@ -90,6 +92,7 @@ class _Scripted(CheckRunner):
 
     async def run(self, url: str, checks: Any, artifacts_dir: Any = None, storage_state: Any = None, before_each: Any = None, **_: Any) -> list[CheckResult]:
         results = []
+        Path(artifacts_dir).mkdir(parents=True, exist_ok=True)
         for cid, check in checks:
             assert await _put_data_back(before_each, check) is None
             result = await self._run_one(None, url, cid, check, artifacts_dir)
@@ -234,10 +237,11 @@ async def test_an_app_that_really_answers_500_goes_to_its_repair_after_one_resta
 
 
 @pytest.mark.anyio
-async def test_an_app_that_really_answers_500_pays_for_one_restart_and_one_replay_in_a_run(tmp_path: Path) -> None:
-    """The next attempt fails as the restarted app did: a second restart would say the same again."""
+@pytest.mark.parametrize("said", [BROKEN, BROKEN + " after {}.9 s", "GET /api/loans no answer after {}.0 s"], ids=["500", "slow 500", "no answer"])
+async def test_an_app_that_really_answers_500_pays_for_one_restart_and_one_replay_in_a_run(tmp_path: Path, said: str) -> None:
+    """The next attempt fails as the restarted app did, whatever the seconds: a second restart would say the same again."""
     project, contracts = _app(tmp_path)
-    always = {number: _broke("no loans", BROKEN) for number in range(1, 40)}
+    always = {number: _broke("no loans", said.format(number + 10)) for number in range(1, 40)}
     model = AgentScript(diagnoser=[NOT_IN_CODE, NOT_IN_CODE])
     ran = await _run(project, contracts, {"greets": always}, model=model)
 
@@ -246,9 +250,11 @@ async def test_an_app_that_really_answers_500_pays_for_one_restart_and_one_repla
 
 
 @pytest.mark.anyio
-async def test_another_failure_of_the_server_in_the_next_attempt_is_seen_again(tmp_path: Path) -> None:
+@pytest.mark.parametrize("words", ["an empty page", "no loans"])
+async def test_another_failure_of_the_server_in_the_next_attempt_is_seen_again(tmp_path: Path, words: str) -> None:
+    """Also when the page says the same: a real 500 in attempt 1 and a stall in attempt 2 are not one failure."""
     project, contracts = _app(tmp_path)
-    lost, other = _broke("no loans", BROKEN), _broke("an empty page", STALL)
+    lost, other = _broke("no loans", BROKEN), _broke(words, STALL)
     script = {"greets": {1: lost, 2: lost, 3: lost, 4: other, 5: other}}
     ran = await _run(project, contracts, script)
 
@@ -373,7 +379,7 @@ async def test_the_replay_after_a_restart_that_failed_restarts_first(tmp_path: P
 
     # Two starts that failed at once, then the one the Diagnoser's `not_in_code` asked for, on which the check was seen.
     assert ran.starts == BASE + ATTEMPT + 2 + 1 + ATTEMPT and ran.asked.count("greets") == 4
-    assert "the wrong greeting" in ran.prompts[1] and "an empty page" not in ran.prompts[1]
+    assert ran.prompts[1].index("the wrong greeting") < ran.prompts[1].index("an empty page")  # a 500 is quoted, whatever came after
 
 
 # -- a pass counts only on data that was put back ------------------------------------------------------------------------------
@@ -420,6 +426,37 @@ async def test_that_crash_goes_to_a_repair_with_its_500_and_its_log(tmp_path: Pa
         assert told in ran.prompts[1], told
     assert ran.asked.count("greets") == 4  # one replay in the attempt, whoever asked for it
     assert ran.starts == BASE + 2 * ATTEMPT + (1 if notes_trouble else 0)
+    # Attempt 2 passes, and the row of attempt 1 is still there: the run says that it does not know.
+    assert ran.outcome.terminal == "succeeded" and [c for c in ran.outcome.caveats if GREETS in c and "[app] reset" in c]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("notes_trouble", [True, False], ids=["the server's 500 is noted", "the Diagnoser finds no cause"])
+async def test_a_crash_that_gives_way_to_another_failure_is_still_told(tmp_path: Path, notes_trouble: bool) -> None:
+    """The page crashes while nothing is stored, and shows a stored row wrongly. Told of the row alone, the agent left the crash."""
+    project, contracts = _empty(tmp_path, extra="")
+    turns: list[dict[str, str | None]] = [{"greets.txt": "crowded"}, {"greets.txt": "fixed"}]
+    ran = await _run(project, contracts, {}, turns=turns, model=AgentScript(diagnoser=[NOT_IN_CODE, NOT_IN_CODE]), notes_trouble=notes_trouble)
+
+    assert ran.outcome.terminal == "succeeded" and len(ran.prompts) == 2
+    prompt = ran.prompts[1]
+    assert prompt.index("one row too many") < prompt.index("Its other replay failed differently") < prompt.index("HTTP 500")
+    assert "process 2 answered /greets" in prompt  # the log of the crash, from the process that is gone
+    assert f"{GREETS} fails otherwise on the data the other checks left, as shown above" in prompt
+    first = _check(_result(ran.outcome, 1), GREETS)
+    assert first.outcomes[0].actual == "one row too many" and "HTTP 500" in first.other_replay
+    assert [c for c in ran.outcome.caveats if GREETS in c and "[app] reset" in c]
+
+
+@pytest.mark.anyio
+async def test_a_failure_the_other_replay_ended_with_is_not_lost_when_the_check_still_fails(tmp_path: Path) -> None:
+    project, contracts = _app(tmp_path)
+    one, two = _broke("no loans", BROKEN), _broke("an empty page", BROKEN)
+    ran = await _run(project, contracts, {"greets": {1: one, 2: two, 3: two}})
+
+    assert f"{GREETS} still fails." in ran.prompts[1]
+    assert ran.prompts[1].index("an empty page") < ran.prompts[1].index("Its other replay failed differently") < ran.prompts[1].index("no loans")
+    assert ran.outcome.caveats == []  # with a reset nothing rests on what was left
 
 
 @pytest.mark.anyio
@@ -461,8 +498,9 @@ async def test_a_failure_that_got_further_stands_and_quotes_what_the_restarted_a
     assert kept.got_to == JUDGED and kept.outcomes[0].actual == "no loans" and "step 2" in kept.other_replay
     # The picture of the failure that stands is the one taken then: a replay after it writes in a folder of its own.
     shot = Path(kept.screenshot or "")
-    assert shot.parent.name == "attempt-1" and shot.read_text(encoding="utf-8") == "2"
-    assert (shot.parent / "replay-1" / "greets.jpg").read_text(encoding="utf-8") == "3"
+    attempt = shot.parents[2]
+    assert attempt.name == "attempt-1" and shot.read_text(encoding="utf-8") == "2"
+    assert (attempt / "replay-1" / shot.relative_to(attempt)).read_text(encoding="utf-8") == "3"
 
 
 @pytest.mark.anyio
@@ -500,7 +538,8 @@ async def test_a_check_that_fails_with_the_others_after_the_restart_is_judged_on
 
     kept = _check(_result(ran.outcome, 1), GREETS)
     assert kept.outcomes[0].actual == "two greetings" and not kept.flaky
-    assert "failed again with the other checks" in ran.prompts[1] and "an empty page" not in ran.prompts[1]
+    assert "failed again with the other checks" in ran.prompts[1]
+    assert f"got an empty page ({BROKEN}). Another passed when replayed alone" in kept.other_line() and kept.other_line() in ran.prompts[1]
 
 
 @pytest.mark.anyio
@@ -526,7 +565,7 @@ async def test_an_earlier_check_and_the_goals_share_one_restart_and_one_replay(t
     assert ran.outcome.terminal == "succeeded", ran.outcome.reason
     assert ran.starts == BASE + ATTEMPT + 1
     assert ran.asked.count("greets") == 4 and ran.asked.count("keeps") == 1 + 4  # the baseline; twice, alone, with the others
-    assert _result(ran.outcome, 1).decision.flaky == sorted([GREETS, KEEPS])
+    assert _result(ran.outcome, 1).decision.flaky == [GREETS, KEEPS]
     assert len([m for m in ran.said if "replayed alone" in m]) == 1
 
 
@@ -555,7 +594,8 @@ async def test_the_diagnosers_replay_replaces_the_evidence_and_does_not_restart_
 
     assert ran.asked.count("greets") == 4 and ran.starts == BASE + 2 * ATTEMPT  # the app was started for this attempt
     prompt = ran.prompts[1]
-    assert "the second reason" in prompt and "the first reason" not in prompt
+    # Every request was answered, so the first failure was no stall: it is quoted beside the one that stands.
+    assert prompt.index("the second reason") < prompt.index("Its other replay failed differently") < prompt.index("the first reason")
     # What was said of the first failure is gone with it: the failure that stands was read about on its own.
     assert "found no cause" not in prompt and "The text is wrong." in prompt
     assert "the second reason" in str(model.seen["diagnoser"][1][1].content)

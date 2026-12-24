@@ -157,6 +157,71 @@ async def test_the_same_failure_twice_is_said_once() -> None:
     assert result.failed_twice
 
 
+BOOM = "GET /api/loans 500"
+WAITS = "GET /api/loans not answered after 14 s, while the server answered others"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("first_boomed", [True, False])
+async def test_the_same_words_with_a_server_error_behind_one_of_them_say_the_error(first_boomed: bool) -> None:
+    """A page that shows nothing says "not found", whether its server answered 500 or had nothing to show."""
+    boomed, quiet = _judged(False, True, server_trouble=[STALL, BOOM]), _judged(False, True)
+    result = await _again(boomed, quiet) if first_boomed else await _again(quiet, boomed)
+
+    assert result.other_line() == f"Its other replay failed the same way, with {BOOM}"
+    assert (await _again(_judged(False, True, server_trouble=[STALL]), _judged(False, True))).other_replay == ""
+
+
+@pytest.mark.parametrize(
+    ("requests", "quoted"),
+    [
+        ([STALL], False),
+        ([LATE], False),
+        (["GET /api/a 502", "GET /api/b 504 after 9.0 s", "GET /api/c no answer after 14.0 s", "POST /api/d no answer"], False),
+        ([BOOM], True),
+        (["GET /api/loans 500 after 20.9 s"], True),  # slow, and an answer that says it broke
+        ([STALL, BOOM], True),
+        (["GET /api/loans failed (net::ERR_EMPTY_RESPONSE)"], True),  # the process went away: the code may have ended it
+        ([], True),  # every request was answered: what the page showed is the app's
+    ],
+)
+def test_a_failure_that_a_later_one_replaces_is_quoted_unless_it_was_only_a_stall(requests: list[str], quoted: bool) -> None:
+    """A page that crashed while nothing was stored fails otherwise once a row is there, and the crash is still in the code."""
+    now = _judged(False, actual="one row too many")
+    now.takes_over(_judged(False, actual="an empty page", server_trouble=requests))
+
+    assert now.failed_twice and ("an empty page" in now.other_line()) is quoted
+    assert now.other_replay == "" or all(said in now.other_line() for said in requests[:2])
+
+
+def test_a_stall_beside_a_request_that_failed_for_its_own_reason_is_not_only_a_stall() -> None:
+    now = _judged(False, actual="one row too many")
+    now.takes_over(_judged(False, actual="a blank page", server_trouble=[STALL], network_errors=["GET /api/expenses 503", "GET /app.js 404"]))
+
+    assert "a blank page" in now.other_line()
+
+
+def test_what_the_replaced_failure_had_quoted_itself_is_kept() -> None:
+    def held(first: list[str]) -> CheckResult:
+        was = _judged(False, actual="b", server_trouble=[STALL])
+        was.beside(_judged(False, actual="a", server_trouble=first))
+        return was
+
+    for later in ("b", "c"):  # it still fails, or for another reason
+        now = _judged(False, actual=later)
+        now.takes_over(held([BOOM]))
+        assert now.other_line() == f"Its other replay failed differently: expected expectation 1, got a ({BOOM})", later
+        now = _judged(False, actual=later)
+        now.takes_over(held([STALL]))
+        assert now.other_replay == "", later
+
+    was = _judged(False, actual="b", server_trouble=[BOOM])
+    was.beside(_judged(False, actual="a"))
+    now = _judged(False, actual="c")
+    now.takes_over(was)
+    assert "got b (GET /api/loans 500). Another failed differently: expected expectation 1, got a" in now.other_line()
+
+
 def test_a_flaky_pass_says_how_often_it_failed_when_that_is_known() -> None:
     result = _judged(True, True, flaky=True, first_failure="an empty page")
     assert "(flaky: the first replay failed, the second passed. First: an empty page)" in result.summary()
@@ -299,9 +364,20 @@ def test_a_failure_says_what_the_apps_server_did_and_what_was_sent_to_it() -> No
     assert signatures(run_result({CID: result})) == signatures(run_result({CID: _no_effect()}))
 
 
+def test_a_request_that_hangs_while_others_are_answered_is_told_and_counts_for_nothing() -> None:
+    result = _judged(False, True, unanswered=[WAITS])
+    prompt = repair_prompt(run_result({CID: result}).contracts[0].contract, run_result({CID: result}), repeated=[], reverted_from=None)
+    judged = CriterionResult(criterion_id=CID, description="d", passed=False, method="assertion", check_result=result, evidence=result.summary())
+
+    for told in (prompt, result.failure_report(), _seen(result), _criterion_row(CID, "d", [], judged)):
+        assert told.count(WAITS) == 1
+    assert not result.server_failed() and not result.server_trouble and result.reached() == _judged(False, True).reached()
+    assert signatures(run_result({CID: result})) == signatures(run_result({CID: _judged(False, True)}))
+
+
 def test_what_the_other_replay_saw_and_the_requests_are_masked() -> None:
     secret = "sk-or-v1-" + "a1b2c3d4" * 6
-    result = _judged(False, server_trouble=[f"GET /reset/{secret} 500"], writes=[f"POST /reset/{secret} 200"])
+    result = _judged(False, server_trouble=[f"GET /reset/{secret} 500"], unanswered=[f"GET /{secret} x"], writes=[f"POST /reset/{secret} 200"])
     result.other_replay = f"failed differently: {secret}"
 
     masked = result.masked(lambda text: text.replace(secret, "[hidden]"))
@@ -353,7 +429,9 @@ def test_a_request_with_no_answer_or_a_slow_one_is_noted_without_its_query() -> 
     clock.now += 7.0
     log.sent(_request("/api/just-now"))
 
-    assert log.trouble() == ["GET /api/expenses 503 after 20.9 s", "GET /api/never no answer after 7.0 s", "GET /api/boom 500", "GET /api/slow 200 after 8.2 s"]
+    # The one that says the code broke comes before the ones that waited, so that a reader who is shown two sees it.
+    assert log.trouble() == ["GET /api/boom 500", "GET /api/expenses 503 after 20.9 s", "GET /api/never no answer after 7.0 s", "GET /api/slow 200 after 8.2 s"]
+    assert log.unanswered() == []  # while it waited, the server answered nothing else
     assert log.writes() == []
 
 
@@ -374,6 +452,34 @@ def test_a_long_poll_is_not_a_server_that_stalls() -> None:
 
     log.failed(left, "net::ERR_ABORTED")  # the check went to another page
     assert log.trouble() == []
+    # Whether it waits on purpose is not known here, so it is said, once, for whoever reads why a check failed.
+    assert log.unanswered() == ["GET /api/updates not answered after 10 s, while the server answered others"]
+
+
+@pytest.mark.parametrize(("path", "kind"), [("/_next/static/chunks/a.js", "script"), ("/api/me", "fetch")])
+def test_a_request_that_hangs_is_not_lost_when_a_later_one_is_answered(path: str, kind: str) -> None:
+    """One script chunk that is answered after it was enough: then nobody learned why the check failed."""
+    log, clock = _log()
+    log.sent(_request("/api/loans?key=abc"))
+    clock.now += 0.3
+    _ask(log, clock, _request(path, kind=kind), 200)
+    clock.now += 1
+    assert log.unanswered() == []  # it may still be answered in time
+    clock.now += 12.6
+
+    assert log.unanswered() == [WAITS] and log.trouble() == []
+
+
+def test_the_requests_that_hang_are_said_once_each_and_only_a_few() -> None:
+    log, clock = _log()
+    for n in range(20):
+        log.sent(_request(f"/api/{n // 2}"))
+    log.sent(_request("/events", kind="eventsource"))
+    clock.now += 0.3
+    _ask(log, clock, _request("/a.js", kind="script"), 200)
+    clock.now += 9
+
+    assert len(log.unanswered()) == MAX_TROUBLE == len(set(log.unanswered())) and "/events" not in " ".join(log.unanswered())
 
 
 @pytest.mark.parametrize(

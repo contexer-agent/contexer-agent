@@ -259,7 +259,8 @@ def diagnoser_prompt() -> str:
 def _seen(result: CheckResult) -> str:
     """What the browser saw of one failure: the report, then the failed requests and console errors it leaves out."""
     lines = [result.failure_report()]
-    rest = result.request_lines()[len(result.server_trouble) :]  # the report says what the app's server did
+    said_there = [*result.server_trouble, *result.unanswered]  # the report says what the app's server did
+    rest = result.request_lines()[len(said_there) :]
     lines += [f"  failed request: {_capped(said, _MAX_SEEN_CHARS)}" for said in rest[:_MAX_SEEN_LINES]]
     lines += [f"  console error: {_capped(said, _MAX_SEEN_CHARS)}" for said in result.console_errors[:_MAX_SEEN_LINES]]
     return "\n".join(lines)

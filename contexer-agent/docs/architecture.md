@@ -462,9 +462,12 @@ before and after at 120 characters each.
   `CheckResult.writes` holds every request that is no `GET`, `HEAD` or `OPTIONS` with how it ended.
   Each is method, path (masked, then cut at 120 characters) and status, never the query or a body, at
   most five of each. An event stream, a socket, an image and a slow page load are not trouble, and
-  neither is a request that waits while the same server answers one sent after it in time: that is a
-  long poll (`_others_answered`). They are kept for a check that passed too, fail nothing, and are not
-  in `signatures()`.
+  neither is a request that waits while the same server answers one sent after it in time
+  (`_others_answered`): that is a long poll, or a route that hangs, and which one is not known. It is
+  said apart, in `CheckResult.unanswered`, and nothing is decided by it: it is not in `server_failed()`
+  or `reached()` and brings no replay. What says that something broke comes first in `server_trouble`,
+  then the stalls (`stalled`: no answer, 502, 503, 504), then the slow answers. All are kept for a
+  check that passed too, fail nothing, and are not in `signatures()`.
 - The app's own rate limit (`observer/network.py: watch_rate_limits`): a 429
   from the app's own server is noted under every `network_errors` mode, as
   the request without its query and the largest `Retry-After`
@@ -552,7 +555,8 @@ before and after at 120 characters each.
   the later one, as before. Both failed, so nothing seen is hidden, and "could not run" never stands
   over an expectation that failed. A replay the app limited is
   never compared: it stands for nothing. `CheckResult.beside()` quotes the other one in `other_replay`
-  when it failed on something else, and `other_line()` says it in `summary()`, `failure_report()`, the
+  when it failed on something else, or with the same words and a request that broke ("failed the same
+  way, with GET /api/loans 500"), and `other_line()` says it in `summary()`, `failure_report()`, the
   repair prompt, the fix prompt, `report.html` and the draft preview. Signatures come from the result
   alone, so the same two failures in the other order are the same failure to Triage.
 - A replay the app signs out (#290, `verification/runner.py:
@@ -2947,9 +2951,14 @@ flowchart LR
   the place of the old evidence in the attempt's result, its rows and what sums them up
   (`verifier.py: put_verdicts`). So the score, the signatures, Triage, the Diagnoser, the
   prompt and `result.json` hold that, with the server log from after the restart.
-  `_later_failure` keeps the old failure only when it got further, and a replay the app
-  limited replaces nothing. A check that passes alone is not passed yet. Every check is
-  replayed in order, for an earlier check always and for one of the goal when nothing else
+  `_later_failure` keeps the old failure as the result only when it got further, and a
+  replay the app limited replaces nothing. A failure that is replaced is quoted beside the
+  new one with what it had quoted itself (`CheckResult.takes_over`), and the log it has its
+  trace in is kept: a list page answered 500 while nothing was stored and showed one row too
+  many afterwards, the coding agent was told only of the row, and the run succeeded with the
+  crash in the code. Only a failure that was nothing but a stall (`only_stalled`) is dropped
+  with its log, which is what #353 is about. A check that passes alone is not passed yet.
+  Every check is replayed in order, for an earlier check always and for one of the goal when nothing else
   fails (a turn is due anyway otherwise); only one that passes there too counts, as flaky,
   and says "failed twice, then passed after a restart of the app". Another check that fails
   in that replay is a failure of the attempt.
@@ -2959,8 +2968,11 @@ flowchart LR
   alone and with the others, and the crash is in the code. Without the reset such a check
   stays failed, says "passed when replayed on the data the other checks left", and goes to a
   repair with its 500 and its log.
-  State `replayed` holds the checks this attempt replayed, the sentence for the prompt, and
-  the signatures of the failures that such a replay ended with. A check is replayed once in
+  State `replayed` holds the checks this attempt replayed, the sentence for the prompt, the
+  failures that such a replay ended with (`_failure_keys`: the signature with the requests
+  and statuses in `server_trouble`, without the seconds, because a page says the same after
+  a real 500 and after a stall), and the checks whose failure went away on data nobody put
+  back, which a run that succeeds names in a caveat. A check is replayed once in
   an attempt, and not at all when it fails as it did on the replay in the attempt before: an
   app that really answers 500 pays for one restart and one replay in a run. Each replay
   writes in a folder of its own, `attempt-N/replay-K/`, so the screenshot of a failure that

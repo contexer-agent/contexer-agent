@@ -912,6 +912,7 @@ class CheckRunner:
                 got_to=got_to,
                 server_trouble=asked.trouble(),
                 writes=asked.writes(),
+                unanswered=asked.unanswered(),
                 duration_seconds=time.monotonic() - started,
             ).redacted(secret_values).masked(self.masker())
 

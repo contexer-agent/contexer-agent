@@ -206,7 +206,7 @@ async def test_only_a_server_contexer_started_is_restarted_and_a_failed_restart_
     monkeypatch.setattr(replays, "_put_rows", lambda *_: None)
     monkeypatch.setattr(replays, "_failing_now", lambda *_: {})
     row = CriterionResult(criterion_id=COMPLETE_ID, description="d", passed=False, method="assertion", check_result=_refuted(COMPLETE_ID))
-    result, so_far = run_result({COMPLETE_ID: _refuted(COMPLETE_ID)}), {"n": 1, "said": "", "checks": [], "again": []}
+    result, so_far = run_result({COMPLETE_ID: _refuted(COMPLETE_ID)}), {"n": 1, "said": "", "checks": [], "again": [], "left": []}
 
     approved = contract(copy_todo(tmp_path))
 

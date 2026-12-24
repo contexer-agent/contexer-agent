@@ -200,7 +200,7 @@ async def test_the_dev_server_is_restarted_only_when_its_log_shows_a_server_erro
     lost = CheckResult(criterion_id=DELETE_ID, passed=False, outcomes=[ExpectationOutcome(description="gone", passed=False, actual="still there")])
     row = CriterionResult(criterion_id=DELETE_ID, description="d", passed=False, method="assertion", check_result=lost)
     monkeypatch.setattr(replays, "_failing_now", lambda *_: {DELETE: row})
-    monkeypatch.setattr(replays, "signatures", lambda _result: set())
+    monkeypatch.setattr(replays, "_failure_keys", lambda _result: set())
     ctx: Any = SimpleNamespace(contract=SimpleNamespace(id=NEW), run=SimpleNamespace(server_log=log))
 
     for line in ("", "GET /api/tasks 200 in 4ms\n", "TypeError: fetch failed\n    at miniflare\n"):

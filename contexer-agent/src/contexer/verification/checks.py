@@ -22,7 +22,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
-from contexer.observer.network import answered_late
+from contexer.observer.network import answered_late, stalled
 from contexer.verification.uploads import upload_value
 
 # Roles accepted by Playwright's ``get_by_role``.
@@ -820,11 +820,16 @@ class CheckResult(BaseModel):
     # that passed too. Evidence only: neither fails a check, and neither is in what two attempts are compared by.
     server_trouble: list[str] = Field(default_factory=list)
     writes: list[str] = Field(default_factory=list)
+    # The requests that got no answer while the server answered others, as "GET /api/loans not answered after 14 s,
+    # while the server answered others": a long poll, or why the check failed. Told, and nothing is decided by it.
+    unanswered: list[str] = Field(default_factory=list)
     # A failed check only: what another replay of it on the same files ended with, when that was something else,
     # as "failed differently: ...". `reached` says which of the two is the result (#353). `failed_twice`: a second
-    # replay was made and failed too, for the same reason or for another.
+    # replay was made and failed too, for the same reason or for another. `other_stalled`: all that other replay
+    # had to show was a server that stalled.
     other_replay: str = ""
     failed_twice: bool = False
+    other_stalled: bool = False
 
     def server_failed(self) -> bool:
         """Whether the app's server answered 5xx, gave no answer or was gone; an answer that only came late is none of these."""
@@ -845,25 +850,59 @@ class CheckResult(BaseModel):
         failed = tuple((o.description, o.actual) for o in self.outcomes if not o.passed)
         return self.failed_step or "", failed, self.page_errors[0] if self.page_errors else ""
 
+    def only_stalled(self) -> bool:
+        """Whether the app's server was late, silent or not up while this ran, and no request says that anything broke."""
+        lines = self.request_lines()
+        return bool(lines) and all(stalled(line) for line in lines)
+
+    def quote(self, said: str) -> None:
+        """Say what another replay came to (``other_replay``), after what is quoted already."""
+        if said not in self.other_replay:
+            self.other_replay = f"{self.other_replay}. Another {said}" if self.other_replay else said
+
     def beside(self, other: CheckResult) -> None:
-        """Quote ``other``, another replay of this check that failed too, when it failed for another reason."""
+        """Quote ``other``, another replay of this check that failed too, when it failed for another reason.
+
+        The same words can have another reason: "not found" is what a page shows after a 500, and with nothing to show.
+        """
         if self.passed or other.passed or other.limited:
             return
         self.failed_twice = True
         if other.failed_on() == self.failed_on():
+            mine = self.request_lines()
+            broke = [line for line in other.server_trouble if not stalled(line) and line not in mine]
+            if broke:
+                self.other_stalled = False
+                self.quote(f"failed the same way, with {', '.join(broke[:2])}")
             return
         said = " ".join((f"{other._what_happened()}; {other.near}" if other.near else other._what_happened()).split())
         said = said if len(said) <= _MAX_OTHER_CHARS else said[:_MAX_OTHER_CHARS].rstrip() + "..."
-        self.other_replay = f"failed differently: {said}" + (f" ({', '.join(other.server_trouble[:2])})" if other.server_trouble else "")
+        requests = [*other.server_trouble, *other.unanswered][:2]
+        self.other_stalled = other.only_stalled() and (self.other_stalled or not self.other_replay)
+        self.quote(f"failed differently: {said}" + (f" ({', '.join(requests)})" if requests else ""))
+
+    def takes_over(self, was: CheckResult) -> None:
+        """Be the result in place of ``was``, an earlier failure of this check on the same files, and quote it.
+
+        A page that crashes while nothing is stored fails otherwise once a row is there, and the crash is still in the
+        code. What was only a stall is left out: it says nothing of the code, and a coding agent that is told of it
+        repairs the stall (#353). The same goes for what ``was`` quoted itself.
+        """
+        held = "" if was.other_stalled else was.other_replay
+        self.failed_twice = True
+        if not was.only_stalled():
+            self.beside(was)
+        if held:
+            self.quote(held)
 
     def other_line(self) -> str:
         """For a failure whose other replay ended differently, one line that says how; '' for any other check."""
         return f"Its other replay {self.other_replay}" if self.other_replay and not self.passed else ""
 
     def request_lines(self) -> list[str]:
-        """The requests behind a failure, each said once: what the server did, then the others that count as errors."""
+        """The requests behind a failure, each said once: what the server did, what it left open, the others that count as errors."""
         rest = [e for e in self.network_errors if not any(t == e or t.startswith(f"{e} ") for t in self.server_trouble)]
-        return [*self.server_trouble, *rest]
+        return [*self.server_trouble, *self.unanswered, *rest]
 
     @property
     def limited(self) -> bool:
@@ -1022,6 +1061,7 @@ class CheckResult(BaseModel):
                 "second_replay_stopped": mask(self.second_replay_stopped),
                 "server_trouble": [mask(r) for r in self.server_trouble],
                 "writes": [mask(w) for w in self.writes],
+                "unanswered": [mask(r) for r in self.unanswered],
                 "other_replay": mask(self.other_replay),
                 "near": mask(self.near),
                 "outcomes": [
@@ -1049,7 +1089,8 @@ class CheckResult(BaseModel):
         if self.other_line():
             lines.append(f"  {self.other_line()}")
         shown = [o.actual for o in self.outcomes if not o.passed]  # `no_errors` names the requests it counted itself
-        lines.extend(f"  request: {said}" for said in self.server_trouble[:3] if not any(said in actual for actual in shown))
+        asked = [*self.server_trouble[:3], *self.unanswered[:2]]
+        lines.extend(f"  request: {said}" for said in asked if not any(said in actual for actual in shown))
         if self.writes:
             lines.append(f"  sent to the app: {', '.join(self.writes)}")
         for err in self.page_errors[:3]:

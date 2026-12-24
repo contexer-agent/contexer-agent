@@ -236,9 +236,9 @@ class RequestLog:
 
     ``slow_after`` is how long a click waits: an answer that took longer came too late for one. ``unanswered_after``
     is how long an expectation waits: a request with no answer for that long held up what the check looked for.
-    Both in seconds. A request that waits while the server answers others is none of these: that is a long poll, not
-    a server that stalls (``_others_answered``). Only the method, the path and the status are said, never the query
-    or a body. ``mask`` is given the whole path.
+    Both in seconds. A request that waits while the server answers others is none of these: that is a long poll, or a
+    route that hangs, and not a server that stalls (``_others_answered``); ``unanswered`` says it apart. Only the
+    method, the path and the status are said, never the query or a body. ``mask`` is given the whole path.
     """
 
     def __init__(
@@ -317,20 +317,41 @@ class RequestLog:
             return False, took, f"{self._said(entry)} no answer"
         if entry.failure.startswith(_SERVER_GONE):
             return (False, took, f"{self._said(entry)} failed ({entry.failure})") if self.mode != "off" else None
-        if entry.failure and not entry.failure.startswith(_CANCELLED):
-            return None
-        if not waited_for or took < self.unanswered_after or self._others_answered(entry, now):
+        if not self._held_up(entry, took) or self._others_answered(entry, now):
             return None
         return False, took, f"{self._said(entry)} no answer after {took:.1f} s"
 
+    def _held_up(self, entry: _Sent, took: float) -> bool:
+        """Whether ``entry`` got no answer for as long as an expectation waits, and the page was waiting for one."""
+        ended = bool(entry.failure) and not entry.failure.startswith(_CANCELLED)
+        return entry.timed and entry.status is None and not ended and entry.kind in _WAITED_FOR and took >= self.unanswered_after
+
     def trouble(self) -> list[str]:
-        """What the app's server failed to answer, or answered too late: failures before slow answers, longest wait first."""
+        """What the app's server failed to answer, or answered too late.
+
+        What says that something broke first, then the stalls (``stalled``), then the slow answers; the longest wait
+        first in each. A reader is shown the first few.
+        """
         now = self.clock()
         found = [(entry, said) for entry in self._all() if (said := self._trouble_with(entry, now)) is not None]
         lines: dict[tuple[str, int | None, str], str] = {}  # a poller that keeps failing is said once, with its longest wait
-        for entry, (_worked, _took, line) in sorted(found, key=lambda pair: (pair[1][0], -pair[1][1])):
+        for entry, (_worked, _took, line) in sorted(found, key=lambda pair: (pair[1][0], stalled(pair[1][2]), -pair[1][1])):
             lines.setdefault((entry.said, entry.status, entry.failure), line)
         return list(lines.values())[:MAX_TROUBLE]
+
+    def unanswered(self) -> list[str]:
+        """The requests that got no answer while the server answered others: a long poll, or a route that hangs.
+
+        Which of the two is not known here, so it is no trouble of the server and nothing is decided by it. It is said
+        because it may be why a check failed: one script answered after it was enough for nobody to learn of it.
+        """
+        now = self.clock()
+        waited: dict[str, float] = {}
+        for entry in self._all():
+            took = entry.seconds if entry.seconds is not None else now - entry.at
+            if self._held_up(entry, took) and self._others_answered(entry, now):
+                waited[self._said(entry)] = max(took, waited.get(self._said(entry), 0.0))
+        return [f"{said} not answered after {took:.0f} s, while the server answered others" for said, took in waited.items()][:MAX_TROUBLE]
 
     def writes(self) -> list[str]:
         """What the check sent the app to change something, and what was answered: the last ones, in order."""
@@ -358,6 +379,19 @@ def answered_late(trouble: str) -> bool:
     It is not down: started again it would be cold again, and as late.
     """
     return re.search(r" [1-4]\d\d after [\d.]+ s$", trouble) is not None
+
+
+_STALLED = re.compile(r" (?:no answer|50[234])(?: after [\d.]+ s)?$")
+
+
+def stalled(trouble: str) -> bool:
+    """True for a line that says the server was late, gave no answer or was not up (502, 503, 504), and not that code broke."""
+    return answered_late(trouble) or _STALLED.search(trouble) is not None
+
+
+def without_seconds(trouble: str) -> str:
+    """``GET /api/expenses 503`` for ``GET /api/expenses 503 after 20.9 s``: what stays the same when it happens again."""
+    return re.sub(r" after [\d.]+ s$", "", trouble)
 
 
 def watch_answers(page: Page, log: RequestLog) -> None:

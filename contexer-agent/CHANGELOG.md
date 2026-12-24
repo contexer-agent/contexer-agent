@@ -55,13 +55,17 @@
   - What a check shows after such a replay replaces what it showed before: in the attempt's result, its score, what
     Triage and the Diagnoser read, and the prompt. Before, the prompt held the old evidence and said the check "still
     fails". The `reason`, `failures` and `passed` that `result.json` holds for a contract follow the verdicts too.
+  - A failure that is replaced is still quoted, with its request and its log, unless it was only a stall. A page that
+    crashes while nothing is stored can fail in another way once a row is there, and the crash is still in the code.
+  - A run that succeeds names a check whose failure went away on data that nobody put back: its pass may rest on it.
   - When the Diagnoser finds no cause in the code, the app is restarted for its replay only if it is older than the
     attempt. When a check then fails for another reason, Triage and the Diagnoser read that one.
   - After a restart that failed, nothing is replayed on the app that did not come back.
   - A check result has three new fields. `server_trouble` lists requests to the app that failed, were never answered or
     were answered too late for a click, with the seconds; `writes` lists what the check sent and the status; and
     `other_replay` says how the other replay ended. They fail nothing by themselves and hold no query and no body. A
-    long poll is not listed as a server that stalled.
+    request that hangs while the server answers others, as a long poll does, is not a server that stalled: it is told
+    apart, in `unanswered`.
 
 ## 0.11.0 — 2026-12-22
 

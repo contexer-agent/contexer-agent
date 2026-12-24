@@ -37,6 +37,7 @@ from contexer.graph.facts import (
     retry_after,
 )
 from contexer.graph.state import LoopState
+from contexer.observer.network import without_seconds
 from contexer.verification.checks import DEV_SERVER_TIMEOUT_SCALE, RATE_LIMIT_WAIT
 from contexer.verification.models import CriterionResult, VerificationResult
 from contexer.verification.runner import CheckRunner
@@ -194,6 +195,7 @@ async def _replay_only(ctx: RunContext, n: int, labels: set[str]) -> dict[str, C
 
 # What one of them came to, in the words the run's log and the coding agent are told.
 _SAME, _OTHER = "still fails", "fails, as shown above"
+_OTHERWISE = "fails otherwise on the data the other checks left, as shown above"  # and the failure before it is quoted
 _PASSED = "passed, alone and with every check again"
 _MIXED = "passed alone and failed again with the other checks"
 _ALONE = "passed when replayed alone"  # and not proven with the others: another check fails, or the app stopped it
@@ -229,15 +231,22 @@ def _data_put_back(ctx: RunContext, label: str) -> bool:
 def _later_failure(was: CriterionResult, now: CriterionResult) -> CriterionResult:
     """Which of two failures of one check stands, when ``now`` was seen later: ``now``, as the app has moved on since.
 
-    ``was`` stands, with ``now`` quoted beside it, only when it got further (``CheckResult.reached``, without the
-    count of expectations): a replay that ended at an earlier step, or on a failing server, says less than ``was``.
+    ``was`` stands only when it got further (``CheckResult.reached``, without the count of expectations): a replay that
+    ended at an earlier step, or on a failing server, says less than ``was``. The other one is quoted beside it: seen in
+    a review, a list page answered 500 while nothing was stored and showed one row too many afterwards, the coding agent
+    was told only of the row, and the run succeeded with the crash in the code. What was only a stall of the server is
+    not quoted when it is replaced (``CheckResult.takes_over``).
     """
     before, after = was.check_result, now.check_result
-    if before is None or after is None or before.reached()[:3] <= after.reached()[:3]:
+    if before is None or after is None:
         return now
-    before.beside(after)
-    was.evidence = before.summary()
-    return was
+    if before.reached()[:3] > after.reached()[:3]:
+        before.beside(after)
+        was.evidence = before.summary()
+        return was
+    after.takes_over(before)
+    now.evidence = after.summary()
+    return now
 
 
 def _said(came: dict[str, str]) -> str:
@@ -251,8 +260,7 @@ def _said(came: dict[str, str]) -> str:
 def _say_beside(r: CriterionResult, other: str) -> None:
     """Say on a check that failed what another replay of it came to: ``passed when ...``."""
     if r.check_result is not None:
-        so_far = r.check_result.other_replay
-        r.check_result.other_replay = f"{so_far}. Another {other}" if so_far else other
+        r.check_result.quote(other)
         r.evidence = r.check_result.summary()
 
 
@@ -264,18 +272,32 @@ def _log_of_the_replay(ctx: RunContext, state: LoopState, result: RunResult, sin
     """Give ``result`` the server log from byte ``since`` on, when every failure left in it is one of ``seen_then``.
 
     The log goes to the coding agent beside the failures: lines of a server that is gone would explain what was replaced.
+    A failure that is still quoted is not among ``seen_then``: the trace of its crash is only in the log there was.
     """
     failing = set(_failing_now(ctx, state, result))
     if failing and failing <= set(seen_then) and ctx.run.server_log.exists():
         result.server_log_tail = "\n".join(_log_since(ctx.run.server_log, since).splitlines()[-_REPLAY_LOG_LINES:])
 
 
+def _failure_keys(result: RunResult) -> set[str]:
+    """Every failure of ``result`` as a later attempt knows it again: its signature, and what the app's server did.
+
+    The page says the same after a real 500 in one attempt and in the next while the server stalls. The seconds are
+    left out: they are never the same twice. ``sig_label`` gives the check of a key as it does of a signature.
+    """
+    rows, keys = _verdicts(result), set()
+    for sig in signatures(result):
+        seen = rows[sig_label(sig)].check_result
+        keys.add(" ".join([sig, *sorted({without_seconds(line) for line in seen.server_trouble})]) if seen else sig)
+    return keys
+
+
 def _replays_so_far(state: LoopState, result: RunResult) -> dict[str, Any]:
     """The state's ``replayed`` for this attempt: what was replayed in it, and which failures a replay showed already."""
     held = state.get("replayed") or {}
     mine = held.get("n") == state["n"]
-    again = sorted(signatures(result) & set(held.get("again", [])))
-    return {"n": state["n"], "said": held["said"] if mine else "", "checks": held["checks"] if mine else [], "again": again}
+    again = sorted(_failure_keys(result) & set(held.get("again", [])))
+    return {"n": state["n"], "said": held["said"] if mine else "", "checks": held["checks"] if mine else [], "again": again, "left": held.get("left", [])}
 
 
 def _to_replay(ctx: RunContext, state: LoopState, result: RunResult, so_far: dict[str, Any]) -> dict[str, CriterionResult]:
@@ -284,7 +306,7 @@ def _to_replay(ctx: RunContext, state: LoopState, result: RunResult, so_far: dic
     Not one this attempt replayed already, and not one that fails as it did on the replay of an attempt before: an app
     that really answers 500 pays for one restart and one replay, and not for one in every attempt.
     """
-    known = {*so_far["checks"], *(sig_label(sig) for sig in so_far["again"])}
+    known = {*so_far["checks"], *(sig_label(key) for key in so_far["again"])}
     return {label: r for label, r in _failing_now(ctx, state, result).items() if label not in known}
 
 
@@ -366,7 +388,9 @@ async def _replay_failing(
             came[label] = _ALONE if _data_put_back(ctx, label) else _LEFT
         else:
             same = was.check_result is not None and now.check_result is not None and was.check_result.failed_on() == now.check_result.failed_on()
-            came[label], rows[label] = _SAME if same else _OTHER, _later_failure(was, now)
+            rows[label] = stands = _later_failure(was, now)
+            gone = stands is now and now.check_result is not None and bool(now.check_result.other_replay)  # and quoted there
+            came[label] = _SAME if same else _OTHERWISE if gone and not _data_put_back(ctx, label) else _OTHER
     alone = {label for label, how in came.items() if how == _ALONE}
     if any(not label.startswith(f"{_contract(ctx).id}/") for label in alone) or (alone and alone == set(_failing_now(ctx, state, result))):
         # Every check, in order, as the attempt ran them (the ones carried from the baseline left out): what proves it.
@@ -384,7 +408,7 @@ async def _replay_failing(
             elif label in passed_before and now.verdict != "verified" and not now.limited:
                 came[label], rows[label] = _BROKE, now
 
-    seen_then = {label for label, r in rows.items() if r is not failed.get(label)}
+    seen_then = {label for label, r in rows.items() if r is not failed.get(label) and not (r.check_result and r.check_result.other_replay)}
     for label, how in came.items():
         beside = {_LEFT: _LEFT, _ALONE: _ALONE, _MIXED: _ALONE, _BROKE: f"passed in attempt {n}, on the same files"}.get(how)
         if beside:
@@ -393,21 +417,23 @@ async def _replay_failing(
     _log_of_the_replay(ctx, state, result, since, seen_then)
 
     passed = sorted(label for label, how in came.items() if how == _PASSED)
-    here = _said({label: "fails now for another reason" if how == _OTHER else how for label, how in came.items()})
+    here = {_OTHER: "fails now for another reason", _OTHERWISE: "fails now for another reason, on the data the other checks left"}
+    now_said = _said({label: here.get(how, how) for label, how in came.items()})
     ctx.event(
         "strategy",
-        f"{why}, so {count} {'was' if len(failed) == 1 else 'were'} replayed alone{after}: {here}."
+        f"{why}, so {count} {'was' if len(failed) == 1 else 'were'} replayed alone{after}: {now_said}."
         + (f" No coding turn is spent on {', '.join(passed)}: flaky." if passed else "")
         + (_NOT_COUNTED if _LEFT in came.values() else ""),
     )
     told = f"Contexer {'restarted the app and replayed' if restart else 'replayed'} {count} once: {_said(came)}."
     # One that passed on the data that was left would only do so again: the same failure in the next attempt is known.
-    known = {label for label, how in came.items() if how in (_SAME, _OTHER, _MIXED, _BROKE, _LEFT)}
+    known = {label for label, how in came.items() if how in (_SAME, _OTHER, _OTHERWISE, _MIXED, _BROKE, _LEFT)}
     return {
         "n": n,
         "said": f"{so_far['said']} {told}".strip(),
         "checks": sorted({*so_far["checks"], *came}),
-        "again": sorted({*so_far["again"], *(sig for sig in signatures(result) if sig_label(sig) in known)}),
+        "again": sorted({*so_far["again"], *(key for key in _failure_keys(result) if sig_label(key) in known)}),
+        "left": sorted({*so_far["left"], *(label for label, how in came.items() if how in (_LEFT, _OTHERWISE))}),
     }
 
 
