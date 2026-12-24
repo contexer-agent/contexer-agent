@@ -76,8 +76,8 @@ _NO_REQUEST = "<no request was made>"
 # A selector that matches nothing: what a target is looked for in when the element it is `within` is not one element.
 _NOWHERE = "contexer-no-such-element"
 _VISIBILITY_SCAN_LIMIT = 20
-# What a step is `within` may be there twice for a moment while the page is drawn anew, the old one beside the new
-# (#372). The step is refused when it has been several for this part of the step's time, and one that is alone again
+# What a step is `within` may be there twice for a moment, as under a dialog or beside a message that names it (#372).
+# The step is refused when it has been several for this part of the step's time, and one that is alone again
 # is acted in after it has been alone for this many seconds.
 _SEVERAL_PART = 1 / 3
 _ALONE_SECONDS = 0.3
@@ -1577,12 +1577,15 @@ async def _as_read(page: Page, loc: Locator) -> Locator:
 _SAYS = """const one = (text) => (text || "").replace(/\\s+/g, " ").trim();
   const says = (el) => one(["aria-label", "aria-labelledby", "title"].map((key) => el.getAttribute(key)).join(" ") + " " + el.textContent);"""
 _SAYS_JS = f"(el) => {{ {_SAYS} return says(el); }}"
-# What each element of ``found`` says that only holds the name, while one in sight is called just that: one of ``called``,
-# or one that has the name as a text of its own beside a button or a price, in one piece or in several (#313).
+# What each element says that must not be taken when it is the one left, with a number: 0 for one that only holds the name
+# while one in sight is called just that, else how many rows of its list the name fitted. Called just that is one of
+# ``called``, or one that has the name as a text of its own beside a button or a price, in one piece or in several (#313).
+# Rows of one list have the same parent, or are in list items or table rows that have. A dialog or a message is no row.
 _OTHERS_JS = f"""(found, [called, name]) => {{
   {_SAYS}
   const bare = (text) => text.replace(/\\s+/g, "").toLowerCase();
   const just = (el) => {{
+    if (!name) return false;
     const texts = [], walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
     while (walk.nextNode()) texts.push(bare(walk.currentNode.data));
     return texts.some((_, i) => {{
@@ -1591,11 +1594,21 @@ _OTHERS_JS = f"""(found, [called, name]) => {{
       return run === bare(name);
     }});
   }};
-  const inSight = (el) => el.checkVisibility({{ visibilityProperty: true }}) || getComputedStyle(el).display === "contents";
-  const named = found.filter((el) => called.includes(el) || just(el));
-  if (!called.every((el) => el.isConnected) || !named.some(inSight)) return [];
-  const own = named.map(says);
-  return found.filter((el) => !named.includes(el)).map(says).filter((said) => !own.includes(said));
+  const inSight = (el) => {{  // as the driver has it for `_within`: with a box that has a size, or none of its own
+    const box = el.getBoundingClientRect();
+    return el.checkVisibility({{ visibilityProperty: true }}) && box.width * box.height > 0 || getComputedStyle(el).display === "contents";
+  }};
+  if (!called.every((el) => el.isConnected)) return [];
+  const named = found.filter((el) => called.includes(el) || just(el)), own = named.map(says);
+  const seen = (called.some(inSight) ? called : found).filter(inSight);
+  const so = seen.filter((el) => named.includes(el));
+  const longer = so.length ? found.filter((el) => !named.includes(el)).map(says).filter((said) => !own.includes(said)) : [];
+  const rows = (so.length ? so : seen).filter((el) => !el.matches("dialog, [role=dialog], [role=alertdialog], [role=alert], [role=status]"));
+  const lists = new Map(), put = (row) => lists.set(row.parentNode, (lists.get(row.parentNode) ?? new Set()).add(row));
+  const item = (el) => el.closest("li, tr, [role=listitem], [role=row]") ?? el;
+  for (const el of rows) {{ put(el); put(item(el)); }}
+  const beside = (el) => Math.max(lists.get(el.parentNode).size, lists.get(item(el).parentNode).size);
+  return [...longer.map((said) => [said, 0]), ...rows.filter((el) => beside(el) > 1).map((el) => [says(el), beside(el)])];
 }}"""
 
 
@@ -1616,7 +1629,7 @@ class _Looks:
         self.ends = time.monotonic() + timeout / 1000
         self.came = False  # what the target is `within` was there
         self.exactly = False  # the target was in sight, called exactly what the check says
-        self.others: set[str] = set()  # kept for `_within_again`
+        self.others: dict[str, int] = {}  # kept for `_within_again`
         self.several: ScopeNotOne | None = None
         self.several_from: float | None = None
         self.several_at = 0.0
@@ -1716,36 +1729,40 @@ async def _ticked(box: PWLocator) -> bool | None:
         return None
 
 
-async def _within_again(page: Page, loc: Locator, others: set[str]) -> tuple[Page | PWLocator | None, str, bool]:
+async def _within_again(page: Page, loc: Locator, others: dict[str, int]) -> tuple[Page | PWLocator | None, str, bool]:
     """``_within`` for a step that looks more than once, with ``others`` for its memory, empty at the first look (#372).
 
-    An element that is called just what the check says may go away while the step waits. One with a longer name that
-    stood beside it ("Car loan (closed)" for "Car loan") is another item, and is not taken for it.
+    What is alone now need not be what is meant. An element that is called just what the check says may go away while
+    the step waits, and one with a longer name that stood beside it ("Car loan (closed)" for "Car loan") is another
+    item. Of several rows of one list that the check fits, one that is left is not told from one that went: a wrong
+    app that drops "Milk (1)" beside "Milk shake (3)" would have the step go on in the wrong one.
     """
     if loc.within is not None:
         others |= await _others(page, loc.within)
     scope, problem, missing = await _within(page, loc)
     if loc.within is None or scope is None or not others:
         return scope, problem, missing
-    if await cast("PWLocator", scope).evaluate(_SAYS_JS, timeout=500) in others:
-        return None, f"no {loc.within.alone()} on the page to look in", True
-    return scope, problem, missing
+    rows = others.get(await cast("PWLocator", scope).evaluate(_SAYS_JS, timeout=500))
+    said = loc.within.alone()
+    if rows is None:
+        return scope, problem, missing
+    if rows:
+        return None, f"{said} matched {rows} rows of one list, and one is left; write the whole name of the one that is meant", False
+    return None, f"no {said} on the page to look in", True
 
 
-async def _others(page: Page, loc: Locator) -> set[str]:
-    """What the elements say that hold the name in ``loc`` in a longer one, while one in sight is called just that; else nothing.
+async def _others(page: Page, loc: Locator) -> dict[str, int]:
+    """What the elements say that ``loc`` finds and does not mean, as far as this look can tell (``_OTHERS_JS``).
 
     "Milk" with a button beside it is called just that, though nothing on the page is exactly "Milk". Of two such
-    elements neither is another one: under a dialog called "Car loan" the page keeps the row "Car loan" with its
-    button, and that row is the one meant once the dialog has closed.
+    elements in different places neither is another one: under a dialog called "Car loan" the page keeps the row "Car
+    loan" with its button, and that row is the one meant once the dialog has closed.
     """
-    name = loc.name or loc.text or loc.label or loc.placeholder
-    if not name:
-        return set()
     scope = await _as_read(page, loc)
     exact = _locate_exact(page, scope)
     called = await exact.element_handles() if exact is not None else []
-    return set(await _locate(page, scope).evaluate_all(_OTHERS_JS, [called, name]))
+    name = loc.name or loc.text or loc.label or loc.placeholder
+    return dict(await _locate(page, scope).evaluate_all(_OTHERS_JS, [called, name]))
 
 
 class _NotDone(Exception):

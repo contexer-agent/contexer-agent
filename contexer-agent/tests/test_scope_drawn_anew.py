@@ -114,6 +114,28 @@ async def failed(runner: CheckRunner, page: Any, done: Step) -> tuple[Exception,
     return caught.value, time.monotonic() - started
 
 
+def items(*said: str, row: str = "<li>{said} {button}</li>") -> str:
+    """Rows with a button in them, so that no row is called exactly its name. What a button does says whose it is."""
+    button = "<button onclick=\"did.push(this.parentNode.textContent.replace('Edit', '').trim())\">Edit</button>"
+    return "".join(row.format(said=one, button=button) for one in said)
+
+
+def after_the_first_look(monkeypatch: pytest.MonkeyPatch, page: Any, script: str) -> None:
+    """``script`` runs in the page as soon as something was looked up in it once, however slow the computer is."""
+    looked = runner_module._within
+    looks = 0
+
+    async def within(*args: Any, **kwargs: Any) -> Any:
+        nonlocal looks
+        looks += 1
+        seen = await looked(*args, **kwargs)
+        if looks == 1:
+            await page.evaluate(script)
+        return seen
+
+    monkeypatch.setattr(runner_module, "_within", within)
+
+
 # -- the row comes back while the step waits -------------------------------------------------------
 
 
@@ -251,13 +273,23 @@ async def test_a_row_that_is_there_twice_for_good_is_refused_with_the_reason_it_
     assert await did(page) == [] and took < 1.5
 
 
-async def test_a_row_that_is_there_twice_for_a_moment_is_waited_out(runner: CheckRunner, page: Any) -> None:
-    """The old row fades out beside the new one. A step that began then failed at once."""
-    await page.evaluate(f'draw("{BUTTON}"); row.insertAdjacentHTML("beforebegin", "<p id=old>Car loan (old)</p>")')
-    await page.evaluate("row.firstChild.firstChild.data = 'Car loan now'")
-    await later(page, 250, "document.getElementById('old').remove()")
+@pytest.mark.parametrize(
+    "passing",
+    [
+        "<div role=dialog class=gone><h2>Edit Car loan</h2><button>Save</button></div>",
+        "<div><span class=gone>Car loan $8000 was saved</span></div>",
+        "<p role=status class=gone>Car loan $8000 was saved</p>",
+    ],
+    ids=["a dialog", "a message in its own place", "a message beside the row"],
+)
+async def test_what_names_the_row_and_is_no_row_of_its_list_comes_and_goes(
+    runner: CheckRunner, page: Any, monkeypatch: pytest.MonkeyPatch, passing: str
+) -> None:
+    """For a moment two elements hold the name. A step that began then failed at once."""
+    await page.evaluate("(drawn) => { list.innerHTML = drawn; }", passing + items("Car loan $8000", row="<p>{said} {button}</p>"))
+    after_the_first_look(monkeypatch, page, "document.querySelector('.gone').remove()")
     await runner.perform(page, step("click", EDIT), "http://127.0.0.1")
-    assert await did(page) == ["click"]
+    assert await did(page) == ["Car loan $8000"]
 
 
 @pytest.mark.parametrize(
@@ -444,12 +476,6 @@ async def test_a_longer_name_that_stood_beside_the_row_is_not_taken_when_the_row
     assert isinstance(exc, ScopeNotOne) and str(exc) == 'no text "Car loan" on the page to look in'
 
 
-def items(*said: str, row: str = "<li>{said} {button}</li>") -> str:
-    """Rows with a button in them, so that no row is called exactly its name. What a button does says whose it is."""
-    button = "<button onclick=\"did.push(this.parentNode.textContent.replace('Edit', '').trim())\">Edit</button>"
-    return "".join(row.format(said=one, button=button) for one in said)
-
-
 @pytest.mark.parametrize(
     ("role", "name", "drawn"),
     [
@@ -469,6 +495,33 @@ async def test_the_longer_neighbour_of_a_row_with_a_button_is_not_taken_when_the
     exc, _took = await failed(runner, page, step("click", {"role": "button", "name": "Edit", "within": {"role": role, "name": name}}))
     assert await did(page) == []
     assert isinstance(exc, ScopeNotOne) and exc.missing and str(exc) == f'no {role} "{name}" on the page to look in'
+
+
+@pytest.mark.parametrize(
+    ("within", "drawn"),
+    [
+        ({"role": "listitem", "name": "Milk"}, "<ul>" + items("Milk (1)", "Milk shake (3)") + "</ul>"),
+        ({"role": "listitem", "name": "Loan"}, "<ul>" + items("Loan A", "Loan B") + "</ul>"),
+        ({"role": "row", "name": "Milk"}, "<table>" + items("Milk (1)", "Milk shake (3)", row="<tr><td>{said}</td><td>{button}</td></tr>") + "</table>"),
+        ({"text": "Milk"}, "<ul>" + items("Milk (1)", "Milk shake (3)", row="<li><div>{said} {button}</div></li>") + "</ul>"),
+        ({"text": "Milk"}, items("Milk (1)", "Milk shake (3)", row="<div>{said} {button}</div>")),
+        ({"role": "listitem", "name": "Milk"}, "<ul>" + items("<b>Milk</b> 1 l", "<b>Milk</b> 2 l") + "</ul>"),
+        ({"role": "listitem", "name": "Milk"}, "<ul>" + items("Milk", "Milk") + "</ul>"),
+        ({"css": "li"}, "<ul>" + items("Milk", "Bread") + "</ul>"),
+    ],
+    ids=["li", "a filter", "tr", "a text in an li", "a text in a div", "both called so", "the same words", "no name"],
+)
+async def test_the_row_that_is_left_of_several_in_one_list_is_refused(
+    runner: CheckRunner, page: Any, monkeypatch: pytest.MonkeyPatch, within: dict[str, Any], drawn: str
+) -> None:
+    """The check fits two rows, and one goes: dropped by a wrong app, or left out by a filter. The other one is not the
+    row that is meant because it is alone now, and a step that began a moment earlier was refused for the two."""
+    await page.evaluate("(drawn) => { list.innerHTML = drawn; }", drawn)
+    after_the_first_look(monkeypatch, page, "(document.querySelector('li, tr') || list.firstChild).remove()")
+    exc, took = await failed(runner, page, step("click", {"role": "button", "name": "Edit", "within": within}))
+    assert await did(page) == []
+    assert isinstance(exc, ScopeNotOne) and not exc.missing and took < 1.5
+    assert str(exc).endswith("matched 2 rows of one list, and one is left; write the whole name of the one that is meant")
 
 
 async def test_an_added_item_that_the_app_drops_again_fails_the_check(tmp_path: Path, runner: CheckRunner) -> None:
@@ -504,8 +557,10 @@ async def test_an_added_item_that_the_app_drops_again_fails_the_check(tmp_path: 
         "<ul><li id=gone>Milk was added</li>" + items("Milk") + "</ul>",
         "<ul><li id=gone hidden>Milk</li>" + items("Milk, 2 litres") + "</ul>",
         "<ul><li id=gone style='visibility:hidden'>Milk</li>" + items("Milk, 2 litres") + "</ul>",
+        "<ul><li id=gone style='height:0;overflow:hidden'>Milk</li>" + items("Milk, 2 litres") + "</ul>",
+        "<ul><li id=gone style='height:0;overflow:hidden'>Milk (1)</li>" + items("Milk, 2 litres") + "</ul>",
     ],
-    ids=["a message that names it", "a template nobody sees", "one kept out of sight"],
+    ids=["a message that names it", "a template nobody sees", "one kept out of sight", "one folded away", "a longer one folded away"],
 )
 async def test_what_is_no_neighbour_does_not_keep_a_step_from_its_row(runner: CheckRunner, page: Any, drawn: str) -> None:
     await page.evaluate("(drawn) => { list.innerHTML = drawn; }", drawn)
@@ -553,8 +608,8 @@ async def test_a_control_with_a_longer_name_is_not_taken_for_one_that_went_away(
 
 
 async def test_of_two_rows_the_one_that_is_drawn_first_is_not_taken(runner: CheckRunner, page: Any) -> None:
-    """Two loans have the name, so the check cannot say which. For a moment the page has drawn only one of them."""
-    one = '<div>Car loan<span><button onclick="did.push({n})">Edit</button></span></div>'
+    """Two loans in two lists have the name, so the check cannot say which. For a moment the page has drawn only one."""
+    one = '<section><div>Car loan<span><button onclick="did.push({n})">Edit</button></span></div></section>'
     await page.evaluate("(both) => { row.innerHTML = both; }", one.format(n=1) + one.format(n=2))
     await later(page, 150, "window.second = row.lastChild; second.remove()")
     await later(page, 300, "row.append(second)")
@@ -571,18 +626,7 @@ async def test_what_is_compared_with_later_is_read_in_the_row_as_it_is_drawn_now
     """`changed` compares with a value read before the steps. Read in a row that was just replaced it was nothing, and
     everything differs from nothing: `changed` held for an app that changed nothing."""
     await page.evaluate("list.innerHTML = '<p>Car loan</p>'")
-    looked = runner_module._within
-    looks = 0
-
-    async def within(*args: Any, **kwargs: Any) -> Any:
-        nonlocal looks
-        looks += 1
-        seen = await looked(*args, **kwargs)
-        if looks == 1:  # just after the look, as when the first data comes in
-            await page.evaluate("list.innerHTML = '<div>Car loan <b data-testid=owed>$8000</b></div>'")
-        return seen
-
-    monkeypatch.setattr(runner_module, "_within", within)
+    after_the_first_look(monkeypatch, page, "list.innerHTML = '<div>Car loan <b data-testid=owed>$8000</b></div>'")  # the first data comes in
     changed = Expectation.model_validate({"kind": "text", "target": {"test_id": "owed", "within": CAR}, "changed": True})
     before = await runner._read_or_none(page, changed)
     assert before == "$8000"
