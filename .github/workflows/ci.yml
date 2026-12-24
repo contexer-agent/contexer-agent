@@ -181,6 +181,7 @@ jobs:
         run: contexer bench --repeats 2 --out bench-results.json
       # Recorded drafts, no model: a drafted check with a known fault must still be scored as one.
       - name: Draft suite (the scoring, on recorded drafts)
+        if: always() # a gate benchmark that failed says nothing about the scoring
         run: contexer bench --suite draft --out draft-results.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
