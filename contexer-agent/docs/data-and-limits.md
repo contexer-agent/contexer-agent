@@ -305,7 +305,8 @@ From a `.env` it gets only the names Contexer reads: the model keys and
 such a name reaches the agent too), not the app's other settings and not
 another `[auth]` name (`config/project.py: file_may_set`). The dependency install, the dev server
 and the reset command get your environment minus repository tokens, a hosting
-agent session's variables, `LANGFUSE_*`, and the keys and choices saved by
+agent session's variables, the paths of the Actions runner's files
+(`GITHUB_ENV` and four more), `LANGFUSE_*`, and the keys and choices saved by
 `contexer setup` (`procutil.py: child_env`, `config/user.py: from_user_settings`);
 everything else the project's `.env` sets reaches them, keys and `[auth]`
 credentials included, and `[app] env` is applied last; the review's npm
