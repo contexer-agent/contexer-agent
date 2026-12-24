@@ -218,6 +218,39 @@ be an ARIA role. Aliases: `selector`→`css`; `testid`, `testId`, `data-testid`
 `select`/`dropdown`→`combobox`, `image`→`img`, `nav`→`navigation`, `h1`–`h6`
 →`heading`. A `role`+`name` target also matches a role element whose visible
 text contains the name; the first visible match is used (at most 20 scanned).
+The words of a name may sit in neighbouring elements, where the page's own
+text has no space between them (`runner.py: _spelling`, #313): "A First
+message" is found in `<b>A</b><span>First message</span>`. A name with no
+space where one element ends is found too, inside one run of inline text and
+when the character on either side is no letter, digit or dash ("08:00, every
+day" in "08:00" and ", every day", #349). Two letters or digits are never
+read together over such an end, and two cells or blocks never at all: "Item
+10" is not in "Item 1" and "0", nor "Balance -5" in a row of "Balance", "-"
+and "5". A name found in pieces that ends in a number is the whole number:
+"$1" is not in "$1,200", nor "$5" in "$5" and "0" in one line (it is in "$5"
+and "2 left"). A piece ends where an element begins or ends; text nodes side
+by side are one, as a person sees them. The pieces are
+what the driver's own text search puts together, with the label of an
+`<input type=submit>` and an open shadow root and without scripts and styles,
+so an item that is there is not missed by `hidden`.
+
+A longer name also stands for a shorter one that is expected to be gone
+(`hidden`, or a `count` with `max: 0`): beside "Save profile and spending",
+`button "Save" is hidden` fails after the form with "Save" was closed (#346).
+That cannot be left out by code. "Delete" goes with its dialog too when the
+delete did nothing, and "Delete Milk" is what says so. The replay notes
+before each step what holds the name, and the outcome is marked
+(`ExpectationOutcome.held_before`, `runner.py: _held_before`) when all of
+this was seen: something called exactly that was in sight before a step and
+is gone; what holds the name now was in sight before the first step, called
+the same, though the page may have drawn it anew; and no step acted on one of
+them, in it or around it. For a `count` no step may have acted on the one
+called exactly that either: after "Clear list" and "Delete", a "Delete Milk"
+is a row that was not deleted. The evidence then says "button "Save profile and
+spending" holds that name, and it was there before the check's steps", and
+the check is one in doubt (section 9). Without the first condition a search
+that hides nothing would be doubted: an item's text is always longer than the
+part of it a check names.
 
 A target may say what it is inside (#308): `{"role": "button", "name": "Mark
 applied", "within": {"role": "article", "name": "Card 2"}}`. `within` is
@@ -1315,7 +1348,10 @@ and hold what is looked for in nothing else, the count holds
 (`verification/checks.py: only_by_name`). A badge that is still there, a
 "☆ Star" button in the item "Star the report", a button that is missing,
 or a page that shows the name in a link's label, alone or with other words
-(a text count leaves it out, so a right page passes), is repaired as before. A fact is the failure
+(a text count leaves it out, so a right page passes), is repaired as before.
+A further fact is what the replay saw: all that failed is a name expected to
+be gone that only an older element with a longer name still holds
+(`held_before`, #346, section 5). A fact is the failure
 (`checkfacts.suspected`) only when the replay stopped at that very step
 because the page did not have the item, and for `hidden_by_only` the
 item's name is nowhere in what the page offered; a check that passed
@@ -1325,7 +1361,8 @@ and not asked to explain it, and a lead that names the check, its item or
 its filter is not passed to the coding agent (`diagnoser.py: lead_names`).
 The other failures get their repair turns as before. When every failure
 that is left is a doubted one, `score` ends the run as `needs_human` with
-"the check may be one no correct page can pass", the fact, and what to do
+"the check may be one no correct page can pass" (with "or the app did not do
+it" for a fact the replay saw), the fact, and what to do
 (correct the check, `contexer contract approve ID`). Nothing is passed,
 failed or dropped by this: the check is replayed as before, and if a later
 attempt makes it pass the run can succeed, with a caveat that says a rule

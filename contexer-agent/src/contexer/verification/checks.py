@@ -522,6 +522,14 @@ def count_option(name: str) -> str:
 WORD_CHAR = "A-Za-z0-9"
 
 
+def word_edges(name: str) -> tuple[str, str]:
+    """What stands before and after ``name`` in a pattern, so that it neither starts nor ends inside a word; '' at an end
+    of the name that is no letter or digit."""
+    said = name.strip()
+    before = f"(?<![{WORD_CHAR}])" if re.match(f"[{WORD_CHAR}]", said) else ""
+    return before, f"(?![{WORD_CHAR}])" if re.search(f"[{WORD_CHAR}]$", said) else ""
+
+
 def whole_words(name: str) -> re.Pattern[str]:
     """``name`` as a part of a longer name that neither starts nor ends inside a word, whatever the case and spacing.
 
@@ -531,10 +539,8 @@ def whole_words(name: str) -> re.Pattern[str]:
     and "item 1" is not "item 10". An end of the name that is no letter or digit ("×", "+ Add") is matched as it
     is, and so is a script whose words are not letters and digits of this alphabet.
     """
-    parts = name.split()
-    body = r"\s+".join(re.escape(part) for part in parts)
-    before = rf"(?<![{WORD_CHAR}])" if parts and re.match(rf"[{WORD_CHAR}]", parts[0]) else ""
-    after = rf"(?![{WORD_CHAR}])" if parts and re.search(rf"[{WORD_CHAR}]$", parts[-1]) else ""
+    before, after = word_edges(name)
+    body = r"\s+".join(re.escape(part) for part in name.split())
     return re.compile(f"{before}{body}{after}", re.IGNORECASE)
 
 
@@ -848,6 +854,9 @@ class ExpectationOutcome(BaseModel):
     # It failed, and only because what the item is called holds the text that is looked for: without the elements
     # that show the item's own name it holds. The check's data is the cause and not the app's code (#321).
     by_own_name: bool = False
+    # A failed "it is gone" only: all that keeps it from holding is an older element with a longer name, and the check
+    # may be about another one, which is gone (runner.py: _held_before, #346). Such a check is doubted (crew/checkfacts.py).
+    held_before: bool = False
 
 
 class TwoNames(BaseModel):

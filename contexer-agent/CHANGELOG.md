@@ -187,6 +187,22 @@ before you approve (#350, #351, #371). That is the work for the next version.
 
 ### Fixed
 
+- **A name that is split before a comma is found (#349).** A row that a page writes as "Atorvastatin",
+  "20 mg", "08:00", ", every day" was not found by the name "Atorvastatin 20 mg 08:00, every day": the pieces
+  were read a space apart. Where one element ends inside a line of text, the name may now have a space or not when
+  the character on either side is no letter, digit or dash. Two table cells or blocks are never read together: a
+  row "Balance", "-", "5" is not "Balance -5". A name found in pieces also has to be the whole number the page
+  shows: "Total $1" is no longer found in "Total" and "$1,200", nor "Total $5" in "$5" and "0" in one line. Text that
+  a page writes in several pieces inside one element ("08:00", "–", "20:00") is read as the one text it is. With
+  "Item 10" beside "Item 1" in a list, a step inside "Item 1" was refused, because its name fitted both items;
+  it now runs.
+- **A control that a longer, older name stands for is no longer repaired (#346).** A check that opened a form with
+  a "Save" button, pressed Cancel and expected `button "Save" is hidden` failed beside "Save profile and
+  spending", and the coding agent renamed that button. The check still fails: code cannot tell this from a delete
+  that did nothing, where "Delete" is gone with its dialog and "Delete Milk" stays. But when something called
+  exactly that was seen and is gone, and what holds the name was there before the steps and no step acted on it,
+  the check is doubted (not a maximum of 0 after a step on the one called exactly that: rows a "Clear list" left): no coding turn is spent on it, the run ends for a person, and the evidence names the
+  element and says that it was there before the check's steps.
 - **A restore no longer takes rows out of a local SQLite database.** Snapshots left out `*.db`, `*.sqlite` and
   `*.sqlite3`, but not the `-wal` file SQLite keeps beside one, which holds the newest rows. In a project whose
   `.gitignore` does not name it, `contexer restore` and the revert at the end of a run put the older file back: the
