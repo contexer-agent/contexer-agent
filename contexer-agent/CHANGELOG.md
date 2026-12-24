@@ -115,10 +115,11 @@
   `AZURE_RESOURCE_NAME`), export its address. In a script, `contexer setup --provider azure` with the endpoint in `.env`
   needs `--base-url`.
 
-- **The value of a password field is masked however the page's tree prints it.** A value that YAML would read as a
+- **The value of a password field is masked in quotes too.** A value that YAML would read as a
   number or a pair (`48151623`, `a: b`) stands in quotes there, and was left as it is in reports, prompts and
   `result.json`; so was one in a web component, and one whose field shows it. A password from `[auth]` or typed by the
-  Tester was masked by its value before too.
+  Tester was masked by its value before too. A name the browser builds from the field, such as that of the table row it
+  stands in, can still hold a value the app filled in itself.
 
 ### Added
 
