@@ -69,7 +69,9 @@ SHAPES: list[Shape] = [
     Shape("rows with nothing but a name and a number", "<h2>Scores</h2><div>" + "".join(f'<div class=r data-t="{n}"><span>{n}</span><span>{p}</span></div>' for n, p in (("Ann", 12), ("Bo", 9), ("Cy", 4))) + "</div>", "Scores", ["Ann", "Bo", "Cy"], "open"),
     Shape("a badge that only one row has", SAVED.format(loan("Car loan", "8,000", "<b>Running low</b>") + STU), "Saved loans", ["Car loan", "Student loan"], "right"),
     Shape("div rows in different states: other words, other buttons", "<h2>Doses</h2><div>"
-          + '<div class=d data-t="Aspirin"><span>Aspirin</span><span>Taken</span><button>Undo</button></div><div class=d data-t="Ibuprofen"><span>Ibuprofen</span><button>Skip</button><button>Take now</button></div></div>', "Doses", ["Aspirin", "Ibuprofen"], "open"),
+          + '<div class=d data-t="Aspirin"><span>Aspirin</span><span>Taken</span><button>Undo</button></div><div class=d data-t="Ibuprofen"><span>Ibuprofen</span><button>Skip</button><button>Take now</button></div></div>', "Doses", ["Aspirin"], "open"),
+    # The second is refused: "Aspirin", "Taken" and "Undo" could be the title of the rows below it.
+    Shape("the row below one in another state", "<h2>Doses</h2><div><div class=d data-t='Aspirin'><span>Aspirin</span><span>Taken</span><button>Undo</button></div><div class=d data-t='Ibuprofen'><span>Ibuprofen</span><button>Skip</button><button>Take now</button></div></div>", "Doses", ["Ibuprofen"]),
     Shape("controls named after the row", SAVED.format("".join(loan(n, a, buttons=f"<button aria-label='Delete {n}'>x</button>") for n, a in (("Car loan", "1"), ("Student loan", "2")))), "Saved loans", ["Car loan", "Student loan"], "right"),
     Shape("wrappers with no box (display: contents)", "<h2>Saved</h2><div>" + "".join(f'<div style="display:contents"><div class=r data-t="{n}"><b>{n}</b><button>Edit</button></div></div>' for n in ("Car", "Boat")) + "</div>", "Saved", ["Car", "Boat"], "right"),
     # -- the name

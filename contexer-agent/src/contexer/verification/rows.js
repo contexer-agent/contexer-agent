@@ -492,6 +492,7 @@
     if (last !== head) return "a smaller heading, or one that is not in sight, stands between them";
     if (hasHeadingBeside(head, outer)) return "two headings stand side by side";
     if (apart && !contains(apart, head)) return "it is in a part of the page that is apart from the heading";
+    if (hasOwnList(head, outer)) return "the heading stands in one block with another list";
     const other = beginsAnother(head, outer, place);
     return other ? `"${other.said}" stands between them, and another list may begin there` : "";
   }
@@ -502,35 +503,69 @@
     const previous = headings(page()).filter((h) => before(h, head) && isShown(h)).pop();
     return !!previous && previousOf(head) === previous && tagOf(previous) === tagOf(head);
   }
+  // Whether a block can be a part of a list, whatever is in it: an item, or what is drawn again beside it. Fields with their
+  // labels, one after the other, are a form.
+  const isContent = (l) => isWords(l) && !isLabel(l);
+  const isDrawnAgain = (n) => !!nextOf(n) && tagOf(nextOf(n)) === tagOf(n) && leaves(n).some(isContent) && areAlike(n, nextOf(n), []);
+  const isOfList = (n) => is(n, `${LIST},${ITEM}`) || isDrawnAgain(n);
+  const isList = (block) => is(block, LIST) || find(block, "*").some(isOfList);
+  // The heading of a sidebar titles the list or the boxes to tick in its own block, and not what stands beside that block.
+  // The menu in the header of a page is not what its heading is about.
+  function hasOwnList(head, el) {
+    const own = childAround(around(head, el), head);
+    const isOwn = (n) => isOfList(n) && isShown(n) && !closest(n, "header nav");
+    return own !== head && (find(own, "label").length > 1 || find(own, "*").some(isOwn));
+  }
+  // Whether `block` is a row beside `el`, and no title with a count drawn like one: it says a name where `el` does, and has
+  // a button of `el`. Without buttons it shares a word or an amount with `el`, or is of the same markup and has no number.
+  function isRowLike(block, el, place) {
+    if (tagOf(block) !== tagOf(el) || !namesAt(block, el, place).length) return false;
+    const own = controlsOf(el).filter((l) => !contains(l.el, place.el));
+    if (own.length) return countShared(own, controlsOf(block)) > 0;
+    const isSameShape = sharesClass(el, block) && likeness(shapeOf(el), shapeOf(block)) === 1;
+    return areAlike(el, block, place.run) || (isSameShape && !leaves(block).some((l) => /\d/.test(l.text)));
+  }
+  // Whether two lines of a table say a text in the same cells, two or more: a title says one, or has fewer cells.
+  function isLineLike(block, el) {
+    const cells = childrenOf(el), others = childrenOf(block), saysText = (cell) => leaves(cell).some(isText);
+    const said = cells.filter((cell) => is(cell, CELL) && saysText(cell));
+    return cells.length === others.length && said.length > 1 && said.every((cell) => saysText(others[cells.indexOf(cell)]));
+  }
   // A list that is empty may not be drawn, and then the next list on the page is not this one. What stands between the
-  // heading and `el` and may begin another list, or null: a block with a label of its own, a list with nothing in it, a
-  // text that is no sentence, and behind a list everything but rows of the same template.
+  // heading and `el` and may begin another list, or null: a title, a list with nothing in it, a block with a label of its
+  // own, and behind a list everything but rows of the same template.
   function beginsAnother(head, el, place) {
     const both = around(head, el), own = childAround(both, head), heading = norm(textOf(head));
-    let found = null, list = null, isBehindLike = false;
-    const isLike = (block) => tagOf(block) === tagOf(el) && (areAlike(el, block, place.run) || hasSameControl(el, block));
-    const saysMore = (l) => isWords(l) && !isLabel(l); // fields with their labels, one after the other, are a form
-    const isDrawnAgain = (n) => !!nextOf(n) && tagOf(nextOf(n)) === tagOf(n) && leaves(n).some(saysMore) && areAlike(n, nextOf(n), []);
-    const isList = (block) => is(block, LIST) || find(block, "*").some((n) => is(n, `${LIST},${ITEM}`) || isDrawnAgain(n));
-    function look(block, said, isBesideRow) {
-      if (is(block, "thead,label") || isAnnounced(block, head)) return;
+    let found = null, list = null, isBehindLike = false, hasSentence = false;
+    // A title is short or ends in a colon. A sentence is a description, but behind one ("You have no open loans.") another
+    // sentence and a button alone in its block may be the title of the next list.
+    function titleIn(said) {
+      const texts = said.filter((l) => isText(l) && hasLetter(l.text) && !isLabel(l)), [first] = said;
+      const isButton = said.length === 1 && !isText(first) && !is(first.el, FIELD) && (hasSentence || is(first.el, OPENS));
+      const title = texts.find((l) => hasSentence || !isSentence(l.text) || l.text.endsWith(":")) || (isButton ? first : null);
+      hasSentence = hasSentence || texts.length > 0;
+      return title;
+    }
+    function look(block, isBesideRow) {
+      const said = leaves(block);
+      if (is(block, "thead,label") || (isHeader(block) && !list) || isAnnounced(block, head)) return;
       if (!said.length && isShown(block) && isList(block)) found = found || { said: "an empty list" };
       if (!said.length) return;
-      const texts = said.filter((l) => isText(l) && hasLetter(l.text) && !isLabel(l));
-      const isTitle = (texts.length === 1 && !isSentence(texts[0].text)) || (said.length === 1 && is(said[0].el, OPENS));
-      const isRowOfList = isBesideRow && isLike(block) && saysOne(block) === saysOne(el);
-      const isOtherState = is(block, ITEM) || (isBesideRow && tagOf(block) === tagOf(el) && mayBeRow(block, el, place));
-      if (!isRowOfList && (isTitle || (list && !isOtherState))) found = found || texts[0] || said[0];
-      const isLikeIn = isRowOfList || find(block, CSS.escape(tagOf(el))).some(isLike);
-      if (isLikeIn || isList(block)) list = list || said.find(saysMore);
-      isBehindLike = isBehindLike || isLikeIn;
+      const isRowHere = isBesideRow && ((isRowLike(block, el, place) && saysOne(block) === saysOne(el)) || isLineLike(block, el));
+      const isForm = isBesideRow && tagOf(block) === tagOf(el) && sharesClass(block, el) && find(block, FIELD).length > 0;
+      const like = isRowHere ? [block] : find(block, CSS.escape(tagOf(el))).filter((n) => isRowLike(n, el, place));
+      const rows = like.filter((n, i) => !like[i + 1] || !contains(n, like[i + 1])); // the smallest: a box around a row is none
+      const ofRows = new Set(rows.flatMap(leaves)), rest = said.filter((l) => !ofRows.has(l)), title = titleIn(rest);
+      if (title || (list && !isRowHere && !isForm)) found = found || title || rest[0] || said[0];
+      if (rows.length || isList(block)) list = list || said.find(isContent);
+      isBehindLike = isBehindLike || rows.length > 0;
     }
     for (let next = childAround(both, el); ; next = childAround(next, el)) {
       const label = clean(attr(next, "aria-label")), isSame = mentions(norm(label), heading) || mentions(heading, norm(label));
       if (next !== el && label && !isSame) return { said: label };
       const parent = parentOf(next), isBetween = (l) => l.at >= ranges.get(own)[1] && l.at < ranges.get(next)[0];
-      for (const l of leaves(parent).filter((l) => l.el === parent && isBetween(l))) look(parent, [l], false);
-      for (const block of childrenOf(parent).filter((b) => before(own, b) && before(b, next))) look(block, leaves(block), next === el);
+      for (const l of leaves(parent).filter((l) => l.el === parent && isBetween(l))) found = found || titleIn([l]) || (list ? l : null);
+      for (const block of childrenOf(parent).filter((b) => before(own, b) && before(b, next))) look(block, next === el);
       if (next === el) return found || (isBehindLike ? null : list);
     }
   }

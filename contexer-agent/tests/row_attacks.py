@@ -358,6 +358,22 @@ OTHER_HEADING: list[Shape] = [
     # a count behind the heading is the page's
     Shape("a count in brackets behind a number", f"<h2>Order 100 (2)</h2>{things('Lamp', 'Desk')}", "Order 100", ["Lamp", "Desk"], "right"),
     Shape("a count in an element of its own", f"<h2>Lamps<b>2</b></h2>{things('Lamp', 'Desk')}", "Lamps", ["Lamp", "Desk"], "right"),
+    # a title between the heading and the list, with something beside it
+    Shape("a title and a count over the next list", f"<h2>Active</h2><p>All done, well done!</p><div><span>Completed</span><span>3 items</span></div>{things('Call mum', 'Feed cat')}", "Active", doubted=["Call mum"]),
+    Shape("a title and a description over the next list (shadcn)", f"<h2>Open loans</h2><p>You have no open loans.</p><div><div><div>Closed loans</div><div>Loans you have paid back</div></div>{things('Car loan', 'Boat loan')}</div>", "Open loans", doubted=["Car loan"]),
+    *(Shape(f"a title drawn like the rows, {what}", "<h2>Open invoices</h2>" + "".join(f"<div class=r data-t='{n}'><span>{n}</span><span>{a}</span>{b}</div>" for n, a, b in (("INV-A", "$10", first), ("Paid invoices", "2 in total", ""), ("INV-C", "$30", then))), "Open invoices", ["INV-A"], doubted=["INV-C"]) for what, first, then in (
+        ("and the rows have a button", "<button>Open</button>", "<button>Open</button>"), ("and each part has its own", "<button>Pay</button>", "<button>Refund</button>"), ("and no row has a button", "", ""))),
+    Shape("a second row of column titles", "<h2>Open loans</h2><table><tr><th>Open</th><th>Balance</th></tr><tr data-t='Car loan'><td>Car loan</td><td>$8</td></tr><tr><th>Paid back</th><th>Balance</th></tr><tr><td>Boat loan</td><td>$9</td></tr></table>", "Open loans", ["Car loan"], doubted=["Boat loan"]),
+    Shape("the next list, titled by a sentence that ends in a colon", "<h2>Open loans</h2><p>You have no open loans. These are paid back:</p><ul><li>Car loan <button>Show</button></li></ul>", "Open loans", doubted=["Car loan"]),
+    Shape("a sentence for the empty list, and one over the next", "<h2>Open loans</h2><p>You have no open loans.</p><p>These you have paid back already.</p><ul><li>Car loan <button>Show</button></li></ul>", "Open loans", doubted=["Car loan"]),
+    Shape("a sentence for the empty list, and a button over the next", "<h2>Open loans</h2><p>You have no open loans.</p><button>Paid loans</button><ul><li>Car loan <button>Show</button></li></ul>", "Open loans", doubted=["Car loan"]),
+    # a heading of what stands in one block with it, and the list is beside that block
+    Shape("a filter with a heading, beside the list", f"<div><div class=side><h3>Brand</h3><label><input type=checkbox> Acme</label><label><input type=checkbox> Globex</label></div><div>{things('Blue mug', 'Red mug')}</div></div>", "Brand", doubted=["Blue mug"]),
+    Shape("a menu with a heading, beside the list", f"<div><div class=side><h3>Topics</h3><ul><li><a href=#>News</a></li><li><a href=#>Sport</a></li></ul></div><div>{things('Blue mug', 'Red mug')}</div></div>", "Topics", doubted=["Blue mug"]),
+    # rows between the heading and the row that say other things
+    Shape("a line of a table with no button, over one that has it", "<h2>Members</h2><table>" + "".join(f"<tr data-t='{n}'><td>{n}</td><td>{r}</td><td>{b}</td></tr>" for n, r, b in (("Ann Lee", "Owner", ""), ("Bo Chan", "Viewer", "<button>Remove</button>"))) + "</table>", "Members", ["Ann Lee", "Bo Chan"], "open"),
+    Shape("rows of a name and a word, and nothing is the same in two", "<h2>Team</h2>" + "".join(f"<div class=c data-t='{n}'><b>{n}</b><i>{t}</i></div>" for n, t in (("Ann Lee", "Design"), ("Bo Chan", "Sales"), ("Cy Diaz", "Support"))), "Team", ["Ann Lee", "Bo Chan", "Cy Diaz"], "open"),
+    Shape("the menu in the header of the page, beside its heading", f"<header><h1>Loans</h1><nav><ul><li><a href=#>Home</a></li><li><a href=#>Help</a></li></ul></nav></header>{things('Car loan', 'Boat loan')}", "Loans", ["Car loan", "Boat loan"], "right"),
 ]
 
 ATTACKS = TAKEN + DENIED + INVENTED + NOT_GONE + REDRAWN + CLICKED + UNSEEN + GROUPED + MORE + SIGNS + OTHER_HEADING
@@ -375,8 +391,9 @@ KNOWN: list[Shape] = [
     Shape("panels with one setting and a button in each", "<h2>Access</h2>" + "".join(f"<div class=box><div class=r data-t='{n}'><span>{n}</span><input type=checkbox></div><button>Save</button></div>" for n in ("Read files", "Write files")), "Access", ["Read files"]),
     Shape("one bare name and the total of its list", "<h2>Loans</h2><div><p class=n data-t='Car loan'>Car loan</p><p class=t>Total $8,000</p></div>", "Loans", ["Car loan"]),
     Shape("a line of names, and nothing marks them", "<h2>Seats</h2>" + "".join(f"<div><span data-t='{a}'>{a}</span><span data-t='{b}'>{b}</span></div>" for a, b in (("Ann Lee", "Bo Chan"), ("Cy Diaz", "Di Evans"))), "Seats", ["Ann Lee"]),
-    # The list of the heading is empty, and what stands over the next one is a sentence, as a description is.
-    Shape("the next list, titled by a sentence", "<h2>Open loans</h2><p>You have no open loans. These are paid back:</p><ul><li>Car loan <button>Show</button></li></ul>", "Open loans", doubted=["Car loan"]),
+    # The list of the heading is not drawn and nothing says that it is empty. What stands over the next one is a sentence,
+    # as a description of the list is, and only its meaning tells.
+    Shape("the next list, titled by a sentence", "<h2>Open loans</h2><p>These you have paid back already.</p><ul><li>Car loan <button>Show</button></li></ul>", "Open loans", doubted=["Car loan"]),
     # The row is not drawn, and nothing in the page says that rows are missing.
     Shape("a list that loads more at its end", f"<h2>Saved loans</h2><div class=list>{CAR}{STU}</div>", "Saved loans", doubted=["Boat loan"]),
 ]

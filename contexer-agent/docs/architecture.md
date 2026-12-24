@@ -399,9 +399,15 @@ caller must not pass a check on it, nor start a repair.
 1. **Heading.** Exactly one heading in sight says Y (a count behind it is
    allowed, and in brackets only when Y ends in a number: "Order 100" is not
    "Order 1001"), and it is the last one before the row, headings inside other
-   rows aside. A list that is empty is often not drawn, so nothing between them may
-   begin another list: a short text alone in its block, an empty list, a label
-   on a block around the row, or a list of another template.
+   rows aside. A list that is empty is often not drawn, so nothing between them
+   may begin another list: a short text or one that ends in a colon, an empty
+   list, a label on a block around the row, a list of another template. A
+   sentence is a description, but no second one may follow it. A row above X
+   is none of this when it has a button of X's row, or says a text in the same
+   cells of the table; a row in another state is refused, because a title with
+   a count and a button looks like one. A heading that has a list or boxes to
+   tick in its own block, as in a sidebar, is not the heading of what stands
+   beside that block.
 2. **Name.** A whole line of the page says X: one text, or neighbouring texts
    read together. "Car loan B" does not say "Car loan". Signs that look alike
    are one: an accent of its own, any dash, a space or a hyphen that does not
