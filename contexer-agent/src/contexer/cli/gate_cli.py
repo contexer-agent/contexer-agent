@@ -11,8 +11,9 @@ import json
 import os
 import sys
 import webbrowser
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
+from typing import NamedTuple
 
 import typer
 from rich.console import Console
@@ -441,6 +442,44 @@ async def try_draft(
     return tried.contract, tried.preview
 
 
+class DraftedOnTheApp(NamedTuple):
+    """A draft as ``contexer contract draft`` ends with it, before it is saved or shown."""
+
+    contract: Contract
+    preview: RunResult | None  # the draft tried on the app as it is
+    grounding: Grounding
+    start_error: str = ""  # why the app did not start: the draft was then made without the live UI, and not tried
+
+
+async def draft_on_the_app(
+    project_dir: Path,
+    goal: str,
+    analyzer: GoalAnalyzer,
+    contract_id: str,
+    url: str | None = None,
+    *,
+    on_start_error: Callable[[AppStartError], None] | None = None,
+) -> DraftedOnTheApp:
+    """Draft a goal's checks on the running app and try them there: all of ``contract draft`` but the saving and the printing.
+
+    The draft suite of ``contexer bench`` calls it too, so what it measures is what the command does (#352).
+    ``on_start_error`` is told when the app does not start, before the model is asked.
+    """
+    grounding = Grounding()
+    session = VerificationSession(project_dir, RunDir.create(project_dir))
+    try:
+        with open_app(project_dir, url) as app:
+            await session.observe(app)
+            grounding = await read_goal_pages(session, app, goal)  # and the pages the goal names
+            drafted = await session.compile(goal, analyzer, contract_id, app.repo_context, ui_snapshot=grounding.ui_snapshot)
+            contract, preview = await try_draft(session, app, analyzer, drafted, grounding.ui_snapshot)
+            return DraftedOnTheApp(contract, preview, grounding)
+    except AppStartError as exc:
+        if on_start_error is not None:
+            on_start_error(exc)
+        return DraftedOnTheApp(await session.compile(goal, analyzer, contract_id), None, grounding, str(exc))
+
+
 def print_draft_preview(console: Console, result: RunResult | None, redrafted: str = "") -> None:
     """Facts for the person approving a draft: which checks already pass, fail, or cannot run yet.
 
@@ -837,24 +876,11 @@ def contract_draft(
 
     analyzer = GoalAnalyzer(llm_provider=compiler_llm(project_dir))
 
-    grounding = Grounding()
-
-    async def _draft() -> tuple[Contract, RunResult | None]:
-        nonlocal grounding
-        run = RunDir.create(project_dir)
-        session = VerificationSession(project_dir, run)
-        try:
-            with open_app(project_dir, url) as app:
-                await session.observe(app)
-                grounding = await read_goal_pages(session, app, goal)  # and the pages the goal names
-                drafted = await session.compile(goal, analyzer, cid, app.repo_context, ui_snapshot=grounding.ui_snapshot)
-                return await try_draft(session, app, analyzer, drafted, grounding.ui_snapshot)
-        except AppStartError as exc:
-            term.note(console, "warn", f"{escape(str(exc))} [dim]Drafting without the live UI.[/]")
-            return await session.compile(goal, analyzer, cid), None
+    def no_app(exc: AppStartError) -> None:
+        term.note(console, "warn", f"{escape(str(exc))} [dim]Drafting without the live UI.[/]")
 
     with console.status("[dim]Compiling the goal into checks, then trying them on the app as it is...[/dim]"):
-        contract, preview = asyncio.run(_draft())
+        contract, preview, grounding, _ = asyncio.run(draft_on_the_app(project_dir, goal, analyzer, cid, url, on_start_error=no_app))
     if contract.nothing_tests_the_goal():
         # A draft of page loads under these descriptions would be approved by somebody. It is not written.
         term.error(console, "No contract was saved", unobservable_parts(contract.unobservable_lines()), INSTEAD_OF_A_RUN, 2)
