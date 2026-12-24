@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 
@@ -23,8 +24,10 @@ from contexer.appserver.services import describe_service
 from contexer.browser.tools import BrowserSession
 from contexer.cli import app as cli
 from contexer.cli.doctor_cli import _sign_in_finding
+from contexer.cli.gate_cli import preview_draft
 from contexer.cli.test_cli import is_local_target
 from contexer.config.project import AuthSettings, ProjectConfigError, ServiceSettings, load_project_config
+from contexer.contract import ContractStore
 from contexer.crew.transcript import Masker
 from contexer.evidence.rundir import RunDir
 from contexer.evidence.test_report import ExplorationResult as Tested
@@ -283,6 +286,21 @@ async def test_a_page_the_app_went_on_to_is_read_with_them_on_its_own_site_only(
     assert opened == [ADDRESS, read]
     assert (seen.url, seen.address, seen.landed_url) == (CLEAN, ADDRESS, page_address(ends))
     _shows_nothing(seen.model_dump_json())
+
+
+@pytest.mark.parametrize("where", ["the address", "the project's secrets"])
+@pytest.mark.anyio
+async def test_the_error_of_a_preview_is_masked_before_it_is_cut(where: str) -> None:
+    async def breaks(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError("x" * 490 + f" {WORD} was refused")  # clean_error cuts at 500 characters
+
+    runner = CheckRunner()
+    runner.secrets = [WORD] if where == "the project's secrets" else []
+    session: Any = SimpleNamespace(verify=breaks, verifier=SimpleNamespace(runner=runner), result=lambda _app, _done, decision, **_kwargs: decision)
+    running: Any = SimpleNamespace(url=ADDRESS if where == "the address" else CLEAN)
+    contract = ContractStore(Path(__file__).parents[1] / "bench" / "fixtures" / "todo" / "app").load("todo-basics")
+    decision: Any = await preview_draft(session, running, contract)
+    assert decision.outcome == "error" and WORD[:4] not in decision.reasons[0]
 
 
 def test_a_result_read_back_from_before_this_is_shown_without_them() -> None:
