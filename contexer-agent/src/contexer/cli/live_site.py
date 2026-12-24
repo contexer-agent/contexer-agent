@@ -18,6 +18,7 @@ from urllib.parse import SplitResult, urlsplit
 import typer
 from rich.console import Console
 
+from contexer.addresses import without_credentials
 from contexer.cli import term
 from contexer.cli.term import escape
 from contexer.contract import Contract
@@ -35,9 +36,12 @@ AllowRemoteOption = typer.Option(
 
 
 def _parts(url: str) -> SplitResult | None:
-    """The address as it is opened: spaces around it are dropped first. None when it is no web address with a host."""
+    """The address as it is opened: spaces around it are dropped first. None when it is no web address with a host.
+
+    Without its user name and password: a ``/`` typed as it is in one would make the user name the host here.
+    """
     try:
-        parts = urlsplit(url.strip())
+        parts = urlsplit(without_credentials(url.strip()))
         return parts if parts.scheme in ("http", "https") and parts.hostname else None
     except ValueError:  # `http://[bad`
         return None

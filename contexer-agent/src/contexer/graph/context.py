@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from functools import partial
@@ -18,11 +18,13 @@ from typing import Any
 
 from langchain_core.language_models.chat_models import BaseChatModel
 
+from contexer.addresses import credential_values, local_databases_in
 from contexer.agents.base import CodingAgentAdapter
 from contexer.appserver import RunningApp
 from contexer.appserver.services import StartedServices
 from contexer.browser.tools import sign_in_secrets
 from contexer.checkpoint import ShadowRepo
+from contexer.checkpoint.kept import KeptSecrets
 from contexer.config.project import (
     CONFIG_FILE,
     ProjectConfig,
@@ -33,6 +35,7 @@ from contexer.config.project import (
 from contexer.contract import Contract, ContractStore
 from contexer.contract.runrecord import keep_guard
 from contexer.controller.models import RunOutcome, RunSettings
+from contexer.controller.prompts import masked_for_agent
 from contexer.controller.shared import ContractGuard
 from contexer.crew.budget import Budget
 from contexer.crew.context_sources import ContextSource, instruction_sources, intent_source, issue_source, sources_read
@@ -97,6 +100,14 @@ class CutOffTurn:
     put_back: str = ""
 
 
+def _texts(value: Any) -> Iterator[str]:
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, (Mapping, list, tuple)):
+        for item in value.values() if isinstance(value, Mapping) else value:
+            yield from _texts(item)
+
+
 @dataclass
 class RunContext:
     project: Path
@@ -143,6 +154,8 @@ class RunContext:
     app_error: str = ""
     # Why a service of `[[app.services]]` did not get ready when the app was last started; '' when all did.
     service_error: str = ""
+    # The copy of the project's secret files from before the first turn (graph/kept_secrets.py).
+    kept: KeptSecrets | None = None
     # The services this run had ready so far: what one left on its port is the run's own when it is found again.
     services_started: StartedServices = field(default_factory=StartedServices)
     # The app was started, or started again, when it was last looked at (nodes.py: _start_app) or before a replay
@@ -178,7 +191,12 @@ class RunContext:
         """
         config = self.config()
         typed = sign_in_secrets(config.auth) if config is not None else []
-        return [*typed, *environment_secrets()]
+        return [*typed, *credential_values(self.url or ""), *environment_secrets()]
+
+    def for_the_coder(self, prompt: str) -> str:
+        """``prompt`` as the coding agent is sent it: masked, but for a local database that the contracts name."""
+        named = [text for contract in (self.contract, *self.others) if contract is not None for text in _texts(contract.model_dump())]
+        return masked_for_agent(prompt, self.secrets(), keep=list(dict.fromkeys(local_databases_in("\n".join(named)))))
 
     def config(self) -> ProjectConfig | None:
         """``contexer.toml`` as the guard keeps it, the one every replay of this run uses; None when it is not valid.

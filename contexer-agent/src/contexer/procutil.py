@@ -23,13 +23,14 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 if TYPE_CHECKING:
     from contexer.appserver.winjob import KillOnCloseJob
 
 
 _CMD = ["cmd.exe", "/d", "/s", "/c"]
+_Result = TypeVar("_Result")
 
 
 def popen_args(argv: list[str]) -> list[str] | str:
@@ -70,8 +71,14 @@ REPOSITORY_TOKENS = frozenset(
 )
 
 
+# Where an Actions step writes what the runner gives the job's later steps (their environment and PATH, its own
+# outputs). For the step itself, not for the app it starts. Withheld as tidiness, not as a wall: the app can find the files.
+RUNNER_FILES = frozenset({"GITHUB_ENV", "GITHUB_PATH", "GITHUB_OUTPUT", "GITHUB_STATE", "GITHUB_STEP_SUMMARY"})
+
+
 def child_env(extra: dict[str, str] | None = None) -> dict[str, str]:
-    """The environment for the app's own processes: the person's, without agent-session markers or repository tokens.
+    """The environment for the app's own processes: the person's, without agent-session markers, repository tokens
+    or the files an Actions step speaks to its runner through.
 
     The app runs code a coding agent just wrote (install scripts, the dev server, the reset command). It does not
     get what only Contexer was given: the keys and choices ``contexer setup`` saved, and the ``LANGFUSE_*`` tracing
@@ -86,7 +93,7 @@ def child_env(extra: dict[str, str] | None = None) -> dict[str, str]:
     env = {
         name: value
         for name, value in without_agent_session(with_app_values()).items()
-        if name not in REPOSITORY_TOKENS and not name.startswith(TRACING_PREFIX) and not from_user_settings(name)
+        if name not in REPOSITORY_TOKENS | RUNNER_FILES and not name.startswith(TRACING_PREFIX) and not from_user_settings(name)
     }
     env.update(extra or {})
     return env
@@ -289,25 +296,22 @@ def outside_ctrl_c() -> dict[str, Any]:
     return {"start_new_session": True}
 
 
-def run_to_the_end(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[Any]:
-    """``subprocess.run`` for a command that Ctrl+C must not cut short: a git that is writing files or an index.
+def to_the_end(work: Callable[[], _Result]) -> _Result:
+    """``work()``, which Ctrl+C must not cut short: files on their way to another name, a git that writes.
 
-    Seen with a real press during a restore of 3,000 files: git died with it, 729 files were put back and
-    2,271 were not. The command is started outside the terminal's Ctrl+C (``outside_ctrl_c``). Where the
-    press raises KeyboardInterrupt in Python, that is raised once the command has ended: ``subprocess.run``
-    would kill the child first, and a git that is killed leaves its ``index.lock`` behind. The command's own
-    ``timeout`` still bounds it.
+    Python raises KeyboardInterrupt in the main thread only, so the work is done in another one, and the press is
+    raised once it has ended.
     """
-    result: list[subprocess.CompletedProcess[Any]] = []
+    result: list[_Result] = []
     failure: list[BaseException] = []
 
-    def work() -> None:
+    def run() -> None:
         try:
-            result.append(subprocess.run(argv, **outside_ctrl_c(), **kwargs))
+            result.append(work())
         except BaseException as exc:  # handed to the caller as it is, a timeout included
             failure.append(exc)
 
-    worker = threading.Thread(target=work, name="contexer-command", daemon=True)
+    worker = threading.Thread(target=run, name="contexer-command", daemon=True)
     worker.start()
     pressed: KeyboardInterrupt | None = None
     while worker.is_alive():
@@ -320,6 +324,18 @@ def run_to_the_end(argv: list[str], **kwargs: Any) -> subprocess.CompletedProces
     if failure:
         raise failure[0]
     return result[0]
+
+
+def run_to_the_end(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[Any]:
+    """``subprocess.run`` for a command that Ctrl+C must not cut short: a git that is writing files or an index.
+
+    Seen with a real press during a restore of 3,000 files: git died with it, 729 files were put back and
+    2,271 were not. The command is started outside the terminal's Ctrl+C (``outside_ctrl_c``). Where the
+    press raises KeyboardInterrupt in Python, that is raised once the command has ended: ``subprocess.run``
+    would kill the child first, and a git that is killed leaves its ``index.lock`` behind. The command's own
+    ``timeout`` still bounds it.
+    """
+    return to_the_end(lambda: subprocess.run(argv, **outside_ctrl_c(), **kwargs))
 
 
 # Set by the first Ctrl+C of a run and cleared when the run is over (cli/run_cli.py: _CtrlC). The wait for an app

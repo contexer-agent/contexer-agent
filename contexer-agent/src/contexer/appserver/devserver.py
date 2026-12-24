@@ -84,8 +84,8 @@ _INSTALL_CODE = re.compile(rf"npm (?:ERR!|error) code ({_NPM_CODE})\s*|\W*({_PNP
 def install_error_code(lines: Iterable[str]) -> str:
     """The package manager's own code for what failed, the first in ``lines``; '' when it gave none.
 
-    It is all that a result says of the output: a script of a package prints what it likes, and npm repeats that in
-    "npm error" lines. The log has the rest.
+    It is all that a result says of the output. A script of a package prints what it likes, such as the address of the
+    database with its password, npm repeats that in "npm error" lines, and no mask knows every secret of a project.
     """
     for line in lines:
         found = _INSTALL_CODE.fullmatch(_ANSI.sub("", line).strip())

@@ -39,6 +39,7 @@ from contexer.crew.reviewer import ReviewNote
 from contexer.gate.models import RunResult
 from contexer.gate.session import VerificationSession
 from contexer.graph import GraphController, nodes, replays
+from contexer.graph.kept_secrets import keep_before_the_first_turn, put_back_at_the_end, put_back_missing
 from contexer.observer.models import BrowserObservation
 from contexer.observer.playwright import PlaywrightObserver
 from contexer.verification.checks import DEV_SERVER_TIMEOUT_SCALE, CheckResult, ExpectationOutcome
@@ -619,6 +620,28 @@ async def test_a_change_that_breaks_the_first_page_is_checked_and_not_put_back_a
     assert ran.outcome.best_attempt == 1 and (project / "greets.txt").read_text(encoding="utf-8") == "almost"
 
 
+async def test_a_goal_with_a_local_database_reaches_the_coding_agent_as_it_was_typed(tmp_path: Path) -> None:
+    address = "postgres://shop:shop123@localhost:5432/shop"
+    project, goal, earlier = _project(tmp_path)
+    goal = goal.model_copy(update={"goal": f"Store the greeting in {address}."}).approved_by("tester")
+    ContractStore(project).save(goal)
+    ran = await _run(project, (goal, earlier), [{"greets.txt": "wrong"}, {"greets.txt": "new"}], rounds=1)
+    assert ran.outcome.terminal == "succeeded" and address in ran.agent.prompts[0]
+    assert not [prompt for prompt in ran.agent.prompts if "[MASKED]@localhost" in prompt]
+
+
+async def test_an_app_that_does_not_start_is_told_in_one_line_and_repaired_with_its_log(tmp_path: Path) -> None:
+    """The reason goes into a comment on the issue, 200 characters of it: with the log in it, that was what the app printed."""
+    project, *contracts = _project(tmp_path)
+    crash = 'import sys\nsys.exit("ConfigError: no plan named gold-7f3a")\n'
+    ran = await _run(project, tuple(contracts), [{"server.py": crash}, {"notes.txt": "2"}], rounds=1)
+
+    first = _result(ran.outcome, 1)
+    assert first.decision.outcome == "error" and first.decision.reasons[0].startswith("App did not start: ")
+    assert "gold-7f3a" not in " ".join(first.decision.reasons) and "gold-7f3a" not in ran.outcome.reason
+    assert "gold-7f3a" in first.server_log_tail and "gold-7f3a" in ran.agent.prompts[1]
+
+
 # -- a changed dependency file ---------------------------------------------------------------------------------------------
 
 
@@ -1156,6 +1179,27 @@ def test_files_a_review_command_wrote_are_put_back_and_only_then_is_the_app_mark
     written.append("app.js")
     nodes._back_to(ctx, "passed")
     assert restored == ["passed"] and app.files_changed
+
+
+@pytest.mark.parametrize("when", ["after a turn", "at the end"])
+def test_a_secret_file_that_is_put_back_has_the_app_started_again_with_it(tmp_path: Path, when: str) -> None:
+    """An app that loaded its files while the secret file was gone would be asked the checks without it."""
+    env, log = tmp_path / ".env.production", []
+    env.write_text("KEY=mine\n", encoding="utf-8")
+    server: Any = _Process(log, "app")
+    ctx, _said = _ctx(RunningApp(url="x", kind="dev", server=server))
+    ctx.project, ctx.run, ctx.kept = tmp_path, SimpleNamespace(run_id="r1"), None
+    keep_before_the_first_turn(ctx, begun=False)
+
+    def put() -> None:
+        put_back_missing(ctx) if when == "after a turn" else put_back_at_the_end(ctx, [], [])
+
+    put()
+    assert not ctx.app.files_changed  # nothing was gone
+    env.unlink()
+    put()
+    assert env.is_file() and ctx.app.files_changed
+    assert nodes._start_app(ctx, []) is None and log == ["restart app"]
 
 
 async def test_the_check_of_a_review_note_is_not_replayed_on_an_app_from_before(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

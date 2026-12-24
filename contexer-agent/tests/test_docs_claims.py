@@ -64,7 +64,7 @@ def test_every_measurement_on_the_front_page_is_in_the_results_with_its_date_and
 def test_the_size_of_the_suite_is_said_the_same_everywhere() -> None:
     """The front page's count is of a CI run it names; the others went stale at 2,500 (#331)."""
     said = {g.name: set(re.findall(r"[Aa]bout (\d,\d{3}) tests", g.read_text(encoding="utf-8"))) for g in GUIDES}
-    assert set().union(*said.values()) == {"4,300"}, said
+    assert set().union(*said.values()) == {"6,200"}, said
 
 
 def test_the_release_steps_say_that_the_guides_name_the_new_version() -> None:

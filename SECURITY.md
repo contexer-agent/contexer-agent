@@ -84,10 +84,18 @@ a test environment that holds no real secret. The details are in
 ## Using Contexer safely
 
 - Use a dedicated test account for `[auth]`, never a real one.
+- Before a run in a checkout you do not trust, read the coding agent's own
+  configuration in it (`opencode.json`, `.claude/settings.json`,
+  `.codex/config.toml`): the agent reads it, and it can include the address
+  its model is called at.
 - Run the app Contexer starts with test data and test keys only: what it
   prints and shows can reach the model provider.
 - Keep keys in the environment or `~/.contexer/`, not in the repository.
-- Give CI the smallest GitHub token permissions the workflow needs.
+- Give CI the smallest GitHub token permissions the workflow needs. In the
+  merge gate, keep `statuses: write` on the job that posts the status, not on
+  the one that runs the app (`contexer init --ci` writes it so). The verdict
+  still comes from the machine the app ran on: the gate does not protect
+  against a change written to deceive it.
 - In the issue workflow, keep the job's own token on the publish job. A
   personal or app token there makes the pull request's CI run the agent's
   unreviewed change with the repository's secrets.

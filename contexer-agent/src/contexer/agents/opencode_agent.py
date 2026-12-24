@@ -16,13 +16,14 @@ import re
 import shutil
 import socket
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import httpx
 
+from contexer.addresses import without_credentials
 from contexer.agents.base import AgentTurn, CodingAgentAdapter, Progress, ProgressFn, TokenCounts, span, tell
 from contexer.agents.claude_code import agent_env
 from contexer.agents.lean import Lean, nothing_off
@@ -254,7 +255,7 @@ class OpenCodeAgent(CodingAgentAdapter):
             self.base_url = f"http://127.0.0.1:{_free_port()}"
         if self._own_server or not _healthy(self.base_url):
             if not self.start_server:
-                raise RuntimeError(f"no OpenCode server at {self.base_url}")
+                raise RuntimeError(f"no OpenCode server at {without_credentials(self.base_url)}")
             exe = shutil.which("opencode")
             if exe is None:
                 raise RuntimeError("the opencode CLI is not installed")
@@ -411,7 +412,7 @@ def opencode_env(model: str | None = None, lean: Lean | None = None) -> dict[str
     # browser; the editor's diagnostics are not needed for that.
     config.setdefault("lsp", False)
     lean_config(config, lean)
-    azure = _azure_provider(model, env)
+    azure = _azure_provider(model, os.environ)  # with an address of a .env too, which `env` does not hold
     providers = config.get("provider")
     providers = dict(providers) if isinstance(providers, dict) else {}
     if azure and "azure" not in providers:  # a person who configured it themselves keeps what they wrote
@@ -421,13 +422,14 @@ def opencode_env(model: str | None = None, lean: Lean | None = None) -> dict[str
     return env
 
 
-def _azure_provider(model: str | None, env: dict[str, str]) -> dict[str, Any] | None:
+def _azure_provider(model: str | None, env: Mapping[str, str]) -> dict[str, Any] | None:
     """OpenCode's `azure` provider for the deployment in ``model`` (``azure/<deployment>``), or None.
 
     OpenCode knows the provider and not the resource: it needs the address and, for a deployment whose
     name is not a model it lists, the name. The address is the one Contexer itself calls, without `/v1`
     (tried on OpenCode 1.4.3). The key is named, not copied: OpenCode reads `AZURE_OPENAI_API_KEY` from
-    its own environment.
+    its own environment. The name has to be there: the address can be one from a project's .env, and
+    without a name OpenCode chooses the credential itself.
     """
     from contexer.llm.catalog import normalize_endpoint
 

@@ -366,7 +366,7 @@ async def run_verification(
         if undefined is not None:  # known from the contracts and contexer.toml: said before the app is started
             raise AppStartError(undefined)
         with open_app(project, url, log_path=run.server_log, on_status=status) as app:
-            term.fields(console, [("App", f"{escape(app.url)} [dim]({app.kind})[/]")])
+            term.fields(console, [("App", f"{escape(app.shown_url)} [dim]({app.kind})[/]")])
             with console.status("[dim]Loading the app...[/dim]"):
                 await session.observe(app, patient=bool(goal))
             not_tested: str | None = None
@@ -471,7 +471,7 @@ async def preview_draft(session: VerificationSession, app: RunningApp, contract:
     try:
         return await session.verify(app, [contract], require_approval=False)
     except Exception as exc:  # a preview must never cost the user their draft
-        why = f"{type(exc).__name__}: {clean_error(exc, session.verifier.runner.masker())}"  # masked, then cut
+        why = f"{type(exc).__name__}: {clean_error(exc, session.verifier.runner.masker(app.url))}"  # masked, then cut
         return session.result(app, [], GateDecision(outcome="error", reasons=[why]), require_approval=False)
 
 

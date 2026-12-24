@@ -6,6 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from contexer.addresses import ShownAddress
 from contexer.contract.models import Contract, ContractStatus
 from contexer.observer.models import BrowserObservation
 from contexer.verification.models import CriterionResult, VerificationResult
@@ -307,7 +308,7 @@ class RunResult(BaseModel):
 
     run_id: str
     project_dir: str
-    app_url: str = ""
+    app_url: ShownAddress = ""
     started_at: str
     duration_seconds: float = 0.0
     # Gate mode requires approved contracts; ad-hoc mode (a fresh goal) does not.

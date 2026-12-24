@@ -539,7 +539,7 @@ def same_failure_runs(attempts: Sequence[Attempt]) -> dict[str, int]:
     for signature in attempts[-1].signatures:
         seen = 1
         for earlier, later in zip(reversed(attempts[:-1]), reversed(attempts[1:]), strict=True):
-            if not later.changed_files or signature not in earlier.signatures:
+            if not (later.changed_files or later.outside_changes) or signature not in earlier.signatures:
                 break
             seen += 1
         runs[signature] = seen
@@ -863,7 +863,7 @@ def _tried(state: LoopState) -> list[Tried]:
                 cause=lead.get("cause", ""),
                 instruction=lead.get("instruction", ""),
                 found=lead.get("found", "code"),  # a lead from before the field existed named a cause
-                changed_files=after.changed_files,
+                changed_files=[*after.changed_files, *after.outside_changes],
                 fixed=sorted(was - now),
                 broke=sorted(now - was),
                 still_failing=sorted(was & now),

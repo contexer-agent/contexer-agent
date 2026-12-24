@@ -89,7 +89,7 @@ class Route:
         if self.kind == "path":
             # A path is of the app's own address and of no other host: `/api/search` on a third party is not it.
             return site(url) == site(app_url) and self._glob.fullmatch(asked.path or "/") is not None
-        address = f"{asked.scheme}://{asked.netloc.lower()}{asked.path}"
+        address = f"{asked.scheme}://{asked.netloc.rpartition('@')[2].lower()}{asked.path}"
         with_query = f"{address}?{asked.query}" if asked.query else address
         return self._glob.fullmatch(with_query) is not None or self._glob.fullmatch(address) is not None
 
@@ -223,7 +223,7 @@ async def _answer(route: Route, app_url: str, used: list[str], asked: Any) -> No
     if route.kind != "path" and "access-control-allow-origin" not in headers:
         # The page that asked is allowed to read the answer: a stub does not test the third party's CORS rules.
         asker = urlsplit(sent.get("origin") or sent.get("referer") or app_url)
-        headers["access-control-allow-origin"] = f"{asker.scheme}://{asker.netloc}"
+        headers["access-control-allow-origin"] = f"{asker.scheme}://{asker.netloc.rpartition('@')[2]}"
         headers["access-control-allow-credentials"] = "true"
         headers.setdefault("vary", "origin")
         if request.method == "OPTIONS" and "access-control-request-method" in sent:

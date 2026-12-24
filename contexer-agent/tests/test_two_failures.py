@@ -771,3 +771,19 @@ async def test_a_stalled_request_and_a_write_are_evidence_and_fail_nothing(loans
         assert result.writes == ["POST /api/loans 200"] and result.server_trouble == []
     else:
         assert len(result.server_trouble) == 1 and result.server_trouble[0].startswith("GET /api/expenses no answer after ")
+
+
+def test_a_one_time_link_is_in_none_of_the_three_lists() -> None:
+    """They stand in a report, in `result.json` and in a prompt: who reads one could open the link."""
+    log, clock = _log()
+    _ask(log, clock, _request("/reset/k3y-one", "POST"), 500)
+    _ask(log, clock, _request("/reset/k3y-two", "POST"), 500)
+    log.asked("POST", "/invite/k3y-three", 200)
+    log.sent(_request("/magic/k3y-four"))
+    clock.now += 1
+    _ask(log, clock, _request("/api/notes"), 200)
+    clock.now += 4
+    assert log.trouble() == ["POST /reset/… 500"]
+    assert log.writes() == ["POST /reset/… 500 (2 times)", "POST /invite/… 200"]
+    [hangs] = log.unanswered()
+    assert hangs.startswith("GET /magic/… not answered after 5 s")

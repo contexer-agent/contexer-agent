@@ -228,6 +228,19 @@ def test_a_patch_that_adds_a_secret_is_not_pushed(repos: Repos) -> None:
     assert repos.heads() == ["main"] and fake.pulls == []
 
 
+@pytest.mark.parametrize(("name", "content"), [("deploy.pfx", b"\x00\x01"), (".env.production", "A=1\n".encode("utf-16")), ("id_rsa", b"")])
+def test_a_patch_with_a_secret_file_in_it_is_not_pushed_whatever_the_file_holds(repos: Repos, name: str, content: bytes) -> None:
+    built = repos.clone("built")
+    (built / name).write_bytes(content)
+    git(built, "add", "-f", name)
+    fresh = repos.clone("fresh")
+    fake = FakeGitHub()
+    with pytest.raises(HandoffError, match="holds secrets by its name") as refused:
+        publish_patch(plan_handoff(fresh), _staged(built), _outcome(), _contract(), approved_by="alice", client_factory=fake.client)
+    assert name in str(refused.value)
+    assert repos.heads() == ["main"] and fake.pulls == []
+
+
 def test_the_hooks_of_the_checkout_that_pushes_are_not_run(repos: Repos) -> None:
     built = repos.clone("built")
     plan = plan_handoff(built)  # before the agent works, as in a run

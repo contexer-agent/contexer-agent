@@ -113,6 +113,7 @@ class LoopState(_Always, total=False):
     changed: list[str]
     # Files no snapshot holds that changed during a coding turn, over the whole run (checkpoint/outside.py).
     outside_changes: list[str]
+    put_back: list[str]  # secret files a turn deleted, put back before the checks (kept_secrets.py)
     app_error: str | None
     # A dependency file changed and the install it asks for has not worked yet: a resume makes it (#360). Absent: none is due.
     needs_install: bool

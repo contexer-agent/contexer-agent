@@ -322,7 +322,7 @@ def test_an_address_is_kept_without_what_it_can_carry() -> None:
     app = "http://127.0.0.1:3000"
     said = {
         "/onboarding": "/onboarding", "": "/", "/invite/abcdefgh": "/invite/…", "/reset-password/a1b2": "/reset-password/…",
-        "/magic-link/x/y": "/magic-link/…/y", "/u/sam@example.com": "/u/…", "/u/sam%40example.com": "/u/…", "/s3cret/x": "/***/x",
+        "/magic-link/x/y": "/magic-link/…/…", "/u/sam@example.com": "/u/…", "/u/sam%40example.com": "/u/…", "/s3cret/x": "/***/x",
         "/users/6f1c2f8e-7f0a-4a39-9f0e-0b7f6f1c2f8e": "/users/…",
     }  # fmt: skip
     for path, shown in said.items():
@@ -336,7 +336,7 @@ async def test_the_record_of_the_first_page_is_masked(project: Path, browser: _B
     browser.sends = {"/dashboard": f"/{PASSWORD}/sam@example.com/home"}
     app = RunningApp(url="http://127.0.0.1:3000", kind="static")
     load = await session.observe(app)
-    assert load.landed_url == "http://127.0.0.1:3000/…/…/home"
+    assert load.landed_url == f"http://127.0.0.1:3000/{MASK}/…/home"
     assert browser.patient == [False]  # a replay does not wait as a draft does
 
 

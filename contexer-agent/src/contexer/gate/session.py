@@ -12,6 +12,7 @@ from typing import Any, Protocol
 from urllib.parse import urljoin, urlsplit
 
 from contexer import __version__
+from contexer.addresses import credential_values, without_credentials
 from contexer.appserver import RunningApp
 from contexer.appserver.reset import reset_command, run_reset, unknown_data
 from contexer.browser.tools import sign_in_secrets
@@ -227,7 +228,7 @@ class VerificationSession:
                     except Exception as exc:
                         # The browser closing, a timeout outside a step, a page that will not load: to the run they
                         # are all "could not sign in", and it goes on to say so instead of ending in a traceback.
-                        problem = f"{type(exc).__name__}: {clean_error(exc, self.verifier.runner.masker())}"
+                        problem = f"{type(exc).__name__}: {clean_error(exc, self.verifier.runner.masker(app.url))}"
                 self.sign_in_error = problem
                 return None
             finally:
@@ -288,7 +289,7 @@ class VerificationSession:
         if app.kind == "dev":
             # Seen on a real app: it refused the sign-in because of the address, not the password.
             said += (
-                f". Contexer opened the app at {app.url}; if the app only lets people sign in from one "
+                f". Contexer opened the app at {app.shown_url}; if the app only lets people sign in from one "
                 "address, set that address's `host` and `port` under [app] in contexer.toml"
             )
         if self.sign_in_screenshot is not None:
@@ -321,10 +322,10 @@ class VerificationSession:
             kwargs["patient"] = True
         home = self._signed_in_home(app) if state is not None else ""
         asked = urljoin(app.url, home) if home else app.url
-        with masking(self.verifier.runner.secrets):  # the observer cuts what it reads
+        with masking(self.verifier.runner.secrets), masking(credential_values(app.url)):  # the observer cuts what it reads
             mask = mask_here()
             loaded = await self.observer.observe(asked, **kwargs)
-        self.opened = asked, loaded.landed_url or asked
+        self.opened = asked, loaded.landed_url or without_credentials(asked)  # as a browser says where it is
         self.load = loaded.masked(mask)  # it is kept in result.json, as a check's result is
         if self.load.ui_snapshot and not same_page(*self.opened):
             self.load.ui_snapshot = (
@@ -345,7 +346,7 @@ class VerificationSession:
         """The path sign-in ended on, when it is on the app and is not the page the app opens anyway."""
         landed = urlsplit(getattr(self.verifier.runner, "signed_in_url", "") or "")
         base = urlsplit(app.url)
-        if not landed.path or landed.netloc != base.netloc or landed.path.rstrip("/") == base.path.rstrip("/"):
+        if not landed.path or landed.netloc.rpartition("@")[2] != base.netloc.rpartition("@")[2] or landed.path.rstrip("/") == base.path.rstrip("/"):
             return ""
         return landed.path
 
@@ -377,7 +378,7 @@ class VerificationSession:
             started: list[ProcessTree] = []
             began = time.monotonic()
             try:
-                with masking(self.verifier.runner.secrets):  # what the command printed is cut to a few lines
+                with masking(self.verifier.runner.secrets), masking(credential_values(app.url)):  # what the command printed is cut to a few lines
                     problem = await asyncio.to_thread(
                         run_reset, reset_command(template, app.url), self.project_dir, self._app_env, started=started
                     )
@@ -464,7 +465,7 @@ class VerificationSession:
         if not load.success:
             # The browser's own call log ("navigating to ..., waiting until ...") says nothing a person can act on.
             why = " ".join(str(load.error or "").split("Call log")[0].split())
-            app_error = browser_problem(load.error) or f"Application unreachable at {app.url}: {why}"
+            app_error = browser_problem(load.error) or f"Application unreachable at {app.shown_url}: {why}"
         elif self.sign_in_error is not None:
             app_error = self.sign_in_failure(app)
             sign_in_failed = self.sign_in_error
