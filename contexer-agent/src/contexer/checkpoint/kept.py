@@ -49,6 +49,9 @@ class KeptSecrets:
 
     def keep(self) -> list[tuple[str, str]]:
         """Copy every secret file as it is now, as number 0. The files that have no copy, and why."""
+        if self.files() is None:  # half a list, from a process that was killed while it wrote one
+            with contextlib.suppress(OSError):
+                (self.folder / "0.json").unlink()
         self._before = self._keep(0, secret_files(self.project))
         return [(path, about["missed"]) for path, about in self._before.items() if "missed" in about]
 
@@ -78,7 +81,7 @@ class KeptSecrets:
             try:
                 if "missed" in kept.get(path, {}):
                     raise ValueError(f"what is there could not be kept: {kept[path]['missed']}")
-                self._write(path, files[path], over=path in kept)
+                self._write(path, files[path], kept.get(path))
                 found[path] = self._now(path, files[path])
                 if found[path][0] == "same":
                     found[path] = "back", ""
@@ -88,7 +91,8 @@ class KeptSecrets:
 
     def drop(self) -> None:
         """Delete every copy of this run."""
-        shutil.rmtree(self.folder, ignore_errors=True)
+        if os.path.lexists(self.folder):
+            shutil.rmtree(self.folder)
         with contextlib.suppress(OSError):
             self.folder.parent.rmdir()  # only when it was the last run of the project
 
@@ -106,7 +110,7 @@ class KeptSecrets:
         if link is None and here.is_dir():
             return "lost", "a folder has its name now"
         if link is not None and link == about.get("link"):  # behind it can be outside the project: nothing is written there
-            return "lost", f"it is a link and the file behind it changed; what that held is in {self._copy_of(about)}"
+            return "lost", "it is a link and the file behind it changed"
         return ("changed" if there else "missing"), ""
 
     def _keep(self, number: int, paths: Iterable[str]) -> Files:
@@ -145,6 +149,11 @@ class KeptSecrets:
             create(self._copy_of(about), data)
         return about
 
+    def where(self, path: str, number: int) -> str:
+        """Which file holds the copy, when it is good. For the terminal only: its name is a digest of the secret."""
+        about = (self.files(number) or {}).get(path, {})
+        return f". Its copy is {self._copy_of(about)}" if self._bytes(about) is not None else ""
+
     def _copy_of(self, about: dict[str, Any]) -> Path:
         return self.folder / f"{about.get('copy')}.key"
 
@@ -152,12 +161,15 @@ class KeptSecrets:
         named = re.fullmatch(r"[0-9a-f]{64}", str(about.get("copy")))
         return self._copy_of(about).read_bytes() if named and _digest(self._copy_of(about)) == about["copy"] else None
 
-    def _write(self, path: str, about: dict[str, Any], *, over: bool) -> None:
+    def _write(self, path: str, about: dict[str, Any], over: dict[str, Any] | None) -> None:
+        """Write one file. ``over``: what was kept of the one that is there, which must still be that one."""
         target, data, mode = self.project / path, self._bytes(about), about.get("mode")
         if data is None and "link" not in about:
             raise ValueError("its copy is gone or was changed")
         target.parent.mkdir(parents=True, exist_ok=True)
-        if over:
+        if over is not None:
+            if _digest(target) != over.get("copy"):
+                raise ValueError("it was changed again while this ran")
             if not target.is_symlink():
                 os.chmod(target, 0o600)  # Windows removes no read-only file
             target.unlink()
@@ -173,6 +185,8 @@ def create(path: Path, data: bytes, mode: int = 0o600) -> None:
     try:
         with os.fdopen(handle, "wb") as file:
             file.write(data)
+            file.flush()
+            os.fsync(file.fileno())
         os.chmod(path, mode)
     except BaseException:
         with contextlib.suppress(OSError):

@@ -270,9 +270,7 @@ class GraphController:
             return
         found = ctx.shadow.snapshot(f"{ctx.run.run_id}/before-resume", "the files as they were when the run was resumed")
         # The secret files are in no snapshot: only one that is missing is put back. A changed one may be the person's.
-        secrets_said, _remains = put_back_missing(ctx)
-        if secrets_said:
-            ctx.event("revert", secrets_said)
+        put_back_missing(ctx)
         if "guard_snapshot" in next_nodes:
             # The coding agent's turn had returned and only its snapshot was missing. That work is what the
             # next node must see: after an orderly stop it is in the `stopped` snapshot, after a kill it is

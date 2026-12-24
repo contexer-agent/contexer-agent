@@ -145,7 +145,14 @@ from contexer.graph.facts import (
     with_phase,
     with_wait,
 )
-from contexer.graph.kept_secrets import changed_since_the_start, keep_before_the_first_turn, named, put_back_missing
+from contexer.graph.kept_secrets import (
+    changed_since_the_start,
+    drop_when_as_before,
+    keep_before_the_first_turn,
+    named,
+    put_back_at_the_end,
+    put_back_missing,
+)
 from contexer.graph.routing import settle
 from contexer.graph.state import CARRIED_SCORE, UNSCORED, LoopState
 from contexer.graph.turn_events import TurnEvents
@@ -640,7 +647,9 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 f"The coding agent was stopped {stopped} before it said it was done. "
                 "The checks are replayed on the files as it left them.",
             )
-        attempt.outside_changes = await _outside_changes(ctx, before_turn.pop(n, None), changed)
+        # A secret file the turn deleted is put back before the checks: they prove the files as they are handed over.
+        back = put_back_missing(ctx)
+        attempt.outside_changes = await _outside_changes(ctx, before_turn.pop(n, None), changed, back)
         updates: dict[str, Any] = {
             "snapshots": {**state.get("snapshots", {}), str(n): snapshot},
             "current": snapshot,
@@ -648,6 +657,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             "reverted_from": None,
             "elapsed": ctx.elapsed(),
             "outside_changes": sorted({*state.get("outside_changes", []), *attempt.outside_changes}),
+            "put_back": sorted({*state.get("put_back", []), *back}),
         }
         if tampered:
             attempt.note = f"Agent modified what defines done (contracts, intent or contexer.toml): {', '.join(tampered)} (restored)."
@@ -1295,7 +1305,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         elif terminal != "succeeded" and best is None and final_n > 0:
             ctx.shadow.restore(baseline)
         # The files that hold secrets are in no snapshot: a missing one comes back from its own copy (kept_secrets.py).
-        secrets_said, remains = put_back_missing(ctx, state.get("outside_changes", []), ended=True)
+        secrets_said, remains = put_back_at_the_end(ctx, state.get("outside_changes", []), state.get("put_back", []))
         if terminal not in ("succeeded", "tampered") and best is None and final_n > 0:
             but = f", except {named(remains)}, which no snapshot holds" if remains else ""
             ctx.event("revert", f"No attempt produced a working app; restored the project as it was{but}.")
@@ -1418,6 +1428,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             review_notes=len(outcome.review),
             caveats=caveats,
         )
+        drop_when_as_before(ctx)
         return {"terminal": terminal, "reason": reason, "elapsed": outcome.duration_seconds}
 
     nodes: dict[str, Node] = {
@@ -1483,8 +1494,8 @@ def _baseline_worked(updates: dict[str, Any]) -> bool:
 # -- helpers ----------------------------------------------------------------------------------------------
 
 
-async def _outside_changes(ctx: RunContext, before: dict[str, str] | None, changed: list[str]) -> list[str]:
-    """What the coding turn changed that no snapshot holds (#227).
+async def _outside_changes(ctx: RunContext, before: dict[str, str] | None, changed: list[str], back: list[str]) -> list[str]:
+    """What the coding turn changed that no snapshot holds (#227), but for what was put ``back`` already.
 
     A turn that changed a dependency file is expected to reinstall, and a clean install does the same: its
     changes in ``node_modules`` are not counted. Env files and databases always are.
@@ -1492,7 +1503,7 @@ async def _outside_changes(ctx: RunContext, before: dict[str, str] | None, chang
     if before is None:  # the run was stopped between the turn and here: only the copy of the secret files can tell
         moved = changed_since_the_start(ctx)
     else:
-        moved = changed_outside(before, await asyncio.to_thread(fingerprint, ctx.project))
+        moved = [path for path in changed_outside(before, await asyncio.to_thread(fingerprint, ctx.project)) if path not in back]
     if DEPENDENCY_FILES & {Path(p).name for p in changed}:
         moved = [path for path in moved if "node_modules/" not in path]
     if moved:

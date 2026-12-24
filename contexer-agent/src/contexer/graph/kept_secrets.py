@@ -6,6 +6,7 @@ code that ends the run.
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Sequence
 
 from contexer.checkpoint.kept import Found, KeptSecrets
@@ -31,20 +32,35 @@ def keep_before_the_first_turn(ctx: RunContext, *, begun: bool) -> None:
         ctx.event("strategy", f"Not copied before the first turn, so not put back if the coding agent changes or deletes it: {named(missed)}.")
 
 
-def put_back_missing(ctx: RunContext, outside: Sequence[str] = (), *, ended: bool = False) -> tuple[str, list[str]]:
-    """At an end, a stop and a resume: what to say of the secret files, and what is still not as it was before the run.
+def put_back_missing(ctx: RunContext) -> list[str]:
+    """After each turn, before the checks, and at a resume. No command is named: a restore is refused while the run works."""
+    back = [path for path, (how, _why) in _kept(ctx).put().items() if how == "back"]
+    if back:
+        ctx.event("revert", f"Put back as it was before the run, because it was gone: {named(back)}.")
+    return back
+
+
+def put_back_at_the_end(ctx: RunContext, outside: Sequence[str], earlier: Sequence[str]) -> tuple[str, list[str]]:
+    """At an end and a stop: what to say of the secret files, and what is still not as it was before the run.
 
     ``outside``: what the run's turns changed that no snapshot holds, installed packages and databases among it.
+    ``earlier``: what was put back after a turn.
     """
     kept = _kept(ctx)
     found = kept.put()
     if kept.files() is None:
-        found = {path: ("lost", "no copy was made before the run") for path in outside if is_secret_file(path)}
+        found = {path: ("lost", "there is no copy of it from before the run") for path in outside if is_secret_file(path)}
+    found |= {path: ("back", "") for path in earlier if found.get(path) == ("same", "")}
     as_before = {path for path, (how, _why) in found.items() if how in ("same", "back")}
-    remains = sorted({*outside, *changed_since_the_start(ctx)} - as_before)
-    if ended and len(as_before) == len(found) and not kept.versions():
-        kept.drop()
-    return _line(ctx.run.run_id, found), remains
+    return _line(ctx.run.run_id, found), sorted({*outside, *changed_since_the_start(ctx)} - as_before)
+
+
+def drop_when_as_before(ctx: RunContext) -> None:
+    """The last act of a run: delete the copy when the project holds all that is in it."""
+    kept = _kept(ctx)
+    if kept.files() is not None and not kept.versions() and all(how == "same" for how, _why in kept.compare().values()):
+        with contextlib.suppress(OSError):  # `runs prune` finds what is left
+            kept.drop()
 
 
 def changed_since_the_start(ctx: RunContext) -> list[str]:
@@ -57,15 +73,18 @@ def changed_since_the_start(ctx: RunContext) -> list[str]:
 
 def _line(run_id: str, found: Found) -> str:
     """What a run says of the secret files, by name; '' when all are as they were. A command is named only where it can work."""
-    by = {how: [f"{path} ({why})" if why else path for path, (is_now, why) in found.items() if is_now == how] for how in ("back", "missing", "changed", "lost")}
-    said = [
-        f"Put back, because it was gone: {named(by['back'])}." if by["back"] else "",
-        f"Gone, and could not be put back: {named(by['missing'])}." if by["missing"] else "",
-        f"Changed since the run began, and left as it is: {named(by['changed'])}." if by["changed"] else "",
-        f"`contexer restore {run_id} --secrets` puts back what was there before the run and keeps what is there now." if by["missing"] or by["changed"] else "",
-        f"Not as before the run, and Contexer cannot put it back: {named(by['lost'])}." if by["lost"] else "",
-    ]
-    return " ".join(filter(None, said))
+    said = []
+    for how, words in (
+        ("back", "Put back as it was before the run, because it was gone"),
+        ("missing", "Gone, and could not be put back"),
+        ("changed", "Changed since the run began, by the agent or by you, and left as it is"),
+        ("lost", "Not as before the run, and Contexer cannot put it back"),
+    ):
+        paths = [f"{path} ({why})" if why else path for path, (is_now, why) in found.items() if is_now == how]
+        said += [f"{words}: {named(paths)}."] if paths else []
+        if how == "changed" and any(is_now in ("missing", "changed") for is_now, _why in found.values()):
+            said.append(f"To go back to the version from before the run: `contexer restore {run_id} --secrets` (it saves a copy of the present one first).")
+    return " ".join(said)
 
 
 def named(paths: Sequence[str]) -> str:

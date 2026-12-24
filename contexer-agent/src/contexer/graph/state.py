@@ -101,6 +101,7 @@ class LoopState(_Always, total=False):
     changed: list[str]
     # Files no snapshot holds that changed during a coding turn, over the whole run (checkpoint/outside.py).
     outside_changes: list[str]
+    put_back: list[str]  # secret files a turn deleted, put back before the checks (kept_secrets.py)
     app_error: str | None
     # The [auth] sign-in worked on the project as it was found, before the first turn. Absent: there is no
     # [auth], the app did not start then, or the run began before this was kept. A sign-in that fails after

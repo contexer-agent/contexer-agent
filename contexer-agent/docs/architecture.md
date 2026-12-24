@@ -2003,24 +2003,28 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   before its first coding turn (`checkpoint/kept.py`, `graph/kept_secrets.py`)
   to `~/.contexer/kept/<project hash>/<run id>/`: outside the project, which
   a workflow uploads from, and in no git store. That copy is made once and
-  never changed. When the run ends, stops or is resumed, a file that is
-  missing is put back, and no file is written over: a changed one may hold
-  what the person typed since, so it is left and named with
+  never changed. After each coding turn, before the checks, and when the run
+  ends, stops or is resumed, a file that is missing is put back, so the checks
+  prove the files as they are handed over. No file is written over: a changed
+  one may hold what the person typed since, so it is left and named with
   `contexer restore RUN --secrets`. A file made during the run is left and
   named. The put-back runs on the event loop's thread, so nothing still writes
   when a Ctrl+C ends the run.
 - Only `restore --secrets` writes over a secret file. It first keeps what is
-  there under the next number, and no number is used twice: `--undo --secrets`
-  goes back to the last, `--secrets --kept N` to any. Every other restore,
-  `--undo` too, leaves these files alone. A file that was missing at a restore
-  is not deleted again by its undo.
+  there under the next number, no number is used twice, and it prints the
+  command that goes back, `--secrets --kept N`. A file that changes between
+  the two is left. Every other restore, `--undo` too, leaves these files
+  alone. Every restore holds the run lock: a run writes the same files, and
+  prune deletes what a restore keeps.
 - A file that cannot be copied (a full disk, over 20 MB, `CONTEXER_HOME`
   inside the project, where a copy would be in the diff) is named before the
   first turn, and at the end when it changed; no command is named for it. For
   a link the bytes behind it are copied and a change there is named, but the
-  file behind it is never written: it can be outside the project. The
-  copy is deleted at the end of the run when every file is as it was, and
-  with the run by `runs prune`. The agent's code runs as the same person and
+  file behind it is never written: it can be outside the project. Where a copy
+  is, a path in the home folder and a digest of the secret, is printed only by
+  `restore --secrets` and `runs prune`, never in what a run says: that reaches
+  the pull request. The copy is deleted as the last act of the run when every
+  file is as it was, and with the run by `runs prune`. The agent's code runs as the same person and
   can write there: a path that is no secret file inside the project is not
   written, nor one that a link or junction leads out of it, and a copy whose
   bytes do not have the SHA-256 it is named for is not used.
@@ -2077,9 +2081,9 @@ grow until a person prunes.
   is itself a link is refused. Other folders and files are left and named.
   Outside `runs/` and `shadow.git`, only the run's record and its copy of
   secret files in the per-user folder are removed. So is a copy whose run
-  folder is gone, also when there are no runs, and one of any project whose
-  path is gone; when the folder above that path is gone too it may be on a
-  disk that is not connected, and the copy is named and left. Every
+  folder is gone, also when there are no runs. The copy of another project
+  that is not where it was is named with its folder and never deleted: the
+  project may be renamed or on a disk that is not connected. Every
   version of a secret file that is not what the project holds now, in a copy
   or in a snapshot an earlier version made, is named before the question, with
   the command that writes it back.

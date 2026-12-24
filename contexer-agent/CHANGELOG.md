@@ -20,11 +20,12 @@
   commit. Both hand-overs now decide by the file's path.
 - **The project's secret files are copied before a run, and a deleted one is put back.** No snapshot can restore them,
   and a `.env` that git ignores never could be: an agent that deleted it had deleted the only copy. The copy is in
-  `~/.contexer/kept`, for its owner only. A run puts back a file that is missing and writes over none: a changed one
-  may hold what you typed since, so it is named with `contexer restore RUN --secrets`, which keeps what is there
-  first (`--undo --secrets` goes back). A file that could not be copied is named at the start and at the end. The
-  copy is deleted when nothing changed, and by `runs prune`, which names what only it still has. See
-  `docs/data-and-limits.md`.
+  `~/.contexer/kept`, for its owner only. A run puts back a file that is missing, before the checks run, and writes
+  over none: a changed one may hold what you typed since, so it is named with `contexer restore RUN --secrets`,
+  which keeps what is there first and prints the command that goes back. A file that could not be copied is named at
+  the start and at the end. The copy is deleted when nothing changed, and by `runs prune`, which names what only it
+  still has and never deletes the copy of another project. `contexer restore` is refused while a run or
+  `runs prune` works in the project. See `docs/data-and-limits.md`.
 - **What the pull request leaves out.** When a turn changes a secret file, the verdict, the report and the pull request
   name it and the pull request is a draft, as for `.env` before. To commit a change to such a file (a tracked
   `.npmrc`, a test certificate), commit it yourself. The rule now knows `*.jks`, `.pgpass` and backups

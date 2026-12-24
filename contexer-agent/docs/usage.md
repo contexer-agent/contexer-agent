@@ -431,8 +431,9 @@ Files that hold secrets (`.env`, `.npmrc`, a key) are in no snapshot. A run
 copies them outside the project before its first coding turn. One the agent
 deleted is put back. One that changed is left as it is, because the change may
 be yours, and the run prints `contexer restore <run> --secrets`: it puts back
-only those files, and keeps what was there (`--undo --secrets` goes back).
-Every other restore leaves them alone.
+only those files, keeps what was there and prints the command that goes back.
+Every other restore leaves them alone. No restore runs while a run or
+`contexer runs prune` works in the project.
 
 `contexer run --resume <run>` continues it. Everything that finished is kept:
 the approved checks, every attempt with its snapshot and verdict, what was

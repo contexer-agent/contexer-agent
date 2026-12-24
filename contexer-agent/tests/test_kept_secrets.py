@@ -15,6 +15,7 @@ import stat
 import subprocess
 import sys
 import threading
+import types
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,7 @@ from typer.testing import CliRunner
 from contexer.agents import ScriptedAgent
 from contexer.checkpoint import kept as kept_module
 from contexer.checkpoint.kept import KeptSecrets
+from contexer.checkpoint.lock import run_lock
 from contexer.checkpoint.outside import changed, fingerprint
 from contexer.checkpoint.shadow import ShadowRepo
 from contexer.cli import app as cli
@@ -35,6 +37,7 @@ from contexer.controller.models import RunOutcome
 from contexer.crew.diagnoser import known_of_the_change
 from contexer.graph import GraphController
 from contexer.graph.engine import ResumeError
+from contexer.graph.kept_secrets import _line, drop_when_as_before
 from contexer.observer.models import BrowserObservation
 from contexer.observer.playwright import PlaywrightObserver
 from contexer.secretfiles import is_secret_file
@@ -138,22 +141,34 @@ async def test_a_file_the_agent_deleted_is_put_back_whatever_the_run_ends_as(pro
     outcome, _said = await _run(project, [{ENV: None, KEY: None, "app.js": "//1\n"}], lambda _p: passes)
     assert outcome.terminal == ("succeeded" if passes else "needs_human")
     assert (_read(project, ENV), _read(project, KEY)) == (MINE, "my key\n")
-    assert "Put back" in outcome.reason and ENV in outcome.reason and "copy-7f3a" not in outcome.model_dump_json()
+    assert f"Put back as it was before the run, because it was gone: {ENV}, {KEY}." in " ".join([outcome.reason, *outcome.caveats])
+    assert "copy-7f3a" not in outcome.model_dump_json() and outcome.outside_changes == []  # the checks ran on the files as they were
     assert _copies() == []  # the project holds it again, so no second copy is left behind
+
+
+@pytest.mark.anyio
+async def test_the_checks_run_on_the_file_that_was_put_back(project: Path) -> None:
+    """Put back after the last check, a file was in the result that no check had seen: they had passed without it."""
+    outcome, said = await _run(project, [{ENV: None, KEY: "x\n", "app.js": "//1\n"}], lambda p: _read(p, ENV) is None)
+    assert outcome.terminal != "succeeded" and _read(project, ENV) == MINE
+    first = next(line for line in said if "Put back" in line)
+    assert ENV in first and "contexer restore" not in first  # the run holds the lock: that command would be refused now
 
 
 @pytest.mark.anyio
 async def test_a_file_the_agent_wrote_over_is_left_with_the_command_that_restores_it(project: Path) -> None:
     outcome, _said = await _run(project, [{ENV: "FLAG=x\n", "app.js": "//1\n"}, {"app.js": "//2\n"}], rounds=1)
     assert _read(project, ENV) == "FLAG=x\n"
-    command = f"contexer restore {outcome.run_id} --secrets"
-    assert command in outcome.reason
+    assert (
+        f"Changed since the run began, by the agent or by you, and left as it is: {ENV}. To go back to the version from before the run: "
+        f"`contexer restore {outcome.run_id} --secrets` (it saves a copy of the present one first)."
+    ) in outcome.reason
     said = _cli("restore", outcome.run_id, "--secrets", "--dir", str(project))
     assert _read(project, ENV) == MINE and ENV in said and "copy-7f3a" not in said
     assert _read(project, "app.js") == "//1\n"  # only the secret files
     # What it wrote over was kept first: the person may have edited the file since.
     assert f"contexer restore {outcome.run_id} --secrets --kept 1" in said
-    _cli("restore", outcome.run_id, "--undo", "--secrets", "--dir", str(project))
+    _cli("restore", outcome.run_id, "--secrets", "--kept", "1", "--dir", str(project))
     assert _read(project, ENV) == "FLAG=x\n"
 
 
@@ -180,7 +195,7 @@ async def test_a_run_that_goes_back_to_the_start_writes_over_nothing_a_person_ma
     assert (_read(project, ENV), _read(project, KEY)) == ("TYPED=by the person\n", "my key\n")
     line = next(line for line in said if "restored the project as it was" in line)
     assert f"except {ENV}, which no snapshot holds" in line
-    assert f"left as it is: {ENV}. `contexer restore {outcome.run_id} --secrets`" in outcome.reason
+    assert f"left as it is: {ENV}." in outcome.reason and f"`contexer restore {outcome.run_id} --secrets`" in outcome.reason
 
 
 @pytest.mark.anyio
@@ -231,7 +246,7 @@ async def test_a_secret_in_a_build_folder_is_kept_and_named_too(project: Path) -
     """`build/` is snapshotted, so a restore puts its other files back; it was not looked in for secret files."""
     _write(project, "build/k.pem", MINE)
     outcome, _said = await _run(project, [{"build/k.pem": None, "app.js": "//1\n"}])
-    assert outcome.outside_changes == ["build/k.pem"] and _read(project, "build/k.pem") == MINE
+    assert "gone: build/k.pem." in outcome.reason and _read(project, "build/k.pem") == MINE
 
 
 # -- a run that stops -------------------------------------------------------------------------------------
@@ -299,6 +314,25 @@ async def test_what_a_person_types_between_a_stop_and_a_resume_stays(project: Pa
     assert (_read(project, ENV), _read(project, ".env.staging")) == ("ROTATED=by the person\n", "KEY=real\n")
     assert _held(KeptSecrets(project, run), 0, ENV) == MINE  # the one copy is from before the first turn, and stays so
     assert f"contexer restore {run} --secrets" in outcome.reason
+
+
+@pytest.mark.anyio
+async def test_a_stop_late_in_the_end_of_a_run_does_not_lose_what_the_copy_says(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The agent changed the file and changed it back. The copy was dropped first, so a resume said none had been made."""
+    from contexer.graph import nodes
+
+    def stop(*_args: Any, **_kwargs: Any) -> None:
+        raise asyncio.CancelledError
+
+    agent = ScriptedAgent([{ENV: "FLAG=x\n", "app.js": "//1\n"}, {ENV: MINE, "app.js": "//2\n"}])
+    controller = GraphController(project, agent, RunSettings(max_repair_rounds=1, review=False), runner=_Checks(project, _never))
+    with monkeypatch.context() as patched:
+        patched.setattr(nodes, "write_run_evidence", stop)
+        with pytest.raises(asyncio.CancelledError):
+            await controller.run(ContractStore(project).load(CONTRACT_ID))
+    assert controller.last_outcome is not None
+    outcome = await _resume(project, agent, controller.last_outcome.run_id)
+    assert "copy" not in outcome.reason and "cannot put it back" not in outcome.reason and _copies() == []
 
 
 @pytest.mark.anyio
@@ -388,8 +422,6 @@ def test_a_file_with_a_colon_in_its_name_comes_back(project: Path) -> None:
 
 
 def test_a_copy_whose_bytes_were_changed_is_not_used_and_no_command_is_named(project: Path) -> None:
-    from contexer.graph.kept_secrets import _line
-
     kept = _kept(project)
     (kept.folder / f"{(kept.files() or {})[ENV]['copy']}.key").write_text("PLANTED=1\n", encoding="utf-8")
     (project / ENV).unlink()
@@ -421,15 +453,69 @@ def test_an_undo_touches_no_secret_file_unless_it_is_asked_to(project: Path) -> 
     _cli("restore", "r1", "--attempt", "0", "--dir", str(project))
     _cli("restore", "r1", "--undo", "--dir", str(project))
     assert _read(project, ENV) == "TYPED=after the restore\n"
-    _cli("restore", "r1", "--undo", "--secrets", "--dir", str(project))
-    assert _read(project, ENV) == "TYPED=before the restore\n" and _held(kept, 2, ENV) == "TYPED=after the restore\n"
-
-
-def test_there_is_nothing_to_undo_before_a_restore(project: Path) -> None:
-    _kept(project)
-    _write(project, ENV, "TYPED=1\n")
     said = _cli("restore", "r1", "--undo", "--secrets", "--dir", str(project), code=1)
-    assert _read(project, ENV) == "TYPED=1\n" and "contexer restore r1 --secrets`" in said
+    assert _read(project, ENV) == "TYPED=after the restore\n" and "contexer restore r1 --secrets`" in said
+
+
+@pytest.mark.parametrize("form", [["--secrets"], ["--secrets", "--kept", "1"], ["--attempt", "0"], ["--attempt", "0", "--secrets"], ["--undo"]])
+def test_no_restore_runs_beside_a_run_or_a_prune(project: Path, form: list[str]) -> None:
+    shadow = ShadowRepo(project)
+    shadow.snapshot("r1/0")
+    shadow.snapshot("r1/undo")
+    _mark_the_version(project, _kept(project), "TYPED=1\n")
+    _write(project, ENV, "TYPED=2\n")
+    _write(project, "app.js", "//2\n")
+    with run_lock(project, "a run"):
+        assert "Nothing was restored" in _cli("restore", "r1", *form, "--dir", str(project), code=2)
+    assert (_read(project, ENV), _read(project, "app.js")) == ("TYPED=2\n", "//2\n")
+
+
+def test_a_restore_makes_no_folder_for_a_mistyped_project(tmp_path: Path) -> None:
+    CliRunner().invoke(cli, ["restore", "r1", "--secrets", "--dir", str(tmp_path / "typo")])
+    assert not (tmp_path / "typo").exists()
+
+
+def test_what_is_typed_while_a_restore_works_is_not_written_over(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    kept = _kept(project)
+    _write(project, ENV, "TYPED=1\n")
+    keep = KeptSecrets._keep
+
+    def slow(self: KeptSecrets, *args: Any) -> Any:
+        done = keep(self, *args)
+        _write(project, ENV, "TYPED=just now\n")
+        return done
+
+    monkeypatch.setattr(KeptSecrets, "_keep", slow)
+    assert kept.put(over=True)[ENV][0] == "changed" and _read(project, ENV) == "TYPED=just now\n"
+
+
+def test_a_copy_is_on_the_disk_before_anything_is_written_over(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    done: list[str] = []
+    fsync, unlink = os.fsync, Path.unlink
+    monkeypatch.setattr(kept_module.os, "fsync", lambda handle: (done.append("fsync"), fsync(handle))[1])
+    monkeypatch.setattr(Path, "unlink", lambda self, **more: (done.append("unlink") if self.name == ENV else None, unlink(self, **more))[1])
+    kept = _kept(project)
+    assert len(done) == 4  # three files and their list
+    _write(project, ENV, "TYPED=1\n")
+    done.clear()
+    kept.put(over=True)
+    assert done == ["fsync", "fsync", "unlink", "fsync"]
+
+
+def test_half_a_list_that_a_kill_left_is_made_again(project: Path) -> None:
+    listed = _kept(project).folder / "0.json"
+    listed.write_bytes(listed.read_bytes()[:30])
+    assert KeptSecrets(project, "r1").keep() == [] and ENV in (KeptSecrets(project, "r1").files() or {})
+
+
+def test_copies_whose_list_cannot_be_read_are_not_dropped_and_prune_names_them(project: Path) -> None:
+    kept = _a_run(project)
+    (kept.folder / "0.json").write_text("{", encoding="utf-8")
+    (project / ENV).unlink()
+    drop_when_as_before(types.SimpleNamespace(project=project, run=types.SimpleNamespace(run_id=RUN), kept=None))  # type: ignore[arg-type]
+    for said in (_prune(project, "--dry-run"), _cli("restore", RUN, "--secrets", "--dir", str(project), code=1)):
+        assert "cannot be read" in said and str(kept.folder).replace(" ", "") in said.replace(" ", "") and "no copy" not in said
+    assert len(_copies()) == 1
 
 
 def test_one_file_that_cannot_be_written_does_not_lose_the_version_of_another(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -544,10 +630,22 @@ def test_a_linked_file_keeps_the_bytes_behind_the_link_and_a_change_there_is_nam
     kept = _kept(project)
     shared.write_text("AGENT=1\n", encoding="utf-8")
     assert changed(before, fingerprint(project)) == [".env.staging"]
-    how, why = kept.put(over=True)[".env.staging"]
-    copy = kept.folder / f"{(kept.files() or {})['.env.staging']['copy']}.key"
-    assert how == "lost" and str(copy) in why and copy.read_text(encoding="utf-8") == MINE
+    assert kept.put(over=True)[".env.staging"] == ("lost", "it is a link and the file behind it changed") and _held(kept, 0, ".env.staging") == MINE
     assert shared.read_text(encoding="utf-8") == "AGENT=1\n"  # outside the project, so it is the person's to write
+
+
+def test_only_the_terminal_says_where_the_copy_of_a_linked_file_is(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A run's words go into the pull request and the report: no path of the person's home, no digest of a secret there."""
+    linked, readlink = Path.is_symlink, os.readlink  # this answers as for a link, where the account can make none
+    monkeypatch.setattr(Path, "is_symlink", lambda self: self.name == ENV or linked(self))
+    monkeypatch.setattr(kept_module.os, "readlink", lambda path: "../shared.env" if Path(path).name == ENV else readlink(path))
+    kept = _a_run(project)
+    _write(project, ENV, "TYPED=1\n")
+    copy = kept.folder / f"{(kept.files() or {})[ENV]['copy']}.key"
+    said = _line(RUN, kept.compare())
+    assert f"{ENV} (it is a link and the file behind it changed)" in said and str(contexer_home()) not in said and copy.stem not in said
+    for shown in (_cli("restore", RUN, "--secrets", "--dir", str(project), code=1), _prune(project, "--dry-run")):
+        assert str(copy).replace(" ", "") in shown.replace(" ", "")
 
 
 def test_a_link_that_was_deleted_or_replaced_comes_back_as_a_link(project: Path, tmp_path: Path) -> None:
@@ -660,26 +758,39 @@ def test_prune_finds_a_copy_when_there_are_no_runs(project: Path) -> None:
     assert ENV in said and f"contexer restore {RUN} --secrets" in said and not kept.folder.exists()
 
 
-def test_prune_removes_the_copy_of_a_project_that_is_gone_after_naming_it(project: Path, tmp_path: Path) -> None:
-    other = tmp_path / "other"
-    _write(other, ".env", MINE)
-    kept, own = _kept(other, RUN), _kept(project, "r1")
-    (other / ".env").unlink()
-    assert "nothing to remove" in _prune(project)  # the project is there: its copy is its own prune's
-    other.rmdir()
-    said = _prune(project)
-    assert ".env" in said and "which is gone" in said and not kept.folder.exists() and own.folder.is_dir()
-
-
-def test_prune_keeps_the_copy_of_a_project_that_may_be_on_a_disk_that_is_not_there(project: Path, tmp_path: Path) -> None:
+@pytest.mark.parametrize("gone", ["renamed", "its disk is not there", "its list cannot be read"])
+def test_prune_never_deletes_the_copy_of_another_project(project: Path, tmp_path: Path, gone: str) -> None:
     other = tmp_path / "disk" / "other"
     _write(other, ".env", MINE)
     kept = _kept(other, RUN)
-    (other / ".env").unlink()
-    other.rmdir()
-    other.parent.rmdir()
-    said = _prune(project)
-    assert "may be on a drive that is not connected" in said and kept.folder.is_dir()
+    assert "nothing to remove" in _prune(project).lower() and "Left" not in _prune(project)
+    if gone == "its list cannot be read":
+        (kept.folder / "0.json").write_text("{", encoding="utf-8")
+    else:
+        (other if gone == "renamed" else other.parent).rename(tmp_path / "elsewhere")
+    said = _prune(project).replace(" ", "")
+    assert str(kept.folder).replace(" ", "") in said and len(_copies()) == 1
+    if gone == "its list cannot be read":
+        assert "whosefolderisnotthere" not in said  # nobody can tell
+    else:
+        assert ".env" in said and str(other).replace(" ", "") in said
+
+
+def test_a_restore_waits_for_the_answer_to_prunes_question(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Prune advised it, the person did it in a second terminal, and prune deleted the version it had just kept."""
+    from contexer.cli import runs_cli
+
+    _a_run(project)
+    _write(project, ENV, "TYPED=1\n")
+
+    def ask(*_args: Any, **_kwargs: Any) -> bool:
+        assert "Nothing was restored" in _cli("restore", RUN, "--secrets", "--dir", str(project), code=2)
+        return True
+
+    monkeypatch.setattr(runs_cli, "is_interactive", lambda: True)
+    monkeypatch.setattr(runs_cli.typer, "confirm", ask)
+    _cli("runs", "prune", "--keep", "0", "--include-unfinished", "--dir", str(project))
+    assert _read(project, ENV) == "TYPED=1\n" and _copies() == []
 
 
 # -- a repair made in a secret file -----------------------------------------------------------------------
@@ -738,17 +849,6 @@ def test_restore_never_writes_an_old_snapshots_secret_over_one_that_is_there(pro
     _write(project, ENV, "ROTATED=1\n")
     said = _cli("restore", run, "--attempt", "0", "--secrets", "--dir", str(project))
     assert _read(project, ENV) == "ROTATED=1\n" and "ROTATED" not in said
-
-
-def test_restore_asks_at_a_terminal(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from contexer.cli import runs_cli
-
-    run = "20261201-101010-abcd"
-    _old_snapshot(project, run)
-    (project / ENV).unlink()
-    monkeypatch.setattr(runs_cli, "is_interactive", lambda: True)
-    _cli("restore", run, "--attempt", "0", "--dir", str(project), answer="y\n")
-    assert _read(project, ENV) == MINE
 
 
 def test_prune_names_a_secret_file_only_an_old_snapshot_still_holds(project: Path) -> None:
