@@ -522,11 +522,13 @@ class ShadowRepo:
         names = {key[len("filter.") : key.rindex(".")] for key in proc.stdout.decode("utf-8", errors="replace").split("\0") if key.count(".") >= 2}
         return [arg for name in sorted(names) for key in ("clean=", "smudge=", "process=", "required=false") for arg in ("-c", f"filter.{name}.{key}")]
 
-    def _git(self, *args: str) -> str:
+    def _git(self, *args: str, given: str | None = None, index: Path | None = None, errors: str = "replace") -> str:
         made = (self.git_dir / "HEAD").is_file()
         if made:
             self._seal()
         env = self._env()
+        if index is not None:
+            env["GIT_INDEX_FILE"] = str(index)
         # The person's own attributes file (`~/.config/git/attributes` when none is set) is not read either.
         sealed = ["-c", f"core.attributesFile={os.devnull}", *(self._no_filters(env) if made else ())]
         try:
@@ -535,10 +537,11 @@ class ShadowRepo:
                 ["git", *_NO_PROGRAMS, *sealed, *args],
                 cwd=self.work_tree,
                 env=env,
+                input=given,
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
-                errors="replace",
+                errors=errors,
                 timeout=300,
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
