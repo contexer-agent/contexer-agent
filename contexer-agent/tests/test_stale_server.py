@@ -639,9 +639,9 @@ def _packages(*names: str) -> str:
     return json.dumps({"dependencies": dict.fromkeys(names, "1")})
 
 
-def _with_packages(root: Path) -> tuple[Path, Contract, Contract]:
+def _with_packages(root: Path, extra: str = "") -> tuple[Path, Contract, Contract]:
     """An app that depends on one package, installed; its server does not start without what `need.txt` names."""
-    project, new, earlier = _project(root)
+    project, new, earlier = _project(root, extra)
     needs = "for name in (root / 'need.txt').read_text().split():\n    if not (root / 'node_modules' / name).exists():\n        sys.exit('Cannot find module ' + name)\nHOME ="
     (project / "server.py").write_text(SERVER.replace("HOME =", needs, 1), encoding="utf-8")
     (project / "need.txt").write_text("a", encoding="utf-8")
@@ -840,8 +840,11 @@ async def test_an_install_that_works_at_the_next_attempt_leaves_a_clean_run(tmp_
 
 
 async def test_an_attempt_that_is_decided_again_still_names_its_failed_install(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """An earlier check that failed with the others and passed alone: the decision is made anew from the verdicts."""
-    project, *contracts = _with_packages(tmp_path)
+    """An earlier check that failed with the others and passed alone: the decision is made anew from the verdicts.
+
+    With a reset, because a pass on the data the other checks left is not counted.
+    """
+    project, *contracts = _with_packages(tmp_path, extra=f"reset = '\"{sys.executable}\" -c \"pass\"'\n")
     _installs(monkeypatch, *[DevServerError("npm exited with code 1: husky was not found", quick=True)] * 9)
     turn: dict[str, str | None] = {"package.json": _packages("a") + "\n", "greets.txt": "new"}
     ran = await _run(project, tuple(contracts), [turn], rounds=0, failing={"keeps:2", "keeps:3"})
@@ -1046,21 +1049,20 @@ def test_an_install_after_a_revert_has_the_same_one_retry_and_a_failure_is_not_f
     assert nodes._start_app(ctx, []) is None and log == ["stop app", "install app", "restart app"] and not app.needs_install
 
 
-@pytest.mark.parametrize("asked_by", ["an attempt", "a revert", "a server error", "a diagnosis"])
-def test_a_fault_of_contexer_is_not_told_as_an_app_that_did_not_restart(tmp_path: Path, asked_by: str) -> None:
+@pytest.mark.parametrize("asked_by", ["an attempt", "a revert", "a replay"])
+def test_a_fault_of_contexer_is_not_told_as_an_app_that_did_not_restart(asked_by: str) -> None:
     """It went to the coding agent as the app's, to repair. A run ends on it, and says that it is Contexer's."""
     server = StandInServer()
     server.wait_for_another_install = lambda: server.no_such_method()  # type: ignore[attr-defined, method-assign]
     app = RunningApp(url="x", kind="dev", server=server, files_changed=True)
     ctx, said = _ctx(app)
     ctx.shadow = SimpleNamespace(changed_paths=lambda _a, _b: ["package.json"])
-    log = tmp_path / "server.log"
-    log.write_text("GET /api 500\n", encoding="utf-8")
+    failed: Any = {"notes/one": None}
+    replay = lambda: replays._replay_failing(ctx, {"n": 1}, None, failed, {}, restart=True, why="Why")  # type: ignore[arg-type]  # noqa: E731
     asks: dict[str, Any] = {
         "an attempt": lambda: nodes._start_app(ctx, []),
         "a revert": lambda: nodes._restart_if_dependencies_changed(ctx, "a", "b"),
-        "a server error": lambda: nodes._restart_after_server_error(app, log, 0, said.append),
-        "a diagnosis": lambda: nodes._restart_before_replay(app, said.append),
+        "a replay": lambda: asyncio.run(replay()),
     }
     with pytest.raises(AttributeError):
         asks[asked_by]()

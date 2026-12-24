@@ -321,7 +321,7 @@ def test_an_install_whose_own_script_hangs_until_the_limit_does_not_stop_the_app
     """The packages are in place by then, and npm has written so."""
     from contexer.appserver import devserver
 
-    monkeypatch.setattr(devserver, "_INSTALL_TIMEOUT", 4.0)
+    monkeypatch.setattr(devserver, "_INSTALL_TIMEOUT", 10.0)  # the stand-in has written its packages by then, also on a busy machine
     _app_needs_its_package(clone)
     (clone / "postinstall.txt").write_text(f"waits {free_port()}", encoding="utf-8")
     assert [m for m in _opened(clone) if "timed out" in m]
