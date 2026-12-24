@@ -654,9 +654,9 @@ answered too late for a click (`GET /api/expenses 503 after 20.9 s`), and
 what the check sent it (`POST /api/loans 200`). A request that waits while
 the same server answers others may be a long poll or a route that hangs. It is
 said apart (`GET /api/loans not answered after 14 s, while the server answered
-others`) and does not count as the server failing. `--json` has them for every
-check, in `server_trouble`, `writes` and `unanswered`, at most five each. None
-of them fails a check by itself.
+others (normal for a long poll)`) and does not count as the server failing.
+`--json` has them for every check, in `server_trouble`, `writes` and
+`unanswered`, at most five each. None of them fails a check by itself.
 
 Where a flaky check is marked:
 
@@ -696,14 +696,15 @@ check shows then is its result, and what the coding agent is told first; the
 old failure stays the result only if the new replay stopped at an earlier step,
 met a failing server or was rate limited. An old failure that was replaced is
 quoted beside the new one, because a page that crashes while nothing is stored
-can fail in another way once a row is there. It is left out when all that went
-wrong was a stall: no answer, a late one, or a 502, 503 or 504. If a check
-passes, every check is replayed once
-more in order: one that passes there too is flaky and asks for no repair, and
-says "failed twice, then passed after a restart of the app". One that fails by
-itself, or again with the others, is a failure as before. And a check that
-failed in one attempt and passes in the next, after a coding turn that changed
-no file, is flaky, not fixed.
+can fail in another way once a row is there. The server log is then the one of
+the old failure, and not of the new. An old failure is not quoted when all that
+went wrong was a stall: no answer, or one that came too late, also a late 502,
+503 or 504. One of these at once is an answer the app gave, and is quoted. If a
+check passes, every check is replayed once more in order: one that passes there
+too is flaky and asks for no repair, and says "failed twice, then passed after a
+restart of the app". One that fails by itself, or again with the others, is a
+failure as before. And a check that failed in one attempt and passes in the
+next, after a coding turn that changed no file, is flaky, not fixed.
 
 Such a pass counts only when the check started from its own data: set
 `[app] reset` in `contexer.toml`, or give the check `data`, whose command must
@@ -712,12 +713,14 @@ check runs on what the other checks left, and a page that crashes while
 nothing is stored would pass. It then stays failed, says "passed when replayed
 on the data the other checks left", and goes to a repair. A static site keeps
 nothing on a server and needs no reset. When such a check passes in a later
-attempt, the row that hid its failure may still be there, so the run says in
-its reason that the pass may rest on it.
+attempt, or one whose failure gave way to another on that data, the row that
+hid the failure may still be there, so the run says in its reason that the
+pass may rest on it. It says nothing of a check you corrected or removed since.
 
 An app that really answers 500 costs one restart and one replay of that check
-in a run: when it fails the same way in the next attempt, on the same requests,
-it is not replayed again.
+for the same failure: when it fails the same way in the next attempt, on the
+same requests, it is not replayed again. A path with a new id in it
+(`/api/loans/58` after `/api/loans/57`) is another request, and is.
 
 Each attempt is proven on an app that was started on its files. When files
 changed since the app started, `contexer run` says "Restarting the app on

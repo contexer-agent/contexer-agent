@@ -464,9 +464,10 @@ before and after at 120 characters each.
   most five of each. An event stream, a socket, an image and a slow page load are not trouble, and
   neither is a request that waits while the same server answers one sent after it in time
   (`_others_answered`): that is a long poll, or a route that hangs, and which one is not known. It is
-  said apart, in `CheckResult.unanswered`, and nothing is decided by it: it is not in `server_failed()`
-  or `reached()` and brings no replay. What says that something broke comes first in `server_trouble`,
-  then the stalls (`stalled`: no answer, 502, 503, 504), then the slow answers. All are kept for a
+  said apart, in `CheckResult.unanswered`, and nothing is decided by it: it is not in `server_failed()`,
+  `reached()` or `only_stalled()` and brings no replay. What says that something broke comes first in
+  `server_trouble`, then the stalls (`stalled`: no answer, or a 502, 503 or 504 that came late; one at once
+  is an answer, as a `catch` in the code gives), then the slow answers. All are kept for a
   check that passed too, fail nothing, and are not in `signatures()`.
 - The app's own rate limit (`observer/network.py: watch_rate_limits`): a 429
   from the app's own server is noted under every `network_errors` mode, as
@@ -2954,13 +2955,13 @@ flowchart LR
   `_later_failure` keeps the old failure as the result only when it got further, and a
   replay the app limited replaces nothing. A failure that is replaced is quoted beside the
   new one with what it had quoted itself (`CheckResult.takes_over`), and the log it has its
-  trace in is kept: a list page answered 500 while nothing was stored and showed one row too
-  many afterwards, the coding agent was told only of the row, and the run succeeded with the
-  crash in the code. Only a failure that was nothing but a stall (`only_stalled`) is dropped
-  with its log, which is what #353 is about. A check that passes alone is not passed yet.
-  Every check is replayed in order, for an earlier check always and for one of the goal when nothing else
-  fails (a turn is due anyway otherwise); only one that passes there too counts, as flaky,
-  and says "failed twice, then passed after a restart of the app". Another check that fails
+  trace in is kept, so a trace of the new failure is not shown: a list page answered 500
+  while nothing was stored and showed one row too many afterwards, the coding agent was told
+  only of the row, and the run succeeded with the crash in the code. Only a failure that was
+  nothing but a stall (`only_stalled`) is dropped with its log, which is what #353 is about.
+  A check that passes alone is not passed yet. Every check is replayed in order, for an
+  earlier check always and for one of the goal when nothing else fails (a turn is due anyway
+  otherwise); only one that passes there too counts, as flaky, and says "failed twice, then passed after a restart of the app". Another check that fails
   in that replay is a failure of the attempt.
   A pass counts only when the check's data was put back before it (`_data_put_back`): by
   `[app] reset`, by the check's own `data`, or because the app is a static site alone. A list
@@ -2972,9 +2973,11 @@ flowchart LR
   failures that such a replay ended with (`_failure_keys`: the signature with the requests
   and statuses in `server_trouble`, without the seconds, because a page says the same after
   a real 500 and after a stall), and the checks whose failure went away on data nobody put
-  back, which a run that succeeds names in a caveat. A check is replayed once in
-  an attempt, and not at all when it fails as it did on the replay in the attempt before: an
-  app that really answers 500 pays for one restart and one replay in a run. Each replay
+  back, by a pass or by another failure, quoted or not, which a run that succeeds names in a
+  caveat. A check a person corrects or removes leaves that list (`_left_as_corrected`). A check
+  is replayed once in an attempt, and not at all when it fails as it did on the replay in the
+  attempt before: an app that really answers 500 pays for one restart and one replay for the
+  same failure, and again when its path holds a new id. Each replay
   writes in a folder of its own, `attempt-N/replay-K/`, so the screenshot of a failure that
   stands is not written over.
   **A cause that is not in the code** (`graph/replays.py: _replay_without_a_cause`). One

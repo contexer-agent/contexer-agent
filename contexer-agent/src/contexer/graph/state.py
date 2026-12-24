@@ -127,7 +127,8 @@ class LoopState(_Always, total=False):
     # The failing checks of attempt "n" that were replayed before a repair (graph/replays.py, #353): "checks", which
     # an attempt does once each; "said", what came of it, for the repair prompt; "again", the failures such a replay
     # ended with (`_failure_keys`): a check that fails as one of them in a later attempt is not replayed for it; and
-    # "left", every check of the run whose failure went away on data nobody had put back, for the caveat.
+    # "left", every check of the run whose failure went away on data nobody had put back, for the caveat. One that a
+    # person corrects or removes is taken out of it.
     replayed: dict[str, Any] | None
     # How often the checks the app stopped were replayed once more before the run ended on them (nodes.py:
     # NOT_CHECKED_REPLAYS). Absent: never.

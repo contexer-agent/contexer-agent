@@ -821,7 +821,8 @@ class CheckResult(BaseModel):
     server_trouble: list[str] = Field(default_factory=list)
     writes: list[str] = Field(default_factory=list)
     # The requests that got no answer while the server answered others, as "GET /api/loans not answered after 14 s,
-    # while the server answered others": a long poll, or why the check failed. Told, and nothing is decided by it.
+    # while the server answered others (normal for a long poll)", or why the check failed. Told, and nothing is
+    # decided by it.
     unanswered: list[str] = Field(default_factory=list)
     # A failed check only: what another replay of it on the same files ended with, when that was something else,
     # as "failed differently: ...". `reached` says which of the two is the result (#353). `failed_twice`: a second
@@ -851,8 +852,11 @@ class CheckResult(BaseModel):
         return self.failed_step or "", failed, self.page_errors[0] if self.page_errors else ""
 
     def only_stalled(self) -> bool:
-        """Whether the app's server was late, silent or not up while this ran, and no request says that anything broke."""
-        lines = self.request_lines()
+        """Whether the app's server was late, silent or not up while this ran, and no request says that anything broke.
+
+        ``unanswered`` is not asked: an app that polls has one open in every replay, a stalled one too.
+        """
+        lines = [*self.server_trouble, *self._other_errors()]
         return bool(lines) and all(stalled(line) for line in lines)
 
     def quote(self, said: str) -> None:
@@ -901,8 +905,10 @@ class CheckResult(BaseModel):
 
     def request_lines(self) -> list[str]:
         """The requests behind a failure, each said once: what the server did, what it left open, the others that count as errors."""
-        rest = [e for e in self.network_errors if not any(t == e or t.startswith(f"{e} ") for t in self.server_trouble)]
-        return [*self.server_trouble, *self.unanswered, *rest]
+        return [*self.server_trouble, *self.unanswered, *self._other_errors()]
+
+    def _other_errors(self) -> list[str]:
+        return [e for e in self.network_errors if not any(t == e or t.startswith(f"{e} ") for t in self.server_trouble)]
 
     @property
     def limited(self) -> bool:

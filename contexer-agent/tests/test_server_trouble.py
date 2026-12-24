@@ -6,7 +6,7 @@ prompt still held the 503. The coding agent repaired the 503.
 
 So: a 5xx, a request with no answer or a server that is gone has the goal's own failing checks replayed once on an app
 that was started again, whatever a model says; what they show then replaces what they showed before, everywhere; and an
-app that really answers 500 goes to its repair after that one replay, and pays for it once in a run. A pass on such a
+app that really answers 500 goes to its repair after that one replay, and pays for it once for the same failure. A pass on such a
 replay counts only when the check's data was put back before it: a page that crashes while nothing is stored does not
 crash after another check has stored something.
 
@@ -125,6 +125,7 @@ async def _run(
     heard: Callable[[str], None] = lambda _message: None,
     notes_trouble: bool = True,
     escalate_after: int | None = None,
+    correction: str = "",
 ) -> SimpleNamespace:
     named = {"script": script, "asked": [], "statuses": [], "before": staticmethod(before), "notes_trouble": notes_trouble}
     runner = type("_Runner", (_Scripted,), named)
@@ -136,9 +137,12 @@ async def _run(
 
     agent = ScriptedAgent(turns if turns is not None else [{"greets.txt": "one"}, {"greets.txt": "two"}])
     second = ScriptedAgent([{"greets.txt": "the second model"}])
+    pending = [correction] if correction else []
     settings = RunSettings(max_repair_rounds=rounds, review=False, **({"escalate_after": escalate_after} if escalate_after else {}))
     controller = GraphController(
-        project, agent, settings, runner=runner(), model=model, url=url, on_event=on_event, escalation=second if escalate_after else None
+        project, agent, settings, runner=runner(), model=model, url=url, on_event=on_event, escalation=second if escalate_after else None,
+        corrections=lambda: pending.pop() if pending and agent.prompts else None,  # typed while the first turn's work was checked
+        ask=(lambda _request: {"approve": True}) if correction else None,
     )
     outcome = await controller.run(contracts[0], [contracts[1]])
     log = project.parent / "starts.log"
@@ -159,6 +163,12 @@ def _app(root: Path, extra: str = RESET, server: str = SPEAKS) -> tuple[Path, tu
     project, new, earlier = _project(root, extra)
     (project / "server.py").write_text(server, encoding="utf-8")
     return project, (new, earlier)
+
+
+def _saved(check_id: str) -> dict[str, Any]:
+    """A check of the goal as the Intent agent hands it in."""
+    check = {"steps": [], "expect": [{"kind": "text", "target": {"role": "heading", "name": check_id}, "equals": "new"}]}
+    return {"id": check_id, "description": f"The app {check_id}", "check": check}
 
 
 def _broke(actual: str, *trouble: str) -> CheckResult:
@@ -385,9 +395,9 @@ async def test_the_replay_after_a_restart_that_failed_restarts_first(tmp_path: P
 # -- a pass counts only on data that was put back ------------------------------------------------------------------------------
 
 
-def _empty(root: Path, extra: str) -> tuple[Path, tuple[Contract, Contract]]:
+def _empty(root: Path, extra: str, status: int = 500) -> tuple[Path, tuple[Contract, Contract]]:
     """The app of the review: a new list page that crashes while nothing is stored, and a later check that stores a row."""
-    project, (_new, earlier) = _app(root, extra, EMPTY)
+    project, (_new, earlier) = _app(root, extra, EMPTY.replace("500 if self.path", f"{status} if self.path"))
     (project / "reset.py").write_text('import pathlib\n(pathlib.Path(__file__).parent.parent / "rows").unlink(missing_ok=True)\n', encoding="utf-8")
     return project, (_contract(ContractStore(project), NEW, "greets", "adds"), earlier)
 
@@ -427,7 +437,7 @@ async def test_that_crash_goes_to_a_repair_with_its_500_and_its_log(tmp_path: Pa
     assert ran.asked.count("greets") == 4  # one replay in the attempt, whoever asked for it
     assert ran.starts == BASE + 2 * ATTEMPT + (1 if notes_trouble else 0)
     # Attempt 2 passes, and the row of attempt 1 is still there: the run says that it does not know.
-    assert ran.outcome.terminal == "succeeded" and [c for c in ran.outcome.caveats if GREETS in c and "[app] reset" in c]
+    assert ran.outcome.terminal == "succeeded" and _rests_on_what_was_left(ran)
 
 
 @pytest.mark.anyio
@@ -445,7 +455,61 @@ async def test_a_crash_that_gives_way_to_another_failure_is_still_told(tmp_path:
     assert f"{GREETS} fails otherwise on the data the other checks left, as shown above" in prompt
     first = _check(_result(ran.outcome, 1), GREETS)
     assert first.outcomes[0].actual == "one row too many" and "HTTP 500" in first.other_replay
-    assert [c for c in ran.outcome.caveats if GREETS in c and "[app] reset" in c]
+    assert _rests_on_what_was_left(ran)
+
+
+@pytest.mark.anyio
+async def test_a_crash_the_code_answers_503_for_is_no_server_that_was_not_up(tmp_path: Path) -> None:
+    """`catch` -> `status(503)`. It was taken for a stall and dropped, and the run succeeded with the crash in the code."""
+    project, contracts = _empty(tmp_path, extra="", status=503)
+    ran = await _run(project, contracts, {}, turns=[{"greets.txt": "crowded"}, {"greets.txt": "fixed"}])
+
+    assert "one row too many" in ran.prompts[1] and "HTTP 503 (GET /greets 503)" in ran.prompts[1]
+    assert ran.outcome.terminal == "succeeded" and _rests_on_what_was_left(ran)
+
+
+def _rests_on_what_was_left(ran: SimpleNamespace) -> list[str]:
+    return [c for c in ran.outcome.caveats if GREETS in c and "[app] reset" in c]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("extra", ["", RESET], ids=["no reset", "a reset"])
+@pytest.mark.parametrize(
+    ("old", "new", "told"),
+    [
+        (_broke("an empty page", "GET /api/loans no answer after 14.0 s"), _broke("the wrong greeting"), f"{GREETS} fails, as shown above."),
+        (_broke("no loans", BROKEN), _broke("no loans"), f"{GREETS} still fails."),  # the same words, and only the 500 went away
+    ],
+    ids=["a stall that is not quoted", "the same words"],
+)
+async def test_a_pass_after_any_failure_that_was_replaced_on_what_was_left_is_said_to_rest_on_it(
+    tmp_path: Path, old: CheckResult, new: CheckResult, told: str, extra: str
+) -> None:
+    project, contracts = _app(tmp_path, extra)
+    ran = await _run(project, contracts, {"greets": {1: old, 2: old, 3: new}})
+
+    assert ran.outcome.terminal == "succeeded" and told in ran.prompts[1]
+    assert bool(_rests_on_what_was_left(ran)) is (not extra)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("drafted", "said"),
+    [
+        ({"checks": [{**_saved("greets"), "check": {"steps": [], "expect": [{"kind": "text", "target": {"role": "heading", "name": "greets"}, "equals": "hello"}]}}]}, False),
+        ({"checks": [], "remove_checks": ["greets"]}, False),
+        ({"checks": [_saved("lists")]}, True),  # another check, so what was seen of this one still holds
+    ],
+    ids=["corrected", "removed", "another one added"],
+)
+async def test_a_check_a_person_changed_is_not_said_to_rest_on_what_the_old_one_left(tmp_path: Path, drafted: dict[str, Any], said: bool) -> None:
+    project, contracts = _empty(tmp_path, extra="")
+    old = _broke("an empty page", BROKEN)
+    model = AgentScript(intent=[submit(behaviours=["The app greets"], **drafted)])
+    ran = await _run(project, contracts, {"greets": {1: old, 2: old, 3: _broke("the wrong greeting")}}, model=model, correction="Not so.")
+
+    assert ran.outcome.terminal == "succeeded" and ran.outcome.corrections == ["Not so."], ran.outcome.reason
+    assert bool(_rests_on_what_was_left(ran)) is said
 
 
 @pytest.mark.anyio

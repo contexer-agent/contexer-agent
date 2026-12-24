@@ -300,11 +300,18 @@ def _replays_so_far(state: LoopState, result: RunResult) -> dict[str, Any]:
     return {"n": state["n"], "said": held["said"] if mine else "", "checks": held["checks"] if mine else [], "again": again, "left": held.get("left", [])}
 
 
+def _left_as_corrected(state: LoopState, before: Contract, after: Contract) -> dict[str, Any]:
+    """``replayed`` once a person corrected the checks: what is said of one that changed or went was seen of the old one."""
+    held = state.get("replayed") or {}
+    gone = {f"{before.id}/{c.id}" for c in before.criteria if c not in after.criteria}
+    return {"replayed": {**held, "left": [label for label in held["left"] if label not in gone]}} if held.get("left") else {}
+
+
 def _to_replay(ctx: RunContext, state: LoopState, result: RunResult, so_far: dict[str, Any]) -> dict[str, CriterionResult]:
     """The failing checks a replay may still say something new about.
 
     Not one this attempt replayed already, and not one that fails as it did on the replay of an attempt before: an app
-    that really answers 500 pays for one restart and one replay, and not for one in every attempt.
+    that really answers 500 pays for one restart and one replay for the same failure, and not for one in every attempt.
     """
     known = {*so_far["checks"], *(sig_label(key) for key in so_far["again"])}
     return {label: r for label, r in _failing_now(ctx, state, result).items() if label not in known}
@@ -378,6 +385,7 @@ async def _replay_failing(
     ctx.event("phase-quiet", f"{why}: replaying {count} alone{after}", actor="chromium")
 
     came: dict[str, str] = {}
+    on_left: set[str] = set()  # they fail otherwise now, and nobody had put their data back
     rows: dict[str, CriterionResult] = {}
     again = await _replay_only(ctx, n, set(failed))
     for label, was in failed.items():
@@ -389,8 +397,13 @@ async def _replay_failing(
         else:
             same = was.check_result is not None and now.check_result is not None and was.check_result.failed_on() == now.check_result.failed_on()
             rows[label] = stands = _later_failure(was, now)
-            gone = stands is now and now.check_result is not None and bool(now.check_result.other_replay)  # and quoted there
-            came[label] = _SAME if same else _OTHERWISE if gone and not _data_put_back(ctx, label) else _OTHER
+            quoted = now.check_result is not None and bool(now.check_result.other_replay)
+            rests = stands is now and not _data_put_back(ctx, label)
+            came[label] = _SAME if same else _OTHERWISE if rests and quoted else _OTHER
+            # Quoted or not: a stall is not told to the agent, and the person still hears what a later pass may rest on.
+            # One that fails the same way quotes what went away: the page says the same, and its 500 is gone.
+            if rests and (quoted or not same):
+                on_left.add(label)
     alone = {label for label, how in came.items() if how == _ALONE}
     if any(not label.startswith(f"{_contract(ctx).id}/") for label in alone) or (alone and alone == set(_failing_now(ctx, state, result))):
         # Every check, in order, as the attempt ran them (the ones carried from the baseline left out): what proves it.
@@ -433,7 +446,7 @@ async def _replay_failing(
         "said": f"{so_far['said']} {told}".strip(),
         "checks": sorted({*so_far["checks"], *came}),
         "again": sorted({*so_far["again"], *(key for key in _failure_keys(result) if sig_label(key) in known)}),
-        "left": sorted({*so_far["left"], *(label for label, how in came.items() if how in (_LEFT, _OTHERWISE))}),
+        "left": sorted({*so_far["left"], *on_left, *(label for label, how in came.items() if how == _LEFT)}),
     }
 
 

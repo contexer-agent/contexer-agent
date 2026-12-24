@@ -149,6 +149,7 @@ from contexer.graph.replays import (
     _carried_from_baseline,
     _decide_again,
     _flaky_on_the_same_files,
+    _left_as_corrected,
     _log_size,
     _put_back,
     _replay_before_repair,
@@ -274,6 +275,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             contract = existing.model_copy(update={"criteria": criteria, "unchecked": result.unchecked, "unobservable": unobservable})
         if existing is None or contract.content_hash() != existing.content_hash():
             ctx.store.save(contract)  # a changed contract is not approved any more: its hash differs
+            if existing is not None:
+                updates.update(_left_as_corrected(state, existing, contract))
         elif correction:
             ctx.event("strategy", "The correction changed no check; the approved checks stand.")
         if correction:

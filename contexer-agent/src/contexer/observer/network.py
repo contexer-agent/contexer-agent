@@ -351,7 +351,8 @@ class RequestLog:
             took = entry.seconds if entry.seconds is not None else now - entry.at
             if self._held_up(entry, took) and self._others_answered(entry, now):
                 waited[self._said(entry)] = max(took, waited.get(self._said(entry), 0.0))
-        return [f"{said} not answered after {took:.0f} s, while the server answered others" for said, took in waited.items()][:MAX_TROUBLE]
+        why = "while the server answered others (normal for a long poll)"
+        return [f"{said} not answered after {took:.0f} s, {why}" for said, took in waited.items()][:MAX_TROUBLE]
 
     def writes(self) -> list[str]:
         """What the check sent the app to change something, and what was answered: the last ones, in order."""
@@ -381,11 +382,15 @@ def answered_late(trouble: str) -> bool:
     return re.search(r" [1-4]\d\d after [\d.]+ s$", trouble) is not None
 
 
-_STALLED = re.compile(r" (?:no answer|50[234])(?: after [\d.]+ s)?$")
+_STALLED = re.compile(r" (?:no answer(?: after [\d.]+ s)?|50[234] after [\d.]+ s)$")
 
 
 def stalled(trouble: str) -> bool:
-    """True for a line that says the server was late, gave no answer or was not up (502, 503, 504), and not that code broke."""
+    """True for a line that says the server was late, gave no answer or was not up, and not that code broke.
+
+    A 502, 503 or 504 is one only when it came late, with its seconds. At once it is an answer: a ``catch`` in the code
+    gives a 503, and a proxy a 502 for a backend the code ended.
+    """
     return answered_late(trouble) or _STALLED.search(trouble) is not None
 
 

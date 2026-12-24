@@ -44,7 +44,7 @@
     said beside it: in the terminal, `report.html`, `--json`, the pull request and the repair prompt.
   - A check of the goal that failed while the app's server answered 5xx or stalled is replayed once on a restarted app
     before a repair, whatever a model says of it, together with the earlier checks that failed. An app that really
-    answers 500 costs one restart and one replay of that check in a run, not one in every attempt.
+    answers 500 costs one restart and one replay of that check for the same failure, not one in every attempt.
   - **A check that passes on such a replay counts only when its data was put back first**, by `[app] reset` or by the
     check's own `data`; a static site needs neither. Before, a page that crashed while nothing was stored could pass on
     a row another check had left, and the run succeeded. Without a reset the check stays failed, says "passed when
@@ -57,15 +57,17 @@
     fails". The `reason`, `failures` and `passed` that `result.json` holds for a contract follow the verdicts too.
   - A failure that is replaced is still quoted, with its request and its log, unless it was only a stall. A page that
     crashes while nothing is stored can fail in another way once a row is there, and the crash is still in the code.
-  - A run that succeeds names a check whose failure went away on data that nobody put back: its pass may rest on it.
+    A 502, 503 or 504 is a stall only when it came late: at once it is what a `catch` or a proxy answers.
+  - A run that succeeds names a check whose failure went away on data that nobody put back, whether it passed there or
+    failed for another reason: its pass may rest on that data. A check a person corrected or removed is not named.
   - When the Diagnoser finds no cause in the code, the app is restarted for its replay only if it is older than the
     attempt. When a check then fails for another reason, Triage and the Diagnoser read that one.
   - After a restart that failed, nothing is replayed on the app that did not come back.
   - A check result has three new fields. `server_trouble` lists requests to the app that failed, were never answered or
     were answered too late for a click, with the seconds; `writes` lists what the check sent and the status; and
     `other_replay` says how the other replay ended. They fail nothing by themselves and hold no query and no body. A
-    request that hangs while the server answers others, as a long poll does, is not a server that stalled: it is told
-    apart, in `unanswered`.
+    request that hangs while the server answers others is not a server that stalled: it is told apart, in
+    `unanswered`, as normal for a long poll.
 
 ## 0.11.0 — 2026-12-22
 

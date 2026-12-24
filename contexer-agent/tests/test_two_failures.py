@@ -158,7 +158,7 @@ async def test_the_same_failure_twice_is_said_once() -> None:
 
 
 BOOM = "GET /api/loans 500"
-WAITS = "GET /api/loans not answered after 14 s, while the server answered others"
+WAITS = "GET /api/loans not answered after 14 s, while the server answered others (normal for a long poll)"
 
 
 @pytest.mark.anyio
@@ -177,7 +177,11 @@ async def test_the_same_words_with_a_server_error_behind_one_of_them_say_the_err
     [
         ([STALL], False),
         ([LATE], False),
-        (["GET /api/a 502", "GET /api/b 504 after 9.0 s", "GET /api/c no answer after 14.0 s", "POST /api/d no answer"], False),
+        (["GET /api/a 502 after 8.1 s", "GET /api/b 504 after 9.0 s", "GET /api/c no answer after 14.0 s", "POST /api/d no answer"], False),
+        # At once, it is an answer: what a `catch` in the code gives, or a proxy whose backend the code ended.
+        (["GET /api/loans 503"], True),
+        (["GET /api/loans 502"], True),
+        ([STALL, "GET /api/loans 504"], True),
         ([BOOM], True),
         (["GET /api/loans 500 after 20.9 s"], True),  # slow, and an answer that says it broke
         ([STALL, BOOM], True),
@@ -199,6 +203,16 @@ def test_a_stall_beside_a_request_that_failed_for_its_own_reason_is_not_only_a_s
     now.takes_over(_judged(False, actual="a blank page", server_trouble=[STALL], network_errors=["GET /api/expenses 503", "GET /app.js 404"]))
 
     assert "a blank page" in now.other_line()
+
+
+def test_a_long_poll_beside_a_stall_does_not_bring_the_stall_back() -> None:
+    """An app that polls has a request open in every replay, so it says nothing of why this one failed."""
+    now = _judged(False, actual="one row too many")
+    now.takes_over(_judged(False, actual="an empty page", server_trouble=[STALL], unanswered=[WAITS]))
+    assert now.failed_twice and now.other_replay == ""
+
+    now.takes_over(_judged(False, actual="an empty page", unanswered=[WAITS]))  # alone it may be why the check failed
+    assert "an empty page" in now.other_line() and WAITS in now.other_line()
 
 
 def test_what_the_replaced_failure_had_quoted_itself_is_kept() -> None:
@@ -453,7 +467,7 @@ def test_a_long_poll_is_not_a_server_that_stalls() -> None:
     log.failed(left, "net::ERR_ABORTED")  # the check went to another page
     assert log.trouble() == []
     # Whether it waits on purpose is not known here, so it is said, once, for whoever reads why a check failed.
-    assert log.unanswered() == ["GET /api/updates not answered after 10 s, while the server answered others"]
+    assert log.unanswered() == ["GET /api/updates not answered after 10 s, while the server answered others (normal for a long poll)"]
 
 
 @pytest.mark.parametrize(("path", "kind"), [("/_next/static/chunks/a.js", "script"), ("/api/me", "fetch")])
