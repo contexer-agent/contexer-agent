@@ -24,6 +24,9 @@ APPROVE_QUESTION = "Approve these checks as the definition of done?"
 # Asked after a yes to the first, when no page of the app was read before the checks were drafted.
 UNSEEN_QUESTION = "These checks were drafted without seeing the app, so what they name is a guess. Approve them anyway?"
 
+# The same, when the app answered a page the goal names with another one (gate/grounding.py: Grounding.held).
+ELSEWHERE_QUESTION = "These checks were not made from the page the goal names. Approve them anyway?"
+
 
 def read_decision(typed: str) -> tuple[str, str]:
     """What a line typed at the approval prompt means: approve, reject, edit, correction (with its text) or unclear.
@@ -58,16 +61,24 @@ def _ask_approval(console: Console, *, can_correct: bool = True) -> tuple[str, s
             return kind, text
 
 
-def approve_unseen(console: Console) -> bool:
+def approve_unseen(console: Console, question: str = UNSEEN_QUESTION) -> bool:
     """The second question, for checks drafted without seeing the app. Only ``y`` approves; anything else does not.
 
     Seen in a real run: checks drafted for an app that had not started were approved 44 seconds later, and two
     repair rounds were spent on a button the app never had.
     """
-    kind, _ = read_decision(typer.prompt(UNSEEN_QUESTION, default="", show_default=False))
+    kind, _ = read_decision(typer.prompt(question, default="", show_default=False))
     if kind != "approve":
         console.print("  Not approved: the second answer was not y.")
     return kind == "approve"
+
+
+def _from_another_page(contract_id: str, warning: str) -> tuple[str, str]:
+    """Why checks made from another page than the goal's stay a draft where nobody reads them, and the way on."""
+    return (
+        f"--yes does not approve checks that were made from another page than the goal names. {warning}",
+        f"read the checks and correct them, then `contexer contract approve {contract_id}` and `contexer run --contract {contract_id}`.",
+    )
 
 
 def _not_at_a_terminal(contract_id: str) -> tuple[str, str]:

@@ -50,6 +50,9 @@ class LoopState(_Always, total=False):
     drafted_from: list[str]
     # What was read of those pages, for the flags on the draft (contract/lint.py). "" when no page was read.
     drafted_seen: str
+    # Set when a page the goal names was answered with another one (gate/grounding.py: Grounding.warning, .held).
+    drafted_warning: str
+    drafted_held: bool
     # Corrections that were applied.
     corrections: list[str]
     # Set when a correction arrived after work began: the next prompt restates the whole job.

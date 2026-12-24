@@ -29,11 +29,12 @@ file): it is the app limiting the replay, and what a check does about it is in `
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import TYPE_CHECKING, Any, Literal, get_args
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 if TYPE_CHECKING:
     from playwright.async_api import Page
@@ -50,6 +51,12 @@ _OWN_ASSETS = ("script", "stylesheet")
 _CANCELLED = ("net::ERR_ABORTED", "NS_BINDING_ABORTED", "cancelled")
 
 
+# In a path: what comes after one of these words lets its reader in, and 20 characters with a digit are an id.
+_GIVES_ACCESS = re.compile(r"invit|reset|magic|verify|token|confirm", re.IGNORECASE)
+_OPAQUE = re.compile(r"(?=.*\d)[\w-]{20,}")
+_PLAIN = re.compile(r"[\w.~*+=-]*")
+
+
 def site(address: str) -> str:
     """Scheme, host and port of an address; ``localhost``, ``127.0.0.1`` and ``::1`` are the same machine."""
     parts = urlsplit(address)
@@ -60,6 +67,22 @@ def site(address: str) -> str:
     except ValueError:  # not a port at all
         port = None
     return f"{parts.scheme}://{host}:{port or (443 if parts.scheme == 'https' else 80)}"
+
+
+def page_address(url: str) -> str:
+    """``url`` without what it can carry besides the page: a user and password, the query, the fragment."""
+    parts = urlsplit(url)
+    return urlunsplit((parts.scheme, parts.netloc.rpartition("@")[2], parts.path, "", ""))
+
+
+def without_tokens(path: str) -> str:
+    """``path`` with "…" for each segment that may be a token, a person or an id rather than the name of a page."""
+    said: list[str] = []
+    for name in path.split("/"):
+        after = said[-1] if said else ""
+        hidden = _GIVES_ACCESS.search(after) or _OPAQUE.fullmatch(name) or not _PLAIN.fullmatch(unquote(name))
+        said.append("…" if name and hidden else name)
+    return "/".join(said)
 
 
 def _host(address: str) -> str:

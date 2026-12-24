@@ -641,12 +641,18 @@ which raises `SignInFailed` where `observe` would read the signed-out site. `Run
 
 ### Observation (`observer/playwright.py`)
 
-Before drafting, Contexer loads the app (`domcontentloaded`, 15 s, then
-500 ms), and records the status, title, text, up to 40 interactive elements,
+Contexer loads the app (`domcontentloaded`, 15 s, then until no request was
+made for 500 ms, 6 s at most), and records where the browser ended
+(`landed_url`), the status, title, text, up to 40 interactive elements,
 h1–h3 headings, errors and a screenshot. `capture_ui_snapshot` takes
 `body.aria_snapshot()` plus `data-testid` and placeholder extras (up to 60),
 cut at 4,000 characters. Password input values in the snapshot are replaced
 with `••••••` before the snapshot goes anywhere.
+
+A page that checks are drafted from (`patient`) is waited for longer, 30 s at
+most: while a request to the app for a page, code or data is open (`Answers`).
+On a page that shows something, one request is waited for 10 s. When the app
+goes on to another page while this one is read, that page is read instead.
 
 ### Verifier and session
 
@@ -1405,7 +1411,18 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   checks, in `contexer contract draft` and in the approval of `contexer
   run`: "Drafted from: /dashboard (after sign-in),
   /dashboard/opportunities", or that the checks were drafted from the
-  goal alone. Checks
+  goal alone. `contexer verify "GOAL"` reads and says them the same way.
+- **A redirect is said** (#342): "/dashboard/profile (the app sent the
+  browser to /onboarding)". `gate/landing.py` decides from the two addresses
+  and the goal's words. `Grounding.held`: it is a step somebody has to finish
+  first that the goal does not mention, and the checks are not approved or
+  passed unread. A name that may be a section (`/settings/billing`) is a step
+  only when the page that was asked for is gone from the path. Without `[auth]`
+  the sign-in is where a page that is still to be built leads too, so it holds
+  nothing unless the app's first page is that sign-in. `Grounding.warning`:
+  a page the goal names was not seen. No query, fragment or segment that may
+  be a token is said (`observer/network.py: without_tokens`).
+- **Why a draft reads the app.** Checks
   drafted without it name things the app does not have, and a coding agent
   told to make them pass renames the app to fit; a live run did exactly
   that. When nothing runs yet the checks are drafted from the goal alone.

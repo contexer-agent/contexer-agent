@@ -58,6 +58,7 @@ from contexer.crew.intent import IntentResult, Question, run_intent
 from contexer.evidence import RunDir
 from contexer.gate import RunResult
 from contexer.gate.decision import flaky_policy, running_in_ci
+from contexer.gate.grounding import Grounding, read_goal_pages
 from contexer.gate.session import SignInFailed, VerificationSession, unset_sign_in_values
 from contexer.github.api import GitHubClient, GitHubError, github_token, repo_of
 from contexer.github.handoff import (
@@ -172,6 +173,7 @@ def draft(
         origin = ISSUE_ORIGIN.format(number=number)
         contract_id = store.unique_id(f"issue {number} {issue.get('title', '')}")
         answers: list[Answer] = []
+        read: list[Grounding] = []
         if model is not None:
             # The Intent agent writes what it understood, the checks, and its questions.
             answers = _answers(client, number)
@@ -179,7 +181,7 @@ def draft(
             with console.status("[dim]Drafting the checks from the issue, then trying them on the app as it is...[/dim]"):
                 try:
                     contract, preview, result = asyncio.run(
-                        _draft_with_intent(project, store, issue_goal(issue), origin, contract_id, url, model, answers, discussion)
+                        _draft_with_intent(project, store, issue_goal(issue), origin, contract_id, url, model, answers, discussion, read)
                     )
                 except SignInFailed as exc:  # a build would stop on it too (#337)
                     _stop(console, client, number, _no_sign_in(exc), 3, hand_over, "draft", posted.get("id"))
@@ -197,7 +199,7 @@ def draft(
         else:
             drafting = compiler_llm(project)
             try:
-                contract, preview, analyzer = _draft(console, project, store, issue_goal(issue), url, drafting, contract_id, origin)
+                contract, preview, analyzer = _draft(console, project, store, issue_goal(issue), url, drafting, contract_id, origin, read)
             except SignInFailed as exc:
                 _stop(console, client, number, _no_sign_in(exc), 3, hand_over, "draft", posted.get("id"))
             contract = contract.model_copy(update={"origin": origin})
@@ -210,6 +212,8 @@ def draft(
             elif contract.nothing_tests_the_goal():
                 note = _NO_CHECK_TESTS_IT
             left = Handover(command="draft", issue=number, contract=contract, preview=preview, drafted_by=analyzer.drafted_by or "", note=note)
+        if read and read[0].warning:  # whoever approves reads that the checks are of another page than the issue's (#342)
+            left.note = " ".join(part for part in (read[0].warning, left.note) if part)
         if hand_over is not None:
             _leave(hand_over, left)
             console.print(f"[green]✓[/] Drafted {len(contract.criteria)} checks for issue #{number}; left in {escape(str(hand_over))} to be posted")
@@ -621,8 +625,9 @@ async def _draft_with_intent(
     model: Any,
     answers: list[Answer],
     sources: Sequence[ContextSource] = (),
+    read: list[Grounding] | None = None,
 ) -> tuple[Contract, RunResult | None, IntentResult]:
-    """Draft an issue's checks with the Intent agent, on the app as it is when it runs."""
+    """Draft an issue's checks with the Intent agent, on the app as it is when it runs. ``read``: as in ``run_cli._draft``."""
     run_dir = RunDir.create(project)
     session = VerificationSession(project, run_dir)
     intents = IntentStore(project)
@@ -659,6 +664,8 @@ async def _draft_with_intent(
     try:
         with open_app(project, url) as app:
             seen = await session.observe_to_draft(app)
+            if read is not None:
+                read.append(await read_goal_pages(session, app, goal, first_only=True))
             summary = app.repo_context.format_summary() if app.repo_context is not None else ""
             contract, result = await drafted(seen.ui_snapshot, summary)
             preview = await preview_draft(session, app, contract)

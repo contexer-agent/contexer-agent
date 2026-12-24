@@ -26,6 +26,7 @@ from contexer.config.project import (
 from contexer.contract.models import Contract, utc_now
 from contexer.evidence.rundir import RunDir
 from contexer.gate.decision import decide
+from contexer.gate.landing import place, same_page
 from contexer.gate.models import BrowserUsed, ContractOutcome, FlakyPolicy, GateDecision, JudgedPolicy, RunResult
 from contexer.llm.chat import clean_error
 from contexer.observer.browser import browser_problem
@@ -159,6 +160,8 @@ class VerificationSession:
         self._started = time.monotonic()
         self._started_at = utc_now()
         self.load: BrowserObservation | None = None
+        # The address `load` was asked for and the one it ended on, as they are: compared, and never said or stored.
+        self.opened: tuple[str, str] = ("", "")
         self.sign_in_error: str | None = None
         # How often the sign-in may be tried (1, or SIGN_IN_TRIES where the caller knows the steps worked
         # before), and how often it was.
@@ -293,10 +296,13 @@ class VerificationSession:
         """
         if self.routes_error is None and await self.signed_in_state(app) is None and self.sign_in_error is not None:
             raise SignInFailed(self.sign_in_failure(app), self.sign_in_advice, self.sign_in_screenshot, self.unset_sign_in_values)
-        return await self.observe(app)
+        return await self.observe(app, patient=True)
 
-    async def observe(self, app: RunningApp) -> BrowserObservation:
-        """Load the app once (signed in, if configured): reachability, page errors, UI vocabulary."""
+    async def observe(self, app: RunningApp, *, patient: bool = False) -> BrowserObservation:
+        """Load the app once (signed in, if configured): reachability, page errors, UI vocabulary.
+
+        ``patient``: checks are drafted from the page, so a slow answer is waited for longer (``observer/playwright.py``).
+        """
         if self.routes_error is not None:
             return BrowserObservation(url=app.url, success=False, error=self.routes_error)  # no page is opened
         state = await self.signed_in_state(app)
@@ -305,10 +311,19 @@ class VerificationSession:
             kwargs["storage_state"] = state
         if app.kind == "dev":
             kwargs["timeout"] = DEV_SERVER_LOAD_TIMEOUT
+        if patient:
+            kwargs["patient"] = True
         home = self._signed_in_home(app) if state is not None else ""
-        loaded = await self.observer.observe(urljoin(app.url, home) if home else app.url, **kwargs)
-        self.load = loaded.masked(self.verifier.runner.masker())  # it is kept in result.json, as a check's result is
-        if home and self.load.ui_snapshot:
+        asked, mask = urljoin(app.url, home) if home else app.url, self.verifier.runner.masker()
+        loaded = await self.observer.observe(asked, **kwargs)
+        self.opened = asked, loaded.landed_url or asked
+        self.load = loaded.masked(mask)  # it is kept in result.json, as a check's result is
+        if self.load.ui_snapshot and not same_page(*self.opened):
+            self.load.ui_snapshot = (
+                f"Page address: {place(self.opened[1], app.url, mask)} (where the app sent the browser when it opened "
+                f"{place(asked, app.url, mask)}; a check starts at /)\n" + self.load.ui_snapshot
+            )
+        elif home and self.load.ui_snapshot:
             # Seen on a real app: "/" was a public landing page even signed in, checks were drafted from
             # it, and the model never saw the app's own menu. The page shown is where sign-in lands, and
             # the drafting model is told its address, because a check still starts at "/".
