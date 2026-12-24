@@ -11,6 +11,9 @@ import os
 import re
 import shutil
 import subprocess
+from pathlib import Path
+
+from contexer.procutil import run_tree
 
 # The command each coding agent runs, and how it is installed.
 COMMANDS = {"claude-code": "claude", "codex": "codex", "opencode": "opencode"}
@@ -42,16 +45,20 @@ def missing_command(name: str) -> str | None:
 
 
 def version_of(command: str) -> str:
-    """The version ``command --version`` prints ("2.6.7"); '' when it is not there, does not answer or says none."""
+    """The version ``command --version`` prints ("2.6.7"); '' when it is not there, does not answer or says none.
+
+    The lowest it names: a launcher may say its own version too, and the command which newer one there is. A version
+    that is taken for too old lets a run go on to the error it had before; one taken for too new would stop a good one.
+    """
     exe = shutil.which(command)
     if exe is None:
         return ""
     try:
-        said = subprocess.run([exe, "--version"], capture_output=True, stdin=subprocess.DEVNULL, timeout=20, check=False).stdout
+        said = run_tree([exe, "--version"], Path.cwd(), timeout=20).stdout  # npm's launcher starts node: the limit has to end both
     except (OSError, subprocess.SubprocessError):
         return ""
-    found = re.search(r"\d+\.\d+\.\d+", said.decode("utf-8", "replace"))
-    return found.group() if found else ""
+    found = re.findall(r"\d+\.\d+\.\d+", said.decode("utf-8", "replace"))
+    return min(found, key=lambda version: [int(part) for part in version.split(".")], default="")
 
 
 def too_new(name: str) -> str | None:
