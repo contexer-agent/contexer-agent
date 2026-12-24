@@ -338,3 +338,32 @@ def gives(answer: dict[str, Any], is_there: bool | None = True) -> str:
     if not is_there or answer["taken"] or answer["denied"]:
         return "false"
     return "partly" if answer["own"] else "open" if answer["outside"] else "right"
+
+
+# What the outline of a page offers as rows, "heading / name": a check is drafted from it. A title, a header line, a filter
+# and a group are none, and a row that no name finds again has none.
+SALE = "<div class=s><span class=a>{0}</span><div><p>{1}</p><p>{2}@mail.test</p></div><b>${3}</b></div>"
+SALES = SALE.format("OM", "Olivia Martin", "olivia", "1,999") + SALE.format("JL", "Jackson Lee", "jackson", "39")
+CARD = "<div class=card><b>{0}</b><div><i>Monthly</i><span>${1}</span></div><div><i>In total</i><span>${2}</span></div><button>Edit</button></div>"
+MOVE = "<div class=card><p>{0}</p><button>Move</button></div>"
+TASK = "<div class=t><i>{0}</i><button>Move</button></div>"
+TIER = "<div class='tier {0}'>{1}<h3>{2}</h3><b>${3}</b><a href=#>Choose {2}</a></div>"
+PINNED = "<div class=item><b>{0}</b><i>{1}</i><button>Pin</button></div>"
+OUTLINES: dict[str, tuple[str, list[str]]] = {
+    "a card without a heading, beside another": (f"<div class=card><div class=h><b>Total revenue</b></div><div>$45,231</div></div><div class=card><div class=h><b>Recent sales</b></div><div>{SALES}</div></div>", []),
+    "initials before the name": (f"<h2>Sales</h2><div>{SALES}</div>", ["Sales / Olivia Martin", "Sales / Jackson Lee"]),
+    "a header line of plain blocks": ("<h2>Invoice</h2><div><div class='row head'><span>Item</span><span>Qty</span><span>Amount</span></div>" + "".join(f"<div class=row><span>{n}</span><span>{q}</span><span>${a}</span></div>" for n, q, a in (("Web design", 1, 2400), ("Hosting", 12, 240))) + "</div>", ["Invoice / Web design", "Invoice / Hosting"]),
+    "a header line that the table does not mark": ("<h2>Members</h2><table><tr><td>Name</td><td>Role</td></tr><tr><td>Ann</td><td>Admin</td></tr><tr><td>Bo</td><td>Member</td></tr></table>", []),
+    "a header line that the table marks": ("<h2>Members</h2><table><tr><th>Name</th><th>Role</th></tr><tr><td>Ann</td><td>Admin</td></tr><tr><td>Bo</td><td>Member</td></tr></table>", ["Members / Ann", "Members / Bo"]),
+    "items that share no word": ("<h2>Members</h2><ul><li><b>Ann</b><i>Admin</i></li><li><b>Bo</b><i>Member</i></li></ul>", ["Members / Ann", "Members / Bo"]),
+    "a title in the list": (f"<div class=bar><b>Inbox</b></div><div class=list><div class=sub><b>Today</b></div>{PINNED.format('Brunch', 'Ali')}{PINNED.format('Picnic', 'Eva')}</div>", [" / Brunch", " / Picnic"]),
+    "a title that is an item": ("<ul><li class=t>Most played songs</li>" + "".join(f"<li class=r><b>{a}</b><i>{s}</i><button>Play</button></li>" for a, s in (("Dio Lupa", "Remaining"), ("Ellie Beilish", "Fever"))) + "</ul>", [" / Dio Lupa", " / Ellie Beilish"]),
+    "the columns of a board": ("<div class=board>" + "".join(f"<div class=col><h2>{c}</h2><div class=cards>{''.join(MOVE.format(n) for n in names)}</div></div>" for c, names in (("To do", ("Write tests", "Fix login")), ("Doing", ("Ship it", "Pay rent")), ("Done", ()))) + "</div>", ["To do / Write tests", "To do / Fix login", "Doing / Ship it", "Doing / Pay rent"]),
+    "groups with a title that is no heading": ("<h2>Board</h2>" + "".join(f"<div class=c><b>{c}:</b>{TASK.format(a)}{TASK.format(b)}</div>" for c, a, b in (("To do", "Write tests", "Fix login"), ("Done", "Ship it", "Pay rent"))), []),
+    "days with one thing each": ("<h2>Plan</h2>" + "".join(f"<div><p>Day {n}</p><div><b>{what}</b></div><button>Start</button></div>" for n, what in ((1, "Squats"), (2, "Bench"))), []),
+    "a ribbon over the name of a card": ("<h2>Pricing</h2><div>" + TIER.format("", "", "Hobby", 0) + TIER.format("best", "<p>Most popular</p>", "Pro", 20) + TIER.format("", "", "Team", 60) + "</div>", ["Pricing / Hobby", "Pricing / ", "Pricing / Team"]),
+    "cards with values and their labels": (f"<h2>Loans</h2><div>{CARD.format('Car loan', 200, '8,000')}{CARD.format('Boat loan', 90, '4,000')}</div>", ["Loans / Car loan", "Loans / Boat loan"]),
+    # "Food" is not told: the list of links is before the first row, and another list may begin there.
+    "links over the list": ("<h2>Money</h2><ul><li><a href=#>Food</a></li><li><a href=#>Rent</a></li></ul><div>" + "".join(f"<div class=row><b>{n}</b><i>${a}</i><button>Delete</button></div>" for n, a in (("Food", 200), ("Rent", 900))) + "</div>", ["Money / Rent"]),
+    "a menu": ("<nav><ul><li><a href=#>Home</a></li><li><a href=#>Loans</a></li></ul></nav><h2>Loans</h2><ul>" + "".join(f"<li><b>{n}</b><button>Edit</button></li>" for n in ("Car loan", "Boat loan")) + "</ul>", ["Loans / Car loan", "Loans / Boat loan"]),
+}

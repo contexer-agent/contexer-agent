@@ -465,6 +465,14 @@ caller must not pass a check on it, nor start a repair.
    several rows gone at once, a wheel, a question or an error in its place:
    untold. So is a list whose only row was deleted.
 
+9. **The outline** (`inventory`) offers less than the other rules would tell,
+   because a check is drafted from it. A row in it has another like it beside
+   it, or is an item that stands alone. A block that holds rows itself, a title
+   ("To do:", "Day 1" over an exercise, a ribbon over the heading of a card), a
+   header line that the table does not mark, a menu and a filter are none. The
+   columns of a board are headings and not rows. A row has a name only when
+   rules 1 and 2 find it by that name.
+
 What is told falsely all the same is listed as `KNOWN` in
 `tests/row_attacks.py`: two pages with the same markup and another meaning.
 

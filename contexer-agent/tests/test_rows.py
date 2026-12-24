@@ -22,7 +22,7 @@ from contexer.verification import rows
 from contexer.verification.rows import RowName, holds, inventory, resolve
 from tests.row_attacks import ATTACKS, KNOWN
 from tests.row_attacks import CAR as CAR_ROW
-from tests.row_pages import ASK_ALL, CHANGE, CHANGES, GIVES, INSTEAD, PUT, SHAPES, RandomPage, Shape, gives
+from tests.row_pages import ASK_ALL, CHANGE, CHANGES, GIVES, INSTEAD, OUTLINES, PUT, SHAPES, RandomPage, Shape, gives
 from tests.row_steps import STEPS, THREE
 
 pytestmark = pytest.mark.anyio
@@ -299,6 +299,14 @@ async def test_the_outline_names_only_rows_that_are_found_again_by_that_name(pag
     for section in (loans, doses):
         for row in section.rows:
             assert (await resolve(page, RowName(row.name, section.heading))).state == "one"
+
+
+async def test_the_outline_offers_no_title_no_header_line_and_no_group(page: Any) -> None:
+    told = {}
+    for what, (html, _) in OUTLINES.items():
+        await show(page, html)
+        told[what] = [f"{part.heading} / {row.name}" for part in await inventory(page) for row in part.rows]
+    assert told == {what: names for what, (_, names) in OUTLINES.items()}
 
 
 async def test_the_outline_has_no_name_for_a_row_that_is_there_twice(page: Any) -> None:

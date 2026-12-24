@@ -764,13 +764,15 @@
   const canBeName = (l) => isWords(l) && !isLabel(l) && hasWord(l.text);
   // Finds the row that one text after the other names, under `head` when there is one. The rows of a list are alike, so one
   // is given up when ten of its texts name no row: each look costs the whole list, and a long one would cost its square.
-  function rowFinder(head, top) {
+  // `pick` may refuse a row, or take another block for it.
+  function rowFinder(head, top, pick = (row) => row) {
     const failed = new Map(), givenUp = [];
     return (l) => {
       if (!canBeName(l) || isIn(givenUp, l.el)) return null;
       const row = rowAround(placeOf(l), head, top), list = parentOf(row.outer);
       if (!row.levels.length) return null;
-      if (!row.why && !(head && notUnder(head, row))) return row;
+      const found = !row.why && !(head && notUnder(head, row)) && pick(row);
+      if (found) return found;
       failed.set(list, (failed.get(list) || 0) + 1);
       if (failed.get(list) >= 10) givenUp.push(list);
       return null;
@@ -890,18 +892,65 @@
   // -- the outline ----------------------------------------------------------------------------------------------------
   const MAX_ROWS = 30; // of one list: an outline is read, and each name in it is looked up again
 
-  // Whether a heading is the title of a card in a list of cards, and not of a list.
+  // Whether a heading is the title of a card in a list of cards, and not of a list. The next column of a board has its
+  // heading where the first one has it, or holds rows.
   function isRowName(h, head) {
     const run = leaves(h);
     if (!run.length) return false;
     const { el, levels, why } = rowAround({ el: h, run, name: norm(textOf(h)) }, head, page());
     if (why || !levels.length || !levels[0].rivals.some((s) => areAlike(el, s, run))) return false;
+    const twin = contains(parentOf(el), head) ? childAround(parentOf(el), head) : null;
+    if ((twin && way(twin, head) === way(el, h)) || levels[0].rivals.some((s) => holdsRows(s, run, el))) return false;
     const isInList = (l) => !run.includes(l) && rowAround(placeOf(l), h, el).levels.length > 0;
     return !find(el, FIELD).length && !leaves(el).some(isInList);
   }
+  // Whether rows are in the block: an item, or what is drawn again and says several things. `names` are the block's own.
+  // A line without a button that begins with a word its `twin`, the block beside it, says too is a value ("Rate 5%").
+  function holdsRows(block, names, twin) {
+    const isItem = (n) => is(n, ITEM) && leaves(n).length > 0 && !names.some((l) => contains(n, l.el));
+    const isInTwin = (l) => !!twin && hasLetter(l.text) && leaves(twin).some((x) => x.text === l.text);
+    const isValue = (n) => !controlsOf(n).length && isInTwin(leaves(n)[0]);
+    return find(block, "*").some((n) => isItem(n) || (leaves(n).length > 1 && isDrawnAgain(n) && !isValue(n)));
+  }
+  // Whether a name is a title and not what a row is called: "To do:", "Day 1" over one exercise, where the other blocks are
+  // days too, or a ribbon ("Most popular") over the heading of a card.
+  function isTitleOf(el, others, place) {
+    const plain = withoutNumbers(place.name), heading = headingIn(el);
+    const isNumbered = plain !== place.name && others.every((s) => namesAt(s, el, place).some((l) => withoutNumbers(l.text) === plain));
+    const isInAll = (l) => others.every((s) => leaves(s).some((x) => x.text === l.text));
+    const isSecond = (l) => canBeName(l) && !place.run.includes(l) && !areCells(l.el, place.el) && !isInAll(l);
+    return place.name.endsWith(":") || (isNumbered && leaves(el).some(isSecond)) || (!!heading && before(place.el, heading));
+  }
+  // Whether `s` surely is a row when `el` is one, where `areAlike` finds nothing that both say: "Ann, Admin", "Bo, Member".
+  // The first line of a table or of plain blocks may be its header, so only a list that is marked as one is trusted there.
+  function isItemLike(el, s) {
+    const isMarked = is(el, "tr,[role=row]") ? find(closest(el, LIST) || el, "th,[role=columnheader]").length > 0 : is(el, ITEM);
+    return isMarked && !controlsOf(el).length && likeness(shapeOf(el), shapeOf(s)) === 1;
+  }
+  // The row that an outline may offer for a name, and the rows behind it, or null. A check is drafted from it, so it has to
+  // be a row for sure: a block with another like it beside it, or an item that stands alone. A bare name is one only among
+  // bare names, or the title line of a list would be a row. Two such blocks around one name are a part of a row and a row,
+  // or a row and its group: then only an item is taken.
+  function sureRow({ levels, place }, head) {
+    const othersOf = (el) => beside(el, head).filter((s) => leaves(s).length > 0 && !isHeader(s));
+    const isBare = (el) => leaves(el).length <= place.run.length;
+    const isLike = (el, s) => namesAt(s, el, place).length > 0 && (areAlike(el, s, place.run) || isItemLike(el, s));
+    const isSure = ({ el }) => {
+      const others = othersOf(el);
+      if (!others.length) return is(el, ITEM);
+      return isBare(el) ? others.every((s) => isLike(el, s)) : others.some((s) => isLike(el, s));
+    };
+    const sure = levels.filter(isSure), [level] = sure.length > 1 ? sure.filter((l) => is(l.el, ITEM)) : sure;
+    if (!level || closest(level.el, "nav,[role=navigation]")) return null;
+    const { el } = level, others = othersOf(el), named = others.filter((s) => namesAt(s, el, place).length > 0);
+    const isGroupOfRows = [el, ...named].some((s) => holdsRows(s, namesAt(s, el, place), s === el ? named[0] : el));
+    const isFilter = isOnlyLink({ el, place }) && isOverText(parentOf(el), head, page());
+    if (isGroupOfRows || isFilter || isTitleOf(el, others, place)) return null;
+    return { el, behind: others.filter((s) => before(el, s) && (isBare(el) || isRow(s, el, place) || isItemLike(el, s))) };
+  }
   // The page as headings, their rows, and what is in no row. A row has a name only when `resolve` finds it by that name.
   function inventory() {
-    const partOf = (head) => ({ head, rows: [], loose: [], more: 0, rowOf: rowFinder(head, page()) });
+    const partOf = (head) => ({ head, rows: [], loose: [], more: 0, rowOf: rowFinder(head, page(), (row) => sureRow(row, head)) });
     const parts = [partOf(null)];
     const heads = headings(page()).filter((h) => isShown(h) && !closest(h, ITEM));
     const seen = new Set();
@@ -915,7 +964,7 @@
       if ((part.head && contains(part.head, l.el)) || isIn(part.rows, l.el)) continue;
       const row = part.rowOf(l);
       if (!row) part.loose.push(l);
-      else part.rows.push(row.el, ...beside(row.el, part.head).filter((s) => before(row.el, s) && isRow(s, row.el, row.place)));
+      else part.rows.push(row.el, ...row.behind);
     }
     for (const part of parts) part.loose = part.loose.filter((l) => !isIn(part.rows, l.el)); // "08:00" before the name of its row
     return parts.filter((p) => p.head || p.rows.length || p.loose.length).map(describePart);
@@ -932,15 +981,17 @@
     const texts = leaves(row).filter(isText).map((l) => l.said);
     return { name: nameFor(row, heading), texts, controls: controlsOf(row).map(describeLeaf) };
   }
-  // The first text of the row that can be a name, alone or with the text beside it, by which this row is found again.
+  // The first text of the row that can be a name, alone or with the text beside it, by which this row is found again. The
+  // initials before a name are a picture of it, and what is over the heading of a card is a ribbon.
   function nameFor(row, heading) {
-    const texts = leaves(row).filter(isWords), others = beside(row, null);
+    const h = headingIn(row), texts = leaves(row).filter((l) => isWords(l) && !(h && before(l.el, h))), others = beside(row, null);
     const isShared = (l) => others.some((s) => leaves(s).some((x) => x.text === l.text));
     const isFound = (name) => {
       const found = resolve({ row: name, under: heading });
-      return found.state === "one" && found.el === row;
+      return found.state === "one" && found.levels.some(({ el }) => el === row);
     };
-    const first = Math.max(texts.findIndex((l) => hasWord(l.text) && !isShared(l)), 0);
+    const isPicture = (i) => !!texts[i + 1] && isInitials(texts[i].text, texts[i + 1].text);
+    const first = Math.max(texts.findIndex((l, i) => hasWord(l.text) && !isShared(l) && !isPicture(i)), 0);
     for (const [from, to] of [[first, first + 1], [first, first + 2], [first - 1, first + 1], [first - 1, first + 2]]) {
       const name = from < 0 ? "" : texts.slice(from, to).map((l) => l.said).join(" ");
       if (name && isFound(name)) return name;
