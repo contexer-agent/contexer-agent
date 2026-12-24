@@ -39,7 +39,10 @@ jobs:
           - os: windows-latest
             name: Tests (Windows, no browser)
             browser: false
-          - os: macos-latest
+          # Intel, not macos-latest: on 2026-12-24 GitHub was short of Apple silicon machines and cancelled
+          # this job again and again after 15 minutes in the queue, which reads as a failed test. These
+          # tests are Python alone. The clean install below stays on Apple silicon, as most Macs are.
+          - os: macos-15-intel
             name: Tests (macOS, no browser)
             browser: false
     defaults:
