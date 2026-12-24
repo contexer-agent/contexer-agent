@@ -437,7 +437,8 @@ _A_USER_EDITS = re.compile(
     rf"(?<!who )\b{_MAY}\s*(?:(?:also|then|only|later|always|still|quickly|easily)\s+)?$"
     rf"|\b{_MAY}\b.*(?:,|/|&|\band|\bor|\bthen)\s*(?:(?:also|then|later)\s+)?$"
     rf"|\b{_WITH_EDIT}(?:ing)?\s*(?:,|/|&|,?\s+and|,?\s+or)\s*$"
-    r"|\b(?:users?|members?|people|admins?|owners?|authors?)\s+$",
+    r"|\b(?:users?|members?|people|admins?|owners?|authors?)\s+$"
+    r"|\bwhen\s+(?:they|I|you|we)\s+$",
     re.IGNORECASE | re.DOTALL,
 )
 _EDITING = re.compile(r"\b(?:when|while|support|supports|allow|allows|enable|cancel|cancels|cancelling|inline)\s+$", re.IGNORECASE)
@@ -452,6 +453,42 @@ _OFFERS = re.compile(
 )
 _TAKEN_AWAY = re.compile(r"\b(?:hid(?:e|es|den|ing)|remov(?:e|es|ed|ing)|disabl(?:e|es|ed|ing)|align|restyle|recolou?r|move|tooltip)\b", re.IGNORECASE)
 _HIDES_IT = re.compile(rf"{_TAKEN_AWAY.pattern}[^.;:\n]{{0,40}}\bedit(?:\s+\w+)?[\"'`”’]?\s+(?:button|link|icon|form)\b", re.IGNORECASE)
+# A goal that takes editing away: "remove the ability to", "stop letting users", "prevent users from". Between that word
+# and the edit stand only words of who and of being able to, or other things a user does: "remove the old form and let
+# users edit" takes away a form, and "no longer lose text when they edit" a loss.
+_MODAL = r"(?:can|could|may|might|should|shall|must|will|would)"
+_TAKES = (
+    r"(?:remov(?:e|es|ed|ing)|disabl(?:e|es|ed|ing)|disallow\w*|forbid\w*|prohibit\w*|revok(?:e|es|ed|ing)|drop(?:s|ped|ping)?|eliminat\w+"
+    r"|den(?:y|ies|ied|ying)|block(?:s|ed|ing)?|ban(?:s|ned|ning)?|prevent\w*|stop(?:s|ped|ping)?|los(?:e|es|ing)|unable|impossible|hid(?:e|es|den|ing)"
+    r"|tak(?:e|es|en|ing)\s+away|get(?:s|ting)?\s+rid|(?:turn|switch)(?:s|es|ed|ing)?\s+off|no\s+longer"
+    rf"|(?:no\s*body|no\s+one)(?:\s+else)?(?:\s+{_MODAL})?|no(?=\s+(?:way|ways|option|ability|possibility|permission|right)\b)"
+    r"|(?:not|\w+n['’]t|never|without)(?=\s+(?:(?:be|being)\s+)?(?:able|allowed|permitted|have|let|letting|allow|allowing|permit)\b))"
+)
+_KEEPS_FROM = r"(?:keep(?:s|ing)?|kept|restrict\w*|barred|prevent\w*|stop(?:s|ped|ping)?|block(?:s|ed|ing)?)(?:\s+[\w'’-]+){0,4}?\s+from"
+_TO_WHOM = (
+    r"(?:the|an?|their|any|all|of|for|from|to|be|being|able|allowed|permitted|possible|have|having|let|letting|allow|allowing|permit|permitting"
+    r"|ability|options?|possibility|permissions?|rights?|ways?|access|support|feature|functionality|other|else|them|(?:every|any)(?:one|body)"
+    r"|buttons?|links?|icons?|forms?|controls?|that|which|lets|allows"  # "remove the button that lets users edit"
+    r"|(?:users?|members?|people|persons?|customers?|admins?|owners?|authors?|guests?|visitors?|viewers?)['’]?s?)"
+)
+_ALSO_DOES = r"(?:add|creat|mak|writ|post|view|see|read|open|sav|delet|remov|archiv|renam|reorder|shar|updat|list)(?:e|ing)?(?:\s+\w+)?\s*(?:,\s*(?:and\b|or\b)?|/|&|\band\b|\bor\b)"
+_TAKING = re.compile(rf"\b(?:{_KEEPS_FROM}|{_TAKES})", re.IGNORECASE)
+_TAKEN_FROM_USERS = re.compile(rf"\b(?:{_KEEPS_FROM}|{_TAKES})(?:\s+{_TO_WHOM})*(?:\s+{_ALSO_DOES}(?:\s*{_ALSO_DOES})*)?\s*$", re.IGNORECASE)
+# "Disable inline editing", "remove task editing": what is edited, before the word.
+_EDITING_OF = re.compile(
+    r"\b(?:remov|disabl|disallow|forbid|prohibit|drop|eliminat|block|turn(?:ing)?\s+off)\w*(?:\s+(?!(?:when|while|if|after|before|on|in|by|and|or|for)\b)[\w'’-]+){0,3}\s+$",
+    re.IGNORECASE,
+)
+_NAMES_ABILITY = re.compile(r"\b(?:ability|option|possibility|permission|right|way)\s+to\s+$", re.IGNORECASE)
+_IS_TAKEN = re.compile(
+    r"edit(?:ing)?\b(?:(?!\b(?:that|which|whose|who|when|if|while|until|once|after|before|and|or)\b)[^.;:,\n]){0,60}?\b(?:is|are|be|been|gets?|becomes?)\s+"
+    r"(?:disabled|blocked|forbidden|prohibited|prevented|disallowed|removed|impossible|turned\s+off|taken\s+away|(?:not|no\s+longer)\s+(?:allowed|possible|permitted|available|supported))\b",
+    re.IGNORECASE,
+)
+_READ_ONLY = re.compile(r"\b(?:(?:read|view)[- ]?only|(?:un|non-?|not\s+|no\s+longer\s+)editable)\b(?!\s+(?:until|unless|while|by\s+default|at\s+first)\b)", re.IGNORECASE)
+_NEAR_IT = 60  # characters around "read-only"
+# "Prevent other users from editing my notes" says that I edit them.
+_SOMEBODY_ELSE = re.compile(r"\b(?:others?|else|another|guests?|visitors?|viewers?|strangers?|anonymous|non-\w+)\b", re.IGNORECASE)
 # "each card", "every entry". Not "every time" or "each click", which are about when.
 _EACH = re.compile(
     r"\b(?:each|every)\s+(?!(?:time|second|minute|hour|day|night|week|month|year|other|change|click|press|keystroke|visit|load|reload|page|user|\d+)s?\b)\w+",
@@ -608,12 +645,30 @@ def _keeps_old(check: Check) -> bool:
     )
 
 
-def _edit_in_goal(goal: str) -> str | None:
-    """How ``goal`` names an edit a user makes: its control when it names one, "an edit", or None when it names none."""
+def _taken_away(goal: str, at: int, word: str, before: str) -> bool:
+    """Whether the edit named at ``at``, after ``before``, is one the goal takes from users."""
+    if _TAKEN_FROM_USERS.search(before) or (word == "editing" and _EDITING_OF.search(before)):
+        return True
+    return (word == "editing" or _NAMES_ABILITY.search(before) is not None) and _IS_TAKEN.match(goal, at) is not None
+
+
+def _edit_in_goal(goal: str) -> tuple[str | None, bool]:
+    """How ``goal`` names an edit a user makes, and whether it takes editing away from everybody.
+
+    The first is its control when it names one, "an edit", or None when it names none: an edit that is taken away
+    is none. The second says that a control the checks name is no edit to ask for either.
+    """
     quoted: dict[int, str] | None = None
+    taken = any(
+        _SOMEBODY_ELSE.search(goal, max(0, said.start() - _NEAR_IT), said.end() + _NEAR_IT) is None for said in _READ_ONLY.finditer(goal)
+    )
+    takes = _TAKING.search(goal) is not None or _IS_TAKEN.search(goal) is not None  # asked once: most goals take nothing away
     for found in _SAYS_EDIT.finditer(goal):
         at, word = found.start(), found.group().lower()
         before = _CLAUSE.split(goal[max(0, at - _BEFORE) : at])[-1]
+        if takes and _taken_away(goal, at, word, before):
+            taken = taken or _SOMEBODY_ELSE.search(before) is None
+            continue
         if _NEGATED.search(before):
             continue
         if word == "edit":
@@ -621,7 +676,7 @@ def _edit_in_goal(goal: str) -> str | None:
                 quoted = {q.start(1): " ".join(q.group(1).split()) for q in _QUOTED.finditer(goal)}
             named = _NAMED_EDIT.match(goal, at) is not None
             if (at in quoted or named) and _OFFERS.search(before) and not _TAKEN_AWAY.search(before):
-                return f'"{quoted[at]}"' if at in quoted else "the edit control"
+                return (f'"{quoted[at]}"' if at in quoted else "the edit control"), taken
             if at in quoted or named:
                 continue
         if (
@@ -631,16 +686,16 @@ def _edit_in_goal(goal: str) -> str | None:
             if word == "edited"
             else word == "editing" and (_EDITING.search(before) or _ITS_OBJECT.match(goal, at))
         ):
-            return "an edit"
-    return None
+            return "an edit", taken
+    return None, taken
 
 
 def _edits(goal: str, checks: Sequence[tuple[str, Check]]) -> list[Gap]:
     """The gaps of an edit the goal or a check names: the new value for the old, the box that opens with it, and the cancel."""
     goal = plain(goal)
-    in_goal = _edit_in_goal(goal)
-    if in_goal is None and (_HIDES_IT.search(goal) or not any(_typed(check.steps) for _id, check in checks)):
-        return []  # the goal takes the control away, or no check types a value that could be edited
+    in_goal, taken = _edit_in_goal(goal)
+    if in_goal is None and (taken or _HIDES_IT.search(goal) or not any(_typed(check.steps) for _id, check in checks)):
+        return []  # the goal takes editing or its control away, or no check types a value that could be edited
     named = [
         t
         for _id, check in checks

@@ -45,7 +45,7 @@ every node. Group: Runs (`docs/decisions/0004-where-code-lives.md`).
 - A check the app stopped (429, signed out) is no regression, gets no repair (`facts.py: only_not_checked`), and
   is replayed once before a run ends on it.
 - State is plain data; a live object goes in `RunContext`.
-- `ctx.others` has no contract that never passed.
+- Of a never passed contract, `ctx.others` has what works.
 - Past some 600 lines a file is split (decision 0004).
 
 ## Tests

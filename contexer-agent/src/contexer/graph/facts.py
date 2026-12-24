@@ -7,7 +7,7 @@ result) and answers from it, so the nodes stay about what happens next and these
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -238,21 +238,12 @@ def _why_failed(r: CriterionResult) -> str:
     return said if len(said) <= _CAUSE_CHARS else f"{said[: _CAUSE_CHARS - 1]}…"
 
 
-def already_failing_line(result: RunResult) -> str:
+def already_failing_line(result: RunResult, apart: Collection[str] = ()) -> str:
     """The warning for the earlier checks that failed before the first turn, or '' when none did.
 
-    It names the checks and says why, each reason once: three checks that failed for one reason are one
-    sentence, not three. Seen on a real project, where the warning named three checks and the reason they
-    shared (they started signed in, and were about the sign-in form) stayed in the evidence file.
+    It names the checks and says why (``baseline_causes``). ``apart`` are checks that are no earlier ones.
     """
-    failing: list[str] = []
-    causes: dict[str, list[str]] = {}
-    for outcome in result.contracts:
-        for r in outcome.verification.criteria_results if outcome.verification else []:
-            if r.proven and r.verdict != "verified":
-                label = f"{outcome.contract.id}/{r.criterion_id}"
-                failing.append(label)
-                causes.setdefault(_why_failed(r), []).append(label)
+    failing = [label for label in baseline_checks(result)[1] if label not in apart]
     if not failing:
         return ""
     one = len(failing) == 1
@@ -260,16 +251,75 @@ def already_failing_line(result: RunResult) -> str:
         f"{len(failing)} earlier check{' was' if one else 's were'} already failing before this change: "
         f"{', '.join(failing)}. {'It is' if one else 'They are'} not counted against it, and not proven."
     )
+    why = baseline_causes(result, failing)
+    return f"{line} {why}" if why else line
+
+
+def baseline_causes(result: RunResult, failing: Collection[str]) -> str:
+    """Why the checks in ``failing`` did not pass before the first turn, each reason once; '' when nothing was recorded.
+
+    Three checks that failed for one reason are one sentence, not three. Seen on a real project, where the
+    warning named three checks and the reason they shared (they started signed in, and were about the sign-in
+    form) stayed in the evidence file.
+    """
+    causes: dict[str, list[str]] = {}
+    for outcome in result.contracts:
+        for r in outcome.verification.criteria_results if outcome.verification else []:
+            label = f"{outcome.contract.id}/{r.criterion_id}"
+            if label in failing:
+                causes.setdefault(_why_failed(r), []).append(label)
     # The reason most checks share first. A reason nothing recorded is not made up.
     known = sorted(((why, labels) for why, labels in causes.items() if why), key=lambda item: -len(item[1]))
     if not known:
-        return line
+        return ""
     if len(known) == 1 and len(known[0][1]) == len(failing):
-        return f"{line} Why: {known[0][0].rstrip('.')}."  # one reason for all of them: the checks are named above
+        return f"Why: {known[0][0].rstrip('.')}."  # one reason for all of them: the checks are named above
     why = " ".join(f"{cause.rstrip('.')} ({', '.join(labels)})." for cause, labels in known[:MAX_BASELINE_CAUSES])
     left = sum(len(labels) for _cause, labels in known[MAX_BASELINE_CAUSES:])
     more = f" The reasons for {left} more are in {BASELINE_DIR}/run-result.json in the run's folder." if left else ""
-    return f"{line} Why: {why}{more}"
+    return f"Why: {why}{more}"
+
+
+def check_labels(contract: Contract) -> list[str]:
+    """The checks of ``contract`` a browser can run, as ``contract/check``."""
+    return [f"{contract.id}/{c.id}" for c in contract.criteria if c.check is not None]
+
+
+def delivered(contract: Contract, passed: Collection[str]) -> Contract | None:
+    """What of ``contract``, which never passed, is there to keep: its checks in ``passed``. None when there is none.
+
+    All of it is the contract itself. A part is a copy for this run alone, never saved: it holds those checks, says
+    no more of the goal than they show, and carries the approval over, since a person approved each of them. Its
+    hash is its own, so a pass of it is not taken for a pass of the contract.
+    """
+    kept = [c for c in contract.criteria if f"{contract.id}/{c.id}" in passed]
+    if not kept or contract.approval is None:
+        return None
+    if len(kept) == len(check_labels(contract)):
+        return contract
+    goal = "; ".join(c.description for c in kept)
+    part = contract.model_copy(update={"goal": goal, "criteria": kept, "unchecked": [], "unobservable": []})
+    return part.model_copy(update={"approval": contract.approval.model_copy(update={"sha256": part.content_hash()})})
+
+
+def take_up(ctx: RunContext, baseline: dict[str, Any] | None) -> list[Contract]:
+    """Settle the contracts that never passed by the replay before the first turn; the ones now guarded (#319).
+
+    A check of them that passed there works in the project as it was found, so it is an earlier check from then
+    on, whoever built it. One that did not was never delivered, and is left out of the run. When that replay did
+    not run nothing says which is which: they stay in ``ctx.unbuilt``, are replayed after each turn, and one that
+    fails is not judged (``_unjudged``). A resume calls this again with the baseline its checkpoint holds.
+    """
+    if baseline is None:
+        return []
+    if not baseline.get("ran"):
+        cannot = set(baseline.get("never_passed", []))  # those that cannot be replayed in this project at all
+        ctx.unbuilt = [c for c in ctx.unbuilt if not cannot & set(check_labels(c))]
+        return []
+    found = [delivered(c, baseline.get("passed", [])) for c in ctx.unbuilt]
+    guarded = [c for c in found if c is not None]
+    ctx.others, ctx.unbuilt = [*ctx.others, *guarded], []
+    return guarded
 
 
 def _stale(ctx: RunContext, state: LoopState) -> set[str]:
@@ -299,7 +349,7 @@ def _unjudged(ctx: RunContext, state: LoopState, n: int | None = None) -> set[st
     if not found or found.get("ran", True):
         return set()
     own = ctx.contract.id if ctx.contract is not None else ""
-    every = {f"{c.id}/{k.id}" for c in ctx.others if c.id != own for k in c.criteria}
+    every = {f"{c.id}/{k.id}" for c in [*ctx.others, *ctx.unbuilt] if c.id != own for k in c.criteria}
     latest = state.get("n", 0) if n is None else n
     for earlier in range(1, latest):
         seen = ctx.result(earlier)
@@ -315,13 +365,17 @@ def no_baseline_why(state: LoopState) -> str:
     return said if len(said) <= _WHY_CHARS else f"{said[: _WHY_CHARS - 1]}…"
 
 
-def no_baseline_line(why: str) -> str:
-    """What a run says when the earlier checks could not be replayed before its first turn, with the real reason."""
+def no_baseline_line(why: str, unbuilt: Sequence[Contract] = ()) -> str:
+    """What a run says when the earlier checks could not be replayed before its first turn, with the real reason.
+
+    ``unbuilt`` are the contracts among them that never passed: nothing says whether they work.
+    """
     reason = f": {why.rstrip('.')}." if why else "."
+    never = f" That goes for {', '.join(c.id for c in unbuilt)} too, approved and never passed: it may work or may never have been built." if unbuilt else ""
     return (
         f"The earlier checks could not be replayed before the first turn{reason} Nothing says which of them were "
         "already failing, so an earlier check that fails after this change is not judged: it is not counted "
-        "against the change, nobody is asked to repair it, and it is not proven."
+        f"against the change, nobody is asked to repair it, and it is not proven.{never}"
     )
 
 

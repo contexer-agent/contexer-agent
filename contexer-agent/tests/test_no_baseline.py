@@ -329,6 +329,7 @@ class _Kept:
     def __init__(self, results: dict[int, RunResult]) -> None:
         self.contract = Contract(id="new", goal="g", criteria=[AcceptanceCriterion(id="a", description="d")])
         self.others = [Contract(id="old", goal="g", criteria=[AcceptanceCriterion(id=cid, description="d") for cid in ("b", "c")])]
+        self.unbuilt: list[Contract] = []
         self.results = results
 
     def result(self, n: int | None) -> RunResult | None:

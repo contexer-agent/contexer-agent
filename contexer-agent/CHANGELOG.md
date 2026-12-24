@@ -74,13 +74,18 @@
   built. The next run replayed it, reported it as "already failing before this change" and told the coding agent it
   "must keep working". The first approval of a contract, in a run or, for one Contexer drafted, with
   `contexer contract approve`, now leaves a note in `~/.contexer/unproven/`, and the note goes when every check of
-  the contract passes, in a run, `contexer verify` or `contexer replay`. Until then other runs leave the contract out
-  and say so once, with how to build it or drop it. A run of the same goal uses it with `--yes`; at a terminal it
+  the contract passes, in a run, `contexer verify` or `contexer replay`. Until then other runs replay the contract
+  before their first turn. The checks that pass there are guarded like any earlier check, since the app may have the
+  behaviour already. The others are not counted, not repaired and said once, with the reason and how to build the
+  contract or drop it. When that first replay cannot run, the run names the contract, and a check of it that fails is
+  listed as not judged. A run of the same goal uses it with `--yes`; at a terminal it
   shows the checks and asks, and a yes to checks that only `--yes` had approved approves them in your name. When the
   goal's intent changed since, the checks are drafted again, and approving them removes the old contract and says so.
   A contract the last commit holds approved is never removed: it is named, with the command that drops it.
   `contexer contract approve` removes nothing and names it too. Notes are of one machine and one project folder. A run that does not succeed says that
-  its approved contract is still in the project (`contract_left` in the last `--json` event). The merge gate still
+  its approved contract is still in the project (`contract_left` in the last `--json` event). An intent file that
+  cannot be read (it is not UTF-8, say) does not stop an approval, and a run, `contexer test` or an issue's draft that
+  needs it stops before a model is called and names the file. The merge gate still
   replays every approved contract, and one with no note (written by hand, or from an earlier version) counts as an
   earlier one, as before.
 - **Two goals that begin with the same words no longer share one intent (#328).** The id of an intent is the first
@@ -97,7 +102,8 @@
   in the opened field, and, where there is a Cancel, one that cancels an edit and expects the old value. A
   goal that says "each" or "every", where a check types into an item, is asked for two items that keep their
   own values. A filter is asked for the empty case also when no pair of opposite buttons makes its state. Each
-  goes back to the drafting model once with the others and is a `flag:` line when it stays. A field read after
+  goes back to the drafting model once with the others and is a `flag:` line when it stays. A goal that takes
+  editing away ("remove the ability to edit tasks", "make tasks read-only") is not asked for any of them. A field read after
   its text was saved and its edit opened is no longer flagged as reading back what the check typed. A check
   that closes a gap is kept also when a control it names reveals another, in a run and in `contract draft`,
   and an answer adds no more checks than there were gaps to close.

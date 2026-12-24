@@ -46,13 +46,14 @@ from contexer.contract import Contract
 from contexer.contract.coverage import observes_nothing
 from contexer.contract.lint import approval_flags, contract_flags, flagged_lines
 from contexer.contract.models import Unobservable, cannot_observe, unchecked_line, unobservable_line
-from contexer.contract.unproven import drop_replaced, note_approval
+from contexer.contract.unproven import drop_replaced, not_a_promise_line, note_approval, note_passed, now_earlier_line
 from contexer.controller.models import Attempt
 from contexer.controller.prompts import (
     failure_report,
     go_on_prompt,
     implement_prompt,
     masked_for_agent,
+    must_keep,
     repair_prompt,
     restated_prompt,
     stopped_commands_note,
@@ -130,7 +131,9 @@ from contexer.graph.facts import (
     _unjudged,
     _used,
     already_failing_line,
+    baseline_causes,
     baseline_checks,
+    check_labels,
     could_not_sign_in,
     doubted_check,
     escalation_due,
@@ -145,13 +148,14 @@ from contexer.graph.facts import (
     same_failure_line,
     session_cost,
     sign_in_files,
+    take_up,
     with_phase,
     with_wait,
 )
 from contexer.graph.routing import settle
 from contexer.graph.state import CARRIED_SCORE, UNSCORED, LoopState
 from contexer.graph.turn_events import TurnEvents
-from contexer.intent.store import IntentSpec
+from contexer.intent.store import IntentError, IntentSpec
 from contexer.llm.chat import model_failed
 from contexer.verification.checks import DEV_SERVER_TIMEOUT_SCALE, RATE_LIMIT_WAIT, Check, CheckResult
 from contexer.verification.models import AcceptanceCriterion, CriterionResult, VerificationResult
@@ -192,12 +196,15 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             return {"terminal": "needs_human", "reason": cannot_sign_in}
         goal = state.get("goal") or (existing.goal if existing else "")
         intent_id = state.get("intent_id") or ""
-        stored = ctx.intents.load(intent_id) if intent_id and ctx.intents.exists(intent_id) else ctx.intents.find(goal)
-        spec = stored or IntentSpec(id=ctx.intents.id_for(goal), goal=goal.strip())
-        old_file = ctx.intents.old_file_line(goal) if stored is None else ""
+        try:
+            stored = ctx.intents.load(intent_id) if intent_id and ctx.intents.exists(intent_id) else ctx.intents.find(goal)
+            spec = stored or IntentSpec(id=ctx.intents.id_for(goal), goal=goal.strip())
+            old_file = ctx.intents.old_file_line(goal) if stored is None else ""
+            known = _saved_checks(existing) if existing is not None else ctx.intents.load_checks(spec.id)
+        except IntentError as exc:  # a person's file, and before a model is paid: no fault of Contexer's
+            return {"terminal": "needs_human", "reason": f"{exc}. To go on, {exc.next_step}"}
         if old_file:
             ctx.event("strategy", old_file)
-        known = _saved_checks(existing) if existing is not None else ctx.intents.load_checks(spec.id)
         ctx.event("phase-quiet", "Redrafting the checks for your correction" if correction else "Drafting checks from the goal", **_crew(ctx, "intent"))
         start_data, data_names = _start_data(ctx)
         grounding = await _grounding(ctx, goal)
@@ -334,6 +341,10 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         ctx.event("approved", f"Approved {approved.id}")
         for line in drop_replaced(ctx.store, approved):  # before the guard is taken again below
             ctx.event("strategy", line)
+        # One that was replaced is no promise any more, also not the part of it the baseline found working.
+        replaced = {cid for cid in state.get("unproven_ids") or [] if not ctx.store.exists(cid)}
+        ctx.others = [c for c in ctx.others if c.id not in replaced]
+        ctx.unbuilt = [c for c in ctx.unbuilt if c.id not in replaced]
         updates: dict[str, Any] = {"approved_hash": approved.content_hash(), "guard": ctx.recapture_guard(), "restate": ""}
         updates["prompt"] = _job_prompt(ctx, approved, state, restate)
         if state.get("n", 0) == 0:
@@ -407,17 +418,22 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         return updates
 
     async def earlier_checks(state: LoopState) -> dict[str, Any]:
-        if state.get("baseline") is not None or not ctx.others:
+        if state.get("baseline") is not None or not (ctx.others or ctx.unbuilt):
             return {}  # taken once in a run; with no earlier contract there is nothing to replay
         cannot_start = await _before_spending_problem(ctx)
         if cannot_start:
             return {"terminal": "needs_human", "reason": cannot_start}
+        # The contracts that never passed are replayed with the earlier ones: what passes is guarded too (#319). One
+        # that starts from data this project does not define would keep every check from being replayed.
+        needs = VerificationSession(ctx.project, ctx.run, config=ctx.config())
+        cannot = {c.id: why for c in ctx.unbuilt if (why := needs.undefined_data([c])) is not None}
+        contracts = [*ctx.others, *(c for c in ctx.unbuilt if c.id not in cannot)]
         # What passed on these very files in an earlier run is not replayed (#261, graph/baseline_reuse.py).
-        key = baseline_key(ctx.project, ctx.others, _config_as_kept(ctx))
+        key = baseline_key(ctx.project, contracts, _config_as_kept(ctx))
         earlier = find_reusable(ctx.project, key[0], ctx.run.run_id) if key is not None else None
-        ours = {f"{c.id}/{criterion.id}" for c in ctx.others for criterion in c.criteria}
+        ours = {f"{c.id}/{criterion.id}" for c in contracts for criterion in c.criteria}
         reused = sorted(ours & set(earlier.passed)) if earlier is not None else []
-        to_replay = _without(ctx.others, set(reused)) if reused else ctx.others
+        to_replay = _without(contracts, set(reused)) if reused else contracts
         if earlier is not None and reused:
             one = len(reused) == 1
             ctx.event(
@@ -439,6 +455,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         passed: list[str] = []
         failing: list[str] = []
         warning = ""
+        noted = {label for c in ctx.unbuilt for label in check_labels(c)}  # no earlier checks until they pass here
+        causes = " ".join(cannot.values())
         why = ""  # why the replay did not run, in the words of what failed (#304)
         ran = not count  # every earlier check was seen to pass on these files: there is nothing to replay
         not_started = _start_app(ctx, []) if count else None
@@ -464,11 +482,13 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             if not ran:
                 why = " ".join(result.decision.reasons[:2]) or "no check could be replayed"
             passed, failing = baseline_checks(result)
-            warning = already_failing_line(result)  # which checks, and why: the reason is not left in the file
+            warning = already_failing_line(result, noted)  # which checks, and why: the reason is not left in the file
+            causes = " ".join(said for said in (baseline_causes(result, noted & set(failing)), causes) if said)
+            failing = [label for label in failing if label not in noted]
         elif count:
             why = (not_started or "the app is not running").splitlines()[0]
         if not ran:
-            ctx.event("strategy", no_baseline_line(why))
+            ctx.event("strategy", no_baseline_line(why, [c for c in ctx.unbuilt if c.id not in cannot]))
         elif failing:
             ctx.event("strategy", warning, stale=len(failing))
         found: dict[str, Any] = {"ran": ran, "passed": passed, "failing": failing}
@@ -479,7 +499,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             found.update(passed=sorted({*reused, *passed}), reused=len(reused), reused_from=earlier.run)
         if ran and key is not None:
             keep_for_reuse(ctx.run.path / BASELINE_DIR, key[0], key[1], found["passed"])
-        return {"baseline": found, "elapsed": ctx.elapsed()}
+        return {"baseline": found, "elapsed": ctx.elapsed(), **_never_passed(ctx, state, found, set(cannot), causes)}
 
     # -- coder_turn: the coding agent edits files --------------------------------------------
 
@@ -1839,7 +1859,36 @@ def _job_prompt(ctx: RunContext, contract: Contract, state: LoopState, correctio
 
 
 def _contracts(ctx: RunContext) -> list[Contract]:
-    return [_contract(ctx), *ctx.others]
+    return [_contract(ctx), *ctx.others, *ctx.unbuilt]
+
+
+def _never_passed(ctx: RunContext, state: LoopState, found: dict[str, Any], cannot: set[str], causes: str) -> dict[str, Any]:
+    """Settle the contracts that never passed by the baseline ``found``, and say it once (#319, ``facts.py: take_up``).
+
+    ``cannot`` are the ones that cannot be replayed in this project, and ``causes`` says why checks did not pass.
+    One whose checks all pass is an earlier contract from now on: its note goes. The coding agent's instruction was
+    written before any of this was known, so what is guarded is added to it.
+    """
+    unbuilt = [c for c in ctx.unbuilt if found["ran"] or c.id in cannot]
+    if not unbuilt:
+        return {}
+    failed = {c.id: [label for label in check_labels(c) if label not in found["passed"]] for c in unbuilt}
+    if any(failed.values()):
+        found["never_passed"] = [label for labels in failed.values() for label in labels]
+    whole = [c for c in unbuilt if check_labels(c) and not failed[c.id]]
+    if whole:
+        ctx.event("strategy", now_earlier_line(whole))
+        unrecorded = note_passed(ctx.project, whole)
+        if unrecorded:
+            ctx.event("strategy", unrecorded)
+    # One of this run's own goal was named when the run approved its checks or began.
+    goal = _contract(ctx).goal.split()
+    said = [c for c in unbuilt if c not in whole and (c.goal.split() != goal or len(failed[c.id]) < len(check_labels(c)))]
+    if said:
+        line = not_a_promise_line(said, [label for c in said for label in failed[c.id]], causes)
+        ctx.event("strategy", line, never_passed=[c.id for c in said])
+    guarded = take_up(ctx, found)
+    return {"prompt": masked_for_agent(f"{state['prompt']}\n\n{must_keep(guarded)}", ctx.secrets())} if guarded else {}
 
 
 
@@ -1949,7 +1998,7 @@ def _announce_checks(ctx: RunContext) -> None:
         contract_id=contract.id,
         goal=contract.goal,
         checks=[{"id": c.id, "description": c.description, "executable": c.check is not None} for c in contract.criteria],
-        earlier_checks=check_count(ctx.others),
+        earlier_checks=check_count([*ctx.others, *ctx.unbuilt]),
     )
 
 
