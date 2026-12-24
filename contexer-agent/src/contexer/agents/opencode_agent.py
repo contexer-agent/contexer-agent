@@ -10,12 +10,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
 import re
 import shutil
 import socket
 import time
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -104,10 +106,12 @@ class OpenCodeAgent(CodingAgentAdapter):
         budget_usd: float | None = None,
         on_progress: ProgressFn | None = None,
         silence_timeout: float = 0.0,
+        call_timeout: float = 0.0,
     ) -> AgentTurn:
         started = time.monotonic()
         tools = _ToolWatch(Path(workdir))
         tools.off = frozenset(self.lean.tools) if self.lean is not None else frozenset()
+        tools.call_limit = call_timeout
         result: OpenCodeExecutionResult | None = None
         quiet = 0.0
         try:
@@ -121,7 +125,8 @@ class OpenCodeAgent(CodingAgentAdapter):
             tell(on_progress, Progress("session", session_id=session_id))
             tell(on_progress, Progress("note", f"OpenCode session {session_id} working"))
             # The message endpoint answers only when the turn ends; report what the session gains as it happens.
-            # The watcher ends on its own only when the session has gained nothing for `silence_timeout`.
+            # The watcher ends on its own only when the session has gained nothing for `silence_timeout`, or
+            # when a command runs well past its own limit (`tools.overrun`).
             tools.heard = time.monotonic()
             send = asyncio.ensure_future(adapter.send_prompt(session_id=session_id, prompt=prompt, wait=True, timeout=timeout))
             watcher = asyncio.create_task(tools.follow(adapter, session_id, on_progress, silence_timeout))
@@ -137,7 +142,23 @@ class OpenCodeAgent(CodingAgentAdapter):
             if result is None:
                 # The model never answered, or stopped answering. Waiting out `timeout` would say no more.
                 await asyncio.wait({send}, timeout=5)  # the request is given up before the server is told
+                if tools.overrun is not None:
+                    await self._note_command()
                 await _stop(adapter, session_id)
+                if tools.overrun is not None:
+                    goes_on = "" if await self._end_server() else _MAY_GO_ON
+                    return AgentTurn(
+                        status="failed",
+                        session_id=session_id,
+                        error=f"OpenCode's {tools.overrun.said()}, so the turn was stopped{goes_on}.",
+                        stopped_early=f"its {tools.overrun.said()}{goes_on}",
+                        stopped_command=tools.overrun.command,
+                        duration_seconds=time.monotonic() - started,
+                        tool_calls=tools.count,
+                        usage=tools.usage,
+                        largest_call=tools.largest,
+                        files_touched=sorted(tools.edited),
+                    )
                 return AgentTurn(
                     status="failed",
                     session_id=session_id,
@@ -178,7 +199,11 @@ class OpenCodeAgent(CodingAgentAdapter):
         timed_out = bool(result.error and "timed out" in result.error)
         error = result.error
         if timed_out:
+            if tools.in_call:
+                await self._note_command()
             await _stop(adapter, session_id)
+            if tools.in_call:  # the turn's limit came first: what the command started must not go on either
+                await self._end_server()
             if tools.waiting:  # not a bare timeout when the server was waiting, or said why nothing came
                 error = f"{error} {_WAITED}: {tools.waiting}."
             elif tools.error:
@@ -200,6 +225,28 @@ class OpenCodeAgent(CodingAgentAdapter):
             self._server.kill()
             self._server = None
 
+    async def _note_command(self) -> None:
+        """Before the server is told to stop a command: which process groups are its commands (procutil.py)."""
+        if self._server is not None:
+            await asyncio.to_thread(self._server.note_detached)
+
+    async def _end_server(self) -> bool:
+        """End the server this adapter started and every process under it, a command it is running included.
+        False when there is none: the person started the server.
+
+        The server is told to stop the turn first (``_stop``), which records the call as aborted. That is not
+        relied on to end the command: OpenCode's own timeout should have ended this one, and had not. The next turn
+        starts a server again and continues the session, which OpenCode keeps on disk. A server the person
+        started is theirs and is left alone.
+        """
+        server = self._server
+        if server is None:
+            return False
+        self._adapter = None
+        await asyncio.to_thread(server.kill, 5)  # still `_server` meanwhile, so that close() can end it too
+        self._server = None
+        return True
+
     def _ensure_server(self, workdir: Path) -> OpenCodeAdapter:
         if self._adapter is not None and (self._server is None or self._server.poll() is None):
             return self._adapter
@@ -213,6 +260,7 @@ class OpenCodeAgent(CodingAgentAdapter):
                 raise RuntimeError("the opencode CLI is not installed")
             port = self.base_url.rsplit(":", 1)[-1]
             self._server = spawn_tree([exe, "serve", "--port", port], workdir, opencode_env(self.model, self.lean))
+            self._server.ends_detached = True  # it starts a command in a process group of its own (1.4.3, tool/bash.ts)
             deadline = time.monotonic() + 60
             while not _healthy(self.base_url):
                 if self._server.poll() is not None or time.monotonic() > deadline:
@@ -407,6 +455,42 @@ _EDIT_TOOLS = {"edit", "write", "multiedit", "patch", "apply_patch"}
 _PATCH_FILE = re.compile(r"^\*\*\* (?:Update|Add|Delete) File: (.+)$", re.MULTILINE)
 
 
+# OpenCode's tool that runs a command. Its input, stored with the call and so in every look at the session, holds
+# `command` and, when the model gave one, `timeout` in milliseconds (1.4.3, tool/bash.ts; read back from the stored
+# session of the run in #324: `"timeout": 60000` on a call that ran 700 s).
+_COMMAND_TOOL = "bash"
+# Seconds a command may run past the timeout it asked for before the turn is ended. OpenCode ends a command at its
+# timeout itself, and that takes a moment; this is for when it did not work. Ending a turn costs more than a minute.
+CALL_GRACE = 60.0
+# The most one look at the session may add to the time a command has run. Looks are two seconds apart and a slow
+# one takes a few more; a longer gap is a machine that slept, or a server that did not answer, and is not counted.
+_LOOK_CAP = 10.0
+# Said when the command was not ended with the turn: the server is not Contexer's to end.
+_MAY_GO_ON = "; the OpenCode server was not started by Contexer, so the command may still be running"
+
+
+@dataclass(frozen=True)
+class _Overrun:
+    """A command that ran well past its limit. ``limit`` is the timeout it ``asked`` for, else the project's."""
+
+    command: str
+    ran: float
+    limit: float
+    asked: bool
+
+    def said(self) -> str:
+        past = f"the {span(self.limit)} it asked for" if self.asked else f"the {span(self.limit)} a command may take ([agent] call_timeout)"
+        return f"command was still running after {span(self.ran)}, past {past}"
+
+
+def _asked_seconds(given: dict[str, Any]) -> float | None:
+    """The timeout a command named, in seconds; None when it named none that can be used (a model writes the value)."""
+    asked = given.get("timeout")
+    if isinstance(asked, bool) or not isinstance(asked, (int, float)):
+        return None
+    return asked / 1000 if math.isfinite(asked) and asked > 0 else None
+
+
 class _ToolWatch:
     """Reads the session while a turn runs and passes on what it gained: the tool calls ("edit app.js",
     "bash npm test"), what the agent said, what the model has begun, and the tokens so far.
@@ -419,6 +503,9 @@ class _ToolWatch:
 
     # The tools a lean run turned off (agents/opencode_lean.py): a call that asks for one is said.
     off: frozenset[str] = frozenset()
+
+    # Seconds a command may run when it named no timeout ([agent] call_timeout); 0: commands are not timed.
+    call_limit: float = 0.0
 
     def __init__(self, workdir: Path, interval: float = 2.0) -> None:
         self.workdir = workdir.resolve()
@@ -447,6 +534,16 @@ class _ToolWatch:
         # still waiting to be allowed ("external_directory C:\*"): a refusal that failed, or did not take.
         self._refused: set[str] = set()
         self.waiting = ""
+        # The commands that are running: the seconds each has been seen to run, added up look by look (`_LOOK_CAP`),
+        # and its input. The part's own start time is not used: OpenCode writes it anew when the call ends (0.012 s
+        # stored for a command that took 152), and it is the server's clock. No other tool is here: a sub-agent, a
+        # batch or an MCP call has no timeout OpenCode would have ended it at, and is left to the turn's own limit.
+        self.running: dict[str, tuple[float, dict[str, Any]]] = {}
+        self._looked = time.monotonic()
+        # Whether any tool call was running at the last look, a sub-agent's with a command of its own included.
+        self.in_call = False
+        # The call that ended the turn, once ``follow`` found one.
+        self.overrun: _Overrun | None = None
 
     @property
     def error(self) -> str:
@@ -458,7 +555,8 @@ class _ToolWatch:
     ) -> float:
         """Look at the session every ``interval`` seconds, until cancelled.
 
-        Returns on its own only for a silence, with its length: ``silence`` is set, the session has gained
+        Returns on its own for a command that runs well past its limit (``overrun`` then holds it, #324), and
+        for a silence, with its length: ``silence`` is set, the session has gained
         nothing from the agent for that long, and nothing the agent began is unfinished. A command that
         runs for ten minutes is a running tool call, and a model that is writing a long file is a tool
         call whose input has begun: neither is silent. A call that waits for a permission nobody can
@@ -473,8 +571,23 @@ class _ToolWatch:
             await self._ask_what_is_wrong(adapter, session_id)
             await self._refuse_what_is_asked(adapter, session_id, on_progress)
             quiet = time.monotonic() - self.heard
+            self.overrun = self._past_its_limit()
+            if self.overrun is not None:
+                return quiet
             if silence > 0 and quiet >= silence and (not self._begun or self.waiting):
                 return quiet
+
+    def _past_its_limit(self) -> _Overrun | None:
+        """The running command that is well past its limit, or None. One held by a permission nobody can give is not
+        at work: the silence rule ends that turn, with the permission as the reason."""
+        if self.call_limit <= 0 or self.waiting:
+            return None
+        for ran, given in self.running.values():
+            asked = _asked_seconds(given)
+            limit, grace = (asked, CALL_GRACE) if asked is not None else (self.call_limit, 0.0)
+            if ran >= limit + grace:
+                return _Overrun(str(given.get("command") or ""), ran, limit, asked is not None)
+        return None
 
     async def _refuse_what_is_asked(self, adapter: OpenCodeAdapter, session_id: str, on_progress: ProgressFn | None) -> None:
         """Refuse the permission requests the server is waiting on for this session, and say so.
@@ -516,6 +629,8 @@ class _ToolWatch:
         self, adapter: OpenCodeAdapter, session_id: str, on_progress: ProgressFn | None, count: bool = True
     ) -> None:
         running = writing_call = writing_message = thinking = False
+        now = time.monotonic()
+        passed, self._looked = min(now - self._looked, _LOOK_CAP), now
         # The counts after each model call that ended since the last look: each is said, so a call can be told apart.
         after_each: list[TokenCounts] = []
         held: list[Any] = []
@@ -536,6 +651,11 @@ class _ToolWatch:
                 held.append((key, status, len(part.text or ""), unfinished))
                 if part.type == "tool":
                     running = running or status == "running"
+                    if status == "running" and part.tool == _COMMAND_TOOL:
+                        ran = self.running[key][0] + passed if key in self.running else 0.0
+                        self.running[key] = (ran, (part.state or {}).get("input") or {})
+                    else:
+                        self.running.pop(key, None)
                     writing_call = writing_call or status == "pending"
                     if status in ("running", "completed", "error") and key not in self._seen:
                         self._seen.add(key)
@@ -557,6 +677,7 @@ class _ToolWatch:
                     self.usage = (self.usage or TokenCounts(calls=0)).plus(step)
                     self.largest = max(self.largest or 0, step.sent)
                     after_each.append(self.usage)
+        self.in_call = running
         if tuple(held) != self._held:  # a new part, a call that went on, text that grew, a part that ended
             self._held = tuple(held)
             self.heard = time.monotonic()

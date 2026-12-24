@@ -501,7 +501,7 @@ async def try_draft(
 
     tried = await redraft_once(
         analyzer, drafted, preview, trial, ui_snapshot=ui_snapshot, secrets=sign_in_secrets(session.auth), origin=origin
-    )  # fmt: skip
+    )
     analyzer.redraft_line = tried.line
     return tried.contract, tried.preview
 

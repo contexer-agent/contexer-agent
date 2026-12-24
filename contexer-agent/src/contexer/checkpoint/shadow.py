@@ -219,9 +219,10 @@ class ShadowRepo:
         except (SnapshotError, ValueError):
             return None
 
-    def diff(self, a: str, b: str, max_chars: int = 200_000) -> str:
+    def diff(self, a: str, b: str, max_chars: int | None = 200_000) -> str:
+        """The change from ``a`` to ``b``, cut by ``cut_diff``. ``None`` is all of it as git gives it, unmasked: for code to read, never to show."""
         text = self._git("diff", "--no-ext-diff", "--no-textconv", "--no-color", "--stat", "--patch", a, b)
-        return cut_diff(text, max_chars)
+        return text if max_chars is None else cut_diff(text, max_chars)
 
     def run_refs(self, run: str) -> list[str]:
         """The snapshots one run owns, as ``<run>/<name>``. A run is named exactly: never a pattern, never a path."""

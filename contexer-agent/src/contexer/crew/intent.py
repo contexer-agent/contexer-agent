@@ -305,8 +305,8 @@ async def run_intent(
             reasons = {normalised(u.sentence).strip('"'): _capped(" ".join(u.reason.split())) for u in again.output.uncheckable}
     # What code reads in the draft goes back once, last: an expectation that cannot fail, and what no check does.
     # The answer is a proposal. ``settle`` takes what is no worse, and what is still flagged is printed as before.
-    drafts: list[Drafted] = [(c.id, c.description, c.check) for c in result.checks]
     confirmed = {c.id for c in result.checks if c.source == "confirmed"}  # evidence of what the app did: not redrafted
+    drafts: list[Drafted] = [(c.id, c.description, c.check) for c in result.checks]
     asked = [note for note in notes(result.spec.goal, drafts, ui_snapshot or None) if note.check_id not in confirmed]
     if asked:
         flagging = AgentSpec(

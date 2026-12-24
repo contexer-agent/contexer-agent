@@ -75,7 +75,11 @@ def after_coder_turn(state: LoopState) -> str:
 
 
 def after_guard_snapshot(state: LoopState) -> str:
-    return "finalize" if _ended(state) else "ensure_app"
+    if _ended(state):
+        return "finalize"
+    # A turn stopped in a command that did not end, with nothing changed: the files were not touched, so there is
+    # nothing to replay, and the agent goes on in a repair round (#324).
+    return "coder_turn" if state.get("go_on_after", 0) == state.get("n", 0) > 0 else "ensure_app"
 
 
 def after_ensure_app(state: LoopState) -> str:
@@ -148,7 +152,7 @@ TARGETS: dict[str, tuple[str, ...]] = {
     "plan": ("baseline", "coder_turn", "finalize"),
     "baseline": ("coder_turn", "finalize"),
     "coder_turn": ("guard_snapshot", "intent", "finalize"),
-    "guard_snapshot": ("ensure_app", "finalize"),
+    "guard_snapshot": ("ensure_app", "coder_turn", "finalize"),
     "ensure_app": ("test", "finalize"),
     "test": ("score", "finalize"),
     "score": ("triage", "review", "finalize"),

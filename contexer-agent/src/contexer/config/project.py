@@ -334,6 +334,11 @@ class AgentSettings(BaseModel):
     # the time in the reason; 0 turns it off. Acted on where the adapter can tell a silent model from an
     # agent inside a long command (OpenCode); the others are left to turn_timeout.
     silence_timeout: float = Field(default=240.0, ge=0)
+    # Seconds one shell command of the agent may run when it named no timeout; one that did gets that and a minute
+    # more. Past it the turn is ended, with the command in the reason, and what it changed is checked (#324). 0
+    # turns both off. Acted on by OpenCode only, as silence_timeout is. A backstop: OpenCode itself ends such a
+    # command at 120 s, so ten minutes is reached only when that did not work, or when a person raised that limit.
+    call_timeout: float = Field(default=600.0, ge=0)
     # A stronger model, in the form the agent takes, for what `model` could not fix: the run switches to it
     # once, after `escalate_after` repair rounds in a row that did not raise the best score (graph/facts.py).
     # Unset, escalate_after is 2, or less when the run has too few rounds for that (cli/run_resources.py:

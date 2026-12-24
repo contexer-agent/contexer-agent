@@ -167,7 +167,8 @@ async def redraft_once(
 
     ``trial`` replays a draft on the app as it is (``None`` when it could not). ``ui_snapshot`` is what the
     draft was given of the app's pages, ``secrets`` what is masked in what the model is sent, ``origin`` where
-    a goal nobody typed came from. Nothing here raises: a redraft must never cost a person their draft.
+    a goal nobody typed came from. Nothing here raises: a redraft must never cost
+    a person their draft.
     """
     missed = missed_steps(contract, preview)
     if analyzer.llm_provider is None or contract.source == "rules" or origin.strip() or contract.origin.strip():

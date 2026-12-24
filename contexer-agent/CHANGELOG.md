@@ -26,6 +26,17 @@
   version keeps what it held: where one may show a secret or the start of one, change that secret, and delete the
   old folders in `.contexer/runs/` and the artifacts CI kept.
 
+### Added
+
+- **A control the goal names in quotes that a person sees under other words is reported.** A goal that asks
+  for an 'Unpin' button and a page with `<button aria-label="Unpin">Release</button>`: the checks pass on the
+  label, and a caveat now says what the page shows. In a run's summary and pull request, and in
+  `contexer verify`; `result.json` has it per check (`two_names`). An icon button is not such a case. No verdict
+  or exit code changes (#323).
+- **`[agent] call_timeout`** (600 s, 0 turns it off): how long one shell command of the coding agent may run when
+  it named no timeout. Acted on by OpenCode, which ends such a command itself at 120 s: this is for when that did
+  not work (#324).
+
 ### Changed
 
 - **Checks nobody has approved are not run on a live site without `--allow-remote` (#330).** `verify "GOAL"`,
@@ -43,6 +54,9 @@
   `packageManager` there names the package manager, and the app is no longer installed and started with npm. A
   lockfile above a folder that no workspace lists changes nothing. `init` says that a workspace's install can change
   files above the project folder.
+- **A failed `count` names what it counted (#321).** `item 1 of 1 has 2: strong "pin-state Alice", span "Pinned"
+  (...)`, and `2 matching: ...` without a `within`: up to ten elements, then how many more. Before it gave a number.
+  Text of a script or a style is not shown, and a tag's name is masked, then cut to 30 characters.
 
 ### Fixed
 
@@ -175,6 +189,36 @@
   while it shows nothing, about 16 s once it shows something.
 - **`verify "GOAL"` reads the pages the goal names (#342)**, as `run` does. For every goal, a path that signs out or
   deletes is not opened, to keep the session, and neither is what is no page (`/api/...`, a source file, `</form>`).
+- **A drafted check that counts its own test data is flagged (#321).** The drafting guide asked for the criterion id in
+  the names a check types, and an id is made of the goal's words: "exactly 1 × text Pinned" inside
+  "pin-entry-shows-pinned-state Alice" counted the badge and the name, and no correct app passed. The guide now
+  asks for a short neutral tag ("q7 alpha"). A `count`, `visible` or `hidden` whose text or role name is held by
+  the name of the item it reads is flagged when the draft is shown and when it is approved, with what to change: the
+  start of what the check types. Contexer does not change the name itself, because an app may read it.
+  When a replay shows that the whole name the check typed is the only reason it fails, no coding turn is spent on
+  it and the run ends needs human, as for the other checks no correct page can pass. The draft-time comparison of
+  two checks also knows a data tag that is not the check's id.
+- **An order that puts what the goal lists first after the rest is flagged (#322).** For "pinned entries are listed
+  before the others", a drafted check pinned Beta and Gamma, left Alpha alone and expected ascending order. It
+  is now flagged and goes back once, and the guide says how to prove "X comes first": act on the item that sorts
+  first and leave the other alone. An answer is kept only with the same order expectation, the same control pressed
+  and another item added and left alone. An order the items already have as they are added is flagged too.
+- **A command of OpenCode that runs past its own timeout ends the turn.** A minute after the timeout the command
+  asked for, or at `[agent] call_timeout`, the turn ends, names the command and ends its processes with
+  Contexer's OpenCode server; the files the turn changed are checked. When it had changed none, a repair round is
+  used to go on in the same session. Every later prompt says not to run that command again in the same way.
+  Seen live: a `find /` given 60 s ran for 700. The coding agent is now told not to search the disk outside the
+  project (#324).
+- **The review looks for a secret in the whole change, whatever its size.** Its scan read the first 200,000
+  characters of the diff, so a secret after those got no note and no repair turn; the push was still refused. What a
+  model reads of the diff is masked and cut as before. A very long line (a bundle) no longer holds the scan up for minutes.
+- **Text shaped like a GitHub token is masked**, as text shaped like a model provider's key was: one in a file or
+  on a page is not the one Contexer runs with, and was shown. Both forms of an installation token are known, also as
+  GitHub makes a workflow's `GITHUB_TOKEN` since 2026 (`ghs_`, an app's id and a JWT, some 520 characters), and a
+  token or a provider's key right after a terminal's colour code. The review's note and the refusal to push a change
+  that adds a secret read the same shapes; they missed the new form, and `ghr_`.
+- **Every repair is told to keep what the goal asks for**, not only one with a check in doubt: also the repair a
+  review asks for and a job restated after a correction. The Diagnoser may not suggest otherwise (#323).
 
 ## 0.11.0 — 2026-12-22
 

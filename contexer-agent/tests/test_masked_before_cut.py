@@ -51,7 +51,7 @@ from contexer.graph.turn_events import TurnEvents
 from contexer.llm import agent_cli
 from contexer.observer.network import RateLimits
 from contexer.verification import checks
-from contexer.verification.checks import Check, CheckResult
+from contexer.verification.checks import Check, CheckResult, masked_first
 from contexer.verification.runner import CheckRunner, SignInError
 from contexer.workflow.inspector import SOURCE_EXCERPT_MAX_CHARS, RepositoryInspector
 from tests.fakes import AgentScript, ScriptedChatModel, calls, submit
@@ -514,3 +514,20 @@ def test_no_part_of_a_key_is_left_where_the_claude_command_failed(monkeypatch: p
         agent_cli.run_claude("hello", None, 5.0)
     assert "zzz" in str(failed.value) and left(str(failed.value), key) == []
     assert left(str(agent_cli._failure(at(400, key, 20))), key[3:]) == []
+
+
+@pytest.mark.parametrize("kind", ["ghp_", "gho_", "ghs_", "ghu_", "ghr_", "github_pat_"])
+@pytest.mark.parametrize("around", ["token %s here", "/api/x?t=%s", '{"k": "%s"}', "\\n%s", "x" * 70 + "%s"])
+def test_a_token_shaped_like_githubs_is_masked_though_nobody_named_it(kind: str, around: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """One in a file or on a page is not the one Contexer runs with, so no list of known values holds it."""
+    for name in ("GITHUB_TOKEN", "GH_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    token = kind + "a1B2" * 9
+    sep = " " if around.startswith("xx") else ""
+    said = masked_first(around.replace("%s", sep + token))
+    assert "a1B2" not in said and kind in said, said
+
+
+@pytest.mark.parametrize("name", ["ghp_short", "my_ghp_" + "a" * 40, "github_pattern_for_the_names_of_all_our_branches", "ghs_status_of_the_build_in_the_list_view"])
+def test_a_name_that_only_begins_like_a_token_stays(name: str) -> None:
+    assert masked_first(f"see {name}.") == f"see {name}."

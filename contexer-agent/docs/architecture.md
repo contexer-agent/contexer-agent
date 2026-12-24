@@ -345,8 +345,13 @@ the target inside it. As a plain `count` does, it counts elements in the
 page whether or not they can be seen. It fails when `within` matches
 nothing, and when it matches more than 200 elements (`MAX_WITHIN`: each is
 one question to the browser). The evidence names up to three items that
-broke it, by position and with the first 80 characters of their text:
-`item 2 of 3 has 2 ("Backend Developer ...")`. A `within` with a name
+broke it, by position, with the elements it counted there (up to ten, the
+rest as a number) and the first 80 characters of the item's text: `item 2
+of 3 has 2: strong "pin-state Al", span "Pinned" ("pin-state Al ...")`; a
+failed `count` with no `within` names them too (`2 matching: p "Save A", p
+"saved"`). A bare number does not say that one of two was the item's own
+name (#321); where that is the only reason it failed, the outcome also has
+`by_own_name` (section on checks no correct page can pass). A `within` with a name
 is one item, which is how a mark on one card is said: `"within": {"role":
 "listitem", "name": "Card A"}` (`tests/test_coverage_gaps.py` runs it
 with the badge and without). `by` and `direction` on
@@ -437,6 +442,31 @@ before and after at 120 characters each.
   characters, masked with the result. `aria-hidden` is not a reason: it
   hides nothing from the eye, and a `role` target does not find such an
   element at all.
+- A control that a person reads under other words than its label's is
+  noted in the result (`verification/shown_name.py`,
+  `CheckResult.two_names`, #323). Seen live: the goal asked for an
+  'Unpin' button, and a repair made it `<button
+  aria-label="Unpin">Release</button>`; every check found it by its
+  label. The replay reads the label and the visible text of each button,
+  link, tab, menu item, switch or option a check acts on or finds,
+  because only then is the page there; it does not know the goal.
+  `renamed_lines` then compares them with the words the goal puts in
+  quotes, as whole words: a line is said when the quote is the label, or
+  the label's beginning where the goal uses the quote for a control ("an
+  'Unpin' button"), and the visible text does not hold it. Text clipped to
+  a pixel, transparent or not drawn is not visible text. In doubt nothing
+  is said: an icon (no visible text, fewer than two letters, an icon
+  font), a count, a label that holds the visible words ("Delete Milk" on
+  "Delete"), the goal's word in another form ("Saving…"), a busy control
+  and a `title` are not such a case. The line is a
+  caveat of the gate's decision (`gate/decision.py: renamed_controls`)
+  and of a run, or part of the reason of a run that did not succeed. It
+  is a report and changes no verdict: a team may mean it. Both names are
+  text from the page: masked, then one line, cut. What it cannot see: a
+  label written to hold both words ("Unpin Release" on "Release"), a
+  control no check uses, a goal that names the control without quotes,
+  text hidden by its colour or behind another element, and other icon
+  fonts that draw words.
 - Page errors (`pageerror`) and console errors (`console` of type `error`,
   ignoring `/favicon.ico`) are collected; `no_errors` is evaluated last so
   late asynchronous exceptions count.
@@ -862,7 +892,10 @@ and a drafted check that names data the project lacks is sent back once.
   then test id, CSS last; one behaviour per check; exact values; verify by
   interacting; each check runs alone in a fresh browser; checks start signed
   in (`"login": false` for signed-out behaviour); server data is shared, so
-  created items get unique names that include the criterion id; cover edge
+  created items get unique names that begin with a short neutral tag
+  ("q7 alpha") and share no word with the goal (#321: the criterion id,
+  asked for before, is made of the goal's words); "X comes first" is
+  proved by acting on the item that sorts first (#322); cover edge
   cases (repeat, toggle back, edit one of many, form rules), each with
   `no_errors`; omit `check` only for criteria a browser cannot decide.
   Expectations are read after the last step, so a filter is proved by a
@@ -923,6 +956,7 @@ model adds, and waiting, stopping and resuming, follow under
 | `budget_usd` | none | `--budget`, `[agent] budget_usd` |
 | `turn_timeout` | 900 s | `[agent] turn_timeout` |
 | `silence_timeout` | 240 s | `[agent] silence_timeout` (0 turns it off; acted on by OpenCode only) |
+| `call_timeout` | 600 s | `[agent] call_timeout` (0 turns it off; acted on by OpenCode only) |
 | `escalate_after` | 2, or rounds − 1 when that is less | `[agent] escalate_after` (used only with `[agent] escalate_model`) |
 | `command_timeout` | 600 s | `[review] command_timeout` (each of the project's own commands in the review) |
 | `wall_clock` | 3600 s | — |
@@ -1211,14 +1245,27 @@ filter had just hidden, and a sibling check expected that item hidden.
 The Diagnoser answered "the code" each time, its leads told the coding
 agent to change the product, and on one project the correct filter was
 removed, every check passed and the run said Succeeded. Code now reads
-three facts from the checks' steps, with no model: a step acts inside an
+four facts from the checks, with no model: a step acts inside an
 item right after a control whose name has the word "only" was turned on,
 and no earlier step did anything to that item (`hidden_by_only`); another
 check of the contract ends where that step begins and expects the item
 hidden, or none of its kind (`sibling_hidden`); another check has the same
-steps and expects hidden what this one expects visible (`contradicts`).
-Two checks are compared with each one's own id taken out of its names,
-because drafted data is prefixed with it. A fact is the failure
+steps and expects hidden what this one expects visible (`contradicts`);
+and an expectation counts, inside an item, what the item's own name holds
+(`own_name`, #321, section 9). Two checks are compared with each one's
+id taken out of its names, because drafted data was often prefixed
+with it. The id and nothing else: two checks that type "q1" and "q2", or two
+dates, into a search field differ in what they ask, and a review of the first
+version saw a real failure of the second blamed on the check. Setting a check
+aside is meant to be hard: where code is not sure, the run repairs as before.
+`own_name` is the failure only when the replay found it so
+(`ExpectationOutcome.by_own_name`) for every expectation that failed:
+without the elements that show all of a text the check typed for the item,
+and hold what is looked for in nothing else, the count holds
+(`verification/checks.py: only_by_name`). A badge that is still there, a
+"☆ Star" button in the item "Star the report", a button that is missing,
+or a page that shows the name in a link's label, alone or with other words
+(a text count leaves it out, so a right page passes), is repaired as before. A fact is the failure
 (`checkfacts.suspected`) only when the replay stopped at that very step
 because the page did not have the item, and for `hidden_by_only` the
 item's name is nowhere in what the page offered; a check that passed
@@ -1430,6 +1477,8 @@ own commands have not been run (`baseline_commands` is not in the state).
 After that `plan` leads to `coder_turn`. Checks approved again after work began go from `approve` straight to
 `coder_turn`. `diagnose` leads to `score` and not to `coder_turn` when the failing checks
 passed on the replay it makes for a cause that is not in the code (`replay_passed` in the state).
+`guard_snapshot` leads back to `coder_turn` when the turn was stopped in a command that did not end and had
+changed nothing (`go_on_after`), while a repair round is left.
 
 | Node | Does | Asks a model |
 | --- | --- | --- |
@@ -1668,10 +1717,13 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   or `shows only` something (also `lists`, `displays`, `keeps`,
   `leaves`). *Two checks that cannot both pass*: the steps of one are
   the first steps of the other, compared with each check's own data
-  tag taken out (a word of what it types that is its id or a slug of
-  three parts or more), it expects an element `hidden` or counted as
+  tag taken out, it expects an element `hidden` or counted as
   none there, and the other's next step acts on or inside that
-  element. The line names both and begins `across these checks`.
+  element. The tag is its id, or else (`data_tag`) the one short tag
+  ("q7") or slug of three words with no digit it types, where every
+  such name begins with it and goes on; the element that is gone then
+  has to be named with it, because "q1" may also be what the app is
+  asked for. The line names both and begins `across these checks`.
   *A step inside an item the filter hides*: one check, no sibling: a
   step acts `within` an item while a filter the check turned on is
   still on, and no earlier step of that check did anything inside the
@@ -1702,6 +1754,47 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   (`contract/lint.py: approval_flags`). The contracts of the eight
   benchmark apps get none (`tests/test_contradictory_checks.py`, which
   also holds the four live drafts).
+- **A check whose own data decides it is flagged** (#321, #322,
+  `contract/owndata.py`). Seen in two live drafts that no correct app
+  passed; each run spent three coding turns. *The item's own name*: a
+  `count`, `visible` or `hidden` read inside an item whose name holds the
+  text, or as whole words the role's name, that is looked for
+  (`verification/checks.py: holds`, the replay's own rule):
+  "exactly 1 × text Pinned" inside "pin-entry-shows-pinned-state Alice".
+  With a limit of none or one it cannot pass, with a least of one and no
+  limit it cannot fail; two or more allowed gets no flag. The words say
+  what that depends on, because the checks alone do not: a text is
+  counted where the page shows the name as text (not only as a control's
+  label), a role only if another such element is labelled with the name
+  ("Delete star-two-tasks gamma"). An expectation for the very text the
+  check typed is not flagged, nor one for words of it, as typed, that the
+  goal does not use. *An order against the goal*: an order by text, over
+  the role of the items the steps act inside, that wants an item left
+  alone before one acted on, when a sentence of the goal that names the
+  control gives a place in the list (`first`, `before the others`, `to
+  the top`), does not deny it ("last, not first"), and the goal speaks of
+  no order of its own in any words (`sorted`, `in order of name`, `listed
+  by name`, `A–Z`).
+  An order the items already have as they are added is flagged as well
+  (`order_already_flags`): it passes with a control that does nothing. It
+  does not go back, because in a list that puts new items first it is right.
+  The first is only flagged: the flag at approval says to start what the
+  check types with a tag that shares no word with the goal, and a person
+  changes it. Neither a model nor code puts another name in its place. A
+  review showed that a model asked for new names could also turn a quantity
+  of 2 into 0, an invalid address into a valid one, or the name into one
+  the page already has, and `settle` has no rule that tells these apart. So
+  the flag does not go back in the one round above. Another name chosen by
+  code broke checks on right apps, with no flag left: a filter was typed a
+  part of the old name, an avatar showed its initials, a counter its
+  length. When it is approved as it is and a replay shows the name is the
+  only reason it fails, the run stops after that coding turn
+  (`crew/checkfacts.py`). The second goes back in that round and may come back
+  with other steps, but only with the same order expectation, the same
+  control pressed in one item, and another item it adds and leaves alone
+  (`keeps_the_order`). Limits: a text looked for anywhere on the page is
+  not compared with what the check typed; an order over a test id is not
+  read; a goal that uses "order" for a purchase gets no order flag.
 - **A check that cannot fail is flagged.** Code reads every check
   (`contract/lint.py: check_flags`) for three shapes. It only reads back
   what its own last `fill` or `select` on that control gave. Its steps
@@ -2171,7 +2264,8 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   are known), then `read-tree -u --reset`: created files are removed, ignored
   files are left alone.
 - `changed_paths` (`diff --name-only --no-renames`), `diff` (stat and patch,
-  cut at 200,000 characters), `resolve(ref)`.
+  masked and cut at 200,000 characters; `max_chars=None` is all of it, unmasked,
+  for code to read), `resolve(ref)`.
 - `unsafe_work_tree` refuses a drive root or the home folder.
 - Every git call passes `-c core.hooksPath=<null device>`, `core.fsmonitor=false`,
   `commit.gpgSign=false`, and diffs use `--no-ext-diff --no-textconv`: the folder is
@@ -2366,7 +2460,7 @@ plugin), the deny rule for `.contexer/` (above), and the instructions (a skill a
 or a block in `AGENTS.md` that starts with a marker so it is added once).
 
 `agents/base.py: CodingAgentAdapter.run_turn(workdir, prompt, *, session_id,
-timeout, budget_usd, on_progress, silence_timeout) -> AgentTurn` with `status`
+timeout, budget_usd, on_progress, silence_timeout, call_timeout) -> AgentTurn` with `status`
 (`completed`, `failed`, `timeout`, `budget_exceeded`, `cancelled`),
 `session_id`, `summary`, `error`, `cost_usd`, `duration_seconds`,
 `num_turns`, `tool_calls`, `tokens` (every token of the turn's model calls,
@@ -2399,7 +2493,8 @@ calls. `AgentTurn.usage`, and `Progress.usage` while the turn runs, hold
 `cache_read`, `cache_write`, `output` (reasoning included) and `calls` (the
 model calls they are of; null where the agent does not say). No part is
 inside another, so the four add up to `tokens`, which is what it always was.
-`usage` is null when the agent said nothing, and in a `run.json` from before
+`usage` is null when the agent said nothing, when a turn was stopped during
+its only model call (no count had arrived yet), and in a `run.json` from before
 it was recorded. The agents count differently, and each adapter brings its
 agent's count to this one:
 
@@ -2440,8 +2535,8 @@ where it can tell a silent model from an agent at work:
   message. The same text is added to a turn that reaches `turn_timeout`.
   A turn that changed nothing ends the run `agent_error` with that sentence
   as its reason; one that changed files is checked like any failed turn.
-  What it cannot see: a model that began a part and then stopped, and a
-  command that hangs. Those wait for `turn_timeout`. A model that thinks
+  What it cannot see: a model that began a part and then stopped. That
+  waits for `turn_timeout`; a command that hangs is below. A model that thinks
   for longer than the limit without the server storing a thought is ended
   too: raise the limit for it, or set 0.
 - **Claude Code and Codex** do not end a turn early. Their streams have
@@ -2449,6 +2544,51 @@ where it can tell a silent model from an agent at work:
   nothing for minutes, the same as one that is gone. The run shows the
   silence (`no answer from <model> for 2m 10s`) and `turn_timeout` ends the
   turn.
+
+**A command that does not end** (`run_turn(call_timeout=)`, from `[agent]
+call_timeout`, 600 s; 0 turns it off; #324). Seen on 2026-12-23 on
+OpenCode 1.4.3 on Windows: `find / -name ...` with a timeout of 60 s ran
+for 700, until `turn_timeout`. The timeout a command asks for is in the
+session: a `bash` part's `state.input.timeout`, in milliseconds, there
+from the moment the call runs. `_ToolWatch` adds up the time it sees a
+command running, look by look, by its own clock (the part's start time is written anew when a call ends),
+and ends the turn a minute (`CALL_GRACE`) after the timeout the command
+asked for. One look adds at most 10 s (`_LOOK_CAP`), so a machine that
+slept does not end an install. A command that named no timeout, or a value
+that is no positive number, gets `call_timeout`. That is a backstop:
+OpenCode ends such a command itself at 120 s, so ten minutes is reached
+only when that failed, or when a person raised OpenCode's own default.
+Only shell commands are timed: an MCP call, a `batch` and a `task` (a
+sub-agent at work) are left to `turn_timeout`.
+OpenCode has no way to end one call, so the turn is `failed` with:
+"OpenCode's command was still running after 2m 01s, past the 1m 00s it
+asked for, so the turn was stopped. The command: "find / ..."." The
+adapter gives the command whole and on its own
+(`AgentTurn.stopped_command`); the run masks it, then cuts it, because a
+masker knows a secret only whole. The session is aborted first; then the
+server Contexer started is ended with every
+process under it (`procutil.ProcessTree`), because the command had
+outlived OpenCode's own limit on it. The next turn starts a server and
+continues the session, which OpenCode keeps on disk. The same is done
+when `turn_timeout` ends a turn inside a tool call. On macOS and Linux
+OpenCode starts a command in a process group of its own, so the groups
+below the server are listed (`ps`) before it is told to stop, and are ended too
+(`ProcessTree.ends_detached`); a process whose parent had ended already is
+not found, nor is any when Contexer is killed outright. Where `ps` is
+missing (slim containers), a detached command is not ended. A server the
+person started (`OPENCODE_SERVER_URL`) is only told to abort, and the
+message says that the command may still be running.
+
+Files the turn had changed are kept and checked. A turn that had changed
+none uses a repair round: `guard_snapshot` leads back to `coder_turn`
+(`go_on_after`), which sends the job again in the same session; with no
+round left the run ends `agent_error`. Every later prompt names the last
+three such commands once and says not to run them again in the same way
+(`stopped_commands`, `prompts.py: stopped_commands_note`), quoted as
+untrusted text.
+
+Claude Code and Codex are
+left to `turn_timeout`.
 
 **Nothing OpenCode asks a person may wait for an answer**
 (`opencode_agent.py: _for_a_run`, `_ToolWatch._refuse_what_is_asked`).
@@ -2888,14 +3028,17 @@ What it replaces is exactly this, and nothing else:
    `CONTEXER_GITHUB_TOKEN`, `GITHUB_TOKEN`, `GH_TOKEN`, `CODEX_API_KEY`,
    `LANGFUSE_SECRET_KEY` and `LANGFUSE_PUBLIC_KEY`, when they are set and at
    least six characters long;
-3. three key shapes, where a word starts: `sk-or-v1-...`, `sk-...` followed
-   by twenty or more key characters, and `AIza...` (Google). `sk-` in the
-   middle of a word (`task-remaining-count-label-wide`) is a name, and is
+3. key and token shapes, where a word starts (or right after a terminal's
+   colour code): `sk-or-v1-...`, `sk-...` followed by twenty or more key
+   characters, `AIza...` (Google), and GitHub's tokens (`llm/base.py:
+   GITHUB_TOKEN`, which the review's scan and the push guards read too):
+   `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_` and `github_pat_` with thirty or
+   more characters, and `ghs_APPID_JWT`. `sk-` in the middle of a word (`task-remaining-count-label-wide`) is a name, and is
    left as it is.
 
 Anything else passes unchanged: the app's own secrets under other variable
 names (`DATABASE_URL`, `STRIPE_SECRET_KEY`, a session secret), keys of other
-shapes (AWS, GitHub `ghp_...`, a JWT), and a secret that is encoded, split
+shapes (AWS, a JWT), and a secret that is encoded, split
 over two lines or cut by a length limit. An app that prints such a value, or
 a file that holds one and is read by an agent, sends it to the model
 provider. Keep those out of the test environment's output, and use a
@@ -3184,7 +3327,10 @@ flowchart LR
   steps, the page's errors or the server log (the Diagnoser only), then
   the rest from the smallest up, each whole. A named file that does not
   fit is shown in part. The last line names what was left out or cut
-  short (20 names, then a count). A diff that fits is not reordered.
+  short (20 names, then a count). A diff that fits is not reordered. The
+  review's scans (`prescan`, `scope_notes`) read the whole diff as git gives it,
+  or a secret would be masked, or cut, before they look for it; `review` gives
+  its model the masked and cut text only.
 - **Skills** (`skills/store.py`). When it submits, the Tester may propose up
   to 3 skills about operating the app. `SkillStore.save` refuses one that
   contains a configured secret or anything shaped like an API key. Before a
@@ -3225,7 +3371,7 @@ wants (`tests/test_guardrails.py`). The plan is in
 | Leave the app and act elsewhere | `browser/tools.py`: `goto` to another origin is refused; an action that leaves the origin is undone, not recorded, and marks the recording unreliable; pop-ups are closed |
 | Click and type on a live site | `cli/live_site.py`: `test`, `verify GOAL`, `contract draft`, `run GOAL` with no crew model, `run --yes` and a replay of a contract that is not approved as it is now need `--allow-remote` for a `--url` that is not this machine or a private network (`docs/usage.md` lists what counts). A replay of approved contracts there goes on and says that its steps are real. The Checker's one check is replayed on the address the run was given, with no further question |
 | Change the project | No agent has a write tool (the table below, enforced by a test); a full run leaves every file outside `.contexer/` unchanged |
-| Read secrets or Contexer's files | `read_file` and `grep` refuse paths outside the project, `.contexer/`, `.git/`, dependencies and `.env` files; the secrets the masker knows (see Masking above: the `[auth]` password, the known key variables, three key shapes) are masked in the task, in tool results and in transcripts |
+| Read secrets or Contexer's files | `read_file` and `grep` refuse paths outside the project, `.contexer/`, `.git/`, dependencies and `.env` files; the secrets the masker knows (see Masking above: the `[auth]` password, the known key variables, key and token shapes) are masked in the task, in tool results and in transcripts |
 | Steer the coding agent through the fix prompt | `validated_brief`: files must exist inside the project, the cause and instruction are capped, and the prompt tells the coding agent what a model-written section may not ask for |
 | Plant instructions for later runs | Skills are capped (160 and 800 characters, 30 in the store) and `--no-skills` ignores them; the Intent agent cannot change the goal, writes at most 25 behaviours, and what it adds or rewrites is printed |
 | Redefine "done" or the command Contexer runs | The tamper guard covers `contracts/`, `intent/`, `contexer.toml` and the fixture files its `[checks.routes]` names, after every turn and once more in `finalize`, after the app's own code ran; a change found either time ends the run `tampered`, with no hand-over. Every replay reads `contexer.toml` from the bytes the guard keeps (`graph/context.py: RunContext.config`), so the app's code cannot rewrite what a replay uses (`[checks] network_errors`, `[app] reset`, `[auth]`) between two checks. A resumed run compares those files with the hashes in its checkpoint and in the run's record outside the project (`~/.contexer/runs/`), and refuses to continue if one changed while it was stopped |
@@ -3969,6 +4115,7 @@ provider's bare error.
 | `[agent] budget_usd` | none | Stop when the agent has spent this much |
 | `[agent] turn_timeout` | 900 | Seconds per agent turn |
 | `[agent] silence_timeout` | 240 | Seconds a turn may go with nothing at all from the agent before it is ended early, with the model and the time in the reason. 0 turns it off. Acted on by OpenCode; Claude Code and Codex are left to `turn_timeout` ([adapters](#11-coding-agent-adapters)) |
+| `[agent] call_timeout` | 600 | Seconds one shell command may run when it named no timeout; one that did gets that and a minute more. Other tool calls are left to `turn_timeout`. Past it the turn is ended, with the command in the reason. 0 turns both off. Acted on by OpenCode ([adapters](#11-coding-agent-adapters)) |
 | `[agent] lean` | `false` | A lean coding turn: for the run, the coding agent goes without MCP servers and its tools for skills, to-do lists, sub-agents and web fetching. `--lean` and `--no-lean` win; a resumed run keeps what it was started with. Read by `run` and `issue build` ([adapters](#11-coding-agent-adapters)) |
 | `[agent] keep_mcp` | `[]` | MCP servers a lean turn keeps, by the names the coding agent's configuration gives them |
 | `[agent] escalate_model` | none | A stronger model for what `model` could not fix ([the run loop](#9-the-run-loop)) |
@@ -4022,7 +4169,7 @@ processes and nothing else, and a name `[auth]` uses is read from there by the s
 | A pull request weakens what defines done | The gate replays the contracts and reads the `contexer.toml` the pull request carries, and an approval is a hash whoever edits the file can recompute. In a pull request's job (`GITHUB_BASE_REF`) `verify` and `replay` read both as the base branch holds them (`gate/definition.py: compare_with_base`), fetching that one branch when the checkout has no ref of it (`contract/history.py: remote_branch`; one commit deep in a shallow checkout, nothing git prints is repeated). A contract approved on the base that the pull request changed, deleted, made unreadable or left unapproved, and each changed key of `[checks]`, `[gate]`, `[auth]` and `[app]`, is named in the reasons, and the outcome is needs action (exit 2), never a pass; values are shown for `[checks]` and `[gate]` only. A new contract is not held, and nothing is when the base approved no contract. `[gate] definition_changes = "warn"` on the base makes it a warning; the pull request's own copy is not asked. A base that cannot be read is said and is needs action too. Until 0.10.0 this was a warning that a default checkout never produced: the base ref was missing and the comparison found nothing. Not covered: the pull request also carries the workflow file and the app the checks run against, and a person with the right to merge past a required check still can; outside a pull request (a push, a local `replay`) nothing is compared |
 | The agent writes the stop hook's state | The hook's state is `~/.contexer/hooks/<project hash>.json`, outside the project; a `.contexer/hook-state.json` in the project is never read and is said once to be ignored (`tests/test_stop_hook_never_silent.py` writes a pass at the right fingerprint: the hook still replays). Until 0.10.0 one shell command wrote that file and the stop went through with no replay, also for Codex, which has no deny rule. Defence in depth: code running as the same user can write the per-user folder too |
 | An attempt makes things worse | Every attempt is snapshotted; worse attempts are reverted; the run ends on the best attempt or the baseline |
-| Secrets leak into evidence or prompts | `${NAME}` values and password fields are masked in snapshots, `result.json`, `report.html` and repair prompts; the dev server's log, the task of every agent and what its tools return are masked for the `[auth]` password, the known key variables and three key shapes, and for nothing else (§ Masking: an app's own secrets under other names are not recognised); a trace keeps typed values, every input's value, cookies and request bodies, so signed-in checks and checks that type a `${NAME}` value keep no trace unless `--trace on`, and the two Actions upload no trace unless `upload-traces` is `"true"`; the browser session lives only in memory |
+| Secrets leak into evidence or prompts | `${NAME}` values and password fields are masked in snapshots, `result.json`, `report.html` and repair prompts; the dev server's log, the task of every agent and what its tools return are masked for the `[auth]` password, the known key variables and key and token shapes, and for nothing else (§ Masking: an app's own secrets under other names are not recognised); a trace keeps typed values, every input's value, cookies and request bodies, so signed-in checks and checks that type a `${NAME}` value keep no trace unless `--trace on`, and the two Actions upload no trace unless `upload-traces` is `"true"`; the browser session lives only in memory |
 | Keys leak | Keys live in `~/.contexer/credentials.toml` (0600 on POSIX), never in a project; masked in output; discovery errors never echo the key |
 | Issue text steers the agent (prompt injection) | A person with write access approves the checks first; the agent gets no GitHub or Actions token in its environment; the issue workflow checks out without stored credentials; only Contexer pushes, with the token passed per command. That does not keep the token from code the agent writes: it runs as the same user and can read Contexer's environment. So the workflow `contexer init --issues` writes builds in a job whose token cannot write, and in Actions a build without `hand-over` refuses a token that can push unless `allow-write-token` is "true" (GHSA-xxrm-f8cp-6hrj). The approval covers the checks, not the code the agent writes: see the next row |
 | The pushed change runs in CI before anyone reads it | A branch Contexer pushes to the repository is not a fork's: pushed with a token that starts workflows (a person's own, a personal or app token), its `push` and `pull_request` workflows run the agent's change with the repository's secrets. The issue workflow pushes with the job's own token, which starts none, and the actions, the workflow `init` writes and `docs/usage.md` say what a personal token starts. `hand_off` and `publish_patch` refuse a change under `.github/` or to another contract (`patch_problems`); `hand_off` reads the whole index and every commit the agent made itself, against the commit the run started from. Package scripts, dependencies, lockfiles, build files, test configuration and local actions are not refused: `runs_in_ci.py` names them in the pull request and on the issue. Not covered: a workflow a person starts on the branch runs whatever it holds |

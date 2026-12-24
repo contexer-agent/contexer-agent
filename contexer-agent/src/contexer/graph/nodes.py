@@ -29,7 +29,7 @@ from typing import Any
 
 from langgraph.types import interrupt
 
-from contexer.agents.base import AgentTurn
+from contexer.agents.base import AgentTurn, quoted_command
 from contexer.appserver import AppStartError, RunningApp, ServiceStartError, open_app
 from contexer.appserver.reset import starting_data
 from contexer.checkpoint.outside import changed as changed_outside
@@ -50,10 +50,12 @@ from contexer.contract.unproven import drop_replaced, note_approval
 from contexer.controller.models import Attempt
 from contexer.controller.prompts import (
     failure_report,
+    go_on_prompt,
     implement_prompt,
     masked_for_agent,
     repair_prompt,
     restated_prompt,
+    stopped_commands_note,
     with_brief,
 )
 from contexer.controller.shared import (
@@ -102,7 +104,7 @@ from contexer.crew.triage import DEFAULT_MAX_STEPS as DEFAULT_TRIAGE_STEPS
 from contexer.crew.triage import MOVE_LABELS, AttemptView, Situation, TriageDecision, legal_moves, triage
 from contexer.crew.untrusted import quoted_goal
 from contexer.evidence.rundir import PROMPT_FILE, RunDir, write_whole
-from contexer.gate.decision import decide
+from contexer.gate.decision import decide, renamed_controls
 from contexer.gate.grounding import Grounding, read_goal_pages
 from contexer.gate.models import ContractOutcome, GateDecision, RunResult, records_read_line
 from contexer.gate.session import SIGN_IN_TRIES, VerificationSession
@@ -157,12 +159,14 @@ from contexer.verification.runner import CheckRunner, ReplayProgress
 from contexer.verification.verifier import Verifier
 
 Node = Callable[[LoopState], Awaitable[dict[str, Any]]]
-_REVIEW_DIFF_CHARS = 200_000
 # A review may ask the coding agent for one more turn on work that passed, and no more.
 MAX_REVIEW_REPAIRS = 1
 # How often a run replays the checks the app stopped (a 429, signed out) once more before it ends as needs
 # human on them (#292). It waits what the app asked for first, when [checks] rate_limit_wait allows it (#293).
 NOT_CHECKED_REPLAYS = 1
+
+# How many commands that did not end (#324) a prompt names: the last ones.
+MAX_STOPPED_COMMANDS = 3
 
 
 def make_nodes(ctx: RunContext) -> dict[str, Node]:
@@ -521,7 +525,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         ctx.event("phase", f"Attempt {n}: {doing}{' (fresh session)' if fresh and n > 1 else ''} with {coder.describe()}")
         # Every prompt to the coding agent passes here: the first instruction, a repair, a restated job. What is
         # sent is masked, and the same text is kept as evidence in the run folder (never in a snapshot or a hand-off).
-        sent = masked_for_agent(state["prompt"], ctx.secrets())
+        stopped_in = state.get("stopped_commands") or []
+        sent = masked_for_agent("\n\n".join([state["prompt"], *([stopped_commands_note(stopped_in)] if stopped_in else [])]), ctx.secrets())
         prompt_file = ctx.attempt_dir(n).path / PROMPT_FILE
         write_whole(prompt_file, sent)
         # What the agent does, says and uses while it works is passed on as events, and so is its silence. Its
@@ -543,6 +548,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 budget_usd=remaining,
                 on_progress=told.watcher,
                 silence_timeout=ctx.settings.silence_timeout,
+                call_timeout=ctx.settings.call_timeout,
             )
 
         turn: AgentTurn | None = None
@@ -567,12 +573,17 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         # adapter reported, so it is there for every agent and for a call that was refused.
         # What the agent said and why it stopped are masked here, once: they go on to run.json, the report, the
         # terminal and the pull request. The adapter cut them, and knows no secret.
-        mask = Masker(ctx.secrets()).cut_text
+        masker = Masker(ctx.secrets())
+        mask = masker.cut_text
+        # The command a turn was stopped in (#324) is a model's text: masked whole, then cut, and only then quoted.
+        command = quoted_command(turn.stopped_command, masker.text)
+        error, early = mask(turn.error or ""), mask(turn.stopped_early or "")
         turn = turn.model_copy(
             update={
                 "summary": mask(turn.summary),
-                "error": mask(turn.error) if turn.error else turn.error,
-                "stopped_early": mask(turn.stopped_early) if turn.stopped_early else turn.stopped_early,
+                "error": (f'{error} The command: "{command}".' if command else error) or None,
+                "stopped_early": f'{early} ("{command}")' if command else early,
+                "stopped_command": command,
                 "permission_denials": [mask(said) for said in turn.permission_denials],
                 "first_call": turn.first_call or told.calls.first,
                 "last_call": turn.last_call or told.calls.last,
@@ -586,6 +597,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         cost += lost + (turn.cost_usd or 0.0)
         ctx.spent(cost)  # so the agents that run next see it
         kept: dict[str, Any] = {"session_totals": {**(state.get("session_totals") or {}), **totals.saved()}} if totals is not None else {}
+        if command:
+            kept["stopped_commands"] = [*(c for c in stopped_in if c != command), command][-MAX_STOPPED_COMMANDS:]
         if ctx.signed_in_before:
             kept["signed_in_before"] = True  # asked before the first turn, in this process (`_sign_in_problem`)
         return {
@@ -714,6 +727,17 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 terminal="succeeded",
                 reason=f"Every check proven in the browser (attempt {accepted}).",
             )
+        elif not turn.ok and not changed and turn.stopped_command and n <= ctx.settings.max_repair_rounds:
+            # Stopped in a command that did not end, not for a model that is gone: the agent can do the work without
+            # that command. One repair round is used, as any repair uses one, and the rounds still end the run.
+            attempt.note = turn.error or turn.status
+            session = turn.session_id or state.get("session_id")
+            ctx.event(
+                "strategy",
+                f"Attempt {n} was stopped in a command before it changed a file. A repair round is used to go on"
+                f"{' in the same session' if session else ''}, without that command.",
+            )
+            updates.update(go_on_after=n, fresh=not session, prompt=go_on_prompt(state["prompt"]))
         elif not turn.ok and not changed:
             attempt.note = turn.error or turn.status
             updates.update(
@@ -961,7 +985,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         contract = _contract(ctx)
         ctx.event("phase-quiet", "Reading the change before it is handed over", **_crew(ctx, "reviewer"))
         found = await review(
-            ctx.shadow.diff(snapshots["0"], passed, max_chars=_REVIEW_DIFF_CHARS),
+            # All of it: the scans look for a secret in it. ``review`` masks and cuts what a model reads.
+            ctx.shadow.diff(snapshots["0"], passed, max_chars=None),
             ctx.project,
             ctx.model_for("reviewer"),
             intent=quoted_goal(contract.goal, contract.origin),
@@ -1354,6 +1379,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         # read: the verdict above was made without them, and stays.
         doubted = state.get("doubted") or {}
         doubts = [rule_doubt_line(doubted, succeeded=terminal == "succeeded", reason=reason), *agent_doubt_lines(attempts)]
+        # And a control the goal names that a person sees under other words, on the files that are handed over (#323).
+        doubts += renamed_controls(left.contracts) if left is not None else []
         doubts = [line for line in doubts if line] if terminal != "tampered" else []
         if terminal == "succeeded":
             caveats += doubts
