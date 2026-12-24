@@ -30,6 +30,10 @@
 
 - The merge gate and the issue workflow keep the browser they cache apart by processor. An Intel Mac was handed
   the browser saved by an Apple silicon one (and the other way round), and no check could run.
+- **`contexer init --ci` no longer adds `npm ci` to the gate workflow (#329).** It was written for every app that
+  was not a static site, so a pnpm project and a Python project with no `package.json` stopped before the gate ran,
+  and an npm project with no `package-lock.json` failed the same way. The workflow now sets up Node only when the
+  project has a `package.json`, and Contexer installs the dependencies itself.
 
 ## 0.11.0 — 2026-12-22
 

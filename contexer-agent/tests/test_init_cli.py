@@ -23,8 +23,34 @@ def test_init_node_project_with_ci_writes_a_valid_workflow(tmp_path: Path) -> No
     steps = workflow["jobs"]["gate"]["steps"]
     assert steps[-1]["uses"] == f"contexer-agent/contexer-agent@v{__version__}"  # the release this Contexer is, never a branch
     assert steps[-1]["with"]["working-directory"] == "apps/web"
-    assert any(s.get("run") == "npm ci" for s in steps)
+    assert not any("run" in s for s in steps)  # Contexer installs the Node dependencies itself
     assert workflow["permissions"]["statuses"] == "write"
+
+
+def test_init_ci_installs_nothing_its_files_cannot_satisfy(tmp_path: Path) -> None:
+    """An npm project without a lockfile, a pnpm project and a Python project: none gets an install step.
+
+    ``npm ci`` needs package-lock.json and a Python project has no package.json, so the job stopped before the
+    gate ran. Contexer installs Node dependencies itself, with the package manager the lockfile names.
+    """
+    npm = tmp_path / "npm"
+    npm.mkdir()
+    (npm / "package.json").write_text(json.dumps({"scripts": {"dev": "vite"}, "devDependencies": {"vite": "6"}}))
+    pnpm = tmp_path / "pnpm"
+    pnpm.mkdir()
+    (pnpm / "package.json").write_text(json.dumps({"scripts": {"dev": "vite"}}))
+    (pnpm / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n")
+    python = tmp_path / "python"
+    python.mkdir()
+    (python / "pyproject.toml").write_text("[project]\nname = 'api'\n")
+
+    for project, uses_node in ((npm, True), (pnpm, True), (python, False)):
+        result = CliRunner().invoke(app, ["init", "--dir", str(project), "--ci", "--repo-root", str(project)])
+        assert result.exit_code == 0, result.output
+        steps = yaml.safe_load((project / ".github" / "workflows" / "contexer.yml").read_text(encoding="utf-8"))["jobs"]["gate"]["steps"]
+        runs = [s["run"] for s in steps if "run" in s]
+        assert runs == [], f"{project.name}: {runs}"  # no install command: a lockfile may be missing or of another manager
+        assert any("setup-node" in s.get("uses", "") for s in steps) is uses_node, project.name
 
 
 def test_init_static_site_needs_no_node_setup(tmp_path: Path) -> None:
