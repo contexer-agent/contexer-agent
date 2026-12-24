@@ -1518,8 +1518,8 @@ def _baseline_worked(updates: dict[str, Any]) -> bool:
 
 
 async def _outside_changes(ctx: RunContext, before: dict[str, str] | None, changed: list[str], back: list[str]) -> list[str]:
-    """What the coding turn changed that no snapshot holds (#227), and what was put ``back``: a server that reloaded
-    during the turn may still run without that file, and the checks would pass on it.
+    """What the coding turn changed that no snapshot holds (#227), and what was put ``back``: a server at ``--url`` that
+    reloaded during the turn may still run without that file, and the checks would pass on it.
 
     A turn that changed a dependency file is expected to reinstall, and a clean install does the same: its
     changes in ``node_modules`` are not counted. Env files and databases always are.

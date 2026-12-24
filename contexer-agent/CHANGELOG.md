@@ -50,8 +50,8 @@
   commit. Both hand-overs now decide by the file's path.
 - **The project's secret files are copied before a run, and a deleted one is put back.** No snapshot can restore them,
   and a `.env` that git ignores never could be: an agent that deleted it had deleted the only copy. The copy is in
-  `~/.contexer/kept`, for its owner only. A run puts back a file that is missing, before the checks run, names it
-  and makes the pull request a draft. It writes over none: a changed one may hold what you typed since, so it is named with `contexer restore RUN --secrets`,
+  `~/.contexer/kept`, for its owner only. A run puts back a file that is missing, before the checks run, starts
+  the app again with it, names it and makes the pull request a draft. It writes over none: a changed one may hold what you typed since, so it is named with `contexer restore RUN --secrets`,
   which keeps what is there first and prints the command that goes back. A file that could not be copied is named at
   the start and at the end. The copy is deleted when nothing changed, and by `runs prune`, which names what only it
   still has and never deletes the copy of another project. `contexer restore` is refused while a run or

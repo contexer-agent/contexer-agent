@@ -9,6 +9,7 @@ Whole runs with a scripted agent; the page and the checks' runner are stand-ins,
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import stat
@@ -25,6 +26,7 @@ import pytest
 from typer.testing import CliRunner
 
 from contexer.agents import ScriptedAgent
+from contexer.appserver import open_app
 from contexer.checkpoint import kept as kept_module
 from contexer.checkpoint.kept import KeptSecrets
 from contexer.checkpoint.lock import run_lock
@@ -184,8 +186,12 @@ http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), Page).serve_for
 
 
 @pytest.mark.anyio
-async def test_a_pass_on_a_server_that_went_on_without_the_file_is_no_clean_result(project: Path) -> None:
-    """The file is on the disk again before the checks, and the server that reloaded during the turn still runs without it."""
+@pytest.mark.parametrize("started_by", ["contexer", "the person"])
+async def test_the_checks_after_a_file_is_put_back_and_what_is_said_of_them(project: Path, started_by: str) -> None:
+    """The file is on the disk again before the checks, and the server that reloaded during the turn runs without it.
+
+    One that Contexer started is started again with the file (#341). One at ``--url`` goes on, and the checks pass on it.
+    """
     from contexer.github.handoff import pull_request_body
 
     class Agent(ScriptedAgent):
@@ -201,15 +207,21 @@ async def test_a_pass_on_a_server_that_went_on_without_the_file_is_no_clean_resu
         async def run(self, url: str, checks: Any, *args: Any, **kwargs: Any) -> list[CheckResult]:
             with urllib.request.urlopen(url, timeout=10) as page:
                 shown = page.read().decode()
-            self.holds = lambda _project: shown == "open"
+            seen.append(shown)
+            self.holds = lambda _project: len(agent.prompts) > 1  # the first attempt asks for the repair that deletes the file
             return await super().run(url, checks, *args, **kwargs)
 
     _write(project, "server.py", SERVER)
     _write(project, "contexer.toml", f"[app]\nstart = '\"{Path(sys.executable).as_posix()}\" server.py {{port}}'\nready_timeout = 60\n")
+    seen: list[str] = []
     agent = Agent([{"app.js": "//1\n"}, {ENV: None, "app.js": "//2\n"}])
-    controller = GraphController(project, agent, RunSettings(max_repair_rounds=1, review=False), runner=Asks(project, _never))
     contract = ContractStore(project).load(CONTRACT_ID)
-    outcome = await controller.run(contract)
+    with open_app(project) if started_by == "the person" else contextlib.nullcontext() as own:
+        controller = GraphController(
+            project, agent, RunSettings(max_repair_rounds=1, review=False), runner=Asks(project, _never), url=own.url if own else None
+        )
+        outcome = await controller.run(contract)
+    assert (seen[0], seen[-1]) == ("locked", "locked" if started_by == "contexer" else "open")
     assert outcome.terminal == "succeeded" and _read(project, ENV) == MINE, outcome.reason
     assert outcome.outside_changes == [ENV] and any("The checks may rest on files" in caveat for caveat in outcome.caveats)
     assert "Opened as a draft" in pull_request_body(outcome, contract)

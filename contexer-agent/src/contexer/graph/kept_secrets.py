@@ -32,9 +32,17 @@ def keep_before_the_first_turn(ctx: RunContext, *, begun: bool) -> None:
         ctx.event("strategy", f"Not copied before the first turn, so not put back if the coding agent changes or deletes it: {named(missed)}.")
 
 
+def _put(ctx: RunContext) -> Found:
+    """Put back what is missing. The app may have loaded its files without it: it is started again before the next check (#341)."""
+    found = _kept(ctx).put()
+    if ctx.app is not None and any(how == "back" for how, _why in found.values()):
+        ctx.app.files_changed = True
+    return found
+
+
 def put_back_missing(ctx: RunContext) -> list[str]:
     """After each turn, before the checks, and at a resume. No command is named: a restore is refused while the run works."""
-    back = [path for path, (how, _why) in _kept(ctx).put().items() if how == "back"]
+    back = [path for path, (how, _why) in _put(ctx).items() if how == "back"]
     if back:
         ctx.event("revert", f"Put back as it was before the run, because it was gone: {named(back)}.")
     return back
@@ -46,8 +54,7 @@ def put_back_at_the_end(ctx: RunContext, outside: Sequence[str], earlier: Sequen
     ``outside``: what the run's turns changed that no snapshot holds, installed packages and databases among it.
     ``earlier``: what was put back after a turn.
     """
-    kept = _kept(ctx)
-    found = kept.put()
+    kept, found = _kept(ctx), _put(ctx)
     if kept.files() is None:
         found = {path: ("lost", "there is no copy of it from before the run") for path in outside if is_secret_file(path)}
     found |= {path: ("back", "") for path in earlier if found.get(path) == ("same", "")}

@@ -2169,9 +2169,10 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   a workflow uploads from, and in no git store. That copy is made once and
   never changed. After each coding turn, before the checks, and when the run
   ends, stops or is resumed, a file that is missing is put back. After a turn
-  it still counts as a change no snapshot holds, named and a draft: a dev
-  server that reloaded during the turn may run on without the file, and the
-  checks then pass on that. No file is written over: a changed
+  it still counts as a change no snapshot holds, named and a draft: an app at
+  `--url` that reloaded during the turn may run on without the file, and the
+  checks then pass on that. An app that Contexer started is started again
+  with it (`RunningApp.files_changed`). No file is written over: a changed
   one may hold what the person typed since, so it is left and named with
   `contexer restore RUN --secrets`. A file made during the run is left and
   named. The put-back runs on the event loop's thread, so nothing still writes
@@ -3104,8 +3105,9 @@ flowchart LR
   `RunningApp.files_changed`: a turn whose snapshot differs, or that changed what no
   snapshot holds (`_outside_changes`, that turn's list and not the run's), every way
   back to an earlier attempt (`_go_back`), files a review's command wrote and that were
-  put back (`_back_to`), and an answer to a question, since the person may have changed
-  anything meanwhile. A start that did not work sets it as well, whoever asked for it: a
+  put back (`_back_to`), a secret file that was gone and was put back
+  (`graph/kept_secrets.py: _put`), and an answer to a question, since the person may have
+  changed anything meanwhile. A start that did not work sets it as well, whoever asked for it: a
   process that runs and answers nothing looks alive, and an attempt whose turn changed no
   file was judged on it. Only a restart that worked clears it. The next
   `_start_app`, before an attempt's replay or before the last look at the checks that
