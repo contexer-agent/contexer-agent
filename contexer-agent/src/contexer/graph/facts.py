@@ -119,6 +119,7 @@ def _caveats(state: LoopState, attempts: list[Attempt], best: int | None, turn_t
       run: the agent ended a turn on that work by its own account;
     * a project command the review could not finish, or could not run (``crew/reviewer.py: command_caveats``);
     * a check that counts as passed in the attempt that stands but failed once on the same files (flaky, REL-20);
+    * a check of it that failed on the server from before the change and passed on a new one (#341);
     * a check that passed in the attempt that stands with a request answered from a fixture (``[checks.routes]``, #265).
     """
     handed = {best, state.get("review_passed")}
@@ -129,7 +130,7 @@ def _caveats(state: LoopState, attempts: list[Attempt], best: int | None, turn_t
         for a in attempts
         if a.n in handed and (a.agent.status == "timeout" or a.agent.stopped_early)
     ]
-    return said + command_caveats([CommandRun.model_validate(ran) for ran in state.get("review_commands", [])]) + _flaky_caveats(attempts, best) + _stubbed_caveats(attempts, best)
+    return said + command_caveats([CommandRun.model_validate(ran) for ran in state.get("review_commands", [])]) + _flaky_caveats(attempts, best) + _old_server_caveats(attempts, best) + _stubbed_caveats(attempts, best)
 
 
 def _stubbed_caveats(attempts: list[Attempt], best: int | None) -> list[str]:
@@ -174,6 +175,29 @@ def _flaky_caveats(attempts: list[Attempt], best: int | None) -> list[str]:
         return []
     named = ", ".join(flaky)
     return [f"{named} failed once and then passed on the same files (flaky), so {'it is' if len(flaky) == 1 else 'they are'} proven less firmly than the rest."]
+
+
+def _old_server_caveats(attempts: list[Attempt], best: int | None) -> list[str]:
+    """A sentence naming the checks of the attempt that stands that passed only once the app was started again (#341)."""
+    kept = next((a for a in attempts if a.n == best), None)
+    if kept is None or not kept.result_dir:
+        return []
+    try:
+        result = RunResult.model_validate_json((Path(kept.result_dir) / "run-result.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    found = sorted(
+        f"{outcome.contract.id}/{r.criterion_id}"
+        for outcome in result.contracts
+        for r in (outcome.verification.criteria_results if outcome.verification else [])
+        if r.check_result is not None and r.check_result.old_server_line()
+    )
+    if not found:
+        return []
+    return [
+        f"{', '.join(found)} failed on the server that had been running since before the files changed and "
+        f"{'passes' if len(found) == 1 else 'pass'} on a new one (not flaky): restart your own dev server to see this change."
+    ]
 
 
 def _check_rows(result: RunResult, contract_id: str) -> list[dict[str, Any]]:

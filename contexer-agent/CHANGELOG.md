@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Fixed
+
+- **A correct app no longer fails because its dev server is older than the change (#341).** Seen live: a run ended
+  "3 of 14 checks proven, 5 failed" after three attempts and 43 minutes, and `contexer verify` on the same files, on
+  a dev server it had just started, proved 6 of 6. When checks of an attempt fail on a server Contexer started
+  before the files changed, `contexer run` now restarts it, with its `[[app.services]]`, and replays them once
+  before Triage, the Diagnoser or a coding turn, and after the last attempt too. When one passes, every check is
+  replayed in order on the new server, and the attempt is judged on that. A check that passes only there is proven
+  and not flaky, so `[gate] flaky = "fail"` does not hold it back; the run's last line, `caveats` in `--json` and the
+  report say it, with what the old server showed (`old_server_failure` in `check_result`). An app that is really
+  wrong pays one restart and one replay of its failing checks for each attempt. An app at `--url` and a static
+  site are left alone. Every restart in a run now covers the services as well; before, a worker kept running old code.
+
 ## 0.11.0 — 2026-12-22
 
 Read the Security entries first. One closes an advisory (GHSA-cvq9-cfw4-2637): checks drafted from an issue's

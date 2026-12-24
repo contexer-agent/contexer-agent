@@ -145,6 +145,8 @@ def decide(
                 caveats.append(
                     f"[{cid}/{result.criterion_id}] {result.description}: counts as passed, but it is flaky. {check.flaky_line()}"
                 )
+            if verdict == "verified" and check is not None and check.old_server_line():
+                caveats.append(f"[{cid}/{result.criterion_id}] {result.description}: passed. {check.old_server_line()}")
             if verdict == "verified" and check is not None and check.limit_line():
                 # It ran and passed once the app's rate limit let it: a pass, and a word about the limit (#283).
                 caveats.append(f"[{cid}/{result.criterion_id}] {result.description}: passed. {check.limit_line()}")

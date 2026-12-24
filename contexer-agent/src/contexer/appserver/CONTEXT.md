@@ -36,9 +36,10 @@ Gets the target app running for a verification, and puts its data back. Group: P
 - The whole tree is stopped, not the first process.
 - A service is started before the app and stopped after it on every way out. One that is not ready is an error
   that names it (`ServiceStartError`), never an app started without it. Its folder is inside the project.
+- A restart in a run is `RunningApp.restart`: the services too, which run old code as the app does (#341).
 - A reset must leave the `[auth]` account in place.
 
 ## Tests
 
 `tests/test_devserver.py`, `tests/test_devserver_address.py`, `tests/test_reset.py`, `tests/test_named_data.py`,
-`tests/test_posix_orphans.py`, `tests/test_app_services.py`. Reference: `docs/architecture.md` (starting the app).
+`tests/test_posix_orphans.py`, `tests/test_app_services.py`, `tests/test_stale_server.py`. Reference: `docs/architecture.md` (starting the app).

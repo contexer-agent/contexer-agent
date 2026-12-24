@@ -46,9 +46,37 @@ class RunningApp:
     server: DevServer | None = None
     # The `[[app.services]]` Contexer started for this app; None when it started none.
     services: Services | None = None
+    # Files of the project changed while what Contexer started was running, and it was not started again since: what
+    # the app answers may be the state of an old process and not the code (#341). The run sets it.
+    files_changed: bool = False
+
+    @property
+    def restartable(self) -> bool:
+        """Whether Contexer started a process for this app. An app at ``--url`` and a static site alone have none."""
+        return self.server is not None or self.services is not None
+
+    def restart(self, install: bool = False) -> str:
+        """Start again all that Contexer started, the services before the app; ``install`` reinstalls first.
+
+        A worker behind the app runs old code as the app's own server does, so one is not restarted without the
+        other. Raises what a start raises; then what did not come back is down until ``ensure_running``.
+        """
+        if self.services is not None:
+            if self.server is not None:
+                self.server.stop()
+            self.services.stop()
+            try:
+                self.services.start()
+            except ServiceError as exc:
+                raise ServiceStartError(str(exc), exc.log_tail, exc.service) from exc
+        if self.server is not None:
+            self.url = self.server.restart(install=install)
+        self.files_changed = False
+        return self.url
 
     def ensure_running(self) -> str:
         """Bring a crashed dev server back, and a service that ended; other kinds are left to their owner."""
+        kept = (self.server is not None and self.server.is_alive()) or (self.services is not None and self.services.is_alive())
         if self.services is not None:
             try:
                 self.services.ensure_running()
@@ -56,6 +84,8 @@ class RunningApp:
                 raise ServiceStartError(str(exc), exc.log_tail, exc.service) from exc
         if self.server is not None:
             self.url = self.server.ensure_running()
+        if not kept:
+            self.files_changed = False  # nothing that ran before the change runs now
         return self.url
 
 
