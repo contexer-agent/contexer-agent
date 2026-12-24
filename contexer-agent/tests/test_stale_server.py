@@ -553,16 +553,27 @@ STALLS_ON_ITS_THIRD_START = SERVER.replace(
 ).replace("    def do_GET(self):\n", "    def do_GET(self):\n        print('GET /api 500', flush=True)\n")
 
 
-async def test_the_attempt_after_a_restart_that_timed_out_starts_the_app_again_though_its_turn_changed_nothing(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("also", "starts"),
+    [
+        # With a package changed the code as it was found cannot be asked (#370), so nothing starts the app in between.
+        ({"node_modules/left-pad/index.js": "x"}, 4),
+        # Asked, it is one more start, and the app is started again on the files of the attempt.
+        ({}, 5),
+    ],
+)
+async def test_the_attempt_after_a_restart_that_timed_out_starts_the_app_again_though_its_turn_changed_nothing(
+    tmp_path: Path, also: dict[str, str | None], starts: int
+) -> None:
     """The server of that restart runs and answers nothing. Taken for running, it was what the next attempt was judged on."""
     project, *contracts = _project(tmp_path)
     (project / "server.py").write_text(STALLS_ON_ITS_THIRD_START, encoding="utf-8")
     _waits(project, 8)
     # The earlier check fails in attempt 1, twice and again alone, so the server is restarted for it: its third start.
-    ran = await _run(project, tuple(contracts), [{"greets.txt": "new"}, {}], rounds=1, failing={"keeps:2", "keeps:3", "keeps:4"})
+    ran = await _run(project, tuple(contracts), [{"greets.txt": "new", **also}, {}], rounds=1, failing={"keeps:2", "keeps:3", "keeps:4"})
 
     assert [m for m in ran.said if "did not restart" in m and "did not answer on port" in m]
-    assert ran.outcome.attempts[1].changed_files == [] and ran.starts == 4
+    assert ran.outcome.attempts[1].changed_files == [] and ran.starts == starts
     assert _check(_result(ran.outcome, 2), GREETS).passed and _check(_result(ran.outcome, 2), KEEPS).passed
     assert ran.outcome.terminal == "succeeded", ran.outcome.reason
 

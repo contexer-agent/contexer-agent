@@ -30,6 +30,10 @@ class ContractOutcome(BaseModel):
         return self.contract.status
 
 
+# Why a check of ``GateDecision.fails_as_found`` could not be judged; every place that names one says it in these words.
+AS_FOUND = "now {verb} the same way on the code as it was found"
+
+
 class GateDecision(BaseModel):
     """The verdict a merge gate acts on, with the reasons behind it."""
 
@@ -48,6 +52,10 @@ class GateDecision(BaseModel):
     # asked to repair them, and they are not proven. `not_judged_why` is why that replay did not run.
     not_judged: list[str] = Field(default_factory=list)
     not_judged_why: str = ""
+    # Those of `not_judged` that passed before the run and fail now, and fail in the same way on the code as it was
+    # found, on the data as it is now (#370): the data is what changed. `fails_as_found_why` is what is likely in it.
+    fails_as_found: list[str] = Field(default_factory=list)
+    fails_as_found_why: str = ""
     # Checks ("contract/check") that failed once and then passed on the same code. Under `[gate] flaky = "pass"`
     # they count as verified and change no outcome; each has a caveat, so the terminal, the report, the job
     # summary and the status name it. Under "fail" (`flaky_fails`) each counts as refuted and has a reason.
@@ -89,7 +97,7 @@ class GateDecision(BaseModel):
 
     @property
     def set_aside(self) -> list[str]:
-        """The failing earlier checks that are not this change's: failing before it, or not judged for want of a baseline."""
+        """The failing earlier checks that are not this change's: failing before it, or not judged."""
         return [*self.stale, *self.not_judged]
 
     @property
@@ -121,13 +129,15 @@ class GateDecision(BaseModel):
                 f"{len(self.stale)} earlier check{' was' if one else 's were'} already failing before this change "
                 f"and {'is' if one else 'are'} not proven: {named}{more}"
             )
-        if self.not_judged:
-            one = len(self.not_judged) == 1
-            named = ", ".join(" ".join(label.split())[:80] for label in self.not_judged[:names])
-            more = f" and {len(self.not_judged) - names} more" if len(self.not_judged) > names else ""
+        for labels, why in ((self.no_baseline, "not replayed before this change"), (self.fails_as_found, AS_FOUND)):
+            if not labels:
+                continue
+            one = len(labels) == 1
+            named = ", ".join(" ".join(label.split())[:80] for label in labels[:names])
+            more = f" and {len(labels) - names} more" if len(labels) > names else ""
             parts.append(
-                f"{len(self.not_judged)} earlier check{'' if one else 's'} could not be judged (not replayed before this "
-                f"change) and {'is' if one else 'are'} not proven: {named}{more}"
+                f"{len(labels)} earlier check{'' if one else 's'} could not be judged ({why.format(verb='fails' if one else 'fail')}) "
+                f"and {'is' if one else 'are'} not proven: {named}{more}"
             )
         for count, what in (
             (self.advisory, "judged by a model or a heuristic, not proven"),
@@ -148,17 +158,31 @@ class GateDecision(BaseModel):
             f"and {'is' if one else 'are'} not proven: {', '.join(self.stale)}."
         )
 
+    @property
+    def no_baseline(self) -> list[str]:
+        """Those of ``not_judged`` that no replay before the run can judge."""
+        return [label for label in self.not_judged if label not in self.fails_as_found]
+
     def not_judged_line(self) -> str:
-        """One sentence for the earlier checks that fail and that no replay before the run can judge, or ''."""
-        if not self.not_judged:
-            return ""
-        one = len(self.not_judged) == 1
-        why = f" ({self.not_judged_why.rstrip('.')})" if self.not_judged_why else ""
-        return (
-            f"{len(self.not_judged)} earlier check{' fails and' if one else 's fail and'} could not be judged: the earlier "
-            f"checks were not replayed before this change{why}, so nothing says whether {'it' if one else 'they'} passed "
-            f"before. {'It is' if one else 'They are'} not counted against the change, and not proven: {', '.join(self.not_judged)}."
-        )
+        """What is said of the earlier checks that fail and could not be judged, with the reason of each kind, or ''."""
+        said: list[str] = []
+        if self.no_baseline:
+            one = len(self.no_baseline) == 1
+            why = f" ({self.not_judged_why.rstrip('.')})" if self.not_judged_why else ""
+            said.append(
+                f"{len(self.no_baseline)} earlier check{' fails and' if one else 's fail and'} could not be judged: the earlier "
+                f"checks were not replayed before this change{why}, so nothing says whether {'it' if one else 'they'} passed "
+                f"before. {'It is' if one else 'They are'} not counted against the change, and not proven: {', '.join(self.no_baseline)}."
+            )
+        if self.fails_as_found:
+            one = len(self.fails_as_found) == 1
+            why = f" ({self.fails_as_found_why.rstrip('.')})" if self.fails_as_found_why else ""
+            said.append(
+                f"{len(self.fails_as_found)} earlier check{' fails and' if one else 's fail and'} could not be judged: "
+                f"{'it' if one else 'they'} passed before this change and {AS_FOUND.format(verb='fails' if one else 'fail')}, so the data is what "
+                f"changed{why}. {'It is' if one else 'They are'} not counted against the change, and not proven: {', '.join(self.fails_as_found)}."
+            )
+        return " ".join(said)
 
 
 class AttemptRow(BaseModel):

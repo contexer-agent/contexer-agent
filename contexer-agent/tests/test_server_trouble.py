@@ -712,4 +712,4 @@ async def test_what_an_earlier_check_shows_on_a_restarted_server_replaces_what_i
 
     first = _result(ran.outcome, 1)
     assert _check(first, KEEPS).outcomes[0].actual == "not kept" and first.decision.regressions == {KEEPS: 1}
-    assert ran.starts == BASE + ATTEMPT + 1
+    assert ran.starts == BASE + ATTEMPT + 1 + 1  # the last is for the code as it was found, where the check passes (#370)

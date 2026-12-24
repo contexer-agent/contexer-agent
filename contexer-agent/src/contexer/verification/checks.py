@@ -719,6 +719,7 @@ def _and(names: list[str]) -> str:
 
 # How much of the other failure of a check that failed twice is quoted beside its result (#353).
 _MAX_OTHER_CHARS = 240
+_NUMBER = re.compile(r"\d+")
 
 
 class ExpectationOutcome(BaseModel):
@@ -884,6 +885,14 @@ class CheckResult(BaseModel):
         requests = [*other.server_trouble, *other.unanswered][:2]
         self.other_stalled = other.only_stalled() and (self.other_stalled or not self.other_replay)
         self.quote(f"failed differently: {said}" + (f" ({', '.join(requests)})" if requests else ""))
+
+    def numbers_moved(self) -> bool:
+        """Whether another replay on the same files failed in the same words with other numbers: "4 rows" after "3 rows".
+
+        Then the numbers are the data's, which each replay may add to, and not what the code makes of it (#370).
+        """
+        mine = _NUMBER.sub("#", " ".join(self._what_happened().split())[: _MAX_OTHER_CHARS - 20])
+        return bool(mine) and f"failed differently: {mine}" in _NUMBER.sub("#", self.other_replay)
 
     def takes_over(self, was: CheckResult) -> None:
         """Be the result in place of ``was``, an earlier failure of this check on the same files, and quote it.

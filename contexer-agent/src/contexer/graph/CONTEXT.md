@@ -11,6 +11,7 @@ every node. Group: Runs (`docs/decisions/0004-where-code-lives.md`).
 | `build.py` | `build_graph()`: the nodes, the edges from `routing.py` and the checkpointer; `step_limit` |
 | `nodes.py` | `make_nodes()`: the nodes. Each does one thing and returns what it changed |
 | `replays.py` | What is replayed after an attempt's own replay, on which app, and what that changes |
+| `found_code.py` | Whether the change or the data broke an earlier check: asks the code as it was found, once |
 | `routing.py` | Every edge, as a pure function of the state, and `settle` |
 | `facts.py` | Every read-only question about the state and results (`escalation_due`) |
 | `endings.py` | A run that does not reach its own end: `stopped_outcome`, `crashed_outcome` |
@@ -38,10 +39,8 @@ every node. Group: Runs (`docs/decisions/0004-where-code-lives.md`).
 - `finalize` is the only node that ends a run, and it re-checks `succeeded`: that comes from the gate, never
   from a model or the coding agent.
 - A node may run again after a resume: it writes to the state only by returning.
-- A resume leaves the files where the next node expects them. Only `coder_turn` brings a cut-off turn's files
-  back, after the tamper guard; in any doubt the turn starts again.
-- Every replay reads `contexer.toml` as the guard keeps it (`RunContext.config`), never from the disk; a change
-  `finalize` finds ends the run as `tampered`.
+- A resume leaves the files where the next node expects them. Only `coder_turn` brings a cut-off turn's back.
+- Every replay reads `contexer.toml` as the guard keeps it (`RunContext.config`), never from the disk.
 - A check the app stopped (429, signed out) gets no repair (`facts.py: only_not_checked`), and is replayed
   once before a run ends on it.
 - Failing checks are replayed once before a repair; the later evidence stands. A pass there counts only on
@@ -55,4 +54,4 @@ every node. Group: Runs (`docs/decisions/0004-where-code-lives.md`).
 `tests/test_turn_events.py`, `tests/test_run_stop.py`, `tests/test_repair_session.py`,
 `tests/test_diagnose_replay.py`, `tests/test_late_config_change.py`, `tests/test_baseline_reuse.py`,
 `tests/test_commands_before.py`, `tests/test_check_never_seen.py`, `tests/test_kept_attempt.py`, `tests/test_check_doubted.py`,
-`tests/test_stale_server.py`, `tests/test_server_trouble.py`. Reference: `docs/architecture.md`.
+`tests/test_stale_server.py`, `tests/test_server_trouble.py`, `tests/test_false_regression.py`. Reference: `docs/architecture.md`.

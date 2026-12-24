@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import re
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -22,7 +22,7 @@ from contexer.contract import Contract
 from contexer.controller.shared import sig_label, signatures
 from contexer.evidence.rundir import RunDir
 from contexer.gate.decision import decide
-from contexer.gate.models import ContractOutcome, RunResult
+from contexer.gate.models import ContractOutcome, FlakyPolicy, RunResult
 from contexer.gate.session import VerificationSession
 from contexer.graph.context import RunContext
 from contexer.graph.facts import (
@@ -30,9 +30,11 @@ from contexer.graph.facts import (
     _attempts,
     _contract,
     _contracts,
+    _fails_as_found,
     _regressions,
     _stale,
     _unjudged,
+    as_found_why,
     no_baseline_why,
     retry_after,
 )
@@ -121,12 +123,16 @@ def _verdicts(result: RunResult) -> dict[str, CriterionResult]:
     }
 
 
-def _decide_again(ctx: RunContext, state: LoopState, result: RunResult, n: int | None = None) -> None:
+def _decide_again(
+    ctx: RunContext, state: LoopState, result: RunResult, n: int | None = None, *, also: Collection[str] = (), flaky: FlakyPolicy = "pass"
+) -> None:
     """Decide ``result`` (attempt ``n``; the latest unless given) again from its verdicts, with what the baseline says.
 
     The checks that were failing before the first turn are left out; with no baseline, an earlier check that
-    fails is left out as not judged (``facts.py: _unjudged``).
+    fails is left out as not judged (``facts.py: _unjudged``). So is one that fails on the code as it was found too
+    (``_fails_as_found``), and those of ``also``, to see what would come of it.
     """
+    as_found = _fails_as_found(state, result) | set(also)
     result.decision = decide(
         result.contracts,
         require_approval=result.require_approval,
@@ -134,6 +140,9 @@ def _decide_again(ctx: RunContext, state: LoopState, result: RunResult, n: int |
         stale=_stale(ctx, state),
         unjudged=_unjudged(ctx, state, n),
         unjudged_why=no_baseline_why(state),
+        as_found=as_found,
+        as_found_why=as_found_why(ctx, state) if as_found else "",
+        flaky=flaky,
     )
 
 
@@ -157,9 +166,10 @@ def _flaky(found: CriterionResult, first_failure: str, how: str = "") -> None:
     found.evidence = found.check_result.summary()
 
 
-async def _replay_only(ctx: RunContext, n: int, labels: set[str]) -> dict[str, CriterionResult]:
+async def _replay_only(ctx: RunContext, n: int, labels: set[str], *, twice: bool = False) -> dict[str, CriterionResult]:
     """Replay only the checks named in ``labels`` (``contract/check``), each once, on the app as it runs now.
 
+    ``twice``: one that fails gets a second try, as it does in an attempt.
     Their verdicts, by label; none when the app does not run. The evidence goes to a new folder in attempt ``n``'s.
     """
     if ctx.app is None or not _app_answers(ctx):
@@ -176,7 +186,7 @@ async def _replay_only(ctx: RunContext, n: int, labels: set[str]) -> dict[str, C
     folder = RunDir(run_id=f"{attempt.run_id}/{name}", path=attempt.path / name)
     folder.path.mkdir(exist_ok=True)
     runner = copy.copy(ctx.runner) if ctx.runner is not None else CheckRunner()
-    runner.replay_failed = False
+    runner.replay_failed = twice
     session = VerificationSession(ctx.project, folder, verifier=Verifier(llm_provider=None, runner=runner), config=ctx.config())
     session.sign_in_scale = _sign_in_scale(ctx.app)
     replayed = await session.verify(ctx.app, picked, require_approval=False, judged_policy=ctx.settings.judged_policy)
@@ -257,6 +267,22 @@ def _said(came: dict[str, str]) -> str:
     return "; ".join(f"{', '.join(labels)} {how if len(labels) == 1 else how.replace('fails', 'fail')}" for how, labels in alike.items())
 
 
+def _told(replay: Mapping[str, Any], without: Collection[str] = ()) -> str:
+    """One replay of failing checks (``_replay_failing``) as the coding agent is told of it, or ''.
+
+    ``without`` leaves out checks that turned out not to be the change's (``found_code.py``): told of one, the coding
+    agent repairs it (#370).
+    """
+    if "text" in replay:
+        return str(replay["text"])
+    came = {label: how for label, how in replay["came"].items() if label not in without}
+    if not came:
+        return ""
+    count = len(set(replay["failed"]) - set(without))
+    what = f"{count} failing check{'' if count == 1 else 's'}" if count else "the checks"
+    return f"Contexer {'restarted the app and replayed' if replay['restart'] else 'replayed'} {what} once: {_said(came)}."
+
+
 def _say_beside(r: CriterionResult, other: str) -> None:
     """Say on a check that failed what another replay of it came to: ``passed when ...``."""
     if r.check_result is not None:
@@ -297,7 +323,8 @@ def _replays_so_far(state: LoopState, result: RunResult) -> dict[str, Any]:
     held = state.get("replayed") or {}
     mine = held.get("n") == state["n"]
     again = sorted(_failure_keys(result) & set(held.get("again", [])))
-    return {"n": state["n"], "said": held["said"] if mine else "", "checks": held["checks"] if mine else [], "again": again, "left": held.get("left", [])}
+    told = held.get("told", []) if mine else []
+    return {"n": state["n"], "said": held["said"] if mine else "", "told": told, "checks": held["checks"] if mine else [], "again": again, "left": held.get("left", [])}
 
 
 def _left_as_corrected(state: LoopState, before: Contract, after: Contract) -> dict[str, Any]:
@@ -438,12 +465,13 @@ async def _replay_failing(
         + (f" No coding turn is spent on {', '.join(passed)}: flaky." if passed else "")
         + (_NOT_COUNTED if _LEFT in came.values() else ""),
     )
-    told = f"Contexer {'restarted the app and replayed' if restart else 'replayed'} {count} once: {_said(came)}."
+    told = {"restart": restart, "failed": sorted(failed), "came": came}
     # One that passed on the data that was left would only do so again: the same failure in the next attempt is known.
     known = {label for label, how in came.items() if how in (_SAME, _OTHER, _OTHERWISE, _MIXED, _BROKE, _LEFT)}
     return {
         "n": n,
-        "said": f"{so_far['said']} {told}".strip(),
+        "said": f"{so_far['said']} {_told(told)}".strip(),
+        "told": [*so_far.get("told", []), told],
         "checks": sorted({*so_far["checks"], *came}),
         "again": sorted({*so_far["again"], *(key for key in _failure_keys(result) if sig_label(key) in known)}),
         "left": sorted({*so_far["left"], *on_left, *(label for label, how in came.items() if how == _LEFT)}),

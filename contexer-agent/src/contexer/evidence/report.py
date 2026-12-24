@@ -15,7 +15,7 @@ from pathlib import Path
 
 from contexer.evidence.rundir import PROMPT_FILE, RunDir, write_whole
 from contexer.evidence.screenshots import image_in_run
-from contexer.gate.models import AgentRunSummary, CommandRow, ContractOutcome, RunResult, records_read_line
+from contexer.gate.models import AS_FOUND, AgentRunSummary, CommandRow, ContractOutcome, RunResult, records_read_line
 from contexer.verification.checks import PAUSE_ADVICE
 from contexer.verification.models import CriterionResult
 
@@ -168,12 +168,20 @@ def _earlier_section(result: RunResult) -> str:
             "<p><strong>Not proven.</strong> These were already failing before this change. They did not count "
             f"toward the verdict, and nobody was asked to repair them:</p><ul>{items}</ul>"
         )
-    if d.not_judged:
-        items = "".join(item(label) for label in d.not_judged)
+    if d.no_baseline:
+        items = "".join(item(label) for label in d.no_baseline)
         parts.append(
             "<p><strong>Not judged.</strong> These fail, and the earlier checks were not replayed before the first turn, "
             "so nothing says whether they passed before this change. They did not count toward the verdict, nobody "
             f"was asked to repair them, and they are not proven:</p><ul>{items}</ul>"
+        )
+    if d.fails_as_found:
+        items = "".join(item(label) for label in d.fails_as_found)
+        why = f" ({_e(d.fails_as_found_why)})" if d.fails_as_found_why else ""
+        parts.append(
+            f"<p><strong>Not judged.</strong> These passed before this change and {AS_FOUND.format(verb='fail')}, so the data is "
+            f"what changed{why}. They did not count toward the verdict, nobody was asked to repair them, and they are not "
+            f"proven:</p><ul>{items}</ul>"
         )
     if result.agent_run is not None and result.agent_run.baseline_ran is False:
         why = result.agent_run.baseline_why.rstrip(".")

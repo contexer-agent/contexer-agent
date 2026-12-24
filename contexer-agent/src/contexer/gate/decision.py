@@ -25,6 +25,8 @@ The rules are deliberately fail-safe:
   judged. A run passes it every earlier check when that replay before its first
   turn did not run (#304): nothing says whether the check passed before, so it is
   neither charged to the change nor proven. One that passes ran, and counts;
+* so is a check named in ``as_found`` that fails: a run replayed it on the code as it was found, on the data as
+  it is now, and it failed there in the same way (#370). Not judged either, with a reason of its own;
 * a check that failed once and then passed on the same code (flaky) counts as
   verified and changes no outcome or exit code, but it is listed and given a
   caveat (never a reason: what reads the reasons takes them for what to fix): a
@@ -60,6 +62,8 @@ def decide(
     flaky: FlakyPolicy = "pass",
     unjudged: Collection[str] = (),
     unjudged_why: str = "",
+    as_found: Collection[str] = (),
+    as_found_why: str = "",
 ) -> GateDecision:
     if app_error:
         return GateDecision(outcome="error", reasons=[app_error])
@@ -71,6 +75,7 @@ def decide(
     counts = {"verified": 0, "refuted": 0, "unverified": 0, "advisory": 0}
     left_out: list[str] = []
     not_judged: list[str] = []
+    fails_as_found: list[str] = []
     flaky_checks: list[str] = []
     stubbed: list[str] = []
     caveats: list[str] = []
@@ -128,6 +133,10 @@ def decide(
             if verdict != "verified" and f"{cid}/{result.criterion_id}" in unjudged:
                 not_judged.append(f"{cid}/{result.criterion_id}")
                 continue
+            if verdict != "verified" and f"{cid}/{result.criterion_id}" in as_found:
+                not_judged.append(f"{cid}/{result.criterion_id}")
+                fails_as_found.append(f"{cid}/{result.criterion_id}")
+                continue
             check = result.check_result
             if verdict == "verified" and check is not None and check.flaky and flaky == "fail":
                 # It passed, on its second replay. Here that is not a pass: it is why, so it is a reason.
@@ -172,7 +181,9 @@ def decide(
         advisory=counts["advisory"],
         stale=left_out,
         not_judged=not_judged,
-        not_judged_why=unjudged_why if not_judged else "",
+        not_judged_why=unjudged_why if len(not_judged) > len(fails_as_found) else "",
+        fails_as_found=fails_as_found,
+        fails_as_found_why=as_found_why if fails_as_found else "",
         flaky=flaky_checks,
         flaky_fails=flaky == "fail" and bool(flaky_checks),
         stubbed=stubbed,

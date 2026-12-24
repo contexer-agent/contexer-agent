@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 from contexer.agents import ScriptedAgent
-from contexer.checkpoint.outside import changed, fingerprint, outside_line
+from contexer.checkpoint.outside import changed, fingerprint, is_database, outside_line
 from contexer.contract import ContractStore
 from contexer.controller import RunSettings
 from contexer.github.handoff import hand_off, plan_handoff
@@ -162,3 +162,19 @@ def test_the_issue_workflow_opens_a_draft_that_names_it_too(jobs: Jobs) -> None:
 
     pull = jobs.fake.pulls[0]
     assert pull["draft"] and "node_modules/left-pad" in pull["body"]
+
+
+@pytest.mark.parametrize(
+    ("path", "data"),
+    [
+        ("dev.db", True),
+        ("prisma/Dev.SQLite3", True),
+        (".env", False),
+        # What the app is made of, whatever its name ends in: an earlier check is not asked on other packages (#370).
+        ("node_modules/tiny.db", False),
+        ("web/node_modules/@scope/tiny.sqlite", False),
+        (".env.db", False),
+    ],
+)
+def test_a_local_database_is_data_and_a_package_or_an_env_file_never_is(path: str, data: bool) -> None:
+    assert is_database(path) is data

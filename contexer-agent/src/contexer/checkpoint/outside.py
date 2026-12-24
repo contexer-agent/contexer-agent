@@ -36,6 +36,12 @@ def loadable(name: str) -> bool:
     return low.startswith((".env", ".dev.vars")) or low.endswith(_DATABASES)
 
 
+def is_database(path: str) -> bool:
+    """Whether ``path``, as a fingerprint names it, is a local database: the one kind the running app writes by itself."""
+    folder, _, name = path.lower().rpartition("/")
+    return "node_modules" not in folder.split("/") and not name.startswith((".env", ".dev.vars")) and name.endswith(_DATABASES)
+
+
 def fingerprint(project: str | Path) -> dict[str, str]:
     """Path in the project -> ``size:mtime`` of each env file and database, and ``node_modules/<package>`` ->
     a digest of its files' paths, sizes and times. Folders whose name starts with a dot inside ``node_modules``

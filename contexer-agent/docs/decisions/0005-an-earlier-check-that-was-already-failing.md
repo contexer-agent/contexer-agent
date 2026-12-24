@@ -28,6 +28,14 @@ first turn (`graph/nodes.py: baseline`).
 - `contexer verify`, `contexer replay`, the MCP server and the stop hook
   have no baseline. There a failing approved check fails, as before.
 
+Changed on 2026-12-24 (#370): a check that passed then and fails now is a
+regression only when the code as it was found does not fail it in the same
+way on the data as it is now. The run asks that once for a check, before it
+asks for a repair or undoes an attempt because of it
+(`graph/found_code.py`). A check that fails there too is **not judged**: out
+of the verdict as a stale one is, named, and not proven. One that could not
+be asked stays a regression.
+
 ## Alternatives considered
 
 - **Keep failing the run.** Honest and simple. Rejected for a run: it makes
@@ -42,5 +50,8 @@ first turn (`graph/nodes.py: baseline`).
 - A run can end as succeeded beside an approved check that does not hold.
   Every place that shows a result has to say so, and a new place that shows
   results has to as well.
+- A check the change broke that fails in the same way on the code as it was
+  found, by a coincidence of the data, is named as not judged and not
+  repaired. The run can succeed beside it.
 - A check that fails at the baseline only because it is flaky stays stale
   for the whole run.

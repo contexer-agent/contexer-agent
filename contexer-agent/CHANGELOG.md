@@ -68,6 +68,28 @@
     `other_replay` says how the other replay ended. They fail nothing by themselves and hold no query and no body. A
     request that hangs while the server answers others is not a server that stalled: it is told apart, in
     `unanswered`, as normal for a long poll.
+- **An earlier check that fails because of the data no longer costs the attempt that proved the goal (#370).** Seen
+  live: attempt 3 proved the whole goal and was put back to attempt 2, because two checks of another page failed on
+  rows that Contexer's own checks had stored and `[app] reset` does not clear. To make them pass, the coding agent
+  had deleted every row of two tables. An earlier check that passed before the first turn and fails now is replayed
+  once on the code as it was found, on the data as it is now:
+  - When it fails there in the same way it is **not judged**: named with the likely reason in the terminal,
+    `run.json`, `report.html` and the pull request, not counted, not sent to a repair, and never called proven. A run
+    whose other checks pass succeeds beside it. When it passes there it is a regression as before, and the repair
+    prompt says that the data is not why. When it fails there for another reason, or could not be asked, it stays a
+    regression too. Another number is another reason ("0 rows" on the changed code, "13 rows" there), unless the
+    number also changed between two replays on the same files, and another status of a request always is.
+  - It is asked only when the answer decides something, once for a check in a run. It costs one start of the app and
+    one replay of those checks. The project holds the code as it was found meanwhile, and the attempt's files are put
+    back after it, on Ctrl+C too; the line that announces it names the command that puts them back after a kill.
+  - An app at `--url` cannot be asked, nor can a run whose coding turn changed an `.env` or a package.
+  - **One limit:** a check the change really broke that fails in the same way on the code as it was found, because of
+    the data, is named as not judged and not repaired. Read the checks under "Not judged" before you merge.
+  - Data explains a failure and never a pass: a check that was set aside and passes in a later attempt is named in the
+    result of a run that succeeds, because that pass may rest on data that has changed since.
+  - A run that ends on an attempt which proved less of the goal than another says so, with what was held against the
+    other one and the `contexer restore` command that brings it back.
+  - `result.json` has two new fields in `decision`: `fails_as_found` and `fails_as_found_why`.
 
 ## 0.11.0 — 2026-12-22
 

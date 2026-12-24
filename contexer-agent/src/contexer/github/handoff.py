@@ -1249,16 +1249,29 @@ def _earlier_lines(final: RunResult | None) -> list[str]:
         lines += [f"- ❔ {_md(described.get(label, label))} (`{_code(label)}`)" for label in final.decision.stale]
         lines.append("")
     if final.decision.not_judged:
-        lines += [
-            "### Not judged",
-            "",
-            "These earlier approved checks fail, and they could not be judged: the earlier checks were not replayed "
-            "before the first turn, so nothing says whether they passed before this change. They did not count toward "
-            "the result above, nobody was asked to repair them, and they are not proven:",
-            "",
-        ]
-        lines += [f"- ❔ {_md(described.get(label, label))} (`{_code(label)}`)" for label in final.decision.not_judged]
-        lines.append("")
+        from contexer.gate.models import AS_FOUND
+
+        lines += ["### Not judged", ""]
+        likely = f" ({_md(final.decision.fails_as_found_why)})" if final.decision.fails_as_found_why else ""
+        for labels, why in (
+            (
+                final.decision.no_baseline,
+                "the earlier checks were not replayed before the first turn, so nothing says whether they passed before this change",
+            ),
+            (
+                final.decision.fails_as_found,
+                f"they passed before this change and {AS_FOUND.format(verb='fail')}, so the data is what changed{likely}",
+            ),
+        ):
+            if not labels:
+                continue
+            lines += [
+                f"These earlier approved checks fail, and they could not be judged: {why}. They did not count toward "
+                "the result above, nobody was asked to repair them, and they are not proven:",
+                "",
+            ]
+            lines += [f"- ❔ {_md(described.get(label, label))} (`{_code(label)}`)" for label in labels]
+            lines.append("")
     return lines
 
 

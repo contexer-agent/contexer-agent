@@ -380,7 +380,14 @@ is kept in `review-check.json` in the run folder and never added to the
 contract. `[review] prove_notes = false` turns the drafted check off. An earlier check that was already failing before
 the run does not count: it is listed in the pull request as not proven. So
 is one that fails when the earlier checks could not be replayed before the
-first turn ("Not judged"): nothing says whether this change broke it. The
+first turn ("Not judged"): nothing says whether this change broke it. And so
+is one that passed before the run and fails now on the code as it was found
+too: then the data is what changed, for example rows the checks stored that
+`[app] reset` does not clear. A run asks that once for a check, and only when
+the answer decides something. It puts the files as they were found into the
+project, restarts the app, replays the check, and puts the attempt's files
+back. An app at `--url` cannot be asked, so there such a check counts as
+broken by the change. The
 commit holds only the files the run changed
 plus the approved contract, never other work in your checkout. A file that was
 in the project and not in git before the run is your own work, and `git add`
