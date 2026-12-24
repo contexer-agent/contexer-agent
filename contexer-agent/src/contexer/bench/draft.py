@@ -452,7 +452,7 @@ async def _one(
             drafted = await _run_draft(work, case.goal, model, models, run)
         else:
             drafted = await _contract_draft(work, case.goal, model if draft is None else RecordedModel(draft.reply), run)
-        if run.pages and load_project_config(work).auth is not None and not run.pages[0].endswith("(after sign-in)"):
+        if run.pages and load_project_config(work).auth is not None and "(after sign-in" not in run.pages[0]:
             raise _NotScored(f"the sign-in failed while drafting, so the drafter was shown {run.pages[0]} signed out")
         await _score(case, drafted, workspace, run)
     except Exception as exc:  # noqa: BLE001 - nothing was measured: said, and never counted as a bad draft
