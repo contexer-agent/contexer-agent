@@ -33,6 +33,23 @@ def test_inspector_detects_nextjs(tmp_path: Path):
     assert any("page.tsx" in ep for ep in ctx.entry_points)
 
 
+def test_the_project_is_named_after_its_folder_and_not_after_a_file_in_it(tmp_path: Path) -> None:
+    """The first instruction for the coding agent opens with this name: it once read "Project: route.ts" (#377)."""
+    shop = tmp_path / "corner-shop"
+    (shop / "src" / "app" / "api").mkdir(parents=True)
+    (shop / "package.json").write_text('{"dependencies": {"next": "15.0.0"}}')
+    (shop / ".env").write_text("KEY=1\n")
+    for path in ("src/app/page.tsx", "src/app/api/route.ts", "metadata.sqlite-wal"):
+        (shop / path).write_text("x")
+    for number in range(60):  # more than the list of files holds, so the walk ends early
+        (shop / "src" / f"part-{number:02}.ts").write_text("x")
+
+    ctx = RepositoryInspector().inspect(shop)
+
+    assert ctx.project_name == "corner-shop"
+    assert ctx.format_summary().splitlines()[0] == "Project: corner-shop"
+
+
 def test_source_excerpt_prioritises_entry_points_within_budget(tmp_path):
     from contexer.workflow.inspector import SOURCE_EXCERPT_MAX_CHARS
 

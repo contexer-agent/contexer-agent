@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Fixed
+
+- **The coding agent is told the project's own name (#377).** The first instruction named the project after the
+  last file Contexer saw in it ("Project: route.ts"). It is the folder's name again, and so is what the Intent
+  agent and `contexer test` are told.
+
 ## 0.11.0 — 2026-12-22
 
 Read the Security entries first. One closes an advisory (GHSA-cvq9-cfw4-2637): checks drafted from an issue's
