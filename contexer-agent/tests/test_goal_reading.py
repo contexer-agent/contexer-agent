@@ -290,6 +290,16 @@ async def test_an_answer_in_the_intent_file_is_the_persons_choice_in_a_later_run
     assert reading.taken == "Only the first value is editable" and open_readings(approved) == [reading]
 
 
+async def test_an_answer_beside_a_correction_in_the_intent_file_is_not_taken_for_the_persons_last_word(tmp_path: Path) -> None:
+    """Answered 1, and later "no, all of them": the answer has no date. A draft for the amount alone was said to be their choice."""
+    earlier = IntentSpec(id="loan", goal=LOAN, assumptions=[LEFT_OPEN.chosen_line()]).with_correction("no, all of them")
+    says = submit(behaviours=["The amount can be edited"], questions=[NARROW])
+    result = await run_intent(LOAN, ScriptedChatModel(says, says), stored=earlier, assume=True, run_dir=tmp_path)
+    [reading] = result.narrowed
+    approved = contract(copy_todo(tmp_path)).model_copy(update={"narrowed": [reading]}).approved_by(AUTOMATIC_APPROVAL)
+    assert reading.taken == AMOUNT and not reading.chosen and open_readings(approved) == [reading]
+
+
 @pytest.mark.parametrize("marked", [True, False], ids=["narrows false", "narrows missing"])
 @pytest.mark.parametrize("number", [1, 2], ids=["of a reading the person chose", "of what the person said"])
 async def test_a_small_choice_with_a_wrong_number_is_still_said(tmp_path: Path, number: int, marked: bool) -> None:

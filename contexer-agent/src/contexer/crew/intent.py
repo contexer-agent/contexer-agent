@@ -545,6 +545,7 @@ class _Before:
         """What the person said comes first: a draft that took the smaller reading all the same is held, and was answered.
 
         An answer that only the intent file holds (of an earlier run) is the reading they chose when ``question`` takes it.
+        Not beside a correction: the answer has no date, and "no, all of them" may have come after it.
         """
         for text in self.said:
             if is_answered(question.question, [text]) or (len(question.reading_b.split()) > 2 and is_answered(question.reading_b, [text])):
@@ -554,7 +555,7 @@ class _Before:
             if asked or same_words(reading.taken) == same_words(question.reading_a):
                 return reading
         chosen = question.reading().model_copy(update={"chosen": True})
-        if same_words(chosen.chosen_line()) in map(same_words, self.assumptions):
+        if not self.said and same_words(chosen.chosen_line()) in map(same_words, self.assumptions):
             return chosen
         return next((line for line in self.assumptions if is_answered(question.question, [line])), None)
 

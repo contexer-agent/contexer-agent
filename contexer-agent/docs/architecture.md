@@ -1492,10 +1492,11 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   they chose changes nothing. One it does not mention stays. An answer
   that only the intent file holds (from `contexer test`, or an earlier
   run) is their choice when a draft asks the same and takes the same: the
-  reading is then in the contract as `chosen`. In the prompts of the Intent
-  agent and the Reviewer the readings and the assumptions are quoted as
-  untrusted, and in the first the behaviours: a model wrote them, from a
-  goal that can be an issue. Who decided is said outside.
+  reading is then in the contract as `chosen`. Not when the file has a
+  correction too: the answer has no date, so a person decides. In the
+  prompts of the Intent agent and the Reviewer the readings and the
+  assumptions are quoted as untrusted, and in the first the behaviours: a
+  model wrote them, from a goal that can be an issue. Who decided is said outside.
   **What stays open** is what no person settled: `--yes`, CI. A run that
   succeeds with one open says "Checks passed for a model's reading of the
   goal: ..." where it says "Succeeded" otherwise, in the summary,
