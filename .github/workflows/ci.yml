@@ -39,7 +39,10 @@ jobs:
           - os: windows-latest
             name: Tests (Windows, no browser)
             browser: false
-          - os: macos-latest
+          # Intel, not macos-latest: on 2026-12-24 GitHub was short of Apple silicon machines and cancelled
+          # this job again and again after 15 minutes in the queue, which reads as a failed test. These
+          # tests are Python alone. The clean install below still runs on Apple silicon after each merge.
+          - os: macos-15-intel
             name: Tests (macOS, no browser)
             browser: false
     defaults:
@@ -66,7 +69,7 @@ jobs:
         if: matrix.browser
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
       - name: Install Chromium
         if: matrix.browser
         run: |
@@ -101,7 +104,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # A pull request takes an Intel Mac, for the reason above. Every push to main and the weekly run take Apple
+        # silicon, as most Macs are: there a missing machine holds up nobody's change.
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest", "windows-latest", "macos-15-intel"]' || '["ubuntu-latest", "windows-latest", "macos-latest"]') }}
     defaults:
       run:
         shell: bash
@@ -123,7 +128,7 @@ jobs:
             ~/.cache/ms-playwright
             ~/Library/Caches/ms-playwright
             ~/AppData/Local/ms-playwright
-          key: playwright-install-${{ runner.os }}-${{ hashFiles('contexer-agent/pyproject.toml') }}
+          key: playwright-install-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('contexer-agent/pyproject.toml') }}
       - name: contexer setup --browser
         working-directory: ${{ runner.temp }}
         run: contexer setup --browser
@@ -171,7 +176,7 @@ jobs:
             ~/.cache/ms-playwright
             ~/Library/Caches/ms-playwright
             ~/AppData/Local/ms-playwright
-          key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
       - name: Install Chromium
         run: |
           python -m playwright install chromium
