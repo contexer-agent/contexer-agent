@@ -467,9 +467,9 @@ def test_a_deletion_that_is_pushed_is_not_said_to_be_left_out(repo: Path, remote
     git(repo, "rm", "--quiet", "--", ".env.production")
     git(repo, "commit", "--quiet", "-m", "the agent removes it")
     outcome = _outcome(shadow, before, shadow.snapshot("r1/1"))
-    outcome.outside_changes = [".env.production"]
-    handoff = hand_off(plan, outcome, CONTRACT, unproven_allowed=True)
-    assert handoff is not None and handoff.pushed
+    outcome.terminal = "succeeded"  # the run put the file back before the checks, so it names no change of it
+    handoff = hand_off(plan, outcome, CONTRACT)
+    assert handoff is not None and handoff.pushed and handoff.draft  # a clean checkout has no such file
     assert "left out" not in handoff.note and "leaves them out" not in handoff.note
     assert "the branch deletes .env.production" in handoff.note
     branch = git(remote, "for-each-ref", "--format=%(refname:short)", "refs/heads/contexer")

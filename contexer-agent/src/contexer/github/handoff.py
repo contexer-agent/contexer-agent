@@ -443,13 +443,13 @@ def hand_off(
         note += f"{names} {was} in the project before the run and not in git; all of {it} is in the commit, as you answered. "
     automatic = contract.approval is not None and approved_automatically(contract.approval.by)
     flaky = flaky_checks(outcome)
-    held = holds_pull_request(outcome.review) or automatic or bool(flaky) or bool(outcome.outside_changes)
+    deleted = [path for path, mode in committed.items() if mode == _DELETED and is_secret_file(path)]
+    held = holds_pull_request(outcome.review) or automatic or bool(flaky) or bool(outcome.outside_changes) or bool(deleted)
     succeeded = outcome.terminal == "succeeded" and not held
     # Why a draft, said as done only once a pull request was opened (#300); until then it is what is left to do.
     why_draft: list[str] = []
     if outside:  # #227: the checks may rest on files this commit leaves out
         why_draft.append(f"{', '.join(outside[:6])} changed during the run and this commit leaves them out. ")
-    deleted = [path for path in outcome.outside_changes if committed.get(path) == _DELETED]
     if deleted:
         why_draft.append(f"the branch deletes {_listed(deleted)}, which holds secrets by its name. ")
     if held and outcome.terminal == "succeeded":
