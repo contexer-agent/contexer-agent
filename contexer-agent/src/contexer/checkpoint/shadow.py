@@ -50,6 +50,11 @@ TOOL_LEFTOVERS = (
 )
 # Not here: .opencode/. `contexer init --agent opencode` writes .opencode/plugins/contexer.js, which is the project's to commit.
 
+# A local database, and the files SQLite keeps beside it. A `-wal` holds rows that are not in the main file yet, so
+# it is as private as the database, and an older one put back beside a newer database takes rows out of it.
+DATABASES = (".db", ".sqlite", ".sqlite3")
+_LOCAL_DATA = tuple(f"*{ending}{beside}" for ending in DATABASES for beside in ("", "-wal", "-shm", "-journal"))
+
 # Heavy or generated directories that should never be snapshotted, even in a
 # project with no .gitignore of its own.
 DEFAULT_EXCLUDES = (
@@ -70,9 +75,7 @@ DEFAULT_EXCLUDES = (
     # Files that hold secrets or local data. A project with no .gitignore still must not lose them on a revert,
     # and they must never reach a diff, a prompt or a pull request.
     *SECRET_FILES,
-    "*.db",
-    "*.sqlite",
-    "*.sqlite3",
+    *_LOCAL_DATA,
     *(f"{folder}/" for folder in TOOL_LEFTOVERS),
 )
 # Paths git ignored at some snapshot of this project. Once here, a path stays out of every later snapshot.
@@ -363,8 +366,8 @@ class ShadowRepo:
         """Give a snapshot repository that an earlier version made the list of today (``DEFAULT_EXCLUDES``).
 
         The list is written when the repository is made, and the project a leak was found in already had one.
-        What an earlier run recorded in a folder that is now left out is forgotten, not deleted: the files
-        stay on disk, and no later diff or revert sees them.
+        What an earlier run recorded in a folder that is now left out, or beside a database, is forgotten, not
+        deleted: the files stay on disk, and no later diff or revert sees them.
         """
         exclude = self.git_dir / "info" / "exclude"
         try:
@@ -375,7 +378,7 @@ class ShadowRepo:
             return
         exclude.parent.mkdir(parents=True, exist_ok=True)
         exclude.write_text("\n".join([*DEFAULT_EXCLUDES, *sorted(known)]) + "\n", encoding="utf-8")
-        inside = [f":(glob)**/{folder}/**" for folder in TOOL_LEFTOVERS]
+        inside = [*(f":(glob)**/{folder}/**" for folder in TOOL_LEFTOVERS), *(f":(glob)**/{name}" for name in _LOCAL_DATA)]
         self._git("rm", "--cached", "-r", "--force", "--quiet", "--ignore-unmatch", "--", *inside)
 
     def _seal(self) -> None:

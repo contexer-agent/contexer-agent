@@ -61,6 +61,12 @@
 
 ### Fixed
 
+- **A restore no longer takes rows out of a local SQLite database.** Snapshots left out `*.db`, `*.sqlite` and
+  `*.sqlite3`, but not the `-wal` file SQLite keeps beside one, which holds the newest rows. In a project whose
+  `.gitignore` does not name it, `contexer restore` and the revert at the end of a run put the older file back: the
+  rows written since were gone (350 became 50 in a test) and the restore said that it had worked. On Windows, with
+  the app running, the restore failed. The `-wal`, `-shm` and `-journal` files are left out now. A snapshot made by
+  an earlier version can still hold one: copy the database before you restore such a run.
 - The merge gate and the issue workflow keep the browser they cache apart by processor, so a runner is not handed
   one saved on a machine with another processor (ARM or x64), with which no check can run.
 - **The contract of a run that was stopped is no longer an earlier promise (#319).** `contexer run --yes` approves
