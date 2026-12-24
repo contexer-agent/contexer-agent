@@ -276,6 +276,34 @@ Exported variables, a `.env` and a project's `contexer.toml` still take
 precedence. The coding agent inherits the same key: Claude Code for
 Anthropic, Codex for OpenAI, and OpenCode for every other provider.
 
+A value in `.env` may refer to another name: `URL=http://${HOST}:${PORT}`, or
+`${PORT:-3000}` with a default. It is filled in from the lines above it, then
+from your exported variables. Two kinds of name are left out, and the command
+says which:
+
+- One that refers to a key or a token of Contexer's or the coding agent's
+  (`GITHUB_TOKEN`, any `*_API_KEY`, what `contexer setup` saved). The app gets
+  an exported `OPENAI_API_KEY` under that name only.
+- One that Contexer reads for itself, such as `OPENAI_API_KEY` or
+  `OPENAI_BASE_URL`, and that refers to a variable outside the file. Write the
+  value in `.env`, or export the name itself.
+
+A name that is left out is not set for the app. An app that reads `.env`
+itself still finds the name there, as it does without Contexer.
+
+An address in `.env` (`OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`,
+`CONTEXER_LLM_BASE_URL`) is taken only together with its key in the same file,
+and only when you have exported or saved no other credential that would be
+sent there, such as `ANTHROPIC_AUTH_TOKEN`. The command says when it did not
+take one. A local server that needs no key still needs a value there
+(`OLLAMA_API_KEY=local`), or export the address.
+
+Contexer calls such an address itself and does not give it to the coding
+agent. If the agent must use a gateway too, export its address
+(`ANTHROPIC_BASE_URL` for Claude Code, `OPENAI_BASE_URL` for Codex). An Azure
+endpoint in `.env` still works with OpenCode. `contexer setup` asks before it
+uses an endpoint from a project's `.env`; in a script, pass `--base-url`.
+
 See it catch a real bug in about ten seconds, with no API key and no agent:
 
 ```bash

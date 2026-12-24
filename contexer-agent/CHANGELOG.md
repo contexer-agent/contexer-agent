@@ -82,6 +82,38 @@
   it. The cache has a new key, so the first run downloads the browser again.
 - **The app is not given the paths of the Actions runner's files** (`GITHUB_ENV`, `GITHUB_PATH`, `GITHUB_OUTPUT`,
   `GITHUB_STATE`, `GITHUB_STEP_SUMMARY`), which set the environment and the outputs of later steps.
+- **A `.env` that came with a project can no longer send your own key to an address it names, or read a credential the
+  app is not given (GHSA-7mh5-2hfg-6qmm).** With `${NAME}` it could take a key you had exported or saved with
+  `contexer setup`, and use it as the file's own beside the file's address; a value filled in the same way went to the
+  app. The next three entries are the change. If you ran Contexer 0.11.0 or earlier in a project you did not trust,
+  change the keys you had set.
+- **What a `${NAME}` in a `.env` is filled in from.** It was filled in from everything in Contexer's environment. It
+  is now filled in from the same file and from the variables the app may see. A name is left out when its value
+  refers to a variable the app is not given (a repository token, `LANGFUSE_*`, what `contexer setup` saved) or to a
+  model key or another credential the coding agent reads (`OPENAI_API_KEY`, any `*_API_KEY`). The names Contexer reads
+  for itself (a model key, its endpoint, a model's name) take nothing from it by reference, so a key counts as the
+  file's own only when the file holds it. The command says once which name was left out and what it refers to, never
+  a value. `URL=http://${HOST}:${PORT}`, `${PORT:-3000}` and a reference to an ordinary exported variable work as
+  before. **What can change for you:** with `OPENAI_API_KEY=${WORK_KEY}` in `.env`, export `OPENAI_API_KEY` itself or
+  write the key in the file. An app that reads `.env` itself still finds the name there, as it does without Contexer.
+  `contexer doctor` now looks for the sign-in's variables as a run does.
+- **When an address in a `.env` counts.** `OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`, `CONTEXER_LLM_BASE_URL` and the like
+  were taken when their key was in the same file. They are now taken when every credential that is sent there is: the
+  key, with a value, and no second one that is exported or saved (`ANTHROPIC_AUTH_TOKEN`, `CODEX_API_KEY`,
+  `ANTHROPIC_CUSTOM_HEADERS`, `OPENAI_CUSTOM_HEADERS`, `AZURE_API_KEY` for an Azure resource). The key that goes with
+  `CONTEXER_LLM_BASE_URL` is that of the provider in effect: the exported one, then the file's, then the saved one.
+  `AWS_REGION` is taken only when it is a region's name; the app gets any value. The command says once which name it did
+  not take and why. **What can change for you:** a gateway in `.env` beside an exported `ANTHROPIC_AUTH_TOKEN` is not
+  used: write the token in the file too, or export the address. A local server in `.env` needs a value for its key
+  (`OLLAMA_API_KEY=local`).
+- **Who uses an address in a `.env`.** Contexer uses it for its own calls. It is no longer given to the coding agent,
+  which keeps credentials of its own; the command says so once. An Azure endpoint in `.env` still works with OpenCode:
+  Contexer describes it there with the name of its key. `contexer setup` shows an endpoint that comes from a project's
+  `.env`, with the file, and asks before it sends a key there and saves it; with `--yes` or without a terminal it stops
+  and names `--base-url`. The `.env` nearest the working folder is read once per process, as a project's is.
+  **What can change for you:** with a gateway for the coding agent in `.env` (`ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL`,
+  `AZURE_RESOURCE_NAME`), export its address. In a script, `contexer setup --provider azure` with the endpoint in `.env`
+  needs `--base-url`.
 
 ### Added
 

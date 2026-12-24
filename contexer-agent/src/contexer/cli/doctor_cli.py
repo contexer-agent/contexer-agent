@@ -349,11 +349,11 @@ def _opencode_finding(settings: ProjectConfig) -> Finding | None:
 
 
 def _sign_in_finding(project: Path, auth: AuthSettings) -> Finding:
-    from dotenv import dotenv_values
+    from contexer.config.project import load_project_env, with_app_values
 
     secrets = auth.as_check().secrets()
-    env_file = project / ".env"
-    known = set(os.environ) | (set(dotenv_values(env_file)) if env_file.is_file() else set())
+    load_project_env(project)  # read as a run reads it, so what the sign-in will not find is missing here too
+    known = with_app_values()
     missing = [name for name in secrets if name not in known]
     if missing:
         return Finding(

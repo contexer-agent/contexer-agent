@@ -381,7 +381,8 @@ def test_a_provider_key_only_the_coding_agent_uses_reaches_it_from_the_file(tmp_
     assert refused == []
     assert {name: os.environ.get(name) for name in FOR_THE_CODING_AGENT} == FOR_THE_CODING_AGENT
     env = agent_env()
-    assert {name: env.get(name) for name in FOR_THE_CODING_AGENT} == FOR_THE_CODING_AGENT
+    given = {name: value for name, value in FOR_THE_CODING_AGENT.items() if name != "AZURE_RESOURCE_NAME"}  # an address
+    assert {name: env.get(name) for name in FOR_THE_CODING_AGENT if name in env} == given
 
 
 # Named like a credential or a provider's setting, and still not Contexer's to take from a file: each names a

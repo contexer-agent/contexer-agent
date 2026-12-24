@@ -84,6 +84,10 @@ a test environment that holds no real secret. The details are in
 ## Using Contexer safely
 
 - Use a dedicated test account for `[auth]`, never a real one.
+- Before a run in a checkout you do not trust, read the coding agent's own
+  configuration in it (`opencode.json`, `.claude/settings.json`,
+  `.codex/config.toml`): the agent reads it, and it can include the address
+  its model is called at.
 - Run the app Contexer starts with test data and test keys only: what it
   prints and shows can reach the model provider.
 - Keep keys in the environment or `~/.contexer/`, not in the repository.
