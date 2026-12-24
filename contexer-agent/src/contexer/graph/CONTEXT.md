@@ -9,14 +9,14 @@ every node. Group: Runs (`docs/decisions/0004-where-code-lives.md`).
 | --- | --- |
 | `engine.py` | `GraphController`: `run`, `run_goal` and `resume`; the budget, the transcripts, the stop file |
 | `build.py` | `build_graph()`: the nodes, the edges from `routing.py` and the checkpointer; `step_limit` |
-| `nodes.py` | `make_nodes()`: the nodes. Each does one thing and returns what it changed |
+| `nodes.py` | `make_nodes()`: each node does one thing and returns what it changed |
 | `replays.py` | What is replayed after an attempt's own replay, and what that changes |
-| `routing.py` | Every edge, as a pure function of the state, and `settle` |
+| `routing.py` | Every edge, a pure function of the state; `settle` |
 | `facts.py` | Every question about the state and results |
-| `endings.py` | A run that does not reach its own end: `stopped_outcome`, `crashed_outcome` |
-| `state.py` | `LoopState`: plain data, kept in the checkpoint; no live object |
+| `endings.py` | A run cut short: `stopped_outcome`, `crashed_outcome` |
+| `state.py` | `LoopState`: plain data in the checkpoint; no live object |
 | `context.py` | `RunContext`: the live objects (dev server, agent, models) a checkpoint cannot hold |
-| `turn_events.py` | `TurnEvents`: a coding turn as events; a line when silent |
+| `turn_events.py` | A coding turn as events; a line when silent |
 | `cut_off.py` | A cut-off coding turn: `turn.json`, and continuing it |
 | `kept_secrets.py` | When secret files are copied and put back (`checkpoint/kept.py`) |
 | `baseline_reuse.py` | An unchanged commit's baseline: only its passes are reused |
