@@ -85,6 +85,8 @@
     a row another check had left, and the run succeeded. Without a reset the check stays failed, says "passed when
     replayed on the data the other checks left", and goes to a repair. This holds for the earlier checks too: a project
     with a dev server and no `[app] reset` now gets a repair for one that failed and then passes alone.
+  - A check in doubt (#346), which no coding turn is spent on, does not keep one that passes after the restart
+    from being proven: the run ends for a person, and not with a repair of the server.
   - A check that failed on both of its replays and passed after the restart says "failed twice, then passed after a
     restart of the app", and no longer "failed once".
   - What a check shows after such a replay replaces what it showed before: in the attempt's result, its score, what
