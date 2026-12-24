@@ -552,13 +552,20 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         # The turn's first and last model call, as the adapter reported them on the way (issue 241, step 5).
         # And how many of its tool calls named a path under Contexer's own records (#301): counted from what the
         # adapter reported, so it is there for every agent and for a call that was refused.
+        # What the agent said and why it stopped are masked here, once: they go on to run.json, the report, the
+        # terminal and the pull request. The adapter cut them, and knows no secret.
+        mask = Masker(ctx.secrets()).cut_text
         turn = turn.model_copy(
             update={
+                "summary": mask(turn.summary),
+                "error": mask(turn.error) if turn.error else turn.error,
+                "stopped_early": mask(turn.stopped_early) if turn.stopped_early else turn.stopped_early,
+                "permission_denials": [mask(said) for said in turn.permission_denials],
                 "first_call": turn.first_call or told.calls.first,
                 "last_call": turn.last_call or told.calls.last,
                 "records_read": max(turn.records_read, told.records_read),
                 # What it said that doubts a check, while it worked and at the end (#250): shown, never a verdict.
-                "doubts": turn_doubts(told.doubts, Masker(ctx.secrets()).text(turn.summary)),
+                "doubts": turn_doubts(told.doubts, mask(turn.summary)),
             }
         )
         if turn.records_read:
@@ -607,8 +614,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             turn_line(turn, changed),
             n=n,
             status=turn.status,
-            # Why it did not complete, for the screen; the run knows its secrets and takes them out.
-            error=Masker(ctx.secrets()).text(turn.error) if turn.error and not turn.ok else None,
+            error=turn.error if turn.error and not turn.ok else None,  # why it did not complete, for the screen
             seconds=round(turn.duration_seconds, 1),
             cost_usd=turn.cost_usd,
             files=len(changed),
@@ -657,7 +663,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             attempt.reverted_to = accepted
             why = (
                 f"it was stopped at its time limit ({ctx.settings.turn_timeout:g} s)" if turn.status == "timeout"
-                else Masker(ctx.secrets()).text(turn.stopped_early or turn.error or turn.status)
+                else turn.stopped_early or turn.error or turn.status
             )  # fmt: skip
             attempt.note = (
                 f"The repair the review asked for did not complete ({why}); went back to attempt {accepted}, which passed. "

@@ -202,6 +202,7 @@ async def test_other_values_and_a_text_that_passed_are_shown_as_short_as_before(
             ("changed", check({"expect": [{"kind": "text", "target": {"test_id": "long"}, "changed": True}]})),
         ],
     )
-    assert passed.passed and passed.outcomes[0].actual.endswith('word0008 ..."')
+    said = passed.outcomes[0].actual  # 117 characters of the masked text: the key is masked before the cut
+    assert passed.passed and said.endswith('word0010 wor..."') and len(said) == 117 + len('"..."') and KEY[:8] not in said
     assert not value.passed and value.outcomes[0].actual == f'"{WORDS[:117]}..."'
     assert not changed.passed and len(changed.outcomes[0].actual) < 260

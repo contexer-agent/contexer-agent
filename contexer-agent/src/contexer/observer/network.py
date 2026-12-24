@@ -29,6 +29,7 @@ file): it is the app limiting the replay, and what a check does about it is in `
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
@@ -168,12 +169,15 @@ class RateLimits:
     requests: list[str] = field(default_factory=list)
     # The largest ``Retry-After`` among them, in seconds; 0 when none said one.
     retry_after: float = 0.0
+    # Masks a request before it is cut: a path can hold a token too.
+    mask: Callable[[str], str] | None = None
 
     def saw(self, method: str, url: str, status: int, retry_after: str | None, app_url: str) -> None:
         """Note one response. Only a 429 from the app's own server (its host, on any port) is kept."""
         if status != RATE_LIMITED_STATUS or not _own(url, app_url):
             return
-        said = _request(method, url)[:_MAX_REQUEST_CHARS]
+        said = _request(method, url)
+        said = (self.mask(said) if self.mask is not None else said)[:_MAX_REQUEST_CHARS]
         if said not in self.requests and len(self.requests) < MAX_RATE_LIMITED:
             self.requests.append(said)
         self.retry_after = max(self.retry_after, retry_after_seconds(retry_after) or 0.0)

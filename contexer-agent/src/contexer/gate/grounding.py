@@ -28,6 +28,7 @@ from urllib.parse import urljoin, urlsplit
 
 from contexer.appserver import RunningApp
 from contexer.gate.session import DEV_SERVER_LOAD_TIMEOUT, VerificationSession
+from contexer.verification.checks import mask_here, masking
 
 MAX_GOAL_PAGES = 3
 GOAL_ALONE = "Drafted from the goal alone: no page of the app was read, so the names in these checks are guesses."
@@ -195,13 +196,14 @@ async def read_goal_pages(session: VerificationSession, app: RunningApp, goal: s
     wanted = {path: app.url.rstrip("/") + path for path in pages_in_goal(goal) if path.rstrip("/") != first.rstrip("/")}
     for path in links_the_goal_names(goal, links_in(load.html, load.url), load.url):
         wanted.setdefault(path, urljoin(load.url, path))
-    mask = session.verifier.runner.masker()
     extra: dict[str, Any] = {"storage_state": state} if state is not None else {}
     if app.kind == "dev":
         extra["timeout"] = DEV_SERVER_LOAD_TIMEOUT  # a dev server compiles a page the first time it is asked for
     for path, url in list(wanted.items())[:MAX_GOAL_PAGES]:
         try:
-            page = await session.observer.observe(url, screenshot=False, **extra)
+            with masking(session.verifier.runner.secrets):  # the observer cuts what it reads
+                mask = mask_here()
+                page = await session.observer.observe(url, screenshot=False, **extra)
         except Exception:  # one page that will not load is not a reason to draft blind on the others
             continue
         if page.success and page.ui_snapshot.strip():

@@ -202,8 +202,9 @@ def main(
         return output(answer_stop(project, payload, max_blocks=cap, on_replay=on_replay))
     except Exception as exc:  # noqa: BLE001 - a hook that breaks must not trap the agent
         from contexer.llm.chat import clean_error
+        from contexer.verification.checks import masked_first
 
-        text = clean_error(exc)
+        text = clean_error(exc, masked_first)
         return output(StopAnswer(block=False, message=f"Contexer's stop hook failed, so nothing was checked: {text}"))
 
 

@@ -37,7 +37,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from contexer.browser.launch import Guard, close_browser, start_chromium
 from contexer.browser.recorder import Recorder
-from contexer.config.project import with_app_values
+from contexer.config.project import ProjectConfigError, load_project_config, with_app_values
 from contexer.observer.network import DEFAULT_NETWORK_ERRORS, NetworkErrors, watch_requests
 from contexer.observer.playwright import capture_ui_snapshot, record_console_error
 from contexer.verification.checks import (
@@ -50,7 +50,9 @@ from contexer.verification.checks import (
     Step,
     StepAction,
     expand_secrets,
-    redact,
+    mask_here,
+    masked_first,
+    masking,
 )
 from contexer.verification.routes import Route, install_routes
 from contexer.verification.runner import CheckRunner, any_visible, describe_failed_action, locate_in_scope, short_error
@@ -158,6 +160,7 @@ class BrowserSession:
         timeout_scale: float = 1.0,
         network_errors: NetworkErrors = DEFAULT_NETWORK_ERRORS,
         routes: Sequence[Route] | None = None,
+        secrets: Sequence[str] = (),
     ) -> None:
         self.url = url
         self._origin = _origin(url)
@@ -167,12 +170,14 @@ class BrowserSession:
         self.storage_state = storage_state
         self.reset_command = reset
         self.recorder = Recorder()
-        # Values typed into password fields. The caller masks them wherever text is kept.
-        self.secrets: list[str] = []
+        # What the caller knows to be secret, and the values typed into password fields. The page is cut, so they
+        # are masked here, and by the caller wherever text is kept.
+        self.secrets: list[str] = [value for value in secrets if value]
         self.closed = False
         # The same rule for `no_errors` as the replay of what the agent records (`[checks] network_errors`).
         # And the same answers from fixture files (`[checks.routes]`): the agent explores what a replay will see.
         self._runner = CheckRunner(headless=headless, network_errors=network_errors, routes=list(routes or []))
+        self._runner.secrets = self.secrets  # the same list: a password typed later is masked in what it saw too
         self._runner.navigation_timeout *= timeout_scale
         self._runner.action_timeout *= timeout_scale
         self._runner.expect_timeout *= timeout_scale
@@ -265,7 +270,8 @@ class BrowserSession:
             return _closed()
         if not self._on_app(page.url) and page.url != "about:blank":  # a late redirect took it elsewhere
             return await self._brought_back(page)
-        return self._mask(f"Page: {page.url}\n{await capture_ui_snapshot(page)}")
+        with masking(self.secrets):
+            return self._mask(f"Page: {page.url}\n{await capture_ui_snapshot(page)}")
 
     async def act(self, action: StepAction, target: Any = None, value: str | None = None) -> str:
         """Perform one step of the check language, and record it if it happened."""
@@ -286,7 +292,9 @@ class BrowserSession:
         try:
             await self._runner.perform(page, step, self.url)
         except Exception as exc:
-            return await self._brought_back(page) or await self._action_failed(page, step, exc)
+            left = await self._brought_back(page)
+            with masking(self.secrets):
+                return left or await self._action_failed(page, step, exc)
         left = await self._brought_back(page)
         if left:
             return left
@@ -490,7 +498,7 @@ class BrowserSession:
         except Exception:
             texts = []
         refused = await self._refused_by_the_browser(page)
-        return [text[:200] for text in [*texts, refused] if text][:3]
+        return [self._mask(text)[:200] for text in [*texts, refused] if text][:3]
 
     async def _refused_by_the_browser(self, page: Page) -> str:
         """The browser's own "Please fill out this field", which is a bubble and not part of the page.
@@ -513,7 +521,7 @@ class BrowserSession:
             return ""
         if not found:
             return ""
-        label, message = (" ".join(str(part).split())[:80] for part in found)
+        label, message = (self._mask(" ".join(str(part).split()))[:80] for part in found)
         return f'the browser did not submit the form: "{label}" says "{message}"'
 
     def _on_app(self, url: str) -> bool:
@@ -568,7 +576,8 @@ class BrowserSession:
         return (kind or "").lower() == "password"
 
     def _mask(self, text: str) -> str:
-        return redact(text, self.secrets) if self.secrets else text
+        with masking(self.secrets):
+            return masked_first(text)
 
 
 _SECRET_FIELD = re.compile(r"pass|secret|token|otp|pin\b|one.?time|code\b|pwd", re.IGNORECASE)
@@ -607,6 +616,20 @@ def sign_in_secrets(auth: AuthSettings | None) -> list[str]:
     name that is not set is skipped.
     """
     return credential_secrets(auth.as_check(), with_app_values()) if auth is not None else []
+
+
+def project_secrets(project: Path) -> list[str]:
+    """What the ``[auth]`` sign-in of ``project`` types, for code that has no session of it; nothing when its settings cannot be read."""
+    try:
+        return sign_in_secrets(load_project_config(project).auth)
+    except ProjectConfigError:
+        return []
+
+
+def project_masker(project: Path) -> Callable[[str], str]:
+    """What masks a file of ``project`` before a part of it is quoted: its ``[auth]`` values, the known keys, key-shaped text."""
+    with masking(project_secrets(project)):
+        return mask_here()
 
 
 def _origin(url: str) -> tuple[str, str, int]:

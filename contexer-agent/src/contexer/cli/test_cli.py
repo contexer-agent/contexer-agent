@@ -68,6 +68,7 @@ from contexer.gate.session import DEV_SERVER_TIMEOUT_SCALE, VerificationSession
 from contexer.intent.store import IntentSpec, IntentStore, SavedCheck
 from contexer.llm.base import LLMError
 from contexer.skills.store import SkillError, SkillStore
+from contexer.verification.checks import masking
 from contexer.verification.runner import CheckRunner
 from contexer.verification.verifier import Verifier
 
@@ -422,7 +423,8 @@ async def run_test(
             else:
                 job = _Job(project, run, session, app, state, console, result, budget or Budget(DEFAULT_MAX_TOKENS), use_skills)
                 job.agent_models, job.agent_steps = agent_models, caps
-                await job.run(goal, model_factory, save=save, mode=mode, correction=correction, assume=assume, stored=stored)
+                with masking(job.credentials):  # what is cut outside an agent's own work: a page, a diff
+                    await job.run(goal, model_factory, save=save, mode=mode, correction=correction, assume=assume, stored=stored)
     except AppStartError as exc:
         result.error = str(exc)
     result.duration_seconds = time.monotonic() - started
@@ -520,6 +522,7 @@ class _Job:
             timeout_scale=self.scale,
             network_errors=self.session.network_errors,
             routes=self.session.routes,
+            secrets=self.credentials,
         )
         try:
             await browser.start()

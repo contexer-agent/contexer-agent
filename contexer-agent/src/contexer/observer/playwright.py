@@ -47,15 +47,18 @@ def record_console_error(msg: ConsoleMessage, sink: list[str]) -> None:
 
 
 UI_SNAPSHOT_MAX_CHARS = 4000
+# How much of an element's text is shown beside its test id, and of a control among the interactive elements.
+_EXTRA_TEXT_CHARS = 40
+_CONTROL_TEXT_CHARS = 60
 
 _LOCATOR_EXTRAS_JS = """() => {
-    const out = [];
+    const out = [];  // [a line, the page's text that ends it]: the text is masked and then cut in Python
     document.querySelectorAll('[data-testid]').forEach(el => {
-        const text = (el.innerText || '').trim().replace(/\\s+/g, ' ').slice(0, 40);
-        out.push(`[data-testid="${el.getAttribute('data-testid')}"] text="${text}"`);
+        const text = (el.innerText || '').trim().replace(/\\s+/g, ' ').slice(0, 2000);
+        out.push([`[data-testid="${el.getAttribute('data-testid')}"] text=`, text]);
     });
     document.querySelectorAll('input[placeholder], textarea[placeholder]').forEach(el => {
-        out.push(`placeholder="${el.getAttribute('placeholder')}"`);
+        out.push([`placeholder="${el.getAttribute('placeholder')}"`, null]);
     });
     // The names of the attributes the page makes up for itself, so a check on one of them can be told from
     // a check on one nobody has written yet (contract/lint.py). Names only, never values.
@@ -66,7 +69,7 @@ _LOCATOR_EXTRAS_JS = """() => {
         }
     });
     const shown = out.slice(0, 60);
-    if (made.size) shown.push(`data attributes on the page: ${Array.from(made).sort().slice(0, 40).join(', ')}`);
+    if (made.size) shown.push([`data attributes on the page: ${Array.from(made).sort().slice(0, 40).join(', ')}`, null]);
     return shown;
 }"""
 
@@ -76,7 +79,10 @@ async def capture_ui_snapshot(page: Page) -> str:
 
     The ARIA tree comes from the same accessible-name computation that
     ``get_by_role`` matches against, so names copied from it resolve.
+    What is cut is masked first (``checks.py: masked_first``).
     """
+    from contexer.verification.checks import masked_first  # verification/ imports this module
+
     parts: list[str] = []
     try:
         parts.append(await page.locator("body").aria_snapshot(timeout=3000))
@@ -85,13 +91,14 @@ async def capture_ui_snapshot(page: Page) -> str:
     try:
         extras = await page.evaluate(_LOCATOR_EXTRAS_JS)
         if isinstance(extras, list) and extras:
-            parts.append("\n".join(f"- {item}" for item in extras))
+            lines = [line if text is None else f'{line}"{masked_first(text)[:_EXTRA_TEXT_CHARS]}"' for line, text in extras]
+            parts.append("\n".join(f"- {line}" for line in lines))
     except Exception as e:
         logger.debug("Locator extras unavailable: %s", e)
     snapshot = "\n".join(p for p in parts if p).strip()
     snapshot = await _mask_password_values(page, snapshot)
     if len(snapshot) > UI_SNAPSHOT_MAX_CHARS:
-        snapshot = snapshot[:UI_SNAPSHOT_MAX_CHARS] + "\n- ... (truncated)"
+        snapshot = masked_first(snapshot)[:UI_SNAPSHOT_MAX_CHARS] + "\n- ... (truncated)"
     return snapshot
 
 
@@ -216,18 +223,20 @@ class PlaywrightObserver:
                     extracted_els = await page.evaluate("""() => {
                         const elements = [];
                         document.querySelectorAll('button, a, input, select, textarea, form, [role="button"]').forEach(el => {
-                            const text = (el.innerText || el.value || el.placeholder || el.getAttribute('aria-label') || '').trim();
+                            const text = (el.innerText || el.value || el.placeholder || el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim();
                             const tag = el.tagName.toLowerCase();
                             const id = el.id ? `#${el.id}` : '';
                             const type = el.type ? `[type="${el.type}"]` : '';
                             if (text || id || tag === 'input' || tag === 'button') {
-                                elements.push(`${tag}${type}${id}: "${text.slice(0, 60)}"`);
+                                elements.push([`${tag}${type}${id}: `, text.slice(0, 2000)]);
                             }
                         });
                         return elements.slice(0, 40);
                     }""")
                     if isinstance(extracted_els, list):
-                        interactive_elements = [str(item) for item in extracted_els]
+                        from contexer.verification.checks import masked_first  # verification/ imports this module
+
+                        interactive_elements = [f'{line}"{masked_first(text)[:_CONTROL_TEXT_CHARS]}"' for line, text in extracted_els]
                 except Exception as e:
                     logger.debug("Failed to extract interactive elements: %s", e)
 

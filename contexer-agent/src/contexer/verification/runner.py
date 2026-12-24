@@ -44,9 +44,11 @@ from contexer.verification.checks import (
     allow_secret_names,
     bounded_wait,
     expand_secrets,
+    mask_here,
+    masked_first,
+    masking,
     order_problem,
     rate_limit_total,
-    redact,
     request_parts,
     secret_allowed,
     show_item,
@@ -80,15 +82,16 @@ _VISIBILITY_SCAN_LIMIT = 20
 MAX_WITHIN = 200
 # How many items a failed `count` with `within` names.
 _WITHIN_SHOWN = 3
-# How much of each item an `order` reads from the page.
-_ORDER_ITEM_CHARS = 400
+# How much of one element's text an `order` reads from the page. Far more than is shown, so that a long token is
+# read whole and masked before the text is cut. White space is one space first, or a run of it would use the limit up.
+_READ_CHARS = 2000
 # What an `order` compares: the text, or one attribute, of each element a person can see, in page order.
 _ORDER_SCRIPT = """
 (els, [attribute, limit]) => els
   .filter((el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden")
   .map((el) => {
     const value = attribute ? el.getAttribute(attribute) : (el.innerText ?? el.textContent ?? "");
-    return value === null ? null : String(value).slice(0, limit);
+    return value === null ? null : String(value).replace(/\\s+/g, " ").trim().slice(0, limit);
   })
 """
 # How long the sign-in's expectations may take to hold, at least. An ordinary expectation waits 2 s; the
@@ -733,7 +736,8 @@ class CheckRunner:
                     problem = [result.summary()]
                     if page is not None:
                         problem.append(f"the browser ended on {page.url}")
-                        alerts = await _alert_text(page)
+                        with masking(self.secrets), masking(_typed_values(flow)):
+                            alerts = masked_first(await _alert_text(page))[:200]
                         if alerts:
                             problem.append(f'the page says "{alerts}"')
                         if screenshot is not None:
@@ -742,7 +746,8 @@ class CheckRunner:
                                 await page.screenshot(path=str(screenshot), type="jpeg", quality=70, timeout=5000)
                             except Exception as exc:
                                 logger.debug("Sign-in screenshot skipped: %s", exc)
-                    raise SignInError(redact("; ".join(problem), _typed_values(flow)))
+                    with masking(self.secrets), masking(_typed_values(flow)):
+                        raise SignInError(masked_first("; ".join(problem)))
                 # Where the app put the person it just signed in: the page checks are drafted from.
                 self.signed_in_url = page.url if page is not None else ""
                 return cast(dict[str, Any], await context.storage_state())
@@ -828,6 +833,22 @@ class CheckRunner:
         signed_in: bool | None = None,
         quiet_first: bool = False,
     ) -> tuple[CheckResult, Page | None]:
+        """One replay. What cuts a text of the page inside it masks it first, and nothing of that outlives it."""
+        typed: list[str] = []  # expanded ${NAME} values, each from when it is typed
+        with masking(self.secrets), masking(typed):
+            return await self._steps_and_expectations(context, url, criterion_id, check, stay_on_app, signed_in, quiet_first, typed)
+
+    async def _steps_and_expectations(
+        self,
+        context: BrowserContext,
+        url: str,
+        criterion_id: str,
+        check: Check,
+        stay_on_app: bool,
+        signed_in: bool | None,
+        quiet_first: bool,
+        secret_values: list[str],
+    ) -> tuple[CheckResult, Page | None]:
         started = time.monotonic()
         page: Page | None = None
         opened = ""  # the page the check last opened itself
@@ -835,12 +856,11 @@ class CheckRunner:
         page_errors: list[str] = []
         console_errors: list[str] = []
         network_errors: list[str] = []  # requests to the app that count, as "GET /api/boom 500"
-        # Expanded ${NAME} values; masked in everything the result records.
-        secret_values: list[str] = []
         dialogs: list[str] = []
         armed: list[str] = []  # how to answer the next dialogs, in order
         stubbed: list[str] = []  # the routes that answered a request of this check from a fixture
-        limits = RateLimits()  # the requests the app's own server answered 429
+        hidden = mask_here()  # for the page's events (a request, a dialog), which run outside this context
+        limits = RateLimits(mask=hidden)  # the requests the app's own server answered 429
 
         def finish(
             passed: bool,
@@ -883,7 +903,7 @@ class CheckRunner:
                 retry_after=limits.retry_after,
                 signed_out=out,
                 duration_seconds=time.monotonic() - started,
-            ).redacted(secret_values).masked(self.masker())
+            ).masked(hidden)
 
         for n, step in enumerate(check.steps, 1):
             if step.action == "upload":
@@ -925,7 +945,7 @@ class CheckRunner:
                 # A confirm, alert or prompt. A step of the check may have said how to answer the next one;
                 # otherwise it is dismissed, which is what a browser left alone does, and the result says so.
                 how = armed.pop(0) if armed else None
-                shown = f'{dialog.type} "{dialog.message[:200]}"'
+                shown = f'{dialog.type} "{hidden(dialog.message)[:200]}"'
                 try:
                     if how == "accept":
                         await dialog.accept()
@@ -1048,7 +1068,8 @@ class CheckRunner:
 
     async def evaluate(self, page: Page, exp: Expectation, before: str | None = None) -> ExpectationOutcome:
         """Evaluate one expectation on ``page``, retrying until it holds or the expectation timeout passes."""
-        return await self._evaluate(page, exp, before)
+        with masking(self.secrets):
+            return await self._evaluate(page, exp, before)
 
     async def _perform(self, page: Page, step: Step, base_url: str) -> None:
         timeout = self.action_timeout * 1000
@@ -1217,7 +1238,7 @@ async def _order(page: Page | PWLocator, exp: Expectation) -> tuple[bool, str]:
     loc = _locate(page, exp.target)
     if await loc.count() == 0:
         return False, _MISSING
-    values: list[str | None] = await loc.evaluate_all(_ORDER_SCRIPT, [exp.attribute, _ORDER_ITEM_CHARS])
+    values: list[str | None] = await loc.evaluate_all(_ORDER_SCRIPT, [exp.attribute, _READ_CHARS])
     if len(values) < 2:
         return False, f"only {len(values)} matching: an order needs at least 2"
     for position, value in enumerate(values, 1):
@@ -1461,7 +1482,7 @@ _NAME_SCRIPT = "(el) => el.getAttribute('aria-label') || el.innerText || el.valu
 async def _called(el: PWLocator, loc: Locator) -> str:
     """What an element is called, as a check would name it: ``button "Unsave A"``. Text from the page: one short line."""
     try:
-        name = " ".join(str(await el.evaluate(_NAME_SCRIPT, timeout=500)).split())
+        name = " ".join(masked_first(str(await el.evaluate(_NAME_SCRIPT, timeout=500))).split())
     except Exception:  # noqa: BLE001 - the element went away: its role still says what it was
         name = ""
     return f'{loc.role} "{name[:_NAME_CHARS]}"' if name else f"{loc.role} with another name"
@@ -1677,7 +1698,7 @@ async def _alert_text(page: Page) -> str:
         texts = await page.get_by_role("alert").all_inner_texts()
     except Exception:
         return ""
-    return " / ".join(t.strip() for t in texts if t.strip())[:200]
+    return " / ".join(t.strip() for t in texts if t.strip())
 
 
 # How much of an element's text a failed `text` expectation shows. A card's text starts with its badges, and at
@@ -1697,18 +1718,18 @@ def _quote_text(value: str | None) -> str:
     """``value`` on one line, cut at a word when it is long, saying then how long all of it is."""
     if value is None:
         return "<absent>"
-    flat = " ".join(value.split())
+    flat = " ".join(masked_first(value).split())
     if len(flat) <= MAX_TEXT_SHOWN:
         return f'"{flat}"'
     shown = flat[: MAX_TEXT_SHOWN + 1]  # one more, so a word that ends at the limit is kept
     shown = shown[: shown.rfind(" ")] if " " in shown[MAX_TEXT_SHOWN // 2 :] else shown[:MAX_TEXT_SHOWN]
-    return f'"{shown}…" (of {len(flat):,} characters)'
+    return f'"{shown}…" (of {len(" ".join(value.split())):,} characters)'  # as long as it is on the page, not as masked
 
 
 def _quote(value: str | None) -> str:
     if value is None:
         return "<absent>"
-    flat = " ".join(value.split())
+    flat = " ".join(masked_first(value).split())
     return f'"{flat[:117]}..."' if len(flat) > 120 else f'"{flat}"'
 
 
@@ -1727,7 +1748,7 @@ def _file_stem(criterion_id: str) -> str:
 
 def _short(exc: BaseException) -> str:
     """First line of an exception message; Playwright errors carry long call logs."""
-    text = str(exc).strip().splitlines()
+    text = masked_first(str(exc)).strip().splitlines()
     return text[0][:200] if text else type(exc).__name__
 
 

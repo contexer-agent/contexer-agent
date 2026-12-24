@@ -16,9 +16,12 @@ from __future__ import annotations
 import json
 import math
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Coroutine, Iterable, Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime
-from typing import Any, Literal
+from functools import lru_cache, wraps
+from typing import Any, Literal, ParamSpec, TypeVar, cast
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
@@ -437,6 +440,61 @@ class Expectation(BaseModel):
         return " and ".join(parts)
 
 
+_P = ParamSpec("_P")
+_T = TypeVar("_T")
+
+# The secrets known to whatever is under way: a replay (`runner.py`), an agent's work (`crew/base.py`), a whole run
+# (`graph/engine.py`). Each adds the list it has, and the lists are read when a text is masked, because a password
+# typed later joins one.
+_KNOWN_SECRETS: ContextVar[tuple[Sequence[str], ...]] = ContextVar("known_secrets", default=())
+
+
+def masked_first(text: str) -> str:
+    """``text`` with every secret masked, for code that is about to cut it.
+
+    A result, a prompt and a log line are masked when they are finished, and by then a secret that began before the
+    cut is no longer whole: its first characters matched nothing and were shown. Whatever cuts a text from a
+    page, a file or a program's output calls this before it does. The keys and tokens in the environment and
+    key-shaped text are masked always; the other secrets are those of every ``masking`` this runs inside.
+    """
+    return mask_here()(text)
+
+
+def mask_here() -> Callable[[str], str]:
+    """``masked_first`` as it is here, for code that runs elsewhere: an event of the page has no context of ours."""
+    known = _KNOWN_SECRETS.get()
+
+    def mask(text: str) -> str:
+        from contexer.crew.transcript import Masker  # the masker is a helper used from below (decision 0004)
+
+        # All the values at once, the longest first: one after the other, a value that is the start of another
+        # one would leave the rest of that one behind.
+        return Masker([value for values in known for value in values]).text(text)
+
+    return mask
+
+
+@contextmanager
+def masking(secrets: Sequence[str]) -> Iterator[None]:
+    """``masked_first`` masks ``secrets`` too inside this block, with what it masks around it."""
+    before = _KNOWN_SECRETS.set((*_KNOWN_SECRETS.get(), secrets))
+    try:
+        yield
+    finally:
+        _KNOWN_SECRETS.reset(before)
+
+
+def knows_secrets(agent: Callable[_P, Coroutine[Any, Any, _T]]) -> Callable[_P, Coroutine[Any, Any, _T]]:
+    """An agent's function that is given ``secrets=``: they are masked while it writes its task too, before it runs."""
+
+    @wraps(agent)
+    async def run(*args: _P.args, **kwargs: _P.kwargs) -> _T:
+        with masking(cast("Sequence[str]", kwargs.get("secrets") or ())):
+            return await agent(*args, **kwargs)
+
+    return run
+
+
 # How much of one item's text an `order` or a `count` with `within` shows in what it saw.
 MAX_ITEM_SHOWN = 80
 _NUMBER = re.compile(r"[-\u2212]?\d[\d,]*(?:\.\d+)?|[-\u2212]?\.\d+")
@@ -482,7 +540,7 @@ def whole_words(name: str) -> re.Pattern[str]:
 
 def show_item(text: str) -> str:
     """One item's text as evidence shows it: on one line, in quotes, cut at ``MAX_ITEM_SHOWN`` characters."""
-    flat = " ".join(text.split())
+    flat = " ".join(masked_first(text).split())
     return f'"{flat[:MAX_ITEM_SHOWN].rstrip()}…"' if len(flat) > MAX_ITEM_SHOWN else f'"{flat}"'
 
 
@@ -668,10 +726,26 @@ MASK = "••••••"
 _MIN_REDACTED_LENGTH = 3
 
 
+# A page can show a value in two blocks, or with a character in it that shows nothing, and the text read from it then
+# has that between its characters. A value this long is found all the same; a shorter one could be other words.
+_MIN_SPREAD_LENGTH = 8
+_SHOWS_NOTHING = r"[\s\x00-\x1f\x7f\u00ad\u034f\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufe00-\ufe0f\ufeff]"
+
+
+@lru_cache(maxsize=256)
+def _spread(value: str) -> re.Pattern[str] | None:
+    """``value`` with white space and characters that show nothing allowed inside it; None when it is short."""
+    seen = re.sub(_SHOWS_NOTHING, "", value)
+    return re.compile(f"{_SHOWS_NOTHING}*".join(map(re.escape, seen))) if len(seen) >= _MIN_SPREAD_LENGTH else None
+
+
 def redact(text: str, values: list[str]) -> str:
     """Replace every occurrence of a sensitive value with :data:`MASK`."""
     for value in sorted({v for v in values if len(v) >= _MIN_REDACTED_LENGTH}, key=len, reverse=True):
         text = text.replace(value, MASK)
+        spread = _spread(value)
+        if spread is not None:
+            text = spread.sub(MASK, text)
     return text
 
 

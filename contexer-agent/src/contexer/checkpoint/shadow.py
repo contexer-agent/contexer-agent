@@ -474,6 +474,9 @@ def cut_diff(diff: str, max_chars: int, mentioned_in: str = "") -> str:
     """
     if len(diff) <= max_chars:
         return diff
+    from contexer.verification.checks import masked_first  # it imports this module
+
+    diff = masked_first(diff)  # a line that is cut can hold a secret
     starts = [match.start() for match in _FILE_START.finditer(diff)]
     if not starts:
         return diff[:max_chars] + "\n... (cut short)\n"
