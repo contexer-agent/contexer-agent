@@ -41,7 +41,7 @@
 
 - **A failed `count` names what it counted (#321).** `item 1 of 1 has 2: strong "pin-state Alice", span "Pinned"
   (...)`, and `2 matching: ...` without a `within`: up to ten elements, then how many more. Before it gave a number.
-  Text of a script or a style is not shown, and a tag's name is cut to 30 characters.
+  Text of a script or a style is not shown, and a tag's name is masked, then cut to 30 characters.
 
 ### Fixed
 

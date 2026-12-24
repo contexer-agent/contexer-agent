@@ -179,6 +179,18 @@ async def test_a_tag_is_short_and_a_script_or_a_style_is_not_text(url: str) -> N
     assert result.outcomes[0].actual == f'3 matching: {tag[:30]} "one", div "two", script'
 
 
+@pytest.mark.anyio
+@pytest.mark.parametrize("tag", ["x-", "x-lorem-ipsum-dolor-"])
+async def test_no_part_of_a_secret_is_left_where_a_counted_elements_tag_is_cut(url: str, monkeypatch: pytest.MonkeyPatch, tag: str) -> None:
+    """A page can make an element of any name: thirty characters of it were kept in the page, before anything was masked."""
+    monkeypatch.setenv("CONTEXER_TEST_TOKEN", TOKEN)
+    for expect in ({"kind": "count", "target": {"css": ".k"}, "max": 0}, {"kind": "count", "target": {"css": ".k"}, "within": {"role": "listitem"}, "max": 0}):
+        result = await _run(url, f"<ul><li><{tag}{TOKEN} class=k>one</{tag}{TOKEN}></li></ul>", expect)
+        said = result.model_dump_json()
+        assert not result.passed and f"{tag}••" in said, said
+        assert [part for part in PARTS if part in said] == []
+
+
 def test_without_a_replay_nothing_is_masked_and_a_long_text_is_cut_as_before() -> None:
     assert show_item("a" * 100) == f'"{"a" * 80}…"'
     assert "out of order at item 2 of 2" in order_problem(["b", "a"], "text", "ascending")

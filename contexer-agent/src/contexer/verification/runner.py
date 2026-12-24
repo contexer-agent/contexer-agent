@@ -88,6 +88,8 @@ MAX_WITHIN = 200
 _WITHIN_SHOWN = 3
 # How many of the elements it counted a failed `count` names; the rest are counted.
 _COUNTED_SHOWN = 10
+# How much of such an element's tag is shown: a custom element's can be a sentence.
+_TAG_CHARS = 30
 # How much of one element's text an `order`, and evidence, reads from the page. Far more than is shown, so that a long token is
 # read whole and masked before the text is cut. White space is one space first, or a run of it would use the limit up.
 _READ_CHARS = 2000
@@ -1303,8 +1305,8 @@ _OWN_TEXT_JS = """(found, [text, labelled, limit, most]) => {
     if (el.matches("input[type=button], input[type=submit], input[type=reset]")) return el.value;
     return el.matches("input, textarea, select") || el.isContentEditable ? "" : (el.getClientRects().length && el.innerText) || words(el);
   };
-  // A custom element's tag can be a sentence: thirty characters of it are shown.
-  return [counted.length, counted.slice(0, most).map((el) => [el.tagName.toLowerCase().slice(0, 30), short(el.getAttribute("aria-label")), short(shows(el))])];
+  // As much of the tag as of a text: a page can put a secret in the name of an element.
+  return [counted.length, counted.slice(0, most).map((el) => [short(el.localName), short(el.getAttribute("aria-label")), short(shows(el))])];
 }"""
 
 
@@ -1350,7 +1352,8 @@ async def _named_elements(scope: Page | PWLocator, target: Locator, count: int) 
     for tag, label, text in found:
         name = " ".join(masked_first(label if target.role and label else text or label).split())
         name = name if len(name) <= _NAME_CHARS else name[:_NAME_CHARS].rstrip() + "…"
-        said.append(f'{target.role or tag} "{name}"' if name else target.role or tag)
+        kind = target.role or masked_first(tag)[:_TAG_CHARS]
+        said.append(f'{kind} "{name}"' if name else kind)
     more = f", and {count - len(said)} more" if count > len(said) else ""
     return f": {', '.join(said)}{more}"
 
