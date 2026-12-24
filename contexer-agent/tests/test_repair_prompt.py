@@ -111,7 +111,8 @@ CASES: list[tuple[str, Callable[[], str], int]] = [
 ]
 # What each may hold now, in characters: a longer prompt than this is a regression to look at.
 # A fresh session's holds the job, and since #301 the job says how the work is checked: 500 characters more.
-BUDGETS = [1600, 4100, 2800, 5600, 2100]
+# And since #350 how a name longer than the text shown is given: 50 more.
+BUDGETS = [1600, 4150, 2800, 5650, 2100]
 
 
 # -- what it holds -------------------------------------------------------------------------------------

@@ -1,0 +1,92 @@
+"""Which item a check means when the same name is in two lists: the one ``under`` a heading (#350).
+
+``{"role": "listitem", "name": "Atorvastatin 20 mg", "under": "Current medicines"}``. A page shows today's doses and
+the current medicines, each with that name, and a scope that matches two elements is refused. The heading a person
+reads above the list tells them apart.
+
+An item is under the last heading above it, and nothing is guessed when the page does not say so:
+
+* one heading on the page says exactly that. Of two, none is chosen; a hidden one counts as the second;
+* it is the last heading before the item, whatever its level. Headings inside other items are those items' own;
+* both are in the same section (``_BLOCK``), and the item is not inside another item of it;
+* no other text stands between the heading and the item, outside other items and outside the heading's own block. It may
+  be the title of another list, written as no heading: when the list of "Current medicines" is empty and not drawn, the
+  next list on the page is not that one. A line of description there cannot be told from such a title;
+* the heading's own block has no other heading: a row of two headings over two columns tells nothing of either.
+
+What it cannot see: a title that is itself an item (an ``<li>`` or a table row that says "Stopped"), that is only an
+``aria-label`` of the list, or that is plain text in the heading's own block.
+
+Written as XPath, so the answer is read from the page again each time the item is looked for. An index or a node kept
+from before would be another row after a re-sort. What is in sight is asked by the runner.
+"""
+
+from __future__ import annotations
+
+# The roles an ``under`` can be given for: the elements of a list, a table or a feed.
+ITEM_ROLES = ("listitem", "row", "article")
+# How many items may lie around a heading and its list: a card written as an <article> is one. Deeper is not looked at.
+_MAX_DEPTH = 1
+
+
+def _any(tags: str, roles: str) -> str:
+    return " or ".join([f"self::{tag}" for tag in tags.split()] + [f"@role='{role}'" for role in roles.split()])
+
+
+_ITEM = _any("li tr article", " ".join(ITEM_ROLES))
+_BLOCK = f"{_ITEM} or " + _any(
+    "section aside nav main dialog details fieldset", "region complementary navigation main dialog alertdialog tabpanel"
+)
+_HEADING = "((self::h1 or self::h2 or self::h3 or self::h4 or self::h5 or self::h6) and not(@role)) or @role='heading'"
+# Text that is no title: what a field offers, what the app says while it works, and what is not text of the page. An
+# element that holds items is none of these: a whole page may be written as a live region.
+_NO_TITLE = _any("select textarea script style noscript template title", "status alert") + " or @aria-live"
+# Every item inside the one the search starts from.
+INNER_ITEMS = f".//*[{_ITEM}]"
+
+
+def _literal(text: str) -> str:
+    """``text`` as a string of XPath, which has no way to escape a quote."""
+    if "'" not in text:
+        return f"'{text}'"
+    if '"' not in text:
+        return f'"{text}"'
+    return "concat(" + ", \"'\", ".join(f"'{part}'" for part in text.split("'")) + ")"
+
+
+def _said(what: str) -> str:
+    """``what`` with its spaces as a person sees them: XPath does not count a no-break space as one."""
+    return f"normalize-space(translate({what}, '\u00a0', ' '))"
+
+
+def _named(heading: str) -> str:
+    """The predicates of an element that is a heading and says exactly ``heading``."""
+    wanted = _literal(" ".join(heading.split()))
+    return f"[{_HEADING}][{_said('.')}={wanted} or {_said('@aria-label')}={wanted}]"
+
+
+def heading_xpath(heading: str) -> str:
+    """Every heading that says exactly ``heading``, in sight or not."""
+    return f"//*{_named(heading)}"
+
+
+def item_xpath(heading: str, *, titled: bool = True) -> str:
+    """Keeps, of the items found by their name, those under ``heading``.
+
+    ``titled=False`` leaves out what stands between them, to say that this is the rule that failed.
+    """
+    named = _named(heading)
+    one = f"//*{named}"
+    own_block = f"ancestor::*[.//*{named}][1]/*[descendant-or-self::*{named}]"  # the heading and what is drawn with it
+    ways: list[str] = []
+    for depth in range(_MAX_DEPTH + 1):
+        beside = f"[count(ancestor::*[{_ITEM}])={depth}]"  # in no item that the heading is not in too
+        text = f"following::text()[{_said('.')}]{beside}[not(ancestor::*[{_NO_TITLE}][not(.//*[{_ITEM}])])]"
+        rules = [f"count(ancestor::*[{_ITEM}])={depth}", f"preceding::*[{_HEADING}]{beside}[1]{named}"]
+        if titled:
+            # What follows the heading's own block, up to the item: as much as follows the item.
+            rules += [f"count({own_block}/{text})=count({text})", f"count({own_block}/descendant-or-self::*[{_HEADING}])=1"]
+        ways.append(f"({' and '.join(rules)})")
+    same_block = f"count(ancestor::*[{_BLOCK}])=count({one}/ancestor::*[{_BLOCK}])"
+    in_block = f"(not(ancestor::*[{_BLOCK}]) or ancestor::*[{_BLOCK}][1]//*{named})"
+    return f"self::*[count({one})=1 and {same_block} and {in_block} and ({' or '.join(ways)})]"

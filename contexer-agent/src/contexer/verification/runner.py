@@ -54,6 +54,7 @@ from contexer.verification.checks import (
     word_edges,
 )
 from contexer.verification.near import NOT_VISIBLE, describe_missing, why_not_visible
+from contexer.verification.under import INNER_ITEMS, heading_xpath, item_xpath
 from contexer.verification.uploads import Upload, UploadRefused, read_upload, upload_file
 
 if TYPE_CHECKING:
@@ -852,6 +853,7 @@ class CheckRunner:
             ui_at_failure: str | None = None,
             blocked: bool | None = None,
             missing: tuple[str, str] = ("", ""),
+            not_told: bool = False,
         ) -> CheckResult:
             moved = ("", "") if passed or page is None or acted else _redirect(opened, page.url, url, check, signed_in)
             if limits.requests:
@@ -875,6 +877,7 @@ class CheckRunner:
                 redirect_advice=moved[1],
                 missing_target=missing[0],
                 near=missing[1],
+                not_told=not_told and not out,
                 page_errors=list(page_errors),
                 console_errors=list(console_errors),
                 network_errors=list(network_errors),
@@ -981,8 +984,10 @@ class CheckRunner:
                     if isinstance(exc, ScopeNotOne):
                         # The element the target is `within` is missing, or is several: the step did nothing.
                         # A missing one is compared with what the page has; of several, the check says which.
-                        absent = await _missing(page, step.target) if exc.missing else ("", "")
-                        return finish(False, failed_step=failed, ui_at_failure=ui, missing=absent), page
+                        under = step.target.within is not None and bool(step.target.within.under)
+                        absent = await _missing(page, step.target) if exc.missing or under else ("", "")
+                        told = not await _not_told(page, step.target)
+                        return finish(False, failed_step=failed, ui_at_failure=ui, missing=absent, not_told=not told), page
                     target = await _found(page, step.target)
                     if not await _any_visible(target, await target.count()):
                         # The target is not on the page: either the feature is
@@ -1188,7 +1193,10 @@ class CheckRunner:
                 held = await self._held_before(page, exp) if not passed and not actual.startswith("error:") else ""
                 if held:
                     actual = f"{actual.partition(':')[0]}: {held}"
-                return ExpectationOutcome(description=exp.describe(), passed=passed, actual=actual, held_before=bool(held))
+                scoped = exp.target.model_copy(update={"within": exp.within}) if exp.target is not None and exp.within is not None else exp.target
+                compares = exp.changed is not None and before is None
+                not_told = not passed and scoped is not None and await _not_told(page, scoped, compares=compares)
+                return ExpectationOutcome(description=exp.describe(), passed=passed, actual=actual, held_before=bool(held), not_told=not_told)
             await asyncio.sleep(0.1)
 
     async def _probe(self, page: Page, exp: Expectation, before: str | None) -> tuple[bool, str]:
@@ -1201,6 +1209,9 @@ class CheckRunner:
             scope: Page | PWLocator = page
             if exp.target is not None and exp.target.within is not None:
                 inside, problem, missing = await _within(page, exp.target)
+                if exp.target.within.under and (inside is None or (exp.changed is not None and before is None)):
+                    # An item that is not there proves nothing, not even that a text is gone from it (#350).
+                    return False, f"{_MISSING}: {problem or 'nothing to compare with was read before the steps'}"
                 if inside is None and missing and exp.kind == "hidden":
                     return True, f"hidden: {problem}"  # what is inside nothing is absent
                 if inside is None and missing:
@@ -1266,6 +1277,8 @@ class CheckRunner:
         try:
             if exp.target is None:
                 return await self._read(page, exp)
+            if exp.target.within is not None and exp.target.within.under:  # read before the steps, so waited for
+                await _step_scope(page, exp.target, self.expect_timeout * 1000)
             scope, _problem, _gone = await _within(page, exp.target)
             if scope is None or await _locate(scope, exp.target).count() == 0:
                 return None
@@ -1322,7 +1335,13 @@ async def _counted(scope: Page | PWLocator, target: Locator) -> int:
 async def _count_within(page: Page, exp: Expectation) -> tuple[bool, str]:
     """Whether the count of the target holds inside every element ``within`` matches, and which items it fails in."""
     assert exp.target is not None and exp.within is not None
-    items = _locate(page, await _as_read(page, exp.within))
+    if exp.within.under:  # one item, and nothing is counted when it is not there (#350)
+        one, problem, _gone = await _under(page, exp.target.model_copy(update={"within": exp.within}))
+        if one is None:
+            return False, f"{_MISSING}: {problem}"
+        items = one
+    else:
+        items = _locate(page, await _as_read(page, exp.within))
     total = await items.count()
     if total == 0:
         return False, f"{_MISSING} to count in"  # nothing to look in proves nothing
@@ -1362,6 +1381,8 @@ async def _within(page: Page, loc: Locator) -> tuple[Page | PWLocator | None, st
     """
     if loc.within is None:
         return page, "", False
+    if loc.within.under:
+        return await _under(page, loc)
     said = loc.within.alone()
     scope = await _as_read(page, loc.within)
     found, exact = _locate(page, scope), _locate_exact(page, scope)
@@ -1377,6 +1398,68 @@ async def _within(page: Page, loc: Locator) -> tuple[Page | PWLocator | None, st
     if total > 1:
         return None, f'{said} matched {total} elements on the page; "within" has to name one', False
     return None, f"no {said} on the page to look in", True
+
+
+async def _under(page: Page, loc: Locator) -> tuple[PWLocator | None, str, bool]:
+    """``_within`` for an item named with the heading it is ``under`` (#350): that one item, seen, or why there is none.
+
+    When something on the page is called exactly what the check says, or has an element that says exactly that, only
+    such items are looked at: of an item that moved to another list, one here with a longer name is not taken for it.
+    An item that holds another item of the name is not the one named either. What the target finds in an item inside
+    the item is not the item's own, and is refused.
+    """
+    assert loc.within is not None and loc.within.under is not None
+    said, heading = loc.within.bare().alone(), loc.within.under
+    headings = page.locator(f"xpath={heading_xpath(heading)}")
+    total = await headings.count()
+    if total > 1:
+        return None, f'{total} headings on the page say "{heading}"; "under" has to name one', False
+    if total == 0 or not await headings.first.is_visible():
+        return None, f'no heading "{heading}" in sight on the page', True
+    scope = await _as_read(page, loc.within)
+    found, exact = _locate(page, scope), _locate_exact(page, scope)
+    holds = found
+    for called in (exact, holds.filter(has=page.get_by_text(loc.within.name or "", exact=True))):
+        if called is not None and await _visible(called):
+            found = called
+            break
+    items = found.filter(has_not=found)
+    seen = await _visible(items.locator(f"xpath={item_xpath(heading)}"))
+    if len(seen) > 1:
+        return None, f'{said} matched {len(seen)} elements under "{heading}"; "within" has to name one', False
+    if not seen:
+        with_hidden = _locate(page, await _as_read(page, loc.within, hidden=True), hidden=True)
+        here = with_hidden.locator(f"xpath={item_xpath(heading)}")
+        if (total := await here.count()) and not await _any_visible(here, total):
+            why = "it is there and not in sight"
+        elif await items.locator(f"xpath={item_xpath(heading, titled=False)}").count():
+            why = "another heading or text stands between them, and may be the title of another list"
+        elif found is not holds and await holds.locator(f"xpath={item_xpath(heading)}").count():
+            why = "another item on the page says exactly that, and the one here more: name it by more of what it says"
+        else:
+            why = f"{await found.count()} elsewhere on the page"
+        return None, f'no {said} under the heading "{heading}" ({why})', True
+    if await _locate(seen[0].locator(f"xpath={INNER_ITEMS}"), loc).count():
+        return None, f"{loc.alone()} is in an item inside {said}, and not that item's own", False
+    return seen[0], "", False
+
+
+async def _not_told(page: Page, loc: Locator, *, compares: bool = False) -> bool:
+    """Whether the page has the heading ``loc``'s item is ``under`` and still does not tell which item that is (#350).
+
+    The app may be right and laid out in another way, so the check is doubted and no repair is asked for
+    (``crew/checkfacts.py``). A page without the heading is not that: the check names what the app has to show.
+    ``compares``: the item is told now, and was not when the page was opened, so `changed` has nothing to go by.
+    """
+    if loc.within is None or not loc.within.under:
+        return False
+    try:
+        if not await page.locator(f"xpath={heading_xpath(loc.within.under)}").count():
+            return False
+        return compares or (await _under(page, loc))[0] is None
+    except Exception as exc:  # noqa: BLE001 - the page is being replaced: nothing is known
+        logger.debug("What is under a heading not read: %s", exc)
+        return False
 
 
 # The text of each element in pieces, as the driver puts it together for `has_text`: with the label of an input button and
@@ -1497,7 +1580,7 @@ def _spelling(name: str, pieces: list[str]) -> re.Pattern[str] | None:
     return None
 
 
-async def _as_read(page: Page, loc: Locator) -> Locator:
+async def _as_read(page: Page, loc: Locator, *, hidden: bool = False) -> Locator:
     """``loc``, with how the page spells its name when the words sit in neighbouring elements (#313).
 
     ``<li><strong>A</strong><span>First message</span><button>Pin</button></li>`` is "A First message" to a
@@ -1509,9 +1592,9 @@ async def _as_read(page: Page, loc: Locator) -> Locator:
     if not (loc.role and loc.name) or loc._spelled is not None:  # noqa: SLF001 - the model's own note to the replay
         return loc
     try:
-        if await _locate(page, loc).count() > 0:
+        if await _locate(page, loc, hidden=hidden).count() > 0:
             return loc
-        read = await page.get_by_role(cast(Any, loc.role)).evaluate_all(_PIECES_JS)
+        read = await page.get_by_role(cast(Any, loc.role), include_hidden=hidden or None).evaluate_all(_PIECES_JS)
     except Exception:  # noqa: BLE001 - the page changed under the read: the caller's wait tries again
         return loc
     for pieces in read:
@@ -1543,26 +1626,33 @@ async def _found(page: Page, loc: Locator) -> PWLocator:
 
 async def _missing(page: Page, loc: Locator) -> tuple[str, str]:
     """A target that was not found, in the check's words, and the closest things there: in its scope, or the scope itself."""
-    scope, _problem, _missing_scope = await _within(page, loc)
+    scope, problem, _missing_scope = await _within(page, loc)
+    if scope is None and loc.within is not None and loc.within.under:
+        return loc.within.describe(), problem  # the item may well be on the page, and not under that heading
     if scope is None and loc.within is not None:
         return loc.within.describe(), await describe_missing(page, loc.within)
     return loc.describe(), await describe_missing(page, loc, None if scope is page else cast("PWLocator", scope))
 
 
-def _locate(page: Page | PWLocator, loc: Locator) -> PWLocator:
-    """The elements ``loc`` names on ``page``, or inside an element when ``page`` is one. ``loc.within`` is not read here."""
+def _locate(page: Page | PWLocator, loc: Locator, *, hidden: bool = False) -> PWLocator:
+    """The elements ``loc`` names on ``page``, or inside an element when ``page`` is one. ``loc.within`` is not read here.
+
+    An element looked for by its role is one a person can get at: the driver leaves out what is hidden. ``hidden`` takes
+    that in too, to say why nothing was found; nothing is acted on or read that way.
+    """
     if loc.role:
         role = cast(Any, loc.role)
+        of_role = page.get_by_role(role, include_hidden=hidden or None)
         if not loc.name:
-            return page.get_by_role(role)
+            return of_role
         # The accessible name wins over visible text (aria-label="Delete Buy milk"
         # on a button showing "×"). A check naming what the user *sees* should
         # still find it, so a role element whose visible text matches counts too.
         # The name is matched as whole words (#298): "Save A" is not in "Unsave A", nor "Save" in "Saved".
         if loc._spelled is not None:  # noqa: SLF001 - its words sit in neighbouring elements (#313)
-            return page.get_by_role(role).filter(has_text=loc._spelled)  # noqa: SLF001
+            return of_role.filter(has_text=loc._spelled)  # noqa: SLF001
         words = whole_words(loc.name)
-        return page.get_by_role(role, name=words).or_(page.get_by_role(role).filter(has_text=words))
+        return page.get_by_role(role, name=words, include_hidden=hidden or None).or_(of_role.filter(has_text=words))
     if loc.text:
         return page.get_by_text(loc.text)
     if loc.label:

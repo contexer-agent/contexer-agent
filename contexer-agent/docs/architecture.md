@@ -283,6 +283,63 @@ target is moved into the target. Given in both places it fails validation,
 so a contract holds it in one place and hashes one way. A contract with no
 `within` serialises and hashes as before (`exclude_none`).
 
+An item of a list may be named with the heading it is under (#350), for a
+page that has one of that name in two lists: `"within": {"role": "listitem",
+"name": "Atorvastatin 20 mg", "under": "Current medicines"}`, read as `click
+button "Stop" in listitem "Atorvastatin 20 mg" under "Current medicines"`.
+`under` is a key of a `within` whose role is `listitem`, `row` or `article`
+and that has a `name`; anywhere else it fails validation. It is the whole
+text of a heading (`h1` to `h6`, or `role=heading`), spaces aside. What holds
+of the item (`verification/under.py`, as XPath, so that it is asked of the
+page anew each time and a row that was sorted, renamed or drawn again is
+found by its name and its heading, never by its position):
+
+- One heading says that. Of two, a hidden one counted, none is chosen.
+- It is the last heading before the item, whatever the levels: a list under
+  an `h4` in an `h2`'s part is under the `h4`. A heading inside another item
+  is that item's own.
+- Both are in the same section (`section`, `article`, `main`, a dialog, a tab
+  panel and the like), and the item is not inside another item there.
+- No other text stands between them, outside items and outside the block the
+  heading is in. It may be the title of another list, written as no heading:
+  with "Current medicines" empty and not drawn, "Stopped" and its list come
+  next. A line of description in that place cannot be told from a title, so
+  such a page is refused too.
+- The block the heading is in has no other heading: two headings in a row over
+  two columns say nothing of either column.
+
+The heading and exactly one such item have to be in sight, and what the
+target finds in it may not be in an item inside it. When an item on the page
+is called exactly the name, or has an element that says exactly the name,
+only such items are looked at: "Atorvastatin 20 mg XR" is not taken for one
+that moved to another list, and does not stand in the way of it. A row that
+says "Atorvastatin 20 mg (tablet)" beside another list's "Atorvastatin 20 mg"
+is refused for the same reason, and has to be named by more of its text; so
+is a row whose name grew in a step ("Atorvastatin 20 mg (12 left)").
+Whatever fails, the step does nothing (blocked), and the
+expectation fails with the reason, whichever kind it is: `hidden`, a `count`
+with `max: 0` and `changed` do not hold because the item is gone, as `hidden`
+does with a plain `within`. So a check cannot say "it is no longer in this
+list" this way; an item that moved is read under its new heading. A list
+whose title is no heading cannot be named, and neither can one whose heading
+changes with the data ("Current medicines (3)").
+
+What it reads wrongly: a next list or group whose title is an `<li>` or a
+table row ("Stopped" as the first row), is only the `aria-label` of the list,
+or is plain text in the heading's own block. Code sees one list under one
+heading there. And when the item is on the page no more, an item under the
+heading that mentions it ("Bisoprolol 5 mg, not with Atorvastatin 20 mg") is
+taken for it, as with a plain `within`.
+
+A page that has the heading and does not tell the item (`runner.py:
+_not_told`, `not_told` on the outcome or the result) may be a right one,
+so the check is one in doubt (section 9) and never a repair: a coding
+agent asked for it would rearrange the page. With no such heading on the page
+the failure is an ordinary one, because the check names what the app has to
+show. A drafted check that such a page refuses at a step goes back to the
+drafting model once, when the draft is tried on the app (`gate/redraft.py`),
+with the reason; a correction that leaves the heading out is not kept.
+
 A key of a target that the language does not have (`exact`, `nth`, `inside`)
 fails validation by name, in a draft too: `"inside" is not a key of a
 target: its keys are ...`. Every other part of a draft still ignores a key
@@ -1169,7 +1226,9 @@ hidden, or none of its kind (`sibling_hidden`); another check has the same
 steps and expects hidden what this one expects visible (`contradicts`).
 A fourth fact is what the replay saw: all that failed is a name expected to
 be gone that only an older element with a longer name still holds
-(`held_before`, #346, section 5).
+(`held_before`, #346, section 5). A fifth is that the page has the heading an
+item is `under` and does not tell the item (`not_told`, #350, section 5); it
+counts whatever else of the check failed.
 Two checks are compared with each one's own id taken out of its names,
 because drafted data is prefixed with it. A fact is the failure
 (`checkfacts.suspected`) only when the replay stopped at that very step

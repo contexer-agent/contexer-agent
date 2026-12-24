@@ -82,11 +82,19 @@ class Scope(BaseModel):
     css: str | None = Field(None, description="A CSS selector. Last resort.")
 
 
+class Item(Scope):
+    """The one element a target is inside."""
+
+    under: str | None = Field(
+        None, description="The heading a listitem, row or article is under, when two lists on the page have one of that name."
+    )
+
+
 class Target(Scope):
     """How to find an element. Use exactly one of role, text, label, placeholder, test_id, css."""
 
     # Not a Target itself: a scope is one level deep, and a tool schema that refers to itself is refused by some providers.
-    within: Scope | None = Field(
+    within: Item | None = Field(
         None, description="The ONE element this is inside, as another target, when the control repeats on every item (a card, a row)."
     )
 

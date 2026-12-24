@@ -17,6 +17,10 @@ A fourth is read from a replay, not from the steps (``held_before``, #346): a na
 is still held by an older element with a longer name, which no step acted on. "Save" was gone with its form, and
 "Save profile and spending" was not; the coding agent renamed that button to make the check pass.
 
+So is a fifth (``not_told``, #350): the check names an item ``under`` a heading, and the page has the heading and does
+not tell which item is meant: another heading says the same, a text stands between them, or there is no such item. A
+page that is right can be like that, and a coding agent asked to repair it would rearrange it.
+
 A fact is about the check as written. :func:`suspected` says when a failure the browser saw is that fact
 (the step is the one that failed, and the page did not have the item): only then does a run stop repairing
 for it (``graph/doubt.py``). Nothing here passes a check, fails one or drops one.
@@ -47,9 +51,9 @@ _OWN = "\N{WHITE SQUARE}"  # stands for a check's own id inside its names: draft
 # An id shorter than this is not taken out of a name: "a" or "add" is in too many words.
 _MIN_ID_CHARS = 4
 
-FactKind = Literal["hidden_by_only", "sibling_hidden", "contradicts", "held_before"]
+FactKind = Literal["hidden_by_only", "sibling_hidden", "contradicts", "held_before", "not_told"]
 # The facts a replay saw and no comparison of steps shows: an app that is wrong can look the same.
-SEEN_IN_REPLAY: frozenset[FactKind] = frozenset({"held_before"})
+SEEN_IN_REPLAY: frozenset[FactKind] = frozenset({"held_before", "not_told"})
 
 
 @dataclass(frozen=True)
@@ -180,7 +184,7 @@ def _expects_gone(expectation: Expectation, item: Locator, own: str, other: str)
     target = expectation.target
     if target is None or target.within is not None or expectation.within is not None:
         return False
-    same = _said(target.alone(), other) == _said(item.alone(), own)
+    same = _said(target.alone(), other) == _said(item.bare().alone(), own)
     if expectation.kind == "hidden":
         return same
     of_its_kind = target.role is not None and target.name is None and target.role == item.role
@@ -259,8 +263,20 @@ def suspected(facts: Sequence[CheckFact], result: CheckResult) -> CheckFact | No
     ``held_before`` needs no fact from the steps: the runner saw it (``ExpectationOutcome.held_before``). Only
     when nothing else of the check failed, because anything else is the code's to repair first. Its line has no
     text of the page: it goes into a prompt outside what is quoted.
+
+    ``not_told`` is seen by the runner too (``CheckResult.not_told``, ``ExpectationOutcome.not_told``), and one is
+    enough whatever else failed: nothing of such a check is shown to the coding agent.
     """
     failed = [o for o in result.outcomes if not o.passed]
+    not_told = next((f"it expects {o.description}" for o in failed if o.not_told), "")
+    if result.not_told:
+        not_told = "one of its steps acts in an item under a heading"
+    if not_told:
+        return CheckFact(
+            "not_told",
+            f"{not_told}, and the page has that heading and does not tell which item is meant (the evidence of the check says "
+            "why). The page may be right and laid out in another way.",
+        )
     if failed and not result.failed_step and all(o.held_before for o in failed):
         return CheckFact(
             "held_before",
@@ -280,7 +296,7 @@ def suspected(facts: Sequence[CheckFact], result: CheckResult) -> CheckFact | No
             continue
         if fact.kind == "sibling_hidden":
             return fact
-        name = re.search(r'"(.+)"', fact.item)
+        name = re.search(r'"(.+?)"(?= under "|$)', fact.item)
         offered = result.ui_at_failure
         if name and offered.strip() and name.group(1).lower() not in offered.lower():
             return fact

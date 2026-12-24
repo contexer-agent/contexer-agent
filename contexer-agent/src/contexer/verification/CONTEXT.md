@@ -9,12 +9,13 @@ Replays checks in a real browser and holds the check language. Group: Proof
 | --- | --- |
 | `checks.py` | The closed check language: `Locator`, `Step`, `Expectation`, `Check`, `CheckResult`, `${NAME}` |
 | `models.py` | `AcceptanceCriterion`, `GoalAnalysis`, `CriterionResult`, `VerificationResult`, `format_contract` |
-| `runner.py` | `CheckRunner`: runs a check in a fresh Chromium context against the live app |
+| `runner.py` | `CheckRunner`: runs a check in a fresh Chromium context |
+| `under.py` | The item under a heading, as XPath |
 | `verifier.py` | `Verifier`: runs the criteria of one goal and judges the ones no check covers |
-| `near.py` | `describe_missing`: the closest elements to a target not found; `why_not_visible` |
-| `access.py` | The signed-out access probe: signed-in `GET` reads asked again with no session |
-| `routes.py` | `[checks.routes]`: `load_routes`, `install_routes` answer browser requests from fixture files |
-| `uploads.py` | The file an `upload` step may set: small, in the project, read once |
+| `near.py` | `describe_missing`: the closest elements to a missing target; `why_not_visible` |
+| `access.py` | The access probe: signed-in `GET`s asked again with no session |
+| `routes.py` | `[checks.routes]`: browser requests answered from fixture files |
+| `uploads.py` | The file an `upload` step may set |
 
 ## Inputs
 
@@ -53,5 +54,5 @@ Replays checks in a real browser and holds the check language. Group: Proof
 `tests/test_checks.py`, `tests/test_check_runner.py`, `tests/test_verifier.py`, `tests/test_access_probe.py`,
 `tests/test_auth.py`, `tests/test_dialogs.py`, `tests/test_upload_step.py`, `tests/test_runner_evidence.py`,
 `tests/test_check_evidence_masked.py`, `tests/test_check_routes.py`, `tests/test_near_target.py`,
-`tests/test_same_missing_target.py`, `tests/test_not_visible_reason.py`.
+`tests/test_same_missing_target.py`, `tests/test_not_visible_reason.py`, `tests/test_item_under_a_heading.py`.
 Reference: `docs/architecture.md`.
