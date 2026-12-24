@@ -464,6 +464,60 @@ def test_no_install_starts_once_the_run_is_being_stopped(tmp_path: Path, monkeyp
     assert ("EBUSY" in server.log_tail()) == bool(ran)  # what the install said is kept
 
 
+def _installing_server(project: Path, monkeypatch: pytest.MonkeyPatch, codes: list[int]) -> tuple[DevServer, list[list[str]]]:
+    """A server that starts at once and whose installs end with ``codes``, and what package.json named at each of them."""
+    asked: list[list[str]] = []
+
+    def run_tree(argv: list[str], cwd: Path, *_args: object, **_kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        asked.append(sorted(json.loads((cwd / "package.json").read_text(encoding="utf-8"))["dependencies"]))
+        (cwd / "node_modules").mkdir(exist_ok=True)
+        return subprocess.CompletedProcess(argv, codes[len(asked) - 1], b"")
+
+    monkeypatch.setattr(devserver, "run_tree", run_tree)
+    monkeypatch.setattr(devserver, "port_in_use", lambda _port: False)
+    monkeypatch.setattr(DevServer, "_spawn", lambda _self: None)
+    monkeypatch.setattr(DevServer, "_wait_until_ready", lambda _self: "http://127.0.0.1:5199")
+    return DevServer(StartPlan(argv=["x"], display="x", port=5199, cwd=project, install_argv=["npm", "ci"])), asked
+
+
+def _asks_for(project: Path, *names: str) -> None:
+    (project / "package.json").write_text(json.dumps({"dependencies": dict.fromkeys(names, "1.0.0")}), encoding="utf-8")
+
+
+def test_a_start_installs_when_the_package_files_ask_for_other_packages_than_are_there(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A run that was stopped after a turn had added a package: `node_modules` is there, without it (#370)."""
+    server, asked = _installing_server(tmp_path, monkeypatch, [0, 0])
+    _asks_for(tmp_path, "a")
+    server.start()
+    server.start()
+    assert asked == [["a"]]
+    _asks_for(tmp_path, "a", "b")
+    server.start()
+    server.start()
+    assert asked == [["a"], ["a", "b"]]
+
+
+def test_a_start_installs_again_after_an_install_that_failed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """It left a `node_modules`, so the next start ran the app on half of its packages."""
+    server, asked = _installing_server(tmp_path, monkeypatch, [1, 0])
+    _asks_for(tmp_path, "a")
+    with pytest.raises(DevServerError):
+        server.start()
+    server.start()
+    server.start()
+    assert asked == [["a"], ["a"]]
+
+
+def test_a_start_leaves_packages_somebody_else_installed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    server, asked = _installing_server(tmp_path, monkeypatch, [])
+    _asks_for(tmp_path, "a")
+    (tmp_path / "node_modules").mkdir()
+    server.start()
+    _asks_for(tmp_path, "a", "b")
+    server.start()
+    assert asked == []
+
+
 def test_only_a_failure_that_comes_at_once_is_marked_quick(tmp_path: Path) -> None:
     """What a run tries a second time: a process that ended, a port still held. Not a wait that ran out."""
     ended = plan_start(tmp_path, AppSettings(start=f'"{sys.executable}" -c "raise SystemExit(3)" {{port}}', ready_timeout=20))

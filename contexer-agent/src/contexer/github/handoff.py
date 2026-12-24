@@ -431,8 +431,7 @@ def hand_off(
         note += f"{names} {was} in the project before the run and not in git; all of {it} is in the commit, as you answered. "
     automatic = contract.approval is not None and approved_automatically(contract.approval.by)
     flaky = flaky_checks(outcome)
-    unjudged = fails_on_both(outcome)
-    held = holds_pull_request(outcome.review) or automatic or bool(flaky) or bool(unjudged) or bool(outcome.outside_changes)
+    held = holds_pull_request(outcome.review) or automatic or bool(flaky) or bool(outcome.outside_changes)
     succeeded = outcome.terminal == "succeeded" and not held
     # Why a draft, said as done only once a pull request was opened (#300); until then it is what is left to do.
     why_draft: list[str] = []
@@ -447,11 +446,6 @@ def hand_off(
             why_draft.append(
                 f"{', '.join(flaky)} failed on the first replay and passed on the second (flaky). "
                 "An intermittent bug looks the same. "
-            )
-        if unjudged:  # #370
-            why_draft.append(
-                f"{', '.join(unjudged)} passed before this change and could not be judged: {'it fails' if len(unjudged) == 1 else 'they fail'} "
-                "on the code as it was found too. "
             )
     opened_note = note + "".join(f"Opened as a draft: {why}" for why in why_draft)
     note += "".join(f"Open it as a draft: {why}" for why in why_draft)
@@ -822,13 +816,7 @@ def publish_patch(
     message = _commit_message(outcome, shown)
     commit = _raw_or_fail(plan.root, *who, "commit-tree", "--no-gpg-sign", "-p", "HEAD", "-m", message, tree).decode().strip()
     automatic = shown.approval is not None and approved_automatically(shown.approval.by)
-    drafted = (
-        holds_pull_request(outcome.review)
-        or automatic
-        or bool(flaky_checks(outcome))
-        or bool(fails_on_both(outcome))
-        or bool(outcome.outside_changes)
-    )
+    drafted = holds_pull_request(outcome.review) or automatic or bool(flaky_checks(outcome)) or bool(outcome.outside_changes)
     succeeded = outcome.terminal == "succeeded" and not drafted
     branch = _free_branch(plan, f"contexer/{contract.id}")
     # Pushed by its id: no local branch, no checkout, and no hook of the repository.
@@ -995,12 +983,6 @@ def flaky_checks(outcome: RunOutcome) -> list[str]:
     return found
 
 
-def fails_on_both(outcome: RunOutcome) -> list[str]:
-    """The earlier checks of the final result that passed before the run and fail on both codes: nobody could judge them (#370)."""
-    final = _final(outcome)
-    return list(final.decision.fails_as_found) if final is not None else []
-
-
 # -- the pull request ---------------------------------------------------------------------
 
 
@@ -1079,12 +1061,6 @@ def pull_request_body(
                 f"⚠️ **Opened as a draft: flaky.** {', '.join(f'`{_code(name)}`' for name in flaky)} failed on the "
                 "first replay and passed on the second. A slow page and an intermittent bug look the same; a person "
                 "should look before this is merged.",
-            ]
-        if decision.fails_as_found:  # #370: which, and what is known of it, is said right under the count
-            lines += [
-                "",
-                "⚠️ **Opened as a draft: an earlier check could not be judged.** It fails on the code as it was found too, which "
-                "a migration in this change can cause as well as rows the checks stored. A person should look before this is merged.",
             ]
     elif outcome.terminal == "succeeded":
         # Never "not done yet" for a run that ended as succeeded, and never "proven" without the result that says so.
@@ -1200,9 +1176,9 @@ def _refuted_check_lines(outcome: RunOutcome) -> list[str]:
 
 def _to_judge_lines(decision: GateDecision | None) -> list[str]:
     """The top of the text for a run that leaves an earlier check to a person, with what it saw on both codes; none otherwise (#370)."""
-    if decision is None or not decision.to_judge:
+    if decision is None or not decision.fails_as_found:
         return []
-    count = f"{len(decision.to_judge)} earlier check{'' if len(decision.to_judge) == 1 else 's'}"
+    count = f"{len(decision.fails_as_found)} earlier check{'' if len(decision.fails_as_found) == 1 else 's'}"
     return [
         f"⚠️ **Not done yet: a person has to decide about {count}.** See \"Not judged\" below.",
         "",

@@ -33,11 +33,15 @@ class ContractOutcome(BaseModel):
 # What is known of a check of ``GateDecision.fails_as_found``; every place that names one says it in these words. Not why:
 # a migration that forgets a page fails its check on both codes too, and so does a table a coding turn emptied.
 AS_FOUND = "also {verb} on the code as it was found, with the data as it is now"
-WHOSE_DATA = "That data may be rows the checks stored, or what this change (a migration, say) or a coding turn wrote, changed or removed."
-# What a person is asked to look at, when nothing shows which of them it is.
+WHOSE_DATA = (
+    "That data may be rows the checks stored, rows the change no longer removes, or what the change (a migration, say) or a "
+    "coding turn wrote, changed or removed."
+)
+# What a person is asked to look at, and how a run gets by without that question.
 LOOK_AT = (
-    "Look at what the change does to the data (a migration, a table made again, a row its form stores that this page cannot show), "
-    "at what a coding turn did outside the project, and at the rows there are now."
+    "Look at what the change does to the data (a migration, a table made again, a row its form stores that this page cannot show, "
+    "a delete that no longer deletes), at what a coding turn did outside the project, and at the rows there are now. "
+    "A command that puts the data back before each check ([app] reset in contexer.toml) avoids this question: rows of an earlier check are then never why."
 )
 
 
@@ -46,9 +50,6 @@ class AsFound(BaseModel):
 
     here: str = ""
     there: str = ""
-    # On both codes, two replays one after the other saw more than the check asks for, and more the second time: the replays
-    # store some of what it counts. The only evidence there is that such a failure is not the change's.
-    stored: bool = False
 
 
 class GateDecision(BaseModel):
@@ -185,11 +186,6 @@ class GateDecision(BaseModel):
         return f"not judged since run {run}, whose own change may be why" if run else ""
 
     @property
-    def to_judge(self) -> list[str]:
-        """Those of ``fails_as_found`` nothing shows the reason of: code cannot tell, so a person decides."""
-        return [label for label, seen in self.fails_as_found.items() if not seen.stored]
-
-    @property
     def no_baseline(self) -> list[str]:
         """Those of ``not_judged`` that no replay before the run can judge."""
         return [label for label in self.not_judged if label not in self.fails_as_found]
@@ -213,33 +209,24 @@ class GateDecision(BaseModel):
                 f"{'it' if one else 'they'} passed before this change, and {'it' if one else 'they'} {AS_FOUND.format(verb='fails' if one else 'fail')}{why}. "
                 f"{WHOSE_DATA} {'The check is' if one else 'The checks are'} not counted against the change, and not proven: {', '.join(self.fails_as_found)}."
             )
-            said += [line for line in (self.to_judge_line(), self.stored_line()) if line]
+            said.append(self.to_judge_line())
         return " ".join(said)
 
     def to_judge_line(self) -> str:
-        """What a person has to decide, with what each check saw on both codes and where to look, or ''."""
-        if not self.to_judge:
+        """What a person has to decide, with what each check saw on both codes and where to look, or ''.
+
+        Code cannot tell whose the data is, so a run that proved its goal beside such a check ends for a person (``graph/nodes.py: finalize``).
+        """
+        if not self.fails_as_found:
             return ""
         saw = " ".join(
             f"{label} saw, on the change: {seen.here.rstrip('.')}; on the code as it was found: {seen.there.rstrip('.')}."
             for label, seen in self.fails_as_found.items()
-            if not seen.stored
         )
-        one = len(self.to_judge) == 1
+        one = len(self.fails_as_found) == 1
         return (
             f"{'An earlier check fails' if one else 'Earlier checks fail'} on both codes and nothing shows why: a person has to decide about "
-            f"{', '.join(self.to_judge)}. {saw} {LOOK_AT}"
-        )
-
-    def stored_line(self) -> str:
-        """The evidence that lets a run succeed beside such a check, or ''."""
-        stored = {label: seen for label, seen in self.fails_as_found.items() if seen.stored}
-        if not stored:
-            return ""
-        saw = "; ".join(f"{label}: {seen.there.rstrip('.')}" for label, seen in stored.items())
-        return (
-            "On both codes a replay counted more than the check asks for, and the next one more again, so the replays store some of "
-            f"what is counted: {saw}."
+            f"{', '.join(self.fails_as_found)}. {saw} {LOOK_AT}"
         )
 
 

@@ -386,19 +386,20 @@ too, with the data as it is now. That does not say why. It may be rows the
 checks stored that `[app] reset` does not clear. It may as well be this
 change: a migration that renames or drops what an earlier page reads fails
 that page on the old code too, and it is the likeliest way a real regression
-ends up here. So the attempt that proved the goal is kept, and the run ends
-Needs human with the check, what it saw on both codes and what to look at.
-It succeeds beside such a check only when the check asks for a count and, on
-both codes, one replay saw more than that and the next one more again, which
-shows that the replays store what is counted. A list that says "5 tasks" and
-should name "Milk" is no such case: a row is missing, so a person decides. In
-both cases the pull request is a draft, with the check at the
-top. A run asks once for a check: it stops the app, puts the files as they
+ends up here. So the attempt that proved the goal is kept, and the run always
+ends Needs human, with the check, what it saw on both codes and what to look
+at, and the pull request is a draft with the check at the top. No number
+settles it: a form that now stores two rows for one submit makes a count grow
+on both codes as leftover rows do. To avoid the question, set `[app] reset` to
+a command that puts the data back before each check.
+A run asks once for a check: it stops the app, puts the files as they
 were found into the project, starts the app, replays the check, and puts the
 attempt's files back. If the run is killed in between, `contexer runs show
 RUN` says so and names the `contexer restore` command that puts them back.
-A new `contexer run` does not start until that is settled (exit code 2): it
-would take the old code for your project's own.
+While the files are as that kill left them, a new `contexer run`, and
+`--resume` of an older run, does not start (exit code 2): it would take the
+old code for your project's own. Once you have edited one of the files that
+attempt changed, or put them back, the next run says so and starts.
 An app at `--url` cannot be asked, so there such
 a check counts as broken by the change. The
 commit holds only the files the run changed
@@ -764,7 +765,10 @@ this). Start the run again after such a change.
 
 When `package.json` or a lockfile changed, everything is stopped, the
 dependencies are installed, and then the services and the app start. An
-install that failed is made again by the next attempt.
+install that failed is made again by the next attempt. The same holds between
+runs: when `package.json` or a lockfile asks for other packages than
+Contexer's last install did, the next start installs, unless you ran npm, pnpm
+or yarn since.
 
 The `[[app.services]]` are restarted with it. Data that a service holds only
 in memory is lost each time, so put it back in `[app] reset`, or have the

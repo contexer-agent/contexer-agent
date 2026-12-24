@@ -472,7 +472,7 @@ def show(
         for line in _not_found_lines(folder, attempts):
             console.print(f"  [dim]{escape(line)}[/]")
         if left:  # its files are not in the project (#370)
-            term.note(console, "warn", escape(left if data else f"If it is not running: {left}"))
+            term.note(console, "warn", escape(f"If it is not running: {left}"))  # a run that went on after a stop has a run.json too
         if resumes:
             term.note(console, "info", escape(resumes if data else f"If it is not running: {resumes}"))
         if attempts:

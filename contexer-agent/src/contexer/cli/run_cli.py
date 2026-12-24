@@ -111,7 +111,7 @@ from contexer.github.issues import issue_goal as shown_issue_goal
 from contexer.github.status import summarize_stop
 from contexer.graph import GraphController, ResumeError
 from contexer.graph.context import RunEvent
-from contexer.graph.resume_point import FilesNotPutBack
+from contexer.graph.resume_point import FilesNotPutBack, left_asking, settle_left_asking
 from contexer.llm import discovery
 from contexer.riskscan import scan_project
 from contexer.verification.runner import CheckRunner
@@ -284,6 +284,9 @@ def run(
         config = load_project_config(project)
     except ProjectConfigError as exc:
         refuse(str(exc), "correct contexer.toml, then run again.")
+    left = _left_by_a_kill(project, resume or "")  # before a draft is paid for; the run asks once more when it starts
+    if left:
+        refuse(left, "run one of these commands first.")
     store = ContractStore(project)
     chosen_agent, chosen_model = choose_agent(config.agent, agent_name, model)
     try:
@@ -528,6 +531,24 @@ def _take_lock(console: Console, activity: Any, agent: CodingAgentAdapter, proje
         why, _, wait = str(exc).partition(". ")  # the lock's message says who holds it, then what to do
         _fail(console, "Not started", why, wait or "run again when that run has ended.", code=2)
     return stack
+
+
+def _left_by_a_kill(project: Path, resumed: str) -> str:
+    """Why nothing may start while a killed run's files are not back (#370), or ''. Changes nothing.
+
+    Asked under the run lock: a run that is working has the same marker for the seconds it asks the code as it was found,
+    and that one is refused as a run that is working (``_take_lock``).
+    """
+    if left_asking(project, resumed) is None:
+        return ""
+    try:
+        with run_lock(project):
+            settle_left_asking(project, resumed, look_only=True)
+    except FilesNotPutBack as exc:
+        return str(exc)
+    except (RunLocked, SnapshotError):  # said when the run takes the lock and its first snapshot
+        return ""
+    return ""
 
 
 def _snapshot_failed(console: Console, activity: Any, exc: Exception) -> NoReturn:

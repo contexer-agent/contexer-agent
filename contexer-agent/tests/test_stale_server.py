@@ -116,8 +116,6 @@ class _HttpRunner(CheckRunner):
                 result = self._ask(url, cid)
                 if first is not None and result.passed:
                     result.flaky, result.first_failure = True, first.summary()
-                elif first is not None:
-                    result.numbers = result.numbers_since(first)
                 first = result
                 if result.passed or result.limited or last:
                     break

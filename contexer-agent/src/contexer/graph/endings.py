@@ -18,7 +18,7 @@ from contexer.crew.transcript import Masker
 from contexer.crew.triage import TriageDecision
 from contexer.evidence.rundir import write_whole
 from contexer.evidence.test_report import AgentUsage
-from contexer.graph.context import STOPPED_FILE, RunContext
+from contexer.graph.context import ASKING_FILE, STOPPED_FILE, RunContext
 from contexer.graph.facts import _attempts, _crew_cost, left_by_a_stop, left_unjudged
 from contexer.graph.state import LoopState
 from contexer.llm.chat import clean_error
@@ -130,6 +130,7 @@ def _cut_short(ctx: RunContext, terminal: Any, reason: Callable[[str, str], str]
     if ctx.shadow.changed_paths(target, unfinished):
         ctx.shadow.restore(target)
         kept = f" The unfinished work is kept: `contexer restore {ctx.run.run_id} --stopped` brings it back."
+    (ctx.run.path / ASKING_FILE).unlink(missing_ok=True)  # what the project holds now is what the outcome says it does
     outcome = _outcome(ctx, state, scored)
     outcome.terminal = terminal
     outcome.reason = reason(put_back, kept)

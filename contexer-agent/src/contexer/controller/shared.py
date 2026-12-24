@@ -30,8 +30,6 @@ from contexer.intent.store import INTENT_DIR
 from contexer.skills.store import SKILLS_DIR
 from contexer.verification.routes import RouteRefused, fixture_file, fixture_paths
 
-DEPENDENCY_FILES = {"package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb"}
-
 
 def write_run_evidence(project: Path, outcome: RunOutcome, run: RunDir) -> None:
     """``run.json`` (the whole outcome) and a report for the state the run left behind."""

@@ -602,7 +602,6 @@ class CheckRunner:
                 first.second_replay_stopped = last.stopped_how()
                 first.duration_seconds = last.duration_seconds
                 return first, storage_state, last
-            first.numbers = last.numbers = last.numbers_since(first)
             mine = {name for name in (last.screenshot, last.trace) if name}
             if last.passed:
                 last.flaky = True

@@ -134,7 +134,7 @@ def _caveats(state: LoopState, attempts: list[Attempt], best: int | None, turn_t
     * a check that counts as passed in the attempt that stands but failed once on the same files (flaky, REL-20);
     * a check that passed in the attempt that stands with a request answered from a fixture (``[checks.routes]``, #265);
     * a check whose failure went away in an earlier attempt on data other checks had left, which nobody puts back (#353);
-    * a check that passes in the attempt that stands, and failed in an earlier one and on the code as it was found too
+    * a check that passes in the attempt that stands, and failed in another one and on the code as it was found too
       (#370): the data has changed since, and nobody saw by whom.
     """
     handed = {best, state.get("review_passed")}
@@ -154,7 +154,7 @@ def _caveats(state: LoopState, attempts: list[Attempt], best: int | None, turn_t
         )
     if passes := sorted(failed_there & _passed_in(attempts, best)):
         said.append(
-            f"{', '.join(passes)} failed in an earlier attempt, and also on the code as it was found, with the data as it was then, "
+            f"{', '.join(passes)} failed in another attempt, and also on the code as it was found, with the data as it was then, "
             f"so {'its pass' if len(passes) == 1 else 'their passes'} may rest on data that has changed since."
         )
     return said + _flaky_caveats(attempts, best) + _stubbed_caveats(attempts, best)
@@ -378,6 +378,30 @@ def _any_number(text: str) -> str:
     return _NUMBER.sub(lambda m: f"{re.sub(r'[0-9]+', '#', m[1])} {m[2]}" if m[1] else "#", text)
 
 
+# How a `count` begins (checks.py: Expectation.describe): how many elements there may be. And what one that failed says it
+# counted (runner.py: _probe, _count_within): "3 matching", with or without the names of the elements after it, or
+# "item 2 of 3 has 5 (...)" for each item it failed in.
+_COUNT = re.compile(r"(?:exactly (?P<just>\d+)|at least (?P<least>\d+)|at most (?P<most>\d+)|between (?P<low>\d+) and (?P<high>\d+)) × ")
+_COUNTED = re.compile(r"(\d+) matching\b")
+_COUNTED_IN_ITEM = re.compile(r"(?:^|; )item \d+ of \d+ has (\d+)\b")
+
+
+def _too_few_or_many(expects: str, saw: str) -> str:
+    """``saw``, or for a ``count`` that failed only whether there were too few or too many elements.
+
+    How many there are and what they are called is the data's: one more row is another number and another name, and the
+    same failure. Too few is not too many: a button the change took away is no row the checks stored.
+    """
+    asked = _COUNT.match(expects)
+    if asked is None:
+        return saw
+    counted = [whole[1]] if (whole := _COUNTED.match(saw)) else _COUNTED_IN_ITEM.findall(saw)
+    least, most = asked["just"] or asked["least"] or asked["low"], asked["just"] or asked["most"] or asked["high"]
+    few = least is not None and any(int(n) < int(least) for n in counted)
+    many = most is not None and any(int(n) > int(most) for n in counted)
+    return " and ".join(word for word, so in (("too few", few), ("too many", many)) if so) or saw
+
+
 def failure_words(r: CriterionResult) -> str:
     """What a failure is about, to know the same one again on other files or later (:func:`same_failure`): the step, what
     the expectations that did not hold saw, the closest elements the page has, its first exception, and the requests the
@@ -388,14 +412,17 @@ def failure_words(r: CriterionResult) -> str:
     if seen is None:
         return r.verdict
     step, missed, error = seen.failed_on()
+    saw = [(expects, _too_few_or_many(expects, actual)) for expects, actual in missed]
     trouble = sorted({_any_number(without_seconds(line)) for line in seen.server_trouble})  # its path may name a row
-    return json.dumps([step, missed, seen.near, error.split("\n")[0], trouble], ensure_ascii=False)
+    return json.dumps([step, saw, seen.near, error.split("\n")[0], trouble], ensure_ascii=False)
 
 
 def same_failure(then: str, now: str) -> bool:
     """Whether two failures of one check, as :func:`failure_words` says them, are one: ``now`` was seen after ``then``.
 
-    In the same words, a number may have become more in between and none less: rows the checks store only become more.
+    In the same words, a number may have become more in between and none less: rows the checks store only become more. So
+    a change that shows too few of them ("0 rows", and "13 rows" on the code as it was found) is taken for the same
+    failure too. That excuses nothing: such a check goes to a person (``nodes.py: finalize``).
     """
     return then == now or (_any_number(then) == _any_number(now) and _only_more(then, now))
 
@@ -424,26 +451,19 @@ def _fails_as_found(state: LoopState, result: RunResult) -> dict[str, AsFound]:
     later attempt is compared with what it showed then. An attempt that broke the check in its own way is charged for
     that; the next, which repaired it, is not charged for the rows that are left. One that passed there is never
     set aside afterwards, whatever the data has become: a coding turn may have written or deleted it to get out.
-
-    ``stored`` needs the evidence on both codes (``CheckResult.numbers``). On the code as it was found alone it may come late:
-    a table the change made again without its rows shows too few at first, and too many once the replays have filled it.
     """
 
     def known(r: CriterionResult, seen: Mapping[str, Any]) -> bool:
         now, failure, there = failure_words(r), seen["failure"], seen.get("there", "")
         if seen["came"] == FAILS_THERE:
             return same_failure(failure, now) or same_failure(there, now)
-        # The same words with a number that was another there: the number is the change's doing, and a larger one is no excuse.
-        return bool(there) and _any_number(failure) != _any_number(there) and same_failure(there, now)
+        # Only as that code failed it, and no longer as the change did: "99 rows" where that code showed 3 is the change's doing.
+        return bool(there) and same_failure(there, now) and not same_failure(failure, now)
 
     asked = state.get("asked_as_found") or {}
     rows = {f"{o.contract.id}/{r.criterion_id}": r for o in result.contracts for r in (o.verification.criteria_results if o.verification else [])}
     return {
-        label: AsFound(
-            here=what_it_saw(r),
-            there=seen.get("saw", ""),
-            stored=bool(seen.get("stored")) and r.check_result is not None and r.check_result.numbers == "more",
-        )
+        label: AsFound(here=what_it_saw(r), there=seen.get("saw", ""))
         for label, seen in asked.items()
         if seen["came"] in (FAILS_THERE, FAILS_OTHERWISE)
         and (r := rows.get(label)) is not None
@@ -466,13 +486,17 @@ def left_unjudged(state: LoopState, run: str, result: RunResult | None) -> dict[
     """What ``run`` leaves for the next one to say: each check nobody could judge -> the run that could not (#370).
 
     Its own, and the ones of an earlier run that still fail. One of those that passes now has '' for a run: it is settled,
-    and should it fail once more, it is not since then.
+    and should it fail once more, it is not since then. One that a review's repair was undone for passed in the attempt
+    that stands before that repair, and fails since: it is named.
     """
     held = state.get("not_judged_since") or {}
     if result is None:
         return dict(held)
-    passed = _passed(result)
-    return {**{label: "" if label in passed else since for label, since in held.items()}, **dict.fromkeys(result.decision.fails_as_found, run)}
+    passed, stands = _passed(result), state.get("accepted")
+    asked = state.get("asked_as_found") or {}
+    undone = [label for label, seen in asked.items() if stands is not None and seen["n"] > stands and seen["came"] == FAILS_THERE]
+    left = {label: "" if label in passed else since for label, since in held.items()}
+    return {**left, **dict.fromkeys([*result.decision.fails_as_found, *undone], run)}
 
 
 def _regressions(state: LoopState, result: RunResult) -> dict[str, int]:

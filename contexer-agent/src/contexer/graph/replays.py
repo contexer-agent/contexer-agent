@@ -249,9 +249,6 @@ def _later_failure(was: CriterionResult, now: CriterionResult) -> CriterionResul
     before, after = was.check_result, now.check_result
     if before is None or after is None:
         return now
-    # On one code and the same files: a count that grew here too is seen, and one change of another kind is enough to doubt it.
-    moved = {before.numbers, after.numbers, after.numbers_since(before)}
-    before.numbers = after.numbers = "other" if "other" in moved else "more" if "more" in moved else ""
     if before.reached()[:3] > after.reached()[:3]:
         before.beside(after)
         was.evidence = before.summary()

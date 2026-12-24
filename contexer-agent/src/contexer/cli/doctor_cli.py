@@ -170,6 +170,7 @@ def environment_findings() -> list[Finding]:
 
 def project_findings(project: Path) -> list[Finding]:
     from contexer.appserver.detect import StartPlanError, plan_start
+    from contexer.appserver.installed import install_due
     from contexer.config.project import ProjectConfigError, load_project_config, load_project_env
     from contexer.contract import ContractError, ContractStore
     from contexer.workflow.inspector import RepositoryInspector
@@ -192,7 +193,7 @@ def project_findings(project: Path) -> list[Finding]:
         try:
             plan = plan_start(project, settings.app)
             install = ""
-            if plan.install_argv and not (project / "node_modules").is_dir():
+            if plan.install_argv and install_due(project):
                 install = f" (after `{' '.join([Path(plan.install_argv[0]).stem, *plan.install_argv[1:]])}`)"
             findings.append(Finding("App", "ok", f"{project.name}: starts with `{plan.display}`{install}"))
             if plan.port_hint and re.search(r"(?<![\w.-])\d{4,5}(?![\w.])", settings.app.start or ""):

@@ -38,14 +38,9 @@ be asked stays a regression.
 
 That it fails on both codes does not say why: a migration in the change that
 forgets a page does that, and so do rows the checks stored. Code cannot tell
-them apart, so a person decides. The attempt that proved the goal is kept, the
-run ends Needs human, and the pull request is a draft with the check at the
-top. The one exception is evidence that ran: the check asks for a count, and
-on both codes one replay saw more than that and the next one more again, so
-the replays store what is counted. Then the run succeeds, and the pull
-request is a draft too. A number that grows where the check asks for something
-else is no evidence: "5 tasks" in a list that should name "Milk" is a missing
-row, and "succeeded" on an app that lost data is worse than one more question.
+them apart, so a person decides, always. The attempt that proved the goal is
+kept, the run ends Needs human, and the pull request is a draft with the check
+at the top.
 
 ## Alternatives considered
 
@@ -53,6 +48,12 @@ row, and "succeeded" on an app that lost data is worse than one more question.
   the agent responsible for a state it did not create.
 - **Open the pull request as a draft when a check is stale.** Not chosen,
   and cheap to add: the body already has its own heading for them.
+- **Let the run succeed when a count is seen to grow on both codes** (#370),
+  since the replays then store what is counted. Built three times, each time
+  narrower, and rejected: a form that now stores two rows for one submit gives
+  3 and 5 on the change and 6 and 7 on the code as it was found. "Succeeded"
+  on a wrong app is worse than one more question, and the run of #370 never
+  needed it.
 
 ## Consequences
 
@@ -63,8 +64,9 @@ row, and "succeeded" on an app that lost data is worse than one more question.
   results has to as well.
 - A check the change broke that fails in the same way on the code as it was
   found is named as not judged and not repaired. A migration is the likeliest
-  way. The run ends Needs human beside it, or succeeds when the check's own
-  count is seen to grow on that code.
+  way. The run ends Needs human beside it.
+- Rows that Contexer's own checks left end a run Needs human too, though
+  nothing is wrong with the app. A project avoids that with `[app] reset`.
 - The next run finds such a check failing before its first turn. It is stale
   there, and named as not judged since the run that could not judge it, for
   as long as that run's folder is there.

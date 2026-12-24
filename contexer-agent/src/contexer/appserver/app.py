@@ -63,13 +63,16 @@ class RunningApp:
     def stop(self) -> None:
         """End all that Contexer started, the app before its services; the next use starts it again (``files_changed``).
 
-        For files that are about to be replaced: on Windows one that a running process holds open cannot be.
+        For files that are about to be replaced: on Windows one that a running process holds open cannot be. Raises when
+        the app's process does not end (``subprocess.TimeoutExpired``); its services are stopped even then.
         """
         self.files_changed = True
-        if self.server is not None:
-            self.server.stop()
-        if self.services is not None:
-            self.services.stop()
+        try:
+            if self.server is not None:
+                self.server.stop()
+        finally:
+            if self.services is not None:
+                self.services.stop()
 
     def restart(self) -> str:
         """Start again all that Contexer started, the services before the app, after an install when one is due.

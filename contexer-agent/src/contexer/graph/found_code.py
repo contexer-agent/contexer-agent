@@ -11,27 +11,29 @@ So such a check is replayed once on the code as it was found, on the data as it 
   compared with what was seen then (``facts.py: _fails_as_found``).
 * Only a check that fails there in the same way (``facts.py: same_failure``) is taken off the change's account. It is
   then not judged: named, never proven, and nobody is asked to repair it. One that passes there, that fails there for
-  another reason or with other numbers, whose server failed there, or that could not be asked stays a regression.
-* That it fails on both codes does not say why. A migration that forgets a page does that, and so does a table a coding
-  turn emptied. So the attempt is kept, and a person decides (``nodes.py: finalize``), unless the check asks for a count and
-  on both codes saw too many, and then more: then the replays store what is counted (``checks.py: numbers_since``).
+  another reason, whose server failed there, or that could not be asked stays a regression.
+* That it fails on both codes does not say why. Rows the checks stored do that, and so do a migration that forgets a
+  page, a delete that no longer deletes, and a table a coding turn emptied. No number tells them apart: a form that stores
+  two rows for one submit makes a count grow on both codes too. So the attempt is kept, and a person decides, always
+  (``nodes.py: finalize``).
 * The project holds the code as it was found only while it is asked. The attempt's files are a snapshot before that, and
   are put back whatever happens in between, Ctrl+C too. After a kill they are in the attempt's own snapshot, and a file in
   the run's folder says so (``context.py: ASKING_FILE``): ``runs show`` names the command that puts them back, a resume
-  does it, and a new run does not start before one of them was used (``engine.py: _files_are_its_own``).
+  does it, and no other run starts while the files are as that kill left them (``resume_point.py: settle_left_asking``).
 """
 
 from __future__ import annotations
 
 import json
+import subprocess
 from collections.abc import Callable, Collection
 from pathlib import Path
 from typing import Any
 
 from contexer.appserver import RunningApp
+from contexer.appserver.installed import DEPENDENCY_FILES
 from contexer.checkpoint import SnapshotError
 from contexer.checkpoint.outside import is_database
-from contexer.controller.shared import DEPENDENCY_FILES
 from contexer.evidence.rundir import write_whole
 from contexer.gate.models import WHOSE_DATA, RunResult
 from contexer.gate.session import VerificationSession
@@ -172,16 +174,20 @@ async def _on_the_found_code(
         except Exception as exc:  # the next start tries again and reports the failure
             ctx.event("app", f"The app did not restart on the files of attempt {n}: {exc}")
     if rows:
-        await _reset_on_these_files(ctx)
+        await _reset_on_these_files(ctx, n)
     return rows, problem or ("" if rows else "nothing could be replayed on it")
 
 
 def _put_in(ctx: RunContext, app: RunningApp, found: str) -> str:
     """Put the files of ``found`` into the project; why that did not work, or ''.
 
-    The app and its services are stopped first: on Windows a file that one of them holds open cannot be replaced.
+    The app and its services are stopped first: on Windows a file that one of them holds open cannot be replaced. An app
+    that does not end keeps the attempt's files, and the check stays a regression.
     """
-    app.stop()
+    try:
+        app.stop()
+    except (OSError, subprocess.SubprocessError):  # a TimeoutExpired quotes the whole command
+        return "the app did not end when it was stopped"
     try:
         ctx.shadow.restore(found)
     except SnapshotError as exc:
@@ -192,10 +198,13 @@ def _put_in(ctx: RunContext, app: RunningApp, found: str) -> str:
 def _put_back(ctx: RunContext, app: RunningApp, n: int, held: str) -> None:
     """Put the files of ``held`` back, and take away the file that says they are not there.
 
-    When it fails the run ends on it, and that file stays: the project holds code nobody left there on purpose.
+    An app that does not end is no reason not to try. When the files cannot be put back the run ends on it, and that file
+    stays: the project holds code nobody left there on purpose.
     """
     try:
         app.stop()
+    except (OSError, subprocess.SubprocessError):
+        ctx.event("app", f"The app did not end when it was stopped. The files of attempt {n} are put back all the same.")
     finally:
         try:
             ctx.shadow.restore(held)
@@ -211,16 +220,27 @@ def _first_line(exc: Exception) -> str:
     return str(exc).splitlines()[0].rstrip(".") if str(exc) else type(exc).__name__
 
 
-async def _reset_on_these_files(ctx: RunContext) -> None:
+async def _reset_on_these_files(ctx: RunContext, n: int) -> None:
     """Run ``[app] reset`` once more, with the attempt's files back in the project.
 
     A reset may build the tables and not only empty them. The code as it was found ran it last, so a person who opens the
     app next would have the old tables under the new code. One that asks the running app (``{url}``, ``{port}``) builds
-    none, and that app does not run then.
+    none, and that app does not run then. The services were stopped with it, and the reset may need one (a database), so
+    they are started first; the next start of the app starts them again with it.
     """
     session = VerificationSession(ctx.project, ctx.run, config=ctx.config())
     if ctx.app is None or not session.reset or "{url}" in session.reset or "{port}" in session.reset:
         return
+    if ctx.app.services is not None:
+        try:
+            ctx.app.services.ensure_running()
+        except Exception as exc:  # ServiceError names the service
+            ctx.event(
+                "app",
+                f"The [app] reset was not run again on the files of attempt {n}, because what it may need did not start: {_first_line(exc)}. The "
+                "code as it was found ran it last, so the data may have the shape that code gives it.",
+            )
+            return
     reset = session.reset_before_each(ctx.app)
     problem = await reset() if reset is not None else None
     if problem is not None:
@@ -239,17 +259,14 @@ def _answer(was: CriterionResult, there: CriterionResult | None) -> str:
         return _PASSES
     if there.check_result.server_failed():
         return _SERVER_FAILED
-    before, after = failure_words(was), failure_words(there)
-    # Another number is another failure ("0 rows" each time here, "13 rows" there), unless it moves on one code too.
-    moves = was.check_result is not None and bool(was.check_result.numbers)
-    return FAILS_THERE if before == after or (moves and same_failure(before, after)) else FAILS_OTHERWISE
+    return FAILS_THERE if same_failure(failure_words(was), failure_words(there)) else FAILS_OTHERWISE
 
 
 def _kept(n: int, how: str, was: CriterionResult, there: CriterionResult | None) -> dict[str, Any]:
     """What the state keeps of one check that was asked about (``state.py: asked_as_found``)."""
     kept: dict[str, Any] = {"n": n, "came": how, "failure": failure_words(was)}
     if how in (FAILS_THERE, FAILS_OTHERWISE) and there is not None and there.check_result is not None:
-        kept.update(there=failure_words(there), saw=what_it_saw(there), stored=there.check_result.numbers == "more")
+        kept.update(there=failure_words(there), saw=what_it_saw(there))
     return kept
 
 
@@ -272,11 +289,9 @@ def _say(
         counts = f"so {it} {_verb(labels, 'counts', 'count')} as broken by the change"
         fails = _verb(labels, "fails", "fail")
         if how == FAILS_THERE:
-            open_still = [label for label in labels if not kept[label]["stored"]]
-            who = f" Nothing shows which it is for {', '.join(open_still)}: if the goal is proven, a person decides." if open_still else ""
             said = (
                 f"{named} passed before this change and {fails} now, and {it} also {fails} on the code as it was found, {data}. {WHOSE_DATA} "
-                f"Not judged, and nobody is asked to repair {them}.{who}"
+                f"Not judged, and nobody is asked to repair {them}. Nothing shows which it is: if the goal is proven, a person decides."
             )
         elif how == _PASSES:
             said = f"{named} {_verb(labels, 'passes', 'pass')} on the code as it was found, {data}: the change broke {them}."

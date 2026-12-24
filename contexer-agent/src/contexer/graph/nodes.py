@@ -30,6 +30,7 @@ from langgraph.types import interrupt
 
 from contexer.agents.base import AgentTurn
 from contexer.appserver import AppStartError, RunningApp, ServiceStartError, open_app
+from contexer.appserver.installed import DEPENDENCY_FILES
 from contexer.appserver.reset import starting_data
 from contexer.checkpoint.outside import changed as changed_outside
 from contexer.checkpoint.outside import fingerprint, outside_line
@@ -55,7 +56,6 @@ from contexer.controller.prompts import (
     with_brief,
 )
 from contexer.controller.shared import (
-    DEPENDENCY_FILES,
     check_count,
     kept_over,
     score,
@@ -850,18 +850,22 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         if replayed or asked:
             updates["phases"] = with_phase(state.get("phases") or {}, "test", time.monotonic() - replay_began)
 
-        if result.decision.outcome == "pass":
+        snapshots = state.get("snapshots", {})
+        accepted = state.get("review_passed")
+        asked_on = ctx.result(accepted) if accepted is not None and str(accepted) in snapshots else None
+        # What the repair of a review leaves to a person, and the attempt it was asked on did not (#370).
+        to_judge = sorted(set(result.decision.fails_as_found) - set(asked_on.decision.fails_as_found)) if asked_on is not None else []
+        if result.decision.outcome == "pass" and not to_judge:
             updates.update(attempts=_dump(attempts), best=n, terminal="succeeded", reason="Every check proven in the browser.")
             return updates
 
-        snapshots = state.get("snapshots", {})
-        accepted = state.get("review_passed")
         if accepted is not None and str(accepted) in snapshots:
-            # This attempt was the repair a review asked for, on work that had already passed. It broke a
-            # check, so it is undone: a review can ask for more, it cannot take a pass away.
+            # This attempt was the repair a review asked for, on work that had already passed. It broke a check, or one
+            # fails since that nobody can judge, so it is undone: a review can ask for more, it cannot take a pass away.
             _go_back(ctx, snapshots[str(accepted)])
             attempt.reverted_to = accepted
-            attempt.note = f"The repair the review asked for broke a check; went back to attempt {accepted}, which passed."
+            broke = f"left {', '.join(to_judge)} failing, on the code as it was found too" if to_judge and result.decision.outcome == "pass" else "broke a check"
+            attempt.note = f"The repair the review asked for {broke}; went back to attempt {accepted}, which passed."
             ctx.event("revert", attempt.note)
             _restart_if_dependencies_changed(ctx, snapshots[str(n)], snapshots[str(accepted)])
             updates.update(
@@ -1360,10 +1364,10 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         # from the review's note (crew/review_check.py). Something ran and was refuted, so the run does not end
         # as succeeded; nobody approved that check, so it ends for a person to judge, with the check in the reason.
         refuted = refuted_line([ReviewNote.model_validate(note) for note in state.get("review", [])])
-        # An earlier check fails on the code as it was found too, and nothing shows that the replays wrote what it fails on: a
-        # migration of this change does the same. The attempt that proved the goal is kept, and a person decides. The reason
+        # An earlier check fails on the code as it was found too. Rows the checks stored do that, and so does a migration of
+        # this change: code cannot tell them apart. The attempt that proved the goal is kept, and a person decides. The reason
         # says already which check it is, what it saw on both codes and where to look (`not_judged_line`, #370).
-        undecided = left if left is not None and left.decision.to_judge and terminal == "succeeded" else None
+        undecided = left if left is not None and left.decision.fails_as_found and terminal == "succeeded" else None
         if refuted and terminal == "succeeded":
             terminal, reason = "needs_human", f"{reason} {refuted}".strip()
         if undecided is not None:

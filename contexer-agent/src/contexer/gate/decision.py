@@ -27,8 +27,8 @@ The rules are deliberately fail-safe:
   neither charged to the change nor proven. One that passes ran, and counts;
 * so is a check named in ``as_found`` that fails: a run replayed it on the code as it was found, on the data as
   it is now, and it failed there in the same way (#370). Not judged either, with a reason of its own. The outcome is
-  the attempt's, which such a check does not take away; whether the run succeeds beside it is the run's to say
-  (``GateDecision.to_judge``);
+  the attempt's, which such a check does not take away; the run that ends on it ends for a person
+  (``graph/nodes.py: finalize``);
 * a check that failed once and then passed on the same code (flaky) counts as
   verified and changes no outcome or exit code, but it is listed and given a
   caveat (never a reason: what reads the reasons takes them for what to fix): a

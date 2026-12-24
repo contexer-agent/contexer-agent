@@ -153,6 +153,7 @@ there only because `langchain-anthropic` needs it.
     skills/<name>.md                what Contexer learned about operating the app (advice)
     runs/<run-id>/                  evidence for one verify or run (§13)
     shadow.git/                     private snapshot repository (§10)
+    installed.json                  what Contexer's last install was for (§ dev server)
 ```
 
 ### Contract (`contract/models.py`)
@@ -704,9 +705,20 @@ always stopped on exit.
 
 ### Dev server (`appserver/devserver.py`)
 
-- Installs when `node_modules` is missing (or on request; 900 s limit), then
+- Installs when an install is due (or on request; 900 s limit), then
   spawns the start command as a process tree (§procutil) with `FORCE_COLOR=0`
   and `CI=1`.
+- An install is due (`appserver/installed.py: install_due`) when
+  `node_modules` is missing, when Contexer's last one failed or was cut off,
+  and when a package file in the project's root asks for something else than
+  it did at the last one. That is noted in `.contexer/installed.json` before
+  and after each install: a digest of each lock file and of the parts of
+  `package.json` that name packages, and the times of what npm, pnpm and yarn
+  write into `node_modules`. When one of those records has changed since,
+  somebody else installed, and the note says nothing. Without a note only a
+  missing `node_modules` counts. A run that ended between a change of the
+  packages and the install, or on the code as it was found, is why: the next
+  start ran the new files with the old packages.
 - The install, the server and the reset command get `procutil.child_env`:
   the person's environment without a hosting agent session's variables,
   without repository tokens, without `LANGFUSE_*`, and without the keys and
@@ -996,25 +1008,42 @@ the attempt (`ask_the_found_code`):
   back in a `finally`, so also on an error and on Ctrl+C. The next replay
   starts the app, as after any change of files; an install, and an
   `[app] reset` that does not ask the running app, are run again on the
-  attempt's files at once. When the files of `<run>/0` cannot be put in, the
-  code could not be asked. When the attempt's cannot be put back, the run
+  attempt's files at once (the reset after the services were started again,
+  as it may need one; when one does not start, the run says that the reset was
+  not run). When the app does not end, or the files of `<run>/0` cannot be put
+  in, the code could not be asked. An app that does not end afterwards does not
+  keep the attempt's files from being put back. When they cannot be, the run
   ends on that and names `contexer restore RUN --attempt N`.
 - **A kill in between** leaves the project on the code as it was found, and
   `asking.json` in the run's folder, which is written before the files are
   changed and removed when they are back. `runs show` reads it and names the
   command (`resume_point.py: asking_line`), and a resume puts the files back
-  and says so. A new run does not start while the newest one has that file
-  (`engine.py: _files_are_its_own`), whoever starts it: its first snapshot
-  would be the old code, and what the attempt made would be in no diff and in
-  no file. The message names the ways out: put the files back, resume that
-  run, or `contexer restore RUN --attempt 0` to go on without its work.
+  and says so. No other run starts, and no older one is resumed, while the
+  files are as that kill left them (`resume_point.py: settle_left_asking`): its
+  first snapshot would be the old code, and what the attempt made would be in
+  no diff and in no file. The message names the ways out: put the files back,
+  resume that run, or `contexer restore RUN --attempt 0` to go on without its
+  work. "As the kill left them" is read from the files the attempt changed,
+  each as in `<run>/0`, or some as in `<run>/asked` when the kill came while
+  they were being replaced. What the app wrote while the checks ran is not
+  asked: it writes that on either code. When one of those files is neither, or
+  all are the attempt's, somebody went on from there: the run removes
+  `asking.json`, says so in one line and starts. `contexer run` asks this once
+  before it drafts, under the run lock, because a run that is working has the
+  same file for the seconds it asks (`run_cli.py: _left_by_a_kill`). The file
+  of a run whose `run.json` holds an end of its own is ignored; "cancelled" and
+  "internal_error" are none, as a run that was resumed after them and killed
+  still has that `run.json`.
 - **The answer**: only a check that fails there in the same way is not
   judged. The same way is the same step, failed expectations with what they
   saw, closest elements, first exception and failed requests
-  (`facts.py: same_failure`). Other numbers make another failure, "0 rows"
-  and "13 rows" too, unless they also changed between the attempt's own
-  replays of the check (`CheckResult.numbers`); then none may have become
-  less. The status of a request always counts. One that passes there stays a
+  (`facts.py: same_failure`). Of a `count` that failed only "too few" or "too
+  many" is compared (`facts.py: _too_few_or_many`): one more row is another
+  number and another name, and the same failure, while a button the change took
+  away is not the row the checks stored. In any other text a number may be
+  larger there, where the check is asked later, and none may be smaller. So "0
+  rows" here and "13 rows" there are one failure, and a person reads both. The
+  status of a request always counts. One that passes there stays a
   regression for the rest of the run, whatever the data becomes, and the
   repair prompt says that the data is not why (not when files the app wrote
   in the project went back with the code: then that is not known). So does
@@ -1030,35 +1059,20 @@ the attempt (`ask_the_found_code`):
 **What the run makes of it.** That a check fails on both codes does not say
 why. A migration that renames a column and forgets a page does that, and so
 do a table made again without its rows, a row the new form stores that the
-old page cannot show, and rows a coding turn deleted. So the gate leaves the
-check out (`GateDecision.fails_as_found`), the attempt that proved the goal
-is kept, and `finalize` ends the run as `needs_human`, with the check, what
-it saw on both codes and what to look at (`GateDecision.to_judge_line`).
-There is one exception, and it is something that ran: every expectation that
-failed asks for a count, saw a larger one than it asks for, and a larger one
-again in the next replay, with nothing else changed. That is
-`CheckResult.numbers == "more"`, and it is needed on both codes. Then the
-replays store what is counted, and the run succeeds beside the check. The rule
-is read from the words of the expectation (`checks.py: _asked_and_seen`):
+old page cannot show, a delete that no longer deletes, and rows a coding turn
+deleted. So the gate leaves the check out (`GateDecision.fails_as_found`), the
+attempt that proved the goal is kept, and `finalize` always ends the run as
+`needs_human`, with the check, what it saw on both codes, what to look at and
+how to avoid the question (`GateDecision.to_judge_line`). The pull request is a
+draft with the check at the top. A count that grows from replay to replay on
+both codes looks like proof that the replays store what is counted. It is not:
+a form that now stores two rows for one submit gives 3 and 5 on the change and
+6 and 7 on the code as it was found.
 
-- A count of elements ("exactly 1", "at most 2"), or a text with a count in
-  it, as `equals`, `contains` or the name of an element that should be
-  visible. What was seen must say the same but for the count: "9 tasks" for
-  "1 task". A time, a date and a number in a name are not counts.
-- A number that grows where something else is asked for is no evidence. Where
-  a migration lost the row "Milk", "Tasks (5)" stands beside it or in the list
-  that should name it, and grows with each row a replay stores.
-- Nor is one that is too small. A table made again without its rows shows
-  fewer than were asked for until the replays have filled it, which is why the
-  change's own replays have to show too many as well. They are not enough
-  alone: the change may be what stores the rows.
-
-The run of #370 ends as `needs_human` by this: one of its two checks looks for
-"2 symptoms logged in the last 7 days." and the page shows no such count. The
-attempt that proved its goal is kept.
-
-Either way the pull request is a draft with the check at the top
-(`handoff.py: fails_on_both`).
+One such run ends on another attempt. When the repair a review asked for leaves
+an earlier check failing on both codes, and the attempt it was asked on did
+not, the repair is undone as one that broke a check is (`score`): the run
+succeeds on the attempt that passed, with a caveat that names the check.
 
 **The next run** finds the check failing before its first turn, so it is
 stale there. `RunOutcome.not_judged_since` says which run could not judge it,
@@ -1076,8 +1090,7 @@ regression.
 
 The cost is one start of the app and one replay of those checks, once for a
 check in a run. Limits: a check the change broke that also fails in the same
-way on the code as it was found is not repaired, and a second fault of the
-change in a count that grows by itself (one row too many) is not seen. Data
+way on the code as it was found is not repaired but left to a person. Data
 in a file git tracks goes back with the code, so such a check passes there
 and stays a regression.
 
@@ -3403,7 +3416,8 @@ turn.json              contexer run: the coding turn under way (attempt, adapter
 stopped.ref            contexer run: the snapshot of the unfinished work of a run stopped in order;
                        a resume reads it once and removes it
 asking.json            contexer run: only while the project holds the code as it was found, the attempt whose
-                       files belong there; left by a kill, and removed by a resume or `contexer restore`
+                       files belong there; left by a kill, and removed by a resume, by `contexer restore`, or by
+                       the next run when the files are no longer as the kill left them
 agents/<name>.jsonl    one transcript per Contexer agent (crew/), secrets masked
 trace.jsonl            every run event, model call and tool call in order; no prompts or page content,
                        but one line of each thing the coding agent said (secrets masked)

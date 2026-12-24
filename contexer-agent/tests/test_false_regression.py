@@ -6,8 +6,9 @@ two tables to make them pass.
 
 So: before such a check has a repair asked for it, or an attempt undone, the code as it was found is asked once, on the
 data as it is now. When the check fails there in the same way nothing says that the change is why: it is named as not
-judged. In every other case (it passes there, it fails for another reason, or the question cannot be put) it is a
-regression, as before. Who decides about such a check, and what is said of it: tests/test_left_to_a_person.py.
+judged, the attempt is kept, and the run ends for a person. In every other case (it passes there, it fails for another
+reason, or the question cannot be put) it is a regression, as before. Why nothing excuses such a check, and what is said of
+it: tests/test_left_to_a_person.py.
 
 The app is a real process that keeps its rows outside the project, as a database does. The checks are asked over HTTP by
 a runner with no browser; the server, the snapshots, the gate and the graph are real.
@@ -89,7 +90,7 @@ def _no_page(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(PlaywrightObserver, "observe", observe)
 
 
-# What `keeps` expects, as `Expectation.describe` says it: that it holds nothing yet, which is a count, or a word.
+# What `keeps` expects, as `Expectation.describe` says it: that it holds nothing yet, or a word.
 NO_ROWS = 'text of heading "keeps" equals "0 rows"'
 SAYS_NEW = 'text of heading "keeps" equals "new"'
 
@@ -97,8 +98,7 @@ SAYS_NEW = 'text of heading "keeps" equals "new"'
 class _Asks(_HttpRunner):
     """`_HttpRunner`, which notes the greeting on the disk at each ask: which files the app was asked on.
 
-    A check still holds when the app answers `new`. What it `expects` is what the result says of it: only a check that asks
-    for a count can show that the replays store what fails it (#370).
+    A check still holds when the app answers `new`. What it `expects` is what the result says of it.
     """
 
     expects: dict[str, str] = {"keeps": NO_ROWS}
@@ -215,11 +215,11 @@ async def test_the_attempt_that_proves_the_goal_is_kept_when_an_earlier_check_fa
     project, contracts = _app(tmp_path)
     ran = await _run(project, contracts, [{"greets.txt": "new"}, {"notes.txt": "x"}, {"notes.txt": "y"}], rounds=rounds)
 
-    assert ran.outcome.terminal == "succeeded", ran.outcome.reason
+    assert ran.outcome.terminal == "needs_human" and ran.outcome.best_attempt == 1, ran.outcome.reason
     assert len(ran.prompts) == 1 and _text(project) == "new"
     # Named, not counted against the change, and never proven.
     decision = _result(ran.outcome, 1).decision
-    assert ran.outcome.not_judged == [KEEPS] == decision.not_judged == list(decision.fails_as_found) and decision.to_judge == []
+    assert ran.outcome.not_judged == [KEEPS] == decision.not_judged == list(decision.fails_as_found)
     assert ran.outcome.regressions == {} and (decision.verified, decision.refuted, decision.total) == (1, 0, 2)
     assert not _check(_result(ran.outcome, 1), KEEPS).passed and ran.outcome.attempts[0].signatures == []
     assert "Every other check proven" in ran.outcome.reason and KEEPS in ran.outcome.reason
@@ -240,7 +240,7 @@ async def test_the_question_is_put_once_in_a_run_and_a_repair_is_for_what_else_f
     turns: list[dict[str, str | None]] = [{"greets.txt": "wrong"}, {"greets.txt": "almost"}, {"greets.txt": "new"}]
     ran = await _run(project, contracts, turns, rounds=2)
 
-    assert ran.outcome.terminal == "succeeded", ran.outcome.reason
+    assert ran.outcome.terminal == "needs_human" and ran.outcome.best_attempt == 3, ran.outcome.reason
     assert [a.reverted_to for a in ran.outcome.attempts] == [None, None, None] and ran.outcome.not_judged == [KEEPS]
     # The coding agent is asked for the goal alone: told of the earlier check, it deleted the rows.
     for prompt in ran.prompts[1:]:
@@ -257,7 +257,7 @@ async def test_an_attempt_that_changed_no_file_is_the_code_as_it_was_found(tmp_p
     project, contracts = _app(tmp_path)
     ran = await _run(project, contracts, [{}, {"greets.txt": "new"}])
 
-    assert ran.outcome.terminal == "succeeded" and ran.outcome.not_judged == [KEEPS]
+    assert ran.outcome.terminal == "needs_human" and ran.outcome.not_judged == [KEEPS]
     assert ran.starts == 1 + 1 and ran.asked.count("keeps") == 1 + IN_AN_ATTEMPT + KNOWN and KEEPS not in ran.prompts[1]
 
 
@@ -269,7 +269,7 @@ async def test_a_database_a_coding_turn_changed_is_named_beside_the_checks_as_wh
     (project / "dev.db").write_text("one", encoding="utf-8")
     ran = await _run(project, contracts, [{"greets.txt": "new", "dev.db": "another"}])
 
-    assert ran.outcome.terminal == "succeeded" and ran.outcome.not_judged == [KEEPS]
+    assert ran.outcome.terminal == "needs_human" and ran.outcome.not_judged == [KEEPS]
     assert "dev.db" in _result(ran.outcome, 1).decision.fails_as_found_why
 
 
@@ -320,14 +320,28 @@ async def test_a_check_that_fails_for_another_reason_on_the_code_as_it_was_found
 
 
 @pytest.mark.anyio
-async def test_a_number_the_change_shows_is_not_taken_for_a_number_the_data_shows(tmp_path: Path) -> None:
-    """`0 rows` each time on the changed code, and more each time on the code as it was found: two failures, not one."""
+async def test_a_larger_number_than_the_code_as_it_was_found_shows_later_is_the_changes(tmp_path: Path) -> None:
+    """`99 rows` each time on the changed code, and a few on the code as it was found: rows the checks store only become more."""
+    project, contracts = _app(tmp_path)
+    ran = await _run(project, contracts, [{"greets.txt": "new", "keeps.txt": "99 rows"}], rounds=0, expects=SAYS_NEW)
+
+    assert _check(_result(ran.outcome, 1), KEEPS).outcomes[0].actual == "99 rows"
+    assert ran.outcome.terminal == "failed_checks" and ran.outcome.regressions == {KEEPS: 1} and ran.outcome.not_judged == []
+    assert "another reason" in ran.found[0]
+
+
+@pytest.mark.anyio
+async def test_a_smaller_number_goes_to_a_person_with_both_numbers(tmp_path: Path) -> None:
+    """`0 rows` each time on the changed code: it lost them, or it was asked before the checks had stored any. Nothing tells
+    the two apart, so it is no regression a repair is asked for, and no pass.
+    """
     project, contracts = _app(tmp_path)
     ran = await _run(project, contracts, [{"greets.txt": "new", "keeps.txt": "0 rows"}], rounds=0, expects=SAYS_NEW)
 
-    assert _check(_result(ran.outcome, 1), KEEPS).outcomes[0].actual == "0 rows"
-    assert ran.outcome.terminal == "failed_checks" and ran.outcome.regressions == {KEEPS: 1} and ran.outcome.not_judged == []
-    assert "another reason" in ran.found[0]
+    assert ran.outcome.terminal == "needs_human" and ran.outcome.not_judged == [KEEPS] and ran.outcome.best_attempt == 1
+    seen = ran.outcome.final.decision.fails_as_found[KEEPS]
+    assert "0 rows" in seen.here and "0 rows" not in seen.there and "rows" in seen.there
+    assert seen.here.rstrip(".") in ran.outcome.reason and seen.there.rstrip(".") in ran.outcome.reason
 
 
 @pytest.mark.anyio
@@ -343,7 +357,7 @@ async def test_a_guarded_check_the_change_breaks_is_not_excused_beside_one_the_d
     first = _result(ran.outcome, 1).decision
     assert first.regressions == {"noted/adds": 1} and first.not_judged == list(first.fails_as_found) == [KEEPS] and first.outcome == "fail"
     assert "noted/adds passes on the code as it was found" in ran.prompts[1] and KEEPS not in ran.prompts[1]
-    assert ran.outcome.terminal == "succeeded" and ran.outcome.not_judged == [KEEPS] and _text(project, "adds.txt") == "new"
+    assert ran.outcome.terminal == "needs_human" and ran.outcome.not_judged == [KEEPS] and _text(project, "adds.txt") == "new"
     assert ran.starts == 1 + 2 + 1  # one start and one replay for both
 
 
@@ -466,7 +480,7 @@ async def test_a_run_stopped_while_the_code_as_it_was_found_is_asked_keeps_the_a
     controller = GraphController(project, ScriptedAgent([]), RunSettings(max_repair_rounds=1, review=False), runner=runner())
     outcome = await controller.resume(run.name)
     # The app was not running yet when the question was put again. No turn is spent on it: the agent has none to give.
-    assert outcome.terminal == "succeeded" and outcome.not_judged == [KEEPS] and len(outcome.attempts) == 1, outcome.reason
+    assert outcome.terminal == "needs_human" and outcome.not_judged == [KEEPS] and len(outcome.attempts) == 1, outcome.reason
     assert _text(project) == "new"
 
 
@@ -490,7 +504,7 @@ async def test_a_changed_dependency_is_installed_for_the_code_as_it_was_found_an
     )
     ran = await _run(project, contracts, [{"greets.txt": "new", "package.json": _packages("a", "b")}])
 
-    assert ran.outcome.terminal == "succeeded" and ran.outcome.not_judged == [KEEPS], ran.outcome.reason
+    assert ran.outcome.terminal == "needs_human" and ran.outcome.not_judged == [KEEPS], ran.outcome.reason
     assert installed == [["a", "b"], ["a"], ["a", "b"]]  # the attempt's, the question's, and what is left fits the files
     assert json.loads(_text(project, "package.json")) == json.loads(_packages("a", "b"))
 
@@ -504,7 +518,7 @@ async def test_the_reset_the_code_as_it_was_found_ran_is_run_again_on_the_files_
     schemas: list[tuple[str, str]] = []
     ran = await _run(project, contracts, [{"greets.txt": "new"}], before=lambda ask: schemas.append((ask, _text(tmp_path, "schema"))))
 
-    assert ran.outcome.terminal == "succeeded" and ran.outcome.not_judged == [KEEPS], ran.outcome.reason
+    assert ran.outcome.terminal == "needs_human" and ran.outcome.not_judged == [KEEPS], ran.outcome.reason
     assert dict(schemas)[f"keeps:{2 + IN_AN_ATTEMPT}"] == "old" and _text(tmp_path, "schema") == "new"
     assert "[app] reset ran before each check" in ran.outcome.reason
 
@@ -556,7 +570,7 @@ def _outcome(contract_id: str, actual: dict[str, str], **seen: Any) -> ContractO
 
 def _decided(goal: dict[str, str], keeps: str, as_found: bool = False) -> RunResult:
     outcomes = [_outcome(NEW, goal), _outcome(EARLIER, {"keeps": keeps})]
-    seen = {KEEPS: AsFound(there="4 rows", stored=True)} if as_found else {}
+    seen = {KEEPS: AsFound(there="4 rows")} if as_found else {}
     decision = decide(outcomes, as_found=seen, as_found_why="no reset")
     return RunResult(run_id="r", project_dir="p", started_at="now", contracts=outcomes, decision=decision)
 

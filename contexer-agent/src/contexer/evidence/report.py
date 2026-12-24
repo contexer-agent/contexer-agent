@@ -189,7 +189,7 @@ def _earlier_section(result: RunResult) -> str:
         parts.append(
             f"<p><strong>Not judged.</strong> These passed before this change, and {AS_FOUND.format(verb='fail')}{why}. {_e(WHOSE_DATA)} "
             f"They did not count toward the verdict, nobody was asked to repair them, and they are not proven:</p><ul>{items}</ul>"
-            + "".join(f"<p>{_e(line)}</p>" for line in (d.to_judge_line(), d.stored_line()) if line)
+            f"<p>{_e(d.to_judge_line())}</p>"
         )
     if result.agent_run is not None and result.agent_run.baseline_ran is False:
         why = result.agent_run.baseline_why.rstrip(".")

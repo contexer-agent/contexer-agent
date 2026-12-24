@@ -82,7 +82,7 @@ STOPPED_FILE = "stopped.ref"
 TURN_FILE = "turn.json"
 # In a run's folder only while the project holds the code as it was found and not the attempt's (graph/found_code.py): the
 # attempt whose files belong there. A process that is killed then leaves it, and `contexer run`, `runs show` and a
-# resume read it (graph/resume_point.py: asking_line).
+# resume read it (graph/resume_point.py: settle_left_asking, asking_line).
 ASKING_FILE = "asking.json"
 
 

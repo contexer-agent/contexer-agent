@@ -10,6 +10,7 @@ Gets the target app running for a verification, and puts its data back. Group: P
 | `app.py` | `open_app`, `RunningApp`: an explicit URL, a static site, or a dev server Contexer starts |
 | `detect.py` | `plan_start`, `StartPlan`: how to start the project (`[app].start`, then `package.json`), `free_port` |
 | `devserver.py` | `DevServer`: starts it, waits until ready, masks its log, stops its tree |
+| `installed.py` | `install_due`, `note_install`: whether `node_modules` holds what the package files ask for; `DEPENDENCY_FILES` |
 | `listener.py` | `listener_in_tree`: whether a process the dev server started owns a port |
 | `services.py` | `[[app.services]]`: `running_services` starts the other processes an app needs before it, waits, masks their logs, stops them |
 | `reset.py` | `[app] reset` and `[app.data]`: `run_reset`, `starting_data` put server data back before a check |
@@ -43,5 +44,5 @@ Gets the target app running for a verification, and puts its data back. Group: P
 
 ## Tests
 
-`tests/test_devserver.py`, `tests/test_devserver_address.py`, `tests/test_reset.py`, `tests/test_named_data.py`,
+`tests/test_devserver.py`, `tests/test_installed.py`, `tests/test_devserver_address.py`, `tests/test_reset.py`, `tests/test_named_data.py`,
 `tests/test_posix_orphans.py`, `tests/test_app_services.py`, `tests/test_stale_server.py`. Reference: `docs/architecture.md` (starting the app).
