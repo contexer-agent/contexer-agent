@@ -433,7 +433,47 @@ def test_ordinary_files_with_such_names_are_handed_over(repo: Path) -> None:
     handoff = hand_off(plan, outcome, CONTRACT)
     assert handoff is not None
     assert git(repo, "show", "--name-only", "--format=", "HEAD").splitlines() == files
-    assert "tests/cert.pem: left out because the name says it holds secrets; if it belongs in the repository, commit it yourself" in handoff.note
+    said = "Not committed: tests/cert.pem (left out because its name says it holds secrets; if it belongs in the repository, commit it yourself)"
+    assert handoff.note.count(said) == 1 and handoff.note.count("left out") == 1
+
+
+def test_the_note_does_not_say_that_a_file_is_both_left_out_and_in_a_commit(repo: Path, remote: Path) -> None:
+    """The agent committed the key, then staged another version of it."""
+    plan = plan_handoff(repo)
+    shadow = ShadowRepo(repo)
+    before = shadow.snapshot("r1/0")
+    _write(repo, "app.js", "two\n")
+    _write(repo, "deploy.pem", MARK)
+    git(repo, "add", "--force", "--", "deploy.pem")
+    git(repo, "commit", "--quiet", "-m", "the agent's own")
+    _write(repo, "deploy.pem", f"{MARK} 2")
+    git(repo, "add", "--force", "--", "deploy.pem")
+    outcome = _outcome(shadow, before, shadow.snapshot("r1/1"))
+    outcome.outside_changes = ["deploy.pem"]
+    handoff = hand_off(plan, outcome, CONTRACT, unproven_allowed=True)
+    assert handoff is not None and not handoff.pushed and "a commit on the branch holds deploy.pem" in handoff.note
+    assert "left out" not in handoff.note and "leaves them out" not in handoff.note
+
+
+def test_a_deletion_that_is_pushed_is_not_said_to_be_left_out(repo: Path, remote: Path) -> None:
+    _write(repo, ".env.production", MARK)
+    git(repo, "add", "--force", "--", ".env.production")
+    git(repo, "commit", "--quiet", "-m", "a secret in git")
+    git(repo, "push", "--quiet", "origin", "main")
+    plan = plan_handoff(repo)
+    shadow = ShadowRepo(repo)
+    before = shadow.snapshot("r1/0")
+    _write(repo, "app.js", "two\n")
+    git(repo, "rm", "--quiet", "--", ".env.production")
+    git(repo, "commit", "--quiet", "-m", "the agent removes it")
+    outcome = _outcome(shadow, before, shadow.snapshot("r1/1"))
+    outcome.outside_changes = [".env.production"]
+    handoff = hand_off(plan, outcome, CONTRACT, unproven_allowed=True)
+    assert handoff is not None and handoff.pushed
+    assert "left out" not in handoff.note and "leaves them out" not in handoff.note
+    assert "the branch deletes .env.production" in handoff.note
+    branch = git(remote, "for-each-ref", "--format=%(refname:short)", "refs/heads/contexer")
+    assert "D\t.env.production" in git(remote, "diff", "--name-status", "main", branch)
 
 
 @pytest.mark.parametrize("name", [".npmrc", "certs/deploy.pfx", "prod.env"])

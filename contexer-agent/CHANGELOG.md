@@ -30,6 +30,7 @@
   `.npmrc`, a test certificate), commit it yourself. The rule now knows `*.jks`, `.pgpass` and backups
   (`.npmrc.bak`), and no longer takes `id_rsa_helper.ts`, `bin/id_gen`, `example.env`, `.env.dist`, `.env.schema`,
   `.env.defaults`, `.env.d.ts` or `.env.example.local` for one. A repair made in such a file is not called flaky.
+  The note says of a secret file that it was left out, that a commit holds it or that the branch deletes it, never two.
 
 ## 0.11.0 — 2026-12-22
 

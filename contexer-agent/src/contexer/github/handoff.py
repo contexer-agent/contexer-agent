@@ -393,7 +393,7 @@ def hand_off(
     _git_or_fail(plan.root, *quiet, "switch", "--quiet", "-c", branch)
     try:
         _git_or_fail(plan.root, *quiet, "add", "--all", "--", *paths)
-        note += _unstage_secret_files(plan)
+        unstaged = _unstage_secret_files(plan)
     except HandoffError as exc:
         raise HandoffError(f"{exc}\n{_back_to_base(plan, branch, quiet)}") from exc
     # What is scanned is the whole index against the commit the run started from, all of it: the commit below takes
@@ -414,6 +414,16 @@ def hand_off(
     in_history = [(mode, path) for mode, _blob, path in own.entries] if own is not None else []
     now_staged = [(mode, path) for mode, _blob, path in entries or []]
     refused = list(dict.fromkeys(patch_problems(now_staged + in_history, contract_file)))
+    # What a commit has is not said to be left out, a deletion the agent committed among it.
+    committed = {_in_project(path, prefix): mode for mode, path in in_history + now_staged}
+    outside = [path for path in outcome.outside_changes if path not in committed]
+    withheld = sorted({path for path in [*(_in_project(p, prefix) for p in unstaged), *outside] if is_secret_file(path)} - committed.keys())
+    if withheld:
+        one = len(withheld) == 1
+        note += (
+            f"Not committed: {_listed(withheld)} (left out because {'its name says it holds' if one else 'their names say they hold'} secrets; if "
+            f"{'it belongs' if one else 'they belong'} in the repository, commit {'it' if one else 'them'} yourself). "
+        )
     ci_files = runs_in_ci([(path, mode == _DELETED) for mode, path in now_staged], _reader(plan.root, base=plan.start))
     note += _ci_note(ci_files)
     behind = _left_behind(plan, staged or "", [path for mode, path in now_staged if mode != _DELETED])
@@ -437,11 +447,11 @@ def hand_off(
     succeeded = outcome.terminal == "succeeded" and not held
     # Why a draft, said as done only once a pull request was opened (#300); until then it is what is left to do.
     why_draft: list[str] = []
-    if outcome.outside_changes:  # #227: the checks may rest on files this commit leaves out
-        why_draft.append(f"{', '.join(outcome.outside_changes[:6])} changed during the run and this commit leaves them out. ")
-        named = [path for path in outcome.outside_changes if is_secret_file(path)]
-        if named:
-            why_draft.append(f"{_listed(named)}: left out because the name says it holds secrets; if it belongs in the repository, commit it yourself. ")
+    if outside:  # #227: the checks may rest on files this commit leaves out
+        why_draft.append(f"{', '.join(outside[:6])} changed during the run and this commit leaves them out. ")
+    deleted = [path for path in outcome.outside_changes if committed.get(path) == _DELETED]
+    if deleted:
+        why_draft.append(f"the branch deletes {_listed(deleted)}, which holds secrets by its name. ")
     if held and outcome.terminal == "succeeded":
         if holds_pull_request(outcome.review):
             why_draft.append("the review has a high-severity note. ")
@@ -634,24 +644,18 @@ def _ignored(root: Path, paths: list[str]) -> list[str]:
     return [path for path in paths if path in found]
 
 
-def _unstage_secret_files(plan: HandoffPlan) -> str:
-    """Take the files that hold secrets (``secretfiles.py``) out of what is staged; the sentence that names them, or ''.
+def _unstage_secret_files(plan: HandoffPlan) -> list[str]:
+    """Take the files that hold secrets (``secretfiles.py``) out of what is staged, and return them.
 
     The run's snapshots hold none, so ``changed_files`` names none. The agent has a shell, and `git add -A` in it
     stages them for the commit that takes the whole index. The files stay as they are on disk, and a file
     that is in git keeps the content it has there. One in a commit of the agent's own is for the scan before the push.
     """
-    prefix = plan.project.relative_to(plan.root)
     secret = [path for _mode, _blob, path in _staged_entries(plan.root, "HEAD") or [] if is_secret_file(path)]
-    if not secret:
-        return ""
-    data = "\0".join(f":(top,literal){path}" for path in secret).encode("utf-8", errors="surrogateescape")
-    _raw_or_fail(plan.root, "reset", "--quiet", "HEAD", "--pathspec-from-file=-", "--pathspec-file-nul", data=data)
-    one = len(secret) == 1
-    return (
-        f"Not committed: {_listed([_in_project(path, prefix) for path in secret])} (left out because "
-        f"{'its name says it holds' if one else 'their names say they hold'} secrets). If {'it belongs' if one else 'they belong'} in the repository, commit {'it' if one else 'them'} yourself. "
-    )
+    if secret:
+        data = "\0".join(f":(top,literal){path}" for path in secret).encode("utf-8", errors="surrogateescape")
+        _raw_or_fail(plan.root, "reset", "--quiet", "HEAD", "--pathspec-from-file=-", "--pathspec-file-nul", data=data)
+    return secret
 
 
 def _back_to_base(plan: HandoffPlan, branch: str, quiet: tuple[str, ...]) -> str:
@@ -1101,7 +1105,7 @@ def pull_request_body(
         if outcome.outside_changes:  # #227: named in the caveat above
             lines += [
                 "",
-                "⚠️ **Opened as a draft:** files this pull request leaves out changed while the checks were proven "
+                "⚠️ **Opened as a draft:** files that no snapshot holds changed while the checks were proven "
                 "(named above). A person should check that the change passes on a clean checkout before this is merged.",
             ]
         flaky = flaky_checks(outcome)
