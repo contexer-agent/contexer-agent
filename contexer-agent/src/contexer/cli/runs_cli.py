@@ -951,9 +951,17 @@ def _restore(console: Console, project: Path, run_id: str, name: str, secrets: b
     if secrets:
         _write_lost(console, shadow, commit)
         return
+    in_use = shadow.open_databases(commit)
+    if in_use:
+        what = f"[red]Nothing was restored:[/] a program has {escape(_names(in_use))} open, so it cannot be put back."
+        term.note(console, "fail", f"{what} Stop your app, close whatever else uses it, and run the command again.")
+        raise typer.Exit(code=2)
     shadow.snapshot(f"{run_id}/undo", "before a restore")  # so the restore itself can be undone
-    shadow.restore(commit)
+    left = shadow.restore(commit)
     console.print(f"[green]✓[/] Files restored to {run} {name}. Undo: `contexer restore {run} --undo`")
+    if left:  # opened after the question above
+        what = f"Not restored: {escape(_names(left))}. A program opened it in the meantime. Stop that program, undo, and restore again."
+        term.note(console, "warn", what)
     differs = [path for path, (how, _why) in kept.compare().items() if how in ("missing", "changed")]
     if differs:
         what = f"Not touched, and not as before the run: {escape(_names(differs))}. To put back what was there: `contexer restore {run} --secrets`"

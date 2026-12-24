@@ -8,6 +8,7 @@ Group: Records (`docs/decisions/0004-where-code-lives.md`).
 | File | What it holds |
 | --- | --- |
 | `shadow.py` | `ShadowRepo`: snapshots in a private git repository at `.contexer/shadow.git`; `left_out`, `ignored_by_git`, `cut_diff` |
+| `databases.py` | `read`, `put`, `in_use`: a SQLite database that the project keeps in git and its log as one thing, for `shadow.py` |
 | `lock.py` | `run_lock`, `RunLocked`: one run at a time in a project; `this_process`, `still_running`: who holds a file |
 | `outside.py` | `fingerprint`, `changed`, `is_database`, `outside_line`: what the app loads that no snapshot holds, around each turn |
 | `kept.py` | `KeptSecrets`: the secret files' bytes from before a run, in the per-user folder; `keep`, `put`, `compare`, `versions`, `every_copy` |
@@ -36,6 +37,7 @@ Group: Records (`docs/decisions/0004-where-code-lives.md`).
 - Secret files (`secretfiles.py`: ignored by git or not), databases and the agent tools' leftover folders never
   reach a snapshot, a diff, a prompt or a pull request. A change to one is
   named by `outside.py`, and a missing one comes back from `kept.py`, which writes over none unless a person asks: never from a git store, never kept under `.contexer/`. An older snapshot that holds one is read through `_without_secrets`.
+- A database with another state of its log is a damaged one: git never reads or writes either (`databases.py`).
 - A home folder or a drive root is refused as a work tree.
 - The lock names the holder by process id and start time. A dead holder's lock is taken over; of two runs that
   start together exactly one gets it. Do not weaken it: a second run's revert would wipe the first one's work.
