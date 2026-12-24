@@ -26,7 +26,7 @@ from datetime import date
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field
 
 from contexer.contract.models import slugify
 from contexer.contract.store import ensure_contexer_dir
@@ -48,7 +48,9 @@ _HELD, _TITLED = "held-", "title-"
 
 
 class IntentError(Exception):
-    """An intent could not be found, read or written."""
+    """An intent could not be found, read or written. Its text names the file and what is wrong with it."""
+
+    next_step = "correct the file (Markdown, saved as UTF-8) or move it out of .contexer/intent, then run the command again."
 
 
 class Correction(BaseModel):
@@ -263,7 +265,7 @@ class IntentStore:
             return []
         try:
             return [SavedCheck.model_validate(item) for item in json.loads(path.read_text(encoding="utf-8"))]
-        except (ValueError, ValidationError) as exc:
+        except ValueError as exc:
             raise IntentError(f"{path} is not a list of checks: {exc}") from exc
 
     def save_checks(self, intent_id: str, checks: list[SavedCheck]) -> Path:
@@ -277,14 +279,17 @@ class IntentStore:
     def _read(self, path: Path) -> IntentSpec:
         try:
             return IntentSpec.from_markdown(path.stem, path.read_text(encoding="utf-8"))
-        except (OSError, ValidationError) as exc:
+        except (OSError, ValueError) as exc:  # not UTF-8 is a ValueError, and so is pydantic's
             raise IntentError(f"{path} could not be read as an intent: {exc}") from exc
 
     def _write_index(self) -> None:
         lines = ["# Intent", "", "What each feature of this project should do. Written by Contexer, edited by you.", ""]
-        for spec in self.list():
-            goal = " ".join(spec.goal.split())
-            lines.append(f"- [{spec.id}]({spec.id}.md): {goal}")
+        for path in self._files():
+            try:
+                said = " ".join(self._read(path).goal.split())
+            except IntentError:  # another feature's file: saving this one does not depend on it
+                said = "could not be read"
+            lines.append(f"- [{path.stem}]({path.name}): {said}")
         (self.root / INDEX_FILE).write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
 
 

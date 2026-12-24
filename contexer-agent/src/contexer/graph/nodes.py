@@ -151,7 +151,7 @@ from contexer.graph.facts import (
 from contexer.graph.routing import settle
 from contexer.graph.state import CARRIED_SCORE, UNSCORED, LoopState
 from contexer.graph.turn_events import TurnEvents
-from contexer.intent.store import IntentSpec
+from contexer.intent.store import IntentError, IntentSpec
 from contexer.llm.chat import model_failed
 from contexer.verification.checks import DEV_SERVER_TIMEOUT_SCALE, RATE_LIMIT_WAIT, Check, CheckResult
 from contexer.verification.models import AcceptanceCriterion, CriterionResult, VerificationResult
@@ -192,12 +192,15 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             return {"terminal": "needs_human", "reason": cannot_sign_in}
         goal = state.get("goal") or (existing.goal if existing else "")
         intent_id = state.get("intent_id") or ""
-        stored = ctx.intents.load(intent_id) if intent_id and ctx.intents.exists(intent_id) else ctx.intents.find(goal)
-        spec = stored or IntentSpec(id=ctx.intents.id_for(goal), goal=goal.strip())
-        old_file = ctx.intents.old_file_line(goal) if stored is None else ""
+        try:
+            stored = ctx.intents.load(intent_id) if intent_id and ctx.intents.exists(intent_id) else ctx.intents.find(goal)
+            spec = stored or IntentSpec(id=ctx.intents.id_for(goal), goal=goal.strip())
+            old_file = ctx.intents.old_file_line(goal) if stored is None else ""
+            known = _saved_checks(existing) if existing is not None else ctx.intents.load_checks(spec.id)
+        except IntentError as exc:  # a person's file, and before a model is paid: no fault of Contexer's
+            return {"terminal": "needs_human", "reason": f"{exc}. To go on, {exc.next_step}"}
         if old_file:
             ctx.event("strategy", old_file)
-        known = _saved_checks(existing) if existing is not None else ctx.intents.load_checks(spec.id)
         ctx.event("phase-quiet", "Redrafting the checks for your correction" if correction else "Drafting checks from the goal", **_crew(ctx, "intent"))
         start_data, data_names = _start_data(ctx)
         grounding = await _grounding(ctx, goal)

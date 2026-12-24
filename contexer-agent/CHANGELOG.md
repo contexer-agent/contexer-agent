@@ -73,7 +73,9 @@
   goal's intent changed since, the checks are drafted again, and approving them removes the old contract and says so.
   A contract the last commit holds approved is never removed: it is named, with the command that drops it.
   `contexer contract approve` removes nothing and names it too. Notes are of one machine and one project folder. A run that does not succeed says that
-  its approved contract is still in the project (`contract_left` in the last `--json` event). The merge gate still
+  its approved contract is still in the project (`contract_left` in the last `--json` event). An intent file that
+  cannot be read (it is not UTF-8, say) does not stop an approval, and a run, `contexer test` or an issue's draft that
+  needs it stops before a model is called and names the file. The merge gate still
   replays every approved contract, and one with no note (written by hand, or from an earlier version) counts as an
   earlier one, as before.
 - **Two goals that begin with the same words no longer share one intent (#328).** The id of an intent is the first

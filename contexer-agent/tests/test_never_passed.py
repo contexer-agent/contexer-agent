@@ -30,7 +30,7 @@ from contexer.contract.unproven import never_passed, note_approval, note_passed,
 from contexer.controller import RunOutcome, RunSettings
 from contexer.gate.grounding import Grounding
 from contexer.graph import GraphController, nodes
-from contexer.intent.store import IntentStore
+from contexer.intent.store import IntentSpec, IntentStore
 from tests.fakes import AgentScript, submit
 from tests.loop_helpers import CONTRACT_ID, COUNT_BUG_JS, GOOD_JS, contract, contract_checks, copy_todo, fast_runner
 
@@ -234,6 +234,26 @@ def test_approving_by_hand_names_the_older_contract_of_the_goal(project: Path) -
     result = CliRunner().invoke(cli, ["contract", "approve", "count-2", "--dir", str(project), "--by", "t"])
     assert "contexer contract remove count`" in _plain(result.output)
     assert ContractStore(project).load("count").status == "approved"  # nothing is removed by an approval by hand
+
+
+def _intent_not_utf8(project: Path, goal: str) -> Path:
+    path = IntentStore(project).save(IntentSpec(id=IntentStore(project).id_for(goal), goal=goal))
+    path.write_bytes(path.read_text(encoding="utf-8").encode("utf-16"))
+    return path
+
+
+def test_a_contract_is_approved_when_its_intent_file_is_not_utf8(project: Path) -> None:
+    """The intent is only hashed there, to see later whether it changed: it says nothing about the checks."""
+    _intent_not_utf8(project, NEW_GOAL)
+    ContractStore(project).save(_part(project, "count", NEW_GOAL, ["add-shows-task"], approved=False).model_copy(update={"source": "llm"}))
+    assert _approve(project, "count") == ["count"]
+    assert ContractStore(project).load("count").status == "approved"
+
+
+def test_a_command_that_needs_an_intent_it_cannot_read_names_the_file(project: Path) -> None:
+    path = _intent_not_utf8(project, NEW_GOAL)
+    result = CliRunner().invoke(cli, ["test", NEW_GOAL, "--dir", str(project)])
+    assert result.exit_code == 3 and path.name in "".join(result.output.split()) and "UTF-8" in result.output, result.output
 
 
 # -- the approval of a run without a crew model ----------------------------------------------------------
@@ -517,6 +537,16 @@ def test_with_nobody_to_ask_and_no_yes_nothing_is_built(project: Path, stopped: 
     monkeypatch.setattr(run_cli, "is_interactive", lambda: False)
     result, prompt = stopped(NEW_GOAL)
     assert result.exit_code == 2 and not prompt, result.output
+
+
+def test_a_run_whose_intent_cannot_be_read_names_the_file_and_blames_no_fault_of_its_own(project: Path, stopped: Any) -> None:
+    path = _intent_not_utf8(project, NEW_GOAL)
+    before = path.read_bytes()
+    result, prompt = stopped("--yes", NEW_GOAL)
+    out = _plain(result.output)
+    assert result.exit_code == 2 and not prompt and "intent" not in stopped.script.seen, out  # no model was paid
+    assert path.name in out.replace(" ", "") and "Contexer itself failed" not in out
+    assert path.read_bytes() == before
 
 
 def test_json_says_which_approved_contract_a_run_left(project: Path, stopped: Any) -> None:
