@@ -14,7 +14,7 @@ from typer.testing import CliRunner
 
 from contexer.appserver import AppStartError
 from contexer.cli import app, gate_cli, run_cli
-from contexer.cli.live_site import is_local_target
+from contexer.cli.live_site import is_local_target, refusal
 from contexer.contract import ContractStore
 
 LIVE = "https://me:hunter2-word@shop.example.com/app"
@@ -254,6 +254,13 @@ def test_more_names_for_this_machine_and_a_private_network(url: str) -> None:
 def test_what_only_looks_local_is_not(url: str) -> None:
     """A browser reads a number as an IPv4 address, `%2e` and an ideographic full stop as a dot."""
     assert not is_local_target(url)
+
+
+def test_the_live_site_is_named_and_not_a_part_of_a_password() -> None:
+    """A `/` typed as it is in a password ends the host for a parser: what it reads as the host is the user name."""
+    refused = refusal("https://deploy.bot:hunter/2@shop.example.com", False)
+    assert refused is not None and "shop.example.com is not on this machine" in refused[0] and "deploy" not in refused[0]
+    assert not is_local_target("https://localhost:hunter/2@shop.example.com")
 
 
 BACKSLASH = ["http://evil.example\\@localhost/", "http://localhost\\.evil.example/", "\u00a0http://evil.example\\@localhost/"]
