@@ -25,7 +25,16 @@ from contexer.controller import RunOutcome, RunSettings
 from contexer.controller.shared import ContractGuard
 from contexer.graph import GraphController, ResumeError
 from contexer.graph.context import guard_digest
-from tests.loop_helpers import CONTRACT_ID, COUNT_BUG_JS, GOOD_JS, RecordingAgent, contract, copy_todo, fast_runner
+from tests.loop_helpers import (
+    CONTRACT_ID,
+    COUNT_BUG_JS,
+    GOOD_JS,
+    RecordingAgent,
+    contract,
+    copy_todo,
+    fast_runner,
+    wait_in_run,
+)
 
 pytestmark = pytest.mark.anyio
 
@@ -64,7 +73,7 @@ async def _stopped(project: Path) -> RunOutcome:
     agent = _Stuck([{"app.js": COUNT_BUG_JS}])
     controller = _graph(project, agent)
     task = asyncio.create_task(controller.run(contract(project)))
-    await asyncio.wait_for(agent.started.wait(), 60)
+    await wait_in_run(agent.started, task)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task

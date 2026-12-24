@@ -9,7 +9,7 @@ One file per behaviour, named after what it proves (`test_flaky_in_gate.py`), no
 | --- | --- |
 | `conftest.py` | Fixtures for every test: user settings in a temporary folder, coding agents seen as installed, not in GitHub Actions, `--no-browser` |
 | `fakes.py` | `ScriptedChatModel` and `AgentScript`: a chat model that replays a script. `calls()`, `submit()`, `says()` build its replies |
-| `loop_helpers.py` | A copy of the demo todo app, a fast check runner, a contract, and a `RecordingAgent` for run-loop tests |
+| `loop_helpers.py` | A copy of the demo todo app, a fast check runner, a contract, a `RecordingAgent`, and `wait_in_run()` to stop a run at a known point |
 | `js/` | Node tests for the OpenCode plugin |
 | `snapshots/` | Expected terminal output of the live run view at 80 and 120 columns |
 

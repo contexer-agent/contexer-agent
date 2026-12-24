@@ -47,6 +47,7 @@ from tests.loop_helpers import (
     contract_checks,
     copy_todo,
     fast_runner,
+    wait_in_run,
 )
 
 NEW_GOAL = "Users can add tasks and see how many are left to do"
@@ -338,7 +339,7 @@ async def _first_prompt(project: Path, built: Contract, others: list[Contract]) 
     agent = _Waits()
     controller = GraphController(project, agent, RunSettings(), runner=fast_runner(), on_event=lambda _k, m: said.append(m))
     task = asyncio.create_task(controller.run(built, others))
-    await asyncio.wait_for(agent.started.wait(), 60)
+    await wait_in_run(agent.started, task)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
@@ -622,7 +623,7 @@ async def test_a_resumed_run_guards_what_the_first_replay_found(project: Path, r
     agent = _StopsInItsFirstTurn()
     first = GraphController(project, agent, RunSettings(), runner=fast_runner())
     task = asyncio.create_task(first.run(built, [unbuilt, built]))
-    await asyncio.wait_for(agent.started.wait(), 60)
+    await wait_in_run(agent.started, task)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
