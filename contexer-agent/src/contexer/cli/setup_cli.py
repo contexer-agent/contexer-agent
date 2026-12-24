@@ -222,22 +222,37 @@ def ensure_browser(console: Console, ask: bool, install: bool = False) -> bool:
 
     ``install`` downloads it without asking (the person asked for exactly that). Otherwise ``ask`` decides
     whether they are asked; with neither, nothing is downloaded and the command to run later is printed.
+
+    A browser that is there and does not start is downloaded again: Playwright's install sees its folder, downloads
+    nothing and ends well (#365). One command, so one download, whatever the browser does after it.
     """
-    from contexer.observer.browser import INSTALL_COMMAND, LINUX_DEPS_HINT, chromium_status
+    from contexer.observer.browser import (
+        DOES_NOT_START,
+        INSTALL_ADVICE,
+        INSTALL_COMMAND,
+        INSTALL_HINT,
+        LINUX_DEPS_HINT,
+        chromium_status,
+    )
 
     ok, detail = asyncio.run(chromium_status())
     if ok:
         console.print(f"  browser   {escape(detail)}")
         return True
-    console.print(f"  browser   [yellow]{escape(detail)}[/]")
-    command = [sys.executable, "-m", "playwright", "install", "chromium"]
+    console.print(f"  browser   [yellow]{escape(detail.removesuffix(INSTALL_ADVICE))}[/]")
+    again = detail.startswith(DOES_NOT_START)
+    command = [sys.executable, "-m", "playwright", "install", "chromium", *(["--force"] if again else [])]
     if not install and (not ask or not typer.confirm("Install Chromium for Contexer now (about 150 MB)?", default=True)):
         console.print(f"  [dim]Install it later with:[/] {INSTALL_COMMAND}")
         return False
+    if again:
+        console.print("  [dim]It is downloaded again.[/]")
     if subprocess.call(command) != 0:
         console.print("[yellow]Chromium did not install.[/] Check the network and the disk, then run this again.")
         return False
     ok, detail = asyncio.run(chromium_status())
+    if detail == INSTALL_HINT:  # its advice is the command that just ran
+        detail = "Chromium was installed, and Playwright does not find it"
     console.print(f"  browser   {'' if ok else '[yellow]'}{escape(detail)}{'' if ok else '[/]'}")
     if not ok and detail != LINUX_DEPS_HINT and sys.platform.startswith("linux"):
         console.print(f"  [dim]{escape(LINUX_DEPS_HINT)}[/]")

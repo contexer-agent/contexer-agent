@@ -115,6 +115,8 @@ class LoopState(_Always, total=False):
     outside_changes: list[str]
     put_back: list[str]  # secret files a turn deleted, put back before the checks (kept_secrets.py)
     app_error: str | None
+    # A dependency file changed and the install it asks for has not worked yet: a resume makes it (#360). Absent: none is due.
+    needs_install: bool
     # The [auth] sign-in worked on the project as it was found, before the first turn. Absent: there is no
     # [auth], the app did not start then, or the run began before this was kept. A sign-in that fails after
     # a turn is tried again, and may be "could not be checked", only when this is set (#286).

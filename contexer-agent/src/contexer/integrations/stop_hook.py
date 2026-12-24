@@ -263,8 +263,9 @@ def _passed(checks: int, result: RunResult) -> str:
     """
     which = "the 1 approved check" if checks == 1 else f"all {checks_said(checks)}"
     where = f" in {result.browser.describe()}" if result.browser is not None else ""
+    but = f" {result.install_problem}" if result.install_problem else ""
     evidence = f" Evidence: {Path(result.run_dir) / 'report.html'}" if result.run_dir else ""
-    return f"Contexer: {which} passed{where}.{evidence}"
+    return f"Contexer: {which} passed{where}.{but}{evidence}"
 
 
 def _held(project: Path, store: ContractStore, contracts: list[Contract]) -> dict[str, str]:
@@ -339,8 +340,9 @@ def _decide(
     if result.decision.outcome == "pass":
         _write_state(project, session, 0, seen, "pass")
         # Who read that a replay began reads that it passed. A harness that is told nothing while the hook
-        # works (Claude Code, Codex) is told nothing now either.
-        return StopAnswer(block=False, message=_passed(told, result)) if told else _ALLOW
+        # works (Claude Code, Codex) is told nothing now either, unless the app ran on an install that failed.
+        checks = told or sum(criterion.check is not None for contract in approved for criterion in contract.criteria)
+        return StopAnswer(block=False, message=_passed(checks, result)) if told or result.install_problem else _ALLOW
     evidence = f" Evidence: {Path(result.run_dir) / 'report.html'}" if result.run_dir else ""
     if blocks >= max_blocks:
         _write_state(project, session, 0, seen, "gave_up")

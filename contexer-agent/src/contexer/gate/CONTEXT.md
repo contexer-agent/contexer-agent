@@ -34,7 +34,7 @@ Turns verdicts into the outcome a merge gate acts on: `pass`, `fail`, `needs_act
   `needs_action`, never a quiet pass. A draft or an edited contract is not trusted until approved.
 - A check the app stopped (a 429, or signed out in its replay) is unverified: needs action, never fail or pass.
 - `reasons` are what to fix; repair prompts read them that way. Anything that
-  does not set the outcome, such as a flaky pass, goes in `caveats`, never in `reasons`.
+  does not set the outcome (a flaky pass, a failed install) goes in `caveats`, never in `reasons`.
 - Model-judged criteria are advisory unless the policy says `block`.
 - What allows a pull request to change what defines done is read from the base branch, never from the pull
   request's copy. A base that cannot be read is needs action.

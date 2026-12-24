@@ -803,9 +803,28 @@ always stopped on exit.
 
 ### Dev server (`appserver/devserver.py`)
 
-- Installs when `node_modules` is missing (or on request; 900 s limit), then
+- Installs when `node_modules` is missing or empty, when the last install here
+  did not finish, or on request (900 s limit; Ctrl+C ends it), then
   spawns the start command as a process tree (§procutil) with `FORCE_COLOR=0`
   and `CI=1`.
+- `appserver/installs.py: made` writes a note before an install:
+  `~/.contexer/installs/<project hash>`, never a file in the project, with the
+  time and the process that installs (id and start time, as the run lock has).
+  While that process runs, another Contexer waits. An install that failed, ran
+  into its limit or was stopped leaves the time alone: that process is
+  Contexer's own, and may live on for hours (`contexer mcp`). Nobody waits for
+  a note older than an install may run (`installs._LONGEST`), either: the disk
+  may have been full when the install ended. The note goes when the
+  install worked, when it failed and left every package of a whole folder as
+  it was (`npm ci` that refuses the lockfile; one that stops at a file an
+  editor holds has emptied others by then), or when a file
+  the package manager writes last (`node_modules/.package-lock.json`, pnpm's
+  `.modules.yaml`, Yarn's `.yarn-integrity` or `.yarn-state.yml`) is newer than
+  the note: a person installed by hand, or only the project's own script
+  failed. The time of `node_modules` itself says nothing, since a kill leaves
+  it newer than the note. Bun writes no such file: after a cut-off and an
+  install by hand, Contexer installs once more. A note nothing can be read
+  from (a power cut) is as old as its file.
 - The install, the server and the reset command get `procutil.child_env`:
   the person's environment without a hosting agent session's variables,
   without repository tokens, without the Actions runner's files
@@ -860,14 +879,41 @@ always stopped on exit.
   said then (`DevServer._found`); a port that is still held after the stop is
   refused there too.
 - The run loop restarts with a reinstall when an attempt (or a revert)
-  changes `package.json` or a lockfile (`DEPENDENCY_FILES`). Every restart
-  of a run is `RunningApp.restart`: the dev server stops; when an install is
-  due (`RunningApp.needs_install`) it runs while the services still do, since
-  its scripts may need one; then the services stop and start, then the dev
-  server starts. An install that ends with an error stops the services as well,
-  and the second try (`_restart_on_changed_files`) is made with nothing
-  running: on Windows a running program holds its files. If that fails too, the
-  services start again, for the install of the next attempt.
+  changes `package.json` or a lockfile (`DEPENDENCY_FILES`). An install is due
+  on `RunningApp.needs_install` or `DevServer.install_due`. Every restart of a
+  run is `RunningApp.restart`: the dev server stops, the install runs while the
+  services still do, since its scripts may need one, then the services stop and
+  start, then the dev server starts. The first start is `RunningApp.start`:
+  services, install, dev server, for the same reason (a `postinstall` that
+  migrates the database). No code can tell from a command whether a service
+  needs the packages. So when one does not start while an install is due, the
+  others are started all the same, also those written after it
+  (`Services.start(go_on=True)`), and stay up for the install: stopped, a
+  `migrate || true` was skipped without a word and a `wait-on db` ran into the
+  limit. The one that is missing starts after it. An install that ends with an
+  error is made once more the other way round: with the services stopped if any
+  ran, because on Windows a running program holds its files, and then, if one
+  did not, once all run (#360). When the second try fails as well, a later install of the
+  run that ends with the same error is not made twice (`RunningApp._fails_anyway`).
+  A service that itself runs from the packages is not there
+  for the scripts of a first install. A first start
+  installs nothing through a `node_modules` that is a link (`npm ci` empties
+  the target).
+- An install that failed does not end a start: the app may run without it, and
+  the status line says so. Only a person who watches reads that, so
+  `RunningApp.install_problem` keeps the sentence until an install works (also
+  when none was made through a link). `VerificationSession.result` copies it to
+  `RunResult.install_problem` and into `decision.caveats` (`RunResult.told`,
+  through which a decision made again goes too); the commit status, one line,
+  has `decision.install_unfinished`; the MCP server's and the stop
+  hook's text, `doctor --start` and the warning above a draft
+  (`Grounding.warning`) have it. `open_app(strict=True)`, which the benchmark
+  uses, takes it for an error. If a service or the app then does not start, the
+  error and the log are the install's. Only an install that ran into its limit
+  and left some packages where there were none ends the start: the app could
+  run on half of them. While no
+  app runs, `RunContext.needs_install` holds the mark, and `needs_install` in
+  the run's state carries it to a resume.
 
 ### Services (`appserver/services.py`)
 
@@ -1429,7 +1475,8 @@ the project's own commands, or the coding turn of the attempt that is handed
 over was stopped at `turn_timeout` (`AgentTurn.status == "timeout"`), the run
 still ends `succeeded` with exit code 0, and its reason goes on in plain
 words: the project's tests are not known to pass, or the agent's work may be
-unfinished. The terminal prints that last line with the warning mark instead
+unfinished. The same goes for an attempt whose install failed and whose app ran
+without it (`RunResult.install_problem`). The terminal prints that last line with the warning mark instead
 of the tick, and the same sentences are in `run.json` (`caveats`), the
 report, the pull request body and the `end` event of `--json`. A stopped
 turn whose checks failed and that a later repair turn completed is not said
@@ -3380,7 +3427,7 @@ flowchart LR
   failed before the run, then restarts what Contexer started, once, services first. A
   changed dependency file restarts with an install instead, not as well: it sets
   `RunningApp.needs_install`, which only an install that worked clears, so a failed one is
-  made again by the next attempt. A restart that fails at once (`quick`) is tried once more
+  made again by the next attempt that changed a file. A restart that fails at once (`quick`) is tried once more
   with everything stopped; one that ran out of time is not, since the second wait would be
   as long. That failure is the attempt's result, as for any app that does not start (a port
   that is taken ends the run: "Dev server" above; a service that outlived its command does
@@ -4299,7 +4346,7 @@ on a press prints one line and changes nothing, so the project cannot be
 left half restored and the run lock is released. A wait for the app or a
 service holds the event loop, so the cancel does not reach it: the first press
 also sets `procutil.STOPPING`, and those waits look at it and end. An install
-(`npm ci`) that runs is waited for, and no other is started. At a question to the
+(`npm ci`) that runs is ended with its tree, and no other is started. At a question to the
 person Ctrl+C leaves the question. The handler is in place from the
 moment the lock is held until it is released. A stop that waits for the
 current step to finish does not exist: the first press stops the agent

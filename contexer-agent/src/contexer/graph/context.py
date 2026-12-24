@@ -153,6 +153,10 @@ class RunContext:
     # since (replays.py), and that worked: no other attempt was replayed on it. A cause outside the code is then not
     # cured by one more restart (#353).
     app_is_new: bool = False
+    # What the person can do about it (`ServiceStartError.fix`).
+    service_fix: str = ""
+    # `RunningApp.needs_install` while there is no app: the next start installs what a turn or a revert changed.
+    needs_install: bool = False
     outcome: RunOutcome | None = None
     # The state as the last finished node left it; what a stopped run is reported from.
     mirror: dict[str, Any] = field(default_factory=dict)

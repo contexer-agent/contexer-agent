@@ -35,7 +35,7 @@ Commands (`docs/decisions/0004-where-code-lives.md`).
   (`--max-blocks`, else `[hook] max_blocks`) the stop goes through and the work is reported as not proven.
 - What a replay says while it runs (MCP progress, the plugin's note) is told and decides nothing: a listener
   that fails is ignored. Claude Code and Codex parse the hook's stdout whole, so only its decision is printed.
-  Who was told that a replay began is told that it passed; nobody else is told anything on a pass. A stop
+  Who was told that a replay began is told that it passed; others hear of a pass only if the install failed. A stop
   that replays nothing always says why: standing aside in silence looks like a pass (#226).
 - The hook reads files the agent can write. It is a check in the session, not the guard: the deny rules
   `init` writes and the CI gate are. What it trusts from an earlier stop is never read from the project: a

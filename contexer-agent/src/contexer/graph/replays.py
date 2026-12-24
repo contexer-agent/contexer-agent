@@ -13,11 +13,13 @@ from __future__ import annotations
 import asyncio
 import copy
 import re
+import subprocess
 from collections.abc import Callable, Collection
 from pathlib import Path
 from typing import Any
 
-from contexer.appserver import RunningApp
+from contexer.appserver import AppStartError, RunningApp
+from contexer.appserver.devserver import DevServerError
 from contexer.checkpoint.outside import is_database
 from contexer.contract import Contract
 from contexer.controller.shared import sig_label, signatures
@@ -46,6 +48,12 @@ from contexer.verification.runner import CheckRunner
 from contexer.verification.verifier import Verifier, put_verdicts
 
 # -- the app a replay is made on ----------------------------------------------------------------------------
+
+
+# What a start of the app raises when it does not work; ValueError is Python's for a value of `.env` that no process can
+# be given, and TimeoutExpired is a process of the app's that did not end when it was killed. Anything else is a fault in
+# Contexer and ends the run as one (`endings.crashed_outcome`): told as the app's, it went to the coding agent to repair.
+_NOT_STARTED = (AppStartError, DevServerError, OSError, ValueError, subprocess.TimeoutExpired)
 
 
 def _app_answers(ctx: RunContext) -> bool:
@@ -127,15 +135,18 @@ def _decide_again(ctx: RunContext, state: LoopState, result: RunResult, n: int |
     """Decide ``result`` (attempt ``n``; the latest unless given) again from its verdicts, with what the baseline says.
 
     The checks that were failing before the first turn are left out; with no baseline, an earlier check that
-    fails is left out as not judged (``facts.py: _unjudged``).
+    fails is left out as not judged (``facts.py: _unjudged``). A restart since may have tried an install that failed.
     """
-    result.decision = decide(
-        result.contracts,
-        require_approval=result.require_approval,
-        judged_policy=ctx.settings.judged_policy,
-        stale=_stale(ctx, state),
-        unjudged=_unjudged(ctx, state, n),
-        unjudged_why=no_baseline_why(state),
+    result.install_problem = result.install_problem or (ctx.app.install_problem if ctx.app is not None else "")
+    result.decision = result.told(
+        decide(
+            result.contracts,
+            require_approval=result.require_approval,
+            judged_policy=ctx.settings.judged_policy,
+            stale=_stale(ctx, state),
+            unjudged=_unjudged(ctx, state, n),
+            unjudged_why=no_baseline_why(state),
+        )
     )
 
 
@@ -377,7 +388,7 @@ async def _replay_failing(
     if restart:
         try:
             _restart(ctx, app, "before the failing checks are replayed")
-        except Exception as exc:  # DevServerError carries the server's log
+        except _NOT_STARTED as exc:  # DevServerError carries the server's log
             ctx.app_is_new = False
             ctx.event("app", f"The app did not restart, so nothing was replayed on it: {exc}")
             return so_far

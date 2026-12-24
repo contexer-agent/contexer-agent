@@ -166,6 +166,7 @@ from contexer.graph.kept_secrets import (
     put_back_missing,
 )
 from contexer.graph.replays import (
+    _NOT_STARTED,
     _carried_from_baseline,
     _decide_again,
     _flaky_on_the_same_files,
@@ -1484,6 +1485,12 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             caveats.append(kept)
         elif kept:
             reason = f"{reason} {kept}".strip()
+        # So may either be about the packages from before the change, when the install failed and the app ran without it.
+        uninstalled = left.install_problem if left is not None and terminal != "tampered" else ""
+        if uninstalled and terminal == "succeeded":
+            caveats.append(uninstalled)
+        elif uninstalled and uninstalled not in reason:
+            reason = f"{reason} {uninstalled}".strip()
         # What code and the coding agent doubted, beside the result and on a success too (#250, #312). Lines to
         # read: the verdict above was made without them, and stays.
         doubted = state.get("doubted") or {}
@@ -1594,6 +1601,8 @@ def _mirrored(ctx: RunContext, node: Node) -> Node:
         # resumed in another process gets it back from the state (#302).
         limits = ctx.runner.limits
         limits.pace = max(limits.pace, state.get("check_pace", 0.0))
+        if ctx.app is None:  # the same for an install that did not work yet
+            ctx.needs_install = state.get("needs_install", False)
         waited, pace = limits.waited, limits.pace
         updates = await node(state)
         phases = with_phase(state.get("phases") or {}, node.__name__, time.monotonic() - began)
@@ -1613,6 +1622,9 @@ def _mirrored(ctx: RunContext, node: Node) -> Node:
                 "use [checks] pause in contexer.toml (seconds).",
                 pace=limits.pace,
             )
+        due = ctx.app.needs_install if ctx.app is not None else ctx.needs_install
+        if due != state.get("needs_install", False):
+            updates = {**updates, "needs_install": due}
         ctx.mirror.update(updates)
         return updates
 
@@ -1689,8 +1701,10 @@ def _restart_on_changed_files(ctx: RunContext, app: RunningApp) -> None:
 def _start_app(ctx: RunContext, changed: list[str]) -> str | None:
     """Start the app, or refresh it for the files that changed. Returns why it did not start, or None."""
     ctx.app_is_new = False
+    dependencies_changed = bool(DEPENDENCY_FILES & {Path(p).name for p in changed})
     try:
         if ctx.app is None:
+            ctx.needs_install = ctx.needs_install or dependencies_changed
             ctx.app = ctx.stack.enter_context(
                 open_app(
                     ctx.project,
@@ -1699,23 +1713,27 @@ def _start_app(ctx: RunContext, changed: list[str]) -> str | None:
                     log_path=ctx.run.server_log,
                     on_status=lambda m: ctx.event("app", m),
                     started=ctx.services_started,
+                    needs_install=ctx.needs_install,
                 )
             )
+            ctx.needs_install = False
         else:
             app = ctx.app
-            if app.server is not None and DEPENDENCY_FILES & {Path(p).name for p in changed}:
-                app.needs_install = True
-            if app.restartable and (app.files_changed or app.needs_install):
+            if app.server is not None and dependencies_changed:
+                app.needs_install = app.files_changed = True
+            # `needs_install` alone is an app that runs though its install failed: the next change makes it again.
+            if app.restartable and app.files_changed:
                 _restart_on_changed_files(ctx, app)
             else:
                 app.ensure_running()
                 return _started(ctx, new=False)
     except AppStartError as exc:
         ctx.event("app", f"The app did not start: {exc}")
+        ctx.needs_install = ctx.needs_install and not exc.installed
         ctx.app_error = str(exc)
-        ctx.service_error = str(exc) if isinstance(exc, ServiceStartError) else ""
+        ctx.service_error, ctx.service_fix = (str(exc), exc.fix) if isinstance(exc, ServiceStartError) else ("", "")
         return f"{exc}\n{exc.log_tail}".strip()
-    except Exception as exc:  # restart failures (DevServerError) carry the install/server log
+    except _NOT_STARTED as exc:  # restart failures (DevServerError) carry the install/server log
         ctx.event("app", f"The app did not restart: {exc}")
         return f"{exc}\n{getattr(exc, 'log_tail', '')}".strip()
     return _started(ctx, new=True)
@@ -1743,9 +1761,7 @@ def _service_problem(ctx: RunContext) -> str | None:
     if not ctx.service_error:
         return None
     return (
-        f"{ctx.service_error.rstrip('.')}. Nothing was built and nothing was spent on the coding agent. What the service "
-        "printed is in its service-<name>.log in the run folder. Fix its start command, or its port, ready_url or "
-        "ready_timeout, in contexer.toml, then run again."
+        f"{ctx.service_error.rstrip('.')}. Nothing was built and nothing was spent on the coding agent. {ctx.service_fix}"
     )
 
 
@@ -1880,7 +1896,7 @@ def _judge_sign_in(ctx: RunContext, state: LoopState, result: RunResult, auth: A
     result.sign_in_touched = sign_in_files(changed, ctx.shadow.diff(before, now), auth)
     reason = could_not_sign_in(result, signed_in_before=True)
     if reason:
-        result.decision = GateDecision(outcome="needs_action", reasons=[reason])
+        result.decision = result.told(GateDecision(outcome="needs_action", reasons=[reason]))
     elif result.decision.reasons:
         shown = ", ".join(result.sign_in_touched[:5]) + (f" and {len(result.sign_in_touched) - 5} more" if len(result.sign_in_touched) > 5 else "")
         result.decision.reasons[0] += (
@@ -2206,7 +2222,7 @@ def _gate(
         unjudged_why=unjudged_why,
         flaky=ctx.settings.flaky_policy,  # [gate] flaky = "fail" is asked here, once: no turn can repair a pass
     )
-    return again if result.decision.outcome == "pass" else result.decision
+    return result.told(again) if result.decision.outcome == "pass" else result.decision
 
 
 def _commands_before(ctx: RunContext, state: LoopState) -> list[dict[str, Any]]:
@@ -2239,11 +2255,14 @@ def _commands_before(ctx: RunContext, state: LoopState) -> list[dict[str, Any]]:
 
 def _restart_if_dependencies_changed(ctx: RunContext, a: str, b: str) -> None:
     app = ctx.app
-    if app is None or app.server is None:
+    if app is not None and app.server is None:
         return
     if DEPENDENCY_FILES & {Path(p).name for p in ctx.shadow.changed_paths(a, b)}:
+        if app is None:
+            ctx.needs_install = True  # by the next start
+            return
         app.needs_install = True
         try:
             _restart_on_changed_files(ctx, app)
-        except Exception as exc:  # the next attempt restarts it and reports the failure
+        except _NOT_STARTED as exc:  # the next attempt restarts it and reports the failure
             ctx.event("app", f"The app did not restart after the revert: {exc}")
