@@ -316,6 +316,19 @@ async def test_a_changed_value_in_env_does_not_reach_an_app_that_lets_the_enviro
     assert _check(_result(ran.outcome, 1), GREETS).outcomes[0].actual == "before"
 
 
+async def test_a_fix_made_only_outside_the_snapshots_is_not_called_flaky(tmp_path: Path) -> None:
+    project, *contracts = _project(tmp_path)
+    (project / "server.py").write_text(READS_ENV, encoding="utf-8")
+    (project / ".env").write_text("OTHER=1\n", encoding="utf-8")
+    (project / ".gitignore").write_text(".env\n", encoding="utf-8")
+    turns: list[dict[str, str | None]] = [{"notes.txt": "x"}, {".env": "OTHER=1\nSTALE_GREETS=new\n"}]
+    ran = await _run(project, tuple(contracts), turns, rounds=1, flaky_policy="fail")
+
+    assert ran.outcome.terminal == "succeeded", ran.outcome.reason
+    assert [a.outside_changes for a in ran.outcome.attempts] == [[], [".env"]]
+    assert ran.outcome.attempts[1].changed_files == [] and _result(ran.outcome, 2).decision.flaky == []
+
+
 async def test_what_the_person_changed_at_a_question_is_in_the_app_of_the_next_attempt(tmp_path: Path) -> None:
     project, *contracts = _project(tmp_path)
     (project / "server.py").write_text(READS_ENV, encoding="utf-8")

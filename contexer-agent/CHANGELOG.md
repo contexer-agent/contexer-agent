@@ -24,6 +24,9 @@
   `.env` when it started. A name added to `.env` during a run reaches the app; a changed value of a name that was
   there already does not, in an app where a set variable wins over the file (dotenv, Vite, Next.js). Start the run
   again after such a change.
+- **A fix made only in `.env`, a local database or `node_modules` is not called flaky.** The check failed, the next
+  turn changed no file a snapshot holds, and the check passed: that was reported as "flaky, not fixed", and failed
+  the run under `flaky = "fail"`. Each attempt in `run.json` now lists such changes in `outside_changes`.
 
 ## 0.11.0 — 2026-12-22
 

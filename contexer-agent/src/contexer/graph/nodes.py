@@ -637,7 +637,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 f"The coding agent was stopped {stopped} before it said it was done. "
                 "The checks are replayed on the files as it left them.",
             )
-        outside = await _outside_changes(ctx, before_turn.pop(n, None), changed)
+        attempt.outside_changes = await _outside_changes(ctx, before_turn.pop(n, None), changed)
         updates: dict[str, Any] = {
             "snapshots": {**state.get("snapshots", {}), str(n): snapshot},
             "current": snapshot,
@@ -645,8 +645,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             "reverted_from": None,
             "elapsed": ctx.elapsed(),
         }
-        if outside:
-            updates["outside_changes"] = sorted({*state.get("outside_changes", []), *outside})
+        if attempt.outside_changes:
+            updates["outside_changes"] = sorted({*state.get("outside_changes", []), *attempt.outside_changes})
         if tampered:
             attempt.note = f"Agent modified what defines done (contracts, intent or contexer.toml): {', '.join(tampered)} (restored)."
             updates.update(terminal="tampered", reason=attempt.note)
@@ -2323,10 +2323,11 @@ def _flaky_on_the_same_files(ctx: RunContext, state: LoopState, result: RunResul
 
     The turn began from the files of the attempt before it, or of the one they were put back to; with no file
     changed those are the files this attempt replayed. A pass there says the check passes sometimes, not that
-    anything was fixed (REL-20).
+    anything was fixed (REL-20). A turn that changed only what no snapshot holds (a name in ``.env``, a package)
+    changed what the app runs, so its pass is a fix.
     """
     attempts = _attempts(state)
-    if len(attempts) < 2 or state.get("changed") or attempts[-1].changed_files:
+    if len(attempts) < 2 or state.get("changed") or attempts[-1].changed_files or attempts[-1].outside_changes:
         return
     before = attempts[-2]
     base = before.reverted_to if before.reverted_to is not None else before.n

@@ -2885,7 +2885,8 @@ flowchart LR
   the mark stays, so a service that came back does not hide that the app did not. The app
   gets the values of `.env` that Contexer read when it started (`procutil.child_env`), so a
   restart brings it a new name and not the new value of an old one, unless it reads the
-  file itself. There is no
+  file itself. `Attempt.outside_changes` keeps what a turn changed outside the snapshots: a
+  pass after such a turn is a fix and not flaky (`_flaky_on_the_same_files`). There is no
   restart when nothing changed, for an app at `--url`, or for a static site with no
   services. The first sign-in on a dev server gets `DEV_SERVER_TIMEOUT_SCALE`, as its
   checks do: that page is compiled then too. A flaky check stays flaky: no failure is a
