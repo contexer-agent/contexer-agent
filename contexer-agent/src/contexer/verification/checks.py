@@ -1007,6 +1007,18 @@ class CheckResult(BaseModel):
         lines = [*self.server_trouble, *self._other_errors()]
         return bool(lines) and all(stalled(line) for line in lines)
 
+    def in_doubt(self) -> str:
+        """Why this failure may be the check's own and the page right, as the runner saw it; '' for any other failure.
+
+        No coding turn is spent on such a failure (``crew/checkfacts.py: suspected``). The text holds nothing of the page.
+        """
+        failed = [o for o in self.outcomes if not o.passed]
+        if self.not_told or any(o.not_told for o in failed):
+            return "the page does not tell which item the check means"
+        if failed and not self.failed_step and all(o.held_before for o in failed):
+            return "what still holds a name it expects to be gone was there before its steps"
+        return ""
+
     def quote(self, said: str) -> None:
         """Say what another replay came to (``other_replay``), after what is quoted already."""
         if said not in self.other_replay:
@@ -1016,6 +1028,8 @@ class CheckResult(BaseModel):
         """Quote ``other``, another replay of this check that failed too, when it failed for another reason.
 
         The same words can have another reason: "not found" is what a page shows after a 500, and with nothing to show.
+        What a doubted replay saw (``in_doubt``) is not quoted: a coding agent that is told of it changes a page that may
+        be right (#346).
         """
         if self.passed or other.passed or other.limited:
             return
@@ -1027,11 +1041,13 @@ class CheckResult(BaseModel):
                 self.other_stalled = False
                 self.quote(f"failed the same way, with {', '.join(broke[:2])}")
             return
+        doubt = other.in_doubt()
         said = " ".join((f"{other._what_happened()}; {other.near}" if other.near else other._what_happened()).split())
         said = said if len(said) <= _MAX_OTHER_CHARS else said[:_MAX_OTHER_CHARS].rstrip() + "..."
         requests = [*other.server_trouble, *other.unanswered][:2]
         self.other_stalled = other.only_stalled() and (self.other_stalled or not self.other_replay)
-        self.quote(f"failed differently: {said}" + (f" ({', '.join(requests)})" if requests else ""))
+        how = f"failed in a way only a person can judge: {doubt}" if doubt else f"failed differently: {said}"
+        self.quote(how + (f" ({', '.join(requests)})" if requests else ""))
 
     def takes_over(self, was: CheckResult) -> None:
         """Be the result in place of ``was``, an earlier failure of this check on the same files, and quote it.

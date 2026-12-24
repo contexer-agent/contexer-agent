@@ -697,6 +697,8 @@ one that was not found, and then a replay whose server answered for more
 than one whose server failed. The other failure is said beside it: "Its other
 replay failed differently: ...", in the terminal, `report.html`, the
 evidence in `--json` and the repair prompt. Both failed, so the check failed.
+When the other replay failed in a way that may be the check's own fault, the
+line says that only a person can judge it, and not what the page showed.
 
 A failed check also says what the app's own server did meanwhile, as method,
 path and status, never the query: a 5xx, a request with no answer or one
