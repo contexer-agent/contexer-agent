@@ -7,8 +7,9 @@
 // A list is one block drawn again and again, so a row is known by the blocks like it beside it. From that follows what
 // each answer needs:
 //
-//  one      One heading in sight says Y, and it is the last one before the row. X is the first name the row says: a name
-//           behind another is a detail of that row ("Ann Lee", whose manager is "Bo Chan").
+//  one      One heading in sight says Y, and it is the last one before the row. X is the first thing the row says, labels
+//           aside. Behind another name it is a detail ("Ann Lee", whose manager is "Bo Chan"), and behind a title the block
+//           is a group that has only this row ("Day 1", and in it "Squats").
 //  yes      The target is in the smallest block around X that has another beside it which MAY be a row.
 //  no       The target is in a block that SURELY is another row, and nothing but rows is in that list.
 //  missing  The list is there, all of it, no row of it may hold rows itself, and no line of it says X.
@@ -137,7 +138,8 @@
   const hasWord = (text) => /\p{L}{3}|^\p{L}{2}/u.test(text) || SIGN_IS_WORD.test(text);
   const hasLetter = (text) => /\p{L}/u.test(text);
   const isNameLike = (text, name) => !hasWord(name) || hasWord(text);
-  const isInitials = (text, name) => name.split(" ").map((word) => word[0]).join("").startsWith(text);
+  // The initials of a name, two or more: one letter is as well the title over all names that begin with it.
+  const isInitials = (text, name) => text.length > 1 && name.split(" ").map((word) => word[0]).join("").startsWith(text);
   // Whether `text` says `name` with more around it: "Car loan (deleted)", but not "Car loans".
   function mentions(text, name) {
     const isWord = (sign) => /[\p{L}\d]/u.test(sign || "");
@@ -323,8 +325,8 @@
     for (const step of [previousOf, nextOf]) {
       for (let s = step(el); s && !(head && !before(head, s)); s = step(s)) {
         if (isShown(s)) near.push(s);
-        const h = head && headingIn(s);
-        if (h && level(h) <= level(head) && !isDrawnWithTitle(s)) break;
+        const h = headingIn(s);
+        if (h && !(head && level(h) > level(head)) && !isDrawnWithTitle(s)) break;
       }
     }
     return near;
@@ -395,7 +397,8 @@
     const low = levels[0], blocks = low ? chain.slice(0, chain.indexOf(low.el) + 1) : chain;
     // A cell with another like it beside it is a day or a place, and what else is in it is not the row's.
     const isDay = (block) => !!low && is(low.el, CELL) && leaves(block).length === leaves(low.el).length;
-    const isOwn = (block) => !hasSecondName(block, place, low) && !isDay(block) && (!!low || isLine(block, place));
+    const isOfRow = (block) => (low ? !titleBefore(block, place, [low], head) : isLine(block, place));
+    const isOwn = (block) => !hasSecondName(block, place, low) && !isDay(block) && isOfRow(block);
     const cut = blocks.findIndex((block) => !isOwn(block));
     const inner = blocks[(cut < 0 ? blocks.length : cut) - 1] || place.el;
     const el = low ? low.el : place.el, outer = low ? levels[levels.length - 1].el : place.el;
@@ -407,27 +410,40 @@
     const cell = cellOf(place.el), line = cell && parentOf(cell);
     if (cell && cell.rowSpan > 1) return "its name stands beside several rows of the table";
     if (cell && isHeaderRow(line)) return "it is the title of a column";
-    const first = levels.map(({ el }) => nameBefore(el, place, chain, head)).find(Boolean);
-    return first ? `"${first.said}" is said before it there, so it may be a detail of that` : "";
+    if (!levels.length) return "";
+    // "Monday" is the same in every week and yet a title in this one: `rowAround` then tells only a block without it.
+    const largest = levels[levels.length - 1].el;
+    const first = titleBefore(largest, place, levels, head) || titleBefore(place.el, place, levels.slice(0, 1), head);
+    return first ? `"${first.said || shownBy(first)}" is said before it there, so it may be a detail of that` : "";
   }
   function isHeaderRow(line) {
     const cells = childrenOf(line);
     return !!closest(line, "thead") || (cells.length > 1 && cells.every((c) => is(c, "th,[role=columnheader]")));
   }
-  // A name said in `block` before this one. Initials are no name, and neither is a word that all blocks beside it say at
-  // the same place: that is a label ("Name"). Of "Ann" in two rows nobody knows whether it is a label.
-  function nameBefore(block, place, chain, head) {
+  const isHeader = (block) => is(block, "tr") && isHeaderRow(block);
+  // What is said in `block` before the name and is the label of no row. It may be the name of what this is a detail of, or
+  // the title of a group that has only this row ("Day 1", then "Squats", then "Start"), and then nothing else there is the
+  // row's. A sign without a letter or a digit is neither, and the link of a card has the name in it.
+  function titleBefore(block, place, levels, head) {
     const said = leaves(block), at = place.run.length ? said.indexOf(place.run[0]) : said.length;
-    const isOfField = (l) => isLabel(l) && !contains(closest(l.el, "label"), place.el);
-    const isFixedIn = (l) => chain.some((el) => contains(el, l.el) && isFixed(l, el, head));
-    const isAround = (l) => !isText(l) && contains(l.el, place.el); // the link of a card, with the name in it
-    const isName = (l) => isWords(l) && !isAround(l) && isOther(l, place.name) && !isInitials(l.text, place.name);
-    return said.slice(0, at).find((l) => isName(l) && !l.text.endsWith(":") && !isOfField(l) && !isFixedIn(l));
+    const isAround = (l) => !isText(l) && contains(l.el, place.el);
+    const isLabelIn = (l) => levels.some(({ el }) => contains(el, l.el) && isSaidByAll(l, el, place, head));
+    return said.slice(0, at).find((l) => /[\p{L}\d]/u.test(shownBy(l)) && !isAround(l) && !isLabelIn(l));
   }
-  function isFixed(l, el, head) {
-    const others = beside(el, head).filter((s) => leaves(s).length > 1), text = withoutNumbers(l.text), at = way(el, l.el);
-    const says = (s) => leaves(s).some((x) => withoutNumbers(x.text) === text && way(s, x.el) === at);
-    return others.length > 0 && others.every(says);
+  // Whether every row beside `el` says in that place exactly what `l` says, as a label does ("Name:").
+  function isSaidByAll(l, el, place, head) {
+    const at = way(el, l.el), mine = withoutName(l, place.name);
+    const rows = beside(el, head).filter((s) => !isHeader(s) && leaves(s).length > 1 && saidAt(s, el, place).length > 0);
+    const says = (s) => saidAt(s, el, place).some((own) => leaves(s).some((x) => way(s, x.el) === at && withoutName(x, own.text) === mine));
+    return rows.length > 0 && rows.every(says);
+  }
+  // What a person reads there: a field shows its value, and a button that is a sign shows no word, whatever it is called.
+  const shownBy = (l) => (isText(l) ? l.text : is(l.el, FIELD) ? norm(l.el.value) : l.seen);
+  // The same with "#" for the name of its row or the initials. Only a picture may say more of it: "Photo of Ann Lee".
+  function withoutName(l, name) {
+    const text = shownBy(l);
+    if (text === name || isInitials(text, name)) return "#";
+    return is(l.el, "img") ? text.split(name).join("#") : text;
   }
   // A second name in `block` may begin another thing: a reply in a comment, the next item of a flat list. That is a text
   // that looks like the first, or one in a block with a control of its own; and where nothing is drawn again, any such text.
@@ -457,7 +473,7 @@
   // list, and a block that is no row like the others may be one of them in another state.
   function otherRows({ outer, levels, isGrouped, place }, head) {
     if (!levels.length || isGrouped) return null; // in a group, what is beside the name may be a part of the row
-    const others = stretch(outer, head).filter((s) => leaves(s).length && !(is(s, "tr") && isHeaderRow(s)));
+    const others = stretch(outer, head).filter((s) => leaves(s).length && !isHeader(s));
     return others.every((s) => tagOf(s) === tagOf(outer) && isRow(s, outer, place)) ? others : null;
   }
 
@@ -652,11 +668,26 @@
     return leaves(top).filter((l) => before(head, l.el) && !isBelow(l) && !isAnnounced(l.el, head));
   }
   const canBeName = (l) => isWords(l) && !isLabel(l) && hasWord(l.text);
+  // Finds the row that one text after the other names, under `head` when there is one. The rows of a list are alike, so one
+  // is given up when ten of its texts name no row: each look costs the whole list, and a long one would cost its square.
+  function rowFinder(head, top) {
+    const failed = new Map(), givenUp = [];
+    return (l) => {
+      if (!canBeName(l) || isIn(givenUp, l.el)) return null;
+      const row = rowAround(placeOf(l), head, top), list = parentOf(row.outer);
+      if (!row.levels.length) return null;
+      if (!row.why && !(head && notUnder(head, row))) return row;
+      failed.set(list, (failed.get(list) || 0) + 1);
+      if (failed.get(list) >= 10) givenUp.push(list);
+      return null;
+    };
+  }
   // The first row under `head`, whatever it is called.
   function listUnder(head, top) {
-    for (const l of partUnder(head, top).filter(canBeName)) {
-      const row = rowAround(placeOf(l), head, top);
-      if (row.levels.length && !row.why && !notUnder(head, row)) return row;
+    const rowOf = rowFinder(head, top);
+    for (const l of partUnder(head, top)) {
+      const row = rowOf(l);
+      if (row) return row;
     }
     return null;
   }
@@ -759,19 +790,20 @@
   }
   // The page as headings, their rows, and what is in no row. A row has a name only when `resolve` finds it by that name.
   function inventory() {
-    const parts = [{ head: null, rows: [], loose: [], more: 0 }];
+    const partOf = (head) => ({ head, rows: [], loose: [], more: 0, rowOf: rowFinder(head, page()) });
+    const parts = [partOf(null)];
     const heads = headings(page()).filter((h) => isShown(h) && !closest(h, ITEM));
     const seen = new Set();
     for (const l of leaves(page())) {
       const last = parts[parts.length - 1], h = heads.find((x) => contains(x, l.el));
       if (h && !seen.has(h) && !isIn(last.rows, h)) {
         seen.add(h);
-        if (!last.head || !isRowName(h, last.head)) parts.push({ head: h, rows: [], loose: [], more: 0 });
+        if (!last.head || !isRowName(h, last.head)) parts.push(partOf(h));
       }
       const part = parts[parts.length - 1];
       if ((part.head && contains(part.head, l.el)) || isIn(part.rows, l.el)) continue;
-      const row = canBeName(l) ? rowAround(placeOf(l), part.head, page()) : { levels: [] };
-      if (!row.levels.length || row.why || (part.head && notUnder(part.head, row))) part.loose.push(l);
+      const row = part.rowOf(l);
+      if (!row) part.loose.push(l);
       else part.rows.push(row.el, ...beside(row.el, part.head).filter((s) => before(row.el, s) && isRow(s, row.el, row.place)));
     }
     for (const part of parts) part.loose = part.loose.filter((l) => !isIn(part.rows, l.el)); // "08:00" before the name of its row

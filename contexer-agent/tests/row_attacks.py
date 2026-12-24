@@ -270,7 +270,44 @@ UNSEEN: list[Shape] = [
     Shape("a reply that is drawn in another way than the comment", "<h2>Comments</h2><ul><li><b data-t=Ann>Ann</b><p data-t=Ann>Hello</p><div data-t=Bo><i>Bo</i><p>Again</p><button>Delete</button></div></li><li><b>Cy</b><p>Bye</p></li></ul>", "Comments", ["Ann"]),
 ]
 
-ATTACKS = TAKEN + DENIED + INVENTED + NOT_GONE + REDRAWN + CLICKED + UNSEEN
+# -- the second attack: other pages, by somebody who had read the rule -----------------------------------------------
+
+GROUP = "<div>{0}<div data-t='{1}'><b>{1}</b></div><button>Start</button></div>"
+
+
+def one_each(title: str, *groups: tuple[str, str], group: str = GROUP) -> str:
+    """Groups with one row each. The title and the button of a group have no mark: they are not the row's."""
+    return "<h2>Plan</h2>" + "".join(group.format(title.format(said), name) for said, name in groups)
+
+
+def people(line: str, *signs: str) -> str:
+    """The line for each of two people, with the name for {0} and the sign for {1}."""
+    return "<h2>Team</h2>" + "".join(line.format(name, sign) for name, sign in zip(("Ann Lee", "Bo Chan"), signs))
+
+
+# The title and the button of a group were told to be its only row's.
+GROUPED: list[Shape] = [
+    Shape("a numbered title over the only row of each group", one_each("<p>{}</p>", ("Day 1", "Squats"), ("Day 2", "Bench")), "Plan", ["Squats", "Bench"]),
+    Shape("a title with a colon", one_each("<p>{}</p>", ("To do:", "Docs"), ("Done:", "Logo")), "Plan", ["Docs"]),
+    Shape("a title that is a button", one_each("<button>{}</button>", ("Kitchen", "Clean oven"), ("Garden", "Mow lawn")), "Plan", ["Clean oven"]),
+    Shape("a title that is a <summary>", one_each("<summary>{}</summary>", ("Kitchen", "Clean oven"), ("Garden", "Mow lawn"), group=f"<details open>{GROUP}</details>".replace("<details open><div>", "<details open>").replace("</div></details>", "</details>")), "Plan", ["Clean oven"]),
+    Shape("a title that can be edited", one_each("<input aria-label='Column name' value='{}'>", ("To do", "Docs"), ("Done", "Logo")), "Plan", ["Docs"]),
+    Shape("a title that is the label of a box", one_each("<label><input type=checkbox> {}</label>", ("Day 1", "Squats"), ("Day 2", "Bench")), "Plan", ["Squats"]),
+    Shape("a title of one letter, which the name begins with", one_each("<i>{}</i>", ("A", "Aaron Hill"), ("B", "Beth Cole")), "Plan", ["Aaron Hill"]),
+    Shape("a title that is the initials of one name by chance", one_each("<i>{}</i>", ("HR", "Hanna Roth"), ("IT", "Bo Chan")), "Plan", ["Hanna Roth"]),
+    Shape("the day of a calendar", one_each("<i>{}</i>", ("21", "Dentist"), ("23", "Retro")), "Plan", ["Dentist"]),
+    Shape("a title that says the name of its row and more", one_each("<p>{}</p>", ("Squats day", "Squats"), ("Bench day", "Bench")), "Plan", ["Squats"]),
+    Shape("Monday in two weeks, and Tuesday beside the first", "<h2>Plan</h2>" + "".join("<div>" + "".join(GROUP.format(f"<p>{day}</p>", name) for day, name in week) + "</div>" for week in ((("Mon", "Squats"), ("Tue", "Bench")), (("Mon", "Swim"),))), "Plan", ["Squats", "Swim"]),
+    Shape("groups under headings, asked with none", "<h3>Kitchen</h3><div><p data-t='Clean oven'>Clean oven</p><button>Add</button></div><h3>Garden</h3><div><p>Mow lawn</p><button>Add</button></div>", "", ["Clean oven"]),
+    Shape("a table of hours: the time is said before the names", "<h2>Week</h2><table><tr><td>9:00</td><td data-t=Maths>Maths</td><td>Art</td></tr><tr><td>10:00</td><td>French</td><td>Sport</td></tr></table>", "Week", ["Maths"]),
+    Shape("a time before the name, another in each row", people("<div data-t='{0}'><i>{1}</i><p>{0}</p><button>Edit</button></div>", "08:00", "20:00"), "Team", ["Ann Lee"]),
+    # what stands before the name and is no title
+    Shape("a label that is the same in every row", "<h2>Loans</h2>" + each(f"<div data-t='N'><i>Name:</i> <b>N</b> <i>Balance:</i> <b>$B</b> {E}</div>"), "Loans", ["Car loan", "Boat loan"], "right"),
+    Shape("a box to tick, a picture and the initials", people("<div data-t='{0}'><input type=checkbox aria-label='Select {0}'><img alt='Photo of {0}'><i>{1}</i><p>{0}</p><button>Edit</button></div>", "AL", "BC"), "Team", ["Ann Lee", "Bo Chan"], "right"),
+    Shape("a sign that is another in each row", people("<div data-t='{0}'><i>{1}</i><p>{0}</p><button>Edit</button></div>", "✓", "★"), "Team", ["Ann Lee", "Bo Chan"], "right"),
+]
+
+ATTACKS = TAKEN + DENIED + INVENTED + NOT_GONE + REDRAWN + CLICKED + UNSEEN + GROUPED
 
 # Something false is told of these, and it is known: nothing in the page tells them from what they are taken for. A page
 # goes up into the others when the rule learns to refuse it, and test_rows.py says so when one does.

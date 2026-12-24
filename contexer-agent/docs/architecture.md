@@ -403,8 +403,13 @@ caller must not pass a check on it, nor start a repair.
    on a block around the row, or a list of another template.
 2. **Name.** A whole line of the page says X: one text, or neighbouring texts
    read together. "Car loan B" does not say "Car loan". It has to be the first
-   name of the row: a manager in the third column names no row. What a toast,
-   a menu or an option says does not count. When no heading is asked for,
+   thing the row says: a manager in the third column names no row, and behind
+   "Day 1" the block is a group that has only this row, with a button of its
+   own. So a text, a button or the value of a field before X refuses the row,
+   unless each row beside it says exactly the same there ("Name:"), or its own
+   initials. A list that begins with a time or a number is refused for that,
+   and is found by both together ("08:00 Aspirin"). What a toast, a menu or an
+   option says does not count. When no heading is asked for,
    every other place that says X counts against the row, and the reason names
    them: `"Monstera 40 cm Water" under "Plants", "Monstera 40 cm 08:00" under
    "Due today"`.
