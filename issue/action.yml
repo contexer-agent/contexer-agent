@@ -123,7 +123,7 @@ runs:
         CONTEXER_AGENT: ${{ inputs.agent }}
       run: |
         case "$CONTEXER_AGENT" in
-          opencode) npm install --global --silent opencode-ai ;;
+          opencode) npm install --global --silent opencode-ai@1 ;;
           claude-code|claude) npm install --global --silent @anthropic-ai/claude-code ;;
           codex) npm install --global --silent @openai/codex ;;
           scripted) ;;

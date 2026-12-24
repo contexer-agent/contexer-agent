@@ -490,7 +490,7 @@ With `OPENROUTER_API_KEY` in your environment or `.env`, and
 [OpenCode](https://opencode.ai) installed, the whole loop runs on free models:
 
 ```bash
-npm i -g opencode-ai
+npm i -g opencode-ai@1
 contexer run "Members can delete a project; the project count updates" --agent opencode
 ```
 

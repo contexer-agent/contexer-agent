@@ -70,6 +70,10 @@
 
 ### Fixed
 
+- **OpenCode 2 is named before anything is spent (#385).** OpenCode 2 has the command of version 1 and another server
+  API, which Contexer does not speak yet. A run found out at its first coding turn, after its checks were drafted and
+  approved: "opencode serve did not become healthy", a minute later. `run`, `issue build`, `setup` and `doctor` now say
+  the version and what to install, and the install command they give, and the issue workflow, stay on version 1.
 - **A repair is asked for what is wrong now, not for a server that stalled (#353).** Seen live: a check failed an
   expectation on its first replay; on its second the dev server stalled for 20.9 s, answered 503, and a click timed
   out. Only the second was kept. The coding agent was sent the timeout and the 503, added a retry of every request to
