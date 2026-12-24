@@ -224,6 +224,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             # Said above the checks when they are shown for approval: a grounded draft is told from a blind one.
             "drafted_from": list(grounding.pages),
             "drafted_seen": grounding.ui_snapshot,
+            "drafted_warning": grounding.warning,
+            "drafted_held": grounding.held,
         }
         if result.status != "ok":
             ctx.event("strategy", f"The Intent agent did not finish ({result.error or result.status}); the checks are as they were.")
@@ -307,6 +309,9 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 "no_app": _no_app_note(ctx),
                 # The pages the Intent agent was given; [] when it saw none; None when it drafted nothing here.
                 "drafted_from": state.get("drafted_from"),
+                # A page the goal names was answered with another one, and whether --yes may approve all the same.
+                "drafted_warning": state.get("drafted_warning", ""),
+                "drafted_held": state.get("drafted_held", False),
                 "source": contract.source,
                 # True when checks that were approved before have changed since.
                 "changed": bool(state.get("approved_hash") or state.get("corrections")),
@@ -317,7 +322,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         if typed:
             return {"correction": typed}
         if answer.get("approve") is not True:
-            return {"terminal": "needs_human", "reason": "The checks were not approved, so nothing was built against them."}
+            why = str(answer.get("why") or "") or "The checks were not approved, so nothing was built against them."
+            return {"terminal": "needs_human", "reason": why}
 
         approved = ctx.store.approve(contract.id, by=str(answer.get("by") or "") or None)
         ctx.contract = approved

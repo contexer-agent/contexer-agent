@@ -367,14 +367,16 @@ async def run_verification(
         with open_app(project, url, log_path=run.server_log, on_status=status) as app:
             term.fields(console, [("App", f"{escape(app.url)} [dim]({app.kind})[/]")])
             with console.status("[dim]Loading the app...[/dim]"):
-                await session.observe(app)
+                await session.observe(app, patient=bool(goal))
             not_tested: str | None = None
             signed_out = bool(goal) and session.sign_in_error is not None  # nothing is drafted from the signed-out site (#337)
             if goal and not signed_out:
                 analyzer = GoalAnalyzer(llm_provider=llm or compiler_llm(project))
                 with console.status("[dim]Compiling the goal into executable checks...[/dim]"):
-                    drafted = await session.compile(goal, analyzer, store.unique_id(goal), app.repo_context)
-                not_tested = goal_not_tested(drafted, analyzer.last_error)
+                    grounding = await read_goal_pages(session, app, goal)  # the first page, and the pages the goal names
+                    drafted = await session.compile(goal, analyzer, store.unique_id(goal), app.repo_context, ui_snapshot=grounding.ui_snapshot)
+                not_tested = goal_not_tested(drafted, analyzer.last_error) or (grounding.warning if grounding.held else None)
+                print_drafted_from(console, grounding.pages, grounding.warning)
                 print_drafted_by(console, analyzer)
                 if not drafted.nothing_tests_the_goal():  # such a draft is not written, as `contract draft` writes none
                     path = store.save(drafted)
@@ -577,12 +579,17 @@ def print_draft_preview(console: Console, result: RunResult | None, redrafted: s
         )
 
 
-def print_drafted_from(console: Console, pages: Sequence[str]) -> None:
-    """Above the checks: the pages of the app the draft was grounded on, or that it saw none."""
+def print_drafted_from(console: Console, pages: Sequence[str], warning: str = "") -> None:
+    """Above the checks: the pages of the app the draft was grounded on, or that it saw none.
+
+    ``warning``: a page the goal names was answered with another one (``Grounding.warning``).
+    """
     if pages:
         console.print(f"[dim]{escape(drafted_from(pages))}[/]", highlight=False)
     else:
         term.note(console, "warn", escape(drafted_from(pages)))
+    if warning:
+        term.note(console, "warn", escape(warning))
 
 
 def print_drafted_by(console: Console, analyzer: GoalAnalyzer) -> None:
@@ -944,7 +951,7 @@ def contract_draft(
         term.error(console, "No contract was saved", unobservable_parts(contract.unobservable_lines()), INSTEAD_OF_A_RUN, 2)
         raise typer.Exit(code=2)
     path = store.save(contract)
-    print_drafted_from(console, grounding.pages)
+    print_drafted_from(console, grounding.pages, grounding.warning)
     print_checklist(console, contract, seen=grounding.ui_snapshot)
     print_draft_preview(console, preview, analyzer.redraft_line, why_not_tried(contract))
     print_drafted_by(console, analyzer)

@@ -297,6 +297,7 @@ contexer init --ci     # detect how the app starts; add the GitHub merge-gate wo
 #    with fewer steps that could not run is kept, and one line says so ("Redrafted once: ...").
 #    "Drafted from: /, /reports" above the checks names the pages it read: the first page,
 #    pages the goal names by path, and pages behind a link whose name is in the goal.
+#    "/profile (the app sent the browser to /onboarding)" names both pages of a redirect.
 #    When the checks could not be tried, a line says so and why ("The checks were not tried ...").
 contexer contract draft "Users can add a task and complete it, and the count updates"
 
@@ -552,6 +553,20 @@ What real projects ran into:
   work yet: take `[auth]` out of `contexer.toml`, draft and build, and put it
   back once the sign-in works. A goal about a sign-in page that works needs
   nothing of this.
+- **The app answers a page with another one.** An account that has not finished
+  onboarding, accepted the terms or paid is sent to that step from every page,
+  and the checks would be about that step. A warning says so, `contexer run` asks
+  a second time, and `contexer run --yes` and `contexer verify "GOAL"` end with
+  exit code 2. Finish the step for the test account, for example in the command
+  of `[app] reset`, and draft again; if the other page is the one you mean, name
+  it in the goal. An app whose first page is the sign-in needs `[auth]` before
+  `contexer run --yes` goes on with a draft for it, also for a page that is still to
+  be built. Any other redirect is only said, with a warning when a page the
+  goal names was not seen, as one that is still to be built. That goes for a step
+  with a name Contexer does not know too (`/kyc`, `/activate`), and nothing is
+  said of a form shown under the address that was asked for or of a redirect made
+  only in the query or the fragment. That a draft was made from such a step is not
+  stored with its contract, so `contexer contract approve` does not say it again.
 - **The first sign-in on a dev server is slow.** The first visit compiles each
   page and API route. When Contexer started the server, its first try gives
   the steps up to 60 s between them for their pages to load and show what the

@@ -41,8 +41,10 @@ from contexer.cli.gate_cli import (
 )
 from contexer.cli.leftover import contract_left, left_line, use_leftover
 from contexer.cli.run_approval import (
+    ELSEWHERE_QUESTION,
     _ask_approval,
     _edit_contract,
+    _from_another_page,
     _not_at_a_terminal,
     _numbered,
     approve_unseen,
@@ -97,7 +99,7 @@ from contexer.evidence.otel import export_trace
 from contexer.evidence.rundir import TRACE_FILE
 from contexer.gate import GateDecision, RunResult
 from contexer.gate.decision import flaky_policy, running_in_ci
-from contexer.gate.grounding import read_goal_pages
+from contexer.gate.grounding import Grounding, read_goal_pages
 from contexer.gate.models import records_read_line
 from contexer.gate.session import SignInFailed, VerificationSession
 from contexer.github.api import GitHubClient, GitHubError, github_token
@@ -390,8 +392,7 @@ def run(
     draft_id: str | None = None
     graph_preview: RunResult | None = None
     graph_analyzer: GoalAnalyzer | None = None
-    grounded_on: list[str] | None = None
-    seen: list[str] = []  # what was read of the pages a draft made here was grounded on
+    grounding: Grounding | None = None  # what a draft made here was grounded on
     if issue is not None:
         goal, draft_id = issue_goal(console, handoff_plan, issue, store)
     if goal:  # checks an earlier run of this goal approved and never built are not approved a second time (#319)
@@ -401,11 +402,12 @@ def run(
         # No model for the Intent agent: the checks are drafted the 0.4 way, and approved before the run.
         check_free_quota(console, drafting, agent, yes)
         from_issue = ISSUE_ORIGIN.format(number=issue) if issue is not None else ""
-        grounded_on = []
+        read: list[Grounding] = []
         try:
-            contract, graph_preview, graph_analyzer = _draft(console, project, store, goal, url, drafting, draft_id, from_issue, grounded_on, seen)
+            contract, graph_preview, graph_analyzer = _draft(console, project, store, goal, url, drafting, draft_id, from_issue, read)
         except SignInFailed as exc:  # the run would stop on it too, after the draft was paid for (#337)
             refuse(str(exc), sign_in_remedy(exc.advice, exc.screenshot))
+        grounding = read[0] if read else Grounding()
         if not contract.nothing_tests_the_goal():
             contract = _from_issue(store, contract, issue)
     if contract is not None and contract.nothing_tests_the_goal():
@@ -418,7 +420,7 @@ def run(
     if contract is not None and contract.status != "approved":
         # These checks are approved before the run's header is printed, so who builds, and on which model, is said here.
         term.fields(console, [("Agent", agent_line(agent, agent_note))])
-        contract = _approve(console, store, contract, yes, graph_preview, graph_analyzer, grounded_on, "\n\n".join(seen) or None)
+        contract = _approve(console, store, contract, yes, graph_preview, graph_analyzer, grounding)
     outcome = execute_graph(
         console,
         project,
@@ -601,8 +603,11 @@ def _asker(
         # No page of the app was read: said first, with why, and a yes is asked about a second time.
         unseen = isinstance(pages, list) and not pages
         no_app = str(request.get("no_app") or "")
+        # A page the goal names was answered with another one; held: a yes is asked about again, and --yes is none.
+        elsewhere = str(request.get("drafted_warning") or "")
+        held = bool(request.get("drafted_held"))
         if isinstance(pages, list):  # absent when these checks were not drafted in this run
-            print_drafted_from(console, [str(page) for page in pages])
+            print_drafted_from(console, [str(page) for page in pages], elsewhere)
         if unseen and no_app:
             term.note(console, "warn", escape(no_app))
             console.print()
@@ -630,6 +635,10 @@ def _asker(
         console.print()
         say_flagged(console, int(request.get("flagged") or 0))
         contract_id = str(request.get("contract_id") or "")
+        if held and (yes or not is_interactive()):
+            why, next_step = _from_another_page(contract_id, elsewhere)
+            term.note(console, "warn", escape(f"Not approved: {why} Or {next_step}"))
+            return {"approve": False, "why": f"The checks were not approved, so nothing was built: {why}"}
         if yes:
             return {"approve": True, "by": AUTOMATIC_APPROVAL_UNSEEN if unseen else AUTOMATIC_APPROVAL}
         if not is_interactive():
@@ -647,6 +656,8 @@ def _asker(
                 path.write_bytes(drafted)
                 console.print("  The edit was not approved, so the contract is back as it was drafted.")
             if kind == "approve" and unseen and not approve_unseen(console):
+                kind = "reject"
+            if kind == "approve" and held and not approve_unseen(console, ELSEWHERE_QUESTION):
                 kind = "reject"
             if kind != "edit":
                 return {"approve": kind == "approve"}
@@ -1026,12 +1037,10 @@ def _draft(
     drafting: Any = None,
     contract_id: str | None = None,
     origin: str = "",
-    grounded_on: list[str] | None = None,
-    seen: list[str] | None = None,
+    read: list[Grounding] | None = None,
 ) -> tuple[Contract, RunResult | None, GoalAnalyzer]:
-    """Draft the checks the 0.4 way. ``grounded_on``, when given, is filled with the pages the draft was grounded on.
+    """Draft the checks the 0.4 way. ``read``, when given, is filled with what of the app the draft was grounded on.
 
-    ``seen``, when given, is filled with what was read of those pages, for the flags on the draft (``contract/lint.py``).
     Raises ``SignInFailed`` when the app runs and ``[auth]`` does not sign in: the caller says it in its own form.
     """
     analyzer = GoalAnalyzer(llm_provider=drafting)
@@ -1044,10 +1053,8 @@ def _draft(
             with open_app(project, url) as app:
                 await session.observe_to_draft(app)
                 grounding = await read_goal_pages(session, app, goal)
-                if grounded_on is not None:
-                    grounded_on.extend(grounding.pages)
-                if seen is not None and grounding.ui_snapshot.strip():
-                    seen.append(grounding.ui_snapshot)
+                if read is not None:
+                    read.append(grounding)
                 drafted = await session.compile(goal, analyzer, cid, app.repo_context, origin, ui_snapshot=grounding.ui_snapshot)
                 return await try_draft(session, app, analyzer, drafted, grounding.ui_snapshot, origin)
         except AppStartError as exc:
@@ -1073,14 +1080,15 @@ def _approve(
     yes: bool,
     preview: RunResult | None = None,
     analyzer: GoalAnalyzer | None = None,
-    grounded_on: list[str] | None = None,
-    seen: str | None = None,
+    grounding: Grounding | None = None,
 ) -> Contract:
-    unseen = grounded_on is not None and not grounded_on  # drafted just now, and no page of the app was read
-    if grounded_on is not None:  # None: these checks were not drafted just now
-        print_drafted_from(console, grounded_on)
+    unseen = grounding is not None and not grounding.pages  # drafted just now, and no page of the app was read
+    held = grounding is not None and grounding.held  # drafted just now, from another page than the goal is about
+    seen = (grounding.ui_snapshot if grounding is not None else "") or None
+    if grounding is not None:  # None: these checks were not drafted just now
+        print_drafted_from(console, grounding.pages, grounding.warning)
     print_checklist(console, contract, seen=seen)
-    print_draft_preview(console, preview, analyzer.redraft_line if analyzer else "", why_not_tried(contract) if grounded_on is not None else "")
+    print_draft_preview(console, preview, analyzer.redraft_line if analyzer else "", why_not_tried(contract) if grounding is not None else "")
     if analyzer is not None:
         print_drafted_by(console, analyzer)
     warn_if_weak_draft(console, contract, analyzer.last_error if analyzer else None)
@@ -1093,6 +1101,9 @@ def _approve(
             f"review {store.path_for(contract.id)}, then `contexer contract approve {contract.id}`.",
             code=2,
         )
+    if grounding is not None and held and (yes or not is_interactive()):
+        store.save(contract)
+        _fail(console, "Not approved", *_from_another_page(contract.id, grounding.warning), code=2)
     console.print()
     say_flagged(console, len(contract_flags(contract, seen)))
     store.save(contract)
@@ -1102,6 +1113,8 @@ def _approve(
         # No Intent agent in this path, so a sentence cannot redraft the checks: the keys are y, n and e.
         kind, _ = _ask_approval(console, can_correct=False)
         if kind == "approve" and unseen and not approve_unseen(console):
+            kind = "reject"
+        if kind == "approve" and held and not approve_unseen(console, ELSEWHERE_QUESTION):
             kind = "reject"
         if kind == "approve":
             break

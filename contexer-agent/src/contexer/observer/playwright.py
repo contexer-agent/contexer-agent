@@ -6,13 +6,14 @@ import base64
 import logging
 import re
 import time
+from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from contexer.browser.launch import chromium
 from contexer.observer.models import BrowserObservation
-from contexer.observer.network import DEFAULT_NETWORK_ERRORS, NetworkErrors, watch_requests
+from contexer.observer.network import DEFAULT_NETWORK_ERRORS, NetworkErrors, _own, page_address, watch_requests
 
 if TYPE_CHECKING:
     from playwright.async_api import ConsoleMessage, Page
@@ -129,6 +130,85 @@ async def _mask_password_values(page: Page, snapshot: str) -> str:
 
 # The longest a page is waited on to stop asking the app for things, before it is read as it is.
 SETTLE_LIMIT_MS = 6000
+# The same for a page a draft is made from, in seconds from the start. What one slow answer leads to can be another
+# page (#342), and a dev server compiles both the first time they are asked for.
+DRAFT_LIMIT = 30.0
+# How long after that first limit a page that already shows something is waited for: what is open then is a stream, and a
+# draft reads up to four pages.
+_SHOWN_LIMIT = 10.0
+# On such a page, a request to an address that answered this often is a poll.
+_POLL = 3
+_SHOWS_JS = "() => (document.body ? document.body.innerText : '').trim()"
+
+
+class Answers:
+    """The requests of a page to its own app that are still open and may change what it shows."""
+
+    _KINDS = ("document", "script", "stylesheet", "fetch", "xhr")
+
+    def __init__(self, page: Page, app_url: str) -> None:
+        self._page, self._app_url = page, app_url
+        self._open: set[Any] = set()
+        self._answered: Counter[str] = Counter()
+        self._last = dict.fromkeys((False, True), time.monotonic())  # when the last answer came: False no poll's, True a poll's
+        page.on("request", self._begins)
+        page.on("requestfinished", self._ends)
+        page.on("requestfailed", self._ends)
+
+    def _begins(self, request: Any) -> None:
+        if request.resource_type not in self._KINDS or not _own(request.url, self._app_url):
+            return
+        if request.resource_type == "document" and request.frame == self._page.main_frame:
+            self._open.clear()  # another page: the browser does not always say that what the last one asked ended
+        self._open.add(request)
+
+    def _ends(self, request: Any) -> None:
+        if request in self._open:
+            self._open.remove(request)
+            self._last[self._polls(request)] = time.monotonic()
+            self._answered[page_address(request.url)] += 1
+
+    def _polls(self, request: Any) -> bool:
+        """Whether its address answered often. Never a POST: a GraphQL server has one address for every question."""
+        return request.method != "POST" and self._answered[page_address(request.url)] >= _POLL
+
+    async def awaited(self, shown_until: float) -> bool:
+        """Whether one is worth waiting for, or came within the last half second and may lead to the next.
+
+        On a page that shows something a poll is not, and nothing is after ``shown_until``.
+        """
+        now = time.monotonic()
+        if not self._open and now - max(self._last.values()) >= 0.5:
+            return False
+        try:
+            shows = await self._page.evaluate(_SHOWS_JS)
+        except Exception:  # noqa: BLE001 - another page is being opened
+            shows = ""
+        if not shows:
+            return True
+        return now < shown_until and (now - self._last[False] < 0.5 or any(not self._polls(request) for request in self._open))
+
+
+class _WentOn(Exception):
+    """The app opened another page while one was read, so what was read is of two pages."""
+
+
+async def settled(page: Page, answers: Answers | None, deadline: float) -> None:
+    """Wait for what the page shows once it has loaded, not its loading screen.
+
+    Quiet means no request for half a second; a page that never is quiet (a live feed) is read when the limit is
+    up. With ``answers``, what ``Answers.awaited`` says is worth it is waited for then, until ``deadline`` at most.
+    """
+    from playwright.async_api import Error as PlaywrightError
+
+    try:
+        await page.wait_for_load_state("networkidle", timeout=SETTLE_LIMIT_MS)
+    except PlaywrightError:
+        pass
+    shown_until = time.monotonic() + _SHOWN_LIMIT
+    while answers is not None and time.monotonic() < deadline and await answers.awaited(shown_until):
+        await page.wait_for_timeout(200)
+    await page.wait_for_timeout(250)  # what the last answer made the page draw
 
 
 class PlaywrightObserver:
@@ -153,8 +233,9 @@ class PlaywrightObserver:
         screenshot: bool = True,
         screenshot_dir: str | Path | None = None,
         storage_state: dict[str, Any] | None = None,
+        patient: bool = False,
     ) -> BrowserObservation:
-        """Navigate to URL and capture runtime page state, errors, and DOM."""
+        """Navigate to URL and capture runtime page state, errors, and DOM. ``patient``: checks are drafted from it."""
         from playwright.async_api import Error as PlaywrightError
 
         console_errors: list[str] = []
@@ -188,22 +269,23 @@ class PlaywrightObserver:
                 )
                 watch_requests(page, url, self.network_errors, network_errors)
 
+                answers = Answers(page, url) if patient else None
+                deadline = time.monotonic() + min(timeout, DRAFT_LIMIT)
                 response = await page.goto(
                     url,
                     timeout=int(timeout * 1000),
                     wait_until="domcontentloaded",
                 )
-                # A client-rendered app shows a loading screen until it has fetched what it needs: read half a
-                # second in, the page was that screen, and checks were drafted from it. Quiet means no request
-                # for half a second; a page that never is quiet (a live feed) is read when the limit is up.
-                try:
-                    await page.wait_for_load_state("networkidle", timeout=SETTLE_LIMIT_MS)
-                except PlaywrightError:
-                    pass
-                await page.wait_for_timeout(250)  # what the last answer made the page draw
+                await settled(page, answers, deadline)
+                landed = page_address(page.url)
 
                 status_code = response.status if response else None
-                page_title = await page.title()
+                try:
+                    page_title = await page.title()
+                except PlaywrightError:  # a page that crashed, unless it is another one by now
+                    if patient and page_address(page.url) != landed:
+                        raise _WentOn(page.url) from None
+                    raise
 
                 # Extract visible text from body
                 try:
@@ -256,12 +338,17 @@ class PlaywrightObserver:
                 except Exception as e:
                     logger.debug("Failed to extract headings: %s", e)
 
+                if patient and page_address(page.url) != landed:
+                    raise _WentOn(page.url)
+
                 # Capture screenshot
                 shot_path_str: str | None = None
                 shot_b64: str | None = None
                 if screenshot:
                     try:
                         shot_bytes = await page.screenshot(type="png")
+                        if patient and page_address(page.url) != landed:
+                            raise RuntimeError("it is of another page than the one that was read")
                         shot_b64 = base64.b64encode(shot_bytes).decode("ascii")
 
                         out_dir = Path(screenshot_dir) if screenshot_dir else Path(".contexer") / "screenshots"
@@ -275,6 +362,7 @@ class PlaywrightObserver:
 
                 return BrowserObservation(
                     url=url,
+                    landed_url=landed,
                     page_title=page_title,
                     visible_text=visible_text.strip(),
                     html=html,
@@ -291,6 +379,10 @@ class PlaywrightObserver:
                     success=True,
                 )
 
+        except _WentOn as left:  # read where it ended, once
+            seen = await self.observe(str(left), timeout, screenshot, screenshot_dir, storage_state)
+            # Why that failed would name the address with its query.
+            return seen.model_copy(update={"url": url, "error": seen.error and "The page the app went on to could not be read."})
         except PlaywrightError as exc:
             return BrowserObservation(
                 url=url,
