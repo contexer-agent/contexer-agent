@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -469,10 +470,10 @@ def uses_free_requests(model: Any) -> bool:
     return isinstance(name, str) and "openrouter.ai" in base and discovery.is_free_model(name)
 
 
-def clean_error(exc: BaseException) -> str:
-    """One line of ``exc`` with anything that looks like an API key masked."""
+def clean_error(exc: BaseException, mask: Callable[[str], str] = sanitize_sensitive_text) -> str:
+    """One line of ``exc`` with anything that looks like an API key masked, or what ``mask`` masks, before it is cut."""
     lines = str(exc).strip().splitlines()
-    return sanitize_sensitive_text(lines[0] if lines else type(exc).__name__)[:500]
+    return mask(lines[0] if lines else type(exc).__name__)[:500]
 
 
 async def check_tool_calling(model: BaseChatModel) -> str:

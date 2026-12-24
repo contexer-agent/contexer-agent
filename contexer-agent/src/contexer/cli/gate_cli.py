@@ -11,8 +11,9 @@ import json
 import os
 import sys
 import webbrowser
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
+from typing import NamedTuple
 
 import typer
 from rich.console import Console
@@ -20,9 +21,10 @@ from rich.console import Console
 from contexer.appserver import AppStartError, RunningApp, open_app
 from contexer.browser.tools import sign_in_secrets
 from contexer.cli import term
+from contexer.cli.live_site import AllowRemoteOption, refuse_unapproved_steps, say_real, unapproved_refusal
 from contexer.cli.term import escape
 from contexer.contract import Contract, ContractError, ContractStore
-from contexer.contract.history import contracts_at
+from contexer.contract.history import approved_in_last_commit, contracts_at
 from contexer.contract.lint import FLAG_LABEL, check_flags, contract_flags, contract_gaps, named_targets
 from contexer.contract.models import (
     INSTEAD_OF_A_RUN,
@@ -31,6 +33,7 @@ from contexer.contract.models import (
     cannot_observe,
     unobservable_parts,
 )
+from contexer.contract.unproven import left_beside, note_approval, note_passed
 from contexer.evidence import RunDir, write_evidence
 from contexer.evidence.report import result_json
 from contexer.gate import GateDecision, RunResult
@@ -39,9 +42,11 @@ from contexer.gate.definition import BaseComparison, compare_with_base, contract
 from contexer.gate.grounding import Grounding, drafted_from, read_goal_pages
 from contexer.gate.models import FlakyPolicy
 from contexer.gate.redraft import redraft_once
-from contexer.gate.session import VerificationSession
+from contexer.gate.session import SignInFailed, VerificationSession
 from contexer.integrations.replay import probe as probe_access
+from contexer.intent.store import IntentStore
 from contexer.llm.base import LLMProvider, same_model
+from contexer.llm.chat import clean_error
 from contexer.verification.access import AccessReport
 from contexer.verification.runner import CheckRunner
 from contexer.verification.verifier import Verifier
@@ -159,10 +164,15 @@ def verify(
     probe: bool = typer.Option(
         False, "--probe", help="Also ask the app's API, signed out, for what the signed-in pages read. Advice; never changes the verdict."
     ),
+    allow_remote: bool = AllowRemoteOption,
 ) -> None:
     """Prove the running app against contracts; exit 0 pass, 1 fail, 2 needs action, 3 error."""
     if not goal and not contract and not all_contracts:
         raise typer.BadParameter("give a GOAL, --contract ID, or --all")
+    named = ContractStore(project_dir).id_of(goal) if goal else None
+    if named:  # before a model is called or a file is written: it used to draft another contract (#339)
+        term.error(Console(stderr=json_output), "Not started", *id_for_a_goal("verify", named, project_dir), 2)
+        raise typer.Exit(code=2)
     if judged not in (None, "advisory", "block"):
         raise typer.BadParameter("--judged must be 'advisory' or 'block'")
     if trace not in ("off", "on", "on-failure"):
@@ -173,6 +183,8 @@ def verify(
         raise typer.BadParameter(f"{why}. {remedy[0].upper()}{remedy[1:]}")
     judged = judged_policy(project_dir, judged)
     console = Console(stderr=json_output)
+    if goal:  # its checks are drafted here and run at once
+        refuse_unapproved_steps(console, url, allow_remote)
     compared = base_comparison(project_dir)
     flaky = flaky_in_gate(project_dir)
     result = asyncio.run(
@@ -189,10 +201,21 @@ def verify(
             headed=headed,
             compared=compared,
             flaky=flaky,
+            allow_remote=allow_remote,
         )
     )
     _report_to_github(result, console, project_dir, post=github, compared=compared)
     _finish(result, console, json_output, open_report)
+
+
+def id_for_a_goal(command: str, contract_id: str, project_dir: Path) -> tuple[str, str]:
+    """Why ``contexer <command> ID`` does not start, and the command that was meant, for the project that was named."""
+    folder = f'"{project_dir}"' if " " in str(project_dir) else str(project_dir)
+    where = f" --dir {folder}" if project_dir != Path(".") else ""
+    return (
+        f"'{contract_id}' is the id of a contract of this project, and `contexer {command}` reads what stands there as a goal",
+        f"`contexer {command} --contract {contract_id}{where}` uses that contract. To draft checks for a goal, say it in a sentence.",
+    )
 
 
 def replay(
@@ -204,6 +227,7 @@ def replay(
     json_output: bool = typer.Option(False, "--json", help="Print result.json to stdout."),
     open_report: bool = typer.Option(False, "--open", help="Open the HTML report when done."),
     github: bool = typer.Option(False, "--github", help="Post a contexer/acceptance commit status (needs GITHUB_TOKEN)."),
+    allow_remote: bool = AllowRemoteOption,
 ) -> None:
     """Replay every approved contract with no LLM calls (the CI gate)."""
     verify(
@@ -219,6 +243,7 @@ def replay(
         open_report=open_report,
         github=github,
         probe=False,
+        allow_remote=allow_remote,
     )
 
 
@@ -304,11 +329,13 @@ async def run_verification(
     headed: bool = False,
     compared: BaseComparison | None = None,
     flaky: FlakyPolicy = "pass",
+    allow_remote: bool = False,
 ) -> RunResult:
     """Resolve contracts, start the app, verify, and write the evidence. ``headed``: the browser has a window.
 
     ``compared``: what a pull request changed in what defines done; the decision is never a pass while it holds.
     ``flaky``: whether a check that passed only on its second replay passes (``gate/decision.py: flaky_policy``).
+    ``allow_remote``: contracts that are not approved as they are now may act on a live ``url`` (``cli/live_site.py``).
     """
     access: AccessReport | None = None
     console = console or Console()
@@ -324,6 +351,16 @@ async def run_verification(
     def status(message: str) -> None:
         console.print(f"  [dim]{escape(message)}[/]")
 
+    refused = None if goal else unapproved_refusal(url, allow_remote, contracts)
+    if refused:  # a result like any other: the job summary, the commit status and --json say it, and nothing was opened
+        result = session.result(None, [], GateDecision(outcome="needs_action", reasons=[refused]), require_approval=True)
+        result.decision = held_for_base(result.decision, compared)
+        write_evidence(result, run)
+        render_result(console, result)
+        return result
+    if not goal:
+        say_real(console, url)
+
     try:
         undefined = session.undefined_data(contracts)
         if undefined is not None:  # known from the contracts and contexer.toml: said before the app is started
@@ -331,20 +368,28 @@ async def run_verification(
         with open_app(project, url, log_path=run.server_log, on_status=status) as app:
             term.fields(console, [("App", f"{escape(app.url)} [dim]({app.kind})[/]")])
             with console.status("[dim]Loading the app...[/dim]"):
-                await session.observe(app)
+                await session.observe(app, patient=bool(goal))
             not_tested: str | None = None
-            if goal:
+            signed_out = bool(goal) and session.sign_in_error is not None  # nothing is drafted from the signed-out site (#337)
+            if goal and not signed_out:
                 analyzer = GoalAnalyzer(llm_provider=llm or compiler_llm(project))
                 with console.status("[dim]Compiling the goal into executable checks...[/dim]"):
-                    drafted = await session.compile(goal, analyzer, store.unique_id(goal), app.repo_context)
-                not_tested = goal_not_tested(drafted, analyzer.last_error)
+                    grounding = await read_goal_pages(session, app, goal)  # the first page, and the pages the goal names
+                    drafted = await session.compile(goal, analyzer, store.unique_id(goal), app.repo_context, ui_snapshot=grounding.ui_snapshot)
+                not_tested = goal_not_tested(drafted, analyzer.last_error) or (grounding.warning if grounding.held else None)
+                print_drafted_from(console, grounding.pages, grounding.warning)
                 print_drafted_by(console, analyzer)
                 if not drafted.nothing_tests_the_goal():  # such a draft is not written, as `contract draft` writes none
                     path = store.save(drafted)
                     term.fields(console, [("Draft", escape(term.path(path)))])
                     warn_if_weak_draft(console, drafted, analyzer.last_error)
                     contracts = [drafted, *(c for c in contracts if c.id != drafted.id)]  # not the draft it replaced
-            if not_tested and not contracts:
+            if signed_out:
+                nothing = f"No check was drafted and no model was called. {sign_in_remedy(session.sign_in_advice, session.sign_in_screenshot)}"
+                decision = GateDecision(outcome="error", reasons=[session.sign_in_failure(app), nothing])
+                result = session.result(app, [], decision, require_approval=False)
+                result.sign_in_failed = session.sign_in_error or ""
+            elif not_tested and not contracts:
                 result = session.result(app, [], GateDecision(outcome="needs_action", reasons=[not_tested]), require_approval=False)
             else:
                 with console.status(f"[dim]Running {sum(len(c.criteria) for c in contracts)} checks in Chromium...[/dim]"):
@@ -365,7 +410,10 @@ async def run_verification(
         result = session.result(None, [], decision, require_approval=not goal, error=str(exc))
         result.server_log_tail = exc.log_tail
 
+    unrecorded = note_passed(project, result.all_passed())  # a later run holds what passed here as earlier behaviour (#319)
     result.decision = held_for_base(result.decision, compared)  # before the evidence: it says what the exit code says
+    if unrecorded:  # true of the result without deciding it
+        result.decision.caveats.append(unrecorded)
     write_evidence(result, run)
     render_result(console, result)
     if access is not None:
@@ -396,8 +444,25 @@ def _resolve_contracts(store: ContractStore, refs: list[str], all_contracts: boo
     return contracts
 
 
+def sign_in_remedy(advice: str, screenshot: Path | None) -> str:
+    """What to do about a sign-in that failed before a draft, with the place of the picture of it."""
+    return advice + (f" What the browser showed: {term.path(screenshot)}" if screenshot is not None else "")
+
+
+def why_not_tried(contract: Contract) -> str:
+    """The rule by which ``preview_draft`` runs nothing of ``contract``; '' when it tries it."""
+    if not any(c.check for c in contract.criteria):
+        return "none of them runs in a browser"
+    if contract.origin.strip():
+        return f"the goal came from {contract.origin.strip()}, and such checks run only once they are approved"
+    return ""
+
+
 async def preview_draft(session: VerificationSession, app: RunningApp, contract: Contract) -> RunResult | None:
-    """Run a draft's checks once on the app as it is now, so its reviewer sees how they fare."""
+    """Run a draft's checks once on the app as it is now, so its reviewer sees how they fare.
+
+    None when a rule says it is not run (``why_not_tried``). A trial that broke is an error with its reason.
+    """
     if not any(c.check for c in contract.criteria):
         return None
     if contract.origin.strip():
@@ -405,8 +470,9 @@ async def preview_draft(session: VerificationSession, app: RunningApp, contract:
         return None
     try:
         return await session.verify(app, [contract], require_approval=False)
-    except Exception:  # a preview must never cost the user their draft
-        return None
+    except Exception as exc:  # a preview must never cost the user their draft
+        why = f"{type(exc).__name__}: {clean_error(exc, session.verifier.runner.masker())}"  # masked, then cut
+        return session.result(app, [], GateDecision(outcome="error", reasons=[why]), require_approval=False)
 
 
 def from_origin(contract: Contract, origin: str) -> Contract:
@@ -436,17 +502,65 @@ async def try_draft(
 
     tried = await redraft_once(
         analyzer, drafted, preview, trial, ui_snapshot=ui_snapshot, secrets=sign_in_secrets(session.auth), origin=origin
-    )  # fmt: skip
+    )
     analyzer.redraft_line = tried.line
     return tried.contract, tried.preview
 
 
-def print_draft_preview(console: Console, result: RunResult | None, redrafted: str = "") -> None:
-    """Facts for the person approving a draft: which checks already pass, fail, or cannot run yet.
+class DraftedOnTheApp(NamedTuple):
+    """A draft as ``contexer contract draft`` ends with it, before it is saved or shown."""
+
+    contract: Contract
+    # The draft tried on the app as it is. An error with its reason when the app did not start or the trial broke.
+    preview: RunResult | None
+    grounding: Grounding
+    start_error: str = ""  # why the app did not start: the draft was then made without the live UI, and not tried
+
+
+async def draft_on_the_app(
+    project_dir: Path,
+    goal: str,
+    analyzer: GoalAnalyzer,
+    contract_id: str,
+    url: str | None = None,
+    *,
+    on_start_error: Callable[[AppStartError], None] | None = None,
+) -> DraftedOnTheApp:
+    """Draft a goal's checks on the running app and try them there: all of ``contract draft`` but the saving and the printing.
+
+    The draft suite of ``contexer bench`` calls it too, so what it measures is what the command does (#352).
+    ``on_start_error`` is told when the app does not start, before the model is asked. Raises ``SignInFailed``,
+    also before it, where the signed-out site would be read instead (#337).
+    """
+    grounding = Grounding()
+    session = VerificationSession(project_dir, RunDir.create(project_dir))
+    try:
+        with open_app(project_dir, url) as app:
+            await session.observe_to_draft(app)
+            grounding = await read_goal_pages(session, app, goal)  # and the pages the goal names
+            drafted = await session.compile(goal, analyzer, contract_id, app.repo_context, ui_snapshot=grounding.ui_snapshot)
+            contract, preview = await try_draft(session, app, analyzer, drafted, grounding.ui_snapshot)
+            return DraftedOnTheApp(contract, preview, grounding)
+    except AppStartError as exc:
+        if on_start_error is not None:
+            on_start_error(exc)
+        not_started = GateDecision(outcome="error", reasons=["the app did not start"])  # why is in ``start_error``
+        preview = session.result(None, [], not_started, require_approval=False)
+        return DraftedOnTheApp(await session.compile(goal, analyzer, contract_id), preview, grounding, str(exc))
+
+
+def print_draft_preview(console: Console, result: RunResult | None, redrafted: str = "", not_tried: str = "") -> None:
+    """Facts for the person approving a draft: which checks already pass, fail, or cannot run yet, or that none was tried.
 
     ``redrafted``: the one line that says the draft was drafted once more after its replay, and which was kept.
+    ``not_tried``: why there is no ``result`` (``why_not_tried``); '' for a contract that was not drafted just now.
     """
+    if result is not None and result.decision.outcome == "error":
+        not_tried = " ".join(result.decision.reasons) or "the trial ended in an error"
     if result is None or result.decision.outcome == "error":
+        if not_tried:  # said: the checklist above reads as if its checks had been run (#337)
+            console.print()
+            term.note(console, "warn", f"The checks were not tried on the app as it is now: {escape(not_tried)}")
         return
     executed = [
         r
@@ -481,6 +595,8 @@ def print_draft_preview(console: Console, result: RunResult | None, redrafted: s
                 console.print(f"        [dim]{escape(r.check_result.near)}[/]")
             if r.check_result is not None and r.check_result.once_line():  # its second replay was stopped (#295)
                 console.print(f"        [dim]{escape(r.check_result.once_line())}[/]", highlight=False)
+            if r.check_result is not None and r.check_result.other_line():  # its two replays failed differently (#353)
+                console.print(f"        [dim]{escape(r.check_result.other_line())}[/]", highlight=False)
     if blocked:
         console.print(
             f"  {term.mark('open')} {len(blocked)} could not run [dim]· the element is not there yet, "
@@ -493,6 +609,8 @@ def print_draft_preview(console: Console, result: RunResult | None, redrafted: s
                 console.print(f"        [dim]{escape(r.check_result.near)}[/]")
             if r.check_result is not None and r.check_result.once_line():  # its second replay was stopped (#295)
                 console.print(f"        [dim]{escape(r.check_result.once_line())}[/]", highlight=False)
+            if r.check_result is not None and r.check_result.other_line():  # its two replays failed differently (#353)
+                console.print(f"        [dim]{escape(r.check_result.other_line())}[/]", highlight=False)
     if stopped:
         console.print(
             f"  {term.mark('open')} {len(stopped)} could not be checked [dim]· the app stopped the replay; "
@@ -508,12 +626,17 @@ def print_draft_preview(console: Console, result: RunResult | None, redrafted: s
         )
 
 
-def print_drafted_from(console: Console, pages: Sequence[str]) -> None:
-    """Above the checks: the pages of the app the draft was grounded on, or that it saw none."""
+def print_drafted_from(console: Console, pages: Sequence[str], warning: str = "") -> None:
+    """Above the checks: the pages of the app the draft was grounded on, or that it saw none.
+
+    ``warning``: a page the goal names was answered with another one (``Grounding.warning``).
+    """
     if pages:
         console.print(f"[dim]{escape(drafted_from(pages))}[/]", highlight=False)
     else:
         term.note(console, "warn", escape(drafted_from(pages)))
+    if warning:
+        term.note(console, "warn", escape(warning))
 
 
 def print_drafted_by(console: Console, analyzer: GoalAnalyzer) -> None:
@@ -814,6 +937,12 @@ def contract_approve(
         term.note(console, "warn", f"\\[{escape(criterion)}] {FLAG_LABEL}{escape('; '.join(flags))}")
     for gap in contract_gaps(_load_or_exit(store, contract_id)):
         term.note(console, "warn", f"{FLAG_LABEL}{escape(gap)}")
+    for line in _load_or_exit(store, contract_id).unchecked_lines():  # approving these checks approves leaving this out
+        term.note(console, "warn", f"{UNCHECKED_HEADING} {escape(line)}")
+    before = _load_or_exit(store, contract_id)
+    if before.approval is None and before.source != "user" and not approved_in_last_commit(store.project_dir, before.id):
+        # The first approval of checks Contexer drafted: nothing was built against them yet (#319).
+        note_approval(store.project_dir, before, IntentStore(store.project_dir).digest(before.goal))
     contract = store.approve(contract_id, by)
     assert contract.approval is not None
     console.print(
@@ -821,6 +950,8 @@ def contract_approve(
         f"[dim](sha256 {contract.approval.sha256[:12]})[/]"
     )
     console.print(f"[dim]Commit {escape(str(store.path_for(contract.id)))} so the gate replays it.[/]")
+    for line in left_beside(store, contract):
+        term.note(console, "warn", escape(line))
 
 
 @contract_app.command("draft")
@@ -829,40 +960,33 @@ def contract_draft(
     project_dir: Path = DirOption,
     url: str | None = UrlOption,
     contract_id: str | None = typer.Option(None, "--id", help="Contract id (default: from the goal)."),
+    allow_remote: bool = AllowRemoteOption,
 ) -> None:
     """Compile a goal into a draft contract grounded in the running app's UI."""
     console = Console()
+    refuse_unapproved_steps(console, url, allow_remote)  # the draft is tried on the app before anyone has read it
     store = ContractStore(project_dir)
     cid = contract_id or store.unique_id(goal)
 
     analyzer = GoalAnalyzer(llm_provider=compiler_llm(project_dir))
 
-    grounding = Grounding()
+    def no_app(exc: AppStartError) -> None:
+        term.note(console, "warn", f"{escape(str(exc))} [dim]Drafting without the live UI.[/]")
 
-    async def _draft() -> tuple[Contract, RunResult | None]:
-        nonlocal grounding
-        run = RunDir.create(project_dir)
-        session = VerificationSession(project_dir, run)
-        try:
-            with open_app(project_dir, url) as app:
-                await session.observe(app)
-                grounding = await read_goal_pages(session, app, goal)  # and the pages the goal names
-                drafted = await session.compile(goal, analyzer, cid, app.repo_context, ui_snapshot=grounding.ui_snapshot)
-                return await try_draft(session, app, analyzer, drafted, grounding.ui_snapshot)
-        except AppStartError as exc:
-            term.note(console, "warn", f"{escape(str(exc))} [dim]Drafting without the live UI.[/]")
-            return await session.compile(goal, analyzer, cid), None
-
-    with console.status("[dim]Compiling the goal into checks, then trying them on the app as it is...[/dim]"):
-        contract, preview = asyncio.run(_draft())
+    try:
+        with console.status("[dim]Compiling the goal into checks, then trying them on the app as it is...[/dim]"):
+            contract, preview, grounding, _ = asyncio.run(draft_on_the_app(project_dir, goal, analyzer, cid, url, on_start_error=no_app))
+    except SignInFailed as exc:  # before a model is called, as `run` and `verify` stop on it (#337)
+        term.error(console, "Nothing was drafted", str(exc), sign_in_remedy(exc.advice, exc.screenshot), 3)
+        raise typer.Exit(code=3) from exc
     if contract.nothing_tests_the_goal():
         # A draft of page loads under these descriptions would be approved by somebody. It is not written.
         term.error(console, "No contract was saved", unobservable_parts(contract.unobservable_lines()), INSTEAD_OF_A_RUN, 2)
         raise typer.Exit(code=2)
     path = store.save(contract)
-    print_drafted_from(console, grounding.pages)
+    print_drafted_from(console, grounding.pages, grounding.warning)
     print_checklist(console, contract, seen=grounding.ui_snapshot)
-    print_draft_preview(console, preview, analyzer.redraft_line)
+    print_draft_preview(console, preview, analyzer.redraft_line, why_not_tried(contract))
     print_drafted_by(console, analyzer)
     warn_if_weak_draft(console, contract, analyzer.last_error)
     console.print()

@@ -16,6 +16,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from contexer.contract.claims import Claim, unshown_claims
 from contexer.contract.coverage import expects, hollow_checks, observes_nothing
 from contexer.verification.models import AcceptanceCriterion, GoalAnalysis
 
@@ -144,9 +145,13 @@ class Contract(BaseModel):
         checks = [c.check for c in self.criteria]
         return [u for u in self.unchecked if not expects(checks, u.sentence)]
 
+    def unshown_claims(self) -> list[Claim]:
+        """The parts of the goal that claim what no check shows (``contract/claims.py``): worked out, never stored."""
+        return unshown_claims(self.goal, [c.check for c in self.criteria])
+
     def unchecked_lines(self) -> list[str]:
-        """One line for each sentence still unchecked, with the Intent agent's reason when it gave one."""
-        return [u.line() for u in self.still_unchecked()]
+        """One line for each sentence still unchecked, with the Intent agent's reason when it gave one, then each claim no check shows."""
+        return [u.line() for u in self.still_unchecked()] + [claim.line() for claim in self.unshown_claims()]
 
     def hollow_criteria(self) -> list[AcceptanceCriterion]:
         """The criteria whose check observes nothing of what they describe (``contract/coverage.py: hollow_checks``).

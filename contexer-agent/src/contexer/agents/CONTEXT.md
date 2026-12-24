@@ -15,7 +15,7 @@ Group: Agents (`docs/decisions/0004-where-code-lives.md`).
 | `opencode_lean.py` | OpenCode's part of it: the tools, the MCP servers' names from `opencode debug config`, the config |
 | `opencode_model.py` | `choose_opencode_model`: which `provider/model` OpenCode builds with; `NoCodingModel` if none |
 | `records.py` | `names_records`: whether a tool call names `.contexer/runs` or `shadow.git`; the paths the adapters deny |
-| `installed.py` | `installed_agents`, `missing_command`: is the agent's command on this machine, asked before spending |
+| `installed.py` | Is the agent's command here, and an OpenCode we can drive (`too_new`)? Asked before spending |
 | `scripted.py` | `ScriptedAgent`: queued file writes, for tests and demos without a model |
 
 ## Inputs
@@ -48,5 +48,5 @@ Group: Agents (`docs/decisions/0004-where-code-lives.md`).
 
 `tests/test_agent_progress.py`, `tests/test_agent_installed.py`, `tests/test_agent_last_step.py`,
 `tests/test_agent_leftovers.py`, `tests/test_agent_setup.py`, `tests/test_claude_code_agent.py`,
-`tests/test_codex_agent.py`, `tests/test_opencode_agent_progress.py`, `tests/test_lean_turn.py`. Reference: `docs/architecture.md`
+`tests/test_codex_agent.py`, `tests/test_opencode_agent_progress.py`, `tests/test_opencode_silence.py`, `tests/test_lean_turn.py`. Reference: `docs/architecture.md`
 (coding agent adapters).

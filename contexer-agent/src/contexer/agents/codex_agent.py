@@ -108,9 +108,10 @@ class CodexAgent(CodingAgentAdapter):
         budget_usd: float | None = None,
         on_progress: ProgressFn | None = None,
         silence_timeout: float = 0.0,
+        call_timeout: float = 0.0,
     ) -> AgentTurn:
         # budget_usd is accepted for the interface; Codex reports no cost to enforce it with.
-        # silence_timeout too, and is not acted on (see the module's text): only `timeout` ends a turn here.
+        # silence_timeout and call_timeout too, and they are not acted on (see the module's text): only `timeout` ends a turn here.
         try:
             return await asyncio.to_thread(self._run_blocking, Path(workdir), prompt, session_id, timeout, on_progress)
         except asyncio.CancelledError:

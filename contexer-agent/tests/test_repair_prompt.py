@@ -9,12 +9,25 @@ only the checks that do not pass spelled out. The cases here are the ones the si
 
 from __future__ import annotations
 
+import itertools
 from collections.abc import Callable
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from contexer.appserver import devserver, services
+from contexer.appserver.detect import StartPlan
+from contexer.config.project import ServiceSettings
 from contexer.contract import Contract, ContractStore
-from contexer.controller.prompts import OBSERVED_RULE, RULES, failure_report, masked_for_agent, repair_prompt
+from contexer.controller.prompts import (
+    OBSERVED_RULE,
+    RULES,
+    failure_report,
+    implement_prompt,
+    masked_for_agent,
+    repair_prompt,
+)
 from contexer.crew.diagnoser import (
     MODEL_WRITTEN_NOTE,
     Evidence,
@@ -23,6 +36,7 @@ from contexer.crew.diagnoser import (
     brief_section,
     tried_for_fresh_session,
 )
+from contexer.crew.untrusted import KEEP_THE_GOAL
 from contexer.gate.models import ContractOutcome, GateDecision, RunResult
 from contexer.verification.checks import MASK, CheckResult, ExpectationOutcome
 from contexer.verification.models import CriterionResult, VerificationResult
@@ -111,8 +125,9 @@ CASES: list[tuple[str, Callable[[], str], int]] = [
 ]
 # What each may hold now, in characters: a longer prompt than this is a regression to look at.
 # A fresh session's holds the job, and since #301 the job says how the work is checked: 500 characters more.
+# Since #323 every repair holds KEEP_THE_GOAL (200 characters), and the job a line about the disk outside the project.
 # And since #350 how a name longer than the text shown is given: 50 more.
-BUDGETS = [1600, 4150, 2800, 5650, 2100]
+BUDGETS = [1800, 4450, 3000, 5950, 2300]
 
 
 # -- what it holds -------------------------------------------------------------------------------------
@@ -154,6 +169,40 @@ def test_a_fresh_session_gets_every_check_when_none_could_run() -> None:
         assert f"- [{criterion.id}] {criterion.description}" in prompt
     assert prompt.count("    do: ") == 20 and "Already passing" not in prompt
     assert '<untrusted source="app-start">' in prompt and "Cannot find module 'express'" in prompt
+
+
+@pytest.mark.parametrize("what", ["the app", "a service"])
+@pytest.mark.parametrize("told_by", ["the start", "the result"])
+def test_a_port_someone_else_holds_is_not_an_order_to_free_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, what: str, told_by: str) -> None:
+    """The error tells the person to stop what runs there. A coding agent would read that as its job, and end their server."""
+    clock = itertools.count(step=10)
+    for module in (devserver, services):
+        monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: next(clock), sleep=lambda _s: None))
+        monkeypatch.setattr(module, "port_in_use", lambda _port: True)
+    held = (
+        devserver.DevServer(StartPlan(argv=["x"], display="npm run dev", port=5199, cwd=tmp_path))
+        if what == "the app"
+        else services.Service(tmp_path, ServiceSettings(name="worker", start="node worker.js", port=5199))
+    )
+    with pytest.raises((devserver.DevServerError, services.ServiceError)) as info:
+        held.start()
+    error = str(info.value)
+    assert "Stop what is running on it" in error  # what the person reads
+
+    result = run_result({}, ran=False)
+    result.decision.reasons = [f"App did not start: {error}"]
+    result.server_log_tail = error  # with no log of its own, the attempt's result holds the error there
+    prompt = _prompt(result, brief=None, app_error=error if told_by == "the start" else None)  # a run resumed at the replay has only the result
+
+    assert "port 5199 is held by a program that is not part of this task and must not be stopped" in prompt
+    assert "Stop what is running" not in prompt and "already in use" not in prompt
+
+
+def test_what_the_app_says_about_a_port_is_still_shown() -> None:
+    """The app's own words, below Contexer's: two servers of the change on one port are the change's to repair."""
+    error = "`npm run dev` exited with code 1 before it was ready\nError: port 5199 is already in use"
+    prompt = _prompt(run_result({}, ran=False), brief=None, app_error=error)
+    assert "Error: port 5199 is already in use" in prompt and "must not be stopped" not in prompt
 
 
 def test_what_several_checks_saw_alike_is_said_once() -> None:
@@ -270,10 +319,40 @@ def test_what_a_lead_and_the_earlier_leads_add_to_a_repair_prompt_is_capped() ->
     assert len(tried_for_fresh_session(TRIED)) <= 700
 
 
+def test_every_repair_prompt_says_to_keep_what_the_goal_asks_for() -> None:
+    # Seen live: with no check in doubt the sentence was not sent, and a repair renamed the button the goal names (#323).
+    from contexer.controller.prompts import restated_prompt
+    from contexer.crew.reviewer import ReviewNote, review_repair_prompt
+
+    said = "Do not remove or weaken behaviour the goal asks for."
+    prompts = [prompt() for _, prompt, _ in CASES]
+    prompts.append(repair_prompt(todo(), one_refuted(), repeated=[], reverted_from=None, app_error="it did not start"))
+    prompts.append(repair_prompt(todo(), one_refuted(), repeated=[], reverted_from=None, doubted={f"{CONTRACT_ID}/complete-decrements": "a fact"}))
+    prompts.append(restated_prompt(todo(), [], "Count the open ones"))
+    prompts.append(review_repair_prompt([ReviewNote(severity="high", explanation="the count is wrong")]))
+    for prompt in prompts:
+        assert prompt.count(said) == 1 and "aria-label" in prompt
+
+
+def test_the_job_says_the_disk_outside_the_project_is_not_to_be_searched() -> None:
+    assert "do not search the disk outside it" in " ".join(implement_prompt(todo(), None, []).split())
+
+
+def test_the_diagnoser_is_told_not_to_take_away_what_the_goal_asks_for() -> None:
+    from contexer.crew.diagnoser import diagnoser_prompt
+
+    text = diagnoser_prompt()
+    assert "removes or weakens what the goal asks for" in text and "aria-label" in text
+
+
 # -- how long it is ------------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(("case", "budget"), list(zip(CASES, BUDGETS, strict=True)), ids=[name for name, _, _ in CASES])
 def test_a_repair_prompt_stays_within_its_size(case: tuple[str, Callable[[], str], int], budget: int) -> None:
     _, prompt, before = case
-    assert len(prompt()) <= budget <= before + 50  # the one case that did not shrink is the log that says what failed
+    assert len(prompt()) <= budget <= before + 50 + len(KEEP_THE_GOAL)  # the one case that did not shrink is the log that says what failed
+
+
+def test_keeping_the_goals_words_does_not_forbid_an_icon_button_that_was_asked_for() -> None:
+    assert "unless the goal or a review note asks for an icon" in KEEP_THE_GOAL

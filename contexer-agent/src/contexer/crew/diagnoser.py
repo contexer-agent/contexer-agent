@@ -34,7 +34,7 @@ from contexer.crew.checkfacts import MAX_SIBLINGS, Sibling
 from contexer.crew.proofs import quoted_in
 from contexer.crew.readtools import existing_files, project_tools
 from contexer.crew.untrusted import untrusted
-from contexer.verification.checks import Check, CheckResult
+from contexer.verification.checks import Check, CheckResult, knows_secrets, masked_first
 
 if TYPE_CHECKING:
     from contexer.browser.freeze import Confirmed
@@ -261,11 +261,14 @@ def diagnoser_prompt() -> str:
 def _seen(result: CheckResult) -> str:
     """What the browser saw of one failure: the report, then the failed requests and console errors it leaves out."""
     lines = [result.failure_report()]
-    lines += [f"  failed request: {_capped(said, _MAX_SEEN_CHARS)}" for said in result.network_errors[:_MAX_SEEN_LINES]]
+    said_there = [*result.server_trouble, *result.unanswered]  # the report says what the app's server did
+    rest = result.request_lines()[len(said_there) :]
+    lines += [f"  failed request: {_capped(said, _MAX_SEEN_CHARS)}" for said in rest[:_MAX_SEEN_LINES]]
     lines += [f"  console error: {_capped(said, _MAX_SEEN_CHARS)}" for said in result.console_errors[:_MAX_SEEN_LINES]]
     return "\n".join(lines)
 
 
+@knows_secrets
 async def diagnose(
     failures: Sequence[Failure],
     model: BaseChatModel,
@@ -322,7 +325,7 @@ async def diagnose(
         named = "\n".join([*(line for f in failures for line in (*f.check.describe_lines(), _seen(f.result))), server_log])
         parts += ["## The latest diff", untrusted("diff", cut_diff(diff.strip(), _MAX_DIFF_CHARS, named)), ""]
     if server_log.strip():
-        parts += ["## The end of the server log", untrusted("server-log", server_log.strip()[-_MAX_LOG_CHARS:]), ""]
+        parts += ["## The end of the server log", untrusted("server-log", masked_first(server_log.strip())[-_MAX_LOG_CHARS:]), ""]
     parts += tried_section(tried)
     parts.append("Find the likely cause and hand in the brief.")
     ran = await run_agent(
@@ -667,9 +670,11 @@ def fix_prompt(
         for outcome in result.outcomes:
             if not outcome.passed:
                 seen += [f"- Expected: {outcome.description}", f"- Actual: {outcome.actual}"]
+        if result.other_line():
+            seen += [f"- {result.other_line()}"]
         for error in result.page_errors[:3]:
             seen += [f"- Uncaught exception: {error}"]
-        for error in result.network_errors[:3]:
+        for error in result.request_lines()[:3]:
             seen += [f"- Request: {error}"]
         for error in result.console_errors[:3]:
             seen += [f"- Console: {error}"]

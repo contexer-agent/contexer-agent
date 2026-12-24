@@ -30,6 +30,7 @@ from contexer.llm.capabilities import ModelCapabilities, model_capabilities, sav
 from contexer.llm.catalog import PROVIDERS, ProviderSpec, is_azure, normalize_endpoint, provider_spec
 from contexer.llm.chat import ModelChoice, ToolCallingError, chat_model_from, check_tool_calling, clean_error
 from contexer.llm.discovery import DiscoveryError, ModelInfo, ProviderUnreachable, check_key, list_models, try_model
+from contexer.verification.checks import masked_first
 
 AGENT_BINARIES = {"claude-code": "claude", "codex": "codex", "opencode": "opencode"}
 # Other names people type for an agent: `claude` is what `contexer doctor` lists and `run --agent` takes.
@@ -156,7 +157,7 @@ def setup(
     if chosen_agent:
         console.print(f"  building  {escape(chosen_agent)}{f' · {escape(agent_choice)}' if agent_choice else ''}")
     else:
-        console.print("  building  [yellow]no coding agent installed[/] [dim](npm i -g opencode-ai, then run setup again)[/]")
+        console.print("  building  [yellow]no coding agent installed[/] [dim](npm i -g opencode-ai@1, then run setup again)[/]")
     if pasted and api_key:
         console.print(f"  key       {escape(spec.key_env)} {escape(mask(api_key))} [dim]in {escape(str(contexer_home()))}, never in a project[/]")
     ensure_browser(console, ask=not yes)
@@ -194,7 +195,7 @@ def _capabilities(
             "need tool calling: `contexer test` will refuse it and `contexer run` will decide by fixed rules."
         )
     except Exception as exc:
-        console.print(f"[yellow]![/] Tool calling could not be measured ({escape(clean_error(exc))}); it stays assumed.")
+        console.print(f"[yellow]![/] Tool calling could not be measured ({escape(clean_error(exc, masked_first))}); it stays assumed.")
         return record
     else:
         save_measurement(spec.id, endpoint, model, native_tools=True)
@@ -215,22 +216,37 @@ def ensure_browser(console: Console, ask: bool, install: bool = False) -> bool:
 
     ``install`` downloads it without asking (the person asked for exactly that). Otherwise ``ask`` decides
     whether they are asked; with neither, nothing is downloaded and the command to run later is printed.
+
+    A browser that is there and does not start is downloaded again: Playwright's install sees its folder, downloads
+    nothing and ends well (#365). One command, so one download, whatever the browser does after it.
     """
-    from contexer.observer.browser import INSTALL_COMMAND, LINUX_DEPS_HINT, chromium_status
+    from contexer.observer.browser import (
+        DOES_NOT_START,
+        INSTALL_ADVICE,
+        INSTALL_COMMAND,
+        INSTALL_HINT,
+        LINUX_DEPS_HINT,
+        chromium_status,
+    )
 
     ok, detail = asyncio.run(chromium_status())
     if ok:
         console.print(f"  browser   {escape(detail)}")
         return True
-    console.print(f"  browser   [yellow]{escape(detail)}[/]")
-    command = [sys.executable, "-m", "playwright", "install", "chromium"]
+    console.print(f"  browser   [yellow]{escape(detail.removesuffix(INSTALL_ADVICE))}[/]")
+    again = detail.startswith(DOES_NOT_START)
+    command = [sys.executable, "-m", "playwright", "install", "chromium", *(["--force"] if again else [])]
     if not install and (not ask or not typer.confirm("Install Chromium for Contexer now (about 150 MB)?", default=True)):
         console.print(f"  [dim]Install it later with:[/] {INSTALL_COMMAND}")
         return False
+    if again:
+        console.print("  [dim]It is downloaded again.[/]")
     if subprocess.call(command) != 0:
         console.print("[yellow]Chromium did not install.[/] Check the network and the disk, then run this again.")
         return False
     ok, detail = asyncio.run(chromium_status())
+    if detail == INSTALL_HINT:  # its advice is the command that just ran
+        detail = "Chromium was installed, and Playwright does not find it"
     console.print(f"  browser   {'' if ok else '[yellow]'}{escape(detail)}{'' if ok else '[/]'}")
     if not ok and detail != LINUX_DEPS_HINT and sys.platform.startswith("linux"):
         console.print(f"  [dim]{escape(LINUX_DEPS_HINT)}[/]")
@@ -406,10 +422,11 @@ def _choose_model(
 
 def _say_if_not_installed(console: Console, name: str) -> None:
     """Saved all the same, as it can be installed later; said now, not when `contexer run` cannot start it (issue 178)."""
-    from contexer.agents.installed import INSTALL, installed_agents, missing_command
+    from contexer.agents.installed import INSTALL, installed_agents, missing_command, too_new
 
     command = missing_command(name)
-    if command is None:
+    newer = too_new(name)
+    if command is None and newer is None:
         return
     others = [other for other in installed_agents() if other != name]
     instead = (
@@ -417,10 +434,11 @@ def _say_if_not_installed(console: Console, name: str) -> None:
         if others
         else "install another and run setup again with --agent"
     )
-    console.print(
-        f"[yellow]![/] {escape(name)} is not installed: there is no `{command}` command on the PATH, so `contexer run` "
-        f"will not start with it. Install it (`{INSTALL[name]}`), or {instead}."
-    )
+    if newer:
+        why, get = f"is OpenCode {newer}, which Contexer cannot drive yet", "Remove it and install version 1"
+    else:
+        why, get = f"is not installed: there is no `{command}` command on the PATH", "Install it"
+    console.print(f"[yellow]![/] {escape(name)} {why}, so `contexer run` will not start with it. {get} (`{INSTALL[name]}`), or {instead}.")
 
 
 def _choose_agent(

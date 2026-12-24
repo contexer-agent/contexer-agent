@@ -77,10 +77,11 @@ def stopped_outcome(ctx: RunContext) -> RunOutcome:
 
 def crashed_outcome(ctx: RunContext, exc: Exception) -> RunOutcome:
     """A run that ended on an error in Contexer itself. It still ends as a run: files put back, a report written."""
-    what = f"{type(exc).__name__}: {clean_error(exc)}"
+    mask = Masker(ctx.secrets()).text
+    what = f"{type(exc).__name__}: {clean_error(exc, mask)}"
     trace = ctx.run.path / CRASH_FILE
     try:
-        trace.write_text(Masker().text("".join(traceback.format_exception(exc))), encoding="utf-8")
+        trace.write_text(mask("".join(traceback.format_exception(exc))), encoding="utf-8")
         where = f" The traceback is in {trace}."
     except OSError:
         where = ""
@@ -102,7 +103,7 @@ def crashed_outcome(ctx: RunContext, exc: Exception) -> RunOutcome:
         outcome.terminal = "internal_error"
         outcome.reason = (
             f"Contexer itself failed ({what}). This is a fault in Contexer, not in the project. The files could not "
-            f"be put back ({type(second).__name__}: {clean_error(second)}); they are as the run left them.{report}"
+            f"be put back ({type(second).__name__}: {clean_error(second, mask)}); they are as the run left them.{report}"
         )
         outcome.duration_seconds = ctx.elapsed()
         try:

@@ -12,6 +12,7 @@ is left when Contexer is killed outright (``procwatch.py``).
 
 from __future__ import annotations
 
+import asyncio
 import os
 import signal
 import stat
@@ -107,6 +108,10 @@ class ProcessTree:
         self.proc = proc
         self._job = job
         self._lock = threading.Lock()  # Ctrl+C may stop a tree while its worker thread is stopping it
+        # POSIX: also end what the tree started in a process group of its own. Set for a program known to do that
+        # with work that must end with it (`opencode serve` and its commands); on Windows the job holds them anyway.
+        self.ends_detached = False
+        self._detached: set[int] = set()
 
     @property
     def pid(self) -> int:
@@ -127,6 +132,15 @@ class ProcessTree:
         except OSError:
             return None
 
+    def note_detached(self) -> None:
+        """Remember the process groups below the tree as they are now, so that ``kill`` ends them (``ends_detached``).
+
+        ``kill`` looks itself. This is for a caller that first tells the program to stop its work: a command whose
+        shell ends at that, and that goes on itself, is nobody's child by the time the tree is ended.
+        """
+        if self.ends_detached and self.proc.poll() is None:
+            self._detached.update(_detached_groups(self.proc.pid))
+
     def kill(self, grace: float = 10.0) -> None:
         """Stop the whole tree; safe to call more than once, and from more than one thread."""
         with self._lock:
@@ -134,6 +148,10 @@ class ProcessTree:
 
     def _kill(self, grace: float) -> None:
         proc = self.proc
+        # Asked before anything is signalled: once its parent has ended, nothing says whose a process was.
+        self.note_detached()
+        detached, self._detached = sorted(self._detached), set()
+        until = time.monotonic() + grace
         if proc.poll() is None:
             if sys.platform == "win32":
                 if self._job is not None:
@@ -146,6 +164,8 @@ class ProcessTree:
                     )
             else:
                 _signal_group(proc.pid, signal.SIGTERM)
+                for group in detached:
+                    _signal_group(group, signal.SIGTERM)
             over = time.monotonic() + grace
             try:
                 proc.wait(timeout=grace)
@@ -162,6 +182,8 @@ class ProcessTree:
             # leftover server holding its output open). The group outlives its leader, and its id is not reused.
             _signal_group(proc.pid, signal.SIGTERM)
             _end_group(proc.pid, time.monotonic() + grace)
+        for group in detached:
+            _end_group(group, until)
         if sys.platform != "win32":
             _WATCHDOG.forget(proc.pid)  # ended here: the watcher must not signal this group id later
         if self._job is not None:
@@ -213,6 +235,7 @@ def run_tree(
     *,
     timeout: float,
     started: list[ProcessTree] | None = None,
+    look: Callable[[], None] | None = None,
 ) -> subprocess.CompletedProcess[bytes]:
     """``subprocess.run`` for a command that starts others: at the limit the whole tree is ended.
 
@@ -221,13 +244,24 @@ def run_tree(
     with no limit, and on POSIX it goes on running behind the caller. Here the limit ends everything the
     command started, and ``subprocess.TimeoutExpired`` carries what was printed until then.
 
-    ``started`` is given the tree as soon as it runs, so a caller that stops waiting can end it.
+    ``started`` is given the tree as soon as it runs, so a caller that stops waiting can end it. ``look`` is called
+    twice a second while the command runs, and what it raises ends the command: ``leave_if_stopping``, for a wait
+    that holds the loop. The wait is in short pieces without it too: on Windows Python answers Ctrl+C only between them.
     """
+    over = time.monotonic() + timeout
     tree = spawn_tree(argv, cwd, env)
     if started is not None:
         started.append(tree)
     try:
-        output, _ = tree.proc.communicate(timeout=timeout)
+        while True:
+            try:
+                output, _ = tree.proc.communicate(timeout=max(0.0, min(0.5, over - time.monotonic())))
+                break
+            except subprocess.TimeoutExpired:  # asked again, it goes on reading where it was
+                if look is not None:
+                    look()
+                if time.monotonic() >= over:
+                    raise
     except subprocess.TimeoutExpired:
         tree.kill(grace=3)
         try:
@@ -286,6 +320,17 @@ def run_to_the_end(argv: list[str], **kwargs: Any) -> subprocess.CompletedProces
     if failure:
         raise failure[0]
     return result[0]
+
+
+# Set by the first Ctrl+C of a run and cleared when the run is over (cli/run_cli.py: _CtrlC). The wait for an app
+# holds the event loop, so the cancel of the run's task arrives only when that wait has ended by itself.
+STOPPING = threading.Event()
+
+
+def leave_if_stopping() -> None:
+    """In a wait for an app or a service: end it when the run is being stopped, as the cancel would."""
+    if STOPPING.is_set():
+        raise asyncio.CancelledError
 
 
 def termination_signals() -> list[int]:
@@ -457,6 +502,41 @@ def _assign_to_job(proc: subprocess.Popen[bytes]) -> KillOnCloseJob | None:
         return job
     except OSError:
         return None  # ProcessTree.kill falls back to taskkill /T
+
+
+def _detached_groups(pid: int) -> list[int]:
+    """The process groups below ``pid`` that a signal to its own group does not reach; [] when they cannot be listed."""
+    if sys.platform == "win32":
+        return []
+    try:
+        listed = subprocess.run(["ps", "-A", "-o", "pid=", "-o", "ppid=", "-o", "pgid="], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return _groups_below(pid, listed.stdout)
+
+
+def _groups_below(pid: int, rows: str) -> list[int]:
+    """The groups led by a descendant of ``pid``, from ``ps`` rows of pid, parent and group.
+
+    Only a group whose leader is itself a descendant: a process that joined a stranger's group does not get
+    that group signalled. One whose parent has ended already is the system's child, and is not found.
+    """
+    children: dict[int, list[int]] = {}
+    groups: dict[int, int] = {}
+    for row in rows.splitlines():
+        numbers = row.split()
+        if len(numbers) == 3 and all(number.isdecimal() for number in numbers):
+            child, parent, group = map(int, numbers)
+            children.setdefault(parent, []).append(child)
+            groups[child] = group
+    below: set[int] = set()
+    waiting = [pid]
+    while waiting:
+        for child in children.get(waiting.pop(), []):
+            if child != pid and child not in below:
+                below.add(child)
+                waiting.append(child)
+    return sorted(child for child in below if groups[child] == child)
 
 
 def _end_group(pid: int, over: float) -> None:

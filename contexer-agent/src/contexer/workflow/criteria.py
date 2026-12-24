@@ -46,12 +46,12 @@ Locators (exactly one key; prefer the first ones because they do not depend on i
   {"css": "body"}                            last resort; never invent class names
 A control that repeats on every item (a button in each card) is pressed, and read, inside its item: add
 "within", the one element it is in: {"role": "button", "name": "Save", "within": {"role": "article", "name": "Card 2"}}.
-If two lists have an item of that name, add the whole heading right above the list you mean, but only when the page
-has that heading once and nothing but the list follows it:
+If two lists have such an item, add the whole heading above the list you mean, but only when the page has that
+heading once and nothing but the list follows it:
 "within": {"role": "listitem", "name": "Atorvastatin 20 mg", "under": "Current medicines"}.
 If the goal adds a control to rows that are no list items or table rows, put the row's own name in its name, which
-the implementer will use: {"role": "button", "name": "Edit Car loan"}. Then expect a text only that row can show.
-A control already on the page keeps its name, and so does one the goal names.
+the implementer will use: {"role": "button", "name": "Edit Car loan"}. Then expect a text only that row has.
+A control already on the page keeps its name, as does one the goal names.
 
 Steps:
   {"action": "click" | "hover" | "check" | "uncheck", "target": <locator>}
@@ -81,8 +81,7 @@ Expectations (all must hold):
                                              "attribute": "datetime" to compare an attribute instead of the text. It
                                              fails on fewer than two elements. Use it when the goal states an order.
                                              L matches every item of the list (a test id or a role that each item
-                                             has), never the text of one item: {"text": "Zeta Labs"} is one element,
-                                             so that order cannot pass, and it is flagged to the person who approves.
+                                             has), never the text of one item: {"text": "Zeta Labs"} cannot pass.
   {"kind": "text", "target": L, "contains": "1"}
   {"kind": "value", "target": L, "equals": ""}           value of an input
   {"kind": "attribute", "target": L, "attribute": "aria-pressed", "equals": "true"}
@@ -91,14 +90,18 @@ Expectations (all must hold):
   {"kind": "no_errors"}                       no uncaught exceptions, console errors or failed requests to the app
 Comparators: "equals", "contains" (case-insensitive), "matches" (regex), "changed" (vs. before the steps ran).
 
-Rules:
+Rules (a program flags a check that breaks many of these):
 - Every check runs alone, in a fresh browser, on the freshly loaded app. Include every step that creates the state it
   checks (add the items, fill the form) — never rely on another check having run first.
 - When the project configures a sign-in flow, every check starts already signed in: never add login steps or type
   credentials. For behaviour of signed-out visitors (a redirect to the login page), add "login": false to the check.
 - Checks share the app's server. If the app saves data through an API or database, records an earlier check created
-  may still be listed: give the items a check creates unique names (include the criterion id) and assert on those
-  names, not on an empty list or a total of saved records. Exact counts stay right for state kept in the page.
+  may still be listed: give the items a check creates unique names and assert on those names, not on an empty list
+  or a total of saved records. Exact counts stay right for state kept in the page.
+- Begin those names with a neutral tag, a letter and a digit no other check uses, as in "q7 alpha". They share
+  no word with the goal and are never the criterion id: a count of "Starred" in the task "starred-item" counts its name.
+- To prove "X comes first": add two items, act on the one that sorts first in the alphabet, not the other, expect
+  ascending order (which must not hold before).
 - A check starts from the project's default data unless it names other starting data the project lists:
   {"data": "no-reports", "steps": [...], "expect": [...]}. Use only a name you were given, and only for a behaviour
   that needs that state. Never expect two states of one page (a filled list and its empty message) in one check.
@@ -112,16 +115,13 @@ Rules:
 - Name only elements, test ids and attributes that are in the current UI or that the goal names. Never invent an
   attribute that states the result (data-sorted="true", data-order-valid="true", data-sort-order="company-asc"): the
   implementer passes that check by writing the attribute, whatever the page shows. Expect what a person would see
-  instead: the text of the first and last items, a count, a sentence on the page. Such an expectation is flagged to
-  the person who approves the checks.
+  instead: the text of the first and last items, a count, a sentence on the page.
 - Do not expect a field to hold what the check itself just typed or selected in it; expect what the app did with it.
 - Never expect what was already true before the steps ran (a text that is in the name of the button the check
-  presses, a heading the page had): expect what the steps changed. Such an expectation is flagged to the person
-  who approves the checks.
+  presses, a heading the page had): expect what the steps changed.
 - An option of a select is never visible: the list is closed, and the browser draws an open one outside the page. To
   say a select offers an option, count it: {"kind": "count", "target": {"role": "option", "name": "Company Z-A"}, "min": 1}.
-  To say what choosing it does, select it by its label and expect what the page then shows. A "visible" expectation
-  on an option is flagged to the person who approves the checks.
+  To say what choosing it does, select it by its label and expect what the page then shows.
 - Cover the cases a careless implementation gets wrong, not only the happy path:
     counts and totals: act more than once (two different items, and the same item twice) and expect the exact result;
     filters, tabs and toggles: switch one on and off again, and expect what it showed to be gone; and turn it on

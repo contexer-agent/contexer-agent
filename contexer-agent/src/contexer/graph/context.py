@@ -20,6 +20,7 @@ from langchain_core.language_models.chat_models import BaseChatModel
 
 from contexer.agents.base import CodingAgentAdapter
 from contexer.appserver import RunningApp
+from contexer.appserver.services import StartedServices
 from contexer.browser.tools import sign_in_secrets
 from contexer.checkpoint import ShadowRepo
 from contexer.config.project import (
@@ -131,13 +132,27 @@ class RunContext:
     announced: str = ""
     guard: ContractGuard | None = None
     contract: Contract | None = None
+    # The earlier contracts, which this run must not break.
     others: list[Contract] = field(default_factory=list)
+    # Approved ones that never passed (contract/unproven.py), while nothing says what of them works: until the
+    # replay before the first turn, and for the whole run when that could not run (facts.py: take_up).
+    unbuilt: list[Contract] = field(default_factory=list)
     stack: ExitStack = field(default_factory=ExitStack)
     app: RunningApp | None = None
     # Why the app did not start when that was last tried; '' when it started, or when nothing was tried yet.
     app_error: str = ""
     # Why a service of `[[app.services]]` did not get ready when the app was last started; '' when all did.
     service_error: str = ""
+    # The services this run had ready so far: what one left on its port is the run's own when it is found again.
+    services_started: StartedServices = field(default_factory=StartedServices)
+    # The app was started, or started again, when it was last looked at (nodes.py: _start_app) or before a replay
+    # since (replays.py), and that worked: no other attempt was replayed on it. A cause outside the code is then not
+    # cured by one more restart (#353).
+    app_is_new: bool = False
+    # What the person can do about it (`ServiceStartError.fix`).
+    service_fix: str = ""
+    # `RunningApp.needs_install` while there is no app: the next start installs what a turn or a revert changed.
+    needs_install: bool = False
     outcome: RunOutcome | None = None
     # The state as the last finished node left it; what a stopped run is reported from.
     mirror: dict[str, Any] = field(default_factory=dict)
@@ -345,6 +360,8 @@ class RunContext:
     def close_app(self) -> None:
         self.stack.close()
         self.app = None
+        for line in self.services_started.left_running():
+            self.event("app", line)
 
 
 def guard_digest(guard: ContractGuard) -> dict[str, str]:

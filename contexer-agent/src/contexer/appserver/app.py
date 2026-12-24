@@ -11,7 +11,8 @@ from urllib.parse import urlsplit
 
 from contexer.appserver.detect import StartPlanError, plan_start
 from contexer.appserver.devserver import DevServer, DevServerError
-from contexer.appserver.services import ServiceError, Services, running_services
+from contexer.appserver.installs import linked_to
+from contexer.appserver.services import ServiceError, Services, StartedServices, services_of
 from contexer.browser.tools import sign_in_secrets
 from contexer.config.project import AppSettings, ProjectConfigError, load_project_config
 from contexer.workflow.app_server import StaticAppServer
@@ -19,21 +20,35 @@ from contexer.workflow.inspector import RepositoryContext, RepositoryInspector
 
 AppKind = Literal["external", "static", "dev"]
 
+FIX_THE_SERVICE = (
+    "What the service printed is in its service-<name>.log in the run folder. Fix its start command, or its port, ready_url or "
+    "ready_timeout, in contexer.toml, then run again."
+)
+FIX_THE_INSTALL = (
+    "What the install printed is in server.log in the run folder. Run the same command in the project until it works, then run again."
+)
+
 
 class AppStartError(Exception):
-    """The application could not be started or reached."""
+    """The application could not be started or reached. ``quick``: as in ``DevServerError``. ``installed``: no install
+    is due any more, so what failed came after it."""
 
-    def __init__(self, message: str, log_tail: str = "") -> None:
+    installed = False
+
+    def __init__(self, message: str, log_tail: str = "", quick: bool = False) -> None:
         super().__init__(message)
         self.log_tail = log_tail
+        self.quick = quick
 
 
 class ServiceStartError(AppStartError):
-    """A service the app needs (``[[app.services]]``) did not start or did not get ready; ``service`` is its name."""
+    """A service the app needs (``[[app.services]]``) did not start or did not get ready; ``service`` is its name, and
+    ``fix`` what the person can do about it."""
 
-    def __init__(self, message: str, log_tail: str = "", service: str = "") -> None:
-        super().__init__(message, log_tail)
+    def __init__(self, message: str, log_tail: str = "", service: str = "", quick: bool = False, fix: str = "") -> None:
+        super().__init__(message, log_tail, quick)
         self.service = service
+        self.fix = fix or FIX_THE_SERVICE
 
 
 @dataclass
@@ -46,16 +61,171 @@ class RunningApp:
     server: DevServer | None = None
     # The `[[app.services]]` Contexer started for this app; None when it started none.
     services: Services | None = None
+    # Files of the project changed while what Contexer started was running, and it was not started again since: what
+    # the app answers may be the state of an old process and not the code (#341). The run sets it. A start that did
+    # not work sets it too: a process that runs and answers nothing looks alive, and has to be started again.
+    files_changed: bool = False
+    # A dependency file changed and what it asks for is not installed yet. The run sets it; only an install that
+    # worked clears it, so one that failed is made again by the next attempt, whatever its turn changed.
+    needs_install: bool = False
+    # Why the last restart did not work; '' when it did, or when there was none.
+    problem: str = ""
+    # For whoever reads what was seen on this app: it runs though its last install failed, or could not be made. ''
+    # when that is not so. A result, a draft and `doctor` say it: `on_status` is heard only where a person watches.
+    install_problem: str = ""
+    # The error of an install that also failed the second time. The next one that ends with it is not made twice.
+    _fails_anyway: str = field(default="", repr=False)
+
+    @property
+    def kept_services(self) -> list[str]:
+        """The services that outlived their command and run as they were before the last restart, by name."""
+        return self.services.kept() if self.services is not None else []
+
+    @property
+    def restartable(self) -> bool:
+        """Whether Contexer started a process for this app. An app at ``--url`` and a static site alone have none."""
+        return self.server is not None or self.services is not None
+
+    def start(self) -> str:
+        """Start all that Contexer starts, for the first time: the services, an install when one is due, then the app.
+
+        The services come first because the scripts of an install may wait for one (a ``postinstall`` that migrates the
+        database). One that does not start while an install is due may itself run from the packages, as the worker of a
+        fresh clone does: the others stay up for the install, and it is started again after that.
+        """
+        due = self._install_is_due()
+        failed, missing = self._install_beside_the_services() if due else (None, False)
+        self._start_services(failed)
+        return self._start_server(self._install_with_all(failed) if missing else failed)
+
+    def _install_is_due(self) -> bool:
+        """Whether an install has to be made now. Never through a link: it could empty the folder of another project."""
+        if self.server is None:
+            return False
+        self.server.wait_for_another_install()
+        if not (self.needs_install or self.server.install_due()):
+            return False
+        target = linked_to(self.server.plan.cwd)
+        if target is None:
+            return True
+        why = (
+            "`node_modules` is a link to {}, and an install could empty that folder, so none is made here. "
+            "When a package is missing, install it in the project that folder belongs to"
+        )
+        self.server.skip_install(why.format(target))
+        self.install_problem = f"{why.format('another folder')}."  # it goes into a pull request: no folder of a person's
+        self.needs_install = False
+        return False
+
+    def restart(self) -> str:
+        """Start all that Contexer starts again, on the files as they are now, after an install when one is due.
+
+        A worker behind the app runs old code as the app's own server does, so one is not restarted without the
+        other, and it may need the new package too: it starts again after the install. Until then the services run,
+        because a script of the install may need one (a ``postinstall`` that migrates the database). A running
+        process can also hold a file the install replaces. So an install that ends with an error is made once more
+        the other way round: with the services stopped if any ran, and then, if one did not, once all run. Raises
+        what a start raises, and ``files_changed`` is then set: a service may be back and the app not.
+        """
+        self.files_changed = True
+        try:
+            self._start_again()
+        except (AppStartError, DevServerError) as exc:
+            self.problem = str(exc)
+            raise
+        self.files_changed, self.problem = False, ""
+        return self.url
+
+    def _start_again(self) -> None:
+        due = self._install_is_due()
+        if self.server is not None and (self.services is not None or due):
+            self.server.stop()
+        failed, missing = self._install_beside_the_services() if due else (None, False)
+        if self.services is not None:
+            if self.server is not None and failed is not None and failed.quick and self.services.is_alive():
+                self.server.on_status(f"The install failed ({failed}); it is made once more with the services stopped, in case one holds a file")
+                self.services.stop()
+                failed = self._install(last=not missing)
+            self.services.stop()
+            self._start_services(failed)
+        self._start_server(self._install_with_all(failed) if missing else failed)
+
+    def _install_beside_the_services(self) -> tuple[DevServerError | None, bool]:
+        """Make the install that is due beside every service that can run. Its error, and whether a service did not start."""
+        assert self.server is not None
+        missing = self.services.start(go_on=True) if self.services is not None else None
+        if missing is not None:
+            self.server.on_status(f"{missing} It may need the packages, so they are installed first and it is started again")
+        return self._install(), missing is not None
+
+    def _install_with_all(self, failed: DevServerError | None) -> DevServerError | None:
+        """The install that ``failed`` while a service was missing, once more now that all run. What its last try ended with."""
+        if self.server is None or failed is None or not failed.quick:
+            return failed
+        self.server.on_status(f"The install failed ({failed}); it is made once more when the services run, in case it needs one of them")
+        return self._install(last=True)
+
+    def _start_services(self, failed: DevServerError | None) -> None:
+        """Start the services that do not run. An install that ``failed`` before is then the error of one that does not start."""
+        if self.services is None:
+            return
+        try:
+            self.services.start()
+        except ServiceError as exc:
+            if failed is None:
+                raise ServiceStartError(str(exc), exc.log_tail, exc.service, exc.quick) from exc
+            why = f"{failed}. A service does not start without it: {exc}"
+            raise ServiceStartError(why, f"{failed.log_tail}\n{exc.log_tail}", exc.service, failed.quick and exc.quick, FIX_THE_INSTALL) from exc
+
+    def _install(self, last: bool = False) -> DevServerError | None:
+        """Make the install that is due. The error of one that failed is given back, for a start that goes on without it:
+        an app may run without what failed (a ``prepare`` script that never works, a package only a build needs)."""
+        assert self.server is not None
+        try:
+            self.server.install()
+        except DevServerError as exc:
+            if exc.stops:
+                raise
+            if last:
+                self._fails_anyway = str(exc)
+            exc.quick = exc.quick and str(exc) != self._fails_anyway  # nobody tries a third time, or twice at each attempt
+            return exc
+        self.needs_install, self.install_problem, self._fails_anyway = False, "", ""
+        return None
+
+    def _start_server(self, failed: DevServerError | None) -> str:
+        """Start the app, also when its install ``failed``: that is then the error of an app that does not start."""
+        if self.server is not None:
+            if failed is not None:
+                self.server.on_status(f"The install failed ({failed}). The app may run without it, so it is started all the same")
+            try:
+                self.url = self.server.restart(install=False)
+            except DevServerError as exc:
+                if failed is None:
+                    raise
+                why = f"{failed}. The app does not start without it: {exc}"
+                raise DevServerError(why, self.server.log_tail(160), failed.quick and exc.quick) from exc
+            if failed is not None:
+                self.install_problem = (
+                    f"The install failed ({failed}). The app was started without it, so what was seen of it may rest on "
+                    "packages that are missing or old."
+                )
+        self.files_changed = False
+        return self.url
 
     def ensure_running(self) -> str:
         """Bring a crashed dev server back, and a service that ended; other kinds are left to their owner."""
-        if self.services is not None:
-            try:
+        try:
+            if self.services is not None:
                 self.services.ensure_running()
-            except ServiceError as exc:
-                raise ServiceStartError(str(exc), exc.log_tail, exc.service) from exc
-        if self.server is not None:
-            self.url = self.server.ensure_running()
+            if self.server is not None:
+                self.url = self.server.ensure_running()
+        except ServiceError as exc:
+            self.files_changed = True
+            raise ServiceStartError(str(exc), exc.log_tail, exc.service, exc.quick) from exc
+        except DevServerError:
+            self.files_changed = True
+            raise
         return self.url
 
 
@@ -68,11 +238,17 @@ def open_app(
     settings: AppSettings | None = None,
     log_path: Path | None = None,
     on_status: Callable[[str], None] | None = None,
+    started: StartedServices | None = None,
+    needs_install: bool = False,
+    strict: bool = False,
 ) -> Iterator[RunningApp]:
-    """Yield a running app; anything Contexer started is stopped on exit.
+    """Yield a running app; anything Contexer started is stopped on exit. ``needs_install``: a dependency changed, so
+    install though ``node_modules`` is there. ``strict``: an install that fails is an error though the app runs without
+    it, for a caller that measures (``contexer bench``). Any other reads ``RunningApp.install_problem``.
 
     Resolution order: an explicit ``url`` (the caller runs the app), a static
-    site (served by Contexer), then the project's dev server.
+    site (served by Contexer), then the project's dev server. ``started``: for
+    a caller that may open the app again (``services.py: StartedServices``).
     """
     project = Path(project_dir).resolve()
     context = repo_context or RepositoryInspector().inspect(project)
@@ -95,51 +271,46 @@ def open_app(
         return
 
     with ExitStack() as stack:
-        services: Services | None = None
+        static = context.is_static_site and not app_settings.start
+        app = RunningApp(url="", kind="static" if static else "dev", repo_context=context, needs_install=needs_install and not static)
         if app_settings.services:
-            # Before the app, and stopped after it on every way out of this block (appserver/services.py).
-            try:
-                services = stack.enter_context(
-                    running_services(
-                        project,
-                        app_settings.services,
-                        log_dir=log_path.parent if log_path is not None else None,
-                        on_status=on_status,
-                        secrets=_sign_in_secrets(project),
-                    )
-                )
-            except ServiceError as exc:
-                raise ServiceStartError(str(exc), exc.log_tail, exc.service) from exc
-
-        if context.is_static_site and not app_settings.start:
-            with StaticAppServer(project) as static:
-                yield RunningApp(
-                    url=static.url, kind="static", repo_context=context, command="static file server", services=services
-                )
-            return
-
-        try:
-            plan = plan_start(project, app_settings)
-        except StartPlanError as exc:
-            raise AppStartError(str(exc)) from exc
-
-        server = DevServer(plan, log_path=log_path, on_status=on_status, secrets=_sign_in_secrets(project))
-        try:
-            try:
-                ready_url = server.start()
-            except DevServerError as exc:
-                raise AppStartError(str(exc), exc.log_tail) from exc
-            yield RunningApp(
-                url=ready_url,
-                kind="dev",
-                repo_context=context,
-                log_tail=server.log_tail,
-                command=plan.display,
-                server=server,
-                services=services,
+            app.services = services_of(
+                project,
+                app_settings.services,
+                log_dir=log_path.parent if log_path is not None else None,
+                on_status=on_status,
+                secrets=_sign_in_secrets(project),
+                started=started,
             )
-        finally:
-            server.stop()
+            stack.callback(app.services.stop)  # after the app, on every way out of this block
+        no_plan: StartPlanError | None = None
+        if static:
+            app.command = "static file server"
+        else:
+            try:
+                plan = plan_start(project, app_settings)
+            except StartPlanError as exc:
+                no_plan = exc  # raised when the services run: one that does not start is said first (#264)
+            else:
+                app.server = DevServer(plan, log_path=log_path, on_status=on_status, secrets=_sign_in_secrets(project))
+                stack.callback(app.server.stop)
+                app.log_tail, app.command = app.server.log_tail, plan.display
+        try:
+            app.start()
+        except DevServerError as exc:
+            failed = AppStartError(str(exc), exc.log_tail, exc.quick)
+            failed.installed = not app.needs_install
+            raise failed from exc
+        except ServiceStartError as exc:
+            exc.installed = not app.needs_install
+            raise
+        if no_plan is not None:
+            raise AppStartError(str(no_plan)) from no_plan
+        if strict and app.install_problem:
+            raise AppStartError(app.install_problem, app.log_tail())
+        if static:
+            app.url = stack.enter_context(StaticAppServer(project)).url
+        yield app
 
 
 def _sign_in_secrets(project: Path) -> list[str]:

@@ -6,7 +6,7 @@ tested, and where it is weak. Read parts 1 to 4 to use it. Read parts 5 to 9
 to understand or change it. Part 10 is a checklist for a friend who is
 trying it for you.
 
-Written for version 0.9.2 (2026-12-06) and the fixes on `main` since, listed
+For version 0.11.0 (2026-12-22) and the fixes on `main` since, listed
 under "Unreleased" in the [changelog](../CHANGELOG.md). Every
 claim about what was measured links to where the number comes from. Where
 something has not been tried, it says so.
@@ -205,6 +205,9 @@ contexer run "Deleting a task asks for confirmation first" --pr
    "Not checked: nothing in the app shows this". When no check is left
    that tests the goal (it is about git history, a rotated key, CI
    configuration, a deployment), the run stops here and nothing is built.
+   A goal that says something is private is listed under "Stated in the
+   goal, checked by nothing": every check runs as one user, so try that
+   part yourself with a second account.
 2. A plan is written for the coding agent, from your code.
 3. The coding agent builds (`--agent claude-code`, `codex` or `opencode`).
 4. Contexer starts the app and proves every check, plus the checks of
@@ -221,8 +224,9 @@ agent's own session, with the files it had written, and `contexer runs show
 RUN` says so beforehand. `contexer restore` puts back any snapshot.
 
 Limits you set: `--attempts` (or `--rounds`, which counts only the repairs),
-`--max-usd` (one budget for everything),
-`--budget` (the coding agent), and per-agent models and step caps in
+`--max-usd` (one budget for everything; Claude Code only, refused at the start
+with OpenCode and Codex, which report no cost), `--budget` (the coding agent;
+Claude Code only), and per-agent models and step caps in
 `contexer.toml`.
 
 ### 3.6 Your own app
@@ -572,6 +576,10 @@ What makes this more than "run tests in a loop":
   If that replay cannot run (the app does not start, Contexer cannot sign
   in), the run says why, and an earlier check that fails is **not judged**:
   not blamed on this change, not repaired, and never called proven.
+  A contract you approved and that never passed (a stopped run leaves one)
+  is replayed here too. Its checks that pass are guarded like the others.
+  The ones that do not were never built: the run says so once and does not
+  hold them against the change.
 - **Snapshots.** Every attempt is saved in a private git repository
   (`.contexer/shadow.git`) that never touches your own git history.
 - **Keep the best.** Each attempt is scored (+1 per check of this contract
@@ -607,9 +615,10 @@ before anything starts and says to run `contexer setup`.
 
 ### 5.5 What the repair prompt holds
 
-For each failing check: the step that failed, expected against actual, up
-to three exceptions, failed requests to the app and console errors, what
-the page offered when a control was missing, the checks already passing
+For each failing check: the step that failed, expected against actual, how
+its other replay failed when that was for another reason, up to three
+exceptions, failed or late requests to the app and console errors, what the
+check sent the app, what the page offered when a control was missing, the checks already passing
 by name ("keep these passing"), whether an attempt was undone, and which
 failures repeat. What several checks saw alike (one exception, the same
 page) is said under the first and pointed at by the others. The last lines
@@ -816,12 +825,20 @@ is not silent.
 [agent]
 turn_timeout = 900       # seconds one turn may take, whatever the agent is doing
 silence_timeout = 240    # seconds with nothing at all from the agent; 0 turns it off
+call_timeout = 600       # seconds one command may run when it named no timeout; 0 turns the limit off
 ```
 
 Raise `silence_timeout` for a model that thinks for minutes before it
 sends anything. Claude Code and Codex are not ended early (their streams
 cannot tell a model that is writing a long file from one that is gone), so
 there only `turn_timeout` ends a turn.
+
+With OpenCode, a command that is still running a minute after the timeout the
+agent gave it, or after `call_timeout` when it gave none, ends the turn. The
+run names the command, ends its processes and checks the files the turn had
+changed. When it had changed none, the agent goes on in a repair round and is
+told not to run that command again in the same way. With a server you started yourself
+(`OPENCODE_SERVER_URL`) the command may go on running, and the run says so.
 
 **OpenCode's permission questions.** OpenCode can stop a tool call and ask
 whether it may go on (a path outside the project, the same call three
@@ -925,7 +942,7 @@ python -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\a
 pip install -e ".[dev]"
 contexer setup --browser
 
-python -m pytest -q -n auto      # about 2,500 tests; real Chromium, Node and git; no network, no model
+python -m pytest -q -n auto      # about 4,300 tests; real Chromium, Node and git; no network, no model
 ruff check src tests
 pyright src
 contexer bench --repeats 2       # the seeded-bug benchmark
@@ -955,7 +972,7 @@ From [bench/RESULTS.md](../bench/RESULTS.md) and [status.md](status.md):
 
 | What | Result |
 | --- | --- |
-| Replaying hand-written checks on apps with planted bugs | 40 of 40 caught, no false failure |
+| Replaying hand-written checks on apps with planted bugs | 46 of 46 caught, no false failure (0.11.0, 2026-12-22) |
 | The Tester, from a one-line intent | 25 of 40 found; 3 of 6 on an app written afterwards |
 | A coding agent driven by Contexer (OpenCode, `gpt-5.4`) | 46 of 46 planted bugs fixed |
 | The Reviewer | 10 of 10 planted problems flagged; 1 false high-severity note on 10 clean diffs |
@@ -1035,7 +1052,7 @@ Said plainly, so nobody finds them the hard way:
 | Fix prompt, repair prompt | What failed, for the coding agent to act on |
 | Baseline | How the earlier checks stood before the agent changed anything |
 | Regression | A check that passed at the baseline and fails now |
-| Stale | A check that was already failing at the baseline |
+| Stale | A check of an earlier contract that was already failing at the baseline |
 | Not judged | An earlier check that fails in a run with no baseline: nothing says whether it passed before |
 | Hand-off | Branch, commit, push and pull request at the end of a run |
 | Gate | The CI job that replays approved contracts on a pull request |
