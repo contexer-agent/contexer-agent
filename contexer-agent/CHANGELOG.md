@@ -423,6 +423,8 @@ before you approve (#350, #351, #371). That is the work for the next version.
 - **A one-time link in the path of a request is not quoted.** A request that failed, was limited or changed something is
   named in the report, `result.json`, a prompt and the pull request. Its query was never shown; its path was, and a
   reset link or an invitation carries its key there. It now reads `POST /reset/… 500`, as a page's address does.
+- `contexer bench --suite tester` closes every browser it opens. It started two for each variant and closed one, so
+  a run of 50 variants could use up the memory of the machine. `contexer test` was not affected.
 
 ## 0.11.0 — 2026-12-22
 
