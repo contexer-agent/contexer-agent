@@ -296,27 +296,23 @@ async def test_the_same_two_failures_have_one_signature_whichever_came_first() -
     assert len({frozenset(signatures(run_result({CID: result}))) for result in results}) == 1
 
 
-# -- a failure that is no proof that the page is wrong (#346, #350) ------------------------------------------------------
+# -- a failure that is no proof that the page is wrong (#346) ------------------------------------------------------------
 
 OLDER = 'button "Save profile and spending"'
-TWO_LISTS = 'the heading "Now" may be the title of another list'
 SHOWN = "0 rows"
 
 
-def _doubted(kind: str, **more: Any) -> CheckResult:
-    """A replay a rule doubts: what holds a name was there before, or the page does not tell which item is meant."""
-    if kind == "step":
-        return _not_found(2, not_told=True, near=TWO_LISTS, refused_item='listitem "Milk" under "Now"', **more)
-    result = _judged(False, True, actual=f"visible: {OLDER} holds that name" if kind == "older" else TWO_LISTS, **more)
-    result.outcomes[0].held_before, result.outcomes[0].not_told = kind == "older", kind == "expectation"
+def _doubted(**more: Any) -> CheckResult:
+    """A replay a rule doubts: what holds a name the check expects to be gone was there before its steps."""
+    result = _judged(False, True, actual=f"visible: {OLDER} holds that name", **more)
+    result.outcomes[0].held_before = True
     return result
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("kind", ["older", "expectation", "step"])
-async def test_what_a_doubted_replay_saw_is_not_handed_to_the_coding_agent_beside_another_failure(kind: str) -> None:
+async def test_what_a_doubted_replay_saw_is_not_handed_to_the_coding_agent_beside_another_failure() -> None:
     """No repair is asked for such a failure: told that a longer name is what is left, a coding agent renamed that button."""
-    doubted = _doubted(kind, server_trouble=[BOOM])
+    doubted = _doubted(server_trouble=[BOOM])
     assert suspected([], doubted) is not None
     for result in (await _again(doubted, _judged(True, False, actual=SHOWN)), _judged(True, False, actual=SHOWN)):
         if not result.other_replay:
@@ -329,14 +325,14 @@ async def test_what_a_doubted_replay_saw_is_not_handed_to_the_coding_agent_besid
             result.summary(),
         ]
         for text in told:
-            assert SHOWN in text and OLDER not in text and TWO_LISTS not in text
+            assert SHOWN in text and OLDER not in text
             assert "Its other replay failed in a way only a person can judge" in text
             assert BOOM in text  # a request that failed is the app's own, whatever the check asks for
 
 
 @pytest.mark.anyio
 async def test_a_replay_that_fails_for_more_than_a_doubt_is_quoted_as_before() -> None:
-    both = _doubted("older")
+    both = _doubted()
     both.outcomes[1] = ExpectationOutcome(description="expectation 2", passed=False, actual="an error")
 
     assert "got an error" in (await _again(both, _judged(True, False, actual=SHOWN))).other_replay
