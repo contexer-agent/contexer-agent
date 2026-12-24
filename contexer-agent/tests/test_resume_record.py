@@ -27,7 +27,17 @@ from contexer.controller import RunOutcome, RunSettings
 from contexer.controller.shared import ContractGuard
 from contexer.graph import GraphController, ResumeError
 from contexer.graph.context import guard_digest
-from tests.loop_helpers import CONTRACT_ID, COUNT_BUG_JS, GOOD_JS, RecordingAgent, contract, copy_todo, fast_runner
+from tests.fakes import AgentScript, submit
+from tests.loop_helpers import (
+    CONTRACT_ID,
+    COUNT_BUG_JS,
+    GOOD_JS,
+    RecordingAgent,
+    contract,
+    contract_checks,
+    copy_todo,
+    fast_runner,
+)
 
 pytestmark = pytest.mark.anyio
 
@@ -318,6 +328,60 @@ async def test_a_run_whose_checkpoint_is_behind_its_record_goes_on(project: Path
     keep_guard(project, stopped.run_id, guard_digest(ContractGuard(project)))
     again = await _stop_in_the_first_turn(project, stopped.run_id)
     assert again.terminal == "cancelled" and again.run_id == stopped.run_id, again.reason
+
+
+@pytest.mark.parametrize("more", ["other checks", "another file"])
+async def test_a_checkpoint_that_is_behind_in_more_than_who_approved_is_refused(project: Path, more: str) -> None:
+    _with_a_reading(project, AUTOMATIC_APPROVAL)
+    stopped = await _stop_in_the_first_turn(project)
+    if more == "other checks":
+        _weaken_and_approve(project)
+    else:
+        ContractStore(project).approve(CONTRACT_ID, by="Ada")
+        config = project / "contexer.toml"
+        config.write_text((config.read_text(encoding="utf-8") if config.is_file() else "") + "\n# a line more\n", encoding="utf-8")
+    keep_guard(project, stopped.run_id, guard_digest(ContractGuard(project)))
+    with pytest.raises(ResumeError, match="What defines done changed"):
+        await _stop_in_the_first_turn(project, stopped.run_id)
+
+
+async def test_an_answer_that_a_kill_took_is_not_dropped_without_a_word(tmp_path: Path, home: Path) -> None:
+    """Two questions, answered "1" and "2", and the process died before the step was stored: the contract held the first
+    answer and the record knew it, and the second was only in the state. A resume found nothing left to ask."""
+    empty = tmp_path / "no-app-yet"
+    empty.mkdir()
+    (empty / "notes.txt").write_text("nothing runs here yet\n", encoding="utf-8")
+    questions = [
+        {"question": LEFT_OPEN.question, "reading_a": LEFT_OPEN.taken, "reading_b": LEFT_OPEN.left_out, "narrows": True},
+        {"question": "Every loan, or only today's?", "reading_a": "Only today's loans", "reading_b": "Every loan", "narrows": True},
+    ]
+    draft = submit(behaviours=["A loan can be corrected"], questions=questions, checks=contract_checks()[:2])
+
+    class Left(Exception):
+        """The person closed the terminal at the question."""
+
+    def leaves(_request: dict[str, Any]) -> dict[str, Any]:
+        raise Left
+
+    def controller(ask: Any) -> GraphController:
+        return GraphController(empty, ScriptedAgent([]), RunSettings(review=False, plan=False), model=AgentScript(intent=[draft]), ask=ask)
+
+    first = controller(leaves)
+    with pytest.raises(Left):
+        await first.run_goal("The borrower can correct the values of a saved loan")
+    assert first.last_outcome is not None
+    run_id = first.last_outcome.run_id
+    store = ContractStore(empty)
+    [held] = store.list()
+    assert len(held.narrowed) == 2
+    # What the `reading` node writes for these answers, before its state is stored.
+    store.save(held.model_copy(update={"narrowed": [held.narrowed[0].model_copy(update={"chosen": True})]}))
+    keep_guard(empty, run_id, guard_digest(ContractGuard(empty)))
+
+    asked: list[dict[str, Any]] = []
+    with pytest.raises(ResumeError, match="What defines done changed"):
+        await controller(lambda request: asked.append(request) or {"approve": False}).resume(run_id)
+    assert asked == []
 
 
 async def test_a_contract_that_its_record_does_not_know_is_refused_as_before(project: Path) -> None:

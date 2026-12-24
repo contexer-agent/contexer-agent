@@ -27,7 +27,7 @@ from contexer.contract import Contract, ContractError, ContractStore
 from contexer.contract.lint import contract_flags, flagged_lines
 from contexer.contract.models import utc_now
 from contexer.contract.runrecord import RecordError, RunRecord, forget, keep_approval, read_record, record_path
-from contexer.contract.store import CONTEXER_DIR, approved_automatically
+from contexer.contract.store import CONTEXER_DIR, CONTRACTS_DIR, approved_automatically
 from contexer.contract.unproven import never_passed, not_a_promise_line, note_approval, note_passed
 from contexer.controller.models import RunOutcome, RunSettings
 from contexer.controller.prompts import implement_prompt
@@ -203,11 +203,8 @@ class GraphController:
         contract_name = values.get("contract_id") or record.contract_id
         named = f"contract '{contract_name}'" if contract_name else "its contract"
         now, then, kept = guard_digest(ctx.guard), dict(values.get("guard") or {}), record.guard
-        # The record decides. It is outside the project, where the coding agent's turn does not write (what that is worth:
-        # contract/runrecord.py), and it is written with the files, a step before the checkpoint. So files that match it are
-        # as Contexer left them, and a checkpoint that alone is behind is a run that was stopped between the two.
-        touched = sorted(name for name in set(now) | set(kept) if now.get(name) != kept.get(name))
-        if touched:
+        touched = sorted(name for name in set(now) | set(then) | set(kept) if not now.get(name) == then.get(name) == kept.get(name))
+        if touched and not (now == kept and self._only_who_approved(values, touched)):
             rewritten = (
                 " The run's checkpoint agrees with the files but not with what Contexer noted outside the project, "
                 "so both were rewritten."
@@ -299,6 +296,23 @@ class GraphController:
             ctx.cut_off.put_back = said  # said by the node, if the turn is not continued after all
         elif said:
             ctx.event("revert", said)
+
+    def _only_who_approved(self, values: dict[str, Any], behind: list[str]) -> bool:
+        """Whether the checkpoint is behind the record in nothing but who approved the checks this run was built against.
+
+        A run that was stopped between the two in :meth:`_approve_in_their_name` leaves that, and goes on: the record is
+        outside the project, where the coding agent's turn does not write (what that is worth: ``contract/runrecord.py``).
+        ``behind`` are the files the checkpoint has another digest of. Any more, and a step that was not stored had written
+        them: going on would drop the rest of that step without a word, such as an answer about the reading of the goal.
+        """
+        contract_id = str(values.get("contract_id") or "")
+        if behind != [f"{CONTEXER_DIR}/{CONTRACTS_DIR}/{contract_id}.json"]:
+            return False
+        try:
+            contract = ContractStore(self.project).load(contract_id)
+        except ContractError:
+            return False
+        return contract.status == "approved" and contract.content_hash() == values.get("approved_hash")
 
     # -- the loop ----------------------------------------------------------------------------------
 
@@ -487,7 +501,7 @@ class GraphController:
 
         The contract is a file that defines done. Its new digest goes into the record outside the project here and into
         the checkpoint with the step that follows. A resume that finds the record behind says that somebody changed the
-        file, and one that finds only the checkpoint behind goes on.
+        file, and one that finds only the checkpoint behind goes on (:meth:`_only_who_approved`).
         """
         assert ctx.guard is not None and ctx.contract is not None
         ctx.guard.restore_if_changed()  # what was shown is what is approved, whatever was written since

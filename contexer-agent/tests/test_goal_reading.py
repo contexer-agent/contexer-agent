@@ -216,6 +216,44 @@ async def test_a_number_of_the_model_makes_no_reading_disappear(tmp_path: Path, 
     assert new in open_readings(approved)
 
 
+@pytest.mark.parametrize("held", [MOVED, CLOSED], ids=["chosen before", "never chosen"])
+@pytest.mark.parametrize(
+    "again",
+    [NARROW, {**NARROW, "repeats": 1}, {**NARROW, "repeats": 2}, {**OTHER_WORDS, "repeats": 2}, {**NARROW, "narrows": False}],
+    ids=["no number", "its number", "the number of the person's sentence", "that number, other words", "not marked"],
+)
+async def test_a_draft_that_takes_the_smaller_reading_again_opens_it(tmp_path: Path, held: Narrowed, again: dict[str, Any]) -> None:
+    """The third draft: the second one said that "no, all of them" settled it, and this one is for the amount only."""
+    stored = IntentSpec(id="loan", goal=LOAN).with_correction("no, all of them")
+    says = submit(behaviours=["The amount can be edited"], questions=[again])
+    model = ScriptedChatModel(says, says)
+    result = await run_intent(LOAN, model, stored=stored, narrowed=[held], correction="Show the date too", assume=True, run_dir=tmp_path)
+
+    [reading] = result.narrowed  # "Settled as: All five values are editable" stood above checks for the amount
+    assert (reading.taken, reading.left_out, reading.chosen, reading.settled) == (AMOUNT, ALL_FIVE, False, "")
+    assert reading.assumption() in result.spec.assumptions
+    approved = contract(copy_todo(tmp_path)).model_copy(update={"narrowed": result.narrowed}).approved_by(AUTOMATIC_APPROVAL)
+    assert open_readings(approved) == [reading]
+
+
+@pytest.mark.parametrize("marked", [True, False], ids=["narrows false", "narrows missing"])
+@pytest.mark.parametrize("number", [1, 2], ids=["of a reading the person chose", "of what the person said"])
+async def test_a_small_choice_with_a_wrong_number_is_still_said(tmp_path: Path, number: int, marked: bool) -> None:
+    question = {key: value for key, value in SMALL.items() if marked or key != "narrows"}
+    says = submit(behaviours=["The amount can be edited"], questions=[{**question, "repeats": number}])
+    chosen = IntentSpec(id="loan", goal=LOAN, assumptions=[LEFT_OPEN.chosen_line()])
+    model = ScriptedChatModel(says, says)
+    result = await run_intent(LOAN, model, stored=chosen, narrowed=[CHOSEN], correction="Show the date too", run_dir=tmp_path)
+    small = Narrowed(question=str(SMALL["question"]), taken="On the page", left_out="In a dialog")
+    assert result.questions == [] and result.narrowed == [CHOSEN]
+    assert result.spec.assumptions == [LEFT_OPEN.chosen_line(), small.assumption()]
+
+    # One that code finds among the answers was answered: nothing is assumed there.
+    answered = IntentSpec(id="loan", goal=LOAN, assumptions=[small.chosen_line()])
+    result = await run_intent(LOAN, ScriptedChatModel(says, says), stored=answered, correction="Show the date too", run_dir=tmp_path)
+    assert result.questions == [] and result.spec.assumptions == [small.chosen_line()]
+
+
 async def test_what_nobody_was_asked_in_an_earlier_run_is_open_again_in_the_next(tmp_path: Path) -> None:
     """The intent file holds the earlier run's assumption. Read as settled, the next run would build the half in silence."""
     earlier = IntentSpec(id="loan", goal=LOAN, assumptions=["The list starts empty", LEFT_OPEN.assumption()])
@@ -262,8 +300,11 @@ async def test_only_a_draft_that_says_so_closes_a_reading_and_it_is_kept_to_be_s
     after = await run_intent(LOAN, silent, narrowed=[closed], correction="and the date", assume=True)
     assert after.narrowed == [closed] and after.spec.assumptions == []
     task = next(m for m in silent.seen[0] if isinstance(m, HumanMessage)).text
-    who = "The person chose the first. An earlier draft says" if held is CHOSEN else "no person has approved that"
-    assert "All five values are editable." in task and who in task and "Nobody has said yet" not in task
+    assert "All five values are editable." in task and "no person has approved that" in task and "Nobody has said yet" not in task
+    assert ("The person chose the first" in task) is (held is CHOSEN)
+    # `run --resume RUN --correct "..." --yes`: also one the person had chosen is open, if only the draft says it moved.
+    approved = contract(copy_todo(tmp_path)).model_copy(update={"narrowed": result.narrowed}).approved_by(AUTOMATIC_APPROVAL)
+    assert open_readings(approved) == [closed]
 
 
 def test_a_reading_a_draft_closed_is_told_to_the_next_one_until_a_person_approved_the_checks(tmp_path: Path) -> None:
@@ -356,10 +397,12 @@ def test_what_nobody_was_asked_is_open_until_a_person_approves(tmp_path: Path) -
         assert open_readings(unread) == [CLOSED] and settled_readings(unread) == []
     read = closed.approved_by("Ada")
     assert open_readings(read) == [] and settled_readings(read) == []
-    # And it does not open again what a person chose. That one stays in the calm row, with what the draft says of it.
+    # Also when the person had chosen the reading before: whether they changed their mind is theirs to say.
     moved = drafted.model_copy(update={"narrowed": [MOVED]})
-    for approved in (moved.approved_by(AUTOMATIC_APPROVAL), moved.approved_by("Ada")):
-        assert open_readings(approved) == [] and settled_readings(approved) == [MOVED]
+    for unread in (moved, moved.approved_by(AUTOMATIC_APPROVAL)):
+        assert open_readings(unread) == [MOVED] and settled_readings(unread) == []
+    read = moved.approved_by("Ada")
+    assert open_readings(read) == [] and settled_readings(read) == []
 
 
 def _covers(said: str) -> bool:
@@ -519,12 +562,17 @@ async def test_a_reading_that_was_approved_is_not_asked_about_after_a_correction
     assert {**seen[1]["narrowed"][0], "chosen": True} == CHOSEN.model_dump()
 
 
-def test_a_question_that_was_answered_is_not_asked_in_other_words(empty: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("third", [NARROW, {**OTHER_WORDS, "repeats": 1}], ids=["the same words", "other words"])
+def test_a_question_that_was_answered_is_not_asked_again_by_a_later_draft(
+    empty: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, third: dict[str, Any]
+) -> None:
+    """The second draft took the smaller reading all the same, so it was held, and the third one's question asked it again."""
     again = [{**OTHER_WORDS, "repeats": 1}]
-    result, model = _goal_run(empty, tmp_path, monkeypatch, _drafts([NARROW], again, again), input="2\nn\n")
+    drafts = _drafts([NARROW], again, again, [third], [third])
+    result, model = _goal_run(empty, tmp_path, monkeypatch, drafts, input="2\nshow the date too\nn\n")
     out = _flat(result.output)
-    assert result.exit_code == 2, result.output
-    assert out.count("Answer in your own words") == 1 and len(model.seen["intent"]) == 3
+    assert out.count("Answer in your own words") == 1, result.output
+    assert result.exit_code == 2 and len(model.seen["intent"]) == 5  # each of the two is told once
     # The draft still says that it takes the smaller reading: the person sees that beside the checks.
     assert _covers(out[out.rindex(CHECKS) :])
 
@@ -538,6 +586,21 @@ def test_a_reading_the_draft_closes_is_shown_at_the_approval(empty: Path, tmp_pa
     last = out[out.rindex(CHECKS) :]
     assert "The draft says your correction settled this" in last and QUESTION in last and "All five values are editable." in last
     assert "does not cover:" not in last
+
+
+def test_a_reading_that_a_later_draft_takes_again_is_not_shown_as_settled(empty: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Enter, "no, all of them", then a correction about something else: the third draft is for the amount again."""
+    drafts = [
+        *_drafts([NARROW]),
+        submit(behaviours=["Draft 1"], checks=contract_checks()[:3], settled=[{"number": 1, "how": CLOSED.settled}]),
+        submit(behaviours=["Draft 2"], checks=contract_checks()[:2], questions=[NARROW]),
+    ]
+    result, _model = _goal_run(empty, tmp_path, monkeypatch, drafts, input="\nno, all of them\nshow the date too\n\nn\n")
+    out = _flat(result.output)
+    last = out[out.rindex(CHECKS) :]
+    assert "The draft says your correction settled this" not in last and _covers(last), result.output
+    assert out.count("Answer in your own words") == 2  # what they said last was not this reading, so it is theirs to say again
+    assert result.exit_code == 2 and _only(empty).narrowed == [CHOSEN]
 
 
 def test_a_question_no_answer_came_for_is_not_taken_as_an_answer(empty: Path, tmp_path: Path) -> None:
@@ -662,11 +725,12 @@ def test_the_last_screen_says_for_which_reading_the_checks_passed(tmp_path: Path
     assert "2 smaller choices" in lines[3] and "On the page" not in "\n".join(lines)  # counted here, listed in the report
 
 
-def test_a_reading_that_only_a_draft_closed_is_said_as_what_no_person_approved(tmp_path: Path) -> None:
+@pytest.mark.parametrize("reading", [CLOSED, MOVED], ids=["never chosen", "chosen before"])
+def test_a_reading_that_only_a_draft_closed_is_said_as_what_no_person_approved(tmp_path: Path, reading: Narrowed) -> None:
     """`run --resume RUN --correct "all of them" --yes`: the draft says that this settles it, and nobody read that."""
     first = "Checks passed for a model's reading of the goal: All five values are editable"
     settled = f"A model says that a correction settled this: {QUESTION} No person has approved that."
-    outcome = _outcome(tmp_path, narrowed=[CLOSED])
+    outcome = _outcome(tmp_path, narrowed=[reading])
     write_run_evidence(tmp_path, outcome, RunDir(run_id=outcome.run_id, path=Path(outcome.run_dir)))
     lines = _screen(outcome)
     assert lines[0].endswith(first) and "Succeeded" not in lines[0]
@@ -674,7 +738,7 @@ def test_a_reading_that_only_a_draft_closed_is_said_as_what_no_person_approved(t
     assert settled in screen and f"`contexer contract approve {CONTRACT_ID}`" in screen and "Nobody was asked" not in screen
 
     report = html.unescape((Path(outcome.run_dir) / "report.html").read_text(encoding="utf-8"))
-    checks = contract(copy_todo(tmp_path)).model_copy(update={"narrowed": [CLOSED]}).approved_by(AUTOMATIC_APPROVAL)
+    checks = contract(copy_todo(tmp_path)).model_copy(update={"narrowed": [reading]}).approved_by(AUTOMATIC_APPROVAL)
     body = pull_request_body(_outcome(tmp_path), checks).splitlines()[0]  # the contract alone says it too
     for said in (report, mcp_server._status(tmp_path, ""), body):
         assert settled in said and "Nobody was asked" not in said
@@ -693,19 +757,6 @@ def test_a_reading_the_person_approved_is_a_calm_row_and_the_run_succeeded(tmp_p
     body = pull_request_body(outcome, checks)
     assert f"ℹ️ **Covers:** {AMOUNT}. **Not:** {ALL_FIVE}." in body and "approved with the checks" in body
     assert "⚠️" not in body.split("### Goal")[0] and "draft" not in body.split("### Goal")[0]
-
-
-def test_a_reading_the_person_chose_and_a_draft_closed_is_a_calm_row_in_the_drafts_words(tmp_path: Path) -> None:
-    """They took the first reading and then said "no, all of them": the checks are not for the amount any more."""
-    said = f"{CLOSED.settled} A model says that a correction settled this: {QUESTION}"
-    lines = _screen(_outcome(tmp_path, approved_readings=[MOVED]))
-    assert lines[0].endswith("Succeeded · Every check proven in the browser.")
-    [row] = [line for line in lines if line.split()[0] == "Covers"]
-    assert said in row and AMOUNT not in row and "Not:" not in row
-
-    checks = contract(copy_todo(tmp_path)).model_copy(update={"narrowed": [MOVED]}).approved_by("Ada")
-    body = pull_request_body(_outcome(tmp_path), checks)
-    assert f"ℹ️ **Covers:** {said}" in body and "**Not:**" not in body and AMOUNT not in body.split("### Goal")[0]
 
 
 @pytest.mark.parametrize(
@@ -802,10 +853,11 @@ def test_the_pull_request_opens_with_the_reading(tmp_path: Path) -> None:
     [
         ("Ada", [LEFT_OPEN], [], False),
         (AUTOMATIC_APPROVAL, [LEFT_OPEN], [], True),
+        (AUTOMATIC_APPROVAL, [MOVED], [], True),
         ("Ada", [], [LEFT_OPEN], True),
         ("Ada", [], [], False),
     ],
-    ids=["approved by a person", "approved with --yes", "open in the run alone", "nothing left out"],
+    ids=["approved by a person", "approved with --yes", "closed by a draft, with --yes", "open in the run alone", "nothing left out"],
 )
 def test_a_pull_request_with_an_open_reading_is_a_draft_that_says_why(
     repos: Repos, by: str, narrowed: list[Narrowed], said_open: list[Narrowed], held: bool  # noqa: F811
@@ -866,7 +918,7 @@ def _replayed(checks: Contract, outcome: str = "pass") -> RunResult:
     return RunResult(run_id="r", project_dir=".", started_at="2026-12-24T10:00:00Z", contracts=[ContractOutcome(contract=checks)], decision=decision)
 
 
-@pytest.mark.parametrize("reading", [LEFT_OPEN, CLOSED], ids=["nobody was asked", "only a draft closed it"])
+@pytest.mark.parametrize("reading", [LEFT_OPEN, CLOSED, MOVED], ids=["nobody was asked", "only a draft closed it", "chosen before that"])
 @pytest.mark.parametrize("told", [True, False], ids=["opencode", "claude code"])
 def test_an_agent_that_has_the_checks_replayed_reads_which_reading_nobody_approved(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reading: Narrowed, told: bool

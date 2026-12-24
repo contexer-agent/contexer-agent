@@ -15,9 +15,11 @@ goal would be tested differently. Code keeps the rest in its own hands:
   and such an assumption goes back once to be asked as a question;
 * a reading of the goal is not lost and not asked twice. What was open or
   answered before is numbered in the task: a question that asks one again
-  says which (``repeats``), which decides only that it is not asked again,
-  and only ``settled`` closes one, after a correction. A reading the answer
-  does not mention stays (``contract/reading.py``);
+  says which (``repeats``), which decides only that it is not asked again.
+  ``settled`` says after a correction that it settled one, which is open
+  until a person approves, and gone when a later draft takes the smaller
+  reading again. A reading the answer does not mention stays
+  (``contract/reading.py``);
 * every draft check is validated by the check language
   (``workflow/criteria.py: parse_check``). Invalid ones go back to the agent
   once; what is still invalid is dropped and reported;
@@ -275,7 +277,7 @@ async def run_intent(
     draft = _its_own_words(ran.output, Masker(list(secrets)).text)
 
     behaviours = [_capped(line) for line in (" ".join(b.split()) for b in draft.behaviours) if line][:MAX_BEHAVIOURS]
-    result.narrowed, new = before.after(draft)
+    result.narrowed, new, only_numbered = before.after(draft)
     result.questions = [] if assume else new[:MAX_QUESTIONS]
     asked_now = [q.reading() for q in result.questions]
     unasked = [q.reading() for q in new[:MAX_QUESTIONS]] if assume else []
@@ -283,7 +285,7 @@ async def run_intent(
     closed = {reading.chosen_line() for reading in held if reading not in result.narrowed}
     assumptions = _merged(
         [*(line for line in spec.assumptions if line not in closed), *(a.text for a in draft.assumptions if not a.narrows)],
-        [reading.assumption() for reading in unasked],
+        [*(reading.assumption() for reading in unasked), *only_numbered],
     )
     result.spec = spec.model_copy(update={"behaviours": behaviours or spec.behaviours, "assumptions": assumptions})
 
@@ -533,64 +535,76 @@ class _Before:
     def about(self, question: Question) -> Narrowed | str | None:
         """What ``question`` asks again: a reading that is held, or something the person said; None for a new one.
 
-        By the number the agent gives. A model that gives none is still caught by the same words, in the question or
-        in the reading that was chosen or asked for.
+        By the words, which code reads, and only when they say nothing by the number the agent gives.
         """
+        found = self.by_words(question)
         numbered = [*self.held, *self.said]
-        if 1 <= question.repeats <= len(numbered):
-            return numbered[question.repeats - 1]
+        return numbered[question.repeats - 1] if found is None and 1 <= question.repeats <= len(numbered) else found
+
+    def by_words(self, question: Question) -> Narrowed | str | None:
+        """What the person said comes first: a draft that took the smaller reading all the same is held, and was answered."""
+        for text in self.said:
+            if is_answered(question.question, [text]) or (len(question.reading_b.split()) > 2 and is_answered(question.reading_b, [text])):
+                return text
         for reading in self.held:
             asked = bool(reading.question) and same_words(reading.question) == same_words(question.question)
             if asked or same_words(reading.taken) == same_words(question.reading_a):
                 return reading
-        for text in self.said:
-            if is_answered(question.question, [text]) or (len(question.reading_b.split()) > 2 and is_answered(question.reading_b, [text])):
-                return text
         return next((line for line in self.assumptions if is_answered(question.question, [line])), None)
 
-    def after(self, draft: IntentDraft) -> tuple[list[Narrowed], list[Question]]:
-        """(the readings the checks are for now, the questions to ask) once ``draft`` was handed in.
+    def after(self, draft: IntentDraft) -> tuple[list[Narrowed], list[Question], list[str]]:
+        """(the readings the checks are for now, the questions to ask, small choices that are only said) after ``draft``.
 
         A held reading stays: as it is when the draft is silent or the person chose it, with the draft's new question
-        when it was open and is taken in the same words. Only ``settled`` closes one, after the person said something,
-        and one the person chose stays theirs then too.
+        when it was open and is taken in the same words. ``settled`` closes one, after the person said something, until
+        a person approves (``contract/store.py: open_readings``) or a draft takes the smaller reading again: then it is
+        open, also when the person had chosen it before what they said.
 
         What asks again about something that was asked or said, and takes a reading in other words, is one with it only
         by the model's word (``about``), which can be wrong. So it replaces nothing: it is shown beside the checks, open,
-        and that word decides only that it is not asked. A true rewording is there twice; no reading is lost.
+        and that word decides only that it is not asked. A true rewording is there twice; no reading is lost. One that
+        leaves nothing out, and that only its number calls answered, is an assumption line.
         """
         now: list[Narrowed] = list(self.held)
         again: list[Narrowed] = []
         new: list[Question] = []
-        for question in _real_questions(draft.questions):
+        only_numbered: list[str] = []
+        questions, not_asked = _real_questions(draft.questions), _cannot_be_asked(draft)
+        for question in questions:
             about = self.about(question)
             if about is None:
                 new.append(question)
             elif question.narrows and (isinstance(about, str) or same_words(about.taken) != same_words(question.reading_a)):
                 again.append(Narrowed(taken=question.reading_a, left_out=question.reading_b))  # with no question: never asked
-            elif isinstance(about, Narrowed) and not about.chosen:
+            elif isinstance(about, Narrowed) and (about.settled or not about.chosen):
                 if question.narrows:
                     now[self.held.index(about)] = question.reading()
                 new.append(question)
+            elif not question.narrows and self.by_words(question) is None:
+                only_numbered.append(question.reading().assumption())
         for entry in draft.settled if self.said else []:
             how = one_line(entry.how)
             if how and 1 <= entry.number <= len(self.held) and now[entry.number - 1] == self.held[entry.number - 1]:
                 now[entry.number - 1] = now[entry.number - 1].model_copy(update={"settled": how})
-        fresh = [*(q.reading() for q in new if q.narrows), *again, *_cannot_be_asked(draft)]
+        fresh = [*(q.reading() for q in new if q.narrows), *again, *not_asked]
         taken = {same_words(reading.taken) for reading in now}
         for reading in fresh:
             if same_words(reading.taken) not in taken:
                 taken.add(same_words(reading.taken))
                 now.append(reading)
-        return now, new
+        # Whatever it calls itself: a draft that takes the smaller reading is not for what one before it called settled.
+        takes = {same_words(text) for text in [*(q.reading_a for q in questions), *(r.taken for r in not_asked)]}
+        opened = {"chosen": False, "settled": ""}
+        now = [r.model_copy(update=opened) if r.settled and same_words(r.taken) in takes else r for r in now]
+        return now, new, only_numbered
 
 
 def _who_decided(reading: Narrowed) -> str:
-    if reading.chosen:
-        return "The person chose the first." + (" An earlier draft says that a later correction settled it." if reading.settled else "")
+    first = "The person chose the first." if reading.chosen else ""
     if reading.settled:
-        return "An earlier draft says that a correction settled it; no person has approved that."
-    return "Nobody has said yet which is meant."
+        later = "a later correction" if first else "a correction"
+        return f"{first} An earlier draft says that {later} settled it; no person has approved that.".strip()
+    return first or "Nobody has said yet which is meant."
 
 
 def _its_own_words(draft: IntentDraft, mask: Callable[[str], str]) -> IntentDraft:

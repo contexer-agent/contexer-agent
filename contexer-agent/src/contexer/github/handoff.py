@@ -1112,9 +1112,7 @@ def pull_request_body(
         lines += [*_refuted_check_lines(outcome), *_not_done_lines(outcome, contract)]
     if outcome.terminal == "succeeded":
         for reading in settled_readings(contract):
-            if reading.settled:  # they chose it, and a later draft says what their correction settled it as
-                lines += ["", f"ℹ️ **Covers:** {_md(reading.without())}"]
-            elif reading not in left_open:  # calm: a person read it beside the checks and approved them
+            if reading not in left_open:  # calm: a person read it beside the checks and approved them
                 covered, not_covered = reading.halves()
                 how = reading.settled_how()
                 lines += ["", f"ℹ️ **Covers:** {_md(covered)} **Not:** {_md(not_covered)} {how[:1].upper()}{how[1:]}."]

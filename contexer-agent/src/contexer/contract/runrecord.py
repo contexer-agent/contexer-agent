@@ -10,8 +10,7 @@ So each run also keeps, under the per-user folder (``CONTEXER_HOME``, by default
                                         and the digest of the files that define done
 
 written when the run starts, when its checks are approved and when Contexer itself rewrites those files. A
-resume is refused when those files, or the approved hash in the checkpoint, disagree with it
-(``graph/engine.py: _prepare_resume``).
+resume is refused when the project's copies disagree with it (``graph/engine.py: _prepare_resume``).
 
 This is defence in depth, not a sandbox: the agent's code runs as the same user and could write this folder
 too. It has to know to, and a project's ``.env`` cannot move it (``config/project.py`` refuses

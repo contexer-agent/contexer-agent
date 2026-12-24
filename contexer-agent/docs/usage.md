@@ -502,9 +502,10 @@ agent's code can write, so Contexer also notes what you approved in
 than this check has no such note and is not resumed; start it again.
 `--resume <run> --pr` shows the checks and asks you to approve them again
 before anything runs; when only `--yes` had approved them, your yes is recorded
-as your approval. That question has no `e`, because the run was built against these
-checks: to change them, use `--correct`. A run that has finished is not resumed: there is
-nothing to continue, and its `run.json` is not handed off as a pull request.
+as your approval. That question takes only `y` or `n`, because the run was built
+against these checks: to change them, use `--correct`. A run that has finished is
+not resumed: there is nothing to continue, and its `run.json` is not handed off
+as a pull request.
 
 Starting the goal again instead of resuming it uses the checks that were
 approved: with `--yes` at once, at a terminal after showing them and asking

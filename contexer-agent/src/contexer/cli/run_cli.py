@@ -636,7 +636,7 @@ def _asker(
         path = store.path_for(contract_id) if store is not None else None
         drafted: bytes | None = None
         while True:
-            kind, text = _ask_approval(console, can_edit=not request.get("again"))
+            kind, text = _ask_approval(console, again=bool(request.get("again")))
             if kind == "correction":
                 return {"correction": text}
             if kind == "reject" and path is not None and drafted is not None and path.read_bytes() != drafted:

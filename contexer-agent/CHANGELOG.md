@@ -13,7 +13,7 @@
   an issue) the reading stands beside them, "covers: ..." and "does not cover: ...", and a person who approves them
   settles it: the result then has one calm row, `Covers`. A later draft that does not mention a reading keeps it, and
   one that puts it in other words has both shown. One that says your correction settled it is a model's word, shown
-  beside the checks and open until you approve.
+  beside the checks and open until you approve, also when you had chosen the reading before.
   With `--yes` or without a terminal nobody is asked. The first line of a run whose checks passed is then "Checks
   passed for a model's reading of the goal: ..." instead of "Succeeded", with the other reading under it, and its
   pull request is a draft that says why, until a person approves the contract. The report, the pull request, the
@@ -25,8 +25,8 @@
   of the goal the change does not do. Exit codes are unchanged, and a run in which nothing was assumed ends as before.
 
   **A yes at `contexer run --resume RUN --pr` is your approval (#371)** when only `--yes` had approved the checks: it is
-  written into the contract, where the resume used to go on as if nobody had read them. That question no longer offers
-  `e`: the run was built against these checks, and `--correct` changes what done means.
+  written into the contract, where the resume used to go on as if nobody had read them. That question now takes
+  only `y` or `n`: the run was built against these checks, and `--correct` changes what done means.
 
   **If a merge gate is pinned to an older version** (`uses: contexer-agent/contexer-agent@v0.11.1`, or an older
   `contexer-agent` in the job): it refuses a contract that holds the new key `narrowed`, as it does any key it does

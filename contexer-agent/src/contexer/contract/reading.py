@@ -6,8 +6,8 @@ that drafts the checks says, in a field of its answer, that the reading it took 
 
 * it is kept in the contract (:class:`Narrowed`), so it is part of what is approved, and a draft that does not
   mention it again does not lose it. Only a person closes it: with an answer, or with an approval. A draft that says
-  a correction settled it is a model's word too, so it is shown beside the checks and stays open until they approve
-  (one they had chosen is not opened by it);
+  a correction settled it is a model's word too, so it is shown beside the checks and open until they approve, also
+  when they had chosen it before;
 * at a terminal the person is asked before the checks are shown (``graph/nodes.py: reading``);
 * wherever checks are approved the reading stands beside them (:meth:`Narrowed.covers`): a person who approves
   them settles it, and the result says calmly what was covered;
@@ -61,8 +61,8 @@ class Narrowed(BaseModel):
     left_out: str = ""
     # A person was asked and took this reading.
     chosen: bool = False
-    # A draft said that the person's correction settled it, and as what. No person did: one that was not ``chosen`` is
-    # open until a person approves the checks.
+    # A draft said that the person's correction settled it, and as what. No person did: open until one approves the
+    # checks, whether it was ``chosen`` before or not.
     settled: str = ""
 
     @field_validator("question", "taken", "left_out", "settled")
@@ -133,8 +133,6 @@ class Narrowed(BaseModel):
         return f"a model's words, {'chosen by a person' if self.chosen else 'approved with the checks'}"
 
     def without(self) -> str:
-        if self.settled:  # chosen, and then a draft said that a correction settled it: the checks are not for `taken` any more
-            return self.line()
         taken, left_out = self.halves()
         return f"{taken} Not: {left_out} ({self.settled_how()})"
 

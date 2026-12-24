@@ -69,22 +69,20 @@ def approved_automatically(by: str) -> bool:
 def open_readings(contract: Contract) -> list[Narrowed]:
     """The readings of the goal no person settled: none chose them, and none approved these checks.
 
-    One that a draft says a correction settled is among them: that is a model's word, and nobody has read it.
+    One that a draft says a correction settled is among them, also when the person had chosen it before: that is a
+    model's word, and nobody has read it.
     Asked of the approval each time and not written down, so a later run of checks that only ``--yes`` approved
     says them again, and stops once a person approves (``contract/reading.py``).
     """
     if contract.status == "approved" and contract.approval is not None and not approved_automatically(contract.approval.by):
         return []
-    return [reading for reading in contract.narrowed if not reading.chosen]
+    return [reading for reading in contract.narrowed if reading.settled or not reading.chosen]
 
 
 def settled_readings(contract: Contract) -> list[Narrowed]:
-    """The readings a person chose, or approved with the checks that take them.
-
-    One they chose stays here when a draft says that a later correction settled it; it is then said in those words.
-    """
+    """The readings a person chose, or approved with the checks that take them."""
     still_open = open_readings(contract)
-    return [reading for reading in contract.narrowed if (reading.chosen or not reading.settled) and reading not in still_open]
+    return [reading for reading in contract.narrowed if not reading.settled and reading not in still_open]
 
 
 def unread_readings(contracts: Iterable[Contract]) -> str:

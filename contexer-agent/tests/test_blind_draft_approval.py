@@ -117,15 +117,17 @@ def test_a_resume_asks_about_the_checks_as_what_the_first_approval_was(
     assert "in your name" not in shown
 
 
-def test_a_resume_that_asks_again_does_not_offer_to_edit_the_checks(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The run was built against them: an edit there was put back, and the run was not continued."""
-    offer = "edit the checks in your editor"
-    assert offer in _ask(monkeypatch, _request(None), ["n"])[1]
+def test_a_resume_that_asks_again_offers_no_change_to_the_checks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The run was built against them: an edit there was put back, a sentence ended the resume, and both were offered."""
+    offers = ("edit the checks in your editor", "or type what to change")
+    first = _ask(monkeypatch, _request(None), ["n"])[1]
+    assert all(offer in first for offer in offers)
 
     monkeypatch.setattr(run_cli, "_edit_contract", lambda *_a: pytest.fail("the editor was opened"))
-    answer, shown, asked = _ask(monkeypatch, {**_request(None), "again": True}, ["e", "n"])
-    assert offer not in shown and "--correct" in shown  # what changes them
-    assert asked == [APPROVE_QUESTION, APPROVE_QUESTION] and answer == {"approve": False}
+    answer, shown, asked = _ask(monkeypatch, {**_request(None), "again": True}, ["e", "show the date too", "n"])
+    assert not any(offer in shown for offer in offers)
+    assert shown.count("--correct") == 2  # each time: what changes them
+    assert asked == [APPROVE_QUESTION] * 3 and answer == {"approve": False}
 
 
 # -- --yes: nobody is asked, and what is recorded says the app was not seen --------------------------

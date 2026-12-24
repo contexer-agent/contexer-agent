@@ -1477,18 +1477,20 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   (`contract/store.py: open_readings`, asked of the approval each time
   and not written down). A redraft is told of every reading and every
   answer as a numbered list. It says in `repeats` which one a question
-  asks again, so an answered question is not put twice. The number decides
-  only that. A question that takes a reading in other words replaces
-  nothing: it is shown beside the checks, open, and not asked. So a wrong
-  number loses no reading, and a true rewording stands there twice. The
-  model can say with `settled`, after a correction only, that the
-  correction settled one: that is a model's word too, so it is shown
-  beside the checks, told to the next draft, and open until a person
-  approves; one the person chose is not opened by it. One it does not
-  mention stays. In the prompts of the Intent agent and the Reviewer the
-  readings and the assumptions are quoted as untrusted, and in the first
-  the behaviours: a model wrote them, from a goal that can be an issue.
-  Who decided is said outside.
+  asks again, so an answered question is not put twice; the words that
+  code reads come before that number. The number decides only that. A
+  question that takes a reading in other words replaces nothing: it is
+  shown beside the checks, open, and not asked, and one that leaves
+  nothing out is an assumption line. So a wrong number loses nothing, and
+  a true rewording stands there twice. The model can say with `settled`,
+  after a correction only, that the correction settled one: that is a
+  model's word too, so it is shown beside the checks, told to the next
+  draft, and open until a person approves, also when they had chosen it
+  before. A later draft that takes the smaller reading again takes that
+  word away. One it does not mention stays. In the prompts of the Intent
+  agent and the Reviewer the readings and the assumptions are quoted as
+  untrusted, and in the first the behaviours: a model wrote them, from a
+  goal that can be an issue. Who decided is said outside.
   **What stays open** is what no person settled: `--yes`, CI. A run that
   succeeds with one open says "Checks passed for a model's reading of the
   goal: ..." where it says "Succeeded" otherwise, in the summary,
@@ -2050,23 +2052,25 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   by an earlier version, a project folder that moved, another
   `CONTEXER_HOME`), and a run whose record cannot be read. It refuses, naming
   the files and the contract, when a file that defines done differs from the
-  digest in the record: those files are not in the snapshots, so a change made
-  while the run was down was approved by nobody, and a checkpoint rewritten to
-  agree with the changed files still disagrees with the record. Files that
-  match the record are as Contexer left them, so a checkpoint that alone has
-  an older digest (a run stopped after Contexer wrote them and before the step
-  was stored) is no reason to refuse. And it refuses when the checkpoint's
-  approved hash is not one the record holds. With `--pr` the approved checks
-  are shown and must be approved again before anything is put back
-  (`reapprove`); a no, a correction typed there, an edit made to the checks meanwhile (put back), or
-  nobody to ask refuses the resume. When only `--yes` had approved them, that
-  yes is written into the contract as the person's approval (#371): last before
-  the graph goes on, with the new digest in the record and, as an update of the
-  graph's state, in the checkpoint. A Ctrl+C that came with the yes is taken
-  before that, and nothing is written. What a kill still costs: a process that
-  dies after the contract is written and before the record is (two small files,
-  one after the other) leaves a run that refuses to resume, which is the safe
-  side. Otherwise the
+  digest in the checkpoint or in the record: those files are not in the
+  snapshots, so a change made while the run was down was approved by nobody,
+  and a checkpoint rewritten to agree with the changed files still disagrees
+  with the record. One difference is let through (`_only_who_approved`): the
+  files match the record, and all the checkpoint has not seen is who approved
+  the run's own contract, with the content it was approved at. And it refuses
+  when the checkpoint's approved hash is not one the record holds. With
+  `--pr` the approved checks are shown and must be approved again before
+  anything is put back (`reapprove`); anything but a yes, an edit made to the
+  checks meanwhile (put back), or nobody to ask refuses the resume. When only `--yes` had approved
+  them, that yes is written into the contract as the person's approval (#371):
+  last before the graph goes on, with the new digest in the record and, as an
+  update of the graph's state, in the checkpoint. A Ctrl+C that came with the
+  yes is taken before that, and nothing is written; a process that dies between
+  the record and the checkpoint leaves the one difference above. What a kill
+  still costs: a run that refuses to resume, when the process dies between the
+  contract and the record, or after another step wrote those files and before
+  its state was stored. That is the safe side: going on would drop the rest of
+  the step, such as an answer about the reading, without a word. Otherwise the
   files as they are are kept as `refs/contexer/<run>/before-resume`, the work
   tree is reset to the snapshot the next node expects, and the graph
   continues; a pending question is asked again. The record is defence in
@@ -3816,7 +3820,7 @@ one is shown and asked about again, and is put back as drafted when the
 answer is no. Where no model is configured for Contexer's own agents the
 contract is approved before the run and a sentence cannot redraft it, so
 the keys there are `y`, `n` and `e`. A resume that asks about approved
-checks again (`--pr`) offers no `e`: the run was built against them.
+checks again (`--pr`) takes `y` or `n`: the run was built against them.
 
 **Ctrl+C** (`cli/run_cli.py: _CtrlC`). The first press cancels the run's
 task and says so; the engine then stops in order ("Stopping" in the run loop). From then
