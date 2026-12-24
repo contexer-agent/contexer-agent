@@ -4217,8 +4217,8 @@ Results and method: [bench/RESULTS.md](../bench/RESULTS.md).
 
 **Acceptance-gate action** (`action.yml`): inputs `working-directory`, `url`,
 `post-status`, `github-token`, `python-version`; installs Contexer from the
-action's own checkout, caches Chromium by Playwright version (saved right after
-the install, before the app runs), runs `contexer
+action's own checkout, caches Chromium by processor and Playwright version (saved
+right after the install, before the app runs), runs `contexer
 replay --dir . --json [--url]` with no token, exposes `outcome` and
 `description` (`github/status.py: action_output`), posts the commit status in
 a step of its own unless `post-status` is "false", uploads `.contexer/runs/`

@@ -340,7 +340,7 @@ def _say_what_the_gate_needs(console: Console, project: Path, secrets: list[str]
             f"  Add each as a repository secret (Settings > Secrets and variables > Actions): [bold]{', '.join(secrets)}[/]", highlight=False
         )
         if not wrote:
-            console.print("  and pass each to the job in the workflow file: env: NAME: ${{ secrets.NAME }}", highlight=False)
+            console.print("  and pass each to the job in the workflow file that runs the gate: env: NAME: ${{ secrets.NAME }}", highlight=False)
     if refused:
         term.note(
             console,
