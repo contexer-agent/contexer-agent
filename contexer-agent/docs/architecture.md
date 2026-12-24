@@ -124,7 +124,7 @@ A `contexer run "GOAL" --pr`, end to end:
 | `browser/` | A browser an agent operates: the tools (`tools.py`), the recording of what it did (`recorder.py`), and freezing findings into checks and replaying them (`freeze.py`) |
 | `config/` | Environment settings, `contexer.toml`, per-user settings in `~/.contexer` |
 | `workflow/` | Goal-to-checks compiler (`criteria.py`), repository inspector, static file server |
-| `bench/` | The seeded-bug benchmark: the gate suite (`runner.py`), the tester suite (`tester.py`), the repair suite (`repair.py`) and the reviewer suite (`reviewer.py`) |
+| `bench/` | The seeded-bug benchmark: the gate suite (`runner.py`), the tester suite (`tester.py`), the repair suite (`repair.py`), the reviewer suite (`reviewer.py`), the agent suite (`agent.py`) and the draft suite (`draft.py`) |
 | `demo/` | The `contexer demo` todo app and its contract |
 | `procutil.py` | Process trees that are always stopped together |
 
@@ -4355,7 +4355,7 @@ alone. What is not taken for these reasons is said on stderr too, with the name 
 ## 18. Benchmark
 
 `bench/runner.py`, `contexer bench [--repeats N] [--live] [--app NAME] [--fixtures DIR] [--out
-FILE] [--compare FILE] [--suite gate|tester|repair|reviewer|agent] [--agent NAME]` (run from `contexer-agent/`; the fixtures are not in the PyPI package).
+FILE] [--compare FILE] [--suite gate|tester|repair|reviewer|agent|draft] [--agent NAME]` (run from `contexer-agent/`; the fixtures are not in the PyPI package).
 
 Every suite prints its headline counts as rates with a 95% Wilson interval
 (`bench/stats.py`), and `--compare` says per rate whether it is higher or
@@ -4428,6 +4428,22 @@ begin on an element the page has. Not scored: whether a check is about the
 goal. With `--out`, each run's transcript is kept next to the report.
 Results: `bench/agent-results/`.
 
+**Draft suite** (`bench/draft.py`, `bench/draft_score.py`, `contexer bench --suite
+draft [--live] [--drafter contract-draft|run] [--case NAME] [--repeats N]`, #352):
+whether checks drafted before a feature exists can be used as they are. A case,
+`bench/draft/<case>.toml`, is edits on a fixture app: `before`, `after` (the correct
+app with the feature) and one per seeded bug. The checks are drafted on `before` and
+replayed unedited on both; a **usable** draft (every check passes on `after` and at
+least one failed before) is replayed on each bug. The drafting is the command's own:
+`draft_on_the_app` (`cli/gate_cli.py`), which `contract draft` calls too, or
+`GraphController.run_goal` up to the approval question, answered no. A control or test
+id that is not on the page and not named in the goal is a new name, which a coding
+agent is told, so two numbers are given: what passes on this app, and at most what
+could pass on an app built to the checks. Drafts are rated; checks are only counted, because those of one draft
+depend on each other. What could not run is not scored. Without `--live` the replies
+are read from the case, which says how each must score: that tests the scoring, runs
+in CI and measures no drafter. Results of `--live`: `bench/draft-results/`.
+
 **Tester suite** (`bench/tester.py`, `contexer bench --suite tester --agent
 NAME`): measures an agent that explores instead of a contract. A
 `TesterAgent` gets `explore(goal, app, project_dir)` with the goal in words
@@ -4450,7 +4466,7 @@ Results and method: [bench/RESULTS.md](../bench/RESULTS.md).
 
 | Workflow | Triggers | Does |
 | --- | --- | --- |
-| `ci.yml` | push to main and `feat/**`, pull requests | Python 3.12 + Node 22, `pip install -e ".[dev]"`, Chromium (apt only if it will not start). Two jobs in parallel, each with its own time limit: `Tests` (ruff, pyright, the test suite without the live OpenCode test) and `Seeded-bug benchmark` (`contexer bench --repeats 2`). They were one job until the tests alone took 18 minutes and the job was cancelled at its 30-minute limit with nothing failing. The tests run on one worker process per core (`pytest -n auto`, pytest-xdist): 12 minutes for the Ubuntu job on 2026-11-26, where one process took 33 |
+| `ci.yml` | push to main and `feat/**`, pull requests | Python 3.12 + Node 22, `pip install -e ".[dev]"`, Chromium (apt only if it will not start). Two jobs in parallel, each with its own time limit: `Tests` (ruff, pyright, the test suite without the live OpenCode test) and `Seeded-bug benchmark` (`contexer bench --repeats 2`, then the recorded drafts of `contexer bench --suite draft`). They were one job until the tests alone took 18 minutes and the job was cancelled at its 30-minute limit with nothing failing. The tests run on one worker process per core (`pytest -n auto`, pytest-xdist): 12 minutes for the Ubuntu job on 2026-11-26, where one process took 33 |
 | `acceptance-gate.yml` | the same | Runs the root action on `contexer-agent/bench/fixtures/todo/app`: Contexer gating its own fixture. A second job posts the status with `./status`, from the pull request's own copy of it |
 | `release.yml` | push to main and `v*` tags (path-filtered), manual | Build: tag matches version, `python -m build`, `twine check --strict`, install the wheel in a fresh venv and run it. Release gates (tags, and manual runs): `contexer bench --repeats 2` on the commit, then `python -m contexer.bench.gates`, which fails unless every seeded bug was caught, no clean run failed and the latest CI run a push started on the commit passed. Publish (tags only, needs the gates): PyPI trusted publishing in the `pypi` environment. Release (tags only, after publish): a GitHub release with the benchmark report and the gate summary attached. The gates that need a model key are a person's step (`bench/README.md`) |
 
@@ -4531,6 +4547,7 @@ tool-calling check runs only with `CONTEXER_LIVE_TESTS=1` and a provider key:
 | A step or expectation | `StepAction` / `ExpectKind` and their validation in `verification/checks.py`, execution in `runner.py`, and a line in `CHECK_DSL_GUIDE` |
 | A framework's start flags | `appserver/detect.py` (framework detection and `_port_flags`) |
 | A benchmark app | `bench/fixtures/<app>/` with `app/`, `bugs/`, `benign/` |
+| A case of the draft suite | `bench/draft/<case>.toml` with `[[after]]`, `[bugs.<id>]` and `[drafts.good]` |
 
 ## 23. Known limits
 
