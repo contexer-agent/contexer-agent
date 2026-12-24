@@ -34,8 +34,9 @@ Replays checks in a real browser and holds the check language. Group: Proof
 - A verdict comes from the running app. A step that could not run is "not found", never "broken".
 - A replay the app's 429s or a lost session stopped is made once more (a wait or sign-in). Stopped again:
   unverified, or failed when the check had failed before that (#295).
+- Of two replays that fail differently the one that got further is the result (`CheckResult.reached`).
 - Secrets are `${NAME}` values, expanded only when a step runs and redacted from every result. A name must be
-  allowed (`allow_secret_names`) before a check may use it.
+  allowed first (`allow_secret_names`).
 - A result is masked where it is made (`CheckRunner.masker`): the `[auth]` values in `secrets`, the known keys,
   key-shaped text.
 - What `near.py` and `shown_name.py` read from a page is data: short, no field's value, masked, then cut.
@@ -54,5 +55,5 @@ Replays checks in a real browser and holds the check language. Group: Proof
 `tests/test_checks.py`, `tests/test_check_runner.py`, `tests/test_verifier.py`, `tests/test_access_probe.py`,
 `tests/test_auth.py`, `tests/test_dialogs.py`, `tests/test_upload_step.py`, `tests/test_runner_evidence.py`,
 `tests/test_check_evidence_masked.py`, `tests/test_check_routes.py`, `tests/test_near_target.py`,
-`tests/test_same_missing_target.py`, `tests/test_not_visible_reason.py`, `tests/test_shown_name.py`.
+`tests/test_same_missing_target.py`, `tests/test_not_visible_reason.py`, `tests/test_shown_name.py`, `tests/test_two_failures.py`.
 Reference: `docs/architecture.md`.

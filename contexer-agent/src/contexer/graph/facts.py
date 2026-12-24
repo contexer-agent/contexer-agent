@@ -39,6 +39,16 @@ def _dump(attempts: list[Attempt]) -> list[dict[str, Any]]:
     return [a.model_dump(mode="json") for a in attempts]
 
 
+def _contract(ctx: RunContext) -> Contract:
+    if ctx.contract is None:
+        raise RuntimeError("the run has no approved contract")  # routing makes this unreachable
+    return ctx.contract
+
+
+def _contracts(ctx: RunContext) -> list[Contract]:
+    return [_contract(ctx), *ctx.others, *ctx.unbuilt]
+
+
 def left_by_a_stop(state: Mapping[str, Any]) -> str:
     """The snapshot a stopped run leaves in the project: the best attempt reached, else the project as it was found."""
     snapshots = state.get("snapshots", {})
@@ -121,7 +131,8 @@ def _caveats(state: LoopState, attempts: list[Attempt], best: int | None, turn_t
       run: the agent ended a turn on that work by its own account;
     * a project command the review could not finish, or could not run (``crew/reviewer.py: command_caveats``);
     * a check that counts as passed in the attempt that stands but failed once on the same files (flaky, REL-20);
-    * a check that passed in the attempt that stands with a request answered from a fixture (``[checks.routes]``, #265).
+    * a check that passed in the attempt that stands with a request answered from a fixture (``[checks.routes]``, #265);
+    * a check whose failure went away in an earlier attempt on data other checks had left, which nobody puts back (#353).
     """
     handed = {best, state.get("review_passed")}
     said = [
@@ -131,7 +142,13 @@ def _caveats(state: LoopState, attempts: list[Attempt], best: int | None, turn_t
         for a in attempts
         if a.n in handed and (a.agent.status == "timeout" or a.agent.stopped_early)
     ]
-    return said + command_caveats([CommandRun.model_validate(ran) for ran in state.get("review_commands", [])]) + _flaky_caveats(attempts, best) + _stubbed_caveats(attempts, best)
+    said += command_caveats([CommandRun.model_validate(ran) for ran in state.get("review_commands", [])])
+    if left := (state.get("replayed") or {}).get("left"):
+        said.append(
+            f"{', '.join(left)} failed at first in a way that went away on data other checks had left, and nothing puts that data back, "
+            f"so {'its pass' if len(left) == 1 else 'their passes'} may rest on it: set [app] reset in contexer.toml to be sure."
+        )
+    return said + _flaky_caveats(attempts, best) + _stubbed_caveats(attempts, best)
 
 
 def _stubbed_caveats(attempts: list[Attempt], best: int | None) -> list[str]:
@@ -166,17 +183,18 @@ def _flaky_caveats(attempts: list[Attempt], best: int | None) -> list[str]:
         result = RunResult.model_validate_json((Path(kept.result_dir) / "run-result.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return []
-    flaky = sorted(
-        f"{outcome.contract.id}/{r.criterion_id}"
-        for outcome in result.contracts
-        for r in (outcome.verification.criteria_results if outcome.verification else [])
-        if r.passed and r.check_result is not None and r.check_result.flaky
-    )
-    if not flaky:
-        return []
-    named = ", ".join(flaky)
-    line = f"{named} failed once and then passed on the same files (flaky), so {'it is' if len(flaky) == 1 else 'they are'} proven less firmly than the rest."
-    return [f"{line} {only_a_database_line(kept)}".strip()]
+    flaky: dict[str, list[str]] = {}
+    for outcome in result.contracts:
+        for r in outcome.verification.criteria_results if outcome.verification else []:
+            if r.passed and r.check_result is not None and r.check_result.flaky:
+                flaky.setdefault(r.check_result.flaky_how or "failed once and then passed", []).append(f"{outcome.contract.id}/{r.criterion_id}")
+    lines = [
+        f"{', '.join(sorted(labels))} {how} on the same files (flaky), so {'it is' if len(labels) == 1 else 'they are'} proven less firmly than the rest."
+        for how, labels in flaky.items()
+    ]
+    if lines and (database := only_a_database_line(kept)):
+        lines[-1] += f" {database}"
+    return lines
 
 
 def only_a_database_line(attempt: Attempt | None) -> str:

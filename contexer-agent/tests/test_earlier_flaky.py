@@ -17,17 +17,18 @@ from __future__ import annotations
 
 import io
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from contexer.appserver import RunningApp
 from contexer.cli import run_cli, term
 from contexer.contract import Contract, ContractStore
 from contexer.controller import RunOutcome, RunSettings
 from contexer.gate.models import RunResult
-from contexer.graph import GraphController, nodes
+from contexer.graph import GraphController, replays
 from contexer.verification.checks import CheckResult, ExpectationOutcome
+from contexer.verification.models import CriterionResult
 from tests.loop_helpers import CONTRACT_ID, GOOD_JS, RecordingAgent, copy_todo, fast_runner
 
 pytestmark = pytest.mark.anyio
@@ -182,33 +183,31 @@ async def test_a_check_that_passes_after_a_turn_that_changed_no_file_is_flaky_an
 # -- the dev server is restarted first when its log shows a server error ----------------------------------------
 
 
-class _Server:
-    def __init__(self) -> None:
-        self.restarts = 0
-
-    def restart(self, install: bool = False) -> str:
-        self.restarts += 1
-        return "http://127.0.0.1:5999"
-
-
-def test_the_dev_server_is_restarted_only_when_its_log_shows_a_server_error_since_the_checks_began(tmp_path: Path) -> None:
+async def test_the_dev_server_is_restarted_only_when_its_log_shows_a_server_error_since_the_checks_began(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     log = tmp_path / "server.log"
     log.write_text("GET /api/tasks 500 in 12ms\n", encoding="utf-8")  # before the checks began: not counted
     since = log.stat().st_size
-    said: list[str] = []
-    server = _Server()
-    app = RunningApp(url="http://127.0.0.1:5173", kind="dev", server=server)  # type: ignore[arg-type]
+    asked: list[bool] = []
 
-    assert nodes._restart_after_server_error(app, log, since, said.append) is False  # nothing new in the log
-    with log.open("a", encoding="utf-8") as f:
-        f.write("GET /api/tasks 200 in 4ms\n")
-    assert nodes._restart_after_server_error(app, log, since, said.append) is False and server.restarts == 0
-    with log.open("a", encoding="utf-8") as f:
-        f.write("TypeError: fetch failed\n    at miniflare\n")
-    assert nodes._restart_after_server_error(app, log, since, said.append) is True
-    assert server.restarts == 1 and app.url == "http://127.0.0.1:5999" and said
-    # An app Contexer did not start (a static site, --url) is not restarted.
-    assert nodes._restart_after_server_error(RunningApp(url="x", kind="static"), log, since, said.append) is False
+    async def replay(_ctx: Any, _state: Any, _result: Any, failed: Any, so_far: Any, *, restart: bool, why: str) -> Any:
+        assert list(failed) == [DELETE] and why == "A check that passed before this change fails"
+        asked.append(restart)
+        return so_far
+
+    monkeypatch.setattr(replays, "_replay_failing", replay)
+    lost = CheckResult(criterion_id=DELETE_ID, passed=False, outcomes=[ExpectationOutcome(description="gone", passed=False, actual="still there")])
+    row = CriterionResult(criterion_id=DELETE_ID, description="d", passed=False, method="assertion", check_result=lost)
+    monkeypatch.setattr(replays, "_failing_now", lambda *_: {DELETE: row})
+    monkeypatch.setattr(replays, "_failure_keys", lambda _result: set())
+    ctx: Any = SimpleNamespace(contract=SimpleNamespace(id=NEW), run=SimpleNamespace(server_log=log))
+
+    for line in ("", "GET /api/tasks 200 in 4ms\n", "TypeError: fetch failed\n    at miniflare\n"):
+        with log.open("a", encoding="utf-8") as f:
+            f.write(line)
+        await replays._replay_before_repair(ctx, {"n": 1}, None, since)  # type: ignore[arg-type]
+    assert asked == [False, False, True]
 
 
 @pytest.mark.parametrize(
@@ -216,9 +215,9 @@ def test_the_dev_server_is_restarted_only_when_its_log_shows_a_server_error_sinc
     ["GET /api/tasks 500 in 12ms", "POST /login 502", "Internal Server Error", "TypeError: fetch failed", "Unhandled rejection: boom", "Error: connect ECONNREFUSED"],
 )
 def test_what_counts_as_a_server_error_in_the_log(line: str) -> None:
-    assert nodes._server_error(line)
+    assert replays._server_error(line)
 
 
 @pytest.mark.parametrize("line", ["GET /api/tasks 200 in 4ms", "ready in 512 ms", "compiled /app in 503ms", "  VITE v5.0.0  ready"])
 def test_what_does_not_count_as_a_server_error(line: str) -> None:
-    assert not nodes._server_error(line)
+    assert not replays._server_error(line)

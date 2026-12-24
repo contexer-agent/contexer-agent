@@ -615,9 +615,10 @@ before anything starts and says to run `contexer setup`.
 
 ### 5.5 What the repair prompt holds
 
-For each failing check: the step that failed, expected against actual, up
-to three exceptions, failed requests to the app and console errors, what
-the page offered when a control was missing, the checks already passing
+For each failing check: the step that failed, expected against actual, how
+its other replay failed when that was for another reason, up to three
+exceptions, failed or late requests to the app and console errors, what the
+check sent the app, what the page offered when a control was missing, the checks already passing
 by name ("keep these passing"), whether an attempt was undone, and which
 failures repeat. What several checks saw alike (one exception, the same
 page) is said under the first and pointed at by the others. The last lines

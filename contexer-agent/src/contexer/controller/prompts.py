@@ -370,13 +370,17 @@ def _bundle(contract_id: str, result: CriterionResult, said: dict[str, str]) -> 
         if not o.passed:
             lines.append(f"  expected: {o.description}")
             lines.append(f"  actual:   {_cut(o.actual)}")
+    if check.other_line():  # its two replays failed for different reasons (#353)
+        lines.append(f"  {check.other_line()}")
     errors = [f"  uncaught exception: {_cut(err)}" for err in check.page_errors[:3]]
-    errors += [f"  request: {_cut(err)}" for err in check.network_errors[:3]]
+    errors += [f"  request: {_cut(err)}" for err in check.request_lines()[:3]]
     errors += [f"  console: {_cut(err)}" for err in check.console_errors[:3]]
     shown_by = [said[line] for line in errors if said.get(line, label) != label]
     lines.extend(line for line in errors if said.setdefault(line, label) == label)
     if shown_by:
         lines.append(f"  the same {len(shown_by)} error line(s) as [{shown_by[0]}]")
+    if check.writes:
+        lines.append(f"  sent to the app: {_cut(', '.join(check.writes))}")
     lines.extend(check.dialog_lines())
     if check.once_line():  # it failed once, and the app stopped the replay that tells flaky from failed (#295)
         lines.append(f"  {check.once_line()}")
