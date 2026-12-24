@@ -11,7 +11,8 @@ Gets the target app running for a verification, and puts its data back. Group: P
 | `detect.py` | `plan_start`, `StartPlan`: how to start the project (`[app].start`, then `package.json`), `free_port` |
 | `devserver.py` | `DevServer`: starts it, waits until ready, masks its log, stops its tree |
 | `listener.py` | `listener_in_tree`: whether a process the dev server started owns a port |
-| `services.py` | `[[app.services]]`: `running_services` starts the other processes an app needs before it, waits, masks their logs, stops them |
+| `installs.py` | `noted`, `was_cut_off`: an install that was cut off is made again, noted outside the project |
+| `services.py` | `[[app.services]]`: `services_of`, `Services`: starts the other processes an app needs, waits, masks their logs, stops them |
 | `reset.py` | `[app] reset` and `[app.data]`: `run_reset`, `starting_data` put server data back before a check |
 | `winjob.py` | `KillOnCloseJob`: a Windows job object that ends the whole dev server tree |
 
@@ -36,7 +37,8 @@ Gets the target app running for a verification, and puts its data back. Group: P
 - The whole tree is stopped, not the first process.
 - A service is started before the app and stopped after it on every way out. One that is not ready is an error
   that names it (`ServiceStartError`), never an app started without it. Its folder is inside the project.
-- A restart in a run is `RunningApp.restart`: stop all, install when due, services, app. They all ran old code (#341).
+- Every start is `RunningApp.restart`: stop all, install when due, services, app (#341). A service may need the
+  packages, and an install script a service: one that fails is made once more when they run (#360).
 - An error that is `quick` (a process ended, a port was held) may be tried again; a wait that ran out is not.
 - A wait calls `procutil.leave_if_stopping`: Ctrl+C reaches a run only through it while the wait holds the loop.
 - A reset must leave the `[auth]` account in place.
@@ -44,4 +46,5 @@ Gets the target app running for a verification, and puts its data back. Group: P
 ## Tests
 
 `tests/test_devserver.py`, `tests/test_devserver_address.py`, `tests/test_reset.py`, `tests/test_named_data.py`,
-`tests/test_posix_orphans.py`, `tests/test_app_services.py`, `tests/test_stale_server.py`. Reference: `docs/architecture.md` (starting the app).
+`tests/test_posix_orphans.py`, `tests/test_app_services.py`, `tests/test_stale_server.py`,
+`tests/test_first_install.py`. Reference: `docs/architecture.md` (starting the app).

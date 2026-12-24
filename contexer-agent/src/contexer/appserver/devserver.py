@@ -29,6 +29,7 @@ from typing import IO
 import httpx
 
 from contexer.appserver.detect import StartPlan
+from contexer.appserver.installs import noted, was_cut_off
 from contexer.appserver.listener import listener_in_tree
 from contexer.crew.transcript import Masker
 from contexer.procutil import ProcessTree, child_env, leave_if_stopping, run_tree, spawn_tree
@@ -110,19 +111,26 @@ class DevServer:
         self._lock = threading.Lock()
         self._reader: threading.Thread | None = None
         self._log_file: IO[str] | None = None
+        # The install worked and made no `node_modules` (no dependencies, Yarn's PnP): a missing folder says nothing then.
+        self._makes_no_folder = False
 
     # -- lifecycle -------------------------------------------------------------
 
     def install(self) -> None:
-        """Install the dependencies again (they changed). The server is stopped before, and started by the caller."""
+        """Install the dependencies. The server is stopped before, and started by the caller."""
         if self.plan.install_argv:
             self._open_log()
             self._install()
 
+    def install_due(self) -> bool:
+        """Whether a start installs first: ``node_modules`` is missing, or it is what an install that was cut off left."""
+        missing = not self._makes_no_folder and not (self.plan.cwd / "node_modules").is_dir()
+        return bool(self.plan.install_argv) and (missing or was_cut_off(self.plan.cwd))
+
     def start(self) -> str:
         """Install dependencies if missing, start the server, and wait until it answers."""
         self._open_log()
-        if self.plan.install_argv and not (self.plan.cwd / "node_modules").is_dir():
+        if self.install_due():
             self._install()
         # Something already answering on the port would be taken for the app, and every check would run against it.
         deadline = time.monotonic() + 5  # a server just stopped may hold the port for a moment
@@ -188,11 +196,13 @@ class DevServer:
         assert self.plan.install_argv is not None
         leave_if_stopping()
         display = " ".join([Path(self.plan.install_argv[0]).stem, *self.plan.install_argv[1:]])
-        self.on_status(f"Installing dependencies (`{display}`)")
+        again = ": the last install here was cut off" if was_cut_off(self.plan.cwd) else ""
+        self.on_status(f"Installing dependencies (`{display}`){again}")
         self._record(f"$ {display}")
         try:
             # npm is a launcher that starts node: the limit has to end the whole tree (procutil.run_tree).
-            proc = run_tree(self.plan.install_argv, self.plan.cwd, self._env(), timeout=_INSTALL_TIMEOUT)
+            with noted(self.plan.cwd):
+                proc = run_tree(self.plan.install_argv, self.plan.cwd, self._env(), timeout=_INSTALL_TIMEOUT, look=leave_if_stopping)
         except subprocess.TimeoutExpired as exc:
             for line in (exc.output or b"").decode("utf-8", errors="replace").splitlines():
                 self._record(line)  # where the install stood when it was ended
@@ -204,6 +214,7 @@ class DevServer:
         leave_if_stopping()  # an install that failed is tried again, and not when the run is being stopped
         if proc.returncode != 0:
             raise DevServerError(f"`{display}` exited with code {proc.returncode}", self.log_tail(), quick=True)
+        self._makes_no_folder = not (self.plan.cwd / "node_modules").is_dir()
 
     def _spawn(self) -> None:
         self._record(f"$ {self.plan.display}")

@@ -696,7 +696,12 @@ this). Start the run again after such a change.
 
 When `package.json` or a lockfile changed, everything is stopped, the
 dependencies are installed, and then the services and the app start. An
-install that failed is made again by the next attempt.
+install that failed is made again by the next attempt, or by a resume.
+The first start has the same order when `node_modules` is missing. If the
+install fails and the project has services, it is made once more when they
+run, for a `postinstall` that needs the database. Ctrl+C ends an install.
+One that was cut off is made again at the next start; Contexer notes that
+in `~/.contexer`, not in your project.
 
 The `[[app.services]]` are restarted with it. Data that a service holds only
 in memory is lost each time, so put it back in `[app] reset`, or have the

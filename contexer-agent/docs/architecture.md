@@ -674,9 +674,17 @@ always stopped on exit.
 
 ### Dev server (`appserver/devserver.py`)
 
-- Installs when `node_modules` is missing (or on request; 900 s limit), then
+- Installs when `node_modules` is missing, when the last install here was cut
+  off, or on request (900 s limit; Ctrl+C ends it), then
   spawns the start command as a process tree (§procutil) with `FORCE_COLOR=0`
   and `CI=1`.
+- `appserver/installs.py: noted` writes a note before an install and removes
+  it when the package manager ended by itself, whatever its exit code. One that
+  was cut off (Ctrl+C, the limit, a kill) keeps the note, and the next start
+  installs again. The note is `~/.contexer/installs/<project hash>`, never a
+  file in the project. It holds when `node_modules` last changed, so an install
+  a person made since ends it. An install that failed by itself leaves none: a
+  project whose `prepare` script always fails must still start.
 - The install, the server and the reset command get `procutil.child_env`:
   the person's environment without a hosting agent session's variables,
   without repository tokens, without `LANGFUSE_*`, and without the keys and
@@ -721,10 +729,15 @@ always stopped on exit.
   `/proc`; macOS is not asked). The status line says when such an address is
   used.
 - The run loop restarts with a reinstall when an attempt (or a revert)
-  changes `package.json` or a lockfile (`DEPENDENCY_FILES`). Every restart
-  of a run is `RunningApp.restart`: when an install is due
-  (`RunningApp.needs_install`) all is stopped and the install runs first; then
-  the services start, then the dev server.
+  changes `package.json` or a lockfile (`DEPENDENCY_FILES`). The first start
+  and every restart of a run is `RunningApp.restart`: when an install is due
+  (`RunningApp.needs_install`, or `DevServer.install_due`) all is stopped and
+  the install runs first; then the services start, then the dev server. An
+  install that ends with an error is made once more when the services run (#360).
+  Every service waits for the install: no code can tell from a command whether
+  it needs the packages, and a database in Docker only starts later. While no
+  app runs, `RunContext.needs_install` holds the mark, and `needs_install` in
+  the run's state carries it to a resume.
 
 ### Services (`appserver/services.py`)
 
@@ -3726,7 +3739,7 @@ on a press prints one line and changes nothing, so the project cannot be
 left half restored and the run lock is released. A wait for the app or a
 service holds the event loop, so the cancel does not reach it: the first press
 also sets `procutil.STOPPING`, and those waits look at it and end. An install
-(`npm ci`) that runs is waited for, and no other is started. At a question to the
+(`npm ci`) that runs is ended with its tree, and no other is started. At a question to the
 person Ctrl+C leaves the question. The handler is in place from the
 moment the lock is held until it is released. A stop that waits for the
 current step to finish does not exist: the first press stops the agent

@@ -29,6 +29,14 @@
   advice. It now downloads Chromium again in that case, once. If the browser still does not start, it names the
   folder and what the browser answered. Missing system libraries on Linux, and a start that ran out of time, lead
   to no new download. `contexer doctor` tells the cases apart too.
+- **A fresh clone starts at the first try when its services need its packages (#360).** The `[[app.services]]`
+  were started before the app's `node_modules` was installed, so a worker run from there ended the command.
+  The install now comes first, as at a restart. An install that fails is made once more when the services run:
+  its scripts may need one, such as a `postinstall` that migrates the database. An app that first starts after
+  a coding turn has the packages of that turn installed, and a resumed run makes an install that was still due.
+  Ctrl+C ends a running install. An install that was cut off, by Ctrl+C, its time limit or a power cut, is made
+  again at the next start and the status line says why; before, the half-filled `node_modules` was taken for a
+  complete one. A project whose install makes no `node_modules` has it once in a run, not at each start.
 - **No attempt is judged on an app that a failed restart left without an answer.** When a restart before a replay
   timed out, its server was still running, so the next attempt took it for the app if its turn changed no file, and
   every check failed on it. The app is now started again first.
@@ -39,7 +47,7 @@
   turn changed no file a snapshot holds, and the check passed: that was reported as "flaky, not fixed", and failed
   the run under `flaky = "fail"`. Each attempt in `run.json` now lists such changes in `outside_changes`.
 - **Ctrl+C while a run waits for the app or a service to start ends that wait.** Before, the run stopped only when
-  the wait was over, which can take all of `ready_timeout`. An install that is running is still waited for. A
+  the wait was over, which can take all of `ready_timeout`. An install that is running is ended too. A
   further press says that the run is still stopping, and no longer that it is putting the project back already.
 
 ## 0.11.0 — 2026-12-22

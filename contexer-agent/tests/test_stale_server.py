@@ -162,7 +162,7 @@ def _project(root: Path, extra: str = "") -> tuple[Path, Contract, Contract]:
 
 async def _run(
     project: Path,
-    contracts: tuple[Contract, Contract],
+    contracts: tuple[Contract, Contract | None],
     turns: list[dict[str, str | None]],
     *,
     rounds: int = 2,
@@ -186,7 +186,7 @@ async def _run(
         on_event=lambda kind, message: events.append((kind, message)),
         ask=ask,
     )
-    outcome = await controller.run(contracts[0], [contracts[1]])
+    outcome = await controller.run(contracts[0], [contracts[1]] if contracts[1] is not None else [])
     starts = (project.parent / "starts.log").read_text(encoding="utf-8").count("start")
     return SimpleNamespace(outcome=outcome, agent=agent, asked=runner.asked, events=events, starts=starts, said=[m for _k, m in events])
 
@@ -598,6 +598,18 @@ def _packages(*names: str) -> str:
     return json.dumps({"dependencies": dict.fromkeys(names, "1")})
 
 
+def _with_packages(root: Path) -> tuple[Path, Contract, Contract]:
+    """An app that depends on one package, installed; its server does not start without what `need.txt` names."""
+    project, new, earlier = _project(root)
+    needs = "for name in (root / 'need.txt').read_text().split():\n    if not (root / 'node_modules' / name).exists():\n        sys.exit('Cannot find module ' + name)\nHOME ="
+    (project / "server.py").write_text(SERVER.replace("HOME =", needs, 1), encoding="utf-8")
+    (project / "need.txt").write_text("a", encoding="utf-8")
+    (project / "package.json").write_text(_packages("a"), encoding="utf-8")
+    (project / "node_modules" / "a").mkdir(parents=True)
+    (project / ".gitignore").write_text("node_modules/\n", encoding="utf-8")
+    return project, new, earlier
+
+
 def _with_a_worker(root: Path) -> tuple[Path, Contract, Contract]:
     port = free_port()
     service = f"[[app.services]]\nname = \"worker\"\nstart = '\"{sys.executable}\" worker.py {{port}}'\nport = {port}\nready_timeout = 15\n"
@@ -656,6 +668,60 @@ async def test_an_install_that_ends_with_an_error_is_tried_once_more(tmp_path: P
     assert done == ["failed", "installed"] and [m for m in ran.said if "once more" in m]
 
 
+async def test_an_app_that_first_starts_after_a_dependency_change_has_it_installed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    project, new, _earlier = _with_packages(tmp_path)
+    done = _installs(monkeypatch)
+    ran = await _run(project, (new, None), [ADDS_A_PACKAGE], rounds=0)  # nothing to replay before the turn: no app until then
+
+    assert ran.outcome.terminal == "succeeded", ran.outcome.reason
+    assert done == ["installed"] and ran.starts == 1
+
+
+async def test_an_install_that_worked_is_not_made_again_because_the_app_did_not_start_after_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    project, new, _earlier = _with_packages(tmp_path)
+    done = _installs(monkeypatch)
+    turns: list[dict[str, str | None]] = [{**ADDS_A_PACKAGE, "wont-start.txt": "x"}, {"wont-start.txt": None}]
+    ran = await _run(project, (new, None), turns, rounds=1)
+
+    assert ran.outcome.terminal == "succeeded", ran.outcome.reason
+    assert done == ["installed"] and [a.outcome for a in ran.outcome.attempts] == ["error", "pass"]
+
+
+@pytest.mark.parametrize("started_before", [True, False], ids=["the app ran before the turn", "the app first starts after it"])
+async def test_an_install_that_failed_is_made_again_by_a_resume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, started_before: bool) -> None:
+    """`node_modules` is there, so nothing on the disk says that the package is missing: the run has to."""
+    project, new, earlier = _with_packages(tmp_path)
+    done = _installs(monkeypatch, DevServerError("the install timed out"))
+
+    class Killed(BaseException):
+        """As when the process dies: no handler of the run's sees it."""
+
+    class Dies(ScriptedAgent):
+        async def run_turn(self, *args: Any, **kwargs: Any) -> Any:
+            if len(self.prompts) == 1:
+                raise Killed
+            return await super().run_turn(*args, **kwargs)
+
+    with pytest.raises(Killed):
+        await _run(project, (new, earlier if started_before else None), [], rounds=1, agent=Dies([ADDS_A_PACKAGE]))
+    [run_dir] = [p for p in (project / ".contexer" / "runs").iterdir() if (p / "checkpoint.sqlite").is_file()]
+    assert done == ["failed"]
+
+    runner = type("_Runner", (_HttpRunner,), {"asked": []})
+    agent = ScriptedAgent([{"notes.txt": "x"}])
+    outcome = await GraphController(project, agent, RunSettings(max_repair_rounds=1, review=False), runner=runner()).resume(run_dir.name)
+
+    assert outcome.terminal == "succeeded", outcome.reason
+    assert done == ["failed", "installed"]
+
+
+def test_a_revert_with_no_app_running_leaves_its_install_to_the_next_start() -> None:
+    ctx, _said = _ctx(None)
+    ctx.shadow = SimpleNamespace(changed_paths=lambda _a, _b: ["package.json"])
+    nodes._restart_if_dependencies_changed(ctx, "a", "b")
+    assert ctx.needs_install
+
+
 # -- Ctrl+C while the app restarts -----------------------------------------------------------------------------------------
 
 
@@ -695,6 +761,9 @@ class _Process:
 
     def install(self) -> None:
         self.log.append(f"install {self.name}")
+
+    def install_due(self) -> bool:
+        return False
 
     def start(self) -> None:
         self.log.append(f"start {self.name}")
@@ -746,9 +815,10 @@ def test_a_worker_that_read_its_code_before_the_change_answers_with_the_new_one_
         assert httpx.get(app.url).status_code == 200
 
 
-def _ctx(app: RunningApp) -> tuple[Any, list[str]]:
+def _ctx(app: RunningApp | None) -> tuple[Any, list[str]]:
     said: list[str] = []
-    return SimpleNamespace(app=app, event=lambda _kind, message: said.append(message), app_error="", service_error=""), said
+    event = lambda _kind, message: said.append(message)  # noqa: E731
+    return SimpleNamespace(app=app, event=event, app_error="", service_error="", needs_install=False), said
 
 
 def test_a_restart_that_brings_back_only_the_services_leaves_the_app_to_be_restarted() -> None:

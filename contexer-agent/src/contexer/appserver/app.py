@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 from contexer.appserver.detect import StartPlanError, plan_start
 from contexer.appserver.devserver import DevServer, DevServerError
-from contexer.appserver.services import ServiceError, Services, running_services
+from contexer.appserver.services import ServiceError, Services, services_of
 from contexer.browser.tools import sign_in_secrets
 from contexer.config.project import AppSettings, ProjectConfigError, load_project_config
 from contexer.workflow.app_server import StaticAppServer
@@ -21,7 +21,10 @@ AppKind = Literal["external", "static", "dev"]
 
 
 class AppStartError(Exception):
-    """The application could not be started or reached. ``quick``: as in ``DevServerError``."""
+    """The application could not be started or reached. ``quick``: as in ``DevServerError``. ``installed``: no install
+    is due any more, so what failed came after it."""
+
+    installed = False
 
     def __init__(self, message: str, log_tail: str = "", quick: bool = False) -> None:
         super().__init__(message)
@@ -61,27 +64,44 @@ class RunningApp:
         return self.server is not None or self.services is not None
 
     def restart(self) -> str:
-        """Start again all that Contexer started, the services before the app, after an install when one is due.
+        """Start all that Contexer starts, for the first time or again: the services before the app, after an install
+        when one is due.
 
         A worker behind the app runs old code as the app's own server does, so one is not restarted without the
-        other. It may need the new package too, and a running process can hold the files an install replaces, so
-        everything is stopped before the install and nothing starts until it is done. Raises what a start raises,
-        and ``files_changed`` is then set: a service may be back and the app not.
+        other. It may run from the app's ``node_modules`` too, and a running process can hold the files an install
+        replaces, so everything is stopped before the install and nothing starts until it is done. An install that
+        ends with an error is made once more when the services run: its scripts may need one (a ``postinstall``
+        that migrates the database). Raises what a start raises, and ``files_changed`` is then set: a service may
+        be back and the app not.
         """
         self.files_changed = True
         if self.server is not None and (self.services is not None or self.needs_install):
             self.server.stop()
         if self.services is not None:
             self.services.stop()
-        if self.server is not None and self.needs_install:
-            self.server.install()
-            self.needs_install = False
+        again = False
+        if self.server is not None and (self.needs_install or (self.services is not None and self.server.install_due())):
+            try:
+                self.server.install()
+                self.needs_install = False
+            except DevServerError as exc:
+                if self.services is None or not exc.quick:
+                    raise
+                again = True
+                self.server.on_status(f"The install failed ({exc}); it is made again once the services run, in case it needs one of them")
         if self.services is not None:
             try:
                 self.services.start()
             except ServiceError as exc:
                 raise ServiceStartError(str(exc), exc.log_tail, exc.service, exc.quick) from exc
         if self.server is not None:
+            if again:
+                try:
+                    self.server.install()
+                except DevServerError as exc:
+                    exc.quick = False  # that was the second try
+                    raise
+                self.needs_install = False
             self.url = self.server.restart()
         self.files_changed = False
         return self.url
@@ -111,8 +131,10 @@ def open_app(
     settings: AppSettings | None = None,
     log_path: Path | None = None,
     on_status: Callable[[str], None] | None = None,
+    needs_install: bool = False,
 ) -> Iterator[RunningApp]:
-    """Yield a running app; anything Contexer started is stopped on exit.
+    """Yield a running app; anything Contexer started is stopped on exit. ``needs_install``: a dependency changed, so
+    install though ``node_modules`` is there.
 
     Resolution order: an explicit ``url`` (the caller runs the app), a static
     site (served by Contexer), then the project's dev server.
@@ -138,51 +160,43 @@ def open_app(
         return
 
     with ExitStack() as stack:
-        services: Services | None = None
+        static = context.is_static_site and not app_settings.start
+        app = RunningApp(url="", kind="static" if static else "dev", repo_context=context, needs_install=needs_install)
         if app_settings.services:
-            # Before the app, and stopped after it on every way out of this block (appserver/services.py).
-            try:
-                services = stack.enter_context(
-                    running_services(
-                        project,
-                        app_settings.services,
-                        log_dir=log_path.parent if log_path is not None else None,
-                        on_status=on_status,
-                        secrets=_sign_in_secrets(project),
-                    )
-                )
-            except ServiceError as exc:
-                raise ServiceStartError(str(exc), exc.log_tail, exc.service, exc.quick) from exc
-
-        if context.is_static_site and not app_settings.start:
-            with StaticAppServer(project) as static:
-                yield RunningApp(
-                    url=static.url, kind="static", repo_context=context, command="static file server", services=services
-                )
-            return
-
-        try:
-            plan = plan_start(project, app_settings)
-        except StartPlanError as exc:
-            raise AppStartError(str(exc)) from exc
-
-        server = DevServer(plan, log_path=log_path, on_status=on_status, secrets=_sign_in_secrets(project))
-        try:
-            try:
-                ready_url = server.start()
-            except DevServerError as exc:
-                raise AppStartError(str(exc), exc.log_tail, exc.quick) from exc
-            yield RunningApp(
-                url=ready_url,
-                kind="dev",
-                repo_context=context,
-                log_tail=server.log_tail,
-                command=plan.display,
-                server=server,
-                services=services,
+            app.services = services_of(
+                project,
+                app_settings.services,
+                log_dir=log_path.parent if log_path is not None else None,
+                on_status=on_status,
+                secrets=_sign_in_secrets(project),
             )
-        finally:
-            server.stop()
+            stack.callback(app.services.stop)  # after the app, on every way out of this block
+        no_plan: StartPlanError | None = None
+        if static:
+            app.command = "static file server"
+        else:
+            try:
+                plan = plan_start(project, app_settings)
+            except StartPlanError as exc:
+                no_plan = exc  # raised when the services run: one that does not start is said first (#264)
+            else:
+                app.server = DevServer(plan, log_path=log_path, on_status=on_status, secrets=_sign_in_secrets(project))
+                stack.callback(app.server.stop)
+                app.log_tail, app.command = app.server.log_tail, plan.display
+        try:
+            app.restart()
+        except DevServerError as exc:
+            failed = AppStartError(str(exc), exc.log_tail, exc.quick)
+            failed.installed = not app.needs_install
+            raise failed from exc
+        except ServiceStartError as exc:
+            exc.installed = not app.needs_install
+            raise
+        if no_plan is not None:
+            raise AppStartError(str(no_plan)) from no_plan
+        if static:
+            app.url = stack.enter_context(StaticAppServer(project)).url
+        yield app
 
 
 def _sign_in_secrets(project: Path) -> list[str]:

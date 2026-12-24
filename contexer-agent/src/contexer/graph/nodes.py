@@ -1434,6 +1434,8 @@ def _mirrored(ctx: RunContext, node: Node) -> Node:
         # resumed in another process gets it back from the state (#302).
         limits = ctx.runner.limits
         limits.pace = max(limits.pace, state.get("check_pace", 0.0))
+        if ctx.app is None:  # the same for an install that did not work yet
+            ctx.needs_install = state.get("needs_install", False)
         waited, pace = limits.waited, limits.pace
         updates = await node(state)
         phases = with_phase(state.get("phases") or {}, node.__name__, time.monotonic() - began)
@@ -1453,6 +1455,9 @@ def _mirrored(ctx: RunContext, node: Node) -> Node:
                 "use [checks] pause in contexer.toml (seconds).",
                 pace=limits.pace,
             )
+        due = ctx.app.needs_install if ctx.app is not None else ctx.needs_install
+        if due != state.get("needs_install", False):
+            updates = {**updates, "needs_install": due}
         ctx.mirror.update(updates)
         return updates
 
@@ -1541,8 +1546,10 @@ def _restart_on_changed_files(ctx: RunContext, app: RunningApp) -> None:
 
 def _start_app(ctx: RunContext, changed: list[str]) -> str | None:
     """Start the app, or refresh it for the files that changed. Returns why it did not start, or None."""
+    dependencies_changed = bool(DEPENDENCY_FILES & {Path(p).name for p in changed})
     try:
         if ctx.app is None:
+            ctx.needs_install = ctx.needs_install or dependencies_changed
             ctx.app = ctx.stack.enter_context(
                 open_app(
                     ctx.project,
@@ -1550,11 +1557,13 @@ def _start_app(ctx: RunContext, changed: list[str]) -> str | None:
                     repo_context=ctx.repo,
                     log_path=ctx.run.server_log,
                     on_status=lambda m: ctx.event("app", m),
+                    needs_install=ctx.needs_install,
                 )
             )
+            ctx.needs_install = False
         else:
             app = ctx.app
-            if app.server is not None and DEPENDENCY_FILES & {Path(p).name for p in changed}:
+            if app.server is not None and dependencies_changed:
                 app.needs_install = True
             if app.restartable and (app.files_changed or app.needs_install):
                 _restart_on_changed_files(ctx, app)
@@ -1562,6 +1571,7 @@ def _start_app(ctx: RunContext, changed: list[str]) -> str | None:
                 app.ensure_running()
     except AppStartError as exc:
         ctx.event("app", f"The app did not start: {exc}")
+        ctx.needs_install = ctx.needs_install and not exc.installed
         ctx.app_error = str(exc)
         ctx.service_error = str(exc) if isinstance(exc, ServiceStartError) else ""
         return f"{exc}\n{exc.log_tail}".strip()
@@ -2049,9 +2059,12 @@ def _commands_before(ctx: RunContext, state: LoopState) -> list[dict[str, Any]]:
 
 def _restart_if_dependencies_changed(ctx: RunContext, a: str, b: str) -> None:
     app = ctx.app
-    if app is None or app.server is None:
+    if app is not None and app.server is None:
         return
     if DEPENDENCY_FILES & {Path(p).name for p in ctx.shadow.changed_paths(a, b)}:
+        if app is None:
+            ctx.needs_install = True  # by the next start
+            return
         app.needs_install = True
         try:
             _restart_on_changed_files(ctx, app)
