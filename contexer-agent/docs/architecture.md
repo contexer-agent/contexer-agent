@@ -417,8 +417,10 @@ caller must not pass a check on it, nor start a repair.
    own. So a text, a button or the value of a field before X refuses the row,
    unless each row beside it says exactly the same there ("Name:"), or its own
    initials. A list that begins with a time or a number is refused for that,
-   and is found by both together ("08:00 Aspirin"). What a toast, a menu or an
-   option says does not count. When no heading is asked for,
+   and is found by both together ("08:00 Aspirin").
+   A second row that says X behind a badge ("New") makes X two rows, and so does
+   a row in a row: neither is told. In a table another column is no second row.
+   What a toast, a menu or an option says does not count. When no heading is asked for,
    every other place that says X counts against the row, and the reason names
    them: `"Monstera 40 cm Water" under "Plants", "Monstera 40 cm 08:00" under
    "Due today"`.

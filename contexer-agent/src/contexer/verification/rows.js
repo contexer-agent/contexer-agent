@@ -347,6 +347,7 @@
   // Two texts may be columns of one row when they are side by side, or in two cells of one table row. In a line they surely
   // are; two <div>, or two <span> of one class, may as well be two rows.
   const cellOf = (el) => closest(el, CELL);
+  const columnOf = (el) => (cellOf(el) ? childrenOf(parentOf(cellOf(el))).indexOf(cellOf(el)) : -1);
   function areCells(a, b) {
     const one = cellOf(a), other = cellOf(b);
     return !!one && !!other && one !== other && parentOf(one) === parentOf(other);
@@ -664,8 +665,10 @@
     const top = home && home !== head ? home : page();
     const { rows, refused, isSaid } = rowsCalled(name, head, top);
     if (rows.length > 1) return { state: "several", why: `${rows.length} rows are called "${want.row}": ${whereAre(rows)}` };
-    // Another row of the same list may say the name behind its own: it is not called that.
-    const others = refused.filter((r) => !rows.length || parentOf(r.el) !== parentOf(rows[0].el)), [against] = others;
+    // A place that says the name and is not told counts against the row: "New" before it may be a badge, and that a second row
+    // of this name. Only the row may say it twice, and in a table another column is another matter: "Ann Lee", the manager.
+    const isDetail = (r) => r.el === rows[0].el || columnOf(r.place.el) !== columnOf(rows[0].place.el);
+    const others = refused.filter((r) => !rows.length || parentOf(r.el) !== parentOf(rows[0].el) || !isDetail(r)), [against] = others;
     const places = [...rows, ...others];
     if (!head && places.length > 1) return untold(`${places.length} places say "${want.row}", and no heading was asked for: ${whereAre(places)}`);
     if (rows.length && against) return untold(`one row, and another place that says it: ${against.why}`);
@@ -689,7 +692,7 @@
       const row = rowAround(place, head, top), apart = head && !contains(place.el, head) ? notUnder(head, row) : "";
       if (apart === ELSEWHERE) continue;
       if (row.why || apart) refused.push({ ...row, why: row.why || apart });
-      else if (!found.some((r) => contains(r.el, row.el) || contains(row.el, r.el))) found.push(row);
+      else if (!found.some((r) => isSameRow(r, row))) found.push(row);
     }
     // Under a heading, a text beside a list is no row, so one that stands alone counts only when no list has the name. With
     // no heading asked, it may be the only row of another list.
@@ -697,6 +700,12 @@
     const alone = found.filter((row) => !row.levels.length).map((row) => ({ ...row, why: notAlone(row, head, top) }));
     if (listed.length) return { rows: listed, refused: head ? refused.filter((row) => row.levels.length) : [...refused, ...alone], isSaid };
     return { rows: alone.filter((row) => !row.why), refused: [...refused, ...alone.filter((row) => row.why)], isSaid };
+  }
+  // A project and a task in it may have one name: a row in a row is another one. Where nothing is drawn again, a label on a
+  // block and the text in it are one.
+  function isSameRow(a, b) {
+    const isAlone = !a.levels.length && !b.levels.length;
+    return a.el === b.el || (isAlone && (contains(a.el, b.el) || contains(b.el, a.el)));
   }
   // Which rows they are, for a person who has to say which one is meant.
   const whereAre = (rows) => rows.slice(0, 3).map(whereIs).join(", ") + (rows.length > 3 ? ", …" : "");

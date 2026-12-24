@@ -376,7 +376,17 @@ OTHER_HEADING: list[Shape] = [
     Shape("the menu in the header of the page, beside its heading", f"<header><h1>Loans</h1><nav><ul><li><a href=#>Home</a></li><li><a href=#>Help</a></li></ul></nav></header>{things('Car loan', 'Boat loan')}", "Loans", ["Car loan", "Boat loan"], "right"),
 ]
 
-ATTACKS = TAKEN + DENIED + INVENTED + NOT_GONE + REDRAWN + CLICKED + UNSEEN + GROUPED + MORE + SIGNS + OTHER_HEADING
+# Of two rows with one name, one was told as the only one: a word stands before the name of the other.
+TWINS: list[Shape] = [
+    Shape("a badge before the name of the other", "<h2>Money</h2><div><div class=r><i>Pending</i><span>Coffee shop</span><i>$4</i></div><div class=r><span>Coffee shop</span><i>$5</i></div><div class=r><span>Salary</span><i>$9</i></div></div>", "Money", ["Salary"], doubted=["Coffee shop"]),
+    Shape("a draft and its twin", "<h2>Posts</h2><ul><li><a href=#>Hello world</a> <button>Edit</button></li><li><b>Draft</b> <a href=#>Hello world</a> <button>Edit</button></li></ul>", "Posts", doubted=["Hello world"]),
+    Shape("the same in one cell of a table", "<h2>Files</h2><table><tr><td><span>report</span></td><td>2 MB</td></tr><tr><td><b>New</b> <span>report</span></td><td>3 MB</td></tr></table>", "Files", doubted=["report"]),
+    Shape("a project, and a task in it with its name", "<h2>Projects</h2><ul><li><b>Website</b><ul><li>Website <button>Done</button></li><li>Logo <button>Done</button></li></ul></li><li><b>App</b><ul><li>Icon <button>Done</button></li></ul></li></ul>", "Projects", doubted=["Website"]),
+    # in another column it is no row of that name
+    Shape("the manager of another person has a row too", "<h2>People</h2><table>" + "".join(f"<tr data-t='{n}'><td>{n}</td><td>{m}</td></tr>" for n, m in (("Ann Lee", "Bo Chan"), ("Cy Diaz", "Ann Lee"))) + "</table>", "People", ["Ann Lee", "Cy Diaz"], "open"),
+]
+
+ATTACKS = TAKEN + DENIED + INVENTED + NOT_GONE + REDRAWN + CLICKED + UNSEEN + GROUPED + MORE + SIGNS + OTHER_HEADING + TWINS
 
 # Something false is told of these, and it is known: nothing in the page tells them from what they are taken for. A page
 # goes up into the others when the rule learns to refuse it, and test_rows.py says so when one does.
