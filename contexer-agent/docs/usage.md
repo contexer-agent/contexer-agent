@@ -322,6 +322,16 @@ changes: `y` approves, `n` does not, `e` opens the checks in your editor, and a
 sentence says what to change. Without a terminal (a pipe, CI) nothing is
 approved; `--yes` approves without a reading and records that.
 
+When your goal can be read two ways and the checks would cover only the
+smaller one, Contexer asks before it shows them: "Which values can be edited:
+all five, or only the amount?" Type `1`, `2` or your own words; an answer other
+than `1` has the checks drafted again. With `--yes` or without a terminal nobody
+is asked, and the run says it at the end. When every check passes, its first
+line is then "Checks passed for this reading of the goal: ..." and not
+"Succeeded", with what the goal can also mean under it. The report, the pull
+request and the last `--json` event (`narrowed`) say the same; the exit code
+stays 0. Smaller choices are counted in one line and listed in the report.
+
 A contract is a JSON file you can also write or copy by hand
 (`.contexer/contracts/<id>.json`). Three rules keep a slip of the hand from
 becoming a check that tests nothing:

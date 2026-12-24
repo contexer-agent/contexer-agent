@@ -17,6 +17,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from contexer.contract.coverage import expects, hollow_checks, observes_nothing
+from contexer.contract.reading import Narrowed
 from contexer.verification.models import AcceptanceCriterion, GoalAnalysis
 
 CONTRACT_VERSION = 1
@@ -74,6 +75,9 @@ class Contract(BaseModel):
     # Parts of the goal a check was drafted for that observed nothing of them. They are not criteria: they are
     # shown apart, before approval and in the run's last line, as what Contexer does not claim.
     unobservable: list[Unobservable] = Field(default_factory=list)
+    # Where the checks are for the smaller of two readings of the goal, by the drafting model's own mark, and no
+    # person has said which is meant (contract/reading.py). A run whose checks pass says it in its first line.
+    narrowed: list[Narrowed] = Field(default_factory=list)
     approval: Approval | None = None
 
     # -- identity -------------------------------------------------------------
@@ -84,7 +88,8 @@ class Contract(BaseModel):
         The unchecked sentences are covered too when there are any: a person approved the checks knowing
         what they leave out, and taking a sentence off the list afterwards is a change. A contract with
         none hashes as it did before the list existed, so every earlier approval still verifies. The same
-        holds for the parts that are not checked because nothing in the app shows them.
+        holds for the parts that are not checked because nothing in the app shows them, and for the
+        readings of the goal that were left open.
         """
         payload: dict[str, Any] = {
             "goal": self.goal,
@@ -94,6 +99,8 @@ class Contract(BaseModel):
             payload["unchecked"] = [u.sentence for u in self.unchecked]
         if self.unobservable:
             payload["unobservable"] = [u.description for u in self.unobservable]
+        if self.narrowed:
+            payload["narrowed"] = [n.model_dump() for n in self.narrowed]
         canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
@@ -136,6 +143,8 @@ class Contract(BaseModel):
             del data["unchecked"]  # a contract with nothing unchecked is the file it always was
         if not self.unobservable:
             del data["unobservable"]
+        if not self.narrowed:
+            del data["narrowed"]
         data["criteria"] = [_criterion_payload(c) for c in self.criteria]
         return data
 

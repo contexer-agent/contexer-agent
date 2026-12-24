@@ -20,6 +20,7 @@ from typing import Any, NamedTuple, get_args
 from pydantic import BaseModel
 
 from contexer.contract.models import Approval, Contract, Unchecked, Unobservable
+from contexer.contract.reading import Narrowed
 from contexer.verification.checks import _LOCATOR_KEY_ALIASES, NOTE_KEYS, Check, Expectation, Locator, Step
 from contexer.verification.models import AcceptanceCriterion
 
@@ -34,6 +35,7 @@ _PARTS: dict[type[BaseModel], str] = {
     Approval: "an approval",
     Unchecked: "an unchecked sentence",
     Unobservable: "an unobservable part",
+    Narrowed: "a reading of the goal",
 }
 
 

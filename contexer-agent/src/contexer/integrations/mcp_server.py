@@ -25,6 +25,7 @@ import json
 import math
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any, cast
 
 import anyio
 from mcp.server import MCPServer
@@ -35,6 +36,7 @@ from mcp.types import ToolAnnotations
 from contexer import __version__
 from contexer.checkpoint.lock import LOCK_FILE, RunLocked, run_lock
 from contexer.contract import Contract, ContractError, ContractStore
+from contexer.contract.reading import Narrowed, passed_line
 from contexer.contract.store import CONTEXER_DIR
 from contexer.controller.prompts import implement_prompt
 from contexer.evidence.rundir import RUNS_DIR
@@ -287,6 +289,7 @@ def _status(project: Path, contract: str) -> str:
         lines.append("No run has finished in this project yet" + (f" for the contract '{wanted[:80]}'." if wanted else "."))
         return "\n".join(lines)
     lines.append(f"Last run {latest.get('run_id')} of contract {latest.get('contract_id')}: {latest.get('terminal')}.")
+    lines += _left_open(latest)
     if latest.get("reason"):
         lines.append(str(latest["reason"]))
     attempts = latest.get("attempts")
@@ -298,6 +301,16 @@ def _status(project: Path, contract: str) -> str:
                 f"{attempt.get('unverified', 0)} unverified"
             )
     return "\n".join(lines)
+
+
+def _left_open(run: dict[str, object]) -> list[str]:
+    """For which reading of the goal a run's checks passed, and the other one, as its last screen said it (#371)."""
+    try:
+        narrowed = [Narrowed.model_validate(reading) for reading in cast(list[Any], run.get("narrowed") or [])]
+    except (TypeError, ValueError):
+        return []  # run.json is a file in the project
+    first = passed_line(narrowed) if run.get("terminal") == "succeeded" else ""
+    return [*([f"{first}."] if first else []), *(reading.also_means() for reading in narrowed)]
 
 
 def _lock_holder(project: Path) -> str:

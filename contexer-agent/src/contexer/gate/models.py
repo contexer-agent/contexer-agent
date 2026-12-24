@@ -7,6 +7,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from contexer.contract.models import Contract, ContractStatus
+from contexer.contract.reading import Narrowed
 from contexer.observer.models import BrowserObservation
 from contexer.verification.models import CriterionResult, VerificationResult
 
@@ -276,6 +277,9 @@ class AgentRunSummary(BaseModel):
     caveats: list[str] = Field(default_factory=list)
     # The sentence of the goal the review of a run that succeeded disputes; '' when none, and in an older record.
     disputed: str = ""
+    # The readings of the goal nobody chose between (contract/reading.py), and the other choices of the draft.
+    narrowed: list[Narrowed] = Field(default_factory=list)
+    assumed: list[str] = Field(default_factory=list)
     # Whether the earlier contracts were replayed before the first turn. None: there were none to replay.
     baseline_ran: bool | None = None
     # Why they were not, in the words of what failed (#304); '' when they were, or in an older record.

@@ -184,8 +184,8 @@ async def test_an_unambiguous_goal_gives_a_spec_valid_checks_and_no_questions(tm
 
 
 async def test_a_question_needs_two_readings_and_at_most_three_are_asked(tmp_path: Path) -> None:
-    def question(text: str, a: str = "Ask before deleting", b: str = "Delete at once") -> dict[str, str]:
-        return {"question": text, "reading_a": a, "reading_b": b}
+    def question(text: str, a: str = "Ask before deleting", b: str = "Delete at once") -> dict[str, Any]:
+        return {"question": text, "reading_a": a, "reading_b": b, "narrows": False}
 
     model = ScriptedChatModel(
         submit(
@@ -215,8 +215,10 @@ async def test_yes_skips_the_questions_and_records_the_assumption_taken(tmp_path
     model = ScriptedChatModel(
         submit(
             behaviours=["Deleting a task removes it"],
-            questions=[{"question": "Should deleting ask first?", "reading_a": "Delete at once", "reading_b": "Ask before deleting"}],
-            assumptions=["The list starts empty"],
+            questions=[
+                {"question": "Should deleting ask first?", "reading_a": "Delete at once", "reading_b": "Ask before deleting", "narrows": False}
+            ],
+            assumptions=[{"text": "The list starts empty", "narrows": False}],
         )
     )
     result = await run_intent(GOAL, model, assume=True, run_dir=tmp_path)

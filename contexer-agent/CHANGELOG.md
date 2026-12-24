@@ -4,6 +4,17 @@
 
 ### Fixed
 
+- **The result says for which reading of the goal the checks passed (#371).** A goal such as "the borrower can
+  correct the values of a saved loan" can mean all values or only the amount. The draft assumed the smaller
+  reading, said so among other lines before the approval, and the run ended "Succeeded" with a half-built form.
+  The model that drafts the checks now marks a choice that asks for less than the goal's words can mean. At a
+  terminal `contexer run` asks about it before it shows the checks, and the answer changes the draft. With
+  `--yes`, without a terminal, or when the question is passed over with Enter, the first line of a run whose
+  checks passed is "Checks passed for this reading of the goal: ..." instead of "Succeeded", and the other
+  reading is under it. The report, the pull request, the issue comment, the MCP status and the last `--json`
+  event (`narrowed`, `assumed`) say it too. The contract keeps the open reading, so a later run of the same
+  checks says it as well. The Reviewer is given what was assumed and says which part of the goal the change does
+  not do. Exit codes are unchanged, and a run in which nothing was assumed ends as before.
 - **The contract of a run that was stopped is no longer an earlier promise (#319).** `contexer run --yes` approves
   the checks before the coding agent starts, so a stopped run leaves an approved contract for something nobody
   built. The next run replayed it, reported it as "already failing before this change" and told the coding agent it

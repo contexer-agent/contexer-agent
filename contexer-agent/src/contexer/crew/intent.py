@@ -9,6 +9,11 @@ goal would be tested differently. Code keeps the rest in its own hands:
 * a question without two different readings is dropped, and with ``assume``
   no question is asked: the first reading is taken and recorded as an
   assumption;
+* whether the reading taken asks for less than the goal's words can mean is
+  the agent's to say, in the field ``narrows``, which every question and
+  assumption must have. Such a question comes first, such an assumption goes
+  back once to be asked as a question, and each is in ``narrowed`` until a
+  person answers (``contract/reading.py``);
 * every draft check is validated by the check language
   (``workflow/criteria.py: parse_check``). Invalid ones go back to the agent
   once; what is still invalid is dropped and reported;
@@ -35,7 +40,7 @@ goal would be tested differently. Code keeps the rest in its own hands:
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -46,6 +51,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from contexer.contract.coverage import hollow_checks, normalised, repeated_smoke_checks, unchecked_sentences
 from contexer.contract.models import Unchecked, Unobservable, slugify
+from contexer.contract.reading import Narrowed, is_answered, without_unanswered
 from contexer.contract.sendback import Drafted, Note, ask_text, notes, settle
 from contexer.crew.base import AgentResult, AgentSpec, AgentStatus, run_agent
 from contexer.crew.budget import Budget
@@ -71,6 +77,23 @@ class Question(BaseModel):
     question: str
     reading_a: str = Field("", description="The reading you would take if nobody answers.")
     reading_b: str = Field("", description="The other reading, which would be tested differently.")
+    narrows: bool = Field(
+        description="True when reading_a asks for less than the goal's words can mean, so that something the person "
+        "may well have meant is left out; false for every other choice."
+    )
+
+    def reading(self) -> Narrowed:
+        return Narrowed(question=self.question, taken=self.reading_a, left_out=self.reading_b)
+
+
+class Assumption(BaseModel):
+    """A choice the agent made that the person did not state."""
+
+    text: str = Field(description="The choice, in one sentence.")
+    narrows: bool = Field(
+        description="True when the choice asks for less than the goal's words can mean. Such a choice belongs in "
+        "`questions`, with both readings, so that the person is asked; false for every other choice."
+    )
 
 
 class DraftCheck(BaseModel):
@@ -91,7 +114,7 @@ class IntentDraft(BaseModel):
         default_factory=list,
         description=f"At most {MAX_QUESTIONS}, most important first (more are dropped); only where two readings test differently.",
     )
-    assumptions: list[str] = Field(default_factory=list)
+    assumptions: list[Assumption] = Field(default_factory=list)
     checks: list[DraftCheck] = Field(default_factory=list)
     remove_checks: list[str] = Field(default_factory=list, description="Ids of draft checks a correction makes wrong.")
     not_checkable: list[str] = Field(
@@ -126,6 +149,9 @@ class IntentResult:
     spec: IntentSpec
     checks: list[SavedCheck] = field(default_factory=list)
     questions: list[Question] = field(default_factory=list)
+    # Where the checks are for the smaller of two readings of the goal, by the agent's own mark, and nobody has
+    # said which is meant. One that is also in ``questions`` stays here until it is answered.
+    narrowed: list[Narrowed] = field(default_factory=list)
     # Draft checks that were still invalid after one correction: (id, why).
     dropped: list[tuple[str, str]] = field(default_factory=list)
     # Sentences the goal states in quotes that no check expects, after the agent was told of them once.
@@ -153,6 +179,7 @@ async def run_intent(
     stored: IntentSpec | None = None,
     existing_checks: Sequence[SavedCheck] = (),
     correction: str | None = None,
+    narrowed: Sequence[Narrowed] = (),
     repo_summary: str = "",
     ui_snapshot: str = "",
     assume: bool = False,
@@ -168,7 +195,9 @@ async def run_intent(
     """Write or update the intent for ``goal``.
 
     With ``correction``, the stored intent is updated and only the checks the
-    correction affects change. With ``assume``, nothing is asked. ``secrets`` are
+    correction affects change. ``narrowed`` are the readings the draft it corrects left open: the agent is
+    told of them, and one it does not hand in again was settled by the correction. With ``assume``, nothing
+    is asked, and what an earlier run assumed because nobody was asked is open again. ``secrets`` are
     masked in what the model is sent (the page may show the ``[auth]`` password). Of ``sources``
     (``crew/context_sources.py``) only the comments on the issue are used: they say more about what is wanted.
     ``start_data`` is what ``[app] reset`` puts back before every check (``appserver/reset.py: starting_data``).
@@ -179,7 +208,13 @@ async def run_intent(
     if correction and correction.strip():
         spec = spec.with_correction(correction)
     existing = list(existing_checks)
-    result = IntentResult(spec=spec, checks=existing)
+    result = IntentResult(spec=spec, checks=existing, narrowed=list(narrowed))
+    # Written down as assumed is not settled: read as settled, the next draft would build the smaller reading in silence.
+    was_open = {reading.assumption() for reading in narrowed}
+    settled_lines = [line for line in spec.assumptions if line not in was_open]
+    if assume and not (correction and correction.strip()):
+        settled_lines = without_unanswered(settled_lines)
+    spec = spec.model_copy(update={"assumptions": settled_lines})
 
     agent = AgentSpec(
         name="intent",
@@ -188,9 +223,10 @@ async def run_intent(
         max_steps=max_steps,
         timeout=_TIMEOUT,
         max_output_tokens=_MAX_OUTPUT_TOKENS,
+        check=_narrowing_is_asked(),
     )
     shown = _Shown(spec.goal, origin, repo_summary, ui_snapshot, start_data, tuple(sources))
-    task = _task(spec, existing, shown, updating=bool(correction), assume=assume)
+    task = _task(spec, existing, shown, updating=bool(correction), assume=assume, still_open=narrowed)
     ran = await run_agent(agent, model, [], task, run_dir=run_dir, secrets=list(secrets), budget=budget)
     result.status, result.error, result.steps = ran.status, ran.error, ran.steps
     result.tokens_in, result.tokens_out, result.cost_usd = ran.tokens_in, ran.tokens_out, ran.cost_usd
@@ -202,16 +238,16 @@ async def run_intent(
     draft = ran.output
 
     behaviours = [_capped(line) for line in (" ".join(b.split()) for b in draft.behaviours) if line][:MAX_BEHAVIOURS]
-    assumptions = _merged(spec.assumptions, draft.assumptions)
-    questions = _real_questions(draft.questions)
-    if assume:
-        assumptions = _merged(
-            assumptions,
-            [f"{q.reading_a} (assumed without asking; the other reading was: {q.reading_b})" for q in questions],
-        )
-        questions = []
+    answers = [*(c.text for c in spec.corrections), *spec.assumptions]
+    real = [q for q in _real_questions(draft.questions) if not is_answered(q.question, answers)]
+    result.questions = [] if assume else real[:MAX_QUESTIONS]
+    result.narrowed = [*(q.reading() for q in real if q.narrows), *_cannot_be_asked(draft)]
+    unasked = [q.reading() for q in real[:MAX_QUESTIONS]] if assume else []
+    unasked += [reading for reading in result.narrowed if reading not in unasked and reading not in [q.reading() for q in result.questions]]
+    assumptions = _merged(
+        [*spec.assumptions, *(a.text for a in draft.assumptions if not a.narrows)], [reading.assumption() for reading in unasked]
+    )
     result.spec = spec.model_copy(update={"behaviours": behaviours or spec.behaviours, "assumptions": assumptions})
-    result.questions = questions
 
     valid, invalid = _validated(draft.checks, data_names)
     updating, removed = bool(correction), set(draft.remove_checks)
@@ -416,7 +452,9 @@ class _Shown:
         return parts
 
 
-def _task(spec: IntentSpec, existing: list[SavedCheck], shown: _Shown, *, updating: bool, assume: bool) -> str:
+def _task(
+    spec: IntentSpec, existing: list[SavedCheck], shown: _Shown, *, updating: bool, assume: bool, still_open: Sequence[Narrowed] = ()
+) -> str:
     parts = shown.goal_parts()
     if spec.behaviours or spec.corrections or spec.assumptions:
         parts += ["", "## What is already written down about this feature", spec.as_text()]
@@ -433,6 +471,10 @@ def _task(spec: IntentSpec, existing: list[SavedCheck], shown: _Shown, *, updati
             f'The person just gave this correction: "{spec.corrections[-1].text}". Update the behaviours to match it, '
             "return only the checks it changes or adds, and list in remove_checks the draft checks it makes wrong."
         )
+        if still_open:
+            parts += ["", "Nobody has said yet which of these readings is meant, and the checks are for the first of each:"]
+            parts += [f"- {r.question or 'The goal can ask for more.'} First: {r.taken} Other: {r.left_out or 'not written down'}" for r in still_open]
+            parts.append("Hand each one in again as a question with `narrows` true, unless the correction settles it.")
     else:
         parts.append("Write the behaviours and draft checks for this goal.")
     if assume:
@@ -558,15 +600,46 @@ def _why_a_guess(address: str, known: set[str], ui_snapshot: str = "") -> str:
     )
 
 
-def _real_questions(questions: list[Question]) -> list[Question]:
-    """Questions with two different readings, at most ``MAX_QUESTIONS``."""
+def _real_questions(questions: Sequence[Question]) -> list[Question]:
+    """Questions with two different readings, the ones where a part of the goal is left out first."""
     kept: list[Question] = []
     for q in questions:
         a, b = " ".join(q.reading_a.split()), " ".join(q.reading_b.split())
         if not q.question.strip() or not a or not b or a.lower() == b.lower():
             continue
-        kept.append(Question(question=" ".join(q.question.split()), reading_a=a, reading_b=b))
-    return kept[:MAX_QUESTIONS]
+        kept.append(Question(question=" ".join(q.question.split()), reading_a=a, reading_b=b, narrows=q.narrows))
+    return sorted(kept, key=lambda q: not q.narrows)
+
+
+def _cannot_be_asked(draft: IntentDraft) -> list[Narrowed]:
+    """What the agent marked as narrowing the goal and did not hand in as a question with two readings."""
+    half = [q.reading_a for q in draft.questions if q.narrows and not _real_questions([q])]
+    said = [" ".join(text.split()) for text in [*half, *(a.text for a in draft.assumptions if a.narrows)]]
+    return [Narrowed(taken=text) for text in dict.fromkeys(said) if text]
+
+
+def _narrowing_is_asked() -> Callable[[BaseModel], str]:
+    """The check of one draft: what narrows the goal has to be a question, or nobody can be asked about it.
+
+    Said once. A draft that comes back the same is used, and the choice is named instead of asked: the checks
+    are not thrown away for it.
+    """
+    told = False
+
+    def problem(answer: BaseModel) -> str:
+        nonlocal told
+        found = _cannot_be_asked(answer) if isinstance(answer, IntentDraft) and not told else []
+        if not found:
+            return ""
+        told = True
+        named = "; ".join(f'"{reading.taken}"' for reading in found)
+        return (
+            f"you marked this as asking for less than the goal can mean: {named}. The person can only be asked about it as a "
+            "question: move it to `questions`, with what you took as reading_a, the wider reading as reading_b and narrows "
+            "true, and hand in the whole answer again"
+        )
+
+    return problem
 
 
 def _validated(

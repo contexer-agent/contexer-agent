@@ -33,6 +33,7 @@ from contexer.cli.gate_cli import (
     print_draft_preview,
     print_drafted_by,
     print_drafted_from,
+    print_readings,
     try_draft,
     warn_if_weak_draft,
 )
@@ -73,7 +74,7 @@ from contexer.cli.run_resources import (
 )
 from contexer.cli.runview import RunView
 from contexer.cli.term import escape
-from contexer.cli.test_cli import GET_A_MODEL, is_interactive
+from contexer.cli.test_cli import GET_A_MODEL, ask_reading, is_interactive
 from contexer.cli.usage import limit_hint, phase_words
 from contexer.config.project import (
     CREW_AGENTS,
@@ -85,6 +86,7 @@ from contexer.contract import Contract, ContractError, ContractStore
 from contexer.contract.history import approved_in_last_commit
 from contexer.contract.lint import contract_flags, flagged_lines
 from contexer.contract.models import INSTEAD_OF_A_RUN, UNCHECKED_HEADING, UNOBSERVABLE_HEADING, unobservable_parts
+from contexer.contract.reading import IF_THE_OTHER, Narrowed
 from contexer.contract.store import AUTOMATIC_APPROVAL, AUTOMATIC_APPROVAL_UNSEEN
 from contexer.contract.unproven import drop_replaced, note_approval
 from contexer.controller import RunOutcome, RunSettings
@@ -495,6 +497,10 @@ def _finish(
                 "caveats": outcome.caveats,
                 # The sentence of the goal the run's review disputes, '' for none: it changes no exit code (#314).
                 "disputed": outcome.disputed,
+                # Where the checks are for the smaller of two readings of the goal and nobody said which is meant,
+                # and the other choices of the draft. Empty for none; neither changes the exit code (#371).
+                "narrowed": [reading.model_dump() for reading in outcome.narrowed],
+                "assumed": outcome.assumed,
                 # The coding agent's tool calls that named a path under Contexer's own records (#301).
                 "records_read": outcome.records_read,
                 # The approved contract a run that did not succeed leaves in the project; null otherwise (#319).
@@ -588,6 +594,7 @@ def _asker(
             term.note(console, "warn", escape(no_app))
             console.print()
         _numbered(console, [str(line) for line in request.get("checks", [])])
+        print_readings(console, [str(line) for line in request.get("narrowed", [])])
         assumptions = [str(a) for a in request.get("assumptions", [])]
         if assumptions:
             console.print()
@@ -639,6 +646,7 @@ def _asker(
             if edited is not None:
                 term.section(console, "The checks as you edited them", "what will count as done")
                 _numbered(console, flagged_lines(edited))
+                print_readings(console, [reading.line() for reading in edited.narrowed])
                 if edited.unchecked_lines():  # compared again with the checks as they are now
                     console.print()
                     console.print(f"  [yellow]{UNCHECKED_HEADING}[/]")
@@ -654,6 +662,10 @@ def _asker(
         activity.stop()
         if request.get("kind") == "approve":
             return approve(request)
+        if request.get("kind") == "reading":
+            # Before the checks are shown: the answer decides what they are.
+            term.section(console, "Before the checks", "the goal can be read two ways")
+            return {"answers": [ask_reading(Narrowed.model_validate(reading)) for reading in request.get("readings", [])]}
         attempt = request.get("attempt")
         term.section(console, f"A question after attempt {attempt}", "the run is waiting for you")
         console.print(f"  {escape(str(request.get('question') or 'How should this continue?'))}")
@@ -1204,10 +1216,22 @@ def _render(
         # The checks passed, and Contexer's own review says a sentence of the goal is not met. A model's word:
         # the exit code is the checks'. The first words are not "Succeeded" (#314).
         style, mark, title = "yellow", "warn", outcome.dispute_line
+    # The checks passed for one reading of the goal and nobody said which is meant (#371). That is the line; what
+    # was proven comes under it, so that neither is read past.
+    alone = not outcome.dispute_line and outcome.passed_line
+    if alone:
+        style, mark, title = "yellow", "warn", outcome.passed_line
     console.print()
-    console.print(f"{term.mark(mark)} [bold {style}]{escape(title)}[/] [dim]·[/] {escape(outcome.reason)}")
+    console.print(f"{term.mark(mark)} [bold {style}]{escape(title)}[/]" + ("" if alone else f" [dim]·[/] {escape(outcome.reason)}"))
 
-    rows: list[tuple[str, str]] = []
+    rows: list[tuple[str, str]] = [("Checks", escape(outcome.reason))] if alone else []
+    for index, reading in enumerate(outcome.narrowed):
+        # The first line names the first reading that was taken, when it is there; every other is named here.
+        said = reading.also_means() if alone and index == 0 else reading.line()
+        rows.append(("Left open" if index == 0 else " ", escape(said if index else f"{said} {IF_THE_OTHER}")))
+    if outcome.assumed:
+        count = len(outcome.assumed)
+        rows.append(("Assumed", f"[dim]{count} smaller choice{'' if count == 1 else 's'} the goal does not settle, listed in the report[/]"))
     # A graph run has already shown each attempt as it happened; the summary does not say it twice.
     listed = [] if outcome.engine == "graph" else outcome.attempts
     if outcome.engine == "graph" and len(outcome.attempts) > 1:

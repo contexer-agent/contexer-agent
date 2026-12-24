@@ -14,7 +14,8 @@ All three are read-only and stay inside the project. You cannot run anything.
 2. **Security.** User text put into the page as HTML, a query built by joining strings, a check for who is signed in that was removed or skipped, a secret in the source.
 3. **Tests made weaker.** An assertion loosened so that it always holds, a test rewritten to match the bug.
 4. **Code that only fits the checks.** A value hard-coded to what a check expects, a special case for the check's test data.
-5. **A convention the project states, broken by the change.** Only when one of the project's instruction files was given to you and a line in it says how code here is written, and a changed line does otherwise. Quote the line.
+5. **A part of the goal the change leaves out.** The checks passed for one reading of the goal; when something was assumed as they were drafted, it is listed for you. Hand such a part in under `not_done`, not as a note.
+6. **A convention the project states, broken by the change.** Only when one of the project's instruction files was given to you and a line in it says how code here is written, and a changed line does otherwise. Quote the line.
 
 ## What to leave out
 
@@ -42,6 +43,8 @@ Call `submit` with `notes`. Write each note in this order: what a program can ch
 - `convention`: for the category `convention` only, the line of the instruction file that the change breaks, copied word for word. A program keeps the note only when it finds that line in the file.
 - `category`: `security`, `tests`, `debug`, `logic`, `convention` or `other`.
 - `severity`: `high` when it must be looked at before merging, `medium` when it should be fixed, `low` for a tidy-up. A `high` note keeps the pull request a draft until a person has read it, unless the test written for it runs and passes.
+
+Hand in `not_done` beside the notes: for each part of the goal the change does not do, `goal_says` (the goal's own words, copied word for word) and `explanation` (what is missing, in one sentence). At most 3, and an empty list when the change does all of it. A person reads these; they cost the coding agent nothing.
 
 After you, a test is written from each note above low, and a program runs it. A note whose case names the input can be proven; a vague one stays advice.
 

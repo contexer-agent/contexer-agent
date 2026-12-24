@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 
 from contexer import __version__
 from contexer.agents.base import AgentTurn
+from contexer.contract.reading import Narrowed, passed_line
 from contexer.crew.reviewer import DEFAULT_COMMAND_TIMEOUT, DISPUTED, CommandRun, ReviewNote
 from contexer.crew.triage import TriageDecision
 from contexer.evidence.test_report import AgentUsage
@@ -155,6 +156,11 @@ class RunOutcome(BaseModel):
     # Parts of the goal that were never checks, because nothing in the app shows them (contract/coverage.py:
     # hollow_checks). The reason of a run that ends "every check proven" says that these are not among them.
     unobservable: list[str] = Field(default_factory=list)
+    # Where the checks are for the smaller of two readings of the goal and nobody said which is meant
+    # (contract/reading.py): a run that succeeded says it in its first line, `passed_line`. Empty: nothing was
+    # left open, or an older run.json. `assumed` are the other choices of the draft, which leave nothing out.
+    narrowed: list[Narrowed] = Field(default_factory=list)
+    assumed: list[str] = Field(default_factory=list)
     # The earlier contracts replayed before the first turn: whether that ran, and the checks ("contract/check")
     # that passed and failed then. None: there was no earlier contract, so nothing was replayed.
     baseline: dict[str, Any] | None = None
@@ -182,6 +188,11 @@ class RunOutcome(BaseModel):
     def dispute_line(self) -> str:
         """``Checks passed; the review disputes: «the sentence»`` for a run that succeeded and is disputed; '' otherwise."""
         return f"{DISPUTED}: «{self.disputed}»" if self.terminal == "succeeded" and self.disputed else ""
+
+    @property
+    def passed_line(self) -> str:
+        """What stands in place of "Succeeded" when a run that succeeded left a reading of the goal open; '' otherwise."""
+        return passed_line(self.narrowed) if self.terminal == "succeeded" else ""
 
     @property
     def records_read(self) -> int:

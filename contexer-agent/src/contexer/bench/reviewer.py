@@ -241,7 +241,7 @@ async def run_reviewer_bench(
             run.false_low = sum(1 for n in found.notes if n.severity == "low")
             run.model_above_low = sum(1 for n in found.notes if n.source == "reviewer" and n.severity != "low")
         if model is not None:
-            own = [n for n in found.notes if n.source == "reviewer"]
+            own = [n for n in found.notes if n.source == "reviewer" and not n.for_person]  # a part of the goal left out is no note
             run.handed_in, run.kept = found.handed_in, len(own)
             run.quoted, run.lowered = sum(1 for n in own if n.quote), sum(1 for n in own if n.lowered)
         run.seconds = round(time.monotonic() - began, 2)

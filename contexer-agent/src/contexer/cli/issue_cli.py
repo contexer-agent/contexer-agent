@@ -643,6 +643,7 @@ async def _draft_with_intent(
             origin=origin,
             unchecked=result.unchecked,
             unobservable=result.unobservable,
+            narrowed=result.narrowed,  # until somebody answers on the issue
         )
         return contract, result
 
@@ -716,7 +717,8 @@ def _result_headline(outcome: RunOutcome, handoff: Handoff | None, error: str | 
     if outcome.terminal == "succeeded" and decision is not None:
         # "all" only when nothing stands beside the proven checks (the headline is made one plain line where it is posted).
         beside = decision.not_proven(names=3)
-        headline = f"✅ Done: {decision.proven_count()} proven in a real browser" + (f"; {beside}" if beside else "")
+        said = f"⚠️ {outcome.passed_line}." if outcome.passed_line else "✅ Done:"  # for which reading of the goal, first (#371)
+        headline = f"{said} {decision.proven_count()} proven in a real browser" + (f"; {beside}" if beside else "")
         if outcome.unchecked:  # the checks are not the whole goal, and the issue is where that is read
             headline += f". {unchecked_line(len(outcome.unchecked)).rstrip('.')}"
         if outcome.unobservable:  # and what was never a check is not among the proven ones
@@ -728,7 +730,8 @@ def _result_headline(outcome: RunOutcome, handoff: Handoff | None, error: str | 
     # Under "Done": what the run does not know (the project's tests did not finish, the coding turn was stopped).
     # In the two-job flow they come from the build job's hand-over, which the coding agent can write: shown inert.
     unknown = " ".join(f"⚠️ {_md(line)}" for line in outcome.caveats) if outcome.terminal == "succeeded" else ""
-    footer = "\n\n".join(part for part in (unknown, link, handoff.note.strip() if handoff and handoff.note else "", _run_link()) if part)
+    left_open = " ".join(f"⚠️ {_md(reading.also_means())}" for reading in outcome.narrowed)
+    footer = "\n\n".join(part for part in (left_open, unknown, link, handoff.note.strip() if handoff and handoff.note else "", _run_link()) if part)
     return headline, footer
 
 

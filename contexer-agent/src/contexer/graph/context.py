@@ -30,6 +30,7 @@ from contexer.config.project import (
     parse_project_config,
 )
 from contexer.contract import Contract, ContractStore
+from contexer.contract.reading import smaller_choices
 from contexer.contract.runrecord import keep_guard
 from contexer.controller.models import RunOutcome, RunSettings
 from contexer.controller.shared import ContractGuard
@@ -226,6 +227,11 @@ class RunContext:
         """The behaviours the Intent agent drafted from the goal, as the store holds them (the guard puts it back)."""
         spec = self._intent(state.get("intent_id") or "")
         return list(spec.behaviours) if spec is not None else []
+
+    def assumed(self, state: Mapping[str, Any]) -> list[str]:
+        """What the draft took without asking and leaves nothing of the goal out; what does is ``contract.narrowed`` (#371)."""
+        spec = self._intent(state.get("intent_id") or "")
+        return smaller_choices(spec.assumptions, self.contract.narrowed if self.contract is not None else []) if spec is not None else []
 
     def _intent(self, intent_id: str) -> IntentSpec | None:
         try:

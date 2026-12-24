@@ -54,6 +54,8 @@ def write_run_evidence(project: Path, outcome: RunOutcome, run: RunDir) -> None:
         commands=[CommandRow(**ran.model_dump(exclude={"name"})) for ran in outcome.commands],
         caveats=list(outcome.caveats),
         disputed=outcome.disputed,
+        narrowed=list(outcome.narrowed),
+        assumed=list(outcome.assumed),
         records_read=outcome.records_read,
         baseline_ran=outcome.baseline["ran"] if outcome.baseline else None,
         baseline_why=str(outcome.baseline.get("why") or "") if outcome.baseline else "",

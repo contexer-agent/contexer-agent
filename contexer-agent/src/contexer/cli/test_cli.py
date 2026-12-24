@@ -46,6 +46,7 @@ from contexer.cli.term import escape
 from contexer.contract import ContractStore
 from contexer.contract.coverage import observes_nothing
 from contexer.contract.models import UNCHECKED_HEADING, UNOBSERVABLE_HEADING, cannot_observe, utc_now
+from contexer.contract.reading import Narrowed
 from contexer.crew import challenger as challenger_agent
 from contexer.crew import diagnoser as diagnoser_agent
 from contexer.crew import intent as intent_agent
@@ -158,6 +159,13 @@ def ask_user(question: str) -> str:
     are shown here (``term.inert``).
     """
     return str(typer.prompt(term.inert(question), default="", show_default=False)).strip()
+
+
+def ask_reading(reading: Narrowed) -> str:
+    """Which of two readings of the goal is meant: the answer as it was typed. `contexer run` asks the same way."""
+    return ask_user(
+        f"{reading.question}\n  1) {reading.taken}\n  2) {reading.left_out}\nAnswer in your own words (Enter takes 1)"
+    )
 
 
 _LOCAL_SUFFIXES = (".localhost", ".test", ".local", ".internal")
@@ -756,7 +764,9 @@ class _Job:
                     data_names=data_names,
                 )
             self._spent("intent", second)
-            # Asked once: whatever the agent would ask now is left for `--correct`.
+            # Asked once: whatever the agent would ask now is left for `--correct`. What narrows the goal is still said.
+            still_open = [r.assumption() for r in second.narrowed if r.assumption() not in second.spec.assumptions]
+            second.spec = second.spec.model_copy(update={"assumptions": [*second.spec.assumptions, *still_open]})
             spec, checks, dropped, unchecked = second.spec, second.checks, dropped + list(second.dropped), second.unchecked
             # What the first draft set aside stays named unless the second one has a check for it.
             described = {c.description for c in checks}
@@ -788,23 +798,9 @@ class _Job:
     def _ask(self, spec: IntentSpec, questions: list[Question]) -> IntentSpec:
         term.section(self.console, "Before testing", "the goal can be read two ways")
         for question in questions:
-            answer = ask_user(
-                f"{question.question}\n  1) {question.reading_a}\n  2) {question.reading_b}\n"
-                "Answer in your own words (Enter takes 1)"
-            )
-            if answer in ("1", ""):
-                spec = spec.model_copy(
-                    update={
-                        "assumptions": [
-                            *spec.assumptions,
-                            f"{question.reading_a} (assumed without asking; the other reading was: {question.reading_b})"
-                            if answer == ""
-                            else f"{question.reading_a} (your answer to: {question.question})",
-                        ]
-                    }
-                )
-            else:
-                spec = spec.with_correction(f"{question.question} {question.reading_b if answer == '2' else answer}")
+            reading = question.reading()
+            correction, line = reading.answered(ask_reading(reading))
+            spec = spec.with_correction(correction) if correction else spec.model_copy(update={"assumptions": [*spec.assumptions, line]})
         return spec
 
     def _save_draft(self, goal: str, report: ReplayReport, save: bool) -> None:

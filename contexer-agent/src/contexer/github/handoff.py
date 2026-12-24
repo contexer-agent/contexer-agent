@@ -38,6 +38,7 @@ from contexer.checkpoint.shadow import TOOL_LEFTOVERS, left_out
 from contexer.config.project import ProjectConfigError, load_project_config
 from contexer.contract import Contract
 from contexer.contract.models import UNCHECKED_HEADING, unchecked_line, unobservable_line
+from contexer.contract.reading import PASSED_FOR
 from contexer.contract.store import AUTOMATIC_APPROVAL_UNSEEN, CONTEXER_DIR, CONTRACTS_DIR, approved_automatically
 from contexer.crew.review_check import refuted_note
 from contexer.crew.reviewer import DISPUTED, found_by, holds_pull_request, prescan
@@ -1021,6 +1022,10 @@ def pull_request_body(
             "this. No program checked that, so the run did not fail on it: read the note under Review before merging.",
             "",
         ]
+    if outcome.terminal == "succeeded" and outcome.narrowed:
+        # The checks below are for the smaller of two readings of the goal, and nobody said which is meant (#371).
+        for reading in outcome.narrowed:
+            lines += [f"⚠️ **{PASSED_FOR}:** {_md(reading.line())} Nobody said which is meant: decide it before merging.", ""]
     if outcome.terminal == "succeeded" and decision is not None:
         if decision.stale or decision.not_judged:
             # Never "all": an earlier approved check was failing before the run, or fails and could not be judged.

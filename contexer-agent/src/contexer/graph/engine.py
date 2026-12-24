@@ -375,7 +375,7 @@ class GraphController:
     def _answer(self, ctx: RunContext, request: Any) -> dict[str, Any]:
         """Put a question to the person. With nobody there, the answer is the one that changes nothing."""
         request = request if isinstance(request, dict) else {}
-        if request.get("kind") == "approve" and ctx.pending_correction:
+        if request.get("kind") in ("approve", "reading") and ctx.pending_correction:
             correction, ctx.pending_correction = ctx.pending_correction, None
             if self.model is not None:
                 return {"correction": correction}
@@ -447,6 +447,7 @@ class GraphController:
             "checks": flagged_lines(contract),
             "flagged": len(contract_flags(contract)),
             "assumptions": [],
+            "narrowed": [r.line() for r in contract.narrowed],
             "unchecked": contract.unchecked_lines(),
             "not_checked": contract.unobservable_lines(),
             "no_app": "",

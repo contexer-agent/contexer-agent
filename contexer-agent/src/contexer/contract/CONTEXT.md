@@ -9,8 +9,9 @@ The acceptance contract: a goal, its criteria and their checks, approved at a co
 | --- | --- |
 | `models.py` | `Contract`, `Approval`, `Unchecked`, `Unobservable`: the hash, the approved or modified state, `slugify` |
 | `store.py` | `ContractStore` under `.contexer/contracts`: `save`, `load`, `approve`, `remove`; `ensure_contexer_dir` |
-| `history.py` | `contracts_at`, `file_at`: what a git commit holds, for the gate's base and the stop hook; `remote_branch` fetches a base |
-| `keys.py` | `unknown_keys`: the keys a contract file may hold, so a misspelt key is an error |
+| `reading.py` | `Narrowed`: the smaller reading of a goal the checks are for, until a person says which; `passed_line` |
+| `history.py` | `contracts_at`, `file_at`: what a git commit holds; `remote_branch` fetches a base |
+| `keys.py` | `unknown_keys`: a misspelt key in a contract file is an error |
 | `coverage.py` | `unchecked_sentences`, `hollow_checks`, `repeated_smoke_checks`: whether checks expect what the goal quotes |
 | `lint.py` | `check_flags`, `contract_flags`, `flagged_lines`: checks that pass whatever the code does, or cannot pass or run. Shown, never a refusal |
 | `gaps.py` | `coverage_gaps`: what the checks together leave out: undo then reload, toggle off again, two items, empty state, a Cancel |
@@ -23,13 +24,12 @@ The acceptance contract: a goal, its criteria and their checks, approved at a co
 
 - `verification/checks.py` and `verification/models.py` (the check language and criteria), shared data types.
 - The project folder; the person's name for an approval comes from `current_user`.
-- `config/user.py` for the per-user folder (`CONTEXER_HOME`) that holds the run records.
+- `config/user.py` for the per-user folder (`CONTEXER_HOME`).
 
 ## Outputs
 
 - `gate/`, `graph/`, `controller/`, `cli/`, `crew/`, `github/` and `integrations/` load, approve and read contracts.
 - `intent/` and `skills/` use `ensure_contexer_dir`, which also writes the `.gitignore` for the rest of `.contexer/`.
-- Contracts are committed; runs, snapshots and the run database stay local.
 
 ## Rules
 
@@ -48,5 +48,5 @@ The acceptance contract: a goal, its criteria and their checks, approved at a co
 
 `tests/test_contract_store.py`, `tests/test_contract_files.py`, `tests/test_resume_record.py`, `tests/test_never_passed.py`, `tests/test_hollow_checks.py`,
 `tests/test_hollow_false_positives.py`, `tests/test_intent_goal_coverage.py`, `tests/test_check_lint.py`,
-`tests/test_coverage_gaps.py`, `tests/test_contradictory_checks.py`.
+`tests/test_coverage_gaps.py`, `tests/test_contradictory_checks.py`, `tests/test_goal_reading.py`.
 Reference: `docs/architecture.md` (Contract).

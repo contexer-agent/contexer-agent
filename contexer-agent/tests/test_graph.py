@@ -59,6 +59,7 @@ def _graph(project: Path, agent: Any, rounds: int = 2, **kwargs: Any) -> GraphCo
 def test_the_graph_has_the_nodes_the_design_names() -> None:
     assert set(NODES) == {
         "intent",
+        "reading",
         "approve",
         "plan",
         "baseline",
@@ -79,7 +80,9 @@ def test_the_graph_has_the_nodes_the_design_names() -> None:
 @pytest.mark.parametrize(
     ("node", "state", "expected"),
     [
-        ("intent", {}, "approve"),
+        ("intent", {}, "reading"),
+        ("reading", {}, "approve"),
+        ("reading", {"correction": "All five values"}, "intent"),  # the answer changes what the checks are
         ("approve", {}, "plan"),  # before the first turn
         ("approve", {"n": 1}, "coder_turn"),  # checks approved again after work began: no second brief
         ("approve", {"correction": "Deleting must ask first"}, "intent"),

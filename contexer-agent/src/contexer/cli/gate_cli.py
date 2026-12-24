@@ -31,6 +31,7 @@ from contexer.contract.models import (
     cannot_observe,
     unobservable_parts,
 )
+from contexer.contract.reading import READING_HEADING
 from contexer.contract.unproven import left_beside, note_approval, note_passed
 from contexer.evidence import RunDir, write_evidence
 from contexer.evidence.report import result_json
@@ -697,6 +698,14 @@ def render_decision(console: Console, result: RunResult) -> None:
     term.fields(console, rows, indent=0)
 
 
+def print_readings(console: Console, lines: list[str]) -> None:
+    """Under the checks: for which reading of the goal they are, while nobody said which is meant (#371)."""
+    if lines:
+        console.print()
+        console.print(f"  [yellow]{READING_HEADING}[/]")
+        term.bullets(console, [escape(line) for line in lines], indent=4)
+
+
 def print_checklist(console: Console, contract: Contract, *, steps: bool = True, seen: str | None = None) -> None:
     """A contract as a numbered checklist, each check's steps beneath it.
 
@@ -716,6 +725,7 @@ def print_checklist(console: Console, contract: Contract, *, steps: bool = True,
     if steps:  # what the checks leave out together (contract/gaps.py): about none of them alone, so after the last
         for gap in contract_gaps(contract, seen):
             console.print(f"      [yellow]{FLAG_LABEL}{escape(gap)}[/]", highlight=False)
+    print_readings(console, [reading.line() for reading in contract.narrowed])
     left_out = contract.unchecked_lines()
     if left_out:  # wherever the checks are read, what they leave out of the goal is read with them
         console.print()
