@@ -517,7 +517,7 @@ class VerificationSession:
         require_approval: bool = True,
         error: str | None = None,
     ) -> RunResult:
-        return RunResult(
+        made = RunResult(
             run_id=self.run.run_id,
             project_dir=str(self.project_dir),
             app_url=app.url if app else "",
@@ -535,7 +535,10 @@ class VerificationSession:
             sign_in_seconds=round(self.sign_in_seconds, 2),
             sign_in_tries=self.sign_in_tried,
             browser=self.browser,
+            install_problem=app.install_problem if app else "",
         )
+        made.decision = made.told(decision)
+        return made
 
 
 def _project_config(project_dir: Path) -> ProjectConfig | None:

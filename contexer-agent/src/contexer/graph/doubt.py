@@ -1,4 +1,4 @@
-"""A check that is doubted: by a rule that compared the checks' steps, and by the coding agent in its own words (#250, #312).
+"""A check that is doubted: by a rule in code, and by the coding agent in its own words (#250, #312).
 
 Seen live: a check no correct page passes was repaired three times, a correct filter was removed to make it
 pass, and the run said Succeeded. The coding agent had written "this weakens the feature semantics", and
@@ -7,10 +7,11 @@ nothing read it.
 Two things, kept apart:
 
 * **A rule stops repairs.** When a failure is one of the facts ``crew/checkfacts.py`` computes (its step acts
-  inside an item a "... only" filter just hid, or a sibling check expects that item hidden), no coding turn is
-  spent on that check and no lead about it reaches the coding agent. Other failures are still repaired; when
-  only doubted ones are left the run ends as ``needs_human``. The check is replayed as before and still
-  decides: nothing here passes a run, fails one or drops a check.
+  inside an item a "... only" filter just hid, or a sibling check expects that item hidden, or all that holds a
+  name it expects to be gone is an older element), no coding turn is spent on that check and no lead about it
+  reaches the coding agent. Other failures are still repaired; when only doubted ones are left the run ends as
+  ``needs_human``. The check is replayed as before and still decides: nothing here passes a run, fails one or
+  drops a check.
 * **A remark is shown.** A sentence of the coding agent that doubts a check is put beside the result, on a run
   that succeeded too. It is a phrase list, so it is a signal to read and never a verdict.
 """
@@ -23,6 +24,7 @@ from typing import Any
 
 from contexer.controller.models import Attempt
 from contexer.controller.shared import sig_label, signatures
+from contexer.crew.checkfacts import SEEN_IN_REPLAY
 from contexer.crew.diagnoser import Failure
 from contexer.gate.models import RunResult
 from contexer.graph.facts import _failures
@@ -113,9 +115,10 @@ def only_doubted(result: RunResult) -> str:
     doubted = doubted_labels(result)
     if not doubted or {sig_label(s) for s in signatures(result)} != set(doubted):
         return ""
+    or_app = ", or the app did not do it" if any(f.suspect_kind in SEEN_IN_REPLAY for f in set_aside(_failures(result))) else ""
     return (
-        f"the check may be one no correct page can pass. {_named(doubted)} A program compared the checks' steps; "
-        f"no model said so, and no check was passed or dropped. {what_to_do(list(doubted))}"
+        f"the check may be one no correct page can pass{or_app}. {_named(doubted)} A program read this from the checks and "
+        f"what the browser saw; no model said so, and no check was passed or dropped. {what_to_do(list(doubted))}"
     )
 
 
@@ -139,5 +142,5 @@ def rule_doubt_line(known: Mapping[str, Any], *, succeeded: bool, reason: str = 
             f"A rule doubted a check after attempt {first} and it passes now: {_named(left)} Read what the change does "
             "there before you merge: a repair may have changed what the goal asks for to make it pass."
         )
-    return f"A rule doubts a check, by its steps alone: {_named(left)} {what_to_do(list(left))}"
+    return f"A rule doubts a check, and no model said so: {_named(left)} {what_to_do(list(left))}"
 

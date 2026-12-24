@@ -15,7 +15,6 @@ import re
 from collections.abc import Callable
 from contextlib import nullcontext
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 from urllib.parse import urlsplit
@@ -24,6 +23,7 @@ import pytest
 from playwright.async_api import Error as PlaywrightError
 from typer.testing import CliRunner
 
+from contexer.appserver import RunningApp
 from contexer.cli import app as cli
 from contexer.cli import gate_cli, issue_cli, run_approval, run_cli
 from contexer.contract import ContractStore
@@ -130,7 +130,7 @@ async def _read(project: Path, browser: _Browser, goal: str, *, auth: bool = Tru
     if not auth:
         (project / "contexer.toml").unlink()
     session = VerificationSession(project, RunDir.create(project))
-    app: Any = SimpleNamespace(url="http://127.0.0.1:3000", kind="static")
+    app = RunningApp(url="http://127.0.0.1:3000", kind="static")
     await session.observe_to_draft(app)
     return await read_goal_pages(session, app, goal)
 
@@ -334,7 +334,7 @@ def test_an_address_is_kept_without_what_it_can_carry() -> None:
 async def test_the_record_of_the_first_page_is_masked(project: Path, browser: _Browser) -> None:
     session = VerificationSession(project, RunDir.create(project))
     browser.sends = {"/dashboard": f"/{PASSWORD}/sam@example.com/home"}
-    app: Any = SimpleNamespace(url="http://127.0.0.1:3000", kind="static")
+    app = RunningApp(url="http://127.0.0.1:3000", kind="static")
     load = await session.observe(app)
     assert load.landed_url == "http://127.0.0.1:3000/…/…/home"
     assert browser.patient == [False]  # a replay does not wait as a draft does

@@ -114,6 +114,8 @@ class LoopState(_Always, total=False):
     # Files no snapshot holds that changed during a coding turn, over the whole run (checkpoint/outside.py).
     outside_changes: list[str]
     app_error: str | None
+    # A dependency file changed and the install it asks for has not worked yet: a resume makes it (#360). Absent: none is due.
+    needs_install: bool
     # The [auth] sign-in worked on the project as it was found, before the first turn. Absent: there is no
     # [auth], the app did not start then, or the run began before this was kept. A sign-in that fails after
     # a turn is tried again, and may be "could not be checked", only when this is set (#286).
@@ -130,9 +132,18 @@ class LoopState(_Always, total=False):
     # Checks a rule doubted, by their steps alone (doubt.py): "contract/check" -> the fact and the attempt it
     # was first seen in. No coding turn is spent on one; the end of the run says each.
     doubted: dict[str, dict[str, Any]]
-    # The attempt whose failing checks passed when they were replayed after the Diagnoser found no cause in
-    # the code: `diagnose` leads back to `score` for it, and no coding turn is spent. None or absent otherwise.
-    replay_passed: int | None
+    # The attempt whose failing checks passed, or failed for another reason, when they were replayed because the
+    # Diagnoser found no cause in the code: `diagnose` leads back to `score` for it. None or absent otherwise.
+    score_again: int | None
+    # What stood before attempt "n" was scored first ("best", "best_score", "stalled", "last_signatures"), so that
+    # scoring it again counts nothing twice.
+    before_score: dict[str, Any]
+    # The failing checks of attempt "n" that were replayed before a repair (graph/replays.py, #353): "checks", which
+    # an attempt does once each; "said", what came of it, for the repair prompt; "again", the failures such a replay
+    # ended with (`_failure_keys`): a check that fails as one of them in a later attempt is not replayed for it; and
+    # "left", every check of the run whose failure went away on data nobody had put back, for the caveat. One that a
+    # person corrects or removes is taken out of it.
+    replayed: dict[str, Any] | None
     # How often the checks the app stopped were replayed once more before the run ended on them (nodes.py:
     # NOT_CHECKED_REPLAYS). Absent: never.
     not_checked_replays: int

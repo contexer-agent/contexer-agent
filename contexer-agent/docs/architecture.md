@@ -124,7 +124,7 @@ A `contexer run "GOAL" --pr`, end to end:
 | `browser/` | A browser an agent operates: the tools (`tools.py`), the recording of what it did (`recorder.py`), and freezing findings into checks and replaying them (`freeze.py`) |
 | `config/` | Environment settings, `contexer.toml`, per-user settings in `~/.contexer` |
 | `workflow/` | Goal-to-checks compiler (`criteria.py`), repository inspector, static file server |
-| `bench/` | The seeded-bug benchmark: the gate suite (`runner.py`), the tester suite (`tester.py`), the repair suite (`repair.py`) and the reviewer suite (`reviewer.py`) |
+| `bench/` | The seeded-bug benchmark: the gate suite (`runner.py`), the tester suite (`tester.py`), the repair suite (`repair.py`), the reviewer suite (`reviewer.py`), the agent suite (`agent.py`) and the draft suite (`draft.py`) |
 | `demo/` | The `contexer demo` todo app and its contract |
 | `procutil.py` | Process trees that are always stopped together |
 
@@ -218,6 +218,39 @@ be an ARIA role. Aliases: `selector`→`css`; `testid`, `testId`, `data-testid`
 `select`/`dropdown`→`combobox`, `image`→`img`, `nav`→`navigation`, `h1`–`h6`
 →`heading`. A `role`+`name` target also matches a role element whose visible
 text contains the name; the first visible match is used (at most 20 scanned).
+The words of a name may sit in neighbouring elements, where the page's own
+text has no space between them (`runner.py: _spelling`, #313): "A First
+message" is found in `<b>A</b><span>First message</span>`. A name with no
+space where one element ends is found too, inside one run of inline text and
+when the character on either side is no letter, digit or dash ("08:00, every
+day" in "08:00" and ", every day", #349). Two letters or digits are never
+read together over such an end, and two cells or blocks never at all: "Item
+10" is not in "Item 1" and "0", nor "Balance -5" in a row of "Balance", "-"
+and "5". A name found in pieces that ends in a number is the whole number:
+"$1" is not in "$1,200", nor "$5" in "$5" and "0" in one line (it is in "$5"
+and "2 left"). A piece ends where an element begins or ends; text nodes side
+by side are one, as a person sees them. The pieces are
+what the driver's own text search puts together, with the label of an
+`<input type=submit>` and an open shadow root and without scripts and styles,
+so an item that is there is not missed by `hidden`.
+
+A longer name also stands for a shorter one that is expected to be gone
+(`hidden`, or a `count` with `max: 0`): beside "Save profile and spending",
+`button "Save" is hidden` fails after the form with "Save" was closed (#346).
+That cannot be left out by code. "Delete" goes with its dialog too when the
+delete did nothing, and "Delete Milk" is what says so. The replay notes
+before each step what holds the name, and the outcome is marked
+(`ExpectationOutcome.held_before`, `runner.py: _held_before`) when all of
+this was seen: something called exactly that was in sight before a step and
+is gone; what holds the name now was in sight before the first step, called
+the same, though the page may have drawn it anew; and no step acted on one of
+them, in it or around it. For a `count` no step may have acted on the one
+called exactly that either: after "Clear list" and "Delete", a "Delete Milk"
+is a row that was not deleted. The evidence then says "button "Save profile and
+spending" holds that name, and it was there before the check's steps", and
+the check is one in doubt (section 9). Without the first condition a search
+that hides nothing would be doubted: an item's text is always longer than the
+part of it a check names.
 
 A target may say what it is inside (#308): `{"role": "button", "name": "Mark
 applied", "within": {"role": "article", "name": "Card 2"}}`. `within` is
@@ -486,6 +519,20 @@ before and after at 120 characters each.
   `GET /api/boom 500`, kept in `CheckResult.network_errors`. The agents'
   browser (`browser/tools.py`) and the first look at the app
   (`observer/playwright.py`) use the same rule.
+- What the app's own server failed to do in time, and what it was sent, is noted as evidence
+  (`observer/network.py: RequestLog`, #353). `CheckResult.server_trouble` holds a 5xx answer (not
+  with `network_errors = "off"`), a connection that was refused or dropped, a request with no answer
+  for as long as an expectation waits, and an answer that took longer than a click waits.
+  `CheckResult.writes` holds every request that is no `GET`, `HEAD` or `OPTIONS` with how it ended.
+  Each is method, path (masked, then cut at 120 characters) and status, never the query or a body, at
+  most five of each. An event stream, a socket, an image and a slow page load are not trouble, and
+  neither is a request that waits while the same server answers one sent after it in time
+  (`_others_answered`): that is a long poll, or a route that hangs, and which one is not known. It is
+  said apart, in `CheckResult.unanswered`, and nothing is decided by it: it is not in `server_failed()`,
+  `reached()` or `only_stalled()` and brings no replay. What says that something broke comes first in
+  `server_trouble`, then the stalls (`stalled`: no answer, or a 502, 503 or 504 that came late; one at once
+  is an answer, as a `catch` in the code gives), then the slow answers. All are kept for a
+  check that passed too, fail nothing, and are not in `signatures()`.
 - The app's own rate limit (`observer/network.py: watch_rate_limits`): a 429
   from the app's own server is noted under every `network_errors` mode, as
   the request without its query and the largest `Retry-After`
@@ -509,7 +556,7 @@ before and after at 120 characters each.
   the repair prompt and in Triage's findings (`controller/prompts.py:
   not_checked_note`), in Contexer's words and never the page's. When it is
   all that keeps an attempt from a pass, `score` first replays those checks
-  once more on that attempt's files (`graph/nodes.py: _replay_not_checked`,
+  once more on that attempt's files (`graph/replays.py: _replay_not_checked`,
   `NOT_CHECKED_REPLAYS` 1 a run), after the app's `Retry-After` when it gave
   one that `[checks] rate_limit_wait` allows (the whole wait or none). The verdicts of that replay
   replace the old ones and the gate decides again: a pass there is a check
@@ -561,6 +608,24 @@ before and after at 120 characters each.
   and trace are the first replay's: later replays write the same file names,
   so `_set_aside` moves them away first and `_put_back` restores them. When
   the stop was a 429 the next check is held as after any limited check.
+- Two replays that fail for different reasons (#353, `CheckRunner._replay`). On a real app the first
+  replay failed an expectation with every request answered; in the second the dev server stalled for
+  20.9 s and a click timed out. The second replaced the first, and the coding agent repaired the stall.
+  The result is the replay that got further, by `CheckResult.reached()`, compared in this order:
+  `got_to` (0: the page did not open or the check could not start; n: it ended at step n; one more than
+  the steps: all were carried out and a dialog the check waited for never opened; two more: every
+  expectation was looked at); a target that was found and did nothing over one that was not found; a
+  server that answered over one that failed (`server_failed`: a late answer is an answer), since "is
+  hidden" holds on an error page too; the number of expectations that held. When they are equal it is
+  the later one, as before. Both failed, so nothing seen is hidden, and "could not run" never stands
+  over an expectation that failed. A replay the app limited is
+  never compared: it stands for nothing. `CheckResult.beside()` quotes the other one in `other_replay`
+  when it failed on something else, or with the same words and a request that broke ("failed the same
+  way, with GET /api/loans 500"), and `other_line()` says it in `summary()`, `failure_report()`, the
+  repair prompt, the fix prompt, `report.html` and the draft preview. What a replay in doubt saw
+  (`in_doubt`: `held_before`, section 9) is not quoted, only that it needs a person, why, and its
+  requests: a coding agent that reads of it changes a page that may be right. Signatures come from the result
+  alone, so the same two failures in the other order are the same failure to Triage.
 - A replay the app signs out (#290, `verification/runner.py:
   on_sign_in_page`): a check that ran signed in, failed with no 429 and
   ended at the `[auth]` url (same site and path, by the address alone) has
@@ -734,9 +799,28 @@ always stopped on exit.
 
 ### Dev server (`appserver/devserver.py`)
 
-- Installs when `node_modules` is missing (or on request; 900 s limit), then
+- Installs when `node_modules` is missing or empty, when the last install here
+  did not finish, or on request (900 s limit; Ctrl+C ends it), then
   spawns the start command as a process tree (§procutil) with `FORCE_COLOR=0`
   and `CI=1`.
+- `appserver/installs.py: made` writes a note before an install:
+  `~/.contexer/installs/<project hash>`, never a file in the project, with the
+  time and the process that installs (id and start time, as the run lock has).
+  While that process runs, another Contexer waits. An install that failed, ran
+  into its limit or was stopped leaves the time alone: that process is
+  Contexer's own, and may live on for hours (`contexer mcp`). Nobody waits for
+  a note older than an install may run (`installs._LONGEST`), either: the disk
+  may have been full when the install ended. The note goes when the
+  install worked, when it failed and left every package of a whole folder as
+  it was (`npm ci` that refuses the lockfile; one that stops at a file an
+  editor holds has emptied others by then), or when a file
+  the package manager writes last (`node_modules/.package-lock.json`, pnpm's
+  `.modules.yaml`, Yarn's `.yarn-integrity` or `.yarn-state.yml`) is newer than
+  the note: a person installed by hand, or only the project's own script
+  failed. The time of `node_modules` itself says nothing, since a kill leaves
+  it newer than the note. Bun writes no such file: after a cut-off and an
+  install by hand, Contexer installs once more. A note nothing can be read
+  from (a power cut) is as old as its file.
 - The install, the server and the reset command get `procutil.child_env`:
   the person's environment without a hosting agent session's variables,
   without repository tokens, without `LANGFUSE_*`, and without the keys and
@@ -790,14 +874,42 @@ always stopped on exit.
   said then (`DevServer._found`); a port that is still held after the stop is
   refused there too.
 - The run loop restarts with a reinstall when an attempt (or a revert)
-  changes `package.json` or a lockfile (`DEPENDENCY_FILES`). Every restart
-  of a run is `RunningApp.restart`: the dev server stops; when an install is
-  due (`RunningApp.needs_install`) it runs while the services still do, since
-  its scripts may need one; then the services stop and start, then the dev
-  server starts. An install that ends with an error stops the services as well,
-  and the second try (`_restart_on_changed_files`) is made with nothing
-  running: on Windows a running program holds its files. If that fails too, the
-  services start again, for the install of the next attempt.
+  changes `package.json` or a lockfile (`DEPENDENCY_FILES`). An install is due
+  on `RunningApp.needs_install` or `DevServer.install_due`. Every restart of a
+  run is `RunningApp.restart`: the dev server stops, the install runs while the
+  services still do, since its scripts may need one, then the services stop and
+  start, then the dev server starts. The first start is `RunningApp.start`:
+  services, install, dev server, for the same reason (a `postinstall` that
+  migrates the database). No code can tell from a command whether a service
+  needs the packages. So when one does not start while an install is due, the
+  others are started all the same, also those written after it
+  (`Services.start(go_on=True)`), and stay up for the install: stopped, a
+  `migrate || true` was skipped without a word and a `wait-on db` ran into the
+  limit. The one that is missing starts after it. An install that ends with an
+  error is made once more the other way round: with the services stopped if any
+  ran, because on Windows a running program holds its files, and then, if one
+  did not, once all run (#360). When the second try fails as well, a later install of the
+  run that ends with the same error is not made twice (`RunningApp._fails_anyway`).
+  A service that itself runs from the packages is not there
+  for the scripts of a first install. Nothing is ever installed through a
+  `node_modules` that is a link (`npm ci` empties the target).
+- An install that failed does not end a start: the app may run without it, and
+  the status line says so. Only a person who watches reads that, so
+  `RunningApp.install_problem` keeps the sentence until an install works (also
+  when none was made through a link). It has the package manager's code for what
+  failed and no line of its output (`devserver.install_error_code`);
+  `server.log` has that. `VerificationSession.result` copies it to
+  `RunResult.install_problem` and into `decision.caveats` (`RunResult.told`,
+  through which a decision made again goes too); the commit status, one line,
+  has `decision.install_unfinished`; the MCP server's and the stop
+  hook's text, `doctor --start` and the warning above a draft
+  (`Grounding.warning`) have it. `open_app(strict=True)`, which the benchmark
+  uses, takes it for an error. If a service or the app then does not start, the
+  error and the log are the install's. Only an install that ran into its limit
+  and left some packages where there were none ends the start: the app could
+  run on half of them. While no
+  app runs, `RunContext.needs_install` holds the mark, and `needs_install` in
+  the run's state carries it to a resume.
 
 ### Services (`appserver/services.py`)
 
@@ -1310,7 +1422,10 @@ and hold what is looked for in nothing else, the count holds
 (`verification/checks.py: only_by_name`). A badge that is still there, a
 "☆ Star" button in the item "Star the report", a button that is missing,
 or a page that shows the name in a link's label, alone or with other words
-(a text count leaves it out, so a right page passes), is repaired as before. A fact is the failure
+(a text count leaves it out, so a right page passes), is repaired as before.
+A further fact is what the replay saw: all that failed is a name expected to
+be gone that only an older element with a longer name still holds
+(`held_before`, #346, section 5). A fact is the failure
 (`checkfacts.suspected`) only when the replay stopped at that very step
 because the page did not have the item, and for `hidden_by_only` the
 item's name is nowhere in what the page offered; a check that passed
@@ -1320,7 +1435,8 @@ and not asked to explain it, and a lead that names the check, its item or
 its filter is not passed to the coding agent (`diagnoser.py: lead_names`).
 The other failures get their repair turns as before. When every failure
 that is left is a doubted one, `score` ends the run as `needs_human` with
-"the check may be one no correct page can pass", the fact, and what to do
+"the check may be one no correct page can pass" (with "or the app did not do
+it" for a fact the replay saw), the fact, and what to do
 (correct the check, `contexer contract approve ID`). Nothing is passed,
 failed or dropped by this: the check is replayed as before, and if a later
 attempt makes it pass the run can succeed, with a caveat that says a rule
@@ -1355,7 +1471,8 @@ the project's own commands, or the coding turn of the attempt that is handed
 over was stopped at `turn_timeout` (`AgentTurn.status == "timeout"`), the run
 still ends `succeeded` with exit code 0, and its reason goes on in plain
 words: the project's tests are not known to pass, or the agent's work may be
-unfinished. The terminal prints that last line with the warning mark instead
+unfinished. The same goes for an attempt whose install failed and whose app ran
+without it (`RunResult.install_problem`). The terminal prints that last line with the warning mark instead
 of the tick, and the same sentences are in `run.json` (`caveats`), the
 report, the pull request body and the `end` event of `--json`. A stopped
 turn whose checks failed and that a later repair turn completed is not said
@@ -1520,9 +1637,9 @@ Before the first turn, `approve` leads to `plan` and `plan` to `baseline`,
 once: while the earlier contracts have not been replayed, or the project's
 own commands have not been run (`baseline_commands` is not in the state).
 After that `plan` leads to `coder_turn`. Checks approved again after work began go from `approve` straight to
-`coder_turn`. `diagnose` leads to `score` and not to `coder_turn` when the failing checks
-passed on the replay it makes for a cause that is not in the code (`replay_passed` in the state).
-`guard_snapshot` leads back to `coder_turn` when the turn was stopped in a command that did not end and had
+`coder_turn`. `diagnose` leads to `score` and not to `coder_turn` when a failing check
+passed, or failed for another reason, on the replay it makes for a cause that is not in the code (`score_again`
+in the state). `guard_snapshot` leads back to `coder_turn` when the turn was stopped in a command that did not end and had
 changed nothing (`go_on_after`), while a repair round is left.
 
 | Node | Does | Asks a model |
@@ -1539,7 +1656,7 @@ changed nothing (`go_on_after`), while a repair round is left.
 | `review` | Reads the diff of an attempt that passed: a scan, the project's own commands, the Reviewer. May ask for one repair. A model's note cannot fail the run; a browser check drafted from one, replayed and refuted, ends it as `needs_human` | The Reviewer, the Prover, the Referee and the Checker, when a model is configured |
 | `triage` | Chooses the next move among the legal ones | Triage, when a model is configured; otherwise the 0.4 rules |
 | `ask_user` | Waits for a person's answer to Triage's question | No |
-| `diagnose` | Writes the repair prompt from the browser's evidence; adds the Diagnoser's brief as a marked lead. When the brief says the cause is not in the code, restarts the app and replays the failing checks first: if they pass, it leads back to `score` and no coding turn is spent | The Diagnoser, when a model is configured |
+| `diagnose` | Writes the repair prompt from the browser's evidence; adds the Diagnoser's brief as a marked lead. When the brief says the cause is not in the code, replays the failing checks first, unless a failing server had them replayed already: if they pass, it leads back to `score` and no coding turn is spent | The Diagnoser, when a model is configured |
 | `finalize` | Restores the best attempt, writes the evidence, settles the outcome | No |
 
 - **State and context.** `state.py: LoopState` is plain data (ids, attempts,
@@ -3252,7 +3369,7 @@ flowchart LR
   failed before the run, then restarts what Contexer started, once, services first. A
   changed dependency file restarts with an install instead, not as well: it sets
   `RunningApp.needs_install`, which only an install that worked clears, so a failed one is
-  made again by the next attempt. A restart that fails at once (`quick`) is tried once more
+  made again by the next attempt that changed a file. A restart that fails at once (`quick`) is tried once more
   with everything stopped; one that ran out of time is not, since the second wait would be
   as long. That failure is the attempt's result, as for any app that does not start (a port
   that is taken ends the run: "Dev server" above; a service that outlived its command does
@@ -3269,17 +3386,70 @@ flowchart LR
   checks do: that page is compiled then too. A flaky check stays flaky: no failure is a
   reason for this restart. The cost is one start of the app for each attempt that changed
   files.
-  **A cause that is not in the code** (`graph/nodes.py: _replay_after_restart`). One
+  **Failing checks are replayed before a repair** (`graph/replays.py`). Twice on real apps a
+  check failed on the dev server and not on the code: one of an earlier contract, on a 500,
+  which passed after a coding turn that changed nothing (REL-20), and one of the goal, while
+  the server stalled for 20.9 s, whose repair was a retry of every request (#353). So the
+  `test` node replays once, before anything is scored and before any model reads a failure
+  (`_replay_before_repair`): the earlier checks that failed, and the goal's own that failed
+  with `server_trouble`. A check of the goal that failed with every request answered is not
+  replayed: a repair is for it.
+  One restart is decided for all of them. It is made when the app's server answered 5xx, did
+  not answer or dropped a connection (`CheckResult.server_failed`), or when an earlier check
+  failed and the server's log has an error since the checks began, although the app may be
+  new for the attempt: the process may be what is broken. A server whose answers were only
+  late (`network.py: answered_late`) is not restarted, since a new process is cold and as
+  late, and neither is an app Contexer did not start. It is the restart that changed files
+  get (`_restart`): tried once more when it failed at once, and an app that answers 502, 503
+  or 504 after it is still starting and is waited for. After one that fails nothing is
+  replayed on what is left (`_app_answers`), here or for a check that could not be checked:
+  the evidence there was stands, and the next replay restarts first.
+  Then each check is replayed alone, with no second try, and what the browser saw last takes
+  the place of the old evidence in the attempt's result, its rows and what sums them up
+  (`verifier.py: put_verdicts`). So the score, the signatures, Triage, the Diagnoser, the
+  prompt and `result.json` hold that, with the server log from after the restart.
+  `_later_failure` keeps the old failure as the result only when it got further, and a
+  replay the app limited replaces nothing. A failure that is replaced is quoted beside the
+  new one with what it had quoted itself (`CheckResult.takes_over`), and the log it has its
+  trace in is kept, so a trace of the new failure is not shown: a list page answered 500
+  while nothing was stored and showed one row too many afterwards, the coding agent was told
+  only of the row, and the run succeeded with the crash in the code. Only a failure that was
+  nothing but a stall (`only_stalled`) is dropped with its log, which is what #353 is about.
+  A check that passes alone is not passed yet. Every check is replayed in order, for an
+  earlier check always and for one of the goal when nothing else is left to repair (a turn is due
+  anyway otherwise, and none is due for a check in doubt, section 9); only one that passes there too counts, as flaky, and says "failed twice, then passed after a restart of the app". Another check that fails
+  in that replay is a failure of the attempt.
+  A pass counts only when the check's data was put back before it (`_data_put_back`): by
+  `[app] reset`, by the check's own `data`, or because the app is a static site alone. A list
+  page that answers 500 while nothing is stored passes once a later check has stored a row,
+  alone and with the others, and the crash is in the code. Without the reset such a check
+  stays failed, says "passed when replayed on the data the other checks left", and goes to a
+  repair with its 500 and its log.
+  State `replayed` holds the checks this attempt replayed, the sentence for the prompt, the
+  failures that such a replay ended with (`_failure_keys`: the signature with the requests
+  and statuses in `server_trouble`, without the seconds, because a page says the same after
+  a real 500 and after a stall), and the checks whose failure went away on data nobody put
+  back, by a pass or by another failure, quoted or not, which a run that succeeds names in a
+  caveat. A check a person corrects or removes leaves that list (`_left_as_corrected`). A check
+  is replayed once in an attempt, and not at all when it fails as it did on the replay in the
+  attempt before: an app that really answers 500 pays for one restart and one replay for the
+  same failure, and again when its path holds a new id. Each replay
+  writes in a folder of its own, `attempt-N/replay-K/`, so the screenshot of a failure that
+  stands is not written over.
+  **A cause that is not in the code** (`graph/replays.py: _replay_without_a_cause`). One
   real diagnosis read the route, the query and the page, found nothing wrong, and was
   right: the dev server had answered 500. The run printed that as a likely cause and
   paid for a coding turn that changed no file. On `not_in_code` the `diagnose` node
-  restarts the app (only what Contexer started) and replays the failing
-  checks once, alone and then with every check in order, with no second try, as the
-  `test` node does for an earlier contract's check. When each passes both times and
-  the gate, deciding again, says pass, the verdicts are kept as flaky, the node leads
-  back to `score`, and no coding turn is spent. Otherwise the attempt's result is left
-  as it was and the repair prompt says what the replay showed. The brief only asks for
-  the replay: once for an attempt, not after a revert, and what the checks do decides.
+  replays the failing checks that were not replayed yet, by the same function and the same
+  rules. The app is restarted first only when it is older than the attempt
+  (`RunContext.app_is_new`) or does not run: one that was started for it and answered every
+  request would show the same again. When a check passes, or fails for another reason, the
+  node sets `score_again` and leads back to `score`: the attempt is scored on what stands,
+  and Triage and the Diagnoser read the failure there is now. `score` starts that second
+  time from what stood before the first (`before_score`), so no repair is counted twice.
+  When nothing changed, the repair prompt holds the evidence and the sentence, without a
+  cause. The brief only asks for the replay, not after a revert, and what the checks do
+  decides.
   **A check no page can pass** (`found: check`, #250). On a live run the checks could
   not pass (a count of a text also counted a button whose label contains it), and the
   Diagnoser, with no way to say so, named a cause in the code twice; the coding agent
@@ -4100,7 +4270,7 @@ on a press prints one line and changes nothing, so the project cannot be
 left half restored and the run lock is released. A wait for the app or a
 service holds the event loop, so the cancel does not reach it: the first press
 also sets `procutil.STOPPING`, and those waits look at it and end. An install
-(`npm ci`) that runs is waited for, and no other is started. At a question to the
+(`npm ci`) that runs is ended with its tree, and no other is started. At a question to the
 person Ctrl+C leaves the question. The handler is in place from the
 moment the lock is held until it is released. A stop that waits for the
 current step to finish does not exist: the first press stops the agent
@@ -4243,7 +4413,7 @@ processes and nothing else, and a name `[auth]` uses is read from there by the s
 ## 18. Benchmark
 
 `bench/runner.py`, `contexer bench [--repeats N] [--live] [--app NAME] [--fixtures DIR] [--out
-FILE] [--compare FILE] [--suite gate|tester|repair|reviewer|agent] [--agent NAME]` (run from `contexer-agent/`; the fixtures are not in the PyPI package).
+FILE] [--compare FILE] [--suite gate|tester|repair|reviewer|agent|draft] [--agent NAME]` (run from `contexer-agent/`; the fixtures are not in the PyPI package).
 
 Every suite prints its headline counts as rates with a 95% Wilson interval
 (`bench/stats.py`), and `--compare` says per rate whether it is higher or
@@ -4316,6 +4486,22 @@ begin on an element the page has. Not scored: whether a check is about the
 goal. With `--out`, each run's transcript is kept next to the report.
 Results: `bench/agent-results/`.
 
+**Draft suite** (`bench/draft.py`, `bench/draft_score.py`, `contexer bench --suite
+draft [--live] [--drafter contract-draft|run] [--case NAME] [--repeats N]`, #352):
+whether checks drafted before a feature exists can be used as they are. A case,
+`bench/draft/<case>.toml`, is edits on a fixture app: `before`, `after` (the correct
+app with the feature) and one per seeded bug. The checks are drafted on `before` and
+replayed unedited on both; a **usable** draft (every check passes on `after` and at
+least one failed before) is replayed on each bug. The drafting is the command's own:
+`draft_on_the_app` (`cli/gate_cli.py`), which `contract draft` calls too, or
+`GraphController.run_goal` up to the approval question, answered no. A control or test
+id that is not on the page and not named in the goal is a new name, which a coding
+agent is told, so two numbers are given: what passes on this app, and at most what
+could pass on an app built to the checks. Drafts are rated; checks are only counted, because those of one draft
+depend on each other. What could not run is not scored. Without `--live` the replies
+are read from the case, which says how each must score: that tests the scoring, runs
+in CI and measures no drafter. Results of `--live`: `bench/draft-results/`.
+
 **Tester suite** (`bench/tester.py`, `contexer bench --suite tester --agent
 NAME`): measures an agent that explores instead of a contract. A
 `TesterAgent` gets `explore(goal, app, project_dir)` with the goal in words
@@ -4338,7 +4524,7 @@ Results and method: [bench/RESULTS.md](../bench/RESULTS.md).
 
 | Workflow | Triggers | Does |
 | --- | --- | --- |
-| `ci.yml` | push to main and `feat/**`, pull requests | Python 3.12 + Node 22, `pip install -e ".[dev]"`, Chromium (apt only if it will not start). Two jobs in parallel, each with its own time limit: `Tests` (ruff, pyright, the test suite without the live OpenCode test) and `Seeded-bug benchmark` (`contexer bench --repeats 2`). They were one job until the tests alone took 18 minutes and the job was cancelled at its 30-minute limit with nothing failing. The tests run on one worker process per core (`pytest -n auto`, pytest-xdist): 12 minutes for the Ubuntu job on 2026-11-26, where one process took 33 |
+| `ci.yml` | push to main and `feat/**`, pull requests | Python 3.12 + Node 22, `pip install -e ".[dev]"`, Chromium (apt only if it will not start). Two jobs in parallel, each with its own time limit: `Tests` (ruff, pyright, the test suite without the live OpenCode test) and `Seeded-bug benchmark` (`contexer bench --repeats 2`, then the recorded drafts of `contexer bench --suite draft`). They were one job until the tests alone took 18 minutes and the job was cancelled at its 30-minute limit with nothing failing. The tests run on one worker process per core (`pytest -n auto`, pytest-xdist): 12 minutes for the Ubuntu job on 2026-11-26, where one process took 33 |
 | `acceptance-gate.yml` | the same | Runs the root action on `contexer-agent/bench/fixtures/todo/app`: Contexer gating its own fixture |
 | `release.yml` | push to main and `v*` tags (path-filtered), manual | Build: tag matches version, `python -m build`, `twine check --strict`, install the wheel in a fresh venv and run it. Release gates (tags, and manual runs): `contexer bench --repeats 2` on the commit, then `python -m contexer.bench.gates`, which fails unless every seeded bug was caught, no clean run failed and the latest CI run a push started on the commit passed. Publish (tags only, needs the gates): PyPI trusted publishing in the `pypi` environment. Release (tags only, after publish): a GitHub release with the benchmark report and the gate summary attached. The gates that need a model key are a person's step (`bench/README.md`) |
 
@@ -4410,6 +4596,7 @@ tool-calling check runs only with `CONTEXER_LIVE_TESTS=1` and a provider key:
 | A step or expectation | `StepAction` / `ExpectKind` and their validation in `verification/checks.py`, execution in `runner.py`, and a line in `CHECK_DSL_GUIDE` |
 | A framework's start flags | `appserver/detect.py` (framework detection and `_port_flags`) |
 | A benchmark app | `bench/fixtures/<app>/` with `app/`, `bugs/`, `benign/` |
+| A case of the draft suite | `bench/draft/<case>.toml` with `[[after]]`, `[bugs.<id>]` and `[drafts.good]` |
 
 ## 23. Known limits
 

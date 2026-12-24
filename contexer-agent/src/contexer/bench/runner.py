@@ -321,7 +321,7 @@ async def _compile_live(
     work = workspace.materialise()
     run_dir = RunDir.create(work)
     session = VerificationSession(work, run_dir, verifier=Verifier(llm_provider=None, runner=CheckRunner()))
-    with open_app(work, log_path=run_dir.server_log) as running:
+    with open_app(work, log_path=run_dir.server_log, strict=True) as running:
         context = running.repo_context
         await session.observe(running)
         drafted = await session.compile(goal, GoalAnalyzer(llm_provider=llm), f"{app.name}-compiled", context)
@@ -355,7 +355,7 @@ async def _run_variant(app: FixtureApp, variant: Variant, repeat: int, workspace
     run_dir = RunDir.create(work)
     session = VerificationSession(work, run_dir, verifier=Verifier(llm_provider=None, runner=CheckRunner()))
     try:
-        with open_app(work, log_path=run_dir.server_log) as running:
+        with open_app(work, log_path=run_dir.server_log, strict=True) as running:
             result = await session.verify(running, app.contracts)
     except AppStartError as exc:
         run = VariantRun(

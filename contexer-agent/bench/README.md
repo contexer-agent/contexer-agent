@@ -10,6 +10,7 @@ contexer bench --app notes   # one app
 contexer bench --suite tester --agent stub   # the tester suite (below)
 contexer bench --suite repair --agent opencode   # the repair suite (below)
 contexer bench --suite reviewer --agent scan     # the reviewer suite (below)
+contexer bench --suite draft                     # the draft suite (below): recorded drafts, no model
 ```
 
 ## How it works
@@ -307,6 +308,97 @@ scorer compares with. What a run used is read from what `run` returns:
 `steps` (model calls), `tokens_in`, `tokens_cached`, `tokens_out`,
 `cost_usd`, `status`.
 
+## The draft suite
+
+`contexer bench --suite draft` asks whether checks drafted before a feature
+exists can be used as they are (`src/contexer/bench/draft.py`). The other
+suites replay contracts written with the finished app at hand.
+
+```bash
+contexer bench --suite draft                                      # recorded drafts, no model: tests the scoring
+contexer bench --suite draft --live --out draft.json              # your model, as `contexer contract draft` uses it
+contexer bench --suite draft --live --drafter run --out run.json  # your models, as `contexer run` uses them
+contexer bench --suite draft --live --out after.json --compare draft.json
+```
+
+A case is one file, `draft/<case>.toml`: a fixture app, a goal, and edits that
+make the app before the feature, the correct app with it, and each seeded bug.
+
+| Case | What it is like |
+| --- | --- |
+| `todo-two-lists` | Each item is already in two lists before the feature, so a check that names the item matches two |
+| `members-signed-out` | The draft is made from the sign-in page, because no sign-in is set up yet; the dashboard behind it has two items, so an item with no name matches two |
+| `members-team` | A long page behind a sign-in. The goal's section comes after what a drafter is given of the page, its rows are plain `<div>`s, and the goal names nobody |
+| `budget-limit` | A value that depends on two others, in an app that runs a dev server |
+| `shop-sort` | A new control that has to work together with the ones that are there |
+
+**What runs.** The checks are drafted on the app before the feature, by the
+code the command runs, and replayed unedited on that app and on the correct
+one. A usable draft is then replayed on each seeded bug. `--drafter
+contract-draft` (the default) is `contexer contract draft`: one drafting call,
+the draft tried on the app, at most one redraft. `--drafter run` is `contexer
+run` with models for its own agents, up to the question whether to approve the
+checks, which the suite answers with no. `contexer run` with no such model
+drafts by a copy of `contract draft`'s steps; no number is for that copy.
+
+The apps with a sign-in are replayed signed in. A draft of `members-signed-out`
+may sign in by itself instead, which is right for a project where no sign-in is
+set up. When it is not usable signed in, it is replayed on that project too, and
+scored on the one where more of its checks pass; the result says which.
+
+**What a check that fails on the correct app is put down to**, from what the
+browser recorded:
+
+| Label | What it means |
+| --- | --- |
+| `a new name this app does not have` | A test id, or a control (a button, a field, an option) whose name is in no quoted name of the goal, on no element close to it and not on the page the drafter was shown. A coding agent is told the names of the checks, so an app built to them could have it |
+| `no element` | Any other thing that is not there: a row, a list or a heading the app does not have like that, something given no name, a CSS selector, a control under a name that exists |
+| `text not found` | An expected text is not there. Another wording and a wrong value look the same |
+| `several elements` | The check names one thing and the page has more |
+| `expectation not met` | Anything else the check asks and does not get |
+
+**The numbers.** Drafts are rated, checks are only counted: the checks of one
+draft depend on each other, so an interval over them would be too narrow, and
+`--compare` compares drafts alone. Repeats of one case depend on each other
+too, so with `--repeats` the intervals of drafts are too narrow as well.
+
+| Number | Read it with care because |
+| --- | --- |
+| Drafts not scored | It comes first: what was not measured is in no other number |
+| Checks per draft | One narrow check is a usable draft. Read the next rows beside it |
+| Drafts that pass on the suite's own app and catch every seeded bug | The headline, and a lower limit: another app that does what the goal says can have other names. *Usable* is: every check passes on that app and at least one failed before the feature |
+| Drafts usable on the suite's own app | The same without the bugs. It says nothing about what a draft leaves out |
+| At most: drafts that could be used on an app built to them | An upper limit, as the next row says |
+| Checks that pass on this app, and that could pass on an app built to them | The second adds the new names. Code reads names, not meaning: a field the goal calls "Monthly limit" and the check "Limit per month" counts as new. What comes after the missing name was never tried |
+| Checks already true before | They prove nothing about the feature, but not each is a mistake: "the others stay" is one |
+| Written, and no check of its own | Refused by the check language, set aside because it observes nothing, or a second check with the same id (scored, but `contexer` keeps one result per id) |
+
+The check for page errors that code adds is in no count. A draft is **not
+scored** when an app, a browser or a page did not come up on either app, the
+app limited the replay, the model did not answer, or the case's own reference
+draft fails (`--live` tries that before any model call). Nor is one that was
+made signed out because the sign-in of the case failed. A bug whose app did
+not start is *not measured*, and the draft keeps its score.
+
+What this does not measure. One person wrote the cases, the goals and the bugs,
+and the goals quote the names of new controls, which most people's goals do
+not: expect real goals to do worse. Five cases give wide intervals. And 5 of 5
+is close to out of reach: in `members-team` a drafter sees no row of the
+section the goal is about, so it can only guess what the rows are.
+
+**Results.** A `--live` run of every case in which everything was measured
+writes `draft-results/<date>-<time>-<drafter>-<model>.md`, never over another
+page. Any other run writes none. The run names the pages each draft came from.
+
+**Recorded drafts** measure no drafter. They go through `contract draft`'s own
+path with the reply read from the case, and the run fails when one is not
+scored as its file says. CI runs them. A redraft is not recorded: the second
+call is refused and the first draft stands.
+
+**Adding a case.** Quote the name of every new control in the goal and check the
+app does not have it yet. Write `[drafts.good]` by hand, with checks that catch
+every bug, then run `contexer bench --suite draft --case NAME`.
+
 ## Repeats and intervals
 
 Every suite takes `--repeats N`, prints each headline count as a rate with
@@ -323,6 +415,7 @@ contexer bench --suite tester --agent tester --app bookings --repeats 5 --compar
 | tester | Every variant, bugs too: a model finds a bug in one run and not in the next | 1 |
 | repair | Every bug, one whole pass after another | 1 |
 | reviewer | Every case | 1 |
+| draft | Every case, drafted anew each time | 1 |
 
 With repeats, the tables count runs, not distinct bugs or cases.
 
@@ -486,7 +579,8 @@ GitHub release. The benchmark in the release workflow runs on Ubuntu only.
 
 See [RESULTS.md](RESULTS.md), [tester-results/](tester-results/) for the tester suite
 [repair-results/](repair-results/) for the repair suite and
-[reviewer-results/](reviewer-results/) for the reviewer suite.
+[reviewer-results/](reviewer-results/) for the reviewer suite. The draft suite has
+no measured result yet.
 
 ## Adding a fixture
 

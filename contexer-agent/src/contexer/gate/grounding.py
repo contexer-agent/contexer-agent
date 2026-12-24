@@ -176,7 +176,8 @@ class Grounding:
 
     ui_snapshot: str = ""
     pages: tuple[str, ...] = ()
-    # A page the goal is about was answered with another one: which, and what to do. "" when none was.
+    # What whoever approves the draft has to know: a page the goal is about was answered with another one (which, and
+    # what to do), and an install that failed before the app was started. "" when there is nothing.
     warning: str = ""
     # That page is a step somebody has to finish, so the checks are not approved or passed unread.
     held: bool = False
@@ -227,7 +228,7 @@ async def read_goal_pages(session: VerificationSession, app: RunningApp, goal: s
     """
     load = session.load
     if load is None or not load.success or not load.ui_snapshot.strip():
-        return Grounding()
+        return Grounding(warning=app.install_problem)
     state = await session.signed_in_state(app)
     with masking(session.verifier.runner.secrets):
         mask = mask_here()
@@ -273,5 +274,6 @@ async def read_goal_pages(session: VerificationSession, app: RunningApp, goal: s
             missed.append(_missed(goal, asked, name, landed, app.url, to, signed_in=state is not None, app_seen=not step(began, home)))
     return Grounding(
         ui_snapshot="\n\n".join(parts), pages=tuple(pages),
-        warning=" ".join(said for said, _ in missed if said), held=any(held for _, held in missed),
+        warning=" ".join(said for said in (*(said for said, _ in missed), app.install_problem) if said),
+        held=any(held for _, held in missed),
     )  # fmt: skip

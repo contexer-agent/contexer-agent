@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import json
 import signal
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -37,12 +38,13 @@ from contexer.crew.review_check import ReviewCheck
 from contexer.crew.reviewer import ReviewNote
 from contexer.gate.models import RunResult
 from contexer.gate.session import VerificationSession
-from contexer.graph import GraphController, nodes
+from contexer.graph import GraphController, nodes, replays
 from contexer.observer.models import BrowserObservation
 from contexer.observer.playwright import PlaywrightObserver
 from contexer.verification.checks import DEV_SERVER_TIMEOUT_SCALE, CheckResult, ExpectationOutcome
 from contexer.verification.runner import CheckRunner, _put_data_back
-from tests.fakes import AgentScript, submit
+from tests.fakes import AgentScript, StandInServer, submit
+from tests.test_repair_prompt import run_result
 
 pytestmark = pytest.mark.anyio
 
@@ -163,7 +165,7 @@ def _project(root: Path, extra: str = "") -> tuple[Path, Contract, Contract]:
 
 async def _run(
     project: Path,
-    contracts: tuple[Contract, Contract],
+    contracts: tuple[Contract, Contract | None],
     turns: list[dict[str, str | None]],
     *,
     rounds: int = 2,
@@ -187,8 +189,9 @@ async def _run(
         on_event=lambda kind, message: events.append((kind, message)),
         ask=ask,
     )
-    outcome = await controller.run(contracts[0], [contracts[1]])
-    starts = (project.parent / "starts.log").read_text(encoding="utf-8").count("start")
+    outcome = await controller.run(contracts[0], [contracts[1]] if contracts[1] is not None else [])
+    log = project.parent / "starts.log"
+    starts = log.read_text(encoding="utf-8").count("start") if log.exists() else 0
     return SimpleNamespace(outcome=outcome, agent=agent, asked=runner.asked, events=events, starts=starts, said=[m for _k, m in events])
 
 
@@ -636,6 +639,18 @@ def _packages(*names: str) -> str:
     return json.dumps({"dependencies": dict.fromkeys(names, "1")})
 
 
+def _with_packages(root: Path, extra: str = "") -> tuple[Path, Contract, Contract]:
+    """An app that depends on one package, installed; its server does not start without what `need.txt` names."""
+    project, new, earlier = _project(root, extra)
+    needs = "for name in (root / 'need.txt').read_text().split():\n    if not (root / 'node_modules' / name).exists():\n        sys.exit('Cannot find module ' + name)\nHOME ="
+    (project / "server.py").write_text(SERVER.replace("HOME =", needs, 1), encoding="utf-8")
+    (project / "need.txt").write_text("a", encoding="utf-8")
+    (project / "package.json").write_text(_packages("a"), encoding="utf-8")
+    (project / "node_modules" / "a").mkdir(parents=True)
+    (project / ".gitignore").write_text("node_modules/\n", encoding="utf-8")
+    return project, new, earlier
+
+
 def _with_a_worker(root: Path) -> tuple[Path, Contract, Contract]:
     port = free_port()
     service = f"[[app.services]]\nname = \"worker\"\nstart = '\"{sys.executable}\" worker.py {{port}}'\nport = {port}\nready_timeout = 15\n"
@@ -705,10 +720,13 @@ async def test_an_install_is_made_beside_the_services_and_again_without_them(
             raise DevServerError("npm exited with code 1: postinstall", quick=True)  # the packages are there by then
 
     monkeypatch.setattr(DevServer, "_install", beside)
-    ran = await _run(project, tuple(contracts), [ADDS_A_PACKAGE, {"right.txt": "x"}], rounds=1)
+    turns: list[dict[str, str | None]] = [ADDS_A_PACKAGE]
+    if npm.startswith("runs"):  # the app starts without what failed, so the first turn has to be wrong too
+        turns = [{**ADDS_A_PACKAGE, "greets.txt": "almost"}, {"right.txt": "x", "greets.txt": "new"}]
+    ran = await _run(project, tuple(contracts), turns, rounds=len(turns) - 1)
 
     assert ran.outcome.terminal == "succeeded", ran.outcome.reason  # the new worker has its new package
-    assert ran_then == service_ran and ran.starts == 2
+    assert ran_then == service_ran and ran.starts == 1 + len(turns)
 
 
 async def test_an_install_that_failed_is_made_again_by_the_next_attempt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -728,6 +746,131 @@ async def test_an_install_that_ends_with_an_error_is_tried_once_more(tmp_path: P
 
     assert ran.outcome.terminal == "succeeded", ran.outcome.reason
     assert done == ["failed", "installed"] and [m for m in ran.said if "once more" in m]
+
+
+async def test_an_install_that_always_fails_is_made_twice_only_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Beside the service and with it stopped, at each of three attempts: six installs that could not work."""
+    project, *contracts = _with_a_worker(tmp_path)
+    done = _installs(monkeypatch, *(DevServerError("npm exited with code 1: husky was not found", quick=True) for _ in range(9)))
+    turns: list[dict[str, str | None]] = [{"package.json": _packages("a") + "\n", "greets.txt": "1"}, {"greets.txt": "2"}, {"greets.txt": "3"}]
+    ran = await _run(project, tuple(contracts), turns, rounds=2)
+
+    assert len(ran.outcome.attempts) == 3 and done == ["failed"] * 4
+
+
+async def test_an_app_that_first_starts_after_a_dependency_change_has_it_installed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    project, new, _earlier = _with_packages(tmp_path)
+    done = _installs(monkeypatch)
+    ran = await _run(project, (new, None), [ADDS_A_PACKAGE], rounds=0)  # nothing to replay before the turn: no app until then
+
+    assert ran.outcome.terminal == "succeeded", ran.outcome.reason
+    assert done == ["installed"] and ran.starts == 1
+
+
+async def test_an_install_that_worked_is_not_made_again_because_the_app_did_not_start_after_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    project, new, _earlier = _with_packages(tmp_path)
+    done = _installs(monkeypatch)
+    turns: list[dict[str, str | None]] = [{**ADDS_A_PACKAGE, "wont-start.txt": "x"}, {"wont-start.txt": None}]
+    ran = await _run(project, (new, None), turns, rounds=1)
+
+    assert ran.outcome.terminal == "succeeded", ran.outcome.reason
+    assert done == ["installed"] and [a.outcome for a in ran.outcome.attempts] == ["error", "pass"]
+
+
+@pytest.mark.parametrize("started_before", [True, False], ids=["the app ran before the turn", "the app first starts after it"])
+async def test_an_install_that_failed_is_made_again_by_a_resume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, started_before: bool) -> None:
+    """`node_modules` is there, so nothing on the disk says that the package is missing: the run has to."""
+    project, new, earlier = _with_packages(tmp_path)
+    done = _installs(monkeypatch, DevServerError("the install timed out"))
+
+    class Killed(BaseException):
+        """As when the process dies: no handler of the run's sees it."""
+
+    class Dies(ScriptedAgent):
+        async def run_turn(self, *args: Any, **kwargs: Any) -> Any:
+            if len(self.prompts) == 1:
+                raise Killed
+            return await super().run_turn(*args, **kwargs)
+
+    with pytest.raises(Killed):
+        await _run(project, (new, earlier if started_before else None), [], rounds=1, agent=Dies([ADDS_A_PACKAGE]))
+    [run_dir] = [p for p in (project / ".contexer" / "runs").iterdir() if (p / "checkpoint.sqlite").is_file()]
+    assert done == ["failed"]
+
+    runner = type("_Runner", (_HttpRunner,), {"asked": []})
+    agent = ScriptedAgent([{"notes.txt": "x"}])
+    outcome = await GraphController(project, agent, RunSettings(max_repair_rounds=1, review=False), runner=runner()).resume(run_dir.name)
+
+    assert outcome.terminal == "succeeded", outcome.reason
+    assert done == ["failed", "installed"]
+
+
+@pytest.mark.parametrize("started_before", [True, False], ids=["the app ran before the turn", "the app first starts after it"])
+async def test_a_project_whose_install_always_fails_passes_at_the_first_attempt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, started_before: bool) -> None:
+    """A `prepare` script that never works, and a first turn that touches `package.json`."""
+    project, new, earlier = _with_packages(tmp_path)
+    done = _installs(monkeypatch, *[DevServerError("npm exited with code 1: husky was not found", quick=True)] * 9)
+    turn: dict[str, str | None] = {"package.json": _packages("a") + "\n", "greets.txt": "new"}
+    ran = await _run(project, (new, earlier if started_before else None), [turn], rounds=2)
+
+    assert ran.outcome.terminal == "succeeded", ran.outcome.reason
+    assert [a.outcome for a in ran.outcome.attempts] == ["pass"] and done == ["failed"]
+    assert [m for m in ran.said if "The install failed" in m and "husky was not found" in m]
+    # And whoever reads only how the run ended: the checks were proven on the packages from before the change.
+    assert [c for c in ran.outcome.caveats if "husky was not found" in c] and "husky was not found" in ran.outcome.reason
+
+
+async def test_a_run_that_does_not_pass_after_a_failed_install_ends_with_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    project, *contracts = _with_packages(tmp_path)
+    _installs(monkeypatch, *[DevServerError("npm exited with code 1: husky was not found", quick=True)] * 9)
+    ran = await _run(project, tuple(contracts), [{"package.json": _packages("a") + "\n", "greets.txt": "almost"}], rounds=0)
+
+    assert ran.outcome.terminal == "failed_checks" and "husky was not found" in ran.outcome.reason
+
+
+async def test_an_install_that_works_at_the_next_attempt_leaves_a_clean_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    project, *contracts = _with_packages(tmp_path)
+    done = _installs(monkeypatch, DevServerError("the install timed out"))
+    turns: list[dict[str, str | None]] = [{"package.json": _packages("a") + "\n", "greets.txt": "almost"}, {"greets.txt": "new"}]
+    ran = await _run(project, tuple(contracts), turns, rounds=1)
+
+    assert ran.outcome.terminal == "succeeded" and done == ["failed", "installed"]
+    assert "timed out" in _result(ran.outcome, 1).install_problem and _result(ran.outcome, 2).install_problem == ""
+    assert ran.outcome.caveats == [] and "timed out" not in ran.outcome.reason
+
+
+async def test_an_attempt_that_is_decided_again_still_names_its_failed_install(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An earlier check that failed with the others and passed alone: the decision is made anew from the verdicts.
+
+    With a reset, because a pass on the data the other checks left is not counted.
+    """
+    project, *contracts = _with_packages(tmp_path, extra=f"reset = '\"{sys.executable}\" -c \"pass\"'\n")
+    _installs(monkeypatch, *[DevServerError("npm exited with code 1: husky was not found", quick=True)] * 9)
+    turn: dict[str, str | None] = {"package.json": _packages("a") + "\n", "greets.txt": "new"}
+    ran = await _run(project, tuple(contracts), [turn], rounds=0, failing={"keeps:2", "keeps:3"})
+
+    first = _result(ran.outcome, 1)
+    assert ran.outcome.terminal == "succeeded" and first.decision.flaky == [KEEPS], ran.outcome.reason
+    assert [c for c in first.decision.caveats if "husky was not found" in c]
+
+
+async def test_a_run_whose_service_misses_what_did_not_install_ends_with_the_installs_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    project, *contracts = _with_a_worker(tmp_path)
+    (project / "node_modules" / "a").rmdir()
+    _installs(monkeypatch, *[DevServerError("`npm ci` exited with code 1: npm error code E401", quick=True)] * 9)
+    ran = await _run(project, tuple(contracts), [{"greets.txt": "new"}], rounds=0)
+
+    reason = ran.outcome.reason
+    assert ran.outcome.terminal == "needs_human" and not ran.outcome.attempts and ran.agent.prompts == []
+    assert reason.startswith("`npm ci` exited with code 1: npm error code E401") and "server.log" in reason
+    assert "start command" not in reason and "nothing was spent" in reason
+
+
+def test_a_revert_with_no_app_running_leaves_its_install_to_the_next_start() -> None:
+    ctx, _said = _ctx(None)
+    ctx.shadow = SimpleNamespace(changed_paths=lambda _a, _b: ["package.json"])
+    nodes._restart_if_dependencies_changed(ctx, "a", "b")
+    assert ctx.needs_install
 
 
 # -- Ctrl+C while the app restarts -----------------------------------------------------------------------------------------
@@ -761,22 +904,25 @@ async def test_ctrl_c_during_a_restart_does_not_wait_for_the_app(tmp_path: Path)
 # -- which app is restarted ------------------------------------------------------------------------------------------
 
 
-class _Process:
-    """A dev server, or the services, that only counts."""
+class _Process(StandInServer):
+    """A dev server, or the services, that only says what was asked of it."""
 
     def __init__(self, log: list[str], name: str, fails: int = 0, quick: bool = True) -> None:
+        super().__init__()
         self.log, self.name, self.fails, self.quick = log, name, fails, quick
+        self.on_status: Any = log.append
 
     def install(self) -> None:
         self.log.append(f"install {self.name}")
 
-    def start(self) -> None:
-        self.log.append(f"start {self.name}")
+    def start(self, go_on: bool = False) -> None:
+        if not go_on:  # that starts what does not run, and this runs
+            self.log.append(f"start {self.name}")
 
     def stop(self) -> None:
         self.log.append(f"stop {self.name}")
 
-    def restart(self) -> str:
+    def restart(self, install: bool = True) -> str:
         self.log.append(f"restart {self.name}")
         if self.fails:
             self.fails -= 1
@@ -820,9 +966,10 @@ def test_a_worker_that_read_its_code_before_the_change_answers_with_the_new_one_
         assert httpx.get(app.url).status_code == 200
 
 
-def _ctx(app: RunningApp) -> tuple[Any, list[str]]:
+def _ctx(app: RunningApp | None) -> tuple[Any, list[str]]:
     said: list[str] = []
-    return SimpleNamespace(app=app, event=lambda _kind, message: said.append(message), app_error="", service_error=""), said
+    event = lambda _kind, message: said.append(message)  # noqa: E731
+    return SimpleNamespace(app=app, event=event, app_error="", service_error="", needs_install=False), said
 
 
 def test_a_restart_that_brings_back_only_the_services_leaves_the_app_to_be_restarted() -> None:
@@ -856,7 +1003,7 @@ def test_the_services_of_a_static_site_are_restarted() -> None:
     assert nodes._start_app(ctx, ["package.json"]) is None and log == ["stop worker", "start worker"] and len(said) == 1
 
 
-def test_every_restart_of_a_run_covers_the_services(tmp_path: Path) -> None:
+def test_every_restart_of_a_run_covers_the_services() -> None:
     """A worker behind the app runs the old code as the app does."""
     log: list[str] = []
     server: Any = _Process(log, "app")
@@ -864,8 +1011,6 @@ def test_every_restart_of_a_run_covers_the_services(tmp_path: Path) -> None:
     app = RunningApp(url="x", kind="dev", server=server, services=services)
     ctx, _said = _ctx(app)
     ctx.shadow = SimpleNamespace(changed_paths=lambda _a, _b: ["package.json"])
-    server_log = tmp_path / "server.log"
-    server_log.write_text("GET /api 500\n", encoding="utf-8")
     installs: list[Any] = [
         lambda: nodes._start_app(ctx, ["package.json"]),
         lambda: nodes._restart_if_dependencies_changed(ctx, "a", "b"),
@@ -874,14 +1019,9 @@ def test_every_restart_of_a_run_covers_the_services(tmp_path: Path) -> None:
         log.clear()
         restart()
         assert log == ["stop app", "install app", "stop worker", "start worker", "restart app"] and not app.needs_install
-    restarts: list[Any] = [
-        lambda: nodes._restart_after_server_error(app, server_log, 0, _said.append),
-        lambda: nodes._restart_before_replay(app, _said.append),
-    ]
-    for restart in restarts:
-        log.clear()
-        restart()
-        assert log == ["stop app", "stop worker", "start worker", "restart app"]
+    log.clear()
+    replays._restart(ctx, app, "before the failing checks are replayed")
+    assert log == ["stop app", "stop worker", "start worker", "restart app"]
 
 
 def test_an_install_after_a_revert_has_the_same_one_retry_and_a_failure_is_not_forgotten() -> None:
@@ -897,12 +1037,50 @@ def test_an_install_after_a_revert_has_the_same_one_retry_and_a_failure_is_not_f
     def broken() -> None:
         raise DevServerError("the install timed out")
 
-    server.install = broken
-    nodes._restart_if_dependencies_changed(ctx, "a", "b")  # said, and the run goes on
-    assert app.needs_install and "the install timed out" in said[-1]
+    server.install, server.on_status = broken, said.append
+    log.clear()
+    nodes._restart_if_dependencies_changed(ctx, "a", "b")  # said, and the app runs on the packages that are there
+    assert app.needs_install and "the install timed out" in said[-1] and log == ["stop app", "restart app"]
     log.clear()
     del server.install
+    assert nodes._start_app(ctx, []) is None and log == ["look at app"]  # not at every look at the app
+    log.clear()
+    app.files_changed = True  # the next turn
     assert nodes._start_app(ctx, []) is None and log == ["stop app", "install app", "restart app"] and not app.needs_install
+
+
+@pytest.mark.parametrize("asked_by", ["an attempt", "a revert", "a replay"])
+def test_a_fault_of_contexer_is_not_told_as_an_app_that_did_not_restart(asked_by: str) -> None:
+    """It went to the coding agent as the app's, to repair. A run ends on it, and says that it is Contexer's."""
+    server = StandInServer()
+    server.wait_for_another_install = lambda: server.no_such_method()  # type: ignore[attr-defined, method-assign]
+    app = RunningApp(url="x", kind="dev", server=server, files_changed=True)
+    ctx, said = _ctx(app)
+    ctx.shadow = SimpleNamespace(changed_paths=lambda _a, _b: ["package.json"])
+    failed: Any = {"notes/one": None}
+    replay = lambda: replays._replay_failing(ctx, {"n": 1}, None, failed, {}, restart=True, why="Why")  # type: ignore[arg-type]  # noqa: E731
+    asks: dict[str, Any] = {
+        "an attempt": lambda: nodes._start_app(ctx, []),
+        "a revert": lambda: nodes._restart_if_dependencies_changed(ctx, "a", "b"),
+        "a replay": lambda: asyncio.run(replay()),
+    }
+    with pytest.raises(AttributeError):
+        asks[asked_by]()
+    assert not [m for m in said if "did not" in m]
+
+    def refused() -> None:
+        raise ValueError("embedded null character")  # what Popen says to a NUL in a value of .env: the project's
+
+    server.wait_for_another_install = refused  # type: ignore[method-assign]
+    asks[asked_by]()
+    assert [m for m in said if "did not restart" in m and "embedded null character" in m]
+
+    def held() -> None:
+        raise subprocess.TimeoutExpired("npm run dev", 5)  # an old process a disk or a driver holds after its kill
+
+    server.wait_for_another_install = held  # type: ignore[method-assign]
+    asks[asked_by]()
+    assert [m for m in said if "did not restart" in m and "timed out" in m]
 
 
 def test_a_start_that_took_all_its_time_is_not_tried_again() -> None:
@@ -914,18 +1092,36 @@ def test_a_start_that_took_all_its_time_is_not_tried_again() -> None:
     assert not [m for m in said if "once more" in m]
 
 
-def test_a_restart_that_did_not_work_is_made_again_whoever_asked_for_it(tmp_path: Path) -> None:
+async def test_a_restart_that_did_not_work_is_made_again_whoever_asked_for_it() -> None:
     """Nothing changed since the last start that worked, and the process is alive: a look at it says that it runs."""
     log: list[str] = []
     slow: Any = _Process(log, "app", fails=1, quick=False)
     app = RunningApp(url="x", kind="dev", server=slow)
     ctx, said = _ctx(app)
-    server_log = tmp_path / "server.log"
-    server_log.write_text("GET /api 500\n", encoding="utf-8")
+    ctx.app_is_new = True
+    failed: Any = {GREETS: None}
+    so_far: dict[str, Any] = {"n": 1, "said": "", "checks": [], "again": []}
 
-    assert nodes._restart_after_server_error(app, server_log, 0, said.append) is False and app.files_changed
+    # A server error had the app restarted before a replay, and it did not come up in its time.
+    assert await replays._replay_failing(ctx, {"n": 1}, None, failed, so_far, restart=True, why="Why") == so_far  # type: ignore[arg-type]
+    assert app.files_changed and not ctx.app_is_new and "nothing was replayed" in said[-1]
     log.clear()
     assert nodes._start_app(ctx, []) is None and log == ["restart app"] and not app.files_changed
+
+
+async def test_a_check_that_could_not_be_checked_is_not_replayed_on_an_app_that_did_not_come_back() -> None:
+    """Every check fails on a dead server: "could not be checked" would become a failure of the change."""
+    limited = CheckResult(criterion_id="complete-decrements", passed=False, rate_limited=["GET /auth/me"], retry_after=30.0)
+    result = run_result({"complete-decrements": limited})
+    assert result.not_checked()
+    before = result.model_dump_json()
+    log: list[str] = []
+    server: Any = _Process(log, "app")
+    ctx, said = _ctx(RunningApp(url="x", kind="dev", server=server, files_changed=True))
+
+    assert await replays._replay_not_checked(ctx, {"n": 1}, result) == ""  # and the 30 s are not waited for
+    assert await replays._replay_only(ctx, 1, {"any/check"}) == {}
+    assert result.model_dump_json() == before and said == [] and log == []
 
 
 @pytest.mark.parametrize("what", ["app", "worker"])

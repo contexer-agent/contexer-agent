@@ -28,6 +28,15 @@
 
 ### Added
 
+- **`contexer bench --suite draft` measures whether drafted checks can be used as they are (#352).**
+  Checks are drafted on an app before a feature exists and replayed, unedited, on the correct app that has
+  it. The suite rates the drafts that are usable and catch every seeded bug, and counts the checks that pass
+  there, that could pass on an app built to their names, and that were already true before. It says for each
+  failing check what the browser saw, lists what the model wrote that became no check, and scores nothing it
+  could not measure. `--live` asks your model, through the code of `contexer contract draft` or, with
+  `--drafter run`, of `contexer run`. Without it recorded drafts are replayed: that tests the scoring, in CI,
+  and measures no drafter.
+  No live result has been measured yet.
 - **A control the goal names in quotes that a person sees under other words is reported.** A goal that asks
   for an 'Unpin' button and a page with `<button aria-label="Unpin">Release</button>`: the checks pass on the
   label, and a caveat now says what the page shows. In a run's summary and pull request, and in
@@ -61,6 +70,61 @@
 
 ### Fixed
 
+- **OpenCode 2 is named before anything is spent (#385).** OpenCode 2 has the command of version 1 and another server
+  API, which Contexer does not speak yet. A run found out at its first coding turn, after its checks were drafted and
+  approved: "opencode serve did not become healthy", a minute later. `run`, `issue build`, `setup` and `doctor` now say
+  the version and what to install, and the install command they give, and the issue workflow, stay on version 1.
+- **A repair is asked for what is wrong now, not for a server that stalled (#353).** Seen live: a check failed an
+  expectation on its first replay; on its second the dev server stalled for 20.9 s, answered 503, and a click timed
+  out. Only the second was kept. The coding agent was sent the timeout and the 503, added a retry of every request to
+  a file the goal has nothing to do with, and learned the real reason one attempt and 13 minutes later. Now:
+  - When both replays of a check fail for different reasons, the result is the one that got further, and the other is
+    said beside it: in the terminal, `report.html`, `--json`, the pull request and the repair prompt. When that other
+    one is a failure in doubt (#346), only that is said: a coding agent told of it would change a right page.
+  - A check of the goal that failed while the app's server answered 5xx or stalled is replayed once on a restarted app
+    before a repair, whatever a model says of it, together with the earlier checks that failed. An app that really
+    answers 500 costs one restart and one replay of that check for the same failure, not one in every attempt.
+  - **A check that passes on such a replay counts only when its data was put back first**, by `[app] reset` or by the
+    check's own `data`; a static site needs neither. Before, a page that crashed while nothing was stored could pass on
+    a row another check had left, and the run succeeded. Without a reset the check stays failed, says "passed when
+    replayed on the data the other checks left", and goes to a repair. This holds for the earlier checks too: a project
+    with a dev server and no `[app] reset` now gets a repair for one that failed and then passes alone.
+  - A check in doubt (#346), which no coding turn is spent on, does not keep one that passes after the restart
+    from being proven: the run ends for a person, and not with a repair of the server.
+  - A check that failed on both of its replays and passed after the restart says "failed twice, then passed after a
+    restart of the app", and no longer "failed once".
+  - What a check shows after such a replay replaces what it showed before: in the attempt's result, its score, what
+    Triage and the Diagnoser read, and the prompt. Before, the prompt held the old evidence and said the check "still
+    fails". The `reason`, `failures` and `passed` that `result.json` holds for a contract follow the verdicts too.
+  - A failure that is replaced is still quoted, with its request and its log, unless it was only a stall. A page that
+    crashes while nothing is stored can fail in another way once a row is there, and the crash is still in the code.
+    A 502, 503 or 504 is a stall only when it came late: at once it is what a `catch` or a proxy answers.
+  - A run that succeeds names a check whose failure went away on data that nobody put back, whether it passed there or
+    failed for another reason: its pass may rest on that data. A check a person corrected or removed is not named.
+  - When the Diagnoser finds no cause in the code, the app is restarted for its replay only if it is older than the
+    attempt. When a check then fails for another reason, Triage and the Diagnoser read that one.
+  - After a restart that failed, nothing is replayed on the app that did not come back.
+  - A check result has three new fields. `server_trouble` lists requests to the app that failed, were never answered or
+    were answered too late for a click, with the seconds; `writes` lists what the check sent and the status; and
+    `other_replay` says how the other replay ended. They fail nothing by themselves and hold no query and no body. A
+    request that hangs while the server answers others is not a server that stalled: it is told apart, in
+    `unanswered`, as normal for a long poll.
+- **A name that is split before a comma is found (#349).** A row that a page writes as "Atorvastatin",
+  "20 mg", "08:00", ", every day" was not found by the name "Atorvastatin 20 mg 08:00, every day": the pieces
+  were read a space apart. Where one element ends inside a line of text, the name may now have a space or not when
+  the character on either side is no letter, digit or dash. Two table cells or blocks are never read together: a
+  row "Balance", "-", "5" is not "Balance -5". A name found in pieces also has to be the whole number the page
+  shows: "Total $1" is no longer found in "Total" and "$1,200", nor "Total $5" in "$5" and "0" in one line. Text that
+  a page writes in several pieces inside one element ("08:00", "–", "20:00") is read as the one text it is. With
+  "Item 10" beside "Item 1" in a list, a step inside "Item 1" was refused, because its name fitted both items;
+  it now runs.
+- **A control that a longer, older name stands for is no longer repaired (#346).** A check that opened a form with
+  a "Save" button, pressed Cancel and expected `button "Save" is hidden` failed beside "Save profile and
+  spending", and the coding agent renamed that button. The check still fails: code cannot tell this from a delete
+  that did nothing, where "Delete" is gone with its dialog and "Delete Milk" stays. But when something called
+  exactly that was seen and is gone, and what holds the name was there before the steps and no step acted on it,
+  the check is doubted (not a maximum of 0 after a step on the one called exactly that: rows a "Clear list" left): no coding turn is spent on it, the run ends for a person, and the evidence names the
+  element and says that it was there before the check's steps.
 - **A restore no longer takes rows out of a local SQLite database.** Snapshots left out `*.db`, `*.sqlite` and
   `*.sqlite3`, but not the `-wal` file SQLite keeps beside one, which holds the newest rows. In a project whose
   `.gitignore` does not name it, `contexer restore` and the revert at the end of a run put the older file back: the
@@ -178,7 +242,7 @@
   its checks. When `package.json` or a lockfile changed, the app is stopped and the install runs beside the
   services, since a `postinstall` may need one (a migration of the database); then the services and the app start
   again. An install that fails at once is made once more with the services stopped too: on Windows a program that
-  runs holds its files. One that failed is made again by the next attempt, whatever its turn changed.
+  runs holds its files. One that failed is made again by the next attempt that changed a file.
   An app that was ready earlier in the run and answers only server errors for 15 seconds after a restart counts as
   running, so the checks say what is wrong with a change that broke its first page. 502, 503 and 504 say that it is
   still starting (Nuxt answers 503 while it builds): it is waited for up to `[app] ready_timeout`, as a first start
@@ -187,9 +251,42 @@
   **One limit:** the app gets the values Contexer read from `.env` when it started. A name added to `.env` during
   a run reaches the app; a changed value of a name that was there already does not, in an app where a set variable
   wins over the file (dotenv, Vite, Next.js). Start the run again after such a change.
+- **`contexer setup --browser` repairs a browser that is there and does not start (#365).** Playwright's install
+  sees the browser's folder and downloads nothing, so the command changed nothing and then gave itself as the
+  advice. It now downloads Chromium again in that case, once. If the browser still does not start, it names the
+  folder and what the browser answered. Missing system libraries on Linux, and a start that ran out of time, lead
+  to no new download. `contexer doctor` tells the cases apart too.
+- **A fresh clone starts at the first try when its services need its packages (#360).** The `[[app.services]]`
+  were started before the app's `node_modules` was installed, so a worker run from there ended the command. When a
+  service does not start and an install is due, the packages are now installed beside the services that did start,
+  in whatever order they are written, and then that service and the app start. The services still come first: an
+  install script may need one, such as a `postinstall` that migrates the database. An install that ends with an
+  error while a service was missing is made once more when all of them run.
+- **An install that fails no longer ends the command when the app runs without it.** The status line says why it
+  failed, and the app is started. Before, the first start failed and the second one worked, because `node_modules`
+  was there by then. When the app or a service does not start either, the error is the install's, with its log.
+  It names the package manager's code (`E401`) and never a line of the output.
+  Whoever reads only the result is told too: a caveat of the decision (terminal, `result.json`, `report.html`, job
+  summary; the commit status names it too) and of a run's reason, a sentence in what `contexer_verify` and the stop
+  hook say, also on a pass, a warning of `contexer doctor --start`, and a line above a draft that is to be approved.
+  `contexer bench` still stops there.
+- **An install that did not finish is made again at the next start (#360).** That is one ended by Ctrl+C, its time
+  limit, a kill or a power cut, and one that failed half way, also over packages that were there. Before, the
+  half-filled `node_modules` was taken for a complete one. It is made again until one works, or until you install by
+  hand (with Bun, once more after that). An empty `node_modules` counts as missing. A second Contexer in the same
+  project waits for an install that runs, and not for one that ended badly while its own Contexer lives on
+  (`contexer mcp`, a long run). Ctrl+C ends a running install. One that hangs is ended after 15 minutes, at each
+  start that makes it.
+- **Nothing is installed through a `node_modules` that is a link to another folder.** `npm ci` would empty that folder,
+  which may be another checkout's. Contexer says so instead, at a first start and after a change of the dependencies.
+- **An app that first starts after a coding turn has the packages of that turn installed,** and a resumed run makes
+  an install that was still due. A project whose install makes no `node_modules` has it once in a run, not at each
+  start.
 - **No attempt is judged on an app that a failed restart left without an answer.** When a restart before a replay
   timed out, its server was still running, so the next attempt took it for the app if its turn changed no file, and
   every check failed on it. The app is now started again first.
+- **A fault in Contexer while the app starts again ends the run as one.** It was taken for an app that did not
+  start, and the coding agent was asked to repair it.
 - **A port that is taken ends the run instead of buying repair turns.** When the port the app or a service needs is
   taken, the error asks you to stop what is running on it. The coding agent was sent the same words, once for each
   turn left, and then the change was put back. No change of the code frees a port, so the run now ends as "needs
@@ -202,7 +299,7 @@
   changed is not taken for a fix, since the running app writes it by itself: the check is named flaky as before, and
   the reason now names the database, so that you can tell a migration from chance.
 - **Ctrl+C while a run waits for the app or a service to start ends that wait.** Before, the run stopped only when
-  the wait was over, which can take all of `ready_timeout`. An install that is running is still waited for. A
+  the wait was over, which can take all of `ready_timeout`. An install that is running is ended too. A
   further press says that the run is still stopping, and no longer that it is putting the project back already.
 - **A draft names the page the browser ended on (#342).** Checks for `/dashboard/profile` were made from the
   `/onboarding` form the app sent the test account to, under "Drafted from: /dashboard/profile". Both pages are now
@@ -243,6 +340,8 @@
   that adds a secret read the same shapes; they missed the new form, and `ghr_`.
 - **Every repair is told to keep what the goal asks for**, not only one with a check in doubt: also the repair a
   review asks for and a job restated after a correction. The Diagnoser may not suggest otherwise (#323).
+- `contexer bench --suite tester` closes every browser it opens. It started two for each variant and closed one, so
+  a run of 50 variants could use up the memory of the machine. `contexer test` was not affected.
 
 ## 0.11.0 — 2026-12-22
 
