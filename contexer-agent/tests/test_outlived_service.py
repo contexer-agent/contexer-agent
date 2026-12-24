@@ -29,7 +29,7 @@ from contexer.appserver.detect import free_port
 from contexer.appserver.devserver import DevServer, DevServerError, port_in_use
 from contexer.controller import RunSettings
 from contexer.graph import GraphController
-from tests.fakes import AgentScript, submit
+from contexer.verification.checks import CheckResult
 from tests.test_stale_server import NEW, _HttpRunner, _no_page, _project, _run  # noqa: F401  (a fixture and helpers)
 
 pytestmark = pytest.mark.anyio
@@ -266,16 +266,23 @@ async def test_an_app_that_outlives_its_command_ends_the_run_after_one_turn_with
 
 
 async def test_a_port_found_taken_when_the_app_is_restarted_for_a_replay_costs_no_further_turn(tmp_path: Path, docker: _Docker) -> None:
+    """The app is new for this attempt, and started again all the same: its server answered 500 to the failing check (#353)."""
+
+    class ServerFails(_HttpRunner):
+        asked: list[str] = []
+
+        def _ask(self, url: str, cid: str) -> CheckResult:
+            result = super()._ask(url, cid)
+            return result if result.passed else result.model_copy(update={"server_trouble": [f"GET /{cid} 500"]})
+
     project, (new, _earlier) = _in_a_container(tmp_path, docker)
-    not_in_code = submit(evidence=[], found="not_in_code", cause="Nothing in the code.", files=[], instruction="")
     agent = ScriptedAgent([{"greets.txt": "wrong"}, {"greets.txt": "new"}])
     said: list[str] = []
     outcome = await GraphController(
         project,
         agent,
         RunSettings(max_repair_rounds=2, review=False),
-        runner=type("_Runner", (_HttpRunner,), {"asked": []})(),
-        model=AgentScript(diagnoser=[not_in_code]),
+        runner=ServerFails(),
         on_event=lambda _kind, message: said.append(message),
     ).run(new, [])  # with nothing to replay before the first turn, the app starts after it
 
