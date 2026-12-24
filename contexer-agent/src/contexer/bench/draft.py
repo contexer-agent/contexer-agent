@@ -9,7 +9,7 @@ A case is one file, ``bench/draft/<case>.toml``: a fixture app, its goal as a pe
 (``file``, ``find``, ``put``; with no ``find`` the whole file is written) that are laid on the app in this order::
 
     [[before]]       the app before the feature
-    [[drafted_on]]   on that, for the drafting alone: what the person's project was like while drafting
+    [[drafted_on]]   on that, what the person's project was like while drafting, when it was not like the case's own
     [[after]]        on `before`, the correct app with the feature
     [bugs.<id>]      on `after`, one seeded bug
     [drafts.<name>]  a recorded reply of a drafting model, and how each check must score; ``good`` is the reference
@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import time
 import tomllib
 from collections import Counter
@@ -52,6 +53,7 @@ from contexer.bench.draft_score import (
     score_checks,
 )
 from contexer.bench.runner import FixtureApp, Variant, Workspace, _summarise
+from contexer.config.project import load_project_config
 from contexer.contract import Contract, ContractStore
 from contexer.contract.models import utc_now
 from contexer.contract.store import CONTEXER_DIR
@@ -264,6 +266,7 @@ class _Drafted:
     contract: Contract | None
     why: str = ""
     written: Sequence[Any] = ()  # the checks as the model wrote them
+    shown: str = ""  # the outline of the app the model was given
     # The command's own replay of the draft on the app it was drafted on, when it made one: criterion id -> result.
     tried: dict[str, CheckResult] = field(default_factory=dict)
 
@@ -282,7 +285,8 @@ async def _contract_draft(work: Path, goal: str, model: LLMProvider, run: DraftR
     if drafted.contract.source == "rules" and not counted.replies:
         raise _NotScored(f"the model did not answer: {analyzer.last_error}")
     run.model, run.redraft, run.pages = analyzer.drafted_by or counted.model, analyzer.redraft_line, list(drafted.grounding.pages)
-    return _Drafted(drafted.contract, written=counted.written(drafted.contract), tried=_check_results(drafted.preview))
+    written = counted.written(drafted.contract)
+    return _Drafted(drafted.contract, written=written, shown=drafted.grounding.ui_snapshot, tried=_check_results(drafted.preview))
 
 
 class _NeverBuilds(CodingAgentAdapter):
@@ -292,6 +296,9 @@ class _NeverBuilds(CodingAgentAdapter):
 
     async def run_turn(self, workdir: Path, prompt: str, **_: Any) -> AgentTurn:  # type: ignore[override]
         raise RuntimeError("the draft suite approves no checks, so no coding turn should start")
+
+
+_PAGE = re.compile(r'<untrusted source="page">\n(.*?)\n</untrusted>', re.DOTALL)  # crew/untrusted.py, in the Intent agent's task
 
 
 async def _run_draft(work: Path, goal: str, model: Any, models: Mapping[str, Any], run: DraftRun) -> _Drafted:
@@ -326,7 +333,8 @@ async def _run_draft(work: Path, goal: str, model: Any, models: Mapping[str, Any
         raise _NotScored(f"the app before the feature did not start: {request['no_app']}")
     run.pages = [str(page) for page in request.get("drafted_from") or ()]
     submitted = [call["args"]["checks"] for line in said for call in line.get("tool_calls") or () if (call.get("args") or {}).get("checks")]
-    return _Drafted(contract, written=submitted[-1] if submitted else ())
+    task = next((str(line.get("input") or "") for line in said if line.get("event") == "start"), "")
+    return _Drafted(contract, written=submitted[-1] if submitted else (), shown="\n".join(_PAGE.findall(task)))
 
 
 # -- replaying ---------------------------------------------------------------------------------------------
@@ -441,6 +449,8 @@ async def _one(
             drafted = await _run_draft(work, case.goal, model, models, run)
         else:
             drafted = await _contract_draft(work, case.goal, model if draft is None else RecordedModel(draft.reply), run)
+        if run.pages and load_project_config(work).auth is not None and not run.pages[0].endswith("(after sign-in)"):
+            raise _NotScored(f"the sign-in failed while drafting, so the drafter was shown {run.pages[0]} signed out")
         await _score(case, drafted, workspace, run)
     except Exception as exc:  # noqa: BLE001 - nothing was measured: said, and never counted as a bad draft
         run.error, run.usable, run.checks, run.bugs = _said(exc), False, [], []
@@ -455,6 +465,11 @@ def _said(exc: Exception) -> str:
 
 
 async def _score(case: DraftCase, drafted: _Drafted, workspace: Workspace, run: DraftRun) -> None:
+    """Replay a draft on the case's own project and, when that does not make it usable, on the project it was drafted on.
+
+    A draft made where no sign-in is set up may sign in by itself, which is right there and fails where the
+    replay is signed in already. The scores are those of the project where more of its checks pass.
+    """
     if drafted.contract is None:
         run.why_not = f"the command ended with no checks: {drafted.why}"
         return
@@ -463,22 +478,30 @@ async def _score(case: DraftCase, drafted: _Drafted, workspace: Workspace, run: 
     contract = own_ids(drafted.contract)
     run.source, run.contract = contract.source, drafted.contract.to_file_dict()
     run.left_out = left_out(drafted.written, drafted.contract)
-    before = drafted.tried
     # The command shows its own trial to the model: one that could not run spoils the draft, not only the score.
-    spoiled = next((why for result in before.values() if (why := could_not_run(result))), "")
+    spoiled = next((why for result in drafted.tried.values() if (why := could_not_run(result))), "")
     if spoiled:
         raise _NotScored(f"the command could not try its own draft: {spoiled}")
-    if case.drafted_on or {c.id for c in contract.criteria if c.check is not None} - before.keys():
-        before = (await _replay_all(case.lay(workspace), contract, "the app before the feature")).results
-    after = await _replay_all(case.lay(workspace, *case.after), contract, "the correct app")
-    run.checks = score_checks(contract, before, after.results)
-    run.why_not = not_usable(contract, run.checks)
-    run.usable = not run.why_not
+    ids = {c.id for c in contract.criteria if c.check is not None}
+    best = (False, -1)
+    project: tuple[Edit, ...] = ()
+    for laid in dict.fromkeys(((), case.drafted_on)):
+        before = drafted.tried
+        if laid != case.drafted_on or ids - before.keys():  # the command's trial was not of this project, or not of every check
+            before = (await _replay_all(case.lay(workspace, *laid), contract, "the app before the feature")).results
+        after = await _replay_all(case.lay(workspace, *laid, *case.after), contract, "the correct app")
+        checks = score_checks(contract, before, after.results, drafted.shown)
+        why = not_usable(contract, checks)
+        if (rank := (not why, sum(1 for check in checks if check.after))) > best:
+            best, project, run.checks, run.why_not = rank, laid, checks, why
+        if not why:
+            break
+    run.usable, run.scored_on = not run.why_not, "Scored on the project as it was while drafting." if project else ""
     if not run.usable:
         return  # nobody could build this app against it, so what it would catch is not asked
     for name, bug in case.bugs.items():
         try:
-            seen = await _replay_all(case.lay(workspace, *case.after, bug), contract, "the app with the bug")
+            seen = await _replay_all(case.lay(workspace, *project, *case.after, bug), contract, "the app with the bug")
         except Exception as exc:  # noqa: BLE001 - this bug was not measured; what the draft scored stands
             run.bugs.append(BugRun(bug=name, verdict="not measured", why=_said(exc)))
             continue

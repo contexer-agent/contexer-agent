@@ -3902,10 +3902,10 @@ app with the feature) and one per seeded bug. The checks are drafted on `before`
 replayed unedited on both; a **usable** draft (every check passes on `after` and at
 least one failed before) is replayed on each bug. The drafting is the command's own:
 `draft_on_the_app` (`cli/gate_cli.py`), which `contract draft` calls too, or
-`GraphController.run_goal` up to the approval question, answered no. A target that is
-nowhere on the page and not in the goal is a new name, which a coding agent is told,
-so two numbers are given: checks that pass on this app, and that could pass on an app
-built to them. Drafts are rated; checks are only counted, because those of one draft
+`GraphController.run_goal` up to the approval question, answered no. A control or test
+id that is not on the page and not named in the goal is a new name, which a coding
+agent is told, so two numbers are given: what passes on this app, and at most what
+could pass on an app built to the checks. Drafts are rated; checks are only counted, because those of one draft
 depend on each other. What could not run is not scored. Without `--live` the replies
 are read from the case, which says how each must score: that tests the scoring, runs
 in CI and measures no drafter. Results of `--live`: `bench/draft-results/`.

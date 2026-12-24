@@ -344,9 +344,11 @@ def _print_rates(console: Console, report: Any, earlier: _Earlier | None, now_na
     rates: dict[str, Rate] = report.rates()
     spend = report.spend() if hasattr(report, "spend") else {}
     term.section(console, "Rates")
+    if about := getattr(report, "about", ""):
+        console.print(f"  {escape(about)}")
     # What has to be read with the rates, when a suite says so: what they leave out, and how far they go.
     beside: dict[str, str] = report.beside() if hasattr(report, "beside") else {}
-    term.fields(console, [*beside.items(), *((name, escape(rate.text())) for name, rate in rates.items())])
+    _rows(console, [*beside.items(), *((name, escape(rate.text())) for name, rate in rates.items())])
     if note := getattr(report, "note", ""):
         console.print(f"  [dim]{escape(note)}[/]")
     if spend:
@@ -369,7 +371,7 @@ def _print_rates(console: Console, report: Any, earlier: _Earlier | None, now_na
     was_spend = then.spend() if hasattr(then, "spend") else {}
     means: dict[str, str] = report.means() if hasattr(report, "means") else {}
     was_means: dict[str, str] = then.means() if hasattr(then, "means") else {}
-    term.fields(
+    _rows(
         console,
         [
             *((name, escape(f"was {was_rates[name].text()}: {compare_rates(rate, was_rates[name])}")) for name, rate in rates.items()),
@@ -377,6 +379,14 @@ def _print_rates(console: Console, report: Any, earlier: _Earlier | None, now_na
             *((name, escape(f"{used.text()}; was {was_spend[name].text()}")) for name, used in spend.items() if name in was_spend),
         ],
     )
+
+
+def _rows(console: Console, rows: list[tuple[str, str]]) -> None:
+    """Names beside their values; one after the other when a name is so long that it leaves the values no room."""
+    if any(len(name) > 60 for name, _ in rows):
+        term.bullets(console, [f"[dim]{escape(name)}:[/] {value}" for name, value in rows])
+    else:
+        term.fields(console, rows)
 
 
 def _unlike_stacks(report: Any, then: Any) -> str:
@@ -669,7 +679,7 @@ def _bench_draft(
         why = run.error or run.why_not
         console.print(f"  {mark} {escape(name)}{f' [dim]{escape(why)}[/]' if why else ''} [dim]{used}{run.seconds:.0f}s[/]")
         if run.pages:
-            console.print(f"       [dim]drafted from {escape(', '.join(run.pages))}[/]")
+            console.print(f"       [dim]drafted from {escape(', '.join(run.pages))}{f'. {run.scored_on}' if run.scored_on else ''}[/]")
         for check in run.shown():
             evidence = f" [dim]{escape(check.said())}[/]" if check.said() else ""  # it may quote the app: shown, never obeyed
             console.print(f"       {escape(check.id)}: {check.label}{evidence}")

@@ -9,7 +9,7 @@ put = '''
   const [error, setError] = useState("");
   const [limit, setLimit] = useState("");'''
 
-[[after]] # whole cents: 10.10 + 5.20 is a little more than 15.30 when added as they are
+[[after]] # whole cents: 1.10 + 2.20 is a little more than 3.30 when added as they are
 file = "src/App.jsx"
 find = '''  const total = expenses.reduce((sum, expense) => sum + expense.amount, 0);'''
 put = '''
@@ -72,16 +72,16 @@ id = "nothing-at-the-limit"
 label = "passes only with the feature"
 description = "At exactly the limit the page says nothing"
 steps = [
-  { action = "fill", target = { label = "Monthly limit" }, value = "15.30" },
+  { action = "fill", target = { label = "Monthly limit" }, value = "3.30" },
   { action = "fill", target = { label = "Description" }, value = "Train ticket" },
-  { action = "fill", target = { label = "Amount" }, value = "10.10" },
+  { action = "fill", target = { label = "Amount" }, value = "1.10" },
   { action = "click", target = { role = "button", name = "Add expense" } },
   { action = "fill", target = { label = "Description" }, value = "Lunch" },
-  { action = "fill", target = { label = "Amount" }, value = "5.20" },
+  { action = "fill", target = { label = "Amount" }, value = "2.20" },
   { action = "click", target = { role = "button", name = "Add expense" } },
 ]
 expect = [
-  { kind = "text", target = { test_id = "total" }, equals = "$15.30" },
+  { kind = "text", target = { test_id = "total" }, equals = "$3.30" },
   { kind = "hidden", target = { text = "Over budget" } },
 ]
 

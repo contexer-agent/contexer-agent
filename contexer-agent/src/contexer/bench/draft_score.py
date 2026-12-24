@@ -7,11 +7,13 @@ A check that passes on the correct app is ``passes only with the feature``, or `
 proves nothing about the feature, and is not always a mistake ("the other tasks stay" guards it). A check that
 fails there is put down to the first thing that failed:
 
-* ``a new name this app does not have``: nothing is called what the check says, the goal does not quote that
-  name and the page shows it nowhere else. The coding agent is told the names of the checks, so an app built to
-  them could have it. **Code cannot tell a new control from a row the app has already** when nothing on the page
-  has the words, so "could pass on an app built to these checks" is the most it can be, never a proof.
-* ``no element``: the goal quotes that name, or the page has it on another kind of element.
+* ``a new name this app does not have``: a test id, or a control (a button, a field, an option) with a name that is
+  in no quoted name of the goal, on no element close to it, and not on the page the drafter was shown. The coding
+  agent is told the names of the checks, so an app built to them could have it. Code reads names, not meaning: a
+  field the goal calls "Monthly limit" and the check "Limit per month" counts as new too, and a check that fails
+  on a new name was not tried any further. So "could pass on an app built to these checks" is the most it can be.
+* ``no element``: any other thing that is not there: a row, a list or a heading, which the app has already or the
+  goal describes, something the check gives no name, a CSS selector, a control under a name that exists.
 * ``text not found``: an expected text is not there. Another wording and a wrong value look the same.
 * ``several elements``, and ``expectation not met`` for everything else the check asks and does not get.
 
@@ -61,9 +63,9 @@ DOUBLE_ID = "its id is used twice"
 DROPPED = "not on the contract: it repeats another check or was left out"
 
 # The rates of drafts, as the command prints them and `--compare` matches them.
-CATCHES_ALL = "drafts that are usable and catch every seeded bug"
-USABLE = "drafts usable as they are"
-COULD_BE_USED = "drafts that could be used on an app built to them"
+CATCHES_ALL = "drafts that pass on the suite's own app and catch every seeded bug (lower limit)"
+USABLE = "drafts usable on the suite's own app (lower limit)"
+COULD_BE_USED = "at most: drafts that could be used on an app built to them"
 AS_RECORDED = "recorded drafts scored as their file says"
 
 LIMIT = (
@@ -76,6 +78,10 @@ _NOTHING_THERE = "<no matching element>"
 _MATCHED_SEVERAL = re.compile(r" matched \d+ elements\b")
 _COUNT = re.compile(r"(\d+) matching")
 _STEP = re.compile(r"step (\d+) ")
+# The roles a person acts on. A name for one of these can be new; a row or a section is the app's own.
+_CONTROLS = frozenset(
+    "button checkbox combobox link listbox menuitem menuitemcheckbox menuitemradio option radio searchbox slider spinbutton switch tab textbox".split()
+)
 _NEVER_RAN = ("browser launch", "navigation to", "check execution", "the [app")
 _WHY_CHARS = 300
 
@@ -93,10 +99,11 @@ def could_not_run(result: CheckResult) -> str:
     return _line(step) if step.startswith(_NEVER_RAN) else ""
 
 
-def why_not(check: Check, after: CheckResult, before: CheckResult, goal: str) -> tuple[Label, str]:
+def why_not(check: Check, after: CheckResult, before: CheckResult, goal: str, shown: str = "") -> tuple[Label, str]:
     """What a check that failed on the correct app is put down to, and the replay's own words for it.
 
     The first thing that failed is the reason: what comes after was judged on a page the check had already lost.
+    ``shown`` is the outline of the page the drafter was given.
     """
     step = after.failed_step or ""
     if step:
@@ -105,7 +112,7 @@ def why_not(check: Check, after: CheckResult, before: CheckResult, goal: str) ->
         numbered = _STEP.match(step)
         target = check.steps[int(numbered.group(1)) - 1].target if numbered else None
         if after.missing_target and target is not None:
-            return _missing(target, after, before, goal), _line(after.near or f"{after.missing_target} is not on the page: {step}")
+            return _missing(target, after, before, goal, shown), _line(after.near or f"{after.missing_target} is not on the page: {step}")
         return NOT_MET, _line(step)
     for outcome in after.outcomes:
         if outcome.passed:
@@ -118,7 +125,7 @@ def why_not(check: Check, after: CheckResult, before: CheckResult, goal: str) ->
         if expected is not None and (outcome.actual.startswith(_NOTHING_THERE) or (found == 0 and (expected.min or 0) > 0)):
             target = expected.within if outcome.actual.endswith("to count in") else expected.target
             if target is not None:
-                return _missing(target, after, before, goal, expected=True), _line(f"{said} {after.near}")
+                return _missing(target, after, before, goal, shown, expected=True), _line(f"{said} {after.near}")
         if _MATCHED_SEVERAL.search(outcome.actual) or (found is not None and found > 1 and expected is not None and expected.max == 1):
             return SEVERAL, _line(said)
         if after.ambiguous:  # a step took the first of several, so what was looked at after it was a guess
@@ -127,15 +134,19 @@ def why_not(check: Check, after: CheckResult, before: CheckResult, goal: str) ->
     return NOT_MET, "the replay recorded no reason"
 
 
-def _missing(target: Locator, after: CheckResult, before: CheckResult, goal: str, *, expected: bool = False) -> Label:
+def _missing(target: Locator, after: CheckResult, before: CheckResult, goal: str, shown: str, *, expected: bool = False) -> Label:
     if target.within is not None and after.missing_target == target.within.describe():
         target = target.within  # what it is in was not found, so the target itself was never looked for
     elif expected and target.text is not None:
         return NO_TEXT
-    name = _folded(target.name or target.text or target.label or target.placeholder or target.test_id or "")
-    quoted = name in [_folded(said) for said in re.findall(r'"([^"]+)"', goal)]
-    elsewhere = len(name) >= 3 and name in _folded(after.near.partition("; closest")[2])
-    return NO_ELEMENT if before.passed or quoted or elsewhere else NEW_NAME
+    if target.test_id:
+        return NO_ELEMENT if before.passed else NEW_NAME  # nobody reads a test id off a page, so nothing else can be it
+    name = _folded(target.name or target.text or target.label or target.placeholder or "")
+    if not name or target.role not in (None, *_CONTROLS):
+        return NO_ELEMENT
+    quoted = any(name in _folded(said) for said in re.findall(r'"([^"]+)"', goal))
+    there = f'"{name}"' in _folded(f'{after.near.partition("; closest")[2]} {shown}')  # the whole name: "Add" is not "Add expense"
+    return NO_ELEMENT if before.passed or quoted or there else NEW_NAME
 
 
 def _folded(text: str) -> str:
@@ -219,7 +230,7 @@ def left_out(written: Sequence[Any], contract: Contract) -> list[LeftOut]:
     return out
 
 
-def score_checks(contract: Contract, before: dict[str, CheckResult], after: dict[str, CheckResult]) -> list[CheckScore]:
+def score_checks(contract: Contract, before: dict[str, CheckResult], after: dict[str, CheckResult], shown: str = "") -> list[CheckScore]:
     """A label for every criterion of ``contract`` from its two replays, each by criterion id."""
     scored: list[CheckScore] = []
     for criterion in contract.criteria:
@@ -232,7 +243,7 @@ def score_checks(contract: Contract, before: dict[str, CheckResult], after: dict
         if row.after:
             row.label = ALREADY_TRUE if row.before else ONLY_WITH_THE_FEATURE
         else:
-            row.label, row.why = why_not(criterion.check, now, was, contract.goal)
+            row.label, row.why = why_not(criterion.check, now, was, contract.goal, shown)
     return scored
 
 
@@ -273,6 +284,8 @@ class DraftRun(BaseModel):
     model: str = ""
     # The pages the drafter was shown, as the command says them ("/login.html", "/ (after sign-in)").
     pages: list[str] = Field(default_factory=list)
+    # What project the scores are of, when it is not the case's own: see `draft.py: _score`.
+    scored_on: str = ""
     usable: bool = False
     why_not: str = ""
     checks: list[CheckScore] = Field(default_factory=list)
@@ -329,6 +342,11 @@ class DraftBenchReport(BaseModel):
         if sizes and not self.recorded:
             said["checks per draft"] = f"{sum(sizes) / len(sizes):.1f} on average ({', '.join(map(str, sizes))})"
         return said
+
+    @property
+    def about(self) -> str:
+        """What the rates are of, said above them."""
+        return "" if self.recorded else f"{len(self.cases)} made-up case{'s' if len(self.cases) != 1 else ''} by one author: no sample of real apps or goals."
 
     @property
     def note(self) -> str:
@@ -408,6 +426,8 @@ def results_markdown(report: DraftBenchReport) -> str:
         f"`contexer bench --suite draft --live --drafter {report.drafter}{repeats}`, {report.duration_seconds:.0f} s. Written by the "
         "command; do not edit. What the numbers mean and how they mislead: [README.md](../README.md#the-draft-suite).",
         "",
+        report.about,
+        "",
         "| Drafts | Count, with its 95% interval |",
         "| --- | --- |",
         *(f"| {name} | {said} |" for name, said in report.beside().items()),
@@ -424,7 +444,7 @@ def results_markdown(report: DraftBenchReport) -> str:
     for run in report.runs:
         worth = "not scored" if run.error else "usable" if run.usable else "not usable"
         lines += ["", f"## {run.case}{f' #{run.repeat + 1}' if report.repeats > 1 else ''}: {worth}", ""]
-        lines.append(f"Drafted from {_cell(', '.join(run.pages)) or 'no page'}. {_cell(run.error or run.why_not)}".rstrip())
+        lines.append(" ".join(filter(None, [f"Drafted from {_cell(', '.join(run.pages)) or 'no page'}.", run.scored_on, _cell(run.error or run.why_not)])))
         lines += ["", *(f"- `{c.id}`, {c.label}{': ' if c.said() else ''}{_cell(c.said())}" for c in run.shown())]
         lines += [f"- {_cell(item.id)}, {item.why}: {_cell(item.description)}" for item in run.left_out]
         lines += [f"- seeded bug `{bug.bug}`: {bug.verdict}{f', by {_cell(chr(32).join(bug.by))}' if bug.by else ''}" for bug in run.bugs]

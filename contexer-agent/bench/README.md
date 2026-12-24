@@ -324,7 +324,7 @@ make the app before the feature, the correct app with it, and each seeded bug.
 | Case | What it is like |
 | --- | --- |
 | `todo-two-lists` | Each item is already in two lists before the feature, so a check that names the item matches two |
-| `members-signed-out` | The draft is made from the sign-in page; the dashboard behind it has two items, so an item with no name matches two |
+| `members-signed-out` | The draft is made from the sign-in page, because no sign-in is set up yet; the dashboard behind it has two items, so an item with no name matches two |
 | `members-team` | A long page behind a sign-in. The goal's section comes after what a drafter is given of the page, its rows are plain `<div>`s, and the goal names nobody |
 | `budget-limit` | A value that depends on two others, in an app that runs a dev server |
 | `shop-sort` | A new control that has to work together with the ones that are there |
@@ -338,13 +338,18 @@ run` with models for its own agents, up to the question whether to approve the
 checks, which the suite answers with no. `contexer run` with no such model
 drafts by a copy of `contract draft`'s steps; no number is for that copy.
 
+The apps with a sign-in are replayed signed in. A draft of `members-signed-out`
+may sign in by itself instead, which is right for a project where no sign-in is
+set up. When it is not usable signed in, it is replayed on that project too, and
+scored on the one where more of its checks pass; the result says which.
+
 **What a check that fails on the correct app is put down to**, from what the
 browser recorded:
 
 | Label | What it means |
 | --- | --- |
-| `a new name this app does not have` | Nothing has that name, the goal does not quote it, and the page does not show it on another kind of element. A coding agent is told the names of the checks, so an app built to them could have it |
-| `no element` | The goal quotes that name, or the page has it on something else, such as a plain `<div>` the check calls a list item |
+| `a new name this app does not have` | A test id, or a control (a button, a field, an option) whose name is in no quoted name of the goal, on no element close to it and not on the page the drafter was shown. A coding agent is told the names of the checks, so an app built to them could have it |
+| `no element` | Any other thing that is not there: a row, a list or a heading the app does not have like that, something given no name, a CSS selector, a control under a name that exists |
 | `text not found` | An expected text is not there. Another wording and a wrong value look the same |
 | `several elements` | The check names one thing and the page has more |
 | `expectation not met` | Anything else the check asks and does not get |
@@ -358,22 +363,25 @@ too, so with `--repeats` the intervals of drafts are too narrow as well.
 | --- | --- |
 | Drafts not scored | It comes first: what was not measured is in no other number |
 | Checks per draft | One narrow check is a usable draft. Read the next rows beside it |
-| Drafts that are usable and catch every seeded bug | The headline. *Usable*: every check passes on the correct app and at least one failed before the feature |
-| Drafts usable as they are | It says nothing about what a draft leaves out |
-| Drafts that could be used on an app built to them | An upper limit: see below |
-| Checks that pass on this app, and that could pass on an app built to them | The second adds the new names. **Code cannot tell a new control from a row the app already has** when the page shows none of its words, and what comes after the missing name was never tried |
+| Drafts that pass on the suite's own app and catch every seeded bug | The headline, and a lower limit: another app that does what the goal says can have other names. *Usable* is: every check passes on that app and at least one failed before the feature |
+| Drafts usable on the suite's own app | The same without the bugs. It says nothing about what a draft leaves out |
+| At most: drafts that could be used on an app built to them | An upper limit, as the next row says |
+| Checks that pass on this app, and that could pass on an app built to them | The second adds the new names. Code reads names, not meaning: a field the goal calls "Monthly limit" and the check "Limit per month" counts as new. What comes after the missing name was never tried |
 | Checks already true before | They prove nothing about the feature, but not each is a mistake: "the others stay" is one |
 | Written, and no check of its own | Refused by the check language, set aside because it observes nothing, or a second check with the same id (scored, but `contexer` keeps one result per id) |
 
 The check for page errors that code adds is in no count. A draft is **not
 scored** when an app, a browser or a page did not come up on either app, the
 app limited the replay, the model did not answer, or the case's own reference
-draft fails (`--live` tries that before any model call). A bug whose app did
+draft fails (`--live` tries that before any model call). Nor is one that was
+made signed out because the sign-in of the case failed. A bug whose app did
 not start is *not measured*, and the draft keeps its score.
 
 What this does not measure. One person wrote the cases, the goals and the bugs,
 and the goals quote the names of new controls, which most people's goals do
-not: expect real goals to do worse. Five cases give wide intervals.
+not: expect real goals to do worse. Five cases give wide intervals. And 5 of 5
+is close to out of reach: in `members-team` a drafter sees no row of the
+section the goal is about, so it can only guess what the rows are.
 
 **Results.** A `--live` run of every case in which everything was measured
 writes `draft-results/<date>-<time>-<drafter>-<model>.md`, never over another

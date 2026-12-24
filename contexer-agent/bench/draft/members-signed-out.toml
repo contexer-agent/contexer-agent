@@ -4,7 +4,7 @@ app = "members"
 shape = "drafted from the sign-in page; the dashboard has two items from the start"
 goal = '''On the dashboard, every project gets a "Rename" button. It opens a field "New name" and a "Save" button. Saving shows the new name in the list. Saving an empty name changes nothing.'''
 
-[[drafted_on]] # laid on `before` for the drafting alone: nobody has set up the sign-in yet
+[[drafted_on]] # nobody has set up the sign-in yet. A draft may then sign in by itself, and is right to
 file = "contexer.toml"
 put = "# Nobody has told Contexer how to sign in here yet.\n"
 
@@ -93,6 +93,41 @@ id = "empty-name-changes-nothing"
 label = "passes only with the feature"
 description = "Saving an empty name keeps the old one"
 steps = [
+  { action = "click", target = { role = "button", name = "Rename", within = { role = "listitem", name = "Autumn catalogue" } } },
+  { action = "click", target = { role = "button", name = "Save" } },
+]
+expect = [{ kind = "visible", target = { role = "listitem", name = "Autumn catalogue" } }]
+
+[drafts.signs-in-itself]
+what = "Right for a project where no sign-in is set up, so it is scored on that one."
+usable = true
+caught = ["renames-the-last", "saves-an-empty-name"]
+
+[[drafts.signs-in-itself.checks]]
+id = "signs-in-and-renames"
+label = "passes only with the feature"
+description = "After signing in, saving a new name shows it in the list and leaves the other project"
+steps = [
+  { action = "fill", target = { label = "Email" }, value = "demo@example.com" },
+  { action = "fill", target = { label = "Password" }, value = "correct-horse" },
+  { action = "click", target = { role = "button", name = "Sign in" } },
+  { action = "click", target = { role = "button", name = "Rename", within = { role = "listitem", name = "Autumn catalogue" } } },
+  { action = "fill", target = { label = "New name" }, value = "Spring catalogue" },
+  { action = "click", target = { role = "button", name = "Save" } },
+]
+expect = [
+  { kind = "visible", target = { role = "listitem", name = "Spring catalogue" } },
+  { kind = "visible", target = { role = "listitem", name = "Website refresh" } },
+]
+
+[[drafts.signs-in-itself.checks]]
+id = "signs-in-and-saves-nothing"
+label = "passes only with the feature"
+description = "After signing in, saving an empty name keeps the old one"
+steps = [
+  { action = "fill", target = { label = "Email" }, value = "demo@example.com" },
+  { action = "fill", target = { label = "Password" }, value = "correct-horse" },
+  { action = "click", target = { role = "button", name = "Sign in" } },
   { action = "click", target = { role = "button", name = "Rename", within = { role = "listitem", name = "Autumn catalogue" } } },
   { action = "click", target = { role = "button", name = "Save" } },
 ]
