@@ -66,6 +66,9 @@
   used to go on in the same session. Every later prompt says not to run that command again in the same way.
   Seen live: a `find /` given 60 s ran for 700. The coding agent is now told not to search the disk outside the
   project (#324).
+- **The review looks for a secret in the whole change, whatever its size.** Its scan read the first 200,000
+  characters of the diff, so a secret after those got no note and no repair turn; the push was still refused. What a
+  model reads of the diff is masked and cut as before. A very long line (a bundle) no longer holds the scan up for minutes.
 - **Text shaped like a GitHub token is masked**, as text shaped like a model provider's key was: one in a file or
   on a page is not the one Contexer runs with, and was shown.
 - **Every repair is told to keep what the goal asks for**, not only one with a check in doubt: also the repair a

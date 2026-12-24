@@ -2112,7 +2112,8 @@ changed nothing (`go_on_after`), while a repair round is left.
   are known), then `read-tree -u --reset`: created files are removed, ignored
   files are left alone.
 - `changed_paths` (`diff --name-only --no-renames`), `diff` (stat and patch,
-  cut at 200,000 characters), `resolve(ref)`.
+  masked and cut at 200,000 characters; `max_chars=None` is all of it, unmasked,
+  for code to read), `resolve(ref)`.
 - `unsafe_work_tree` refuses a drive root or the home folder.
 - Every git call passes `-c core.hooksPath=<null device>`, `core.fsmonitor=false`,
   `commit.gpgSign=false`, and diffs use `--no-ext-diff --no-textconv`: the folder is
@@ -3134,7 +3135,10 @@ flowchart LR
   steps, the page's errors or the server log (the Diagnoser only), then
   the rest from the smallest up, each whole. A named file that does not
   fit is shown in part. The last line names what was left out or cut
-  short (20 names, then a count). A diff that fits is not reordered.
+  short (20 names, then a count). A diff that fits is not reordered. The
+  review's scans (`prescan`, `scope_notes`) read the whole diff as git gives it,
+  or a secret would be masked, or cut, before they look for it; `review` gives
+  its model the masked and cut text only.
 - **Skills** (`skills/store.py`). When it submits, the Tester may propose up
   to 3 skills about operating the app. `SkillStore.save` refuses one that
   contains a configured secret or anything shaped like an API key. Before a

@@ -158,7 +158,6 @@ from contexer.verification.runner import CheckRunner, ReplayProgress
 from contexer.verification.verifier import Verifier
 
 Node = Callable[[LoopState], Awaitable[dict[str, Any]]]
-_REVIEW_DIFF_CHARS = 200_000
 # A review may ask the coding agent for one more turn on work that passed, and no more.
 MAX_REVIEW_REPAIRS = 1
 # How often a run replays the checks the app stopped (a 429, signed out) once more before it ends as needs
@@ -969,7 +968,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         contract = _contract(ctx)
         ctx.event("phase-quiet", "Reading the change before it is handed over", **_crew(ctx, "reviewer"))
         found = await review(
-            ctx.shadow.diff(snapshots["0"], passed, max_chars=_REVIEW_DIFF_CHARS),
+            # All of it: the scans look for a secret in it. ``review`` masks and cuts what a model reads.
+            ctx.shadow.diff(snapshots["0"], passed, max_chars=None),
             ctx.project,
             ctx.model_for("reviewer"),
             intent=quoted_goal(contract.goal, contract.origin),

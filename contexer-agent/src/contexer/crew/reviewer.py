@@ -357,8 +357,9 @@ _KNOWN_SECRETS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("a Slack token", re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}")),
     ("a private key", re.compile(r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----")),
 )
+# Nothing is read before the word, and little after it: a bundle is one line, and the scans read files of any size.
 _ASSIGNED = re.compile(
-    r"(?i)\b[\w.-]*(api[_-]?key|[a-z0-9]+[_-]key|secret|token|passwd|password|credential|private[_-]?key)[\w-]*[\"']?\s*[:=]\s*[\"'`]([^\"'`\s]{16,})[\"'`]"
+    r"(?i)(api[_-]?key|(?<![a-z0-9])[a-z0-9]+[_-]key|secret|token|passwd|password|credential|private[_-]?key)[\w-]{0,80}[\"']?\s*[:=]\s*[\"'`]([^\"'`\s]{16,})[\"'`]"
 )
 _PLACEHOLDER = re.compile(r"(?i)example|placeholder|your[-_ ]|changeme|dummy|sample|test|fake|xxxx|\.\.\.|[<>{}$/\\ ]")
 _FOCUSED = re.compile(r"\b(?:it|test|describe|context)\.only\s*\(|\b(?:fit|fdescribe)\s*\(")
@@ -368,7 +369,7 @@ _CONFIRM = re.compile(r"\bconfirm\s*\(")
 # What a pattern can know of a validation: a field that must be filled or has a length or a pattern, a call
 # to something named like a validator (not `invalidate...`, which empties a cache), a ValidationError raised.
 _VALIDATION = re.compile(
-    r"\brequired\b|\b(?i:min|max)(?i:length)\b|\bpattern\s*=|\b(?!\w*[Ii]nvalid)\w*[Vv]alid\w*\s*\(|\braise\s+\w*ValidationError\b"
+    r"\brequired\b|\b(?i:min|max)(?i:length)\b|\bpattern\s*=|\b(?!\w{0,80}[Ii]nvalid)\w{0,80}[Vv]alid\w{0,80}\s*\(|\braise\s+\w*ValidationError\b"
 )
 # Where a removed `required` is code or markup, and not a sentence in a document.
 _CODE_PATH = re.compile(r"\.(?:[cm]?[jt]sx?|vue|svelte|astro|html?|ejs|hbs|erb|py|rb|php|go|java|cs)$")
