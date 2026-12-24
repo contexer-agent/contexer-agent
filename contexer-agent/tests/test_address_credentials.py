@@ -8,8 +8,10 @@ the page, the checks' runner and the observer are stand-ins, and Playwright's me
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from typer.testing import CliRunner
@@ -27,10 +29,12 @@ from contexer.crew.transcript import Masker
 from contexer.evidence.rundir import RunDir
 from contexer.evidence.test_report import ExplorationResult as Tested
 from contexer.gate.grounding import read_goal_pages
+from contexer.gate.landing import place
 from contexer.gate.models import RunResult
 from contexer.gate.session import VerificationSession
 from contexer.llm.chat import clean_error
 from contexer.observer.models import BrowserObservation
+from contexer.observer.network import page_address
 from contexer.verification import runner as runner_module
 from contexer.verification.checks import Check, CheckResult, Expectation, Step
 from contexer.verification.runner import CheckRunner, _plain_address, _redirect
@@ -213,6 +217,72 @@ async def test_a_page_the_goal_names_is_opened_with_them_too(tmp_path: Path) -> 
         found = await read_goal_pages(session, running, "The Reports page lists every report")
     assert len(observer.opened) == 2 and all(WORD in url for url in observer.opened)
     _shows_nothing(found.ui_snapshot)
+
+
+class _LandedObserver(_Observer):
+    """Says where the browser ended too, as a browser does: without the user name and password."""
+
+    async def observe(self, url: str, **kwargs: Any) -> BrowserObservation:
+        seen = await super().observe(url, **kwargs)
+        return seen.model_copy(update={"landed_url": page_address(url)})
+
+
+@pytest.mark.anyio
+async def test_a_page_behind_a_link_is_opened_with_them_though_the_browser_says_where_it_is_without(tmp_path: Path) -> None:
+    observer = _LandedObserver()
+    session, _checks = _session(tmp_path, observer)
+    with open_app(session.project_dir, ADDRESS) as running:
+        await session.observe(running)
+        found = await read_goal_pages(session, running, "The Reports page lists every report")
+    assert observer.opened == [ADDRESS, f"{ADDRESS}/reports"]
+    assert found.pages == ("/app", "/app/reports")  # a page of the app, not of another site
+    _shows_nothing(found.ui_snapshot + found.line + found.warning)
+
+
+def test_a_page_is_named_by_its_site_only_when_that_is_another_one() -> None:
+    assert place(f"{CLEAN}/reports", ADDRESS, str) == place(f"{ADDRESS}/reports", CLEAN, str) == "/app/reports"
+    assert place(f"https://{USER}:{WORD}@other.example/x", ADDRESS, str) == "other.example/x"
+
+
+@pytest.mark.parametrize(
+    ("ends", "read"),
+    [
+        ("https://staging.example.com:8443/onboarding?step=1", f"https://{USER}:{WORD}@staging.example.com:8443/onboarding?step=1"),
+        ("https://other.example/onboarding", "https://other.example/onboarding"),  # they are for the app, and go to no other site
+    ],
+)
+@pytest.mark.anyio
+async def test_a_page_the_app_went_on_to_is_read_with_them_on_its_own_site_only(monkeypatch: pytest.MonkeyPatch, ends: str, read: str) -> None:
+    from playwright.async_api import Error
+
+    from contexer.observer import playwright as module
+
+    opened: list[str] = []
+    page = AsyncMock(on=Mock())
+    page.new_context.return_value = page.new_page.return_value = page
+    page.inner_text.return_value = page.content.return_value = ""
+
+    def goes(url: str, **_kwargs: Any) -> None:
+        opened.append(url)
+        page.url = without_credentials(url)
+
+    def title() -> str:
+        if len(opened) == 1:
+            page.url = ends  # a script sent the browser on while the page was read
+            raise Error("Execution context was destroyed")
+        return "App"
+
+    async def at_once(*_args: Any) -> None:
+        pass
+
+    page.goto.side_effect, page.title.side_effect = goes, title
+    monkeypatch.setattr(module, "chromium", lambda _headless: nullcontext(page))
+    monkeypatch.setattr(module, "settled", at_once)
+    monkeypatch.setattr(module, "capture_ui_snapshot", AsyncMock(return_value="- heading"))
+    seen = await module.PlaywrightObserver().observe(ADDRESS, screenshot=False, patient=True)
+    assert opened == [ADDRESS, read]
+    assert (seen.url, seen.address, seen.landed_url) == (CLEAN, ADDRESS, page_address(ends))
+    _shows_nothing(seen.model_dump_json())
 
 
 def test_a_result_read_back_from_before_this_is_shown_without_them() -> None:

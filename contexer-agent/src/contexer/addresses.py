@@ -14,7 +14,7 @@ from __future__ import annotations
 import base64
 import re
 from typing import Annotated
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
 
 from pydantic import AfterValidator
 
@@ -62,6 +62,17 @@ def without_credentials(address: str) -> str:
 def has_credentials(address: str) -> bool:
     """Whether ``address`` has a user name or a password in it."""
     return without_credentials(address) != address
+
+
+def with_credentials_of(address: str, given: str) -> str:
+    """``address`` with the user name and password of ``given``, to open another page of the same site.
+
+    A browser says where it is without them, and a page asked for so is refused. The caller has seen that both
+    addresses are one site: they are sent to no other.
+    """
+    user, at, _ = urlsplit(given).netloc.rpartition("@")
+    parts = urlsplit(address)
+    return parts._replace(netloc=user + at + parts.netloc.rpartition("@")[2]).geturl()
 
 
 def credential_values(address: str) -> list[str]:

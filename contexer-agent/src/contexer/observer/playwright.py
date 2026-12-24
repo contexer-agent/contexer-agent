@@ -11,10 +11,10 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
-from contexer.addresses import without_credentials_in
+from contexer.addresses import with_credentials_of, without_credentials, without_credentials_in
 from contexer.browser.launch import chromium
 from contexer.observer.models import BrowserObservation
-from contexer.observer.network import DEFAULT_NETWORK_ERRORS, NetworkErrors, _own, page_address, watch_requests
+from contexer.observer.network import DEFAULT_NETWORK_ERRORS, NetworkErrors, _own, page_address, site, watch_requests
 
 if TYPE_CHECKING:
     from playwright.async_api import ConsoleMessage, Page
@@ -381,9 +381,11 @@ class PlaywrightObserver:
                 )
 
         except _WentOn as left:  # read where it ended, once
-            seen = await self.observe(str(left), timeout, screenshot, screenshot_dir, storage_state)
+            where = with_credentials_of(str(left), url) if site(str(left)) == site(url) else str(left)
+            seen = await self.observe(where, timeout, screenshot, screenshot_dir, storage_state)
             # Why that failed would name the address with its query.
-            return seen.model_copy(update={"url": url, "error": seen.error and "The page the app went on to could not be read."})
+            failed = seen.error and "The page the app went on to could not be read."
+            return seen.model_copy(update={"url": without_credentials(url), "address": url, "error": failed})
         except PlaywrightError as exc:
             return BrowserObservation(
                 url=url,

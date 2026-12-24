@@ -29,7 +29,7 @@ from html.parser import HTMLParser
 from typing import Any
 from urllib.parse import urljoin, urlsplit
 
-from contexer.addresses import credential_values
+from contexer.addresses import credential_values, with_credentials_of
 from contexer.appserver import RunningApp
 from contexer.gate.landing import SIGN_IN, about, below, place, same_page, same_site, step
 from contexer.gate.session import DEV_SERVER_LOAD_TIMEOUT, VerificationSession
@@ -239,7 +239,7 @@ async def read_goal_pages(session: VerificationSession, app: RunningApp, goal: s
     wanted = {path: app.url.rstrip("/") + path for path in given if not _NEVER_FOLLOWED.search(path)}
     if site(home) == site(app.url):
         for path in links_the_goal_names(goal, links_in(load.html, home), home):
-            wanted.setdefault(path, urljoin(home, path))
+            wanted.setdefault(path, with_credentials_of(urljoin(home, path), app.url))
     opening = [(path, url) for path, url in wanted.items() if not same_page(url, began) and not same_page(url, home)]
     extra: dict[str, Any] = {"storage_state": state} if state is not None else {}
     if app.kind == "dev":
