@@ -62,7 +62,7 @@ from contexer.verification.checks import (
 )
 from contexer.verification.near import NOT_VISIBLE, describe_missing, why_not_visible
 from contexer.verification.shown_name import MAX_CONTROLS, cut_names, names_of_all, names_of_one
-from contexer.verification.under import INNER_ITEMS, LAST_HEADING, heading_xpath, item_xpath
+from contexer.verification.under import INNER_ITEMS, LAST_HEADING, OTHER_ABOVE, heading_xpath, item_xpath
 from contexer.verification.uploads import Upload, UploadRefused, read_upload, upload_file
 
 if TYPE_CHECKING:
@@ -1684,13 +1684,16 @@ async def _under(page: Page, loc: Locator) -> tuple[PWLocator | None, str, bool]
             found = called
             break
     items = found.filter(has_not=found)
-    seen = await _visible(items.locator(f"xpath={item_xpath(heading)}"))
+    told = await _visible(items.locator(f"xpath={item_xpath(heading)}"))
+    seen = [one for one in told if not await one.evaluate_all(OTHER_ABOVE, heading_xpath(heading))]
     if len(seen) > 1:
         return None, f'{said} matched {len(seen)} elements under "{heading}"; "within" has to name one', False
     if not seen:
         with_hidden = _locate(page, await _as_read(page, loc.within, hidden=True), hidden=True)
         here = with_hidden.locator(f"xpath={item_xpath(heading)}")
-        if (total := await here.count()) and not await _any_visible(here, total):
+        if told:
+            why = "another heading stands above it on the screen"
+        elif (total := await here.count()) and not await _any_visible(here, total):
             why = "it is there and not in sight"
         elif await items.locator(f"xpath={item_xpath(heading, titled=False)}").count():
             why = "another heading or text stands between them, and may be the title of another list"
@@ -1735,7 +1738,8 @@ async def _told_elsewhere(page: Page, item: Locator) -> bool:
     """Whether the page tells that ``item`` is not under its heading: it is nowhere, or each one is under another (#350).
 
     Every item that holds the name is asked, a hidden one and one called more too. Each has to be in sight, with a last
-    heading before it that is in sight, is not a part of ours (a lower one may be), and that ``item_xpath`` gives it to.
+    heading before it that is in sight, is not a part of ours (a lower one may be), that ``item_xpath`` gives it to, and
+    that no other heading stands in for on the screen (``OTHER_ABOVE``).
     An item our heading is the last one before is not told elsewhere, whatever keeps it from being told to be ours.
     """
     assert item.name and item.under
@@ -1761,6 +1765,8 @@ async def _told_elsewhere(page: Page, item: Locator) -> bool:
         if not said.strip() or not 0 < level <= our_level or not await one.locator(f"xpath={item_xpath(said)}").count():
             return False
         if " ".join(said.split()) == item.under:  # drawn since it was refused
+            return False
+        if await one.evaluate_all(OTHER_ABOVE, heading_xpath(said)):
             return False
     return total <= _VISIBILITY_SCAN_LIMIT
 

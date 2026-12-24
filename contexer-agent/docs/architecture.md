@@ -309,6 +309,10 @@ found by its name and its heading, never by its position):
 - The block the heading is in has no other heading: two headings in a row over
   two columns say nothing of either column.
 - No table row before the item titles a group: one cell across several columns.
+- On the screen no other heading stands above the item where this one does not
+  (`under.py: OTHER_ABOVE`): in a grid of two headings and then their two lists
+  the first list comes after both, and it is the first heading's. An item in
+  it is not read under the second, and one expected under the first is in doubt.
 
 The heading and exactly one such item have to be in sight, and what the
 target finds in it may not be in an item inside it. When an item on the page
@@ -329,9 +333,7 @@ changes with the data ("Current medicines (3)").
 What it reads wrongly: a next list or group whose title is an `<li>`, is a
 table row whose one cell spans nothing, is only the `aria-label` of the list,
 or is plain text in the heading's own block. Code sees one list under one
-heading there. In a flat grid, `<h2>A</h2><h2>B</h2><ul/><ul/>`, the first
-list is read under "B", and an item expected under "A" is told to be missing.
-And when the item is on the page no more, another one under the heading that
+heading there. And when the item is on the page no more, another one under the heading that
 mentions it ("Bisoprolol 5 mg, not with Atorvastatin 20 mg", or a message in
 a list, "Atorvastatin 20 mg stopped") is taken for it, as with a plain
 `within`.

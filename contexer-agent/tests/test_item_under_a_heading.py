@@ -140,6 +140,13 @@ OTHER = li("other", "Bisoprolol 5 mg")
 DOSES = f"<section><div><h2>{DAY}</h2><p>Tuesday</p></div><ul>{li('dose')}</ul></section>"
 CURRENT = f"<section><div><h2>{NOW}</h2><label><input type=checkbox> Show stopped</label></div><ul>{HERE}{OTHER}</ul></section>"
 H = f"<h2>{NOW}</h2>"
+D = f"<h2>{DAY}</h2>"
+
+
+def grid(*cells: str, columns: str = "1fr 1fr") -> str:
+    """Side by side on the screen, one after the other in the page."""
+    return f'<div style="display:grid;grid-template-columns:{columns}">{"".join(cells)}</div>'
+
 
 # (the page, the heading a check names, the mark of the item it reads; "" when it may read none)
 PAGES: dict[str, tuple[str, str, str]] = {
@@ -154,7 +161,18 @@ PAGES: dict[str, tuple[str, str, str]] = {
     "a longer name beside it": (f"<section>{H}<ul>{HERE}{li('xr', NAME + ' XR')}</ul></section>", NOW, "here"),
     "a no-break space in the heading": (f"<section><h2>Current&nbsp;medicines</h2><ul>{HERE}</ul></section>", NOW, "here"),
     "a level skipped, read under the nearer heading": (f"<section>{H}<h4>As needed</h4><ul>{HERE}</ul></section>", "As needed", "here"),
+    # What stands above the item on the screen, where the order in the page says another heading.
+    "a grid, the second list": (grid(D, H, f"<ul>{OTHER}</ul>", f"<ul>{HERE}</ul>"), NOW, "here"),
+    "a grid, the item in both lists": (grid(D, H, f"<ul>{li('dose')}</ul>", f"<ul>{HERE}</ul>"), NOW, "here"),
+    "two headings, the first list not drawn": (f"<div>{D}{H}<ul>{HERE}</ul></div>", NOW, "here"),
+    "a heading beside its list": (f"<h1>Medicines</h1>{D}<ul>{li('dose')}</ul>" + grid(H, f"<ul>{HERE}</ul>", columns="12em 1fr"), NOW, "here"),
+    "a heading beside items with their own": (
+        grid(H, f"<ul><li><h3>Bisoprolol 5 mg</h3></li><li><h3>{NAME}</h3><b data-testid=mark>here</b></li></ul>", columns="12em 1fr"), NOW, "here",
+    ),
     # Nothing below may be read.
+    "a grid, the first list": (grid(D, H, f"<ul>{HERE}</ul>", f"<ul>{OTHER}</ul>"), NOW, ""),
+    "a grid, the first list by its own heading": (grid(D, H, f"<ul>{HERE}</ul>", f"<ul>{OTHER}</ul>"), DAY, ""),
+    "a grid, the second list not drawn": (grid(D, H, f"<ul>{HERE}</ul>"), NOW, ""),
     "two headings of the same text": (CURRENT + CURRENT.replace("here", "again"), NOW, ""),
     "a second one that is hidden": (f"<h2 hidden>{NOW}</h2>{CURRENT}", NOW, ""),
     "the heading inside the row": (f"<ul><li>{H}{NAME} <b data-testid=mark>x</b><button>Stop</button></li></ul>", NOW, ""),
@@ -194,8 +212,9 @@ def _serve(site: Path, pages: dict[str, str]) -> None:
         (site / name).write_text(SHELL.format(body), encoding="utf-8")
 
 
-async def _run(site: Path, checks: list[tuple[str, dict[str, Any]]]) -> dict[str, CheckResult]:
-    runner = CheckRunner(action_timeout=0.6, expect_timeout=0.4, replay_failed=False)
+async def _run(site: Path, checks: list[tuple[str, dict[str, Any]]], *, action_timeout: float = 0.6) -> dict[str, CheckResult]:
+    """A step that is refused waits out ``action_timeout``. Where every step is to work, give it one a busy machine can keep."""
+    runner = CheckRunner(action_timeout=action_timeout, expect_timeout=0.4, replay_failed=False)
     with StaticAppServer(site) as server:
         results = await runner.run(server.url, [(name, Check.model_validate(check)) for name, check in checks])
     return {name: result for (name, _), result in zip(checks, results, strict=True)}
@@ -229,6 +248,7 @@ async def test_the_reason_says_what_stands_in_the_way(tmp_path: Path) -> None:
         "a title that is no heading": f'no heading "{NOW}" in sight on the page',
         "side by side, the next title no heading": "may be the title of another list",
         "a row of headings over two columns": "another heading or text stands between them",
+        "a grid, the first list": "another heading stands above it on the screen",
         "another item here that mentions it": "another item on the page says exactly that, and the one here more",
         "the item in the other list only": f'no listitem "{NAME}" under the heading "{NOW}" (1 elsewhere on the page)',
         "the item hidden under a heading in sight": "it is there and not in sight",
@@ -286,6 +306,8 @@ AFTER_STOP: dict[str, tuple[str, bool]] = {
     "deleted": (GONE + f"<section>{HS}<ul>{li('other', 'Ibuprofen 400 mg')}</ul></section>", True),
     "left only in the other list": (DOSES + GONE + EMPTY, True),
     "no such heading": (DOSES + CURRENT, True),
+    "not moved, a grid": (grid(HS, H, "<ul></ul>", f"<ul>{HERE}</ul>"), True),
+    "a grid of headings and lists": (grid(HS, H, f"<ul>{HERE}</ul>", f"<ul>{OTHER}</ul>"), False),
     "a line of description": (DOSES + GONE + f"<section>{HS}<p>You no longer take these</p><ul>{HERE}</ul></section>", False),
     "a list in its own section": (DOSES + GONE + HS + f"<section><ul>{HERE}</ul></section>", False),
     "a row of headings over columns": (f"<div><div>{H}{HS}</div><div><ul>{OTHER}</ul><ul>{HERE}</ul></div></div>", False),
@@ -421,7 +443,7 @@ async def test_the_row_a_step_used_is_found_again_and_no_other_is_read_for_it(tm
                 {"action": "click", "target": inside({"role": "button", "name": "Save"})},
             ]
             checks.append((f"{name}: {what}", {"steps": steps, "expect": [expectation]}))
-    passed = {name for name, result in (await _run(tmp_path, checks)).items() if result.passed}
+    passed = {name for name, result in (await _run(tmp_path, checks, action_timeout=10)).items() if result.passed}
 
     right = {f"{name}: {what}" for name in SAVES if name.startswith("right") for what in expect}
     # The row is there and has no "Running low": those two say nothing about the number, and are true.
@@ -439,6 +461,7 @@ async def test_an_item_that_moved_is_read_under_its_new_heading(tmp_path: Path) 
             (heading, {"steps": steps, "expect": [{"kind": "text", "target": inside({"test_id": "left"}, heading), "equals": "12 left"}]})
             for heading in (STOPPED, NOW, DAY)
         ],
+        action_timeout=10,
     )
     assert [name for name, result in results.items() if result.passed] == [STOPPED]
 

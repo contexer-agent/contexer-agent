@@ -13,11 +13,12 @@ An item is under the last heading above it, and nothing is guessed when the page
   be the title of another list, written as no heading: when the list of "Current medicines" is empty and not drawn, the
   next list on the page is not that one. A line of description there cannot be told from such a title;
 * the heading's own block has no other heading: a row of two headings over two columns tells nothing of either;
-* no table row before the item titles a group: a row of one cell across several columns.
+* no table row before the item titles a group: a row of one cell across several columns;
+* on the screen, no other heading stands above the item where this one does not (``OTHER_ABOVE``): in a grid of two
+  headings and then their two lists, the last heading before the first list is the second one, and not its title.
 
 What it cannot see: a title that is itself an item (an ``<li>`` that says "Stopped", a table row whose one cell spans
-nothing), that is only an ``aria-label`` of the list, or that is plain text in the heading's own block. And two headings
-followed by their two lists, all side by side in one element: the first list is read under the second heading.
+nothing), that is only an ``aria-label`` of the list, or that is plain text in the heading's own block.
 
 Written as XPath, so the answer is read from the page again each time the item is looked for. An index or a node kept
 from before would be another row after a re-sort. What is in sight is asked by the runner.
@@ -52,6 +53,26 @@ LAST_HEADING = " | ".join(
 )
 # A row before the item, in its part of the table or an earlier one, that is one cell across several columns.
 _TITLE_ROW = "(preceding-sibling::tr | ../preceding-sibling::*[self::tbody or self::thead]/tr)[count(*)=1 and */@colspan > 1]"
+
+
+# Called on what a locator of one item finds, with the XPath of the heading it was given to. An item that is gone by then
+# is none, and is looked for again as any other. True when that heading is not above the item on the
+# screen, nor in line with it, and another one is: of the same level or a lower one, no further up than ours, and not a
+# heading inside another item. A heading beside its list has none like that above the list.
+OTHER_ABOVE = f"""(found, ours) => found.some((item) => {{
+  const title = document.evaluate(ours, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue;
+  if (!title) return false;
+  const box = item.getBoundingClientRect(), own = title.getBoundingClientRect();
+  const inLine = (rect) => rect.width > 0 && rect.height > 0 && rect.left < box.right - 1 && rect.right > box.left + 1;
+  if (inLine(own)) return false;
+  const level = (el) => Number(el.getAttribute("role") === "heading" ? el.getAttribute("aria-level") : el.nodeName.slice(1)) || 2;
+  const items = "li, tr, article, {', '.join(f'[role={role}]' for role in ITEM_ROLES)}";
+  return [...document.querySelectorAll("h1, h2, h3, h4, h5, h6, [role=heading]")].some((other) => {{
+    const rect = other.getBoundingClientRect(), holder = other.closest(items);
+    return other !== title && inLine(rect) && rect.bottom <= box.top + 1 && rect.bottom > own.top + 1
+      && level(other) >= level(title) && (!holder || holder.contains(item));
+  }});
+}})"""
 
 
 def _literal(text: str) -> str:
