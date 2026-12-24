@@ -27,9 +27,10 @@ from rich.console import Console
 from contexer.agents import ScriptedAgent
 from contexer.appserver import RunningApp, open_app
 from contexer.appserver.detect import free_port
-from contexer.appserver.devserver import DevServer, DevServerError
+from contexer.appserver.devserver import DevServer, DevServerError, port_in_use
 from contexer.appserver.services import ServiceError
 from contexer.cli.run_cli import _CtrlC
+from contexer.config.project import load_project_config
 from contexer.contract import Contract, ContractStore
 from contexer.controller import RunOutcome, RunSettings
 from contexer.crew.review_check import ReviewCheck
@@ -637,6 +638,42 @@ async def test_a_package_a_service_needs_is_installed_before_the_service_starts(
     assert done == ["installed"] and ran.starts == 2
 
 
+@pytest.mark.parametrize(
+    ("npm", "service_ran"),
+    [
+        ("waits for the service", [True]),
+        ("goes on without the service", [True]),
+        ("replaces a file the service holds", [True, False]),
+        ("runs a wrong migration, and then a right one", [True, False, True]),
+    ],
+)
+async def test_an_install_is_made_beside_the_services_and_again_without_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, npm: str, service_ran: list[bool]
+) -> None:
+    """A `postinstall` that migrates the database, as `wait-on && migrate` or `migrate || true`, needs it to run. A program
+    that runs holds its files on Windows, and an install that replaces one ends with an error."""
+    project, *contracts = _with_a_worker(tmp_path)
+    port = load_project_config(project).app.services[0].port
+    _installs(monkeypatch)
+    install, ran_then = DevServer._install, []
+
+    def beside(self: DevServer) -> None:
+        ran_then.append(port_in_use(port or 0))
+        if npm.startswith("waits") and not ran_then[-1]:
+            raise DevServerError("the install timed out")
+        if npm.startswith("replaces") and ran_then[-1]:
+            raise DevServerError("npm exited with code 1: EBUSY", quick=True)
+        install(self)
+        if npm.startswith("runs") and not (ran_then[-1] and (project / "right.txt").exists()):
+            raise DevServerError("npm exited with code 1: postinstall", quick=True)  # the packages are there by then
+
+    monkeypatch.setattr(DevServer, "_install", beside)
+    ran = await _run(project, tuple(contracts), [ADDS_A_PACKAGE, {"right.txt": "x"}], rounds=1)
+
+    assert ran.outcome.terminal == "succeeded", ran.outcome.reason  # the new worker has its new package
+    assert ran_then == service_ran and ran.starts == 2
+
+
 async def test_an_install_that_failed_is_made_again_by_the_next_attempt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     project, *contracts = _with_a_worker(tmp_path)
     done = _installs(monkeypatch, DevServerError("the install timed out"))  # a time limit is not tried twice
@@ -799,7 +836,7 @@ def test_every_restart_of_a_run_covers_the_services(tmp_path: Path) -> None:
     for restart in installs:
         log.clear()
         restart()
-        assert log == ["stop app", "stop worker", "install app", "start worker", "restart app"] and not app.needs_install
+        assert log == ["stop app", "install app", "stop worker", "start worker", "restart app"] and not app.needs_install
     restarts: list[Any] = [
         lambda: nodes._restart_after_server_error(app, server_log, 0, _said.append),
         lambda: nodes._restart_before_replay(app, _said.append),

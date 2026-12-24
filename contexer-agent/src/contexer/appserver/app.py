@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -64,19 +64,29 @@ class RunningApp:
         """Start again all that Contexer started, the services before the app, after an install when one is due.
 
         A worker behind the app runs old code as the app's own server does, so one is not restarted without the
-        other. It may need the new package too, and a running process can hold the files an install replaces, so
-        everything is stopped before the install and nothing starts until it is done. Raises what a start raises,
-        and ``files_changed`` is then set: a service may be back and the app not.
+        other, and it may need the new package too: it starts again after the install. Until then the services run,
+        because a script of the install may need one (a ``postinstall`` that migrates the database). A running
+        process can also hold a file the install replaces, so after an install that ended with an error the next one
+        is made the other way round: without the services, then beside them again. Raises what a start raises, and
+        ``files_changed`` is then set: a service may be back and the app not.
         """
         self.files_changed = True
         if self.server is not None and (self.services is not None or self.needs_install):
             self.server.stop()
-        if self.services is not None:
-            self.services.stop()
         if self.server is not None and self.needs_install:
-            self.server.install()
+            try:
+                self.server.install()
+            except DevServerError as exc:
+                if self.services is not None and exc.quick:
+                    if self.services.is_alive():
+                        self.services.stop()
+                    else:
+                        with suppress(ServiceError):  # it may need the packages
+                            self.services.start()
+                raise
             self.needs_install = False
         if self.services is not None:
+            self.services.stop()
             try:
                 self.services.start()
             except ServiceError as exc:
