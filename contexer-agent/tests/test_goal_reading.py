@@ -1016,7 +1016,7 @@ async def test_a_run_that_nobody_could_be_asked_in_says_the_reading_everywhere(t
     assert outcome.terminal == "succeeded", outcome.reason
     assert outcome.narrowed == [LEFT_OPEN] and outcome.assumed == ["The list starts empty"]
     assert _screen(outcome)[0].endswith(READING)
-    assert READING in (Path(outcome.run_dir) / "report.html").read_text(encoding="utf-8")
+    assert html.escape(READING) in (Path(outcome.run_dir) / "report.html").read_text(encoding="utf-8")
     [stored] = ContractStore(project).list()
     assert AMOUNT in pull_request_body(outcome, stored).splitlines()[0]
     # The same approved checks in a later run, with no draft of their own: the reading is still theirs.
