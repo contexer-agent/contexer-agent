@@ -1,6 +1,6 @@
 # What Contexer sends, and what it does not do
 
-Read as a whole against the source on 2026-11-27 (`main` after 0.6.0, with pull requests 72 to 80). Changes since then, up to 0.11.0, edited the statements they touch; the whole page has not been read against the source again.
+Read as a whole against the source on 2026-11-27 (`main` after 0.6.0, with pull requests 72 to 80). Changes since then, up to 0.11.1, edited the statements they touch; the whole page has not been read against the source again.
 Each statement names the code that makes it true as `path: function`, with
 paths under `src/contexer/`. Where the code could not prove a statement it is
 listed under [Not verified](#not-verified) and not claimed.

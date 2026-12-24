@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+## 0.11.1 — 2026-12-24
+
+**If you use the merge gate, replace its workflow file:** move `.github/workflows/contexer.yml` away and run
+`contexer init --ci` again. The old file keeps working and is only partly protected: a pull request's code runs in
+the job that can post the gate's result. The new one posts it from a second job.
+
+Upgrade, and read the Security entries. If you ran an earlier version in a project you did not trust, change the
+model keys you had set. If a report, a pull request or an issue comment of an earlier version may show the start of
+a password or a token, change that one.
+
+What behaves differently:
+
+- An address or a `${NAME}` in a project's `.env` counts in fewer cases, and the coding agent is no longer given an
+  address from there. The command says which name it did not take, and why.
+- Checks nobody has approved are not run on a live site without `--allow-remote` (exit code 2).
+- An `order` check reads more of each item and can get another answer.
+- A run starts the app again before it judges a change, so what a service kept in memory is gone between attempts.
+  A run whose app or service finds its port taken ends and asks a person, instead of paying for repair turns.
+
+Not better yet: on a page with many similar rows most drafted checks still name the wrong place, so read them
+before you approve (#350, #351, #371). That is the work for the next version.
+
 ### Security
 
 - **A secret is masked before a text is cut, so no part of it is left at the cut (GHSA-7p8c-hjv4-r83g).** Up to

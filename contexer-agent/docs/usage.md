@@ -1056,7 +1056,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-node@v7.0.0        # if your app needs Node
         with: { node-version: "22" }
-      - uses: contexer-agent/contexer-agent@v0.11.0
+      - uses: contexer-agent/contexer-agent@v0.11.1
         id: contexer
         with:
           working-directory: .
@@ -1068,7 +1068,7 @@ jobs:
     permissions:
       statuses: write
     steps:
-      - uses: contexer-agent/contexer-agent/status@v0.11.0
+      - uses: contexer-agent/contexer-agent/status@v0.11.1
         with:
           result: ${{ needs.gate.result }}
           outcome: ${{ needs.gate.outputs.outcome }}

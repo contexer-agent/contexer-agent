@@ -2,7 +2,7 @@
 
 This is the technical reference for how Contexer works, module by module: what
 each part does, the data it reads and writes, the decisions it makes, and the
-constants that govern them. It describes version 0.11.0 and is
+constants that govern them. It describes version 0.11.1 and is
 changed with the code.
 The build history is
 in [the technical plan for 0.1 to 0.4](archive/technical-plan-0.1-to-0.4.md), and day-to-day use in [try-it.md](try-it.md).
@@ -4509,7 +4509,7 @@ drive OpenCode.
 
 ## 21. Tests
 
-About 4,300 tests (`contexer-agent/tests/`), about 35 minutes on one process
+About 6,200 tests (`contexer-agent/tests/`), about 35 minutes on one process
 and 11 on four workers (timed on 2026-11-26, when there were about 1,160), no
 network and no model. They use real Chromium against fixture apps, real Node process trees
 for the dev-server tests, real git for snapshots and hand-offs (with a local

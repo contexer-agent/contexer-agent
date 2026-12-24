@@ -6,7 +6,7 @@ tested, and where it is weak. Read parts 1 to 4 to use it. Read parts 5 to 9
 to understand or change it. Part 10 is a checklist for a friend who is
 trying it for you.
 
-For version 0.11.0 (2026-12-22) and the fixes on `main` since, listed
+For version 0.11.1 (2026-12-24) and the fixes on `main` since, listed
 under "Unreleased" in the [changelog](../CHANGELOG.md). Every
 claim about what was measured links to where the number comes from. Where
 something has not been tried, it says so.
@@ -941,7 +941,7 @@ python -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\a
 pip install -e ".[dev]"
 contexer setup --browser
 
-python -m pytest -q -n auto      # about 4,300 tests; real Chromium, Node and git; no network, no model
+python -m pytest -q -n auto      # about 6,200 tests; real Chromium, Node and git; no network, no model
 ruff check src tests
 pyright src
 contexer bench --repeats 2       # the seeded-bug benchmark

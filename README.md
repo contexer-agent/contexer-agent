@@ -198,7 +198,7 @@ Method, intervals and per-run tables are in
 
 ## Status
 
-Version 0.11.0, with about 4,300 tests and CI on Linux, macOS and Windows.
+Version 0.11.1, with about 6,200 tests and CI on Linux, macOS and Windows.
 
 - **Coding agents:** Claude Code and OpenCode, started by Contexer or calling
   it through MCP. Codex is built the same way and tested against its protocol
