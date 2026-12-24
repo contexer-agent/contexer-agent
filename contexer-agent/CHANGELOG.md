@@ -23,6 +23,14 @@
   not take and why. **What can change for you:** a gateway in `.env` beside an exported `ANTHROPIC_AUTH_TOKEN` is not
   used: write the token in the file too, or export the address. A local server in `.env` needs a value for its key
   (`OLLAMA_API_KEY=local`).
+- **Who uses an address in a `.env`.** Contexer uses it for its own calls. It is no longer given to the coding agent,
+  which keeps credentials of its own; the command says so once. An Azure endpoint in `.env` still works with OpenCode:
+  Contexer describes it there with the name of its key. `contexer setup` shows an endpoint that comes from a project's
+  `.env`, with the file, and asks before it sends a key there and saves it; with `--yes` or without a terminal it stops
+  and names `--base-url`. The `.env` nearest the working folder is read once per process, as a project's is.
+  **What can change for you:** with a gateway for the coding agent in `.env` (`ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL`,
+  `AZURE_RESOURCE_NAME`), export its address. In a script, `contexer setup --provider azure` with the endpoint in `.env`
+  needs `--base-url`.
 
 ## 0.11.0 — 2026-12-22
 

@@ -33,6 +33,7 @@ Group: Agents (`docs/decisions/0004-where-code-lives.md`).
 - Contexer rents the coding agent: its report is recorded and never trusted as a pass. The verdict comes from
   Contexer's checks and the diff from Contexer's snapshots.
 - Only these adapters let a model edit the user's project; Contexer's own agents (`crew/`) never do.
+- An address a project's `.env` gave goes to no agent (`agent_env`); OpenCode is told of Azure, with its key's name.
 - A new adapter implements `CodingAgentAdapter`; the same interface serves all of them.
 - An adapter says the session a turn runs in as soon as its agent has one (`Progress("session")`), not only in
   the `AgentTurn`: a turn that is cut off returns nothing, and a resumed run continues the session it was told of.

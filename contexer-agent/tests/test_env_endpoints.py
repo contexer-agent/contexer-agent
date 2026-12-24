@@ -229,13 +229,13 @@ def test_a_key_of_another_provider_does_not_matter(tmp_path: Path, monkeypatch: 
 def test_an_empty_key_does_not_bring_an_address(tmp_path: Path, address: str, key: str, empty: str) -> None:
     """With no key in the environment the coding agent sends the login it keeps itself."""
     assert _read(tmp_path, f"{empty % key}\n{address}={ELSEWHERE}\n") == [address]
-    assert address not in agent_env()
+    assert address not in os.environ
 
 
 # -- a region becomes part of a host name -----------------------------------------------------------------
 
 
-@pytest.mark.parametrize("region", ["eu-west-1", "us-east-1", "us-gov-west-1", "ap-southeast-4", "us-iso-east-1"])
+@pytest.mark.parametrize("region", ["eu-west-1", "eusc-de-east-1", "us-east-1", "us-gov-west-1", "ap-southeast-4", "us-iso-east-1"])
 def test_a_region_is_taken(tmp_path: Path, region: str) -> None:
     assert _read(tmp_path, f"AWS_REGION={region}\n") == []
     assert agent_env()["AWS_REGION"] == region and child_env()["AWS_REGION"] == region

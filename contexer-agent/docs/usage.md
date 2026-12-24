@@ -298,6 +298,12 @@ sent there, such as `ANTHROPIC_AUTH_TOKEN`. The command says when it did not
 take one. A local server that needs no key still needs a value there
 (`OLLAMA_API_KEY=local`), or export the address.
 
+Contexer calls such an address itself and does not give it to the coding
+agent. If the agent must use a gateway too, export its address
+(`ANTHROPIC_BASE_URL` for Claude Code, `OPENAI_BASE_URL` for Codex). An Azure
+endpoint in `.env` still works with OpenCode. `contexer setup` asks before it
+uses an endpoint from a project's `.env`; in a script, pass `--base-url`.
+
 See it catch a real bug in about ten seconds, with no API key and no agent:
 
 ```bash

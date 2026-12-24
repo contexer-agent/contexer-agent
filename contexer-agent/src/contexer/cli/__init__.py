@@ -108,10 +108,10 @@ def main(
 
 
 def _left_out_of_env() -> Callable[[str, str], None]:
-    """Says once for each name why it was not taken from a .env. On stderr: stdout can be JSON, or `mcp`'s protocol."""
+    """Says once for each name of a .env what was not done with it, and why. On stderr: stdout can be JSON, or `mcp`'s protocol."""
     said: set[str] = set()
 
-    def say(name: str, why: str) -> None:
+    def say(name: str, what: str) -> None:
         if name in said:
             return
         said.add(name)
@@ -119,7 +119,7 @@ def _left_out_of_env() -> Callable[[str, str], None]:
 
         from contexer.cli import term
 
-        term.note(Console(stderr=True), "warn", term.escape(f"{name} in .env was not taken: {why}"))
+        term.note(Console(stderr=True), "warn", term.escape(f"{name} in .env {what}"))
 
     return say
 

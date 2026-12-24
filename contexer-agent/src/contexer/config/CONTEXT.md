@@ -39,11 +39,12 @@ Settings: the project's `contexer.toml`, the person's saved choices and the envi
   git, proxies, certificates, interpreters, `OTEL_`, `LANGFUSE_` and `CONTEXER_HOME` are refused outright. An
   endpoint is taken from a file only when every credential sent there is in that file (`_not_taken`): add a second
   credential a client sends along to `_SENT_ALONG`. So a file cannot send a key of the person to another address.
-- A `.env` is read once, before any coding agent runs.
+- An address a file gave is Contexer's alone (`address_from_file`): no agent gets it, and `contexer setup` asks first.
+- A `.env` is read once per process, before any coding agent runs (`_first_read`).
 - No secret in a prompt, log, transcript or commit (`CONTRIBUTING.md`, "Rules for the code").
 
 ## Tests
 
 `tests/test_config.py`, `tests/test_project_config.py`, `tests/test_env_hygiene.py`, `tests/test_env_references.py`,
-`tests/test_env_endpoints.py`, `tests/test_byok.py`,
+`tests/test_env_endpoints.py`, `tests/test_env_address_use.py`, `tests/test_byok.py`,
 `tests/test_capabilities.py`. Reference: `docs/architecture.md` (configuration reference, user settings).

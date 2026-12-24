@@ -620,13 +620,16 @@ _SENT_ALONG = {
 _SENT_ALONG_ELSEWHERE = ("OPENAI_CUSTOM_HEADERS",)
 _LLM_PROVIDER, _LLM_BASE_URL = "CONTEXER_LLM_PROVIDER", "CONTEXER_LLM_BASE_URL"
 # A region is a part of the host its requests go to (``bedrock-runtime.<region>.amazonaws.com``).
-_AWS_REGION = re.compile(r"[a-z]{2}(-[a-z]+)+-\d+")
-# Projects whose .env this process has read. It is read once, before any coding agent runs.
+_AWS_REGION = re.compile(r"[a-z]{2,4}(-[a-z]+)+-\d+")
+# What this process has read (``_first_read``): each project's .env, and the one nearest each folder it worked in.
+# Once, before any coding agent runs.
 _env_loaded: set[str] = set()
 # What the .env files read so far hold for the app alone, as the first file to name each gave it.
 _APP_VALUES: dict[str, str] = {}
 # The ``CONTEXER_LLM_BASE_URL`` a file gave, and the provider whose key it goes with. A later file does not change that provider.
 _paired: tuple[str, str] | None = None
+# Each address a file gave Contexer's environment, with its value and the file (``address_from_file``).
+_ADDRESSES: dict[str, tuple[str, Path]] = {}
 
 
 def _steers(name: str) -> bool:
@@ -677,12 +680,44 @@ _on_left_out: Callable[[str, str], None] | None = None
 
 
 def tell_left_out(say: Callable[[str, str], None] | None) -> None:
-    """From now on ``say`` gets each name of a .env that is not taken and why, in words that hold no value of the file.
+    """From now on ``say`` gets each name of a .env that is not taken, or not passed on, and a sentence without its
+    subject that says so and why ("was not taken: ..."). It holds no value of the file.
 
     A file is read more than once in a command, so ``say`` can get a name more than once.
     """
     global _on_left_out
     _on_left_out = say
+
+
+def address_from_file(name: str) -> Path | None:
+    """The .env that gave the address now in ``name``. None: it was exported or saved, or there is none.
+
+    Contexer uses such an address with the key of the same file. It is not the person's choice, so it goes no further:
+    a coding agent is not given it (``agents/claude_code.py: agent_env``), and ``contexer setup`` asks before it uses it.
+    """
+    value, path = _ADDRESSES.get(name, (None, None))
+    return path if path is not None and os.environ.get(name) == value else None
+
+
+def addresses_from_files() -> list[str]:
+    """The names of the addresses in Contexer's environment that a .env gave."""
+    return [name for name in _ADDRESSES if address_from_file(name)]
+
+
+def tell_not_given(reads: str) -> None:
+    """Tell the person which addresses a coding agent goes without; ``reads`` is how the names it reads begin.
+
+    Not the names only Contexer reads. OpenCode is told an Azure address in its configuration instead.
+    """
+    from contexer.llm.catalog import PROVIDERS
+
+    contexers = {_LLM_BASE_URL, *(spec.base_url_env for spec in PROVIDERS)}
+    for name in addresses_from_files():
+        if _on_left_out is not None and name.startswith(reads) and name not in contexers:
+            _on_left_out(
+                name,
+                "is not given to the coding agent, which could send a login of its own there. If the agent needs it, export it.",
+            )
 
 
 def app_values() -> dict[str, str]:
@@ -822,7 +857,7 @@ def load_env_file(env_file: str | Path, on_refused: Callable[[str], None] | None
         if _on_left_out is not None and not steers:
             _on_left_out(
                 name,
-                f"its value refers to {reference}. Contexer does not pass a key on under another name, and takes its own "
+                f"was not taken: its value refers to {reference}. Contexer does not pass a key on under another name, and takes its own "
                 f"settings only as the file holds them. If {name} is needed, write its value in .env or export it.",
             )
     refused, provider = _not_taken(values)
@@ -833,7 +868,7 @@ def load_env_file(env_file: str | Path, on_refused: Callable[[str], None] | None
             if on_refused is not None:
                 on_refused(name)
             if why and _on_left_out is not None and takes[name] and (value or "").strip():
-                _on_left_out(name, why)
+                _on_left_out(name, f"was not taken: {why}")
             if name.upper() != "AWS_REGION":
                 continue
         if why or not file_may_set(name):
@@ -844,12 +879,28 @@ def load_env_file(env_file: str | Path, on_refused: Callable[[str], None] | None
             given_by_project(name)
             if name.upper() == _LLM_BASE_URL:
                 _paired = (value, provider)
+            if _endpoint_key(name) is not None:
+                _ADDRESSES[name.upper() if os.name == "nt" else name] = (value, path.absolute())
+
+
+def _first_read(which: str, folder: str | Path) -> bool:
+    key = f"{which} {Path(folder).resolve()}"
+    if key in _env_loaded:
+        return False
+    _env_loaded.add(key)
+    return True
 
 
 def load_nearest_env() -> None:
-    """Load the ``.env`` nearest the working folder (it, or a parent's), filtered as every such file is."""
+    """Load the ``.env`` nearest the working folder (it, or a parent's), filtered as every such file is.
+
+    Once per process for each folder, also when there is none: ``load_config`` asks for it again and again, and by
+    then the coding agent can have written one.
+    """
     from dotenv import find_dotenv
 
+    if not _first_read("nearest", Path.cwd()):
+        return
     nearest = find_dotenv(usecwd=True)
     if nearest:
         load_env_file(nearest)
@@ -865,11 +916,8 @@ def load_project_env(project_dir: str | Path, on_refused: Callable[[str], None] 
     it: what appears there after the run began is not configuration. And some
     names are never taken from it at all (see :func:`load_env_file`).
     """
-    key = str(Path(project_dir).resolve())
-    if key in _env_loaded:
-        return
-    _env_loaded.add(key)
-    load_env_file(Path(project_dir) / ".env", on_refused)
+    if _first_read("project", project_dir):
+        load_env_file(Path(project_dir) / ".env", on_refused)
 
 
 def load_project_config(project_dir: str | Path) -> ProjectConfig:
