@@ -642,14 +642,16 @@ timed out. The result is then the replay that got further, whichever came
 first. One that carried out every step and looked at the expectations got
 further than one that ended at a step, and step 3 is further than step 2. At
 the same step, a control that was found and did nothing counts for more than
-one that was not found. The other failure is said beside it: "Its other
+one that was not found, and then a replay whose server answered for more
+than one whose server failed. The other failure is said beside it: "Its other
 replay failed differently: ...", in the terminal, `report.html`, the
 evidence in `--json` and the repair prompt. Both failed, so the check failed.
 
 A failed check also says what the app's own server did meanwhile, as method,
 path and status, never the query: a 5xx, a request with no answer or one
 answered too late for a click (`GET /api/expenses 503 after 20.9 s`), and
-what the check sent it (`POST /api/loans 200`). `--json` has them for every
+what the check sent it (`POST /api/loans 200`). A request that waits while
+the same server answers others is a long poll and is not listed. `--json` has them for every
 check, in `server_trouble` and `writes`, at most five each. Neither fails a
 check by itself.
 

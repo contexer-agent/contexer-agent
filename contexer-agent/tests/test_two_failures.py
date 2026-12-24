@@ -27,8 +27,9 @@ from contexer.crew.diagnoser import Failure, _seen, fix_prompt
 from contexer.evidence.report import _criterion_row
 from contexer.observer.network import MAX_TROUBLE, MAX_WRITES, RequestLog
 from contexer.verification.checks import Check, CheckResult, ExpectationOutcome
-from contexer.verification.models import CriterionResult
+from contexer.verification.models import CriterionResult, VerificationResult
 from contexer.verification.runner import CheckRunner, _LimitWaits
+from contexer.verification.verifier import put_verdicts
 from tests.test_repair_prompt import run_result
 
 CID = "complete-decrements"
@@ -47,6 +48,7 @@ ALL_STEPS, JUDGED = 4, 5
 CLICK = "step 2 'click button \"Edit\"' takes effect"
 TIMED_OUT = "the action did not complete: Locator.click: Timeout 7500ms exceeded."
 STALL = "GET /api/expenses 503 after 20.9 s"
+LATE = "GET /api/loans 200 after 8.2 s"
 
 
 def _judged(*held: bool, actual: str = "visible", **more: Any) -> CheckResult:
@@ -119,8 +121,14 @@ async def _again(first: CheckResult, *later: CheckResult) -> CheckResult:
         (_not_found(1), _not_opened(), "unverified"),
         (_judged(False, True), _judged(False, False), "refuted"),  # as far: the one that met more of the check
         (_judged(False, True, actual="1"), _judged(False, True, actual="2", server_trouble=[STALL]), "refuted"),  # as much: with no trouble
+        (_judged(False, False), _judged(False, True, server_trouble=[STALL]), "refuted"),  # "is hidden" holds on an error page too
+        (_judged(False, True, server_trouble=[LATE]), _judged(False, False), "refuted"),  # an answer that was only late is an answer
+        (_judged(False, False, server_trouble=[LATE]), _judged(False, True, server_trouble=[STALL]), "refuted"),
     ],
-    ids=["stall", "not-found", "not-opened", "no-dialog", "dialog-over-step", "contradicted", "found", "opened", "met-more", "no-trouble"],
+    ids=[
+        "stall", "not-found", "not-opened", "no-dialog", "dialog-over-step", "contradicted", "found", "opened", "met-more", "no-trouble",
+        "server-before-met-more", "late-is-answered", "late-before-stall",
+    ],
 )
 async def test_the_failure_that_got_further_is_the_result_whichever_came_first(further: CheckResult, other: CheckResult, verdict: str) -> None:
     for first, second in ((further, other), (other, further)):
@@ -146,6 +154,17 @@ async def test_the_same_failure_twice_is_said_once() -> None:
     result = await _again(_judged(False, True), _judged(False, True))
 
     assert result.other_replay == "" and result.other_line() == "" and "differently" not in result.summary()
+    assert result.failed_twice
+
+
+def test_a_flaky_pass_says_how_often_it_failed_when_that_is_known() -> None:
+    result = _judged(True, True, flaky=True, first_failure="an empty page")
+    assert "(flaky: the first replay failed, the second passed. First: an empty page)" in result.summary()
+    assert result.flaky_line() == "It failed once and then passed on the same code. First failure: an empty page"
+
+    result.flaky_how = "failed twice, then passed after a restart of the app"
+    assert "(flaky: failed twice, then passed after a restart of the app. First: an empty page)" in result.summary()
+    assert result.flaky_line() == "It failed twice, then passed after a restart of the app on the same code. First failure: an empty page"
 
 
 @pytest.mark.anyio
@@ -226,6 +245,38 @@ def test_the_repair_prompt_the_report_the_terminal_and_json_say_both() -> None:
     assert LINE in fix_prompt([Failure(title="t", check=CHECK, result=result)])
 
 
+def test_a_later_verdict_replaces_the_earlier_one_in_what_sums_the_checks_up_too() -> None:
+    """`result.json` holds a reason and a list of failures beside the rows: they must not name a failure that is gone."""
+
+    def row(cid: str, result: CheckResult) -> CriterionResult:
+        result.criterion_id = cid
+        return CriterionResult(criterion_id=cid, description="d", passed=result.passed, evidence=result.summary(), method="assertion", check_result=result)
+
+    old, other = row("lists", _judged(False, actual="an empty page", server_trouble=[STALL])), row("adds", _not_found(1))
+    verification = VerificationResult(
+        passed=False,
+        confidence=1.0,
+        criteria_results=[old, other],
+        evidence=["HTTP Status: 200"],
+        failures=[r.check_result.failure_report() for r in (old, other) if r.check_result],
+        reason=f"[lists] {old.evidence}; [adds] {other.evidence}",
+        summary="0/2 proven in browser (1 blocked)",
+    )
+    put_verdicts(verification, {"lists": row("lists", _judged(False, actual="the wrong list"))})
+    said = verification.model_dump_json()
+    assert "an empty page" not in said and STALL not in said and "the wrong list" in verification.reason
+    assert [line.split("]")[0] for line in sorted(verification.failures)] == ["[adds", "[lists"] and not verification.passed
+
+    put_verdicts(verification, {"lists": row("lists", _judged(True)), "adds": row("adds", _judged(True))})
+    assert verification.passed and verification.failures == [] and verification.reason == "All acceptance criteria satisfied."
+    assert verification.summary == "2/2 proven in browser" and len(verification.evidence) == 3
+
+    judged = CriterionResult(criterion_id="nice", description="d", passed=True, evidence="ok", method="judgment")
+    refused = VerificationResult(passed=False, criteria_results=[old, judged], failures=["[lists] gone"], reason="not what was asked")
+    put_verdicts(refused, {"lists": row("lists", _judged(True))})
+    assert not refused.passed and refused.reason == "Acceptance criteria not met."  # a pass of one check is no answer to that
+
+
 def test_the_terminal_shows_what_failed_before_what_the_page_offered() -> None:
     """`contexer verify` prints the first lines of the report: the page's controls came first and filled them."""
     result = _no_effect(server_trouble=[STALL], ui_at_failure="\n".join(f'- button "{n}"' for n in range(30)))
@@ -295,7 +346,7 @@ def _ask(log: RequestLog, clock: _Clock, request: Any, status: int, seconds: flo
 def test_a_request_with_no_answer_or_a_slow_one_is_noted_without_its_query() -> None:
     log, clock = _log()
     _ask(log, clock, _request("/api/quick"), 200)
-    _ask(log, clock, _request("/api/slow?token=abc"), 200, seconds=8.25)
+    _ask(log, clock, _request("/api/slow?token=abc"), 200, seconds=8.2)
     _ask(log, clock, _request("/api/expenses"), 503, seconds=20.93)
     _ask(log, clock, _request("/api/boom"), 500)
     log.sent(_request("/api/never?key=abc"))
@@ -304,6 +355,73 @@ def test_a_request_with_no_answer_or_a_slow_one_is_noted_without_its_query() -> 
 
     assert log.trouble() == ["GET /api/expenses 503 after 20.9 s", "GET /api/never no answer after 7.0 s", "GET /api/boom 500", "GET /api/slow 200 after 8.2 s"]
     assert log.writes() == []
+
+
+def test_a_long_poll_is_not_a_server_that_stalls() -> None:
+    """The server holds one request open on purpose and answers the ones that are sent meanwhile."""
+    log, clock = _log()
+    poll, left = _request("/api/updates"), _request("/api/updates?since=1")
+    log.sent(poll)
+    clock.now += 0.5
+    _ask(log, clock, _request("/api/loans"), 200)
+    clock.now += 25
+    log.answered(poll, 204)  # nothing new: the page asks again
+    log.sent(left)
+    clock.now += 0.5
+    _ask(log, clock, _request("/api/loans", "POST"), 201)
+    clock.now += 9
+    assert log.trouble() == []
+
+    log.failed(left, "net::ERR_ABORTED")  # the check went to another page
+    assert log.trouble() == []
+
+
+@pytest.mark.parametrize(
+    ("path", "status", "seconds", "host"),
+    [
+        ("/api/loans", None, 0.0, "http://localhost:3000"),  # sent later and not answered either
+        ("/api/loans", 200, 8.0, "http://localhost:3000"),  # answered, too late
+        ("/api/loans", 500, 0.1, "http://localhost:3000"),
+        ("/logo.js", 200, 0.1, "http://localhost:5173"),  # the front end answers, the API behind the page does not
+        ("/collect", 200, 0.1, "https://analytics.example"),
+    ],
+)
+def test_a_server_that_answers_nothing_else_in_time_does_stall(path: str, status: int | None, seconds: float, host: str) -> None:
+    log, clock = _log()
+    log.sent(_request("/api/expenses"))
+    clock.now += 1
+    other = _request(path, host=host)
+    log.sent(other)
+    clock.now += seconds
+    if status is not None:
+        log.answered(other, status)
+    clock.now += 10
+
+    assert [said for said in log.trouble() if said.startswith("GET /api/expenses no answer after ")]
+
+
+def test_an_answer_in_time_after_a_stall_does_not_undo_it() -> None:
+    """The live run: 20.9 s with nothing, then the server answers again. What it answered since says nothing of then."""
+    log, clock = _log()
+    _ask(log, clock, _request("/api/expenses"), 503, seconds=20.9)
+    _ask(log, clock, _request("/api/slow"), 200, seconds=8.2)
+    _ask(log, clock, _request("/api/loans"), 200)
+
+    assert log.trouble() == [STALL, "GET /api/slow 200 after 8.2 s"]
+
+
+def test_a_server_error_and_a_server_that_is_gone_stay_trouble_whatever_else_is_answered() -> None:
+    log, clock = _log()
+    boom, gone = _request("/api/boom"), _request("/api/gone")
+    log.sent(boom)
+    log.sent(gone)
+    clock.now += 0.5
+    _ask(log, clock, _request("/api/loans"), 200)
+    clock.now += 5
+    log.answered(boom, 500)
+    log.failed(gone, "net::ERR_EMPTY_RESPONSE")
+
+    assert sorted(log.trouble()) == ["GET /api/boom 500 after 5.6 s", "GET /api/gone failed (net::ERR_EMPTY_RESPONSE)"]
 
 
 def test_the_status_of_a_write_is_noted_whatever_it_is() -> None:
@@ -470,15 +588,19 @@ async def test_a_page_that_stalls_first_and_fails_an_expectation_second_is_judge
 
 
 @pytest.mark.anyio
-async def test_a_stalled_request_and_a_write_are_evidence_and_fail_nothing(loans: Any) -> None:
+@pytest.mark.parametrize("saves", [False, True], ids=["nothing else is asked", "a write is answered meanwhile"])
+async def test_a_stalled_request_and_a_write_are_evidence_and_fail_nothing(loans: Any, saves: bool) -> None:
+    save = [{"action": "click", "target": {"role": "button", "name": "Save"}}] if saves else []
     check = Check.model_validate(
         {
-            "steps": [{"action": "click", "target": {"role": "button", "name": "Save"}}, {"action": "wait", "value": "900"}],
+            "steps": [*save, {"action": "wait", "value": "900"}],
             "expect": [{"kind": "visible", "target": {"role": "heading", "name": "Loans"}}, {"kind": "no_errors"}],
         }
     )
     [result] = await _browser().run(loans(4.0), [("saves", check)])
 
     assert result.passed and not result.flaky
-    assert result.writes == ["POST /api/loans 200"]
-    assert len(result.server_trouble) == 1 and result.server_trouble[0].startswith("GET /api/expenses no answer after ")
+    if saves:  # a server that answers the write is not one that stalls: the list may be a long poll
+        assert result.writes == ["POST /api/loans 200"] and result.server_trouble == []
+    else:
+        assert len(result.server_trouble) == 1 and result.server_trouble[0].startswith("GET /api/expenses no answer after ")

@@ -22,6 +22,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
+from contexer.observer.network import answered_late
 from contexer.verification.uploads import upload_value
 
 # Roles accepted by Playwright's ``get_by_role``.
@@ -764,8 +765,10 @@ class CheckResult(BaseModel):
     # gate's decision lists it with a reason, which the job summary and the commit status carry. The previews
     # of a draft before it is approved (`contract draft`, an issue's checks) count it among those that pass.
     flaky: bool = False
-    # What the first replay saw, when ``flaky``.
+    # What the first replay saw, when ``flaky``, and how it came to pass when that was not on the second replay:
+    # "failed twice, then passed after a restart of the app" (graph/replays.py).
     first_failure: str = ""
+    flaky_how: str = ""
     # A failed check only: the app moved the browser off the page the check opened before the check
     # did anything there ("from /app to /login"), and what that usually means for this project.
     redirect: str = ""
@@ -818,18 +821,24 @@ class CheckResult(BaseModel):
     server_trouble: list[str] = Field(default_factory=list)
     writes: list[str] = Field(default_factory=list)
     # A failed check only: what another replay of it on the same files ended with, when that was something else,
-    # as "failed differently: ...". `reached` says which of the two is the result (#353).
+    # as "failed differently: ...". `reached` says which of the two is the result (#353). `failed_twice`: a second
+    # replay was made and failed too, for the same reason or for another.
     other_replay: str = ""
+    failed_twice: bool = False
 
-    def reached(self) -> tuple[int, bool, int, bool]:
+    def server_failed(self) -> bool:
+        """Whether the app's server answered 5xx, gave no answer or was gone; an answer that only came late is none of these."""
+        return any(not answered_late(said) for said in self.server_trouble)
+
+    def reached(self) -> tuple[int, bool, bool, int]:
         """How far a replay that failed got, to compare two of one check: the larger is the result (#353).
 
         First ``got_to``. Then, at one step, a target that was found and did nothing before a target that was not
-        found: the first was seen, the second is no proof of anything. Then how many expectations held, and last a
-        replay in which the app's server answered everything in time. The rule never hides a failure: what the
-        other replay stopped at, this one got past.
+        found: the first was seen, the second is no proof of anything. Then a replay whose server answered before one
+        whose server failed, and only then how many expectations held: "is hidden" holds on an error page too. The
+        rule never hides a failure: both replays failed, and the other one is quoted beside the result.
         """
-        return self.got_to, not self.failed_step, sum(o.passed for o in self.outcomes), not self.server_trouble
+        return self.got_to, not self.failed_step, not self.server_failed(), sum(o.passed for o in self.outcomes)
 
     def failed_on(self) -> tuple[str, tuple[tuple[str, str], ...], str]:
         """What this failure is about, to tell two apart: the step, the expectations that did not hold, the exception."""
@@ -838,7 +847,10 @@ class CheckResult(BaseModel):
 
     def beside(self, other: CheckResult) -> None:
         """Quote ``other``, another replay of this check that failed too, when it failed for another reason."""
-        if self.passed or other.passed or other.limited or other.failed_on() == self.failed_on():
+        if self.passed or other.passed or other.limited:
+            return
+        self.failed_twice = True
+        if other.failed_on() == self.failed_on():
             return
         said = " ".join((f"{other._what_happened()}; {other.near}" if other.near else other._what_happened()).split())
         said = said if len(said) <= _MAX_OTHER_CHARS else said[:_MAX_OTHER_CHARS].rstrip() + "..."
@@ -965,7 +977,7 @@ class CheckResult(BaseModel):
             if self.stubbed:
                 proven += f" (with stubbed responses, not the live service: {', '.join(self.stubbed)})"
             if self.flaky:
-                return f"{proven} (flaky: the first replay failed, the second passed. First: {self.first_failure})"
+                return f"{proven} (flaky: {self.flaky_how or 'the first replay failed, the second passed'}. First: {self.first_failure})"
             return proven
         failed = [o for o in self.outcomes if not o.passed]
         return "; ".join(f"expected {o.description}, got {o.actual}" for o in failed)
@@ -984,7 +996,7 @@ class CheckResult(BaseModel):
         if not self.flaky:
             return ""
         first = " ".join(self.first_failure.split()) or "not recorded"
-        return f"It failed once and then passed on the same code. First failure: {first}"
+        return f"It {self.flaky_how or 'failed once and then passed'} on the same code. First failure: {first}"
 
     def redacted(self, values: list[str]) -> CheckResult:
         """A copy with sensitive values (expanded ``${NAME}`` secrets) masked in every text field."""

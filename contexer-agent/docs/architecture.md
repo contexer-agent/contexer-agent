@@ -461,8 +461,10 @@ before and after at 120 characters each.
   for as long as an expectation waits, and an answer that took longer than a click waits.
   `CheckResult.writes` holds every request that is no `GET`, `HEAD` or `OPTIONS` with how it ended.
   Each is method, path (masked, then cut at 120 characters) and status, never the query or a body, at
-  most five of each. An event stream, a socket, an image and a slow page load are not trouble. They
-  are kept for a check that passed too, fail nothing, and are not in `signatures()`.
+  most five of each. An event stream, a socket, an image and a slow page load are not trouble, and
+  neither is a request that waits while the same server answers one sent after it in time: that is a
+  long poll (`_others_answered`). They are kept for a check that passed too, fail nothing, and are not
+  in `signatures()`.
 - The app's own rate limit (`observer/network.py: watch_rate_limits`): a 429
   from the app's own server is noted under every `network_errors` mode, as
   the request without its query and the largest `Retry-After`
@@ -544,10 +546,11 @@ before and after at 120 characters each.
   The result is the replay that got further, by `CheckResult.reached()`, compared in this order:
   `got_to` (0: the page did not open or the check could not start; n: it ended at step n; one more than
   the steps: all were carried out and a dialog the check waited for never opened; two more: every
-  expectation was looked at); a target that was found and did nothing over one that was not found; the
-  number of expectations that held; no `server_trouble`. When they are equal it is the later one, as
-  before. So the replay that is not the result ended at a point the result got past: nothing seen is
-  hidden, and "could not run" never stands over an expectation that failed. A replay the app limited is
+  expectation was looked at); a target that was found and did nothing over one that was not found; a
+  server that answered over one that failed (`server_failed`: a late answer is an answer), since "is
+  hidden" holds on an error page too; the number of expectations that held. When they are equal it is
+  the later one, as before. Both failed, so nothing seen is hidden, and "could not run" never stands
+  over an expectation that failed. A replay the app limited is
   never compared: it stands for nothing. `CheckResult.beside()` quotes the other one in `other_replay`
   when it failed on something else, and `other_line()` says it in `summary()`, `failure_report()`, the
   repair prompt, the fix prompt, `report.html` and the draft preview. Signatures come from the result

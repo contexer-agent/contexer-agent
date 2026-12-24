@@ -236,8 +236,9 @@ class RequestLog:
 
     ``slow_after`` is how long a click waits: an answer that took longer came too late for one. ``unanswered_after``
     is how long an expectation waits: a request with no answer for that long held up what the check looked for.
-    Both in seconds. Only the method, the path and the status are said, never the query or a body. ``mask`` is
-    given the whole path.
+    Both in seconds. A request that waits while the server answers others is none of these: that is a long poll, not
+    a server that stalls (``_others_answered``). Only the method, the path and the status are said, never the query
+    or a body. ``mask`` is given the whole path.
     """
 
     def __init__(
@@ -284,6 +285,23 @@ class RequestLog:
     def _all(self) -> list[_Sent]:
         return sorted([*self._sent.values(), *self._own_steps], key=lambda e: e.at)
 
+    def _others_answered(self, entry: _Sent, now: float) -> bool:
+        """Whether the server ``entry`` waited for answered a request that was sent after it, in time, while it waited.
+
+        The same server is the same host and port: a front end that answers says nothing of the API behind the page.
+        """
+        until = now if entry.seconds is None else entry.at + entry.seconds
+        return any(
+            other.at > entry.at
+            and other.status is not None
+            and other.status < 500
+            and other.seconds is not None
+            and other.seconds <= self.slow_after
+            and other.at + other.seconds <= until
+            and site(other.request.url) == site(entry.request.url)
+            for other in self._sent.values()
+        )
+
     def _trouble_with(self, entry: _Sent, now: float) -> tuple[bool, float, str] | None:
         """Whether the server worked all the same, how long the request took, and how it is said; None for no trouble."""
         took = entry.seconds if entry.seconds is not None else now - entry.at
@@ -292,7 +310,7 @@ class RequestLog:
             # A page the browser was sent to is waited for by the check itself: slow is not too late there.
             late = entry.timed and waited_for and entry.kind != "document" and took > self.slow_after
             broken = entry.status >= 500
-            if not late and not (broken and self.mode != "off"):
+            if not (broken and self.mode != "off") and (not late or self._others_answered(entry, now)):
                 return None
             return not broken, took, f"{self._said(entry)} {entry.status}" + (f" after {took:.1f} s" if late else "")
         if not entry.timed:
@@ -301,7 +319,9 @@ class RequestLog:
             return (False, took, f"{self._said(entry)} failed ({entry.failure})") if self.mode != "off" else None
         if entry.failure and not entry.failure.startswith(_CANCELLED):
             return None
-        return (False, took, f"{self._said(entry)} no answer after {took:.1f} s") if waited_for and took >= self.unanswered_after else None
+        if not waited_for or took < self.unanswered_after or self._others_answered(entry, now):
+            return None
+        return False, took, f"{self._said(entry)} no answer after {took:.1f} s"
 
     def trouble(self) -> list[str]:
         """What the app's server failed to answer, or answered too late: failures before slow answers, longest wait first."""
