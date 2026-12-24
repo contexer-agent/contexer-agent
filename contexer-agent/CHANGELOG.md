@@ -7,9 +7,10 @@
 - **A draft names the page the browser ended on (#342).** Checks for `/dashboard/profile` were made from the
   `/onboarding` form the app sent the test account to, under "Drafted from: /dashboard/profile". Both pages are now
   named, and a warning says when a page the goal names was not seen. Checks made from a step somebody has to finish
-  first (a sign-in, onboarding, terms, a payment) that the goal does not mention are not used unread: `run` asks a
+  first (a sign-in, onboarding, terms, a payment) that the goal does not ask for are not used unread: `run` asks a
   second time, `run --yes` leaves them a draft and `verify "GOAL"` is needs action (both **exit code 2**).
-  `issue draft` posts them with the warning. A draft waits up to 30 s for a page the app is still answering for.
+  `issue draft` posts them with the warning. A draft waits for a page the app is still answering for: up to 30 s
+  while it shows nothing, about 16 s once it shows something.
 - **`verify "GOAL"` reads the pages the goal names (#342)**, as `run` does. For every goal, a path that signs out or
   deletes is not opened, to keep the session, and neither is what is no page (`/api/...`, a source file, `</form>`).
 - **A sign-in that fails before a draft is said, and nothing is drafted from the signed-out site (#337).**

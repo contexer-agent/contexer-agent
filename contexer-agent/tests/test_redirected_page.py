@@ -153,13 +153,27 @@ SIGNED_IN = [
     ("After saving /profile the user is redirected", {"*": "/onboarding"}, "held"),
     ("After sign-in, /profile shows the loan amount", {"*": "/onboarding"}, "held"),  # signing in is not that step
     ("On /dashboard a chart is shown", {"/dashboard": "/dashboard/getting-started"}, "held"),
-    (f"On /profile {NAME}", {"*": "/login"}, "held"),  # signed in, and still sent to the sign-in
+    (f"On /dashboard/profile {NAME}", {"*": "/onboarding/profile"}, "held"),  # the page's own name in the step
+    ("On /orders/1 the total is shown", {"*": "/onboarding/step/1"}, "held"),
+    # Signed in, and still sent to the sign-in: whatever the goal says of signing in or out.
+    (f"On /profile {NAME}", {"*": "/login"}, "held"),
+    ("On /profile there is a sign out button", {"*": "/login"}, "held"),
+    # The goal has a word of the step, and does not ask for it.
+    ("On /members a workspace member can be removed", {"*": "/select-workspace"}, "held"),
+    ("On /settings the organization name can be edited", {"*": "/select-organization"}, "held"),
+    ("On /invoices the amount to pay is shown", {"*": "/billing"}, "held"),
+    ("On /invoices the payment terms are shown", {"*": "/accept-terms"}, "held"),
+    ("On /profile the verified badge is shown", {"*": "/verify-email"}, "held"),
     ("The profile page shows my name", {"/dashboard": "/onboarding", "*": "/onboarding"}, "held"),  # no path, and the first page is one
     # The goal names the step, or its address.
     ("People who finished onboarding can edit /dashboard/profile", {"*": "/onboarding"}, "warned"),
     ("Sign in, then finish onboarding, and /profile shows the loan amount", {"*": "/onboarding"}, "warned"),
     ("The setup wizard opens before /reports", {"*": "/setup"}, "warned"),
     ("Without a plan /reports leads to the billing page", {"*": "/billing"}, "warned"),
+    ("Upgrading the plan opens /reports", {"*": "/billing"}, "warned"),
+    ("After choosing a workspace /reports is shown", {"*": "/select-workspace"}, "warned"),
+    ("Whoever has not accepted the terms cannot open /reports", {"*": "/accept-terms"}, "warned"),
+    ("Verify the e-mail, then open /reports", {"*": "/verify-email"}, "warned"),
     ("A person who is not done is sent from /profile to /onboarding", {"*": "/onboarding", "/onboarding": "/onboarding"}, "said"),
     # Another page, and no step: a page that does not exist yet, one that moved, one the account may not open.
     ("Add a /reports page", {"*": "/404"}, "warned"),
@@ -176,11 +190,21 @@ SIGNED_IN = [
     ("On /me my name is shown", {"*": "/"}, "warned"),
     ("On /legal/imprint an address is shown", {"*": "/legal/terms"}, "warned"),  # a section the goal was in already
     ("On /pricing there are 3 plans", {"*": "https://shop.example/pricing"}, "warned"),
+    ("On /pricing there are 3 plans", {"*": "https://shop.id/"}, "warned"),  # a country, not a sign-in
+    ("On /login the password can be shown", {"/login": "/dashboard"}, "warned"),
+    ("Add a /reports page", {"*": "/welcome"}, "warned"),
+    # A page in a section that is called like a step.
+    ("On /dashboard a chart is shown", {"/dashboard": "/workspaces/acme"}, "warned"),
+    ("On /members a person can be removed", {"*": "/organization/people"}, "warned"),
+    ("On /invoices a total is shown", {"*": "/billing/history"}, "warned"),
+    ("On /basket an item can be removed", {"*": "/checkout/cart"}, "warned"),
+    ("On /install the command can be copied", {"*": "/docs/setup"}, "warned"),
     # A default tab, a child page or a prefix, also where the words are those of a step.
     ("On /settings the theme can be changed", {"*": "/settings/billing"}, "said"),
     ("On /settings the theme can be changed", {"*": "/en/settings/general"}, "said"),
     ("On /docs there is a search box", {"*": "/docs/setup"}, "said"),
     ("On /docs there is a search box", {"*": "/docs/getting-started"}, "said"),
+    ("On /handbook there is a search box", {"*": "/handbook/get-started"}, "said"),
     ("On /invoices a total is shown", {"*": "/billing/invoices"}, "said"),
     ("On /users a user can be renamed", {"*": "/auth/users"}, "said"),
     ("On /logs there is a filter", {"*": "/logs/error"}, "said"),
@@ -195,6 +219,8 @@ SIGNED_IN = [
     ("On /Pricing.html there are 3 plans", {"*": "/pricing"}, "nothing"),
     ("On /pricing there are 3 plans", {"*": "https://localhost:3443/pricing"}, "nothing"),
     ("On /pricing there are 3 plans", {"*": "about:blank"}, "nothing"),
+    ("On /shop/größe a table is shown", {"*": "/shop/gr%C3%B6%C3%9Fe"}, "nothing"),
+    ("On /pricing there are 3 plans", {"*": "/pricing;jsessionid=1A530637"}, "nothing"),
     # Not a page of the app, so it is not opened: what the app would send it to says nothing.
     ("The </form> tag is missing on the contact page", {"*": "/login"}, "nothing"),
     ("POST /api/orders returns 201 and the order is listed", {"*": "/login"}, "nothing"),
@@ -208,6 +234,12 @@ SIGNED_OUT = [
     (f"On /profile {NAME}", {"*": "https://x.accounts.dev/sign-in"}, "held"),
     ("On /app a chart is shown", {"*": "/app/two-factor"}, "held"),
     ("A chart is shown", {"/": "/login"}, "held"),
+    ("The error log on the first screen can be filtered", {"/": "/login"}, "held"),  # no "log on"
+    ("A dollar sign in front of the price", {"/": "/login"}, "held"),  # and no "sign in"
+    # Another site's sign-in, where only the host says that it is one.
+    (f"On /profile {NAME}", {"*": "https://login.example.com/"}, "held"),
+    ("A chart is shown", {"/": "https://accounts.example.com/en/"}, "held"),
+    (f"On /profile {NAME}", {"*": "https://kc.example.com/realms/a/protocol/openid-connect/auth"}, "held"),
     ("On /pricing there are 3 plans", {"/": "/login"}, "said"),  # the page the goal names was seen
     # A page that is not there yet, in an app that sends whoever is not signed in to its sign-in.
     ("Add a public /pricing page", {"*": "/login"}, "warned"),
@@ -220,6 +252,7 @@ SIGNED_OUT = [
     ("Logging out on /dashboard returns the user to the start", {"*": "/login"}, "warned"),
     ("Signed-out visitors opening /admin end up at /login", {"*": "/login", "/login": "/login"}, "said"),
     ("Add a /register page", {"*": "/login"}, "warned"),
+    ("Add a sign-up wizard with three steps at /register", {"/": "/login", "*": "/login"}, "warned"),
 ]
 
 
@@ -235,7 +268,7 @@ async def test_what_a_redirect_does_to_a_draft(
 def test_what_is_a_page_in_a_goal() -> None:
     assert pages_in_goal("On /reports, /a.b/c and (/index.php) there is a total") == ["/reports", "/a.b/c", "/index.php"]
     for other in (
-        "The </form> tag", "$9 /month", "Use @/components/Button", "~/config/app", "/users/[id]/edit", "/users/:id shows",
+        "The </form> tag", "Use @/components/Button", "~/config/app", "/users/[id]/edit", "/users/:id shows",
         "/src/app/reports/page.tsx", "Error at /home/runner/server.js", "GET /api/orders", "/api",
     ):  # fmt: skip
         assert pages_in_goal(other) == [], other
@@ -254,6 +287,17 @@ async def test_a_page_behind_a_link_the_goal_names(project: Path, browser: _Brow
     browser.sends, browser.html = {"/reports": lands}, {"/dashboard": '<a href="/reports">Reports</a>'}
     assert _verdict(await _read(project, browser, "The reports page has a total")) == verdict
     assert browser.opened == ["/dashboard", "/reports"]
+
+
+@pytest.mark.parametrize("lands", ["/onboarding", "/invite/Ab3dEf9h"])
+@pytest.mark.anyio
+async def test_the_address_of_a_link_is_said_like_every_other(project: Path, browser: _Browser, lands: str) -> None:
+    browser.sends, browser.html = {"/invite/Ab3dEf9h": lands}, {"/dashboard": '<a href="/invite/Ab3dEf9h">Invite</a>'}
+    seen = await _read(project, browser, "The invite page shows who asked")
+    assert browser.opened == ["/dashboard", "/invite/Ab3dEf9h"]
+    assert "/invite/…" in seen.line and "/invite/…" in seen.ui_snapshot
+    assert ("not made from /invite/…" in seen.warning) == (lands == "/onboarding")
+    assert "Ab3dEf9h" not in seen.line + seen.warning + seen.ui_snapshot.replace('"Shown at /invite/Ab3dEf9h"', "")
 
 
 @pytest.mark.anyio
@@ -321,6 +365,7 @@ def test_what_the_warning_says_to_do_works(project: Path, browser: _Browser, mon
     monkeypatch.setattr(gate_cli, "compiler_llm", lambda *_: fake_llm(DRAFT))
     out = _plain(_invoke("contract", "draft", GOAL, "--dir", str(project)).output)
     assert "If /account is the page you mean, name it in the goal." in out
+    assert "expected when /dashboard/profile is not there yet, or when the goal is about being sent there." in out
     out = _plain(_invoke("contract", "draft", f"{GOAL}, where /account is opened", "--dir", str(project)).output)
     assert "/dashboard/profile (the app sent the browser to /account)" in out and "not made from" not in out
 
@@ -380,6 +425,7 @@ def test_run_at_a_terminal_asks_a_second_time(run: Callable[..., Any], project: 
     out = _plain(result.output)
     assert result.exit_code == 2, result.output
     assert out.index(NOT_FROM) < out.index(run_approval.APPROVE_QUESTION) < out.index(run_approval.ELSEWHERE_QUESTION)
+    assert "goal names" not in run_approval.ELSEWHERE_QUESTION  # it may name none
     assert _only(project).status == "draft"
 
 
@@ -421,11 +467,27 @@ def test_issue_draft_posts_the_checks_with_the_warning(
     assert browser.opened == (["/dashboard"] if crew else ["/dashboard", "/dashboard/profile"])
 
 
+def test_the_note_of_an_issue_draft_comes_before_the_warning(
+    github: Any, browser: _Browser, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """What is posted by the second job is cut at 600 characters, and the note says whether the checks are of use."""
+    fake, root = github
+    (root / "contexer.toml").write_text(AUTH_TOML, encoding="utf-8")
+    monkeypatch.setattr(issue_cli, "compiler_llm", lambda *_: None)
+    monkeypatch.setattr(issue_cli, "issue_goal", lambda _issue: GOAL)
+    monkeypatch.setattr(run_cli, "crew_model", lambda *_a, **_k: None)
+    monkeypatch.setattr(issue_cli, "crew_models", lambda *_a, **_k: {})
+    result = CliRunner().invoke(cli, ["issue", "draft", "7", "--dir", str(root)])
+    assert result.exit_code == 0, result.output
+    said = fake.comments[-1]["body"]
+    assert 0 < said.index("simple rules") < said.index("not made from")
+
+
 # -- the observer, on a clock that only the page's own waits move ----------------------------------------------
 
 
 class _Page:
-    """A page whose requests begin and end by a script: ``(at, "begins" or "ends", path, type)``."""
+    """A page whose requests begin and end by a script: ``(at, "begins" or "ends", path, type)``, a GET if no method is said."""
 
     main_frame = "main"
 
@@ -444,7 +506,9 @@ class _Page:
         while self.script and self.script[0][0] <= moment:
             self.now, what, path, kind = self.script.pop(0)
             if what == "begins":
-                request = Mock(url=path if "://" in path else f"http://app{path}", resource_type=kind, frame="main")
+                method, _, at = path.rpartition(" ")
+                url = at if "://" in at else f"http://app{at}"
+                request = Mock(method=method or "GET", url=url, resource_type=kind, frame="main")
                 self.requests.setdefault(path, []).append(request)
                 self.told["request"](request)
             else:
@@ -464,15 +528,20 @@ class _Page:
         return self.shows
 
 
-def _polls(every: float, takes: float) -> list[tuple[float, str, str, str]]:
-    return [x for n in range(60) for x in ((0.4 + n * every, "begins", "/tick", "fetch"), (0.4 + n * every + takes, "ends", "/tick", "fetch"))]
+def _asks(path: str, *spans: tuple[float, float]) -> list[tuple[float, str, str, str]]:
+    return [x for begins, ends in spans for x in ((begins, "begins", path, "fetch"), (ends, "ends", path, "fetch"))]
+
+
+def _polls(every: float, takes: float, path: str = "/tick") -> list[tuple[float, str, str, str]]:
+    return [x for n in range(60) for x in _asks(path.format(n), (0.4 + n * every, 0.4 + n * every + takes))]
 
 
 def _open(kind: str, path: str = "/x") -> list[tuple[float, str, str, str]]:
     return [(0.4, "begins", path, kind)]
 
 
-COLD = [*_open("fetch", "/me"), (8.0, "ends", "/me", ""), (8.1, "begins", "/onboarding", "fetch"), (13.0, "ends", "/onboarding", "")]
+COLD = [*_asks("/me", (0.4, 8.0)), *_asks("/onboarding", (8.1, 13.0))]
+FOURTH_IS_SLOW = ((0.4, 0.6), (0.4, 0.7), (0.4, 0.8), (1.0, 13.0))
 
 
 @pytest.mark.parametrize(
@@ -482,13 +551,21 @@ COLD = [*_open("fetch", "/me"), (8.0, "ends", "/me", ""), (8.1, "begins", "/onbo
         (COLD, "Loading", None, 13.5, 14.3),  # a slow answer, and what the app asks for because of it
         (_polls(0.4, 0.05), "Feed", None, 6.0, 7.0),
         (_polls(2.5, 2.1), "Feed", None, 6.0, 10.5),
-        (_open("fetch"), "Chat", None, 10.0, 11.5),  # a stream that stays open, on a page that is there
-        (_open("fetch"), "", None, 30.0, 30.8),  # and on one that shows nothing yet
+        (_asks("/me", (0.4, 12.4)), "Loading", None, 12.9, 13.7),
+        (_asks("POST /graphql", *FOURTH_IS_SLOW), "Loading", None, 13.5, 14.3),  # one address for every question
+        (_asks("/data", *FOURTH_IS_SLOW), "Feed", None, 6.0, 7.0),
+        (_asks("/data", *FOURTH_IS_SLOW), "", None, 13.5, 14.3),  # no poll while the page shows nothing
+        (_open("fetch"), "Chat", None, 16.0, 16.8),  # a stream that stays open, on a page that is there
+        (_polls(0.4, 0.05, "/part/{}"), "Player", None, 16.0, 16.8),  # a new address each time
+        (_open("fetch"), "", None, 30.0, 30.8),  # a stream on a page that shows nothing yet
         (_open("image"), "Hi", None, 6.0, 7.0),
         (_open("ping"), "Hi", None, 6.0, 7.0),
         (_open("script", "https://tracker.example/t.js"), "Hi", None, 6.0, 7.0),
     ],
-    ids=["quiet", "cold", "fast poll", "slow poll", "stream", "blank", "image", "ping", "another site"],
+    ids=[
+        "quiet", "cold", "fast poll", "slow poll", "one slow answer", "GraphQL", "poll", "poll on a blank page", "stream", "parts",
+        "blank", "image", "ping", "another site",
+    ],
 )
 @pytest.mark.anyio
 async def test_how_long_a_draft_waits_for_a_page(

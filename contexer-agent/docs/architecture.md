@@ -651,8 +651,10 @@ with `••••••` before the snapshot goes anywhere.
 
 A page that checks are drafted from (`patient`) is waited for longer, 30 s at
 most: while a request to the app for a page, code or data is open (`Answers`).
-On a page that shows something, one request is waited for 10 s. When the app
-goes on to another page while this one is read, that page is read instead.
+Once the page shows something, that ends 10 s after the first 6 s, and an address
+that keeps answering is taken for a poll and not waited for (never a `POST`: a
+GraphQL server has one address for every question). When the app goes on to
+another page while this one is read, that page is read instead.
 
 ### Verifier and session
 
@@ -1415,11 +1417,15 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
 - **A redirect is said** (#342): "/dashboard/profile (the app sent the
   browser to /onboarding)". `gate/landing.py` decides from the two addresses
   and the goal's words. `Grounding.held`: it is a step somebody has to finish
-  first that the goal does not mention, and the checks are not approved or
-  passed unread. A name that may be a section (`/settings/billing`) is a step
-  only when the page that was asked for is gone from the path. Without `[auth]`
-  the sign-in is where a page that is still to be built leads too, so it holds
-  nothing unless the app's first page is that sign-in. `Grounding.warning`:
+  first that the goal does not ask for ("a workspace member" does not ask to
+  choose a workspace), and the checks are not approved or passed unread. A name
+  that can only be a step counts anywhere in the path (`/onboarding/profile`),
+  one that may be a section (`/settings/billing`) only as its end, when the page
+  that was asked for is gone from the path. With `[auth]`, being sent to the
+  sign-in holds unless the goal names that address. Without it the sign-in is
+  where a page that is still to be built leads too, so it holds nothing unless
+  the app's first page is that sign-in, or it is another site's.
+  `Grounding.warning`:
   a page the goal names was not seen. No query, fragment or segment that may
   be a token is said (`observer/network.py: without_tokens`).
 - **Why a draft reads the app.** Checks

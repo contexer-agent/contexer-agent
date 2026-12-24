@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from contexer.observer.network import _host, without_tokens
 
@@ -20,31 +20,43 @@ _LANGUAGE = re.compile(
     re.IGNORECASE,
 )
 _PAGE_FILE = re.compile(r"\.(html?|php|aspx?)$", re.IGNORECASE)
+_WORD = re.compile(r"[^\W_]+")
+# These lists are closed (#342): a name they miss is a limit, said in docs/usage.md, and not one more word here.
 # Pages about a step, and pages that say there is none.
-_NO_STEP = re.compile(r"docs?|help|guides?|blog|40\d|500|(.*-)?not-?found|error|forbidden|unauthori[sz]ed", re.IGNORECASE)
+_NO_STEP = re.compile(
+    r"docs?|documentation|manual|handbook|help|support|faq|guides?|learn|academy|tutorials?|wiki|reference|blog"
+    r"|40\d|500|(.*-)?not-?found|error|forbidden|unauthori[sz]ed",
+    re.IGNORECASE,
+)
 SIGN_IN = "sign-in"
+# A label of a host that is a sign-in where its path says nothing: https://login.example.com/
+_SIGN_IN_HOSTS = {"login", "signin", "auth", "accounts", "sso", "id"}
 # Each step: what a path segment is called that can be nothing else, what one is called that may also be a section
-# (/settings/billing), and how a goal speaks of it.
+# (/settings/billing), and how a goal asks for it. A noun does not: "a workspace member" is not about choosing one.
 _STEPS = {
     name: tuple(re.compile(words, re.IGNORECASE) for words in row)
     for name, row in {
-        SIGN_IN: (r"(log|sign)[-_]?[io]n|sso|connexion|anmelden", r"auth|authenticate|authorize", r"\b(log|sign)(s|ged|ging|ed|ing)?[\s-]?(in|on|out|off|up)\b"),
-        "onboarding": (r"onboarding|get(ting)?[-_]started|(complete|finish|create)[-_]profile", r"setup|welcome|wizard", r"\bonboard"),
-        "terms": (r"accept[-_]terms|terms[-_]of[-_]\w+", r"terms|consent|legal|accept", r"\b(terms|consent)\b"),
-        "verification": (r"(verify|confirm)[-_]e?mail|e?mail[-_]verification", r"verify|verification|confirm", r"\bverif"),
+        SIGN_IN: (
+            r"(log|sign)[-_]?[io]n|sso|connexion|anmelden", r"auth|authenticate|authorize",
+            r"(?<!dollar )(?<!plus )(?<!minus )\b(log|sign)(s|ged|ging|ed|ing)?[\s-]?(in|out|off|up)\b",
+        ),
+        "onboarding": (r"onboarding|get(ting)?[-_]started|(complete|finish|create)[-_]profile", r"setup|wizard", r"\bonboard"),
+        "terms": (r"accept[-_]terms|terms[-_]of[-_]\w+", r"terms|consent|legal|accept", r"\baccept\w*\W+(\w+\W+){0,3}terms\b"),
+        "verification": (r"(verify|confirm)[-_]e?mail|e?mail[-_]verification", r"verify|verification|confirm", r"\bverif\w+\W+(\w+\W+){0,3}e-?mails?\b"),
         "second factor": (r"two[-_]?factor.*|[2m]fa|otp", r"challenge", r"\b(two[\s-]?factor|[2m]fa)\b"),
-        "payment": (r"(choose|select)[-_](a[-_])?plan|paywall", r"billing|payment|checkout|subscribe|upgrade", r"\b(billing|pay|paying|payment|subscri\w+)\b"),
+        "payment": (r"(choose|select)[-_](a[-_])?plan|paywall", r"billing|payment|checkout|subscribe|upgrade", r"\b(billing|checkout|subscrib(e[sd]?|ing)|upgrad(e[sd]?|ing))\b"),
         "organisation": (
             r"(choose|select|switch)[-_](an?[-_])?(org\w*|workspace|team|tenant|company|account)", r"organi[sz]ations?|workspaces?|tenants?",
-            r"\b(organi[sz]ation|workspace|tenant)s?\b",
+            r"\b(choos|select|switch|pick)\w*\W+(\w+\W+){0,3}(organi[sz]ation|workspace)s?\b",
         ),
     }.items()
 }  # fmt: skip
 
 
 def _names(address: str) -> list[str]:
-    """The segments of the path in lower case, without the language in front and the ending of a file."""
-    names = [_PAGE_FILE.sub("", name).lower() for name in urlsplit(address).path.split("/") if name]
+    """The segments of the path in lower case, without the language in front, the ending of a file and ``;jsessionid=...``."""
+    segments = [unquote(name.partition(";")[0]) for name in urlsplit(address).path.split("/")]
+    names = [_PAGE_FILE.sub("", name).lower() for name in segments if name]
     return names[1:] if names and _LANGUAGE.fullmatch(names[0]) else names
 
 
@@ -69,26 +81,30 @@ def below(asked: str, landed: str) -> bool:
 def step(asked: str, landed: str) -> str:
     """The step somebody has to finish that ``landed`` is, or "".
 
-    A name that may also be a section counts only when it is new and the page that was asked for is gone.
+    A name that may also be a section counts only when it is new, the last one, and the page that was asked for is gone.
     """
     before, after = _names(asked), _names(landed)
+    if not after and not same_site(asked, landed) and _SIGN_IN_HOSTS.intersection(_host(landed).split(".")[:-1]):
+        return SIGN_IN  # the last label is a country or "com": shop.id is no sign-in
     if not after or any(_NO_STEP.fullmatch(name) for name in after):
         return ""
     gone = bool(before) and before[-1] not in after
     for name, (sure, perhaps, _) in _STEPS.items():
         if any(sure.fullmatch(old) or perhaps.fullmatch(old) for old in before):
             continue
-        if sure.fullmatch(after[-1]) or (gone and any(sure.fullmatch(new) or perhaps.fullmatch(new) for new in after)):
+        if any(sure.fullmatch(new) for new in after) or (gone and perhaps.fullmatch(after[-1])):
             return name
     return ""
 
 
 def about(goal: str, found: str, landed: str) -> bool:
-    """Whether ``goal`` speaks of the step ``found``, by its name or by the page's. One that signs in first is not about onboarding."""
-    if _STEPS[found][2].search(goal):
+    """Whether ``goal`` asks for the step ``found``, or says the name in ``landed`` that is one. Signing in first is not onboarding."""
+    sure, perhaps, asks = _STEPS[found]
+    if asks.search(goal):
         return True
-    page, said = (" ".join(re.findall(r"[^\W_]+", text.lower())) for text in (_names(landed)[-1], goal))
-    return f" {page} " in f" {said} "
+    steps = [name for name in _names(landed) if sure.fullmatch(name) or perhaps.fullmatch(name)]
+    said, *named = (f" {' '.join(_WORD.findall(text.lower()))} " for text in (goal, *steps))
+    return any(name in said for name in named)
 
 
 def place(address: str, app_url: str, mask: Callable[[str], str]) -> str:

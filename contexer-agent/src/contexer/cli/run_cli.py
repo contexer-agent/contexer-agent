@@ -1058,7 +1058,7 @@ def _approve(
     grounding: Grounding | None = None,
 ) -> Contract:
     unseen = grounding is not None and not grounding.pages  # drafted just now, and no page of the app was read
-    held = grounding is not None and grounding.held  # drafted just now, from another page than the goal names
+    held = grounding is not None and grounding.held  # drafted just now, from another page than the goal is about
     seen = (grounding.ui_snapshot if grounding is not None else "") or None
     if grounding is not None:  # None: these checks were not drafted just now
         print_drafted_from(console, grounding.pages, grounding.warning)

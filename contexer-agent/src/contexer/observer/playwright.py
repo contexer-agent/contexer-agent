@@ -126,9 +126,10 @@ SETTLE_LIMIT_MS = 6000
 # The same for a page a draft is made from, in seconds from the start. What one slow answer leads to can be another
 # page (#342), and a dev server compiles both the first time they are asked for.
 DRAFT_LIMIT = 30.0
-# How long one request is waited for on a page that shows something: past it, it is a stream and not an answer.
-_ONE_ANSWER = 10.0
-# A request to an address that answered this often is a poll.
+# How long after that first limit a page that already shows something is waited for: what is open then is a stream, and a
+# draft reads up to four pages.
+_SHOWN_LIMIT = 10.0
+# On such a page, a request to an address that answered this often is a poll.
 _POLL = 3
 _SHOWS_JS = "() => (document.body ? document.body.innerText : '').trim()"
 
@@ -140,9 +141,9 @@ class Answers:
 
     def __init__(self, page: Page, app_url: str) -> None:
         self._page, self._app_url = page, app_url
-        self._open: dict[Any, float] = {}
+        self._open: set[Any] = set()
         self._answered: Counter[str] = Counter()
-        self._last = time.monotonic()
+        self._last = dict.fromkeys((False, True), time.monotonic())  # when the last answer came: False no poll's, True a poll's
         page.on("request", self._begins)
         page.on("requestfinished", self._ends)
         page.on("requestfailed", self._ends)
@@ -152,25 +153,33 @@ class Answers:
             return
         if request.resource_type == "document" and request.frame == self._page.main_frame:
             self._open.clear()  # another page: the browser does not always say that what the last one asked ended
-        if self._answered[page_address(request.url)] < _POLL:
-            self._open[request] = time.monotonic()
+        self._open.add(request)
 
     def _ends(self, request: Any) -> None:
-        if self._open.pop(request, None) is not None:
+        if request in self._open:
+            self._open.remove(request)
+            self._last[self._polls(request)] = time.monotonic()
             self._answered[page_address(request.url)] += 1
-            self._last = time.monotonic()
 
-    async def awaited(self) -> bool:
-        """Whether one is worth waiting for, or came within the last half second and may lead to the next."""
+    def _polls(self, request: Any) -> bool:
+        """Whether its address answered often. Never a POST: a GraphQL server has one address for every question."""
+        return request.method != "POST" and self._answered[page_address(request.url)] >= _POLL
+
+    async def awaited(self, shown_until: float) -> bool:
+        """Whether one is worth waiting for, or came within the last half second and may lead to the next.
+
+        On a page that shows something a poll is not, and nothing is after ``shown_until``.
+        """
         now = time.monotonic()
-        if any(now - began <= _ONE_ANSWER for began in self._open.values()) or now - self._last < 0.5:
-            return True
-        if not self._open:
+        if not self._open and now - max(self._last.values()) >= 0.5:
             return False
         try:
-            return not await self._page.evaluate(_SHOWS_JS)
+            shows = await self._page.evaluate(_SHOWS_JS)
         except Exception:  # noqa: BLE001 - another page is being opened
+            shows = ""
+        if not shows:
             return True
+        return now < shown_until and (now - self._last[False] < 0.5 or any(not self._polls(request) for request in self._open))
 
 
 class _WentOn(Exception):
@@ -189,7 +198,8 @@ async def settled(page: Page, answers: Answers | None, deadline: float) -> None:
         await page.wait_for_load_state("networkidle", timeout=SETTLE_LIMIT_MS)
     except PlaywrightError:
         pass
-    while answers is not None and time.monotonic() < deadline and await answers.awaited():
+    shown_until = time.monotonic() + _SHOWN_LIMIT
+    while answers is not None and time.monotonic() < deadline and await answers.awaited(shown_until):
         await page.wait_for_timeout(200)
     await page.wait_for_timeout(250)  # what the last answer made the page draw
 

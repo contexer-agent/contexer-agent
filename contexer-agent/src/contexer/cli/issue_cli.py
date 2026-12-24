@@ -213,7 +213,7 @@ def draft(
                 note = _NO_CHECK_TESTS_IT
             left = Handover(command="draft", issue=number, contract=contract, preview=preview, drafted_by=analyzer.drafted_by or "", note=note)
         if read and read[0].warning:  # whoever approves reads that the checks are of another page than the issue's (#342)
-            left.note = " ".join(part for part in (read[0].warning, left.note) if part)
+            left.note = " ".join(part for part in (left.note, read[0].warning) if part)  # `publish` cuts it at 600 characters
         if hand_over is not None:
             _leave(hand_over, left)
             console.print(f"[green]✓[/] Drafted {len(contract.criteria)} checks for issue #{number}; left in {escape(str(hand_over))} to be posted")

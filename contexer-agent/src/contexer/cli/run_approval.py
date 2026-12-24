@@ -24,8 +24,8 @@ APPROVE_QUESTION = "Approve these checks as the definition of done?"
 # Asked after a yes to the first, when no page of the app was read before the checks were drafted.
 UNSEEN_QUESTION = "These checks were drafted without seeing the app, so what they name is a guess. Approve them anyway?"
 
-# The same, when the app answered a page the goal names with another one (gate/grounding.py: Grounding.held).
-ELSEWHERE_QUESTION = "These checks were not made from the page the goal names. Approve them anyway?"
+# The same, when the app sent the browser to a step somebody has to finish first (gate/grounding.py: Grounding.held).
+ELSEWHERE_QUESTION = "These checks were made from another page than the goal is about. Approve them anyway?"
 
 
 def read_decision(typed: str) -> tuple[str, str]:
@@ -76,7 +76,7 @@ def approve_unseen(console: Console, question: str = UNSEEN_QUESTION) -> bool:
 def _from_another_page(contract_id: str, warning: str) -> tuple[str, str]:
     """Why checks made from another page than the goal's stay a draft where nobody reads them, and the way on."""
     return (
-        f"--yes does not approve checks that were made from another page than the goal names. {warning}",
+        f"--yes does not approve checks that were made from another page than the goal is about. {warning}",
         f"read the checks and correct them, then `contexer contract approve {contract_id}` and `contexer run --contract {contract_id}`.",
     )
 

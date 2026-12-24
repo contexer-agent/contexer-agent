@@ -553,8 +553,11 @@ What real projects ran into:
   it in the goal. An app whose first page is the sign-in needs `[auth]` before
   `contexer run --yes` goes on with a draft for it, also for a page that is still to
   be built. Any other redirect is only said, with a warning when a page the
-  goal names was not seen, as one that is still to be built. Not noticed: a form
-  shown under the address that was asked for, and a redirect in the fragment.
+  goal names was not seen, as one that is still to be built. That goes for a step
+  with a name Contexer does not know too (`/kyc`, `/activate`), and nothing is
+  said of a form shown under the address that was asked for or of a redirect made
+  only in the query or the fragment. That a draft was made from such a step is not
+  stored with its contract, so `contexer contract approve` does not say it again.
 - **The first sign-in on a dev server is slow.** The first visit compiles each
   page and API route. When Contexer started the server, its first try gives
   the steps up to 60 s between them for their pages to load and show what the

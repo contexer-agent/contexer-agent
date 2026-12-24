@@ -39,9 +39,8 @@ GOAL_ALONE = "Drafted from the goal alone: no page of the app was read, so the n
 
 # Not the end of a tag (</form>), an import (@/components), a home folder (~/x) or a route's pattern (/users/[id]/edit).
 _PAGE_IN_GOAL = re.compile(r"(?<![\w:/.<@~\])}>])/[a-z][\w.-]*(?:/[\w.-]+)*(?![\w-]|/[\[{:<$])", re.IGNORECASE)
-# What is written like a page and is none: a file of the project, an endpoint, "$9 /month".
+# What is written like a page and is none: a file of the project, an endpoint.
 _NO_PAGE = re.compile(r"/api(/.*)?|.*\.([cm]?[jt]sx?|py|rb|go|rs|java|cs|vue|svelte|css|scss|json|ya?ml|toml|md|sql|sh)", re.IGNORECASE)
-_PRICE_BEFORE = re.compile(r"([$€£]\s?\d[\d.,]*|\d\s?[$€£])\s*$")
 _WORD = re.compile(r"[a-z0-9]+")
 # Words that are in most goals and name no page.
 _SMALL_WORDS = frozenset(
@@ -58,7 +57,7 @@ def pages_in_goal(goal: str) -> list[str]:
     found: list[str] = []
     for match in _PAGE_IN_GOAL.finditer(goal):
         path = match.group(0).rstrip(".")
-        if path not in found and not _NO_PAGE.fullmatch(path) and not _PRICE_BEFORE.search(goal[: match.start()]):
+        if path not in found and not _NO_PAGE.fullmatch(path):
             found.append(path)
     return found[:MAX_GOAL_PAGES]
 
@@ -201,7 +200,8 @@ def _missed(goal: str, asked: str, name: str, landed: str, app_url: str, to: str
     if same_page(asked, landed) or any(same_page(app_url.rstrip("/") + path, landed) for path in given):
         return "", False  # also when the goal names the page it ended on
     found = step(asked, landed)
-    unfinished = bool(found) and not about(goal, found, landed)
+    # Whoever is signed in and is sent to the sign-in is not where the goal is, whatever it says of signing in or out.
+    unfinished = bool(found) and ((found == SIGN_IN and signed_in) or not about(goal, found, landed))
     if not unfinished and (urlsplit(asked).path not in given or below(asked, landed)):
         return "", False
     held = unfinished and (found != SIGN_IN or signed_in or not app_seen or not same_site(asked, landed))
@@ -212,7 +212,7 @@ def _missed(goal: str, asked: str, name: str, landed: str, app_url: str, to: str
             "or have [app] reset in contexer.toml prepare that account."
         )
     else:
-        said += f". That is expected when {name} is not there yet."
+        said += f". That is expected when {name} is not there yet, or when the goal is about being sent there."
     if found == SIGN_IN and not signed_in:
         said += " For a page behind a sign-in, set up [auth] in contexer.toml."
     return said + (f" If {to} is the page you mean, name it in the goal." if pages_in_goal(to) == [to] else ""), held
@@ -251,12 +251,13 @@ async def read_goal_pages(session: VerificationSession, app: RunningApp, goal: s
         if not page.success or not page.ui_snapshot.strip():
             continue
         landed = page.landed_url or url
-        said = f"The page at {path}"
+        name = path if path in given else place(url, app.url, mask)  # the goal's own words, or the address of a link
+        said = f"The page at {name}"
         if not same_page(url, landed):
-            said = f"The app answered {path} with the page at {place(landed, app.url, mask)}"
+            said = f"The app answered {name} with the page at {place(landed, app.url, mask)}"
         above = any(same_page(before, landed) for _, _, before in read)
         parts.append(f"{said}, which is shown above." if above else f"{said}:\n{mask(page.ui_snapshot)}")
-        read.append((path, url, landed))
+        read.append((name, url, landed))
 
     pages: list[str] = []
     missed: list[tuple[str, bool]] = []
