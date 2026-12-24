@@ -146,6 +146,14 @@ from contexer.graph.facts import (
     with_phase,
     with_wait,
 )
+from contexer.graph.kept_secrets import (
+    changed_since_the_start,
+    drop_when_as_before,
+    keep_before_the_first_turn,
+    named,
+    put_back_at_the_end,
+    put_back_missing,
+)
 from contexer.graph.routing import settle
 from contexer.graph.state import CARRIED_SCORE, UNSCORED, LoopState
 from contexer.graph.turn_events import TurnEvents
@@ -523,6 +531,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         # sent is masked, and the same text is kept as evidence in the run folder (never in a snapshot or a hand-off).
         sent = masked_for_agent(state["prompt"], ctx.secrets())
         prompt_file = ctx.attempt_dir(n).path / PROMPT_FILE
+        begun = prompt_file.is_file()  # by an earlier process, which was stopped or killed in this turn
+        keep_before_the_first_turn(ctx, begun=begun or n > 1)
         write_whole(prompt_file, sent)
         # What the agent does, says and uses while it works is passed on as events, and so is its silence. Its
         # session is written beside the checkpoint as soon as it says it: this node returns nothing until the
@@ -551,6 +561,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         ended = state.get("turn_ended")
         idle = None if fresh or ended is None else round(max(0.0, time.time() - ended), 1)
         before_turn[n] = await asyncio.to_thread(fingerprint, ctx.project)  # what no snapshot holds (#227)
+        for path in changed_since_the_start(ctx) if begun else ():
+            before_turn[n].pop(path, None)  # changed before the stop: it counts as changed in this turn
         quiet = asyncio.create_task(told.say_when_quiet())
         try:
             if cut is not None and cut.n == n:
@@ -656,16 +668,18 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 f"The coding agent was stopped {stopped} before it said it was done. "
                 "The checks are replayed on the files as it left them.",
             )
-        attempt.outside_changes = await _outside_changes(ctx, before_turn.pop(n, None), changed)
+        # A secret file the turn deleted is put back before the checks, and is still named as changed (``_outside_changes``).
+        back = put_back_missing(ctx)
+        attempt.outside_changes = await _outside_changes(ctx, before_turn.pop(n, None), changed, back)
         updates: dict[str, Any] = {
             "snapshots": {**state.get("snapshots", {}), str(n): snapshot},
             "current": snapshot,
             "changed": changed,
             "reverted_from": None,
             "elapsed": ctx.elapsed(),
+            "outside_changes": sorted({*state.get("outside_changes", []), *attempt.outside_changes}),
+            "put_back": sorted({*state.get("put_back", []), *back}),
         }
-        if attempt.outside_changes:
-            updates["outside_changes"] = sorted({*state.get("outside_changes", []), *attempt.outside_changes})
         if tampered:
             attempt.note = f"Agent modified what defines done (contracts, intent or contexer.toml): {', '.join(tampered)} (restored)."
             updates.update(terminal="tampered", reason=attempt.note)
@@ -697,7 +711,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 terminal="succeeded",
                 reason=f"Every check proven in the browser (attempt {accepted}). A repair the review asked for was undone.",
             )
-        elif not changed and accepted is not None:
+        elif not changed and accepted is not None and not (turn.ok and attempt.outside_changes):
             # The turn a review asked for did not happen, or changed nothing. The work it was asked on had passed and
             # still stands, proven as it was: the same files are not replayed and the commands are not run again
             # (REL-19: 412 s were spent on that once), and the first review's notes stay what the run reports.
@@ -1241,6 +1255,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 baseline_ran=(state.get("baseline") or {}).get("ran"),
                 not_judged=shown.decision.not_judged,
                 changed_files=ctx.shadow.changed_paths(state["snapshots"]["0"], state["current"]),
+                outside_changes=state.get("outside_changes", []),
                 set_aside=aside,
             )
             updates["agents"] = _used(state, "diagnoser", found, _cost(ctx, found))
@@ -1309,7 +1324,13 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 _restart_if_dependencies_changed(ctx, snapshots[str(final_n)], snapshots[str(best)])
         elif terminal != "succeeded" and best is None and final_n > 0:
             _go_back(ctx, baseline)
-            ctx.event("revert", "No attempt produced a working app; restored the project as it was.")
+        # The files that hold secrets are in no snapshot: a missing one comes back from its own copy (kept_secrets.py).
+        secrets_said, remains = put_back_at_the_end(ctx, state.get("outside_changes", []), state.get("put_back", []))
+        if terminal not in ("succeeded", "tampered") and best is None and final_n > 0:
+            but = f", except {named(remains)}, which no snapshot holds" if remains else ""
+            ctx.event("revert", f"No attempt produced a working app; restored the project as it was{but}.")
+        if secrets_said:
+            ctx.event("revert", secrets_said)
         waited_before = ctx.runner.limits.waited
         if terminal != "tampered" and best is not None:
             # On the files that are handed over: did the change happen to fix what was failing before it (COST-10)?
@@ -1350,6 +1371,10 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             caveats.append(outside)
         elif outside:
             reason = f"{reason} {outside}".strip()
+        if secrets_said and terminal == "succeeded":
+            caveats.append(secrets_said)
+        elif secrets_said:
+            reason = f"{reason} {secrets_said}".strip()
         # What code and the coding agent doubted, beside the result and on a success too (#250, #312). Lines to
         # read: the verdict above was made without them, and stays.
         doubted = state.get("doubted") or {}
@@ -1382,7 +1407,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             # The same ending as a change found after a turn: what was proven was proven against other rules.
             ctx.event("strategy", f"Files that define done were changed after the agent's turn and were put back: {', '.join(late)}")
             terminal, caveats = "tampered", []
-            reason = f"Files that define done were changed while the app ran and were put back: {', '.join(late)}."
+            reason = f"Files that define done were changed while the app ran and were put back: {', '.join(late)}. {secrets_said}".strip()
 
         end = snapshots.get(str(best), baseline) if best is not None else ctx.shadow.snapshot()
         outcome = _outcome(ctx, state, attempts)
@@ -1426,6 +1451,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             review_notes=len(outcome.review),
             caveats=caveats,
         )
+        drop_when_as_before(ctx)
         return {"terminal": terminal, "reason": reason, "elapsed": outcome.duration_seconds}
 
     nodes: dict[str, Node] = {
@@ -1491,17 +1517,20 @@ def _baseline_worked(updates: dict[str, Any]) -> bool:
 # -- helpers ----------------------------------------------------------------------------------------------
 
 
-async def _outside_changes(ctx: RunContext, before: dict[str, str] | None, changed: list[str]) -> list[str]:
-    """What the coding turn changed that no snapshot holds (#227).
+async def _outside_changes(ctx: RunContext, before: dict[str, str] | None, changed: list[str], back: list[str]) -> list[str]:
+    """What the coding turn changed that no snapshot holds (#227), and what was put ``back``: a server that reloaded
+    during the turn may still run without that file, and the checks would pass on it.
 
     A turn that changed a dependency file is expected to reinstall, and a clean install does the same: its
     changes in ``node_modules`` are not counted. Env files and databases always are.
     """
-    if before is None:
-        return []
-    moved = changed_outside(before, await asyncio.to_thread(fingerprint, ctx.project))
-    if moved:
-        _files_changed(ctx)  # this turn's, not the run's list: an app reads its .env and its packages when it starts
+    if before is None:  # the run was stopped between the turn and here: only the copy of the secret files can tell
+        moved = changed_since_the_start(ctx)
+    else:
+        moved = changed_outside(before, await asyncio.to_thread(fingerprint, ctx.project))
+        if moved:
+            _files_changed(ctx)  # this turn's, not the run's list: an app reads its .env and its packages when it starts
+    moved = sorted({*moved, *back})
     if DEPENDENCY_FILES & {Path(p).name for p in changed}:
         moved = [path for path in moved if "node_modules/" not in path]
     if moved:

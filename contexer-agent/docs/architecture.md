@@ -2152,8 +2152,47 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   `core.longpaths=true`, `gc.auto=0`. `info/exclude`: `/.contexer/`,
   `node_modules/`, `.next/`, `.nuxt/`, `.svelte-kit/`, `.turbo/`, `.vercel/`,
   `.cache/`, `dist/`, `coverage/`, `.venv/`, `venv/`, `__pycache__/`, `*.log`.
-  The project's own `.gitignore` files apply too, so `.env` is never
-  snapshotted or restored.
+  The project's own `.gitignore` files apply too.
+- A file that holds secrets by name (`secretfiles.py: is_secret_file`) is
+  never snapshotted, diffed or restored, whether or not git ignores it. That
+  is decided for each path before `git add` (`_stage`), not by a pattern: a
+  `!.env.production` in a `.gitignore` would win over one. A turn that
+  changed one is named (`checkpoint/outside.py`) and the pull request is a
+  draft. A snapshot from before this rule may hold one: every diff and
+  restore reads it without those files (`_without_secrets`), and
+  `contexer restore RUN --attempt N` names those missing on disk and writes
+  them back with `--secrets`, never over a file that is there.
+- Because no snapshot can bring a secret file back, the run copies each one
+  before its first coding turn (`checkpoint/kept.py`, `graph/kept_secrets.py`)
+  to `~/.contexer/kept/<project hash>/<run id>/`: outside the project, which
+  a workflow uploads from, and in no git store. That copy is made once and
+  never changed. After each coding turn, before the checks, and when the run
+  ends, stops or is resumed, a file that is missing is put back. After a turn
+  it still counts as a change no snapshot holds, named and a draft: a dev
+  server that reloaded during the turn may run on without the file, and the
+  checks then pass on that. No file is written over: a changed
+  one may hold what the person typed since, so it is left and named with
+  `contexer restore RUN --secrets`. A file made during the run is left and
+  named. The put-back runs on the event loop's thread, so nothing still writes
+  when a Ctrl+C ends the run.
+- Only `restore --secrets` writes over a secret file. It first keeps what is
+  there under the next number, no number is used twice, and it prints the
+  command that goes back, `--secrets --kept N`. A file that changes between
+  the two is left. Every other restore, `--undo` too, leaves these files
+  alone. Every restore holds the run lock: a run writes the same files, and
+  prune deletes what a restore keeps.
+- A file that cannot be copied (a full disk, over 20 MB, `CONTEXER_HOME`
+  inside the project, where a copy would be in the diff) is named before the
+  first turn, and at the end when it changed; no command is named for it. For
+  a link the bytes behind it are copied and a change there is named, but the
+  file behind it is never written: it can be outside the project. Where a copy
+  is, a path in the home folder and a digest of the secret, is printed only by
+  `restore --secrets` and `runs prune`, never in what a run says: that reaches
+  the pull request. The copy is deleted as the last act of the run when every
+  file is as it was, and with the run by `runs prune`. The agent's code runs as the same person and
+  can write there: a path that is no secret file inside the project is not
+  written, nor one that a link or junction leads out of it, and a copy whose
+  bytes do not have the SHA-256 it is named for is not used.
 - The work tree is the project folder, so the snapshot repository reads only
   the ignore files inside it. At each snapshot the person's own repository,
   when the project is in one, is asked what it ignores in the project folder
@@ -2205,7 +2244,14 @@ grow until a person prunes.
   stay. A symlink or a Windows junction is never entered and is left where it
   is, also when it is named like a run; a `runs` folder or a `.contexer` that
   is itself a link is refused. Other folders and files are left and named.
-  Nothing outside `runs/` and `shadow.git` is opened for writing.
+  Outside `runs/` and `shadow.git`, only the run's record and its copy of
+  secret files in the per-user folder are removed. So is a copy whose run
+  folder is gone, also when there are no runs. The copy of another project
+  that is not where it was is named with its folder and never deleted: the
+  project may be renamed or on a disk that is not connected. Every
+  version of a secret file that is not what the project holds now, in a copy
+  or in a snapshot an earlier version made, is named before the question, with
+  the command that writes it back.
 - **Unfinished runs are kept.** A run older than the newest N stays when it
   has `stopped.ref`, when its `run.json` ends in `cancelled` or
   `internal_error`, or when it has a checkpoint and no `run.json` (killed):
@@ -2316,7 +2362,8 @@ session, the blocks in a row (the stop goes through after `--max-blocks`,
 else `[hook] max_blocks` in `contexer.toml`, else three, with a message to
 the person; a `contexer.toml` that cannot be used leaves three, and the
 replay says what is wrong with the file), and a fingerprint of the
-project's files (the snapshot repository's tree id) and approved contracts,
+project's files (the snapshot repository's tree id, and the size and time of
+the secret files it leaves out) and approved contracts,
 so nothing is replayed when nothing changed since a pass. It always exits
 0, and an exception inside Contexer lets the stop through. Claude Code and
 Codex parse the hook's whole output as one object when it ends, so the hook
@@ -3473,7 +3520,10 @@ tampered or cancelled, and only when files changed:
    created during the run is not in that list and is committed; one that
    an earlier turn of a resumed run made is in it, and is known as the
    run's by `RunOutcome.created_files` (what the first snapshot did not
-   hold, `ShadowRepo.created_paths`). The
+   hold, `ShadowRepo.created_paths`). A file that holds secrets by name is
+   in no snapshot, so it is not in the commit; one the agent staged itself is
+   taken out of the index and named (`_unstage_secret_files`), and one it
+   committed itself stops the push (`crew/reviewer.py: prescan`). The
    untracked files that remain and that the commit is beside or names
    (`left_behind.py`: the folder of a committed file, a quoted path or a
    Python import on an added line) are named in the note and in the pull

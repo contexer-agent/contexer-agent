@@ -34,6 +34,34 @@
   where the app prints it without the address, too. No trace is kept for such an address unless `--trace on` asks
   for one. An address whose password has a `/`, `?`, `#` or a space typed as it is is refused with the way to write
   it. If a report of an earlier version was uploaded or shared, change that password.
+- **A file that holds secrets by its name is in no snapshot, diff or hand-over, ignored by git or not.** The
+  snapshots of `contexer run` left out `.env`, `.env.local`, `.env.*.local` and `.dev.vars`, and otherwise what
+  git ignored. A file such as `.env.production`, `.npmrc`, `*.pem` or `id_rsa` that git did not ignore was
+  copied into `.contexer/shadow.git`, and when the coding agent created, changed or deleted it, its lines were in
+  the run's diff: sent to the Reviewer's and the Diagnoser's model, written to `result.json`, `run.json` and
+  `report.html` (which the Actions upload), and committed by `--pr`. The scan before the push stopped
+  `.env.*` and known key shapes, not an `.npmrc` password or a certificate file. The snapshots now
+  ask the rule every other place asks (`secretfiles.py`), and so do the scan and the hand-over. An ignore file that
+  says `!.env` no longer brings the file in. A snapshot made by an earlier version is read without such files;
+  `contexer restore` names one that is missing on disk, and `contexer runs prune --keep 0` removes what
+  `.contexer/shadow.git` still holds of them.
+- **A secret file the coding agent committed itself is not pushed, whatever is in it.** The scan before a push read
+  lines, so a `.pfx`, a UTF-16 `.env.production` or an empty `id_rsa` passed it, also one deleted in a later
+  commit. Both hand-overs now decide by the file's path.
+- **The project's secret files are copied before a run, and a deleted one is put back.** No snapshot can restore them,
+  and a `.env` that git ignores never could be: an agent that deleted it had deleted the only copy. The copy is in
+  `~/.contexer/kept`, for its owner only. A run puts back a file that is missing, before the checks run, names it
+  and makes the pull request a draft. It writes over none: a changed one may hold what you typed since, so it is named with `contexer restore RUN --secrets`,
+  which keeps what is there first and prints the command that goes back. A file that could not be copied is named at
+  the start and at the end. The copy is deleted when nothing changed, and by `runs prune`, which names what only it
+  still has and never deletes the copy of another project. `contexer restore` is refused while a run or
+  `runs prune` works in the project. See `docs/data-and-limits.md`.
+- **What the pull request leaves out.** When a turn changes a secret file, the verdict, the report and the pull request
+  name it and the pull request is a draft, as for `.env` before. To commit a change to such a file (a tracked
+  `.npmrc`, a test certificate), commit it yourself. The rule now knows `*.jks`, `.pgpass` and backups
+  (`.npmrc.bak`), and no longer takes `id_rsa_helper.ts`, `bin/id_gen`, `example.env`, `.env.dist`, `.env.schema`,
+  `.env.defaults`, `.env.d.ts` or `.env.example.local` for one. A repair made in such a file is not called flaky.
+  The note says of a secret file that it was left out, that a commit holds it or that the branch deletes it, never two.
 
 ### Changed
 
