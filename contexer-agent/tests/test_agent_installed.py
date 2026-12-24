@@ -248,7 +248,17 @@ def test_no_version_is_asked_of_an_agent_or_a_server_that_is_not_started_here(mo
     assert installed.too_new("opencode") is None
 
 
-@pytest.mark.parametrize(("says", "version"), [("2.6.7", "2.6.7"), ("opencode v2.6.7 (dev)", "2.6.7"), ("no idea", "")])
+@pytest.mark.parametrize(
+    ("says", "version"),
+    [
+        ("2.6.7", "2.6.7"),
+        ("opencode v2.6.7 (dev)", "2.6.7"),
+        # A launcher that names itself first, and a notice of a newer version after: neither may stop a version 1.
+        ("mise 2026.12.3 opencode 1.19.6", "1.19.6"),
+        ("1.19.6 (2.6.7 is available)", "1.19.6"),
+        ("no idea", ""),
+    ],
+)
 def test_the_version_is_read_from_the_command_itself(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, says: str, version: str) -> None:
     command = tmp_path / ("opencode.cmd" if os.name == "nt" else "opencode")
     command.write_text(f"@echo {says}\r\n" if os.name == "nt" else f"#!/bin/sh\necho '{says}'\n", encoding="utf-8")
