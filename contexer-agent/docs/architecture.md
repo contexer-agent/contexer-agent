@@ -1155,8 +1155,8 @@ without the elements that show all of a text the check typed for the item,
 and hold what is looked for in nothing else, the count holds
 (`verification/checks.py: only_by_name`). A badge that is still there, a
 "☆ Star" button in the item "Star the report", a button that is missing,
-or a page that shows the name as a link's label (which a text count leaves
-out, so a right page passes) is repaired as before. A fact is the failure
+or a page that shows the name in a link's label, alone or with other words
+(a text count leaves it out, so a right page passes), is repaired as before. A fact is the failure
 (`checkfacts.suspected`) only when the replay stopped at that very step
 because the page did not have the item, and for `hidden_by_only` the
 item's name is nowhere in what the page offered; a check that passed
@@ -1589,21 +1589,34 @@ passed on the replay it makes for a cause that is not in the code (`replay_passe
   the top`), does not deny it ("last, not first"), and the goal speaks of
   no order of its own in any words (`sorted`, `in order of name`, `listed
   by name`, `A–Z`).
+  An order the items already have as they are added is flagged as well
+  (`order_already_flags`): it passes with a control that does nothing. It
+  does not go back, because in a list that puts new items first it is right.
   The first is mended by code, before the draft is tried or shown and in
-  both drafters (`neutral_names`): each word of the typed name that holds
-  what is looked for becomes a tag ("pin-entry-shows-pinned-state Alice"
-  is "q1 Alice") wherever the name stands in the check, and nothing else
-  changes. The tag is in nothing the drafts, the goal or the page say.
+  both drafters (`neutral_names`), only where the word is a slug the check
+  made up: its own id, or three or more dashed parts, never a plain word.
+  "pin-entry-shows-pinned-state Alice" is "q1 Alice" wherever it stands
+  in the check, and nothing else changes. The tag is in nothing the
+  drafts, the goal, the page or the project's other contracts say.
   No model is asked: the first version let the drafting model answer with
   new names, and a review showed it could also turn a quantity of 2 into
   0, an invalid address into a valid one, or the name into one the page
-  already has. The check stays as it is, with its flag, where code is not
-  sure: it has an `order` expectation, the word is not letters, digits and
-  dashes, the goal or the page says the name, a part of the name is typed
-  or compared elsewhere, or a pattern might match one name and not the
-  other. The second goes back in the one round above and may come back
+  already has. A second review showed that code could too: an app may refuse
+  a title it has, or mark one that says "urgent", so another name is
+  another case. The check stays as it is, with its flag, unless all of
+  this holds. The goal or the page does not say the slug, and the goal
+  does not speak of what reads a name (length, characters, search, sort,
+  initials, duplicates, validation). The check does something to the item,
+  so a mark on it need not come from its name. No two typed values are
+  equal, whatever the case. No part of the slug is in an address, a file,
+  an option, a selector, a pattern or the starting data. Every other
+  expectation is `no_errors`, holds the whole typed name, or is a `count`,
+  `visible` or `hidden` of a role, of the text looked for, or in that item
+  of a mark the goal names. An app that reads the name in a way neither
+  the goal nor the check says is the limit of this. The second goes back
+  in the one round above and may come back
   with other steps, but only with the same order expectation, the same
-  control pressed in one item, and another item left alone
+  control pressed in one item, and another item it adds and leaves alone
   (`keeps_the_order`). Limits: a text looked for anywhere on the page is
   not compared with what the check typed; an order over a test id is not
   read; a goal that uses "order" for a purchase gets no order flag.

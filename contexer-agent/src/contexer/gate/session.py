@@ -24,6 +24,7 @@ from contexer.config.project import (
 )
 from contexer.contract.models import Contract, utc_now
 from contexer.contract.owndata import neutral_names
+from contexer.contract.store import ContractStore
 from contexer.evidence.rundir import RunDir
 from contexer.gate.decision import decide
 from contexer.gate.models import BrowserUsed, ContractOutcome, FlakyPolicy, GateDecision, JudgedPolicy, RunResult
@@ -342,7 +343,7 @@ class VerificationSession:
         analysis = await analyzer.analyze(goal, repo_context, ui, secrets=sign_in_secrets(self.auth), origin=origin)
         drafted = Contract.from_analysis(analysis, contract_id)
         # Before the draft is tried or shown: a name that holds what its check looks for gets a neutral one (#321).
-        named = iter(neutral_names(goal, [(c.id, c.description, c.check) for c in drafted.criteria if c.check is not None], ui))
+        named = iter(neutral_names(goal, [(c.id, c.description, c.check) for c in drafted.criteria if c.check is not None], ui, taken=ContractStore(self.project_dir).text()))
         return drafted.model_copy(update={"criteria": [c.model_copy(update={"check": next(named)[2]}) if c.check is not None else c for c in drafted.criteria]})
 
     async def verify(

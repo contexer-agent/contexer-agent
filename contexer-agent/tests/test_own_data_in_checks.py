@@ -25,7 +25,7 @@ import pytest
 from contexer.contract import Contract, ContractStore
 from contexer.contract.filters import CANNOT_BOTH, contradictions
 from contexer.contract.lint import check_flags, contract_flags
-from contexer.contract.owndata import HELD_BY_NAME, ORDER_AGAINST_GOAL, neutral_names
+from contexer.contract.owndata import HELD_BY_NAME, ORDER_AGAINST_GOAL, ORDER_ALREADY, neutral_names
 from contexer.contract.sendback import ask_text, notes, settle
 from contexer.controller import RunSettings
 from contexer.crew.checkfacts import check_facts, suspected
@@ -647,8 +647,24 @@ def test_the_order_check_goes_back_and_one_that_acts_on_the_first_is_kept() -> N
         Check.model_validate({**raw, "steps": raw["steps"][:-1]}),  # nothing is pinned
         Check.model_validate({**raw, "steps": [*raw["steps"][:-1], _press("q7 Alpha", "Delete")]}),  # another control
         Check.model_validate({**raw, "steps": [*raw["steps"], _press("q7 Beta", "Pin")]}),  # nothing is left alone
+        # The one left alone is only named, not added: a page without it has an order of one.
+        Check.model_validate({"steps": [*_add("q7 Alpha"), _press("q7 Alpha", "Pin")], "expect": [{"kind": "visible", "target": _item("q7 Beta")}, order, NO_ERRORS]}),
     ):
         assert settle(PIN_GOAL, first, _drafts({"first": weaker})) == first, weaker.describe_lines()
+
+
+def test_an_order_the_items_already_have_is_flagged_and_does_not_go_back() -> None:
+    def pins(*added: str, pinned: str = "q7 Alpha", goal: str = PIN_GOAL) -> list[str]:
+        steps = [step for name in added for step in _add(name)]
+        check = Check.model_validate({"steps": [*steps, _press(pinned, "Pin")], "expect": [{"kind": "order", "target": {"role": "listitem"}}, NO_ERRORS]})
+        assert not [n for n in notes(goal, [("c", "", check)]) if ORDER_ALREADY in n.flag]
+        return [flag for flag in check_flags(check, goal=goal) if ORDER_ALREADY in flag]
+
+    [flag] = pins("q7 Alpha", "q7 Beta")
+    assert 'even if "pin" moves nothing' in flag and "the other way round" in flag
+    assert pins("q7 Beta", "q7 Alpha") == []
+    assert pins("q7 Alpha", "q7 Beta", pinned="q7 Beta") == []  # the other flag is said of it
+    assert pins("q7 Alpha", "q7 Beta", goal="Let me pin an entry.") == []
 
 
 def test_the_field_is_not_written_where_there_is_nothing_to_say() -> None:

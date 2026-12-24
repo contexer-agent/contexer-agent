@@ -67,7 +67,7 @@ from contexer.contract.coverage import about_loading_or_errors, smoke_check
 from contexer.contract.filters import hidden_item_flags
 from contexer.contract.gaps import gap_flags
 from contexer.contract.models import Contract
-from contexer.contract.owndata import held_by_own_name, order_flags, own_name_flags
+from contexer.contract.owndata import held_by_own_name, order_already_flags, order_flags, own_name_flags
 from contexer.verification.checks import Check, Expectation, Locator, Step, count_option, whole_words
 
 READS_BACK = "it only reads back what its own steps typed or selected, so it passes whatever the app does with that"
@@ -128,7 +128,7 @@ def check_flags(
     reads = [e for e in check.expect if e.kind != "no_errors"]
     # Last, what no correct app can pass: a step inside an item a filter of this check hides (filters.py).
     absent = _steps_not_seen(check.steps, seen, goal) + _names_in_another(check, others) + hidden_item_flags(check, goal)
-    absent += own_name_flags(held_by_own_name(check, goal)) + [flag for _e, flag in order_flags(check, goal)]  # owndata.py
+    absent += own_name_flags(held_by_own_name(check, goal)) + [flag for _e, flag in order_flags(check, goal)] + order_already_flags(check, goal)  # owndata.py
     if not reads:
         honest = smoke_check(check) and bool(description.strip()) and about_loading_or_errors(description)
         return ([] if honest else [ONLY_NO_ERRORS]) + absent

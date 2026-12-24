@@ -8,21 +8,25 @@ regular expression reads. Here the scripted model gives those same answers, and 
 
 from __future__ import annotations
 
+import http.server
 import json
-import re
+import threading
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
-from contexer.contract import Contract, owndata
+from contexer.contract import Contract, ContractStore, owndata
 from contexer.contract.lint import contract_flags
 from contexer.contract.owndata import HELD_BY_NAME, held_by_own_name
 from contexer.contract.sendback import Drafted, ask_text, notes, settle
 from contexer.crew.intent import run_intent
 from contexer.evidence import RunDir
+from contexer.gate.redraft import redraft_once
 from contexer.gate.session import VerificationSession
 from contexer.verification.checks import Check
+from contexer.verification.runner import CheckRunner
 from contexer.workflow.criteria import GoalAnalyzer
 from tests.fakes import ScriptedChatModel, submit
 
@@ -63,8 +67,8 @@ def _neutral(check: Check, *, goal: str = GOAL, seen: str | None = None, name: s
 def test_the_name_is_changed_everywhere_it_stands_and_nothing_else_is() -> None:
     old = _star(
         "starred-x-one alpha",
-        {"kind": "visible", "target": {"text": "1 task saved"}},
-        {"kind": "text", "target": {"test_id": "total"}, "equals": "2 items"},
+        {"kind": "visible", "target": {"role": "button", "name": "Unstar", "within": _item("starred-x-one alpha")}},
+        {"kind": "count", "target": _item("starred-x-one alpha"), "max": 1},
         {"kind": "text", "target": {"test_id": "last"}, "contains": "starred-x-one alpha is starred"},
         more=(_fill("2", "Quantity"), _fill("not-an-email", "Email")),
     )
@@ -73,59 +77,167 @@ def test_the_name_is_changed_everywhere_it_stands_and_nothing_else_is() -> None:
     assert held_by_own_name(new, GOAL) == []
 
 
-def test_a_name_of_plain_words_keeps_the_others() -> None:
-    new = _neutral(_star("Star the report", {"kind": "visible", "target": {"role": "button", "name": "Unstar", "within": _item("Star the report")}}), goal="Let me star a task.")
-    assert new.steps[0].value == "Star the report"  # "Starred" is not in that name: nothing to mend
-    star = {"kind": "hidden", "target": {"role": "button", "name": "Star", "within": _item("Star the report")}}
-    new = _neutral(_check([_fill("Star the report"), _click("Add"), _click("Star", "Star the report")], star))
-    assert new.steps[0].value == "q1 the report"
-    assert new.steps[2].target is not None and new.steps[2].target.name == "Star"  # the app's word stays
-    [gone, _quiet] = new.expect
-    assert gone.target is not None and gone.target.within is not None
-    assert (gone.target.name, gone.target.within.name) == ("Star", "q1 the report")
+def test_a_slug_is_the_checks_id_or_three_parts_and_never_a_plain_word() -> None:
+    assert _neutral(_star("starred-task alpha"), name="starred-task").steps[0].value == "q1 alpha"
+    for name in ("starred-task alpha", "Starred report", "starred alpha", "2026-starred-01 alpha"):
+        assert held_by_own_name(_star(name), GOAL), name
+        assert _neutral(_star(name)) == _star(name), name
 
 
 def test_every_check_gets_a_tag_nothing_else_uses() -> None:
     drafts: list[Drafted] = [(f"c{n}", "", _star(f"starred-x-{n} alpha")) for n in range(3)]
     typed = [check.steps[0].value for _i, _d, check in owndata.neutral_names(GOAL, drafts, 'listitem "K1 rope"')]
     assert typed == ["q1 alpha", "z1 alpha", "x1 alpha"]
-    # Nor one that is in another typed value, in what the page shows, or in what an expectation looks for.
-    taken = _star("starred-x-one alpha", {"kind": "visible", "target": {"text": "Z1"}}, more=(_fill("FAQ12", "Code"),))
-    assert _neutral(taken, seen="k1").steps[0].value == "x1 alpha"
-    one = _star("starred-x-one alpha", {"kind": "count", "target": {"text": "1"}, "max": 1})
-    assert _neutral(one).steps[0].value == "q2 alpha"  # "1" would be found in "q1"
+    # Nor one that is in another typed value, in what the page shows, or in a contract the project already has.
+    [(_i, _d, other)] = owndata.neutral_names(GOAL, [("c", "", _star("starred-x-one alpha", more=(_fill("FAQ12", "Code"),)))], "k1", taken='{"value": "Z1 beta"}')
+    assert other.steps[0].value == "x1 alpha"
+    every = " ".join(f"{letter}{number}" for number in range(1, 10) for letter in "qkzx")
+    [(_i, _d, late)] = owndata.neutral_names(GOAL, [("c", "", _star("starred-x-one alpha"))], taken=every)
+    assert held_by_own_name(late, GOAL) == []  # a project with many contracts still gets one
 
 
-def test_a_pattern_is_changed_only_where_it_says_the_name() -> None:
-    def matching(pattern: str) -> Check:
-        return _star("starred-x-one alpha", {"kind": "text", "target": {"test_id": "last"}, "matches": pattern})
-
-    assert _neutral(matching(r"^starred-x-one alpha \(new\)$")).expect[1].matches == r"^q1 alpha \(new\)$"
-    escaped = _neutral(matching(re.escape("starred-x-one alpha"))).expect[1].matches or ""
-    assert re.fullmatch(escaped, "q1 alpha")
-    for pattern in ("^[a-z-]+ alpha$", r"^starred-x-on. alpha$", r"^\D+$", "(?i)STARRED-X-ONE"):
-        assert _neutral(matching(pattern)) == matching(pattern), pattern
-
-
-def test_what_cannot_be_changed_safely_is_left_as_it_was_and_stays_flagged() -> None:
-    order = {"kind": "order", "target": {"role": "listitem"}}
+def test_what_may_mean_something_to_the_app_is_left_as_it_was_and_stays_flagged() -> None:
+    name = "starred-x-one alpha"
     left = [
-        _star("starred-x-one alpha", {"kind": "visible", "target": {"css": ".starred-x-one"}}),  # the name in what code named
-        _star("starred-x-one alpha", {"kind": "url", "contains": "/tasks/starred-x-one-alpha"}),
-        _star("starred-x-one alpha", order),  # another first letter is another place in the order
-        _star("starred@example.com alpha"),  # an address: another word may not be one
-        _star("Starred report", more=(_fill("Starred rep", "Search"),)),  # a part of the name typed elsewhere
-        _star("Starred report", {"kind": "title", "contains": "Starred"}),
-        _star("Starred", _one("Starred", max=0)),  # the name is the word that is looked for
+        _star(name, {"kind": "visible", "target": {"css": ".starred-x-one"}}),  # the name in what code named
+        _star(name, {"kind": "visible", "target": {"css": "li:first-child"}}),  # another name may stand elsewhere
+        _star(name, more=({"action": "click", "target": {"css": "li:nth-child(2) button"}},)),
+        _star(name, more=({"action": "goto", "value": "/starred"},)),
+        _star(name, more=({"action": "select", "target": {"label": "List"}, "value": "Starred"},)),
+        _star(name, more=({"action": "request", "value": "GET /api/starred"},)),
+        _star(name, more=({"action": "click", "target": {"test_id": "add-one"}},)),
+        _star(name, {"kind": "url", "contains": "/tasks/starred-x-one-alpha"}),
+        _star(name, {"kind": "order", "target": {"role": "listitem"}}),  # another first letter is another place
+        _star(name, {"kind": "title", "contains": "Starred"}),
+        _star(name, {"kind": "visible", "target": {"text": "1 task saved"}}),  # it may be read off the name
+        _star(name, {"kind": "visible", "target": {"text": "19", "within": _item(name)}}),
+        _star(name, {"kind": "text", "target": {"test_id": "total"}, "equals": "19/50"}),
+        _star(name, {"kind": "text", "target": {"test_id": "last"}, "changed": True}),
+        *(_star(name, {"kind": "text", "target": {"test_id": "last"}, "matches": pattern}) for pattern in (f"^{name}$", r"^\D+$")),
+        _star(name, more=(_fill(name),)),  # the same text twice: a duplicate is what the check may be about
+        _star(name, more=(_fill("STARRED-X-ONE alpha"),)),
+        _star(name, more=(_fill("starred-x-one-b", "Tag"),)),
+        _check([_fill(name), _click("Add")], _one(name)),  # nothing is done to it: the mark can only come from the name
+        _star("starred@example.com alpha"),
+        _star("starred-x-one", {"kind": "count", "target": {"text": "starred-x-one"}, "within": _item("starred-x-one"), "max": 0}),  # it is what is looked for
     ]
     for check in left:
         assert held_by_own_name(check, GOAL), check.describe_lines()
         assert _neutral(check) == check, check.describe_lines()
-    named = _star("starred-x-one alpha")
+    named = _star(name)
+    assert _neutral(named) != named
     assert _neutral(named, seen='listitem "starred-x-one alpha"') == named  # the page has it: not only this check's
-    assert _neutral(named, goal=f"{GOAL} Start from starred-x-one alpha.") == named  # the goal says it
     seeded = _check([_click("Star", "Starred report")], _one("Starred report"))
     assert _neutral(seeded) == seeded  # nothing typed
+    empty = named.model_copy(update={"data": "one-task"})
+    assert _neutral(empty) == empty  # a part of the name is in the name of the starting data
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "Start from starred-x-one alpha.",
+        "A title is at most 50 characters.",
+        "The length of the title is shown.",
+        "Let me search tasks.",
+        "Tasks are sorted by title.",
+        "Show the initials of the task.",
+        "A duplicate title is refused.",
+        "A task with the same title is refused.",
+        "An invalid title shows an error.",
+        "A task whose title contains the word urgent is starred at once.",
+    ],
+)
+def test_a_goal_that_reads_the_name_leaves_it(said: str) -> None:
+    named = _star("starred-x-one alpha")
+    assert _neutral(named, goal=f"{GOAL} {said}") == named
+
+
+# -- the same check on a right and a wrong app -------------------------------------------------------------------
+
+# Two switches: does the app refuse a title it has, whatever the case, and does it mark a title with "urgent" in it.
+APP = """<!doctype html><meta charset=utf-8><link rel=icon href="data:,"><script>const DEDUPE=%d,URGENT=%d,BADGE=%d,LENGTH=%d</script>
+<label>Task <input></label><button id=a>Add</button> <span class=n></span><ul></ul><script>
+const T=[],i=document.querySelector('input'),u=document.querySelector('ul');
+i.oninput=()=>document.querySelector('.n').textContent=(i.value.length+1-LENGTH)+'/50';
+function draw(){u.innerHTML='';T.forEach(t=>{const l=document.createElement('li');l.setAttribute('aria-label',t.n);
+ const s=document.createElement('strong');s.textContent=t.n;l.append(s);
+ if((t.s&&BADGE)||(URGENT&&/urgent/i.test(t.n))){const e=document.createElement('em');e.textContent=t.s?'Starred':'Urgent';l.append(e)}
+ const b=document.createElement('button');b.textContent=t.s?'Unstar':'Star';b.onclick=()=>{t.s=!t.s;draw()};l.append(b);u.append(l)})}
+document.querySelector('#a').onclick=()=>{if(DEDUPE&&T.some(t=>t.n.toLowerCase()==i.value.toLowerCase()))return;T.push({n:i.value});draw()}
+</script>"""
+
+
+@pytest.fixture(scope="module")
+def apps() -> Iterator[str]:
+    class Page(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802
+            body = (APP % tuple(int(switch) for switch in self.path.strip("/"))).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args: Any) -> None:
+            return
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Page)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}"
+    server.shutdown()
+
+
+async def _passes(url: str, check: Check) -> bool:
+    [result] = await CheckRunner(action_timeout=1.0, expect_timeout=0.3, replay_failed=False).run(url, [("c", check)])
+    return result.passed
+
+
+ALIKE = "starred-x-one alpha"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("said", "check", "right", "wrong"),
+    [
+        (  # a title that is there already, whatever the case, is refused
+            "A task with the same title, whatever the case, is refused.",
+            _check(
+                [_fill(ALIKE), _click("Add"), _fill(ALIKE.upper()), _click("Add"), _click("Star", ALIKE)],
+                {"kind": "visible", "target": {**STARRED, "within": _item(ALIKE)}},
+                {"kind": "count", "target": {"role": "listitem"}, "max": 1},
+            ),
+            "1011",
+            "0011",
+        ),
+        (  # the mark comes from a word of the title
+            "A task whose title contains the word urgent shows an Urgent badge.",
+            _check([_fill("urgent-x-one alpha"), _click("Add")], {"kind": "count", "target": {"role": "emphasis"}, "min": 1}, {"kind": "visible", "target": {"text": "Urgent", "within": _item("urgent-x-one alpha")}}),
+            "0111",
+            "0011",
+        ),
+        (  # the length of what was typed
+            "",
+            _star(ALIKE, {"kind": "text", "target": {"css": ".n"}, "equals": "19/50"}),
+            "0011",
+            "0010",
+        ),
+    ],
+    ids=["duplicate", "urgent", "counter"],
+)
+async def test_a_check_that_reads_the_name_says_the_same_of_a_right_and_a_wrong_app(apps: str, said: str, check: Check, right: str, wrong: str) -> None:
+    goal = f"{GOAL} {said}"
+    now = _neutral(check, goal=goal)
+    assert held_by_own_name(check, goal)
+    assert [await _passes(f"{apps}/{app}", now) for app in (right, wrong)] == [await _passes(f"{apps}/{app}", check) for app in (right, wrong)]
+    assert now == check
+
+
+@pytest.mark.anyio
+async def test_a_mended_check_passes_on_the_right_app_and_fails_on_the_wrong_one(apps: str) -> None:
+    old = _star(ALIKE, {"kind": "visible", "target": {"role": "button", "name": "Unstar", "within": _item(ALIKE)}})
+    assert [await _passes(f"{apps}/{app}", old) for app in ("0011", "0001")] == [False, True]  # upside down: the name is counted
+    assert [await _passes(f"{apps}/{app}", _neutral(old)) for app in ("0011", "0001")] == [True, False]
 
 
 def test_a_check_with_nothing_to_mend_and_one_that_is_kept_are_not_touched() -> None:
@@ -154,10 +266,61 @@ async def test_both_drafters_name_the_data_before_anyone_sees_the_draft(tmp_path
     for told in model.seen[1:]:  # what goes back to the model, if anything does, has the new name
         assert "starred-x-one alpha" not in str(told[-1].content)
 
-    analyzer = GoalAnalyzer(llm_provider=fake_llm(json.dumps({"summary": "star", "acceptance_criteria": [raw]})))
+    analyzer = GoalAnalyzer(llm_provider=fake_llm(*[json.dumps({"summary": "star", "acceptance_criteria": [raw]})] * 2))
     contract = await VerificationSession(tmp_path, RunDir.create(tmp_path)).compile(GOAL, analyzer, "star", ui_snapshot='- textbox "Task"')
     [first] = [c.check for c in contract.criteria if c.id == "starred-x-one"]
     assert first is not None and first.steps[0].value == "q1 alpha" and held_by_own_name(first, GOAL) == []
+    # The next contract of the project does not type the same tag: its items may still be on the page.
+    ContractStore(tmp_path).save(contract)
+    second = await VerificationSession(tmp_path, RunDir.create(tmp_path)).compile(GOAL, analyzer, "again", ui_snapshot='- textbox "Task"')
+    [again] = [c.check for c in second.criteria if c.id == "starred-x-one"]
+    assert again is not None and again.steps[0].value == "k1 alpha"
+    told = ScriptedChatModel(submit(behaviours=["A task can be starred"], checks=[raw]), *(submit(checks=[]) for _ in range(3)))
+    third = await run_intent("Let me star a task. A starred task is marked.", told, ui_snapshot='- textbox "Task"', taken=ContractStore(tmp_path).text())
+    assert [check.check.steps[0].value for check in third.checks] == ["k1 alpha"]
+
+
+HOLLOW = {"kind": "value", "target": {"label": "Note"}, "equals": "hello"}
+
+
+def _raw(check_id: str, check: Check) -> dict[str, Any]:
+    return {"id": check_id, "description": "A starred task shows a badge", "check": check.model_dump(mode="json", exclude_none=True)}
+
+
+@pytest.mark.anyio
+async def test_a_check_the_flags_round_adds_gets_a_neutral_name_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    first = _check([_fill("hello", "Note"), _click("Save")], HOLLOW, {"kind": "visible", "target": {"role": "button", "name": "Edit"}})
+    mended = _check([_fill("hello", "Note"), _click("Save")], {"kind": "visible", "target": {"role": "button", "name": "Edit"}})
+    added = _star(ALIKE)
+    goal = "Let me save a note. Let me star a task. A starred task is marked."
+    rounds: list[list[Drafted]] = []
+
+    def settled(_goal: str, drafts: Any, answered: Any, _seen: str | None = None) -> list[Drafted]:
+        rounds.append(list(answered))
+        return [(first_id, said, mended) for first_id, said, _c in drafts] + [("starred", "what it says", added)]
+
+    # What the round keeps is ``settle``'s to say, and tested there: here only what happens to a check it kept.
+    monkeypatch.setattr("contexer.crew.intent.settle", settled)
+    monkeypatch.setattr("contexer.gate.redraft.settle", settled)
+    model = ScriptedChatModel(submit(behaviours=["A note is saved"], checks=[_raw("note", first)]), *(submit(checks=[_raw("starred", added)]) for _ in range(4)))
+    drafted = await run_intent(goal, model, ui_snapshot='- textbox "Note"', run_dir=tmp_path)
+    assert rounds and [c.check.steps[0].value for c in drafted.checks if c.id == "starred"] == ["q1 alpha"]
+
+    contract = Contract.model_validate({"id": "c1", "goal": goal, "criteria": [{**_raw("note", first), "verification_method": "interactive_test"}]})
+
+    class Analyzer:
+        llm_provider = object()
+
+        async def answer_flags(self, *_args: Any) -> list[Drafted]:
+            return [("starred", "what it says", added)]
+
+    async def trial(_again: Contract) -> None:
+        return None
+
+    tried = await redraft_once(cast(Any, Analyzer()), contract, None, trial, taken="q1 k1")
+    checks = {c.id: c.check for c in tried.contract.criteria}
+    assert "starred" not in checks or checks["starred"].steps[0].value == "z1 alpha"  # type: ignore[union-attr]
+    assert len(rounds) >= 2 and "starred" in checks, tried.line
 
 
 # -- what a hostile drafter answers ------------------------------------------------------------------------------
