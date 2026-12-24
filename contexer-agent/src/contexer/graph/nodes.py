@@ -22,6 +22,7 @@ import asyncio
 import copy
 import json
 import re
+import subprocess
 import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -1682,9 +1683,9 @@ def _restart_on_changed_files(ctx: RunContext, app: RunningApp) -> None:
 
 
 # What a start of the app raises when it does not work; ValueError is Python's for a value of `.env` that no process can
-# be given. Anything else is a fault in Contexer and ends the run as one (`endings.crashed_outcome`): told as the app's,
-# it went to the coding agent to repair.
-_NOT_STARTED = (AppStartError, DevServerError, OSError, ValueError)
+# be given, and TimeoutExpired is a process of the app's that did not end when it was killed. Anything else is a fault in
+# Contexer and ends the run as one (`endings.crashed_outcome`): told as the app's, it went to the coding agent to repair.
+_NOT_STARTED = (AppStartError, DevServerError, OSError, ValueError, subprocess.TimeoutExpired)
 
 
 def _start_app(ctx: RunContext, changed: list[str]) -> str | None:

@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import json
 import signal
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -1078,6 +1079,13 @@ def test_a_fault_of_contexer_is_not_told_as_an_app_that_did_not_restart(tmp_path
     server.wait_for_another_install = refused  # type: ignore[method-assign]
     asks[asked_by]()
     assert [m for m in said if "did not restart" in m and "embedded null character" in m]
+
+    def held() -> None:
+        raise subprocess.TimeoutExpired("npm run dev", 5)  # an old process a disk or a driver holds after its kill
+
+    server.wait_for_another_install = held  # type: ignore[method-assign]
+    asks[asked_by]()
+    assert [m for m in said if "did not restart" in m and "timed out" in m]
 
 
 def test_a_start_that_took_all_its_time_is_not_tried_again() -> None:
