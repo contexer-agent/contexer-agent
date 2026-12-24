@@ -237,7 +237,7 @@ class VerificationSession:
             kwargs["timeout"] = DEV_SERVER_LOAD_TIMEOUT
         home = self._signed_in_home(app) if state is not None else ""
         loaded = await self.observer.observe(urljoin(app.url, home) if home else app.url, **kwargs)
-        self.load = loaded.masked(self.verifier.runner.masker())  # it is kept in result.json, as a check's result is
+        self.load = loaded.masked(self.verifier.runner.masker(app.url))  # it is kept in result.json, as a check's result is
         if home and self.load.ui_snapshot:
             # Seen on a real app: "/" was a public landing page even signed in, checks were drafted from
             # it, and the model never saw the app's own menu. The page shown is where sign-in lands, and

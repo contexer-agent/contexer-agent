@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 from urllib.parse import urljoin, urlsplit
 
-from contexer.addresses import has_credentials, without_credentials, without_credentials_in
+from contexer.addresses import credential_values, has_credentials, without_credentials, without_credentials_in
 from contexer.browser.launch import chromium, close_browser
 from contexer.observer.network import (
     DEFAULT_NETWORK_ERRORS,
@@ -788,11 +788,11 @@ class CheckRunner:
         finally:
             await close_browser(context)  # bounded: a cancelled check must not wait on its page forever
 
-    def masker(self) -> Callable[[str], str]:
-        """What masks a result: ``secrets``, the keys and tokens in the environment, and key-shaped text."""
+    def masker(self, url: str = "") -> Callable[[str], str]:
+        """What masks a result: ``secrets``, the password in the app's address ``url``, the keys and tokens in the environment, and key-shaped text."""
         from contexer.crew.transcript import Masker  # the masker is a helper used from below (decision 0004)
 
-        return Masker(self.secrets).text
+        return Masker([*self.secrets, *credential_values(url)]).text
 
     async def _capture_evidence(
         self,
@@ -885,7 +885,7 @@ class CheckRunner:
                 retry_after=limits.retry_after,
                 signed_out=out,
                 duration_seconds=time.monotonic() - started,
-            ).redacted(secret_values).masked(self.masker())
+            ).redacted(secret_values).masked(self.masker(url))
 
         for n, step in enumerate(check.steps, 1):
             if step.action == "upload":

@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
-from contexer.addresses import has_credentials, without_credentials, without_credentials_in
+from contexer.addresses import credential_values, has_credentials, without_credentials, without_credentials_in
 from contexer.appserver import AppStartError, open_app
 from contexer.appserver.reset import reset_command, run_reset
 from contexer.appserver.services import describe_service
@@ -273,6 +273,8 @@ def test_a_goto_keeps_the_sign_in_of_the_app_and_takes_no_other() -> None:
             _plain_address(ADDRESS, value)
         with pytest.raises(ValueError, match="user name"):
             _plain_address(CLEAN, value)
+    with pytest.raises(ValueError, match="user name"):  # not even the app's own: a check is read by people and models
+        _plain_address(ADDRESS, f"{ADDRESS}/x")
 
 
 def test_a_redirect_is_seen_when_the_browser_drops_them_from_its_address() -> None:
@@ -424,3 +426,262 @@ def test_a_route_with_an_address_answers_a_request_that_carries_them() -> None:
     pattern = "https://staging.example.com:8443/api/**"
     route = Route(pattern=pattern, kind="url", fixture=fixture, _glob=_glob(pattern))
     assert route.matches(f"https://{USER}:{WORD}@staging.example.com:8443/api/x", ADDRESS)
+
+
+# -- the password without its address ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("address", "values"),
+    [
+        ("https://name:pass%40word@host/x", ["pass%40word", "pass@word", "bmFtZTpwYXNzQHdvcmQ="]),
+        ("https://name:password@host", ["password", "bmFtZTpwYXNzd29yZA=="]),
+        ("https://admin:admin@host", ["YWRtaW46YWRtaW4="]),  # masking `admin` would spoil every text about an admin page
+        ("https://name:pw@host", ["bmFtZTpwdw=="]),
+        ("https://name@host", []),
+        (CLEAN, []),
+        ("", []),
+    ],
+)
+def test_what_a_mask_has_to_know_of_an_address(address: str, values: list[str]) -> None:
+    assert credential_values(address) == values
+
+
+def _whole(address: str) -> list[str]:
+    return [WORD, *credential_values(address)]
+
+
+@pytest.fixture
+def no_browser(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """Stand-ins for the page and the checks, for whole commands. The page shows the password without the address."""
+    from contexer.observer.playwright import PlaywrightObserver
+
+    page: dict[str, Any] = {"error": None, "opened": []}
+
+    async def observe(_self: Any, url: str, **_kwargs: Any) -> BrowserObservation:
+        page["opened"].append(url)
+        told = f"signed in with {' '.join(_whole(ADDRESS))} at {ADDRESS}"
+        return BrowserObservation(
+            url=url, success=page["error"] is None, error=page["error"], ui_snapshot=f'- heading "{told}"', html=f"<h1>{told}</h1>",
+            visible_text=told, console_errors=[told],
+        )  # fmt: skip
+
+    async def run(_self: Any, url: str, checks: Any, *_args: Any, **_kwargs: Any) -> list[CheckResult]:
+        page["opened"].append(url)
+        return [CheckResult(criterion_id=cid, passed=True) for cid, _check in checks]
+
+    monkeypatch.setattr(PlaywrightObserver, "observe", observe)
+    monkeypatch.setattr(CheckRunner, "run", run)
+    return page
+
+
+def _no_file_shows_it(project: Path) -> int:
+    seen = 0
+    for file in project.rglob("*"):
+        if file.is_file():
+            seen += 1
+            held = file.read_bytes()
+            assert not [word for word in _whole(ADDRESS) if word.encode() in held], file
+    return seen
+
+
+@pytest.mark.parametrize("error", [None, UNREACHABLE])
+def test_a_whole_gate_prints_and_keeps_none_of_it(tmp_path: Path, no_browser: dict[str, Any], error: str | None) -> None:
+    no_browser["error"] = error
+    project = copy_todo(tmp_path)
+    out = CliRunner().invoke(cli, ["verify", "--all", "--url", ADDRESS, "--dir", str(project)])
+    assert ADDRESS in no_browser["opened"][0] and CLEAN in " ".join(out.output.split())
+    assert out.exit_code == (0 if error is None else out.exit_code) and not isinstance(out.exception, (ValueError, TypeError))
+    assert list((project / ".contexer" / "runs").glob("*/result.json")) and _no_file_shows_it(project) > 5
+    assert not [word for word in _whole(ADDRESS) if word in out.output]
+
+
+def test_a_whole_test_prints_and_keeps_none_of_it(tmp_path: Path, no_browser: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    from contexer.browser import tools
+
+    async def started(*_args: Any) -> tuple[None, None]:
+        return None, None
+
+    async def refused(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError(UNREACHABLE)
+
+    monkeypatch.setattr("contexer.cli.test_cli.build_model", lambda *_a, **_k: object())
+    monkeypatch.setattr(tools, "start_chromium", started)
+    monkeypatch.setattr(BrowserSession, "_open_page", refused)
+    project = copy_todo(tmp_path)
+    out = CliRunner().invoke(cli, ["test", "it counts", "--url", ADDRESS, "--allow-remote", "--dir", str(project), "--yes"])
+    assert CLEAN in " ".join(out.output.split()), out.output
+    assert _no_file_shows_it(project) > 5
+    assert not [word for word in _whole(ADDRESS) if word in out.output]
+
+
+@pytest.mark.anyio
+async def test_a_run_masks_the_password_in_what_its_agents_are_sent(tmp_path: Path) -> None:
+    from contexer.graph.context import RunContext
+
+    context = RunContext.__new__(RunContext)
+    context.project, context.url, context.guard = copy_todo(tmp_path), ADDRESS, None
+    text = Masker(context.secrets()).text(f"the log says {' '.join(_whole(ADDRESS))}")
+    assert not [word for word in _whole(ADDRESS) if word in text]
+
+
+# -- the other places that show an address ----------------------------------------------------------------
+
+
+@pytest.mark.anyio
+async def test_a_goto_to_another_site_is_refused_with_the_sign_in_unsent() -> None:
+    page = _Page()
+    with pytest.raises(ValueError, match="another site"):
+        await CheckRunner()._perform(page, Step(action="goto", value="https://elsewhere.example/x"), ADDRESS)  # type: ignore[arg-type]
+    assert page.opened == []
+
+
+def test_the_origin_of_two_spellings_of_the_address_is_the_same() -> None:
+    from contexer.verification.access import _origin
+
+    assert _origin(ADDRESS) == _origin(CLEAN) == ("https", "staging.example.com:8443")
+
+
+def test_the_page_a_sign_in_ends_on_is_found_when_the_browser_drops_them(tmp_path: Path) -> None:
+    session, checks = _session(tmp_path, _Observer())
+    checks.signed_in_url = "https://staging.example.com:8443/home"
+    with open_app(session.project_dir, ADDRESS) as running:
+        assert session._signed_in_home(running) == "/home"
+
+
+@pytest.mark.anyio
+async def test_a_failed_sign_in_on_a_dev_server_names_the_address_without_them(tmp_path: Path) -> None:
+    session, _checks = _session(tmp_path, _Observer())
+    with open_app(session.project_dir, ADDRESS) as running:
+        await session.observe(running)
+        session.sign_in_error, running.kind = "wrong password", "dev"
+        result = await session.verify(running, [])
+    assert any(f"Contexer opened the app at {CLEAN};" in reason for reason in result.decision.reasons)
+    _shows_nothing(result.model_dump_json())
+
+
+@pytest.mark.anyio
+async def test_a_failed_sign_in_says_where_the_browser_ended_without_them(monkeypatch: pytest.MonkeyPatch) -> None:
+    from contexer.verification.runner import SignInError
+
+    class Browser:
+        async def new_context(self, **_kwargs: Any) -> _Context:
+            return _Context(_Page())
+
+    class Launched:
+        async def __aenter__(self) -> Browser:
+            return Browser()
+
+        async def __aexit__(self, *_exc: object) -> None:
+            pass
+
+    async def failed(*_args: Any, **_kwargs: Any) -> tuple[CheckResult, _Page]:
+        return CheckResult(criterion_id="sign-in", passed=False, failed_step="expected more"), _Page(ADDRESS)
+
+    async def nothing(*_args: Any, **_kwargs: Any) -> str:
+        return ""
+
+    monkeypatch.setattr(runner_module, "chromium", lambda *_args: Launched())
+    monkeypatch.setattr(runner_module, "close_browser", nothing)
+    monkeypatch.setattr(runner_module, "_alert_text", nothing)
+    monkeypatch.setattr(CheckRunner, "_exercise", failed)
+    with pytest.raises(SignInError) as refused:
+        await CheckRunner().sign_in(ADDRESS, "/login", Check(steps=[], expect=[Expectation(kind="title", contains="x")]))
+    assert f"the browser ended on {CLEAN}" in str(refused.value)
+    _shows_nothing(str(refused.value))
+
+
+@pytest.mark.anyio
+async def test_the_observers_own_error_is_kept_without_them(monkeypatch: pytest.MonkeyPatch) -> None:
+    from playwright.async_api import Error
+
+    from contexer.observer import playwright as module
+
+    def broken(*_args: Any, **_kwargs: Any) -> None:
+        raise Error(UNREACHABLE)
+
+    monkeypatch.setattr(module, "chromium", broken)
+    seen = await module.PlaywrightObserver().observe(ADDRESS)
+    assert not seen.success and CLEAN in (seen.error or "")
+    _shows_nothing(seen.error or "")
+
+
+@pytest.mark.anyio
+async def test_a_stubbed_route_allows_the_page_by_an_origin_without_them() -> None:
+    from types import SimpleNamespace
+
+    from contexer.verification.routes import _answer
+
+    sent: dict[str, Any] = {}
+
+    async def fulfill(**kwargs: Any) -> None:
+        sent.update(kwargs)
+
+    route = SimpleNamespace(describe=lambda: "a stub", kind="address", key="https://api.example.com/x", fixture=SimpleNamespace(headers={}, status=200, body=b""))
+    asked = SimpleNamespace(request=SimpleNamespace(headers={}, method="GET", url="https://api.example.com/x"), fulfill=fulfill)
+    await _answer(route, ADDRESS, [], asked)  # type: ignore[arg-type]
+    assert sent["headers"]["access-control-allow-origin"] == "https://staging.example.com:8443"
+
+
+@pytest.mark.anyio
+async def test_a_replay_for_a_coding_agent_says_the_address_without_them(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, no_browser: dict[str, Any]) -> None:
+    from contexer.contract import ContractStore
+    from contexer.integrations import replay as module
+
+    monkeypatch.setattr(module, "open_app", lambda project, _url, **_kwargs: open_app(project, ADDRESS))
+    project = copy_todo(tmp_path)
+    heard: list[Any] = []
+    await module.replay(project, [ContractStore(project).load("todo-basics")], CheckRunner(), heard.append)
+    assert CLEAN in " ".join(map(str, heard))
+    _shows_nothing(" ".join(map(str, heard)))
+
+
+def test_a_service_that_does_not_get_ready_is_named_without_them(monkeypatch: pytest.MonkeyPatch) -> None:
+    from contexer.appserver.services import Service, ServiceError
+
+    service = Service.__new__(Service)
+    service.settings = ServiceSettings(name="api", start="run-api", ready_url=f"http://{USER}:{WORD}@127.0.0.1:8787/health", ready_timeout=1)
+    service.settings.ready_timeout = 0
+    service.name, service.display, service._proc = "api", "run-api", None
+    monkeypatch.setattr(Service, "_ready", lambda *_args: False)
+    monkeypatch.setattr(Service, "log_tail", lambda *_args: "")
+    with pytest.raises(ServiceError) as late:
+        service._wait_until_ready()
+    assert "http://127.0.0.1:8787/health" in str(late.value)
+    _shows_nothing(str(late.value))
+
+
+def test_saved_endpoints_and_where_a_copy_came_from_are_shown_without_them(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import io
+
+    from rich.console import Console
+
+    from contexer.agents.opencode_agent import OpenCodeAgent
+    from contexer.cli import doctor_cli, setup_cli
+    from contexer.cli.update_cli import detect
+    from contexer.config.user import UserSettings
+
+    assert detect(tmp_path, json.dumps({"url": f"{ADDRESS}.git"}), None, True).source == f"{CLEAN}.git"
+
+    monkeypatch.setattr(setup_cli, "load_user_settings", lambda: UserSettings(provider="custom", model="m", base_url=ADDRESS))
+    console = Console(file=io.StringIO(), width=300)
+    setup_cli._show(console)
+    said = console.file.getvalue()  # type: ignore[attr-defined]
+    assert CLEAN in said
+    _shows_nothing(said)
+
+    monkeypatch.setenv("CUSTOM_API_KEY", "k-123456")
+    monkeypatch.setattr("contexer.llm.chat.resolve_model", lambda *_a, **_k: type("Choice", (), {"spec": type("S", (), {"label": "Custom", "id": "custom"})(), "base_url": ADDRESS, "model": "m", "api_key": "k"})())
+    monkeypatch.setattr(doctor_cli, "ask_provider", lambda _choice: [])
+    monkeypatch.setattr(doctor_cli, "model_capabilities", lambda *_a, **_k: doctor_cli.ModelCapabilities(provider="custom", model="m"))
+    found = " ".join(f"{f.detail}" for f in doctor_cli._model_findings("custom", "m"))
+    assert f"answers at {CLEAN}" in found
+    _shows_nothing(found)
+
+    agent = OpenCodeAgent.__new__(OpenCodeAgent)
+    agent._adapter, agent._server, agent._own_server, agent.start_server, agent.base_url = None, None, False, False, ADDRESS
+    monkeypatch.setattr("contexer.agents.opencode_agent._healthy", lambda _url: False)
+    with pytest.raises(RuntimeError) as none:
+        agent._ensure_server(tmp_path)
+    assert CLEAN in str(none.value)
+    _shows_nothing(str(none.value))

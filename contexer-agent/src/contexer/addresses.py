@@ -11,8 +11,10 @@ It lives here, at the bottom of the package, because every group shows addresses
 
 from __future__ import annotations
 
+import base64
 import re
 from typing import Annotated
+from urllib.parse import unquote
 
 from pydantic import AfterValidator
 
@@ -29,6 +31,8 @@ _ENCODED_IN_TEXT = re.compile(
     r"""(?:(?!%(?P=deep)(?:2f|3f|23|26))[^\s/?#&"<>`])*(?:@|%(?P=deep)40)""",
     re.IGNORECASE,
 )
+
+_SHORTEST_PASSWORD = 6
 
 
 def without_credentials(address: str) -> str:
@@ -58,6 +62,25 @@ def without_credentials(address: str) -> str:
 def has_credentials(address: str) -> bool:
     """Whether ``address`` has a user name or a password in it."""
     return without_credentials(address) != address
+
+
+def credential_values(address: str) -> list[str]:
+    """What a mask has to know of ``address``: its password as typed and decoded, and what an ``Authorization`` header holds.
+
+    A page or a server's log can show either without the address around it. A password that is the user name or
+    has under six characters is left out: masked, ``admin`` would be gone from every sentence about an admin page.
+    """
+    if not has_credentials(address):
+        return []
+    head = _HEAD.match(address)
+    rest = address[head.end() if head else 0 :]
+    typed = rest[: len(rest) - len(without_credentials(rest))].removesuffix("@")
+    user, _, password = typed.partition(":")
+    if not password:
+        return []
+    pair = base64.b64encode(f"{unquote(user)}:{unquote(password)}".encode()).decode()
+    known = [p for p in dict.fromkeys((password, unquote(password))) if len(p) >= _SHORTEST_PASSWORD and p not in (user, unquote(user))]
+    return [*known, pair]
 
 
 def without_credentials_in(text: str) -> str:
