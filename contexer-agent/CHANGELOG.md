@@ -11,10 +11,11 @@
   the draft first (exit code 2, as every run that cannot sign in). For a goal that builds the sign-in itself,
   the message says to take `[auth]` out of `contexer.toml` until it works.
 - **The first sign-in on a dev server waits for the page to be compiled (#337).** A cold Vite app shows a blank
-  page or a splash after it has loaded, and the first step gave up after 3 s. The first try now has up to 60 s in
-  all for its pages to load and show what each step is about, and for the `[auth]` `expect` after the last step:
-  a Next.js app compiles its sign-in route and the page after it only then. A page that is there without the
-  field, or a refused password, is reported within seconds, and the password is typed once.
+  page or a splash after it has loaded, and the first step gave up after 3 s; a Next.js app compiles its sign-in
+  route and the page after it only when the form is sent. The steps of the first try now have up to 60 s between
+  them, and an `expect` of `[auth]` is retried past its 20 s, within those 60 s, while an answer is on its way.
+  The page a step opens is waited for before anything is judged on it. A page without the field, or a refused
+  password, is still reported within seconds in most apps, and the password is typed once (`docs/usage.md`).
 - **No credential in the address of a sign-in error (#337).** A sign-in form sent as GET puts what was typed in
   the address, escaped (`p%40ss+w0rd%21`), and the error named that address. Its query is left out, and masking
   finds a value written that way, also when it was escaped more than once.

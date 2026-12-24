@@ -536,20 +536,24 @@ What real projects ran into:
   signed-out site name what its pages do not have, so nothing is drafted and
   no model is called. `contexer contract draft`, `contexer verify "GOAL"` and
   `contexer issue draft` stop with exit code 3 and `contexer run` with exit
-  code 2, with the reason and where `sign-in.jpg` is. On a dev server
-  Contexer started, the first try has up to 60 s in all for its pages to load
-  and show what each step is about, and for what `expect` says after the last
-  step, because the first visit compiles each page and API route. It waits
-  while code or a slow answer is on its way, also behind a splash screen. A
-  page that is there without the field, and a refused password, are reported
-  within seconds.
-  A page that keeps one request open for good (long polling) is waited for
-  too. A `${NAME}` that is not set is named, and nothing is opened.
+  code 2, with the reason and where `sign-in.jpg` is. A `${NAME}` that is not
+  set is named, and nothing is opened.
 
   When the goal is to build or repair the sign-in itself, its steps cannot
   work yet: take `[auth]` out of `contexer.toml`, draft and build, and put it
   back once the sign-in works. A goal about a sign-in page that works needs
   nothing of this.
+- **The first sign-in on a dev server is slow.** The first visit compiles each
+  page and API route. When Contexer started the server, its first try gives
+  the steps up to 60 s between them for their pages to load and show what the
+  step is about, also behind a splash screen. Each `expect` has 20 s as
+  always, and more, until those 60 s are over, while code or a slow answer is
+  on its way. So a sign-in that never answers can take over a minute to
+  report. A page without the field is reported within seconds. A refused
+  password is reported 5 s after the page stops changing, when the app asked
+  its server something or shows an alert (`role="alert"`), and after 20 s
+  otherwise, or on a page that polls. An app that says "redirecting" for more
+  than 5 s after its last request is taken for one that refused.
 - **When the sign-in fails after a coding turn.** `contexer run` signs in once
   before the first turn; if that fails the run ends there, with nothing built.
   When the same steps fail after a coding turn, the sign-in is tried again

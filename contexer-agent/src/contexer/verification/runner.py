@@ -104,8 +104,8 @@ _FIRST_PAGE_POLL = 0.2
 _SILENT = 0.5
 # An answer that takes longer than this is one a dev server is compiling, not one of a page that polls.
 _SLOW_ANSWER = 2.0
-# A page that stays the same this long after its last request has given its answer to the sign-in (`_refused`).
-_STEADY = 3.0
+# A page that stays the same this long after its last request has given its answer to the sign-in (`_Answer`).
+_STEADY = 5.0
 # What a person sees change: the address, the text, an element more or less.
 _STATE_SCRIPT = "() => location.href + ' ' + document.querySelectorAll('*').length + ' ' + (document.body ? document.body.innerText : '')"
 # Whether a page shows anything yet: a text, or something a person could see or use.
@@ -415,7 +415,7 @@ class CheckRunner:
         self.expect_timeout = expect_timeout
         self.settle_ms = settle_ms
         # Set for the first sign-in on a dev server. A click otherwise waits, within its own time, for a page it leads
-        # to, which such a server may still have to compile; that page is waited for after the step instead.
+        # to, which such a server may still have to compile; that page is waited for after the step (`_opened`).
         self.cold = False
         self.trace = trace
         # What the last `request` step of the check on each page was answered with: status and body.
@@ -975,6 +975,7 @@ class CheckRunner:
                 except Exception:  # noqa: BLE001 - a page that never goes quiet (a poller) is not an error: the wait ends
                     pass
 
+            stepped = started  # when the last step was begun
             baselines: dict[int, str | None] = {}
             for i, exp in enumerate(check.expect):
                 if exp.changed is not None and exp.kind in _COMPARATOR_KINDS:
@@ -991,8 +992,11 @@ class CheckRunner:
                     # is the person's own and may pass through a login page elsewhere.
                     return finish(False, failed_step=f"step {n} '{step.describe()}' (the page left the app for {elsewhere}; a check stays on the app under test)"), page
                 left = first_load - (time.monotonic() - started)  # one deadline for every step: each can open a new route
-                if under_way is not None and step.target is not None and left > 0:
+                if under_way is not None and left <= 0:
+                    self.cold = False  # nothing waits for a page after the step any more, so the step does
+                elif under_way is not None and step.target is not None:
                     await _first_page(page, step.target, left, under_way)
+                stepped = time.monotonic()
                 try:
                     await self._perform(page, step, url)
                     opened, acted = (step.value or "", False) if step.action == "goto" else (opened, True)
@@ -1024,6 +1028,11 @@ class CheckRunner:
                         description=f"step {n} '{step.describe()}' takes effect", passed=False, actual=actual
                     )
                     return finish(False, [outcome], ui_at_failure=ui, blocked=False), page
+                if under_way is not None and self.cold and step.action in ("click", "press"):
+                    # The page that was left says nothing about the answer, and a step taken on it can cancel it.
+                    if not await _opened(page, first_load - (time.monotonic() - started), under_way):
+                        late = f"step {n} '{step.describe()}' (the page it opens did not come within the {first_load:g} s a first sign-in has)"
+                        return finish(False, failed_step=late), page
 
             await page.wait_for_timeout(self.settle_ms)
             if armed:
@@ -1036,14 +1045,10 @@ class CheckRunner:
             # Behavioural expectations first (they poll); error accounting last
             # so exceptions thrown asynchronously by the interaction are counted.
             outcomes: dict[int, ExpectationOutcome] = {}
-            judge = self
-            left = first_load - (time.monotonic() - started)
-            if under_way is not None and left > 0 and await self._refused(page, check, baselines, left, under_way):
-                judge = copy.copy(self)  # the answer is there, and it is no: read once more, not waited for again
-                judge.expect_timeout = min(self.expect_timeout, EXPECT_TIMEOUT)
+            answer_to = _Answer(page, under_way, started + first_load, stepped) if under_way is not None else None
             for i, exp in enumerate(check.expect):
                 if exp.kind != "no_errors":
-                    outcomes[i] = await judge._evaluate(page, exp, baselines.get(i))
+                    outcomes[i] = await self._evaluate(page, exp, baselines.get(i), answer_to)
             if any(exp.kind == "no_errors" for exp in check.expect):
                 await self._wait_for_quiet(page)
             for i, exp in enumerate(check.expect):
@@ -1149,42 +1154,16 @@ class CheckRunner:
 
     # -- expectations ---------------------------------------------------------
 
-    async def _refused(
-        self, page: Page, check: Check, baselines: dict[int, str | None], seconds: float, under_way: _UnderWay
-    ) -> bool:
-        """Wait, at most ``seconds``, for what a cold dev server answers to the sign-in; whether it answered no (#337).
-
-        Seen on a Next.js app: the form was sent, and its API route and the page after it were compiled for the
-        first time, longer than the expectations wait. False once they hold or the time is up: they are then
-        judged as ever. True when the page has stopped changing with nothing loading, or, on a page that never
-        stands still, when no code or slow answer is on its way after the time they had before.
-        """
-        started = changed = time.monotonic()
-        state: str | None = None
-        waiting_for = [(i, exp) for i, exp in enumerate(check.expect) if exp.kind != "no_errors"]
-        while (waited := time.monotonic() - started) < seconds and not page.is_closed():
-            if all([(await self._probe(page, exp, baselines.get(i)))[0] for i, exp in waiting_for]):
-                return False
-            try:
-                now: str | None = await page.evaluate(_STATE_SCRIPT)
-            except Exception:  # noqa: BLE001 - the next page is being opened
-                now = None
-            if now is None or now != state:
-                state, changed = now, time.monotonic()
-            compiling = under_way.compiling(_STEADY)  # what came last may lead to the next page
-            still = time.monotonic() - changed >= _STEADY
-            if still and (under_way.silent(changed, _STEADY) or (waited >= SIGN_IN_QUIET_SECONDS and not compiling)):
-                return True
-            if waited >= SIGN_IN_EXPECT_SECONDS and not compiling:
-                return True
-            await asyncio.sleep(_FIRST_PAGE_POLL)
-        return False
-
-    async def _evaluate(self, page: Page, exp: Expectation, before: str | None) -> ExpectationOutcome:
+    async def _evaluate(
+        self, page: Page, exp: Expectation, before: str | None, answer: _Answer | None = None
+    ) -> ExpectationOutcome:
         deadline = time.monotonic() + self.expect_timeout
         while True:
             passed, actual = await self._probe(page, exp, before)
-            if passed or time.monotonic() >= deadline:
+            over = time.monotonic() >= deadline
+            if answer is not None and not passed:
+                over = await answer.given(over)
+            if passed or over:
                 if not passed and actual == NOT_VISIBLE and exp.target is not None:  # what the element is says why (#284)
                     why = await why_not_visible(await _found(page, exp.target), exp.target)
                     actual = f"{actual}: {why}" if why else actual
@@ -1477,7 +1456,8 @@ class _UnderWay:
     def __init__(self, page: Page) -> None:
         self._page = page
         self._began: dict[Any, float] = {}
-        self._last = self._last_code = float("-inf")
+        self._last = self._last_code = self._asked = self._document_at = float("-inf")
+        self._document: Any = None  # the page being opened in place of this one
         page.on("request", self._begins)
         page.on("requestfinished", self._ends)
         page.on("requestfailed", self._ends)
@@ -1487,10 +1467,13 @@ class _UnderWay:
             return  # stays open for as long as the page does
         if request.resource_type == "document" and request.frame == self._page.main_frame:
             self._began.clear()  # another page: the browser does not always say that what the last one asked ended
-        self._began[request] = time.monotonic()
+            self._document, self._document_at = request, time.monotonic()
+        self._began[request] = self._asked = time.monotonic()
         self._note(request, 0.0)
 
     def _ends(self, request: Any) -> None:
+        if request is self._document:
+            self._document, self._document_at = None, time.monotonic()
         began = self._began.pop(request, None)
         if began is not None:
             self._note(request, time.monotonic() - began)
@@ -1499,6 +1482,14 @@ class _UnderWay:
         self._last = time.monotonic()
         if request.resource_type in self._CODE or took >= _SLOW_ANSWER:
             self._last_code = self._last
+
+    def asked_since(self, moment: float) -> bool:
+        return self._asked >= moment
+
+    def opening(self, since: float | None = None) -> bool:
+        """Another page is on its way; with ``since``, also for a moment after it and the last one, as one may follow."""
+        moment = since is not None and time.monotonic() - max(since, self._document_at) < _SILENT
+        return self._document is not None or moment
 
     def silent(self, since: float, seconds: float | None = None) -> bool:
         """Nothing under way, and nothing for ``seconds`` (``_SILENT``) after ``since`` and the last request."""
@@ -1510,6 +1501,43 @@ class _UnderWay:
         return now - self._last_code < (_SILENT if seconds is None else seconds) or any(
             request.resource_type in self._CODE or now - began >= _SLOW_ANSWER for request, began in self._began.items()
         )
+
+
+class _Answer:
+    """When an expectation of a cold sign-in is given up: not while the answer is on its way, soon once it is there (#337).
+
+    Seen on a Next.js app: the form was sent, and its API route and the page after it were compiled for the first
+    time, longer than an expectation is retried. Past that time it is retried until ``until`` while code or a slow
+    answer is on its way. Before it, it is given up when something was requested since the last step (``since``) or
+    an alert is shown, and the page has then stood still with nothing under way for ``_STEADY``. A page that says
+    "redirecting" for longer than that after its last request is not told from a refusal.
+    """
+
+    def __init__(self, page: Page, under_way: _UnderWay, until: float, since: float) -> None:
+        self._page, self._under_way, self._until, self._since = page, under_way, until, since
+        self._state: str | None = None
+        self._changed = time.monotonic()
+
+    async def given(self, waited_out: bool) -> bool:
+        """Whether to stop waiting; ``waited_out``: the expectation had the time it has everywhere."""
+        try:
+            state: str | None = await self._page.evaluate(_STATE_SCRIPT)
+        except Exception:  # noqa: BLE001 - the next page is being opened
+            state = None
+        if state is None or state != self._state:
+            self._state, self._changed = state, time.monotonic()
+        if waited_out:
+            return time.monotonic() >= self._until or not self._under_way.compiling(_STEADY)
+        still = time.monotonic() - self._changed >= _STEADY and self._under_way.silent(self._changed, _STEADY)
+        return still and (self._under_way.asked_since(self._since) or bool(await _alert_text(self._page)))
+
+
+async def _opened(page: Page, seconds: float, under_way: _UnderWay) -> bool:
+    """Wait for the page a click or key press opens, at most ``seconds``; False when it is still on its way then."""
+    started = time.monotonic()
+    while time.monotonic() - started < seconds and under_way.opening(started) and not page.is_closed():
+        await asyncio.sleep(0.1)
+    return not under_way.opening()
 
 
 async def _first_page(page: Page, target: Locator, seconds: float, under_way: _UnderWay) -> None:

@@ -37,7 +37,7 @@ from contexer.graph import nodes
 from contexer.observer.models import BrowserObservation
 from contexer.observer.playwright import PlaywrightObserver
 from contexer.verification import runner as runner_module
-from contexer.verification.checks import Check, ExpectationOutcome, Locator, redact
+from contexer.verification.checks import Check, Locator, redact
 from contexer.verification.models import AcceptanceCriterion
 from contexer.verification.runner import CheckRunner, SignInError
 from tests.test_issue_flow import _post_draft, github  # noqa: F401  (the fake GitHub and a project with a remote)
@@ -343,8 +343,11 @@ class _Clock:
         monkeypatch.setattr(runner_module, "time", SimpleNamespace(monotonic=lambda: self.now))
         monkeypatch.setattr(runner_module, "asyncio", SimpleNamespace(sleep=self.sleep))
 
+        self.passes: Any = lambda: None  # what a page does as time goes by
+
     async def sleep(self, seconds: float) -> None:
         self.now += seconds
+        self.passes()
 
 
 class _Page:
@@ -458,39 +461,182 @@ async def test_every_step_on_an_element_waits_with_what_is_left_of_one_deadline(
     assert 50 < waits[1][1] <= waits[0][1] - 0.04 <= 60  # one deadline: the second wait has what the first left
 
 
+class _Site(_Page):
+    """A page a sign-in acts on: ``opens`` are the requests its click or key press makes, in seconds after it."""
+
+    main_frame = "main"
+
+    def __init__(self, clock: _Clock, opens: list[tuple[str, float, float]], frame: str = "main", alert: str = "", changes: bool = False) -> None:
+        super().__init__(clock=clock)
+        self.opens, self.frame, self.alert, self.changes = opens, frame, alert, changes
+        clock.passes = self.deliver
+
+    async def goto(self, *_a: Any, **_k: Any) -> None:
+        return None
+
+    wait_for_timeout = goto
+
+    def acted(self) -> None:
+        now = self.clock.now if self.clock else 0.0
+        for kind, begins, ends in self.opens:
+            request = _Request(kind, self.frame)
+            self.events += [(now + begins, "request", request), (now + ends, "requestfinished", request)]
+        self.opens = []
+        self.events.sort(key=lambda event: event[0])
+        self.deliver()
+
+    def deliver(self) -> None:
+        while self.events and self._past(self.events[0][0]):
+            _at, name, request = self.events.pop(0)
+            self.told[name](request)
+
+    async def evaluate(self, _script: str) -> Any:
+        return self.clock.now if self.changes and self.clock else "the form"
+
+
+CLICK = {"action": "click", "target": {"role": "button", "name": "Sign in"}}
+SENT = [("document", 0.1, 8)]  # a form sent as POST, whose answer is compiled for 8 s
+
+
+async def _cold_sign_in(
+    monkeypatch: pytest.MonkeyPatch, clock: _Clock, page: _Site, steps: list[dict[str, Any]], held: Any = lambda _exp, _now: True,
+    expect: list[dict[str, Any]] | None = None, slow_step: float = 0.0,
+) -> tuple[Any, list[tuple[str, float, bool]]]:  # fmt: skip
+    """The sign-in with ``steps`` on ``page``: its result, and each step with when it was taken and whether it was cold.
+
+    ``held`` says whether an expectation holds at a moment. ``slow_step``: how long each step takes.
+    """
+    taken: list[tuple[str, float, bool]] = []
+
+    async def perform(self: CheckRunner, on: _Site, step: Any, _url: str) -> None:
+        taken.append((step.action, clock.now, self.cold))
+        if step.action in ("click", "press"):
+            on.acted()
+        await clock.sleep(slow_step)
+
+    async def probe(_self: Any, _page: Any, exp: Any, _before: Any) -> tuple[bool, str]:
+        return held(exp, clock.now), "seen"
+
+    async def shows(*_a: Any) -> bool:
+        return True
+
+    async def nothing(*_a: Any) -> tuple[str, str]:
+        return "", ""
+
+    async def alert(on: _Site) -> str:
+        return on.alert
+
+    async def new_page() -> _Site:
+        return page
+
+    for owner, name, replaced in (
+        (CheckRunner, "_perform", perform), (CheckRunner, "_probe", probe), (runner_module, "_target_shows", shows),
+        (runner_module, "_first_missing", nothing), (runner_module, "_alert_text", alert),
+    ):  # fmt: skip
+        monkeypatch.setattr(owner, name, replaced)
+    runner = CheckRunner(expect_timeout=20.0)
+    runner.cold = True
+    context: Any = SimpleNamespace(new_page=new_page)
+    flow = Check.model_validate({"steps": steps, "expect": expect or CHECK["expect"]})
+    result, _page = await runner._exercise(context, _Page.url, "sign-in", flow, stay_on_app=False, first_load=60.0)
+    return result, taken
+
+
+@pytest.mark.parametrize("sends", [CLICK, {"action": "press", "value": "Enter"}], ids=["a click", "a key press"])
+@pytest.mark.anyio
+async def test_a_refused_form_is_not_signed_in_because_its_answer_has_not_come(monkeypatch: pytest.MonkeyPatch, sends: dict[str, Any]) -> None:
+    """ "Wrong password" is not on the page the form was sent from: that says nothing about the answer."""
+    clock = _Clock(monkeypatch)
+    hidden = [{"kind": "hidden", "target": {"text": "Wrong password"}}]
+    result, _ = await _cold_sign_in(monkeypatch, clock, _Site(clock, SENT), [sends], lambda _exp, now: now < 8, hidden)
+    assert not result.passed
+
+
 @pytest.mark.parametrize(
-    ("met", "changes_until", "requests", "ended_early", "at_least", "at_most"),
+    "then",
     [
-        (30, 0, [("fetch", 0, 29.5)], False, 30, 31),
-        (30, 0, [("fetch", 0, 10), ("script", 12, 29)], False, 30, 31),
-        (NEVER, 0, [("fetch", 0, 1)], True, 3, 5),
-        (NEVER, 0, _polls("fetch"), True, 10, 11),
-        (NEVER, NEVER, [], True, 20, 21),
-        (NEVER, 0, [("fetch", 0, NEVER)], False, 60, 61),
+        {"action": "goto", "value": "/home"},
+        {"action": "fill", "target": {"label": "Email"}, "value": "a"},
+        {"action": "press", "value": "Enter"},
     ],
-    ids=["a slow answer", "an answer, then the page it leads to", "a wrong password", "refused on a page that polls", "refused beside a clock", "never answers"],
+    ids=["goto, which would cancel the form", "a field both pages have", "a key press with no target"],
+)
+@pytest.mark.anyio
+async def test_the_next_step_waits_for_the_page_a_cold_click_opens(monkeypatch: pytest.MonkeyPatch, then: dict[str, Any]) -> None:
+    clock = _Clock(monkeypatch)
+    _result, taken = await _cold_sign_in(monkeypatch, clock, _Site(clock, SENT), [CLICK, then])
+    assert [action for action, *_ in taken] == ["click", then["action"]]
+    assert 8 <= taken[1][1] <= 9
+
+
+@pytest.mark.parametrize(("opens", "frame"), [([], "main"), (SENT, "an advert"), ([("fetch", 0, 8)], "main")])
+@pytest.mark.anyio
+async def test_a_click_that_opens_no_page_costs_a_moment(monkeypatch: pytest.MonkeyPatch, opens: Any, frame: str) -> None:
+    clock = _Clock(monkeypatch)
+    _result, taken = await _cold_sign_in(monkeypatch, clock, _Site(clock, opens, frame), [CLICK, {"action": "goto", "value": "/home"}])
+    assert 0 < taken[1][1] <= 1
+
+
+@pytest.mark.anyio
+async def test_a_page_that_does_not_come_in_time_fails_the_step(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = _Clock(monkeypatch)
+    page = _Site(clock, [("document", 0, NEVER)])
+    result, taken = await _cold_sign_in(monkeypatch, clock, page, [CLICK, {"action": "goto", "value": "/home"}])
+    assert not result.passed and "the page it opens did not come" in result.failed_step
+    assert len(taken) == 1 and 60 <= clock.now <= 61
+
+
+@pytest.mark.anyio
+async def test_when_the_deadline_is_over_a_click_waits_for_its_page_itself(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = _Clock(monkeypatch)
+    _result, taken = await _cold_sign_in(monkeypatch, clock, _Site(clock, []), [{"action": "goto", "value": "/"}, CLICK], slow_step=61)
+    assert [cold for *_, cold in taken] == [True, False]
+
+
+@pytest.mark.parametrize(
+    ("met", "opens", "alert", "changes", "at_least", "at_most"),
+    [
+        (30, [("fetch", 0, 29.5)], "", False, 30, 31),
+        (30, [("fetch", 0, 10), ("script", 12, 29)], "", False, 30, 31),
+        (15, [], "", False, 15, 16),
+        (5, [("fetch", 0, 1)], "", False, 5, 6),
+        (NEVER, [("fetch", 0, 1)], "", False, 5, 8),
+        (NEVER, [], "Wrong password", False, 5, 8),
+        (NEVER, [], "", False, 20, 22),
+        (NEVER, _polls("fetch"), "", False, 20, 22),
+        (NEVER, [("fetch", 0, 1)], "", True, 20, 22),
+        (NEVER, [("fetch", 0, NEVER)], "", False, 60, 61),
+    ],
+    ids=[
+        "a slow answer", "an answer, then the page it leads to", "an answer over a websocket", "a page that says redirecting",
+        "a wrong password", "a wrong password over a websocket", "nothing asked and nothing said", "refused on a page that polls",
+        "refused beside a clock", "never answers",
+    ],
 )  # fmt: skip
 @pytest.mark.anyio
 async def test_how_long_the_answer_to_the_sign_in_is_waited_for(
-    monkeypatch: pytest.MonkeyPatch, met: float, changes_until: float, requests: list[tuple[str, float, float]], ended_early: bool,
-    at_least: float, at_most: float,
-) -> None:  # fmt: skip
+    monkeypatch: pytest.MonkeyPatch, met: float, opens: list[tuple[str, float, float]], alert: str, changes: bool, at_least: float, at_most: float
+) -> None:
     """Seen on a Next.js app: the form was sent, and its API route and the next page were compiled for the first time."""
     clock = _Clock(monkeypatch)
-
-    class Page(_Page):
-        async def evaluate(self, script: str) -> Any:
-            await super().evaluate(script)
-            return clock.now if not self._past(changes_until) else "the form"
-
-    async def probe(_self: Any, page: _Page, _exp: Any, _before: Any) -> tuple[bool, str]:
-        return page._past(met), ""
-
-    monkeypatch.setattr(CheckRunner, "_probe", probe)
-    page: Any = Page(requests=requests, clock=clock)
-    said = await CheckRunner()._refused(page, Check.model_validate(CHECK), {}, 60, runner_module._UnderWay(page))
-    assert said is ended_early
+    page = _Site(clock, opens, alert=alert, changes=changes)
+    result, _ = await _cold_sign_in(monkeypatch, clock, page, [CLICK], lambda _exp, now: now >= met)
+    assert result.passed is (met != NEVER)
     assert at_least <= clock.now <= at_most
+
+
+@pytest.mark.anyio
+async def test_an_expectation_that_has_held_is_not_asked_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A "Welcome back" that goes away before the dashboard is there."""
+    clock = _Clock(monkeypatch)
+    expect = [{"kind": "visible", "target": {"text": "Welcome back"}}, {"kind": "url", "contains": "/dash"}]
+
+    def held(exp: Any, now: float) -> bool:
+        return 1 <= now <= 5 if exp.kind == "visible" else now >= 10
+
+    result, _ = await _cold_sign_in(monkeypatch, clock, _Site(clock, [("fetch", 0, 9.9)]), [CLICK], held, expect)
+    assert result.passed, result.outcomes
+    assert 10 <= clock.now <= 11
 
 
 @pytest.mark.parametrize(("frame", "left_behind"), [("main", False), ("an advert", True)])
@@ -504,46 +650,6 @@ def test_a_request_of_the_page_that_was_left_is_not_waited_for(monkeypatch: pyte
     under_way._begins(document)
     under_way._ends(document)
     assert under_way.compiling(0.0) is left_behind
-
-
-@pytest.mark.parametrize(("first_load", "refused", "patience"), [(60.0, True, 2.0), (60.0, False, 20.0), (0.0, False, 20.0)])
-@pytest.mark.anyio
-async def test_the_expectations_get_what_is_left_and_a_refusal_is_not_waited_on_again(
-    monkeypatch: pytest.MonkeyPatch, first_load: float, refused: bool, patience: float
-) -> None:
-    left: list[float] = []
-    given: list[float] = []
-
-    async def wait(*_a: Any) -> None:
-        await asyncio.sleep(0.05)
-
-    async def answer(_self: Any, _page: Any, _check: Any, _baselines: Any, seconds: float, _under_way: Any) -> bool:
-        left.append(seconds)
-        return refused
-
-    async def evaluate(self: CheckRunner, _page: Any, exp: Any, _before: Any) -> ExpectationOutcome:
-        given.append(self.expect_timeout)
-        return ExpectationOutcome(description=exp.describe(), passed=False, actual="/login")
-
-    async def nothing(*_a: Any, **_k: Any) -> Any:
-        return "", ""
-
-    class Page(_Page):
-        goto = wait_for_timeout = nothing
-
-    async def new_page() -> Page:
-        return Page()
-
-    monkeypatch.setattr(runner_module, "_first_page", wait)
-    monkeypatch.setattr(runner_module, "_first_missing", nothing)
-    monkeypatch.setattr(CheckRunner, "_perform", nothing)
-    monkeypatch.setattr(CheckRunner, "_refused", answer)
-    monkeypatch.setattr(CheckRunner, "_evaluate", evaluate)
-    flow = Check.model_validate({"steps": [{"action": "click", "target": {"text": "Sign in"}}], "expect": [{"kind": "url", "contains": "/home"}]})
-    context: Any = SimpleNamespace(new_page=new_page)
-    result, _page = await CheckRunner(expect_timeout=20.0)._exercise(context, _Page.url, "sign-in", flow, first_load=first_load)
-    assert not result.passed and given == [patience]
-    assert len(left) == (1 if first_load else 0) and all(50 < seconds < 59.97 for seconds in left)
 
 
 @pytest.mark.parametrize("cold", [True, False])
@@ -884,6 +990,30 @@ async def test_an_answer_slower_than_the_expectations_wait_still_signs_in(tmp_pa
     with open_app(session.project_dir, None) as app:
         state = await session.signed_in_state(app)
     assert state is not None, session.sign_in_error
+
+
+@pytest.mark.anyio
+async def test_a_form_sent_as_post_and_refused_late_is_not_signed_in(tmp_path: Path) -> None:
+    """`expect: hidden "Wrong password"` holds on the page the form was sent from for as long as the answer takes."""
+    form = "document.getElementById('root').innerHTML = '<form method=post action=/refused><label>Email <input name=e></label>" + (
+        "<label>Password <input type=password name=p></label><button>Sign in</button></form>'"
+    )
+    project = _dev_app(tmp_path / "post", form, 0.1)
+    server = project / "server.py"
+    text = server.read_text(encoding="utf-8").replace("PAGES = {", "PAGES = {\n    '/refused': '<!doctype html><p role=alert>Wrong password</p>',")
+    text = text.replace('{"/login": 1.6,', '{"/refused": 4, "/login": 0,').replace(
+        "    def log_message", "    def do_POST(self):\n        self.rfile.read(int(self.headers['content-length']))\n        self.do_GET()\n    def log_message"
+    )
+    server.write_text(text, encoding="utf-8")
+    config = project / "contexer.toml"
+    before = config.read_text(encoding="utf-8")
+    after = re.sub(r"expect = \[.*?\]", 'expect = [{ kind = "hidden", target = { text = "Wrong password" } }]', before, flags=re.S)
+    assert after != before
+    config.write_text(after, encoding="utf-8")
+    session = VerificationSession(project, RunDir.create(project))
+    with open_app(project, None) as app:
+        assert await session.signed_in_state(app) is None
+    assert session.sign_in_error is not None and "Wrong password" in session.sign_in_error
 
 
 @pytest.mark.anyio
