@@ -13,6 +13,10 @@ Three facts, each a comparison of steps and nothing else:
   hidden (or none of its kind);
 * ``contradicts``: another check has the same steps and expects hidden what this one expects visible.
 
+A fourth is read from a replay, not from the steps (``held_before``, #346): a name the check expects to be gone
+is still held by an older element with a longer name, which no step acted on. "Save" was gone with its form, and
+"Save profile and spending" was not; the coding agent renamed that button to make the check pass.
+
 A fact is about the check as written. :func:`suspected` says when a failure the browser saw is that fact
 (the step is the one that failed, and the page did not have the item): only then does a run stop repairing
 for it (``graph/doubt.py``). Nothing here passes a check, fails one or drops one.
@@ -43,7 +47,9 @@ _OWN = "\N{WHITE SQUARE}"  # stands for a check's own id inside its names: draft
 # An id shorter than this is not taken out of a name: "a" or "add" is in too many words.
 _MIN_ID_CHARS = 4
 
-FactKind = Literal["hidden_by_only", "sibling_hidden", "contradicts"]
+FactKind = Literal["hidden_by_only", "sibling_hidden", "contradicts", "held_before"]
+# The facts a replay saw and no comparison of steps shows: an app that is wrong can look the same.
+SEEN_IN_REPLAY: frozenset[FactKind] = frozenset({"held_before"})
 
 
 @dataclass(frozen=True)
@@ -249,7 +255,19 @@ def suspected(facts: Sequence[CheckFact], result: CheckResult) -> CheckFact | No
     (``missing_target``), and for ``hidden_by_only`` the item's name is nowhere in what the page offered, so it
     is gone and not merely unnamed. ``contradicts``: that expectation is the one that did not hold. A check
     that fails anywhere else, or whose item is on the page, is repaired as before.
+
+    ``held_before`` needs no fact from the steps: the runner saw it (``ExpectationOutcome.held_before``). Only
+    when nothing else of the check failed, because anything else is the code's to repair first. Its line has no
+    text of the page: it goes into a prompt outside what is quoted.
     """
+    failed = [o for o in result.outcomes if not o.passed]
+    if failed and not result.failed_step and all(o.held_before for o in failed):
+        return CheckFact(
+            "held_before",
+            f"it expects {failed[0].description}, and all that holds that name is an element with a longer one, which was there "
+            "before the check's steps, and no step of the check acted on it. What the check is about may be gone.",
+            expectation=failed[0].description,
+        )
     at = _FAILED_STEP.match(result.failed_step or "")
     failed_at = int(at.group(1)) if at else 0
     missed = {o.description for o in result.outcomes if not o.passed}

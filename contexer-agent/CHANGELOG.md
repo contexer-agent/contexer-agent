@@ -13,6 +13,13 @@
   a page writes in several pieces inside one element ("08:00", "–", "20:00") is read as the one text it is. With
   "Item 10" beside "Item 1" in a list, a step inside "Item 1" was refused, because its name fitted both items;
   it now runs.
+- **A control that a longer, older name stands for is no longer repaired (#346).** A check that opened a form with
+  a "Save" button, pressed Cancel and expected `button "Save" is hidden` failed beside "Save profile and
+  spending", and the coding agent renamed that button. The check still fails: code cannot tell this from a delete
+  that did nothing, where "Delete" is gone with its dialog and "Delete Milk" stays. But when something called
+  exactly that was seen and is gone, and what holds the name was there before the steps and no step acted on it,
+  the check is doubted (not a maximum of 0 after a step on the one called exactly that: rows a "Clear list" left): no coding turn is spent on it, the run ends for a person, and the evidence names the
+  element and says that it was there before the check's steps.
 
 ## 0.11.0 — 2026-12-22
 

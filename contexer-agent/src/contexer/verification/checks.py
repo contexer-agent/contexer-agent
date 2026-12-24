@@ -728,6 +728,9 @@ class ExpectationOutcome(BaseModel):
     description: str
     passed: bool
     actual: str = ""
+    # A failed "it is gone" only: all that keeps it from holding is an older element with a longer name, and the check
+    # may be about another one, which is gone (runner.py: _held_before, #346). Such a check is doubted (crew/checkfacts.py).
+    held_before: bool = False
 
 
 class CheckResult(BaseModel):

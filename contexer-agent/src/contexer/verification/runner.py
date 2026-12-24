@@ -10,6 +10,7 @@ import os
 import re
 import time
 import weakref
+from collections import Counter
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -385,6 +386,8 @@ class CheckRunner:
         self._uploads: weakref.WeakKeyDictionary[Any, list[str]] = weakref.WeakKeyDictionary()
         # The steps of the check on each page whose target matched several elements, as the evidence says it.
         self._ambiguous: weakref.WeakKeyDictionary[Any, list[str]] = weakref.WeakKeyDictionary()
+        # What the check on each page saw of the names it expects to be gone, while its steps ran (#346).
+        self._names: weakref.WeakKeyDictionary[Any, list[_Named]] = weakref.WeakKeyDictionary()
         self.signed_in_url = ""
         # The `[auth]` address, and what signs the replay in again: set by the session that signed in. With no
         # address no check is ever "signed out"; with no `sign_in_again` one that is gets no second replay (#290).
@@ -952,6 +955,7 @@ class CheckRunner:
                 if exp.changed is not None and exp.kind in _COMPARATOR_KINDS:
                     baselines[i] = await self._read_or_none(page, exp)
 
+            self._names[page] = [_Named(exp.target) for exp in check.expect if exp.target is not None and _expects_gone(exp)]
             for n, step in enumerate(check.steps, 1):
                 if step.action in DIALOG_ACTIONS:
                     armed.append(DIALOG_ACTIONS[step.action])
@@ -1065,6 +1069,8 @@ class CheckRunner:
                 # is how a check written by a steered model would send something out.
                 raise ValueError(f"goto would open another site ({_site(address)}); a check stays on the app under test")
             await page.goto(address, wait_until="load", timeout=self.navigation_timeout * 1000)
+            for named in self._names.get(page, []):
+                named.before, named.seen = None, False  # another page: what an earlier one had says nothing of it
             return
         if step.action == "request":
             method, path = request_parts(step.value or "")
@@ -1083,11 +1089,14 @@ class CheckRunner:
             self._responses[page] = (response.status, body)
             return
         if step.target is None:  # validation guarantees this is a target-less "press"
+            await self._note_holders(page, None)
             await page.keyboard.press(value)
             return
         if step.action == "upload":
             found = read_upload(self.project_root, step.value or "")  # the rules again, then one read
-            await _set_files(page, _locate(await _step_scope(page, step.target, timeout), step.target), found, timeout)
+            file_input = _locate(await _step_scope(page, step.target, timeout), step.target)
+            await self._note_holders(page, file_input)
+            await _set_files(page, file_input, found, timeout)
             self._uploads.setdefault(page, []).append(found.describe())
             return
 
@@ -1096,6 +1105,12 @@ class CheckRunner:
             where = f"in {step.target.within.alone().removeprefix('any ')}" if step.target.within is not None else "on the page"
             said = f"the step on {step.target.describe()} matched {matched} elements {where}; the first was used"
             self._ambiguous.setdefault(page, []).append(said)
+        if self._names.get(page):
+            # The action would wait for this too. What is noted has to come from a page that has drawn the target.
+            began = time.monotonic()
+            await target.wait_for(state="attached" if step.action == "press" else "visible", timeout=timeout)
+            await self._note_holders(page, target)
+            timeout = max(1.0, timeout - (time.monotonic() - began) * 1000)
         if step.action == "click":
             await target.click(timeout=timeout)
         elif step.action == "fill":
@@ -1111,6 +1126,55 @@ class CheckRunner:
         elif step.action == "hover":
             await target.hover(timeout=timeout)
 
+    async def _note_holders(self, page: Page, target: PWLocator | None) -> None:
+        """Just before a step acts on ``target``, or sends a key to what has the focus: what holds each name the check expects to be gone."""
+        for named in self._names.get(page, []):
+            try:
+                acted_on = (await target.element_handles())[:1] if target is not None else []
+                on = acted_on[0] if acted_on else None
+                held = await _locate(page, named.target).evaluate_all(_HOLDERS_JS, on)
+                exact = _locate_exact(page, named.target)
+                called = await exact.evaluate_all(_HOLDERS_JS, on) if exact is not None else []
+            except Exception as exc:  # noqa: BLE001 - the page is being replaced: nothing was seen on it
+                logger.debug("Names before a step not noted: %s", exc)
+                continue
+            if named.before is None:
+                named.before = [name for name, shown, _acted in held if shown]
+            named.seen = named.seen or any(shown for _name, shown, _acted in called)
+            named.used = named.used or any(acted for _name, _shown, acted in called)
+            named.acted |= {name for name, _shown, acted in held if acted}
+
+    async def _held_before(self, page: Page, exp: Expectation) -> str:
+        """What alone keeps ``exp`` from holding when the check may be about another element, which is gone (#346); '' otherwise.
+
+        Code saw all of this: something called exactly that was in sight before a step and is not there now, so the
+        check may be about that one. What holds the name now, in a longer one, was in sight before the first step,
+        called the same; the page may have drawn it anew. And no step acted on any of it: after a click on "Delete
+        Milk", a "Delete Milk" that is still there is what the check is about. Nor, for a count of none, on the one
+        called exactly that: after "Clear list" and "Delete", a "Delete Milk" is a row that was not deleted. This never
+        passes anything.
+        """
+        named = next((n for n in self._names.get(page, []) if n.target is exp.target), None)
+        if named is None or not named.before or not named.seen:
+            return ""
+        every = exp.kind == "count"  # `hidden` asks for what a person sees, a count for what is there
+        if every and named.used:
+            return ""
+        found, exact = _locate(page, named.target), _locate_exact(page, named.target)
+        try:
+            if exact is not None and (await exact.count() if every else await _first_seen(exact) is not None):
+                return ""
+            held = [(i, name) for i, (name, shown, _acted) in enumerate(await found.evaluate_all(_HOLDERS_JS, None)) if shown or every]
+            names = [name for _i, name in held]
+            if not names or Counter(names) - Counter(named.before) or named.acted & set(names):
+                return ""
+            said = ", ".join([await _called(found.nth(i), named.target) for i, _name in held[:_WITHIN_SHOWN]])
+        except Exception as exc:  # noqa: BLE001 - the page is being replaced: nothing is known
+            logger.debug("What holds %s not read: %s", named.target.describe(), exc)
+            return ""
+        more = f" and {len(names) - _WITHIN_SHOWN} more" if len(names) > _WITHIN_SHOWN else ""
+        return f"{said}{more} {'holds' if len(names) == 1 else 'hold'} that name, and {'it was' if len(names) == 1 else 'they were'} there before the check's steps"
+
     # -- expectations ---------------------------------------------------------
 
     async def _evaluate(self, page: Page, exp: Expectation, before: str | None) -> ExpectationOutcome:
@@ -1121,7 +1185,10 @@ class CheckRunner:
                 if not passed and actual == NOT_VISIBLE and exp.target is not None:  # what the element is says why (#284)
                     why = await why_not_visible(await _found(page, exp.target), exp.target)
                     actual = f"{actual}: {why}" if why else actual
-                return ExpectationOutcome(description=exp.describe(), passed=passed, actual=actual)
+                held = await self._held_before(page, exp) if not passed and not actual.startswith("error:") else ""
+                if held:
+                    actual = f"{actual.partition(':')[0]}: {held}"
+                return ExpectationOutcome(description=exp.describe(), passed=passed, actual=actual, held_before=bool(held))
             await asyncio.sleep(0.1)
 
     async def _probe(self, page: Page, exp: Expectation, before: str | None) -> tuple[bool, str]:
@@ -1533,7 +1600,47 @@ def _holds_letters(page: Page | PWLocator, loc: Locator) -> PWLocator | None:
     return page.get_by_role(role, name=loc.name).or_(page.get_by_role(role).filter(has_text=loc.name))
 
 
-_NAME_SCRIPT = "(el) => el.getAttribute('aria-label') || el.innerText || el.value || el.textContent || ''"
+# What an element is called: as near to its accessible name as its own attributes say it, and never what is typed in a field.
+_NAME_SCRIPT = """(el) => {
+  const text = (node) => (node ? node.innerText || node.textContent || "" : "").replace(/\\s+/g, " ").trim();
+  const ids = (el.getAttribute("aria-labelledby") || "").split(/\\s+/).filter(Boolean);
+  const labels = ids.map((id) => text(document.getElementById(id))).join(" ").trim();
+  let own = text(el);
+  if (el.nodeName === "INPUT" && ["submit", "button", "reset"].includes(el.type)) own = el.value;
+  else if (["INPUT", "SELECT", "TEXTAREA"].includes(el.nodeName)) own = Array.from(el.labels || [], text).join(" ") || el.placeholder || "";
+  return labels || el.getAttribute("aria-label") || own || el.getAttribute("alt") || el.getAttribute("title") || "";
+}"""
+# Of each element: what it is called, whether a person sees it, and whether a step acts on it, in it or around it.
+_HOLDERS_JS = f"""(found, target) => found.map((el) => {{
+  const called = {_NAME_SCRIPT};
+  const box = el.getBoundingClientRect();
+  const shown = box.width > 0 && box.height > 0 && el.checkVisibility({{ visibilityProperty: true }});
+  const acted = el.contains(target || document.activeElement) || (!!target && (target.contains(el) || target.control === el));
+  return [called(el), shown, acted];
+}})"""
+
+
+@dataclass
+class _Named:
+    """What a check saw of a name it expects to be gone, while its steps ran (#346)."""
+
+    target: Locator
+    # What held the name in sight before the first step on this page, each as it is called.
+    before: list[str] | None = None
+    # Something called exactly that was in sight before a step.
+    seen: bool = False
+    # A step acted on one called exactly that.
+    used: bool = False
+    # Called so when a step acted on it, in it or around it.
+    acted: set[str] = field(default_factory=set)
+
+
+def _expects_gone(exp: Expectation) -> bool:
+    """Whether ``exp`` says that no element of a role has a name: ``hidden``, or a count of at most none, on the whole page."""
+    target = exp.target
+    if target is None or not (target.role and target.name) or target.within is not None or exp.within is not None:
+        return False
+    return exp.kind == "hidden" or (exp.kind == "count" and exp.max == 0)
 
 
 async def _called(el: PWLocator, loc: Locator) -> str:
