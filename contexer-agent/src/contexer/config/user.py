@@ -144,8 +144,8 @@ def save_credential(env_name: str, value: str) -> Path:
 _APPLIED: dict[str, str] = {}
 
 
-def apply_user_settings() -> None:
-    """Expose saved keys and choices as environment variables, never overriding existing ones."""
+def _saved() -> dict[str, str]:
+    """The saved keys and choices, each under the environment variable it is applied as."""
     settings = load_user_settings()
     choices = {
         "CONTEXER_LLM_PROVIDER": settings.provider,
@@ -154,10 +154,20 @@ def apply_user_settings() -> None:
         "CONTEXER_AGENT": settings.agent,
         "CONTEXER_AGENT_MODEL": settings.agent_model,
     }
-    for name, value in [*load_credentials().items(), *choices.items()]:
-        if value and name not in os.environ:
+    return {**load_credentials(), **{name: value for name, value in choices.items() if value}}
+
+
+def apply_user_settings() -> None:
+    """Expose saved keys and choices as environment variables, never overriding existing ones."""
+    for name, value in _saved().items():
+        if name not in os.environ:
             os.environ[name] = value
             _APPLIED[name] = value
+
+
+def saved_names() -> set[str]:
+    """The variables ``contexer setup`` saved a value for, whether they are in the environment yet or not."""
+    return set(_saved())
 
 
 def from_user_settings(name: str) -> bool:

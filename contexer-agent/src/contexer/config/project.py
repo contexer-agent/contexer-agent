@@ -659,6 +659,19 @@ def _carries_a_credential(upper: str) -> bool:
     return any(upper.endswith(suffix) and len(upper) > len(suffix) for suffix in _CREDENTIAL_SUFFIXES)
 
 
+# Who is told that a name was left out for what its value refers to. Only a command prints, so the command line sets it.
+_on_left_out: Callable[[str, str], None] | None = None
+
+
+def tell_left_out(say: Callable[[str, str], None] | None) -> None:
+    """From now on ``say`` gets each name of a .env that is left out and the variable its value refers to, never a value.
+
+    A file is read more than once in a command, so ``say`` can get a name more than once.
+    """
+    global _on_left_out
+    _on_left_out = say
+
+
 def app_values() -> dict[str, str]:
     """What the .env files read so far hold for the app alone: every name in them that Contexer does not read."""
     return dict(_APP_VALUES)
@@ -700,9 +713,11 @@ def load_env_file(env_file: str | Path, on_refused: Callable[[str], None] | None
 
     The names Contexer reads (:func:`file_may_set`) go into its environment: an exported variable wins over the
     file, and the file wins over what ``contexer setup`` saved. Every other name is kept for the app alone
-    (:func:`app_values`). Two kinds of name are not taken at all, and ``on_refused`` is told which:
+    (:func:`app_values`). Three kinds of name are not taken at all, and ``on_refused`` is told which:
 
     * names that steer Contexer's own tools (``_ENV_NEVER_FROM_FILE``);
+    * names whose value refers to what may not have another name (``config/envfile.py: file_values``); the person
+      is told of these too (:func:`tell_left_out`), unless the name has a value already;
     * an endpoint (``OPENAI_BASE_URL``, ``AZURE_OPENAI_ENDPOINT``, ``CONTEXER_LLM_BASE_URL``) whose key does not
       come from this same file: a file must not be able to send a key the person exported, or saved with
       ``contexer setup``, to another address.
@@ -710,15 +725,25 @@ def load_env_file(env_file: str | Path, on_refused: Callable[[str], None] | None
     path = Path(env_file)
     if not path.is_file():
         return
-    from dotenv import dotenv_values
-
+    from contexer.config.envfile import file_values  # imports this module
     from contexer.config.user import from_user_settings, given_by_project
 
-    values = dict(dotenv_values(path))
+    values, left_out = file_values(path.read_bytes())
+
+    def exported(name: str) -> bool:
+        return name in os.environ and not from_user_settings(name)
 
     def taken(name: str) -> bool:
-        return values.get(name) is not None and (name not in os.environ or from_user_settings(name))
+        return values.get(name) is not None and not exported(name)
 
+    for name, reference in left_out.items():
+        steers = _steers(name)
+        if not steers and (exported(name) or name in _APP_VALUES):
+            continue
+        if on_refused is not None:
+            on_refused(name)
+        if _on_left_out is not None and not steers:
+            _on_left_out(name, reference)
     takes = {name: taken(name) for name in values}  # decided before anything is set
     for name, value in values.items():
         if not _steers(name) and not file_may_set(name):

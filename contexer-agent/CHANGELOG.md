@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Fixed
+
+- **What a `${NAME}` in a `.env` is filled in from.** It was filled in from everything in Contexer's environment. It
+  is now filled in from the same file and from the variables the app may see. A name is left out when its value
+  refers to a variable the app is not given (a repository token, `LANGFUSE_*`, what `contexer setup` saved) or to a
+  model key or another credential the coding agent reads (`OPENAI_API_KEY`, any `*_API_KEY`). The names Contexer reads
+  for itself (a model key, its endpoint, a model's name) take nothing from it by reference, so a key counts as the
+  file's own only when the file holds it. The command says once which name was left out and what it refers to, never
+  a value. `URL=http://${HOST}:${PORT}`, `${PORT:-3000}` and a reference to an ordinary exported variable work as
+  before. **What can change for you:** with `OPENAI_API_KEY=${WORK_KEY}` in `.env`, export `OPENAI_API_KEY` itself or
+  write the key in the file. An app that reads `.env` itself still finds the name there, as it does without Contexer.
+  `contexer doctor` now looks for the sign-in's variables as a run does.
+
 ## 0.11.0 — 2026-12-22
 
 Read the Security entries first. One closes an advisory (GHSA-cvq9-cfw4-2637): checks drafted from an issue's

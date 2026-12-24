@@ -9,6 +9,7 @@ restore, replay, issue, models and bench. Those render through ``cli/term.py``.
 from __future__ import annotations
 
 import sys
+from collections.abc import Callable
 from typing import Any
 
 import typer
@@ -97,12 +98,35 @@ def main(
     gate code: 0 pass, 1 fail, 2 needs action, 3 error.
     """
     _configure_terminal_encoding()
-    from contexer.config.project import load_nearest_env
+    from contexer.config.project import load_nearest_env, tell_left_out
     from contexer.config.user import apply_user_settings
 
+    tell_left_out(_left_out_of_env())
     # Precedence: exported variables, then the nearest .env, then `contexer setup`.
     load_nearest_env()
     apply_user_settings()
+
+
+def _left_out_of_env() -> Callable[[str, str], None]:
+    """Says once for each name why it was not taken from a .env. On stderr: stdout can be JSON, or `mcp`'s protocol."""
+    said: set[str] = set()
+
+    def say(name: str, reference: str) -> None:
+        if name in said:
+            return
+        said.add(name)
+        from rich.console import Console
+
+        from contexer.cli import term
+
+        why = (
+            f"{name} in .env was not taken: its value refers to {reference}. Contexer does not pass a key on under another "
+            f"name, and takes its own settings only as the file holds them. If {name} is needed, write its value in .env or "
+            "export it."
+        )
+        term.note(Console(stderr=True), "warn", term.escape(why))
+
+    return say
 
 
 # The two commands a coding agent starts by itself: `mcp` once a session, `hook` at every stop. Neither calls
