@@ -95,6 +95,8 @@ EACH = {"kind": "count", "target": {"role": "button", "name": "Unstar"}, "within
         (EACH, "<no matching element> to count in", NO_ELEMENT),  # the rows are no list items
         ({"kind": "count", "target": {"role": "listitem", "name": "Buy milk"}, "min": 1}, "0 matching", NO_ELEMENT),
         (ONCE, "2 matching", SEVERAL),  # one item shown in two lists
+        (ONCE, '2 matching: li "1. Buy milk", span "Buy milk"', SEVERAL),  # as the runner says it, with what it counted
+        ({**ONCE, "max": 3}, '4 matching: li "Buy milk" (4 times)', NOT_MET),
         ({**ONCE, "max": 3}, "4 matching", NOT_MET),  # a wrong number, not a name that means two things
         ({"kind": "count", "target": {"text": "Buy milk"}, "max": 0}, "1 matching", NOT_MET),
         (MARK, 'listitem "Buy milk" matched 2 elements on the page; "within" has to name one', SEVERAL),

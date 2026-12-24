@@ -76,7 +76,8 @@ LIMIT = (
 # How `verification/runner.py` words what it saw.
 _NOTHING_THERE = "<no matching element>"
 _MATCHED_SEVERAL = re.compile(r" matched \d+ elements\b")
-_COUNT = re.compile(r"(\d+) matching")
+# What a count came to. The runner says after it which elements it counted: ``2 matching: li "Buy milk", span "Buy milk"``.
+_COUNT = re.compile(r"(\d+) matching(?=:|$)")
 _STEP = re.compile(r"step (\d+) ")
 # The roles a person acts on. A name for one of these can be new; a row or a section is the app's own.
 _CONTROLS = frozenset(
@@ -120,7 +121,7 @@ def why_not(check: Check, after: CheckResult, before: CheckResult, goal: str, sh
         said = f"{outcome.description}: {outcome.actual}"
         # The expectation this is the outcome of; none for a step that had no effect or a dialog that never opened.
         expected = next((e for e in check.expect if e.describe() == outcome.description), None)
-        count = _COUNT.fullmatch(outcome.actual)
+        count = _COUNT.match(outcome.actual)
         found = int(count.group(1)) if count is not None and expected is not None and expected.kind == "count" else None
         if expected is not None and (outcome.actual.startswith(_NOTHING_THERE) or (found == 0 and (expected.min or 0) > 0)):
             target = expected.within if outcome.actual.endswith("to count in") else expected.target
