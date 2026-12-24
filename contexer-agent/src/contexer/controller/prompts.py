@@ -22,7 +22,8 @@ from contexer.workflow.inspector import RepositoryContext
 RULES = """\
 Rules:
 - Make the smallest complete change that satisfies every check. Use exactly the accessible names, visible texts,
-  labels, placeholders and data-testid values the checks reference.
+  labels, placeholders and data-testid values the checks reference. Where a name is longer
+  than the text shown, keep the text and put the name in aria-label.
 - Contexer starts and stops the app. Do not start, stop or restart a dev server yourself.
 - Contexer runs the browser checks itself. Do not install Playwright or browsers, and do not write or run
   end-to-end tests for these checks: that only costs time.

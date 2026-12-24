@@ -10,6 +10,7 @@ Replays checks in a real browser and holds the check language. Group: Proof
 | `checks.py` | The closed check language: `Locator`, `Step`, `Expectation`, `Check`, `CheckResult`, `${NAME}` |
 | `models.py` | `AcceptanceCriterion`, `CriterionResult`, `VerificationResult`, `format_contract` |
 | `runner.py` | `CheckRunner`: runs a check in a fresh Chromium context |
+| `under.py` | The item under a heading |
 | `verifier.py` | `Verifier`: runs one goal's criteria, judges those with no check |
 | `near.py` | The closest elements to a target not found; `why_not_visible` |
 | `shown_name.py` | A control the goal quotes, under other words |
@@ -25,12 +26,12 @@ Replays checks in a real browser and holds the check language. Group: Proof
 ## Outputs
 
 - `gate/`, `browser/`, `graph/`, `crew/` and `cli/` call `CheckRunner`. Lower packages import `checks.py` and
-  `models.py` as shared data types (allowed upward).
-- A run gives `CheckResult` rows: what each expectation saw, a screenshot, the page text.
+  `models.py` (allowed upward).
+- A run gives `CheckResult` rows: what each expectation saw, a screenshot.
 
 ## Rules
 
-- The vocabulary is closed: a step or expectation outside it fails validation; never half-run.
+- The vocabulary is closed: a step or expectation outside it fails validation.
 - A verdict comes from the running app. A step that could not run is "not found", never "broken".
 - A replay the app's 429s or a lost session stopped is made once more (a wait or sign-in). Stopped again:
   unverified, or failed when the check had failed before that (#295).
@@ -42,7 +43,7 @@ Replays checks in a real browser and holds the check language. Group: Proof
 - What `near.py` and `shown_name.py` read from a page is data: short, no field's value, masked, then cut.
 - A trace keeps typed values, cookies and request bodies, so a signed-in check or one that types a `${NAME}`
   value is traced only with `--trace on`.
-- An `upload` value is a path inside the project and nothing else, whoever wrote the check: never a secret
+- An `upload` value is a path inside the project and nothing else: never a secret
   file (`secretfiles.py`), local data or a file git ignores (`checkpoint/shadow.py: left_out`, `ignored_by_git`).
 - A route's fixture is in the project and never a secret file; an unusable route refuses the replay; a check
   a route answered says so (`CheckResult.stubbed`).
@@ -55,5 +56,6 @@ Replays checks in a real browser and holds the check language. Group: Proof
 `tests/test_checks.py`, `tests/test_check_runner.py`, `tests/test_verifier.py`, `tests/test_access_probe.py`,
 `tests/test_auth.py`, `tests/test_dialogs.py`, `tests/test_upload_step.py`, `tests/test_runner_evidence.py`,
 `tests/test_check_evidence_masked.py`, `tests/test_check_routes.py`, `tests/test_near_target.py`,
-`tests/test_same_missing_target.py`, `tests/test_not_visible_reason.py`, `tests/test_shown_name.py`, `tests/test_two_failures.py`.
+`tests/test_same_missing_target.py`, `tests/test_not_visible_reason.py`, `tests/test_shown_name.py`,
+`tests/test_two_failures.py`, `tests/test_item_under_a_heading.py`.
 Reference: `docs/architecture.md`.
