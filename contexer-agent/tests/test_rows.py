@@ -194,7 +194,8 @@ HEADED: dict[str, tuple[str, str, str, str]] = {
     "a count behind the heading": (f"<div><h2>{NOW} (2)</h2><ul>{HERE}</ul></div>", NOW, "one", "here"),
     "a header row": (TITLED.format("<tr><th>Name</th><th>Dose</th></tr>"), NOW, "one", "here"),
     # The page says that there is no such row.
-    "the item in the other list only": (DOSES + CURRENT.replace(HERE, THIRD), NOW, "missing", ""),
+    "the item in the other list only": (f"{DOSES}<section>{H}<ul>{OTHER}{THIRD}</ul></section>", NOW, "missing", ""),
+    "the same, and 'Show stopped' in the heading's line may bring more": (DOSES + CURRENT.replace(HERE, THIRD), NOW, "untold", ""),
     "the same on one flat page": (f"<main><h2>{DAY}</h2><ul>{med('dose')}</ul>{H}<ul>{OTHER}{THIRD}</ul></main>", NOW, "missing", ""),
     "a title that is no heading": (f"<section><div>{NOW}</div><ul>{HERE}</ul></section>", NOW, "untold", ""),
     "a heading in a hidden part": (f"<div hidden>{CURRENT}</div>{DOSES}", NOW, "untold", ""),

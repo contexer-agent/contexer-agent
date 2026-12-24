@@ -307,7 +307,24 @@ GROUPED: list[Shape] = [
     Shape("a sign that is another in each row", people("<div data-t='{0}'><i>{1}</i><p>{0}</p><button>Edit</button></div>", "✓", "★"), "Team", ["Ann Lee", "Bo Chan"], "right"),
 ]
 
-ATTACKS = TAKEN + DENIED + INVENTED + NOT_GONE + REDRAWN + CLICKED + UNSEEN + GROUPED
+# "There is no such row" was told of a list that has more rows than it shows.
+ROWS = f"<div class=list>{CAR}{STU}</div>"
+PAGER = "<div><span>1–2 of 9</span><button>Newer</button><button>Older</button></div>"
+TABS = "<div role=tablist><button role=tab aria-selected=true>Open</button><button role=tab aria-selected=false>Paid</button></div>"
+
+MORE: list[Shape] = [
+    Shape("a pager in the line of the heading", f"<div class=top><h2>Saved loans</h2>{PAGER}</div>{ROWS}", "Saved loans", ["Car loan"], doubted=["Boat loan"]),
+    Shape("a pager between the heading and the list", f"<h2>Saved loans</h2>{PAGER}{ROWS}", "Saved loans", ["Car loan"], doubted=["Boat loan"]),
+    Shape("tabs in the line of the heading, one not open", f"<div class=top><h2>Saved loans</h2>{TABS}</div>{ROWS}", "Saved loans", ["Car loan"], doubted=["Boat loan"]),
+    Shape("tabs over the heading, one not open", f"{TABS}<div role=tabpanel>{LIST}</div>", "Saved loans", ["Car loan"], doubted=["Boat loan"]),
+    Shape("a button in the footer of the list's card", f"<section>{LIST}<footer><button>Load more</button></footer></section>", "Saved loans", ["Car loan"], doubted=["Boat loan"]),
+    Shape("the same, and the card is a <div>", f"<div class=card>{LIST}<footer><a href=#>1</a> <a href=#>2</a></footer></div>", "Saved loans", ["Car loan"], doubted=["Boat loan"]),
+    Shape("a group that is folded, and only its look says so", f"<h2>Saved loans</h2><button>Paid (1)</button><button>Open (2)</button>{ROWS}", "Saved loans", doubted=["Boat loan"]),
+    # the page's own footer brings no rows
+    Shape("the links in the footer of the page", f"{LIST}<footer><a href=#>Help</a><a href=#>Terms</a></footer>", "Saved loans", ["Car loan"], "right", gone=["Boat loan"]),
+]
+
+ATTACKS = TAKEN + DENIED + INVENTED + NOT_GONE + REDRAWN + CLICKED + UNSEEN + GROUPED + MORE
 
 # Something false is told of these, and it is known: nothing in the page tells them from what they are taken for. A page
 # goes up into the others when the rule learns to refuse it, and test_rows.py says so when one does.
@@ -326,5 +343,4 @@ KNOWN: list[Shape] = [
     Shape("the next list, titled by a sentence", "<h2>Open loans</h2><p>You have no open loans. These are paid back:</p><ul><li>Car loan <button>Show</button></li></ul>", "Open loans", doubted=["Car loan"]),
     # The row is not drawn, and nothing in the page says that rows are missing.
     Shape("a list that loads more at its end", f"<h2>Saved loans</h2><div class=list>{CAR}{STU}</div>", "Saved loans", doubted=["Boat loan"]),
-    Shape("a group that is folded, and only its look says so", f"<h2>Saved loans</h2><button>Paid (1)</button><button>Open (2)</button><div class=list>{CAR}{STU}</div>", "Saved loans", doubted=["Boat loan"]),
 ]

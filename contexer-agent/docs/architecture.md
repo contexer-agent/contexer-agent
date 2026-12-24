@@ -428,16 +428,22 @@ caller must not pass a check on it, nor start a repair.
    and nothing else, no group of rows among them (nobody looked into those),
    no line that says the name and more, nothing empty in the list or beside it
    (a wheel, a row that is not filled yet), nothing folded, cut or drawn only
-   while in view, and no control behind the list that may bring more rows. One
-   row alone is not enough: it may be the one asked for, in another state.
+   while in view, and no control that may bring more rows: in the line of the
+   heading, over the list or behind it, or a tab that is not open. An empty
+   field to type in and the footer of the page itself are none. An "Add"
+   button looks like "Next", so most pages are refused here until the row was
+   found once (rule 8). One row alone is not enough: it may be the one asked
+   for, in another state.
 7. **One row only.** It has to come right below the heading. Its texts are
    told. A button beside them may be the row's ("Edit") or the list's ("Add
    one"), in the same markup, so it is told only when it says the name.
 
 8. **After a step.** A row that was found before (`row.after`) is `missing`
    when all the other names of its list are there, in their order, and nothing
-   else is; then no button behind the list matters. It is `one`, and a form,
-   when fields stand between the same rows and one shows what the row said.
+   else is. The controls beside the list have to be set as they were: after
+   "Show less", in another filter or with fewer rows on a page the others are
+   there too. It is `one`, and a form, when fields stand between the same rows
+   and one shows what the row said.
    A name is compared with all its pieces ("Report" and "2"). Another name,
    several rows gone at once, a wheel, a question or an error in its place:
    untold. So is a list whose only row was deleted.

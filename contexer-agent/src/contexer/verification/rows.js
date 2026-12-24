@@ -545,10 +545,20 @@
     return el ? leaves(el) : [];
   }
   const namesOf = (blocks, path) => blocks.map((b) => nameIn(b, path).map((l) => l.text).join(" "));
-  function listOf({ outer, place }, head) {
+  // Which of the blocks are rows: a button in the box of the list says something too.
+  const rowsOf = (blocks, names, tag) => blocks.filter((block, i) => names[i] && tagOf(block) === tag);
+  function listOf({ outer, place }, head, top) {
     const blocks = blocksOf(outer, head), path = way(outer, place.el);
-    const words = leaves(outer).filter(isText).flatMap((l) => wordsOf(l.text));
-    return { tag: tagOf(outer), path, names: namesOf(blocks, path), at: blocks.indexOf(outer), fields: countFields(outer), words };
+    const words = leaves(outer).filter(isText).flatMap((l) => wordsOf(l.text)), names = namesOf(blocks, path), tag = tagOf(outer);
+    const controls = head ? controlsBeside([outer, ...rowsOf(blocks, names, tag)], head, top).map(stateOf) : [];
+    return { tag, path, names, at: blocks.indexOf(outer), fields: countFields(outer), words, controls };
+  }
+  // How a control is set. The same rows with one of them less are no delete when "Show less" turned into "Show 1 more", or
+  // another filter is on, and at times only a class says that. What is in a password field is not read.
+  function stateOf({ el, kind, text }) {
+    const said = ["aria-selected", "aria-pressed", "aria-current", "aria-checked", "aria-disabled", "class"].map((name) => attr(el, name));
+    const value = is(el, FIELD) && !is(el, "[type=password]") ? el.value : "";
+    return [kind, text, value, !!el.checked, !!el.disabled, ...said, attr(parentOf(el), "class")].join("|");
   }
   // Whether the fields in `el` were filled from the row: one shows what the row said, "8000" for "$8,000". A form to add
   // a row is empty.
@@ -578,7 +588,10 @@
     const areOthers = (names) => names.length === others.length && names.every((text, i) => text === others[i]);
     if (areOthers(now)) {
       const isItsForm = (block) => isFilledFrom(block, seen.words); // opened below the row, which then went
-      return blocks.some(isItsForm) ? { why: "fields there show what the row said" } : { rows: blocks.filter((_, i) => now[i]) };
+      if (blocks.some(isItsForm)) return { why: "fields there show what the row said" };
+      const controls = controlsBeside(rowsOf(blocks, now, seen.tag), head, top).map(stateOf);
+      const isSet = controls.length === seen.controls.length && controls.every((state, i) => state === seen.controls[i]);
+      return isSet ? { rows: blocks.filter((_, i) => now[i]) } : { why: "the controls beside the list are not as they were, so it may show other rows" };
     }
     if (!areOthers(without(now, seen.at))) return { why: "more has changed in its list than this row" };
     if (countFields(el) <= seen.fields || !(seen.isForm || isFilledFrom(el, seen.words))) return { why: "where it stood is something else now" };
@@ -616,7 +629,7 @@
     const places = [...rows, ...others];
     if (!head && places.length > 1) return untold(`${places.length} places say "${want.row}", and no heading was asked for: ${whereAre(places)}`);
     if (rows.length && against) return untold(`one row, and another place that says it: ${against.why}`);
-    if (rows.length) return { state: "one", ...rows[0], head, others: otherRows(rows[0], head) || [] };
+    if (rows.length) return { state: "one", ...rows[0], head, top, others: otherRows(rows[0], head) || [] };
     if (against) return untold(against.why);
     if (isSaid) return untold("it is only said over the page, or by what announces something");
     const since = want.seen && head ? sinceSeen(JSON.parse(want.seen), name, head, top) : {};
@@ -701,7 +714,7 @@
     if (part.some((l) => mentions(l.text, name) || mentions(l.seen || "", name))) return "a line there says the name and more";
     if (part.some((l) => /(\u2026|\.\.\.)$/.test(l.text))) return "a text there is cut, or says that something is not finished";
     const { rows, why } = known ? { rows: known } : wholeList(name, head, top);
-    return why || partDrawn(rows, head, top) || (known ? "" : bringsMore(rows, part)) || unreadSaying(name, head, top);
+    return why || partDrawn(rows, head, top) || (known ? "" : bringsMore(rows, head, top)) || unreadSaying(name, head, top);
   }
   // The rows of the list under `head`, or why one of its blocks may be the row that is looked for.
   function wholeList(name, head, top) {
@@ -742,11 +755,26 @@
     const isBelow = (n) => isShown(n) && before(head, n) && !isIn(rows, n) && !isAnnounced(n, head);
     return find(top, OPENS).some((n) => isClosed(n) && isBelow(n)) ? "a part of the page below the heading is closed" : "";
   }
-  // A button behind the list can bring more rows ("Next", "Show all"), and "Add" looks the same.
-  function bringsMore(rows, part) {
-    const last = rows.reduce((a, b) => (before(a, b) ? b : a));
-    const control = part.find((l) => !isText(l) && before(last, l.el) && !closest(l.el, "footer,[role=contentinfo]"));
-    return control ? `the ${control.kind} "${control.said}" behind the list may bring more rows` : "";
+  // The controls that may change which rows are drawn: a pager, a filter, a tab, "Show all", and "Add" looks the same. They
+  // stand in the line of the heading, over the list or behind it, and tabs over the heading too. A footer is the page's
+  // own only right in the page: one in a card or a section is that card's.
+  function controlsBeside(rows, head, top) {
+    const line = childAround(around(head, rows[0]), head), part = new Set(partUnder(head, top)), list = parentOf(rows[0]);
+    const isInRow = (el) => el !== list && contains(list, el) && rows.includes(childAround(list, el));
+    const isTab = (el) => is(el, "[role=tab]") && contains(closest(parentOf(el), BLOCK) || page(), head);
+    const isOfHeading = (el) => contains(el, head) || contains(head, el);
+    const isOfPage = (el) => {
+      const footer = closest(el, "footer,[role=contentinfo]");
+      return !!footer && parentOf(footer) === page();
+    };
+    const isNear = (l) => part.has(l) || contains(line, l.el) || isTab(l.el);
+    return leaves(page()).filter((l) => !isText(l) && isNear(l) && !isOfHeading(l.el) && !isInRow(l.el) && !isOfPage(l.el));
+  }
+  // An empty field to type in hides no row, and the tab that is open is the one that is read.
+  function bringsMore(rows, head, top) {
+    const isEmpty = (el) => is(el, FIELD) && !is(el, "select") && !el.value;
+    const control = controlsBeside(rows, head, top).find((l) => !isEmpty(l.el) && attr(l.el, "aria-selected") !== "true");
+    return control ? `the ${control.kind} "${control.said}" beside the list may bring more rows` : "";
   }
   // Whether the list says itself that it has more rows; -1 is said when nobody knows how many.
   function hasMoreThan(rows) {
@@ -849,7 +877,7 @@
     const row = resolve(want), isFound = row.state === "one";
     if (want.ask === "row") return isFound ? [row.inner] : [];
     if (want.ask === "holds") return answer({ says: isFound ? holds(row, root) : "untold", why: row.why });
-    const seen = isFound ? row.seen || listOf(row, row.head) : null;
+    const seen = isFound ? row.seen || listOf(row, row.head, row.top) : null;
     return answer({ state: row.state, why: row.why, seen: seen ? JSON.stringify(seen) : "" });
   }
   return {
