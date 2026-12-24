@@ -404,24 +404,49 @@ CHIPS: list[Shape] = [
     Shape("a list of links with nothing below it", "<h2>Loans</h2><ul>" + each("<li data-t='N'><a href=#>N</a></li>") + "</ul>", "Loans", ["Car loan", "Boat loan"], "open"),
 ]
 
-ATTACKS = TAKEN + DENIED + INVENTED + NOT_GONE + REDRAWN + CLICKED + UNSEEN + GROUPED + MORE + SIGNS + OTHER_HEADING + TWINS + CHIPS
+# What looks like a name, a row or a list in sight, and is none.
+LINES = "<div class=list>{}</div>"
+PANEL = "<div class='row p4 open' data-t='Car loan'><span>Next payment</span><span>$200</span><button>Pay now</button></div>"
+DETAILS = "<div class='row p4' data-t='{0}'><span>{0}</span><span>${1}</span><button>Details</button></div>"
+CHORES = "<h2>Chores</h2><button aria-label=Toggle>x</button><div class=wrap style='overflow:hidden{}'>" + each(f"<div class=row data-t='N'><span>N</span><span>$B</span>{E}</div>") + "</div>"
+
+LOOKALIKES: list[Shape] = [
+    Shape("two bare names, one below the other", "<h2>Guests</h2>" + LINES.format("".join(f"<div data-t={n}>{n}</div>" for n in ("Anna", "Maria", "Bo"))), "Guests", ["Anna", "Maria"], gone=["Anna Maria"]),
+    Shape("the last word of a row and the first of the next", "<h2>Drinks</h2>" + LINES.format("".join(f"<div class=r data-t={n}><span>{n}</span><span>{k}</span></div>" for n, k in (("Cup", "Red"), ("Wine", "Dry"), ("Beer", "Cold")))), "Drinks", ["Cup", "Wine"], gone=["Red Wine"]),
+    Shape("the last word of the header line and a number", "<h2>Bookings</h2>" + LINES.format("<div class=r><span>Guest</span><span>Room</span></div><div class=r><span>12</span><span>Ann Lee</span></div><div class=r><span>14</span><span>Bo Chan</span></div>"), "Bookings", gone=["Room 12"]),
+    Shape("a panel below the row, drawn like one", "<h2>Loans</h2>" + LINES.format(DETAILS.format("Car loan", "8,000") + PANEL + DETAILS.format("Boat loan", "3,000")), "Loans", ["Car loan", "Boat loan"]),
+    Shape("such a panel opens", "<h2>Loans</h2>" + LINES.format(DETAILS.format("Car loan", "8,000") + DETAILS.format("Boat loan", "3,000")), "Loans", ["Car loan", "Boat loan"], act=f"{FIRST}.insertAdjacentHTML('afterend', `{PANEL}`)"),
+    Shape("a list that is folded by its height", CHORES.format(";max-height:0"), "Chores", doubted=["Car loan"]),
+    Shape("such a list is folded", CHORES.format(""), "Chores", doubted=["Car loan"], act="document.querySelector('.wrap').style.maxHeight = '0'"),
+    Shape("a line of names, and nothing marks them", "<h2>Seats</h2>" + "".join(f"<div><span data-t='{a}'>{a}</span><span data-t='{b}'>{b}</span></div>" for a, b in (("Ann Lee", "Bo Chan"), ("Cy Diaz", "Di Evans"))), "Seats", ["Ann Lee", "Bo Chan"]),
+]
+
+ATTACKS = TAKEN + DENIED + INVENTED + NOT_GONE + REDRAWN + CLICKED + UNSEEN + GROUPED + MORE + SIGNS + OTHER_HEADING + TWINS + CHIPS + LOOKALIKES
 
 # Something false is told of these, and it is known: nothing in the page tells them from what they are taken for. A page
-# goes up into the others when the rule learns to refuse it, and test_rows.py says so when one does.
+# goes up into the others when the rule learns to refuse it, and test_rows.py says so when one does. Each says what a check
+# that is drafted on such a page would do with it.
 KNOWN: list[Shape] = [
-    # The name is the first text of a row that can be one, and here the second is.
+    # The name is the first text of a row that can be one, and here the second is. The outline offers the name, and what is
+    # told is the one block that says it: nothing of another row.
     Shape("a line over the title says the name of a row that is not there", "<h2>Loans</h2><ul><li><p>Car loan</p><b>Boat loan</b><button>Edit</button></li><li><p>For the house</p><b>Home loan</b><button>Edit</button></li></ul>", "Loans", doubted=["Car loan"]),
-    # Parts of one thing are drawn like the rows of a list, and nothing else is in the list.
+    # Parts of one thing are drawn like the rows of a list, and nothing else is in the list. The false answer is "not in the
+    # row": a check that wants something in it fails, and none passes.
     Shape("one row in two halves that look like two rows", '<h2>Trips</h2><div class=list><div class=r data-t="Paris trip"><div class=half><b>Paris trip</b><button>Open</button><button>Delete</button></div><div class=half><b>Oslo</b><button>Open</button><button>Delete</button></div></div></div>', "Trips", ["Paris trip"]),
     Shape("two like blocks for each person", "<h2>People</h2><div>" + "".join(f"<div class=l data-t='{n}'><p>{n}</p><a href=#>Call</a></div><div class=l data-t='{n}'><p>{m}</p><a href=#>Call</a></div>" for n, m in (("Ann Lee", "Her mother"), ("Bo Chan", "His father"))) + "</div>", "People", ["Ann Lee", "Bo Chan"]),
-    # A list of one row has a button or a total, and no title: it is drawn like a row that has them.
+    # A list of one row has a button or a total, and no title: it is drawn like a row that has them. A check can reach these.
+    # What it then reads or presses is of the list that has only this row, and never another row's.
     Shape("columns with no title and one card in each", "<h2>Board</h2>" + "".join(f"<div class=col><div class=card data-t={n}><p>{n}</p></div><button>Add card</button></div>" for n in ("Docs", "Logo")), "Board", ["Docs"]),
     Shape("panels with one setting and a button in each", "<h2>Access</h2>" + "".join(f"<div class=box><div class=r data-t='{n}'><span>{n}</span><input type=checkbox></div><button>Save</button></div>" for n in ("Read files", "Write files")), "Access", ["Read files"]),
     Shape("one bare name and the total of its list", "<h2>Loans</h2><div><p class=n data-t='Car loan'>Car loan</p><p class=t>Total $8,000</p></div>", "Loans", ["Car loan"]),
-    Shape("a line of names, and nothing marks them", "<h2>Seats</h2>" + "".join(f"<div><span data-t='{a}'>{a}</span><span data-t='{b}'>{b}</span></div>" for a, b in (("Ann Lee", "Bo Chan"), ("Cy Diaz", "Di Evans"))), "Seats", ["Ann Lee"]),
     # The list of the heading is not drawn and nothing says that it is empty. What stands over the next one is a sentence,
-    # as a description of the list is, and only its meaning tells.
+    # as a description of the list is, and only its meaning tells. A check can reach this one, and it would pass on a row of
+    # the wrong list: only the person who approves it reads the sentence.
     Shape("the next list, titled by a sentence", "<h2>Open loans</h2><p>These you have paid back already.</p><ul><li>Car loan <button>Show</button></li></ul>", "Open loans", doubted=["Car loan"]),
-    # The row is not drawn, and nothing in the page says that rows are missing.
+    # The row is not drawn, and nothing in the page says that rows are missing. A check may say "gone" only of a row it found
+    # on this page before, and what was drawn then is drawn again.
     Shape("a list that loads more at its end", f"<h2>Saved loans</h2><div class=list>{CAR}{STU}</div>", "Saved loans", doubted=["Boat loan"]),
+    # A row that says it was deleted has the markup of a row in another state. The false answer is "it is there": a check on
+    # the delete fails, and passes when it asks again after a reload, where that line is not drawn.
+    Shape("a deleted row that can be brought back", "<h2>Playlists</h2><div class=list>" + "".join(f"<div class=row data-t='{n}'><span>{n}</span><span>{k} songs</span><button>Delete</button></div>" for n, k in (("Focus", 18), ("Road trip", 42), ("Sleep", 9))) + "</div>", "Playlists", doubted=["Focus"], act=FIRST + ".innerHTML = '<span>Focus</span><span>deleted</span><button>Undo</button>'"),
 ]

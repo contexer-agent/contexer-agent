@@ -409,24 +409,30 @@ caller must not pass a check on it, nor start a repair.
    tick in its own block, as in a sidebar, is not the heading of what stands
    beside that block.
 2. **Name.** A whole line of the page says X: one text, or neighbouring texts
-   read together. "Car loan B" does not say "Car loan". Signs that look alike
-   are one: an accent of its own, any dash, a space or a hyphen that does not
-   break the line, marks that nobody sees. X has to be the first
-   thing the row says: a manager in the third column names no row, and behind
-   "Day 1" the block is a group that has only this row, with a button of its
-   own. So a text, a button or the value of a field before X refuses the row,
-   unless each row beside it says exactly the same there ("Name:"), or its own
-   initials. A list that begins with a time or a number is refused for that,
-   and is found by both together ("08:00 Aspirin").
-   A second row that says X behind a badge ("New") makes X two rows, and so does
-   a row in a row: neither is told. In a table another column is no second row.
-   A button, a link or a tab that says X and nothing else is a row in a list of
-   its own ("<li><a>X</a></li>"), and never beside other buttons or when a text
-   follows that list: over a list it is a filter, and it stays when the row goes.
-   What a toast, a menu or an option says does not count. When no heading is asked for,
-   every other place that says X counts against the row, and the reason names
-   them: `"Monstera 40 cm Water" under "Plants", "Monstera 40 cm 08:00" under
-   "Due today"`.
+   in one line read together. "Car loan B" does not say "Car loan", and "Anna"
+   with "Maria" below it does not say "Anna Maria". Signs that look alike are
+   one: an accent of its own, any dash, a space or a hyphen that does not break
+   the line, marks that nobody sees.
+
+   X has to be the first thing the row says: a manager in the third column
+   names no row, and behind "Day 1" the block is a group that has only this
+   row, with a button of its own. So a text, a button or the value of a field
+   before X refuses the row, unless each row beside it says exactly the same
+   there ("Name:"), or its own initials. A list that begins with a time or a
+   number is refused for that, and is found by both together ("08:00 Aspirin")
+   when they stand in one line.
+
+   A second row that says X behind a badge ("New") makes X two rows, and so
+   does a row in a row: neither is told. In a table another column is no second
+   row. A button, a link or a tab that says X and nothing else is a row in a
+   list of its own ("<li><a>X</a></li>"), and never beside other buttons or
+   when a text follows that list: over a list it is a filter, and it stays when
+   the row goes. What a toast, a menu or an option says does not count, nor
+   what is folded, also by `max-height: 0` alone.
+
+   When no heading is asked for, every other place that says X counts against
+   the row, and the reason names them: `"Monstera 40 cm Water" under "Plants",
+   "Monstera 40 cm 08:00" under "Due today"`.
 3. **Row.** The blocks around the name that have another beside them: an item
    (`<li>`, `<tr>`, `<article>`, an item's role) or a block with a twin, the
    same class, the same fixed words and controls, names and numbers left out.
@@ -435,20 +441,21 @@ caller must not pass a check on it, nor start a repair.
 4. **A second name** in that block (a text that looks like the name, or one in
    a block with a control of its own) may begin another thing, such as a reply.
    Then only the part without it is told. The label of a field to type in is
-   no name, and a block with a button that says the row's name is the row's.
+   no name, and a block with a button that says the row's name is the row's. Two
+   names drawn alike in a plain block without a button may be two people.
 5. **"Not in the row"** is told only of what stands in another row, when the
-   list holds nothing but rows.
+   list holds nothing but rows. A plain block is one only when it shares a
+   button with X's row: a panel that opened below the row may be drawn like one.
 6. **"No such row"** needs a heading, a list with a row like the others in it
    and nothing else, no group of rows among them (nobody looked into those),
-   no line and no label of a picture that says the name, alone or with more,
-   nothing empty in the list or beside it
-   (a wheel, a row that is not filled yet), nothing folded, cut or drawn only
-   while in view, and no control that may bring more rows: in the line of the
-   heading, over the list or behind it, or a tab that is not open. An empty
-   field to type in and the footer of the page itself are none. An "Add"
-   button looks like "Next", so most pages are refused here until the row was
-   found once (rule 8). One row alone is not enough: it may be the one asked
-   for, in another state.
+   no line and no label of a picture that says the name, alone or with more, and
+   nothing empty in the list or beside it (a wheel, a row that is not filled
+   yet). Nothing may be folded, cut or drawn only while in view, and no control
+   may bring more rows: in the line of the heading, over the list or behind it,
+   or a tab that is not open. An empty field to type in and the footer of the
+   page itself are none. An "Add" button looks like "Next", so most pages are
+   refused here until the row was found once (rule 8). One row alone is not
+   enough: it may be the one asked for, in another state.
 7. **One row only.** It has to come right below the heading. Its texts are
    told. A button beside them may be the row's ("Edit") or the list's ("Add
    one"), in the same markup, so it is told only when it says the name.
@@ -474,7 +481,8 @@ caller must not pass a check on it, nor start a repair.
    rules 1 and 2 find it by that name.
 
 What is told falsely all the same is listed as `KNOWN` in
-`tests/row_attacks.py`: two pages with the same markup and another meaning.
+`tests/row_attacks.py`: two pages with the same markup and another meaning. Each
+says what a check that is drafted on such a page would do.
 
 The script keeps nothing between two questions. What was told before is in the
 question, so it outlives a reload, and a Playwright error that quotes the

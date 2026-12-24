@@ -88,11 +88,16 @@
       return kept.get(el);
     };
   }
+  // A part that is folded by its style alone: it may have no height, and what is higher is cut off.
+  const isFolded = once((el) => {
+    const { maxHeight, overflowY } = getComputedStyle(el), parent = parentOf(el);
+    return (maxHeight === "0px" && /hidden|clip/.test(overflowY)) || (!!parent && isFolded(parent));
+  });
   // An element with `display: contents` has no box of its own: the one around it says whether it is in sight.
   const isShown = once((el) => {
     let boxed = el;
     while (boxed && displayOf(boxed) === "contents") boxed = parentOf(boxed);
-    return !!boxed && visible(boxed, { visibilityProperty: true });
+    return !!boxed && visible(boxed, { visibilityProperty: true }) && !isFolded(boxed);
   });
   const isIn = (blocks, el) => blocks.some((block) => contains(block, el));
   function childAround(parent, el) {
@@ -255,12 +260,13 @@
     }
     return null;
   }
-  // The places in `scope` that say `name`: the smallest element around it, and the texts that say it.
+  // The places in `scope` that say `name`: the smallest element around it, and the texts that say it. They stand in one line:
+  // "Anna" and below it "Maria" are two people, and in two rows of a table half a name is in each.
   function placesSaying(scope, name) {
     const list = leaves(scope), places = [];
     list.forEach((_, i) => {
       const run = runSaying(list, i, name);
-      if (!run || new Set(run.map((l) => closest(l.el, ITEM))).size > 1) return; // half a name in each of two rows
+      if (!run || new Set(run.map((l) => closest(l.el, `${ITEM},${LINE}`))).size > 1) return;
       let el = run[0].el;
       while (!run.every((l) => contains(el, l.el))) el = parentOf(el);
       places.push({ el, run, name });
@@ -367,10 +373,13 @@
   // Between rows that say several things, a block with one text is a title, a question or an error as well as a row.
   const saysOne = (el) => leaves(el).filter(isText).length < 2;
   // Whether `sibling` surely is another row: of the same template, with a name of its own, and no button names this row.
+  // Plain blocks share a button too: a panel that opened below the row may be drawn like one, and has others.
   function isRow(sibling, el, place) {
     const isOfThis = leaves(sibling).some((l) => !isText(l) && mentions(l.text, place.name));
     const saysMore = leaves(el).length > place.run.length && leaves(sibling).length > 1 && saysOne(el) === saysOne(sibling);
-    return saysMore && !isOfThis && namesAt(sibling, el, place).length > 0 && areAlike(el, sibling, place.run);
+    const own = ownControls(el, place);
+    const sharesButton = is(el, ITEM) || !own.length || countShared(own, controlsOf(sibling)) > 0;
+    return saysMore && sharesButton && !isOfThis && namesAt(sibling, el, place).length > 0 && areAlike(el, sibling, place.run);
   }
   // An <article> may be the page or a panel: it is a row only with another beside it.
   const isItem = (el, head) => is(el, ITEM) && (!is(el, "article,[role=article]") || beside(el, head).length > 0);
@@ -382,7 +391,7 @@
   }
 
   const controlsOf = (el) => leaves(el).filter((l) => !isText(l));
-  const hasSameControl = (a, b) => countShared(controlsOf(a), controlsOf(b)) > 0;
+  const ownControls = (el, place) => controlsOf(el).filter((l) => !contains(l.el, place.el)); // a card that is one link has none
 
   // The row around one place that says the name. `levels` are the blocks around it that are drawn again beside it: a row,
   // its group, or a part of a row; `el` is the smallest and `outer` the largest. What is in `inner` surely is the row's.
@@ -451,12 +460,14 @@
   }
   // A second name in `block` may begin another thing: a reply in a comment, the next item of a flat list. That is a text
   // that looks like the first, or one in a block with a control of its own; and where nothing is drawn again, any such text.
-  // The label of a field to type in is no name, and a block with a button that says this name is this row's.
+  // The label of a field to type in is no name, and a block with a button that says this name is this row's. Two texts drawn
+  // alike in a plain block with no button may be two people, and with one the second is a detail.
   function hasSecondName(block, place, low) {
     const first = place.run[0], said = leaves(block);
     if (!first) return false;
     const isBehindControl = (l) => said.slice(said.indexOf(first) + 1, said.indexOf(l)).some((x) => !isText(x));
-    const isColumn = (l) => areCells(l.el, first.el) || (areColumns(l.el, first.el) && isText(l) && !isBehindControl(l));
+    const isOneRow = !!low && (is(low.el, ITEM) || leaves(low.el).some((l) => !isText(l)));
+    const isColumn = (l) => areCells(l.el, first.el) || (isOneRow && areColumns(l.el, first.el) && isText(l) && !isBehindControl(l));
     const lookOfName = (l) => lookOf(place.run.length > 1 ? parentOf(l.el) : l.el);
     const isOfField = (l) => isLabel(l) && is(closest(l.el, "label").control, FIELD);
     const isNamed = (n) => leaves(n).some((x) => !isText(x) && place.run.some((l) => isWords(l) && mentions(x.text, l.text)));
@@ -521,7 +532,7 @@
   // a button of `el`. Without buttons it shares a word or an amount with `el`, or is of the same markup and has no number.
   function isRowLike(block, el, place) {
     if (tagOf(block) !== tagOf(el) || !namesAt(block, el, place).length) return false;
-    const own = controlsOf(el).filter((l) => !contains(l.el, place.el));
+    const own = ownControls(el, place);
     if (own.length) return countShared(own, controlsOf(block)) > 0;
     const isSameShape = sharesClass(el, block) && likeness(shapeOf(el), shapeOf(block)) === 1;
     return areAlike(el, block, place.run) || (isSameShape && !leaves(block).some((l) => /\d/.test(l.text)));
