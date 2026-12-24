@@ -695,13 +695,20 @@ where a variable that is set wins over the file (dotenv, Vite and Next.js do
 this). Start the run again after such a change.
 
 When `package.json` or a lockfile changed, everything is stopped, the
-dependencies are installed, and then the services and the app start. An
-install that failed is made again by the next attempt, or by a resume.
-The first start has the same order when `node_modules` is missing. If the
+dependencies are installed, and then the services and the app start. If the
 install fails and the project has services, it is made once more when they
-run, for a `postinstall` that needs the database. Ctrl+C ends an install.
-One that was cut off is made again at the next start; Contexer notes that
-in `~/.contexer`, not in your project.
+run, for a `postinstall` that needs the database. If it fails again, the
+status line says why and the app is started without it. The next attempt
+that changes a file makes it again, and so does a resume.
+
+The first start of a command installs when `node_modules` is missing or
+empty. The services start before that install. When one of them does not
+start, because it runs from the packages, the install is made first and the
+services are started again. Ctrl+C ends an install. One that did not finish is
+made again at the next start, until one works or you install by hand;
+Contexer notes that in `~/.contexer`, not in your project. When
+`node_modules` is a link to another project's folder, a first start installs
+nothing through it and says so.
 
 The `[[app.services]]` are restarted with it. Data that a service holds only
 in memory is lost each time, so put it back in `[app] reset`, or have the

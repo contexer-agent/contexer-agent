@@ -674,17 +674,22 @@ always stopped on exit.
 
 ### Dev server (`appserver/devserver.py`)
 
-- Installs when `node_modules` is missing, when the last install here was cut
-  off, or on request (900 s limit; Ctrl+C ends it), then
+- Installs when `node_modules` is missing or empty, when the last install here
+  did not finish, or on request (900 s limit; Ctrl+C ends it), then
   spawns the start command as a process tree (§procutil) with `FORCE_COLOR=0`
   and `CI=1`.
-- `appserver/installs.py: noted` writes a note before an install and removes
-  it when the package manager ended by itself, whatever its exit code. One that
-  was cut off (Ctrl+C, the limit, a kill) keeps the note, and the next start
-  installs again. The note is `~/.contexer/installs/<project hash>`, never a
-  file in the project. It holds when `node_modules` last changed, so an install
-  a person made since ends it. An install that failed by itself leaves none: a
-  project whose `prepare` script always fails must still start.
+- `appserver/installs.py: made` writes a note before an install:
+  `~/.contexer/installs/<project hash>`, never a file in the project, with the
+  time and the process that installs (id and start time, as the run lock has).
+  While that process runs, another Contexer waits. The note goes when the
+  install worked, when it failed over a folder that was whole, or when a file
+  the package manager writes last (`node_modules/.package-lock.json`, pnpm's
+  `.modules.yaml`, Yarn's `.yarn-integrity` or `.yarn-state.yml`) is newer than
+  the note: a person installed by hand, or only the project's own script
+  failed. The time of `node_modules` itself says nothing, since a kill leaves
+  it newer than the note. Bun writes no such file: after a cut-off and an
+  install by hand, Contexer installs once more. A note nothing can be read
+  from (a power cut) is as old as its file.
 - The install, the server and the reset command get `procutil.child_env`:
   the person's environment without a hosting agent session's variables,
   without repository tokens, without `LANGFUSE_*`, and without the keys and
@@ -729,13 +734,22 @@ always stopped on exit.
   `/proc`; macOS is not asked). The status line says when such an address is
   used.
 - The run loop restarts with a reinstall when an attempt (or a revert)
-  changes `package.json` or a lockfile (`DEPENDENCY_FILES`). The first start
-  and every restart of a run is `RunningApp.restart`: when an install is due
-  (`RunningApp.needs_install`, or `DevServer.install_due`) all is stopped and
-  the install runs first; then the services start, then the dev server. An
-  install that ends with an error is made once more when the services run (#360).
-  Every service waits for the install: no code can tell from a command whether
-  it needs the packages, and a database in Docker only starts later. While no
+  changes `package.json` or a lockfile (`DEPENDENCY_FILES`). An install is due
+  on `RunningApp.needs_install` or `DevServer.install_due`. Every restart of a
+  run is `RunningApp.restart`: all is stopped, the install runs, then the
+  services start, then the dev server. An install that ends with an error is
+  made once more when the services run (#360). The first start is
+  `RunningApp.start`: services, install, dev server, because an install script
+  may wait for a service (a `postinstall` that migrates the database). No code
+  can tell from a command whether a service needs the packages, so one that
+  does not start while an install is due leads to `restart`. A first start
+  installs nothing through a `node_modules` that is a link (`npm ci` empties
+  the target).
+- An install that failed does not end a start: the app may run without it, and
+  the status line says so. If a service or the app then does not start, the
+  error and the log are the install's. Only an install that ran into its limit
+  and left some packages where there were none ends the start: the app could
+  run on half of them. While no
   app runs, `RunContext.needs_install` holds the mark, and `needs_install` in
   the run's state carries it to a resume.
 
@@ -2899,7 +2913,7 @@ flowchart LR
   failed before the run, then restarts what Contexer started, once, services first. A
   changed dependency file restarts with an install instead, not as well: it sets
   `RunningApp.needs_install`, which only an install that worked clears, so a failed one is
-  made again by the next attempt. A restart that fails at once (`quick`) is tried once more
+  made again by the next attempt that changed a file. A restart that fails at once (`quick`) is tried once more
   with everything stopped; one that ran out of time is not, since the second wait would be
   as long. That failure is the attempt's result, as for any app that does not start, and
   the mark stays, so a service that came back does not hide that the app did not. The app

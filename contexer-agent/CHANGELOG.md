@@ -17,7 +17,7 @@
   starts. An app at `--url` and a static site are left alone. Every other restart in a run covers the services too;
   before, a worker kept running old code. The first sign-in of a replay on a dev server has the same longer waits as
   its checks. When `package.json` or a lockfile changed, everything is stopped, the install runs, and then the
-  services and the app start; an install that failed is made again by the next attempt, whatever its turn changed.
+  services and the app start; an install that failed is made again by the next attempt that changed a file.
   An app that was ready earlier in the run and answers only server errors for 15 seconds after a restart counts as
   running, so the checks say what is wrong with a change that broke its first page. 502, 503 and 504 say that it is
   still starting (Nuxt answers 503 while it builds): it is waited for up to `[app] ready_timeout`, as a first start
@@ -30,13 +30,23 @@
   folder and what the browser answered. Missing system libraries on Linux, and a start that ran out of time, lead
   to no new download. `contexer doctor` tells the cases apart too.
 - **A fresh clone starts at the first try when its services need its packages (#360).** The `[[app.services]]`
-  were started before the app's `node_modules` was installed, so a worker run from there ended the command.
-  The install now comes first, as at a restart. An install that fails is made once more when the services run:
-  its scripts may need one, such as a `postinstall` that migrates the database. An app that first starts after
-  a coding turn has the packages of that turn installed, and a resumed run makes an install that was still due.
-  Ctrl+C ends a running install. An install that was cut off, by Ctrl+C, its time limit or a power cut, is made
-  again at the next start and the status line says why; before, the half-filled `node_modules` was taken for a
-  complete one. A project whose install makes no `node_modules` has it once in a run, not at each start.
+  were started before the app's `node_modules` was installed, so a worker run from there ended the command. When a
+  service does not start and an install is due, everything is now stopped, the packages are installed, and the
+  services and the app start. The first start keeps its order otherwise, services first: an install script may need
+  one, such as a `postinstall` that migrates the database. In a restart, which installs first, an install that ends
+  with an error is made once more when the services run.
+- **An install that fails no longer ends the command when the app runs without it.** The status line says why it
+  failed, and the app is started. Before, the first start failed and the second one worked, because `node_modules`
+  was there by then. When the app or a service does not start either, the error is the install's, with its log.
+- **An install that did not finish is made again at the next start (#360).** That is one ended by Ctrl+C, its time
+  limit, a kill or a power cut, and one that failed half way. Before, the half-filled `node_modules` was taken for
+  a complete one. It is made again until one works, or until you install by hand (with Bun, once more after that).
+  An empty `node_modules` counts as missing. A second Contexer in the same project waits for an install that runs.
+  Ctrl+C ends a running install. When `node_modules` is a link to another folder, a first start installs nothing
+  through it and says so: `npm ci` would empty that folder.
+- **An app that first starts after a coding turn has the packages of that turn installed,** and a resumed run makes
+  an install that was still due. A project whose install makes no `node_modules` has it once in a run, not at each
+  start.
 - **No attempt is judged on an app that a failed restart left without an answer.** When a restart before a replay
   timed out, its server was still running, so the next attempt took it for the app if its turn changed no file, and
   every check failed on it. The app is now started again first.

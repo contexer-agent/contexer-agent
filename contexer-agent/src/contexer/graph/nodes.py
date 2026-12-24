@@ -1564,8 +1564,9 @@ def _start_app(ctx: RunContext, changed: list[str]) -> str | None:
         else:
             app = ctx.app
             if app.server is not None and dependencies_changed:
-                app.needs_install = True
-            if app.restartable and (app.files_changed or app.needs_install):
+                app.needs_install = app.files_changed = True
+            # `needs_install` alone is an app that runs though its install failed: the next change makes it again.
+            if app.restartable and app.files_changed:
                 _restart_on_changed_files(ctx, app)
             else:
                 app.ensure_running()
@@ -1573,7 +1574,7 @@ def _start_app(ctx: RunContext, changed: list[str]) -> str | None:
         ctx.event("app", f"The app did not start: {exc}")
         ctx.needs_install = ctx.needs_install and not exc.installed
         ctx.app_error = str(exc)
-        ctx.service_error = str(exc) if isinstance(exc, ServiceStartError) else ""
+        ctx.service_error, ctx.service_fix = (str(exc), exc.fix) if isinstance(exc, ServiceStartError) else ("", "")
         return f"{exc}\n{exc.log_tail}".strip()
     except Exception as exc:  # restart failures (DevServerError) carry the install/server log
         ctx.event("app", f"The app did not restart: {exc}")
@@ -1598,9 +1599,7 @@ def _service_problem(ctx: RunContext) -> str | None:
     if not ctx.service_error:
         return None
     return (
-        f"{ctx.service_error.rstrip('.')}. Nothing was built and nothing was spent on the coding agent. What the service "
-        "printed is in its service-<name>.log in the run folder. Fix its start command, or its port, ready_url or "
-        "ready_timeout, in contexer.toml, then run again."
+        f"{ctx.service_error.rstrip('.')}. Nothing was built and nothing was spent on the coding agent. {ctx.service_fix}"
     )
 
 

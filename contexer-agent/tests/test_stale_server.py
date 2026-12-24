@@ -187,7 +187,8 @@ async def _run(
         ask=ask,
     )
     outcome = await controller.run(contracts[0], [contracts[1]] if contracts[1] is not None else [])
-    starts = (project.parent / "starts.log").read_text(encoding="utf-8").count("start")
+    log = project.parent / "starts.log"
+    starts = log.read_text(encoding="utf-8").count("start") if log.exists() else 0
     return SimpleNamespace(outcome=outcome, agent=agent, asked=runner.asked, events=events, starts=starts, said=[m for _k, m in events])
 
 
@@ -715,6 +716,31 @@ async def test_an_install_that_failed_is_made_again_by_a_resume(tmp_path: Path, 
     assert done == ["failed", "installed"]
 
 
+@pytest.mark.parametrize("started_before", [True, False], ids=["the app ran before the turn", "the app first starts after it"])
+async def test_a_project_whose_install_always_fails_passes_at_the_first_attempt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, started_before: bool) -> None:
+    """A `prepare` script that never works, and a first turn that touches `package.json`."""
+    project, new, earlier = _with_packages(tmp_path)
+    done = _installs(monkeypatch, *[DevServerError("npm exited with code 1: husky was not found", quick=True)] * 9)
+    turn: dict[str, str | None] = {"package.json": _packages("a") + "\n", "greets.txt": "new"}
+    ran = await _run(project, (new, earlier if started_before else None), [turn], rounds=2)
+
+    assert ran.outcome.terminal == "succeeded", ran.outcome.reason
+    assert [a.outcome for a in ran.outcome.attempts] == ["pass"] and done == ["failed"]
+    assert [m for m in ran.said if "The install failed" in m and "husky was not found" in m]
+
+
+async def test_a_run_whose_service_misses_what_did_not_install_ends_with_the_installs_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    project, *contracts = _with_a_worker(tmp_path)
+    (project / "node_modules" / "a").rmdir()
+    _installs(monkeypatch, *[DevServerError("`npm ci` exited with code 1: npm error code E401", quick=True)] * 9)
+    ran = await _run(project, tuple(contracts), [{"greets.txt": "new"}], rounds=0)
+
+    reason = ran.outcome.reason
+    assert ran.outcome.terminal == "needs_human" and not ran.outcome.attempts and ran.agent.prompts == []
+    assert reason.startswith("`npm ci` exited with code 1: npm error code E401") and "server.log" in reason
+    assert "start command" not in reason and "nothing was spent" in reason
+
+
 def test_a_revert_with_no_app_running_leaves_its_install_to_the_next_start() -> None:
     ctx, _said = _ctx(None)
     ctx.shadow = SimpleNamespace(changed_paths=lambda _a, _b: ["package.json"])
@@ -758,9 +784,13 @@ class _Process:
 
     def __init__(self, log: list[str], name: str, fails: int = 0, quick: bool = True) -> None:
         self.log, self.name, self.fails, self.quick = log, name, fails, quick
+        self.on_status: Any = log.append
 
     def install(self) -> None:
         self.log.append(f"install {self.name}")
+
+    def wait_for_another_install(self) -> None:
+        pass
 
     def install_due(self) -> bool:
         return False
@@ -771,7 +801,7 @@ class _Process:
     def stop(self) -> None:
         self.log.append(f"stop {self.name}")
 
-    def restart(self) -> str:
+    def restart(self, install: bool = True) -> str:
         self.log.append(f"restart {self.name}")
         if self.fails:
             self.fails -= 1
@@ -893,11 +923,15 @@ def test_an_install_after_a_revert_has_the_same_one_retry_and_a_failure_is_not_f
     def broken() -> None:
         raise DevServerError("the install timed out")
 
-    server.install = broken
-    nodes._restart_if_dependencies_changed(ctx, "a", "b")  # said, and the run goes on
-    assert app.needs_install and "the install timed out" in said[-1]
+    server.install, server.on_status = broken, said.append
+    log.clear()
+    nodes._restart_if_dependencies_changed(ctx, "a", "b")  # said, and the app runs on the packages that are there
+    assert app.needs_install and "the install timed out" in said[-1] and log == ["stop app", "restart app"]
     log.clear()
     del server.install
+    assert nodes._start_app(ctx, []) is None and log == ["look at app"]  # not at every look at the app
+    log.clear()
+    app.files_changed = True  # the next turn
     assert nodes._start_app(ctx, []) is None and log == ["stop app", "install app", "restart app"] and not app.needs_install
 
 

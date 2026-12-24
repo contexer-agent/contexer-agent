@@ -29,7 +29,7 @@ from typing import IO
 import httpx
 
 from contexer.appserver.detect import StartPlan
-from contexer.appserver.installs import noted, was_cut_off
+from contexer.appserver.installs import being_made, has_packages, made, unfinished
 from contexer.appserver.listener import listener_in_tree
 from contexer.crew.transcript import Masker
 from contexer.procutil import ProcessTree, child_env, leave_if_stopping, run_tree, spawn_tree
@@ -66,6 +66,8 @@ _ERROR_IS_AN_ANSWER = 15.0
 _READY_STATUSES = set(range(200, 400)) | {400, 401, 402, 403}
 _LOG_LINES = 400
 _INSTALL_TIMEOUT = 900.0
+# The line in which npm, pnpm, Yarn 1 or Bun says why an install failed; the first one names the reason.
+_INSTALL_ERROR = re.compile(r"\W*(?:npm (?:ERR!|error)|ERR_|error\b)", re.IGNORECASE)
 
 
 def port_in_use(port: int) -> bool:
@@ -81,12 +83,14 @@ def port_in_use(port: int) -> bool:
 
 class DevServerError(Exception):
     """The dev server did not start. ``quick``: a process ended or the port was held, which a second try may
-    find otherwise. A wait that ran out is not that: it would run out again."""
+    find otherwise. A wait that ran out is not that: it would run out again. ``stops``: an install that must not be
+    gone on without."""
 
-    def __init__(self, message: str, log_tail: str = "", quick: bool = False) -> None:
+    def __init__(self, message: str, log_tail: str = "", quick: bool = False, stops: bool = False) -> None:
         super().__init__(message)
         self.log_tail = log_tail
         self.quick = quick
+        self.stops = stops
 
 
 class DevServer:
@@ -111,8 +115,9 @@ class DevServer:
         self._lock = threading.Lock()
         self._reader: threading.Thread | None = None
         self._log_file: IO[str] | None = None
-        # The install worked and made no `node_modules` (no dependencies, Yarn's PnP): a missing folder says nothing then.
-        self._makes_no_folder = False
+        # Whether `node_modules` says if an install is due. Not after one that left no packages there (no dependencies,
+        # Yarn's PnP), and not after one that failed: the app is then started without it.
+        self._go_by_folder = True
 
     # -- lifecycle -------------------------------------------------------------
 
@@ -123,14 +128,27 @@ class DevServer:
             self._install()
 
     def install_due(self) -> bool:
-        """Whether a start installs first: ``node_modules`` is missing, or it is what an install that was cut off left."""
-        missing = not self._makes_no_folder and not (self.plan.cwd / "node_modules").is_dir()
-        return bool(self.plan.install_argv) and (missing or was_cut_off(self.plan.cwd))
+        """Whether a start installs first: ``node_modules`` is missing or empty, or what an install that did not finish left."""
+        return bool(self.plan.install_argv) and self._go_by_folder and (not has_packages(self.plan.cwd) or unfinished(self.plan.cwd))
 
-    def start(self) -> str:
-        """Install dependencies if missing, start the server, and wait until it answers."""
+    def skip_install(self, why: str) -> None:
+        """Start without the install that is due, and say why."""
+        self.on_status(why)
+        self._go_by_folder = False
+
+    def wait_for_another_install(self) -> None:
+        """Wait while another Contexer installs in this project: what is there so far is not whole, and a second package
+        manager in the same folder breaks both."""
+        if self.plan.install_argv and being_made(self.plan.cwd):
+            self.on_status("Another Contexer is installing the dependencies here; waiting until it is done")
+            while being_made(self.plan.cwd):
+                leave_if_stopping()
+                time.sleep(0.5)
+
+    def start(self, install: bool = True) -> str:
+        """Install dependencies if missing (unless the caller has seen to that), start the server, and wait until it answers."""
         self._open_log()
-        if self.install_due():
+        if install and self.install_due():
             self._install()
         # Something already answering on the port would be taken for the app, and every check would run against it.
         deadline = time.monotonic() + 5  # a server just stopped may hold the port for a moment
@@ -159,10 +177,10 @@ class DevServer:
             self._log_file.close()
             self._log_file = None
 
-    def restart(self) -> str:
+    def restart(self, install: bool = True) -> str:
         """Stop and start again."""
         self.stop()
-        return self.start()
+        return self.start(install)
 
     def ensure_running(self) -> str:
         """Restart the server if it died (an agent edit can crash it)."""
@@ -196,25 +214,29 @@ class DevServer:
         assert self.plan.install_argv is not None
         leave_if_stopping()
         display = " ".join([Path(self.plan.install_argv[0]).stem, *self.plan.install_argv[1:]])
-        again = ": the last install here was cut off" if was_cut_off(self.plan.cwd) else ""
+        again = ": the last install here did not finish" if unfinished(self.plan.cwd) else ""
         self.on_status(f"Installing dependencies (`{display}`){again}")
         self._record(f"$ {display}")
+        nothing = not has_packages(self.plan.cwd)
         try:
             # npm is a launcher that starts node: the limit has to end the whole tree (procutil.run_tree).
-            with noted(self.plan.cwd):
-                proc = run_tree(self.plan.install_argv, self.plan.cwd, self._env(), timeout=_INSTALL_TIMEOUT, look=leave_if_stopping)
+            argv, env = self.plan.install_argv, self._env()
+            proc = made(self.plan.cwd, lambda: run_tree(argv, self.plan.cwd, env, timeout=_INSTALL_TIMEOUT, look=leave_if_stopping))
         except subprocess.TimeoutExpired as exc:
             for line in (exc.output or b"").decode("utf-8", errors="replace").splitlines():
                 self._record(line)  # where the install stood when it was ended
-            raise DevServerError(f"Dependency install failed: {exc}", self.log_tail()) from exc
+            # Half of a first install can start an app that is not the project's.
+            raise DevServerError(f"Dependency install failed: {exc}", self.log_tail(), stops=nothing and has_packages(self.plan.cwd) and self.install_due()) from exc
         except OSError as exc:
             raise DevServerError(f"Dependency install failed: {exc}", self.log_tail()) from exc
-        for line in proc.stdout.decode("utf-8", errors="replace").splitlines():
+        lines = [line for line in proc.stdout.decode("utf-8", errors="replace").splitlines() if line.strip()]
+        for line in lines:
             self._record(line)
         leave_if_stopping()  # an install that failed is tried again, and not when the run is being stopped
+        self._go_by_folder = proc.returncode == 0 and has_packages(self.plan.cwd)
         if proc.returncode != 0:
-            raise DevServerError(f"`{display}` exited with code {proc.returncode}", self.log_tail(), quick=True)
-        self._makes_no_folder = not (self.plan.cwd / "node_modules").is_dir()
+            why = next((line for line in lines if _INSTALL_ERROR.match(line)), lines[-1] if lines else "it printed nothing")
+            raise DevServerError(f"`{display}` exited with code {proc.returncode}: {self._masker.text(why).strip()[:200]}", self.log_tail(), quick=True)
 
     def _spawn(self) -> None:
         self._record(f"$ {self.plan.display}")

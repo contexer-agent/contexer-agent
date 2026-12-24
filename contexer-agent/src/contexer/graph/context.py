@@ -138,6 +138,8 @@ class RunContext:
     app_error: str = ""
     # Why a service of `[[app.services]]` did not get ready when the app was last started; '' when all did.
     service_error: str = ""
+    # What the person can do about it (`ServiceStartError.fix`).
+    service_fix: str = ""
     # `RunningApp.needs_install` while there is no app: the next start installs what a turn or a revert changed.
     needs_install: bool = False
     outcome: RunOutcome | None = None
