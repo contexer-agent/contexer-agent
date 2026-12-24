@@ -202,6 +202,10 @@ PAGES = {f"/{name}": HEAD + body for name, body in {
     "two": "<li><strong>Pinned Al</strong> <em>Pinned</em></li><li><strong>Pinned Al</strong> <em>Pinned</em> <em>Pinned</em></li>",
     "editable": "</ul><div class=k contenteditable>typed-by-a-person</div>",
     "right": "<li><strong>Pinned Al</strong> <em>Pinned</em></li>",
+    "opens": '<li><a href="#">Open Pinned Al</a> <i>Pinned Al</i></li>',
+    "joined": '</ul><p class=k hidden><b>Sta</b><b>rred</b>\n\n   today</p>',
+    "typing": '</ul><div contenteditable><p class=k>typed-by-a-person</p></div>',
+    "many": "</ul>" + "".join(f"<p>Pinned {n} {'lorem ' * 330}</p>" for n in range(6000)),
 }.items()}  # fmt: skip
 
 
@@ -263,6 +267,30 @@ async def test_what_a_field_holds_is_never_in_the_evidence_of_a_count(page_url: 
 
 
 @pytest.mark.anyio
+async def test_a_hidden_text_is_read_as_it_is_written_and_what_a_person_types_is_not_read(page_url: str) -> None:
+    [joined] = await _seen(f"{page_url}/joined", {"kind": "count", "target": {"css": ".k"}, "max": 0}, typed=())
+    assert joined.actual == '1 matching: p "Starred today"'  # no space the page does not have
+    [typing] = await _seen(f"{page_url}/typing", {"kind": "count", "target": {"css": ".k"}, "max": 0}, typed=())
+    assert typing.actual == "1 matching: p"
+
+
+@pytest.mark.anyio
+async def test_only_what_is_shown_is_read_of_thousands_of_elements(page_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    read: list[int] = []
+    real = runner_module._elements
+
+    async def elements(*args: Any) -> tuple[int, list[list[str]]]:
+        total, found = await real(*args)
+        read.append(len(found))
+        return total, found
+
+    monkeypatch.setattr(runner_module, "_elements", elements)
+    [many] = await _seen(f"{page_url}/many", {"kind": "count", "target": {"text": "Pinned"}, "max": 0}, typed=())
+    assert many.actual.startswith('6000 matching: p "Pinned 0 lorem') and many.actual.endswith("and 5990 more")
+    assert read and set(read) == {10}
+
+
+@pytest.mark.anyio
 async def test_a_hidden_text_the_name_alone_shows_is_told_from_a_mark_that_is_still_there(page_url: str) -> None:
     item = _item("pin-shows-pinned-state Al First message")
     still, unpin, gone = await _seen(
@@ -287,11 +315,14 @@ async def test_a_mark_that_shares_a_word_with_the_name_is_the_apps(page_url: str
         ("twice", _count(pinned, "Pinned Al", **one), "Pinned Al", False),  # the name is a link's label, which is not counted
         ("none", _count(pinned, "Pinned Al", **one), "Pinned Al", True),  # one, and it is the name: see below
         ("two", _count(pinned, "Pinned Al", **one), "Pinned Al", False),
+        ("opens", _count(pinned, "Pinned Al", max=0), "Pinned Al", False),  # the link says more than the name
+        ("opens", {"kind": "hidden", "target": {**pinned, "within": _item("Pinned Al")}}, "Pinned Al", False),
+        ("none", {"kind": "hidden", "target": {**pinned, "within": _item("Pinned Al")}}, "Pinned Al", True),
         ("right", _count(pinned, "Pinned Al", **one), "Pinned Al", True),
         ("right", _count(pinned, "Pinned Al", **one), "something else", False),  # not what the check typed
     ):
         [seen] = await _seen(f"{page_url}/{page}", expect, typed=(typed,))
-        if page == "none":  # the name stands in for the badge and the count passes: that is the flag's to say
+        if page == "none" and expect["kind"] == "count":  # the name stands in for the badge and the count passes: that is the flag's to say
             assert seen.passed and not seen.by_own_name
             continue
         assert not seen.passed and seen.by_own_name is own, (page, typed)
@@ -306,8 +337,8 @@ async def test_what_is_left_without_the_name_must_be_what_was_asked_for(page_url
 
 @pytest.mark.anyio
 async def test_no_name_is_given_when_the_page_changed_between_the_count_and_the_names(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def found(*_args: Any) -> list[list[str]]:
-        return [["em", "", "Pinned"]]
+    async def found(*_args: Any) -> tuple[int, list[list[str]]]:
+        return 1, [["em", "", "Pinned"]]
 
     monkeypatch.setattr(runner_module, "_elements", found)
     page: Any = None

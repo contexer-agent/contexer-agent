@@ -1246,21 +1246,21 @@ _LABELLED = "button, a, summary, label, [role=button], [role=link], [role=switch
 # `text` empty: every element found is counted. With `limit`, what each of them is called comes back in place of
 # their number: its tag, its label and its text. What a person typed into a field is never read: only a button's value
 # is its text.
-_OWN_TEXT_JS = """(found, [text, labelled, limit]) => {
+_OWN_TEXT_JS = """(found, [text, labelled, limit, most]) => {
   const same = (s) => (s || "").replace(/\\s+/g, " ").trim().toLowerCase();
   const counted = !text ? found : found.filter((el) => {
     const control = el.closest(labelled);
     return !control || same(control.innerText) === same(text);
   });
   if (!limit) return counted.length;
-  const short = (s) => String(s || "").slice(0, limit);
+  const short = (s) => String(s || "").replace(/\\s+/g, " ").trim().slice(0, limit);
   // Code is not text: innerText leaves it out of what is rendered, and gives all of it for what is not.
   const code = "script, style, noscript, template";
   const words = (el) => {
     const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
     const pieces = [];
     while (walker.nextNode()) if (!walker.currentNode.parentElement?.closest(code)) pieces.push(walker.currentNode.nodeValue);
-    return pieces.join(" ");
+    return pieces.join("");
   };
   const shows = (el) => {
     if (el.closest(code)) return "";
@@ -1268,7 +1268,7 @@ _OWN_TEXT_JS = """(found, [text, labelled, limit]) => {
     return el.matches("input, textarea, select") || el.isContentEditable ? "" : (el.getClientRects().length && el.innerText) || words(el);
   };
   // A custom element's tag can be a sentence: thirty characters of it are shown.
-  return counted.map((el) => [el.tagName.toLowerCase().slice(0, 30), short(el.getAttribute("aria-label")), short(shows(el))]);
+  return [counted.length, counted.slice(0, most).map((el) => [el.tagName.toLowerCase().slice(0, 30), short(el.getAttribute("aria-label")), short(shows(el))])];
 }"""
 
 
@@ -1285,9 +1285,17 @@ async def _counted(scope: Page | PWLocator, target: Locator) -> int:
     return int(await found.evaluate_all(_OWN_TEXT_JS, [target.text, _LABELLED, 0]))
 
 
-async def _elements(scope: Page | PWLocator, target: Locator) -> list[list[str]]:
-    """What ``_counted`` counted: the tag, the label and the text of each element, all of it text from the page."""
-    return cast("list[list[str]]", await _locate(scope, target).evaluate_all(_OWN_TEXT_JS, [target.text or "", _LABELLED, _READ_CHARS]))
+async def _elements(scope: Page | PWLocator, target: Locator) -> tuple[int, list[list[str]]]:
+    """How many ``_counted`` counted, and the tag, the label and the text of the first of them (``_COUNTED_SHOWN``): text from the page.
+
+    Of thousands the rest are not read: the text of 6,000 paragraphs took nine seconds.
+    """
+    return await _said(_locate(scope, target), target.text or "")
+
+
+async def _said(found: PWLocator, text: str = "") -> tuple[int, list[list[str]]]:
+    total, said = await found.evaluate_all(_OWN_TEXT_JS, [text, _LABELLED, _READ_CHARS, _COUNTED_SHOWN])
+    return int(total), cast("list[list[str]]", said)
 
 
 async def _named_elements(scope: Page | PWLocator, target: Locator, count: int) -> str:
@@ -1297,18 +1305,22 @@ async def _named_elements(scope: Page | PWLocator, target: Locator, count: int) 
     the repair was told to look for a badge shown twice.
     """
     try:
-        found = await _elements(scope, target) if count else []
+        total, found = await _elements(scope, target) if count else (0, [])
     except Exception:  # noqa: BLE001 - the page changed: the number was read before, and says what it says
         return ""
-    if not found or len(found) != count:
+    if not found or total != count:
         return ""
     said: list[str] = []
-    for tag, label, text in found[:_COUNTED_SHOWN]:
+    for tag, label, text in found:
         name = " ".join(masked_first(label if target.role and label else text or label).split())
         name = name if len(name) <= _NAME_CHARS else name[:_NAME_CHARS].rstrip() + "…"
         said.append(f'{target.role or tag} "{name}"' if name else target.role or tag)
     more = f", and {count - len(said)} more" if count > len(said) else ""
     return f": {', '.join(said)}{more}"
+
+
+def _flat(text: str) -> str:
+    return " ".join(text.split()).casefold()
 
 
 async def _by_own_name(page: Page, exp: Expectation, typed: Sequence[str]) -> bool:
@@ -1330,8 +1342,10 @@ async def _by_own_name(page: Page, exp: Expectation, typed: Sequence[str]) -> bo
         return bool(says) and all(only_by_name(target, said, item, typed) for said in says)
 
     async def in_a_label(inside: Page | PWLocator) -> bool:
-        labels = await inside.locator(_LABELLED).all_inner_texts() if target.text else []
-        return any(" ".join(label.split()) == " ".join(value.split()) for label in labels for value in typed)
+        # A label may say more than the name ("Open Pinned Al"): the page does not show the name as a text there either.
+        labels = [_flat(label) for label in await inside.locator(_LABELLED).all_inner_texts()] if target.text else []
+        names = [_flat(value) for value in typed if holds(target, value) and _flat(value) in _flat(item)]
+        return any(name in label for label in labels for name in names)
 
     try:
         if exp.kind == "hidden":
@@ -1339,7 +1353,9 @@ async def _by_own_name(page: Page, exp: Expectation, typed: Sequence[str]) -> bo
             if inside is not None and await in_a_label(inside):
                 return False
             shown = await _visible(_locate(inside, target)) if inside is not None else []
-            read = [(await el.evaluate_all(_OWN_TEXT_JS, ["", _LABELLED, _READ_CHARS]))[0] for el in shown]
+            if len(shown) > _COUNTED_SHOWN:
+                return False
+            read = [(await _said(el))[1][0] for el in shown]
             return bool(read) and all(own(element) for element in read)
         if exp.kind != "count" or exp.max is None:
             return False
@@ -1347,9 +1363,11 @@ async def _by_own_name(page: Page, exp: Expectation, typed: Sequence[str]) -> bo
         total = await items.count()
         only_names = False
         for i in range(total if total <= MAX_WITHIN else 0):
-            found = await _elements(items.nth(i), target)
-            if (exp.min or 0) <= len(found) <= exp.max:
+            count, found = await _elements(items.nth(i), target)
+            if (exp.min or 0) <= count <= exp.max:
                 continue
+            if count > len(found):
+                return False  # more than were read: too many to be one name
             left = sum(1 for element in found if not own(element))
             if left == len(found) or not (exp.min or 0) <= left <= exp.max:
                 return False
@@ -1378,7 +1396,7 @@ async def _count_within(page: Page, exp: Expectation) -> tuple[bool, str]:
     said: list[str] = []
     for i in wrong[:_WITHIN_SHOWN]:
         try:
-            [[_tag, _label, whole]] = await items.nth(i).evaluate_all(_OWN_TEXT_JS, ["", _LABELLED, _READ_CHARS])
+            _one, [[_tag, _label, whole]] = await _said(items.nth(i))
             text = show_item(whole)
         except Exception:  # noqa: BLE001 - the item went away: its position still says which it was
             text = '""'
