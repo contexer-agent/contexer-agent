@@ -638,7 +638,8 @@ the reset; the checklist shows it as `data:   no-reports`. The agent that
 drafts checks is shown the names and uses them where a behaviour needs another
 state. A name the file does not define stops the replay with an error that
 lists the names it does define. `{url}` and `{port}` are filled in, as for
-`reset`.
+`reset`. The command replaces the reset for that check, so it must also remove
+what other checks stored.
 
 If a reset or a data command fails, its check is not run: it is unverified
 (exit code 2), never refuted, and the result says why. `contexer run` runs
@@ -686,6 +687,27 @@ back on two replays. A check that did not find its target is run again
 after the contract's other checks have run once, not straight away; in an
 app with no `[app] reset` it then starts from the data those checks left.
 
+A check can fail both times for different reasons: once because the page
+shows the wrong thing, once because the app's server stalled and a click
+timed out. The result is then the replay that got further, whichever came
+first. One that carried out every step and looked at the expectations got
+further than one that ended at a step, and step 3 is further than step 2. At
+the same step, a control that was found and did nothing counts for more than
+one that was not found, and then a replay whose server answered for more
+than one whose server failed. The other failure is said beside it: "Its other
+replay failed differently: ...", in the terminal, `report.html`, the
+evidence in `--json` and the repair prompt. Both failed, so the check failed.
+
+A failed check also says what the app's own server did meanwhile, as method,
+path and status, never the query: a 5xx, a request with no answer or one
+answered too late for a click (`GET /api/expenses 503 after 20.9 s`), and
+what the check sent it (`POST /api/loans 200`). A request that waits while
+the same server answers others may be a long poll or a route that hangs. It is
+said apart (`GET /api/loans not answered after 14 s, while the server answered
+others (normal for a long poll)`) and does not count as the server failing.
+`--json` has them for every check, in `server_trouble`, `writes` and
+`unanswered`, at most five each. None of them fails a check by itself.
+
 Where a flaky check is marked:
 
 - **`result.json`, which `verify --json` and `replay --json` print:** the
@@ -714,18 +736,45 @@ Where a flaky check is marked:
   summary has it under "Why", and the commit status ends
   `1 flaky (contract/check)`.
 
-`contexer run` finds two more kinds. The checks of earlier contracts that
-fail in an attempt (not those that were already failing before the run) are
-replayed once more by themselves, after a restart of the dev server when its
-log shows a server error since the checks began. If one passes, every check
-is replayed once more in order: one that passes there too is flaky and asks
-for no repair, and one that fails by itself, or again with the others, is a
+`contexer run` finds two more kinds. Before a repair is asked for it replays
+some failing checks once more, by themselves: the checks of earlier contracts
+that failed in the attempt (not those that were already failing before the
+run), and a check of the goal that failed while the app's server answered 5xx
+or stalled. The dev server is restarted first when it answered 5xx or did not
+answer, or when its log shows a server error since the checks began. What the
+check shows then is its result, and what the coding agent is told first; the
+old failure stays the result only if the new replay stopped at an earlier step,
+met a failing server or was rate limited. An old failure that was replaced is
+quoted beside the new one, because a page that crashes while nothing is stored
+can fail in another way once a row is there. The server log is then the one of
+the old failure, and not of the new. An old failure is not quoted when all that
+went wrong was a stall: no answer, or one that came too late, also a late 502,
+503 or 504. One of these at once is an answer the app gave, and is quoted. If a
+check passes, every check is replayed once more in order: one that passes there
+too is flaky and asks for no repair, and says "failed twice, then passed after a
+restart of the app". One that fails by itself, or again with the others, is a
 failure as before. And a check that failed in one attempt and passes in the
 next, after a coding turn that changed no file, is flaky, not fixed. A turn
 that changed `.env` or `node_modules` did change what the app runs, so that is
 a fix. A local database is not a sign of one, since the app writes it by
 itself: the check is flaky, and the reason names the database, in case the
 turn ran a migration.
+
+Such a pass counts only when the check started from its own data: set
+`[app] reset` in `contexer.toml`, or give the check `data`, whose command must
+also remove what other checks stored. Without it the
+check runs on what the other checks left, and a page that crashes while
+nothing is stored would pass. It then stays failed, says "passed when replayed
+on the data the other checks left", and goes to a repair. A static site keeps
+nothing on a server and needs no reset. When such a check passes in a later
+attempt, or one whose failure gave way to another on that data, the row that
+hid the failure may still be there, so the run says in its reason that the
+pass may rest on it. It says nothing of a check you corrected or removed since.
+
+An app that really answers 500 costs one restart and one replay of that check
+for the same failure: when it fails the same way in the next attempt, on the
+same requests, it is not replayed again. A path with a new id in it
+(`/api/loans/58` after `/api/loans/57`) is another request, and is.
 
 Each attempt is proven on an app that was started on its files. When files
 changed since the app started, `contexer run` says "Restarting the app on

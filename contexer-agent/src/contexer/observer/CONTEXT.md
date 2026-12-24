@@ -8,7 +8,7 @@ Watches a page in headless Chromium and reports what it showed. Group: Proof
 | File | What it holds |
 | --- | --- |
 | `playwright.py` | `PlaywrightObserver`, `record_console_error`, and the page snapshot used as evidence (it lists test ids and `data-*` attribute names) |
-| `network.py` | Which requests count against `no_errors`: the app's own server failing (`watch_requests`). The app's own 429s, noted apart (`watch_rate_limits`). `page_address`, `without_tokens`: an address without what it can carry |
+| `network.py` | Which requests count against `no_errors`: the app's own server failing (`watch_requests`). The app's own 429s, noted apart (`watch_rate_limits`). What it did not answer in time and what it was sent (`RequestLog`). `page_address`, `without_tokens`: an address without what it can carry |
 | `models.py` | `BrowserObservation`: what one visit saw, and where the browser ended (`landed_url`) |
 | `browser.py` | `browser_problem`: recognises a missing or broken Chromium so the fix is shown |
 
@@ -27,12 +27,14 @@ Watches a page in headless Chromium and reports what it showed. Group: Proof
 - A 4xx or 5xx response that Chromium logs is not a console error. The app's own server failing counts
   against `no_errors`; a third-party failure or a 401 the page handles does not.
 - A 429 from the app's own server is the app limiting the replay: noted under every mode, path only, at most 5.
+- What `RequestLog` notes is evidence and fails no check: no query, no body, at most 5 of each kind. A request
+  that hangs while others are answered is said apart (`unanswered`): it may be a long poll.
 - A missing Chromium is reported as a missing browser, never as "application unreachable".
 - The page snapshot has password field values masked before it is kept.
 - The observer reads the page and changes nothing in it.
 
 ## Tests
 
-`tests/test_playwright_observer.py`, `tests/test_observe_after_loading.py`, `tests/test_network_errors.py`, `tests/test_rate_limited_checks.py`,
+`tests/test_playwright_observer.py`, `tests/test_observe_after_loading.py`, `tests/test_network_errors.py`, `tests/test_rate_limited_checks.py`, `tests/test_two_failures.py`,
 `tests/test_verifier.py`,
 `tests/test_doctor.py`. Reference: `docs/architecture.md` (Observation).

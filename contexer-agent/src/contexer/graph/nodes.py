@@ -21,7 +21,6 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
-import re
 import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -33,7 +32,7 @@ from contexer.agents.base import AgentTurn, quoted_command
 from contexer.appserver import AppStartError, RunningApp, ServiceStartError, open_app
 from contexer.appserver.reset import starting_data
 from contexer.checkpoint.outside import changed as changed_outside
-from contexer.checkpoint.outside import fingerprint, is_database, outside_line
+from contexer.checkpoint.outside import fingerprint, outside_line
 from contexer.config.project import (
     CONFIG_FILE,
     AuthSettings,
@@ -108,7 +107,7 @@ from contexer.crew.untrusted import quoted_goal
 from contexer.evidence.rundir import PROMPT_FILE, RunDir, write_whole
 from contexer.gate.decision import decide, renamed_controls
 from contexer.gate.grounding import Grounding, read_goal_pages
-from contexer.gate.models import ContractOutcome, GateDecision, RunResult, records_read_line
+from contexer.gate.models import GateDecision, RunResult, records_read_line
 from contexer.gate.session import SIGN_IN_TRIES, VerificationSession
 from contexer.graph.baseline_reuse import baseline_key, find_reusable, keep_for_reuse
 from contexer.graph.context import CutOffTurn, RunContext
@@ -120,6 +119,8 @@ from contexer.graph.facts import (
     _attempts,
     _caveats,
     _check_rows,
+    _contract,
+    _contracts,
     _criteria,
     _dump,
     _failures,
@@ -149,7 +150,6 @@ from contexer.graph.facts import (
     port_taken,
     port_taken_line,
     repeated_line,
-    retry_after,
     same_failure_line,
     session_cost,
     sign_in_files,
@@ -157,13 +157,28 @@ from contexer.graph.facts import (
     with_phase,
     with_wait,
 )
+from contexer.graph.replays import (
+    _carried_from_baseline,
+    _decide_again,
+    _flaky_on_the_same_files,
+    _left_as_corrected,
+    _log_size,
+    _put_back,
+    _replay_before_repair,
+    _replay_not_checked,
+    _replay_stale_once,
+    _replay_without_a_cause,
+    _restart,
+    _sign_in_scale,
+    _without,
+)
 from contexer.graph.routing import settle
 from contexer.graph.state import CARRIED_SCORE, UNSCORED, LoopState
 from contexer.graph.turn_events import TurnEvents
 from contexer.intent.store import IntentError, IntentSpec
 from contexer.llm.chat import model_failed
-from contexer.verification.checks import DEV_SERVER_TIMEOUT_SCALE, RATE_LIMIT_WAIT, Check, CheckResult
-from contexer.verification.models import AcceptanceCriterion, CriterionResult, VerificationResult
+from contexer.verification.checks import Check, CheckResult
+from contexer.verification.models import AcceptanceCriterion
 from contexer.verification.runner import CheckRunner, ReplayProgress
 from contexer.verification.verifier import Verifier
 
@@ -282,6 +297,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             contract = existing.model_copy(update={"criteria": criteria, "unchecked": result.unchecked, "unobservable": unobservable})
         if existing is None or contract.content_hash() != existing.content_hash():
             ctx.store.save(contract)  # a changed contract is not approved any more: its hash differs
+            if existing is not None:
+                updates.update(_left_as_corrected(state, existing, contract))
         elif correction:
             ctx.event("strategy", "The correction changed no check; the approved checks stand.")
         if correction:
@@ -791,6 +808,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         contracts = _contracts(ctx)
         folder = ctx.attempt_dir(n)
         error = state.get("app_error")
+        replayed = state.get("replayed")
         if error is None and ctx.app is None:
             # A run resumed at this step: the process that started the app is gone.
             error = _start_app(ctx, [])
@@ -827,7 +845,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 _decide_again(ctx, state, result)
             result.decision.regressions = _regressions(state, result)
             if result.contracts:
-                await _replay_earlier_alone(ctx, state, folder, result, log_from)
+                replayed = await _replay_before_repair(ctx, state, result, log_from)
                 _flaky_on_the_same_files(ctx, state, result)
         else:
             session = VerificationSession(ctx.project, folder, config=ctx.config())
@@ -844,7 +862,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         attempts = _attempts(state)
         attempts[-1].result_dir = str(folder.path)
         attempts[-1].kept_services = ctx.app.kept_services if ctx.app is not None else []
-        return {"attempts": _dump(attempts)}
+        return {"attempts": _dump(attempts), "replayed": replayed}
 
     # -- score: is it done, is it the best so far, is it worse ---------------------------------
 
@@ -922,12 +940,18 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 reason=f"Every check proven in the browser (attempt {accepted}). A repair the review asked for was undone.",
             )
             return updates
-        best, best_score = state.get("best"), state.get("best_score", UNSCORED)
+        # An attempt the Diagnoser had replayed is scored a second time: again from what stood before it was scored
+        # first, so nothing is counted twice and it is not compared with itself (#353).
+        before = state.get("before_score") or {}
+        if before.get("n") != n:
+            kept_then = {"best": state.get("best"), "best_score": state.get("best_score", UNSCORED), "stalled": state.get("stalled", 0)}
+            before = {"n": n, **kept_then, "last_signatures": state.get("last_signatures", [])}
+        best, best_score = before["best"], before["best_score"]
         current = state["current"]
         reverted_from: int | None = None
         usable = result.decision.outcome != "error"  # an app that does not start is never kept
         # Repairs in a row that did not raise the best score: what the switch to a second model is decided on.
-        stalled = state.get("stalled", 0) + 1 if n > 1 else 0
+        stalled = before["stalled"] + 1 if n > 1 else 0
         # Which attempt is kept is decided in one place (`controller/shared.py: kept_over`): less held against
         # it, then the higher score, then more expectations met; on a tie the later one is kept unless a pass
         # would be lost or it failed in exactly the same way (#309). An attempt carried over a change of the
@@ -949,7 +973,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             _restart_if_dependencies_changed(ctx, snapshots[str(n)], snapshots[str(best)])
             current = snapshots[str(best)]
 
-        repeated = sorted({sig_label(s) for s in sigs & set(state.get("last_signatures", []))})
+        repeated = sorted({sig_label(s) for s in sigs & set(before["last_signatures"])})
         updates.update(
             attempts=_dump(attempts),
             best=best,
@@ -959,6 +983,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             repeats={**state.get("repeats", {}), str(n): repeated},
             last_signatures=sorted(sigs),
             stalled=stalled,
+            before_score=before,
         )
         limited = only_not_checked(result, {a.n: r for a in attempts[:-1] if (r := ctx.result(a.n)) is not None}, replayed=replayed)
         no_sign_in = could_not_sign_in(result, signed_in_before=bool(state.get("signed_in_before")))
@@ -1262,11 +1287,12 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         contract = _contract(ctx)
         result = ctx.result(n)
         assert result is not None
-        if result.decision.outcome == "pass":
-            # Only the replay below leaves a pass here, and it was kept before this node returned: the run was
-            # stopped in between and resumed. `score` reads the same result and says what it is worth.
-            return {"replay_passed": n}
         best, reverted_from = state.get("best"), state.get("reverted_from")
+        scored = set(_attempts(state)[-1].signatures)
+        if reverted_from is None and signatures(result) != scored:
+            # Only the replay below leaves this here, and it was kept before this node returned: the run was
+            # stopped in between and resumed. `score` reads the same result and says what it is worth.
+            return {"score_again": n}
         # After a revert the files are the best attempt's, so its failures are the ones to fix.
         shown = (ctx.result(best) if reverted_from is not None else None) or result
         app_error = state.get("app_error")
@@ -1276,21 +1302,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         failures = _failures(shown, contract.id)
         aside = set_aside(failures)
         failures = [failure for failure in failures if not failure.suspect]
-        prompt = repair_prompt(
-            contract,
-            shown,
-            doubted={failure.label: failure.suspect for failure in aside},
-            repeated=state.get("repeats", {}).get(str(n), []),
-            reverted_from=reverted_from,
-            app_error=app_error,
-            fresh_session=state.get("fresh", False),
-            others=ctx.others,
-            # The second model starts where the first did: with the Planner's brief after the instruction.
-            brief=state.get("brief", "") if state.get("escalated_at") == n + 1 else "",
-            tried=tried_for_fresh_session(tried),  # a fresh session has no memory of the leads; a continued one is not told
-            start=ctx.app_start(),
-        )
-        updates: dict[str, Any] = {"replay_passed": None}
+        updates: dict[str, Any] = {"score_again": None}
+        replayed, section = state.get("replayed") or {}, ""
         diagnoser_model = ctx.model_for("diagnoser")
         if diagnoser_model is not None and failures and not app_error and not (ctx.budget is not None and ctx.budget.exhausted()):
             ctx.event("phase-quiet", "Reading the code for the cause", **_crew(ctx, "diagnoser"))
@@ -1320,24 +1333,44 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 found.brief = None
             if found.status != "ok":
                 ctx.event("strategy", f"The Diagnoser did not finish ({found.error or found.status}); the repair prompt holds what the browser saw, without a cause.")
-            replayed = ""
-            # A cause that is not in the code is not a coding agent's to fix: the app is restarted and the failing
-            # checks are replayed first (#250). Once for an attempt, and not after a revert: the files and the
-            # failures shown are then an earlier attempt's, and this attempt's result is not theirs.
-            if found.brief is not None and found.brief.found == "not_in_code" and reverted_from is None and state.get("replay_passed") != n:
-                replayed = await _replay_after_restart(ctx, state, result)
-                if result.decision.outcome == "pass":
-                    updates["replay_passed"] = n
-                    return updates  # `score` reads the result again; the prompt of the turn that was not needed is not written
-            section = brief_section(found.brief, read=found.read, replayed=replayed)
+            # A cause that is not in the code is not a coding agent's to fix: the failing checks are replayed first
+            # (#250). Not after a revert: the files and the failures shown are then an earlier attempt's, and this
+            # attempt's result is not theirs.
+            if found.brief is not None and found.brief.found == "not_in_code" and reverted_from is None:
+                updates["replayed"] = replayed = await _replay_without_a_cause(ctx, state, result)
+                if signatures(result) != scored:
+                    # A check passed, or fails for another reason than the one that was read about: the attempt is
+                    # scored again on that, and what comes next is decided from there. The switch to a second model too.
+                    switching = {"escalated_at": None} if state.get("escalated_at") == n + 1 else {}
+                    return {**updates, **switching, "score_again": n}
+            section = brief_section(found.brief, read=found.read, replayed=_said_of_replays(replayed, state))
             if section and found.brief is not None:
-                prompt += "\n\n" + section
                 # Kept for the next diagnosis: what the coding agent was told after this attempt.
                 lead = {"cause": found.brief.cause, "instruction": found.brief.instruction, "found": found.brief.found}
                 updates["leads"] = {**state.get("leads", {}), str(n): lead}
                 if found.brief.found == "check":
                     # Said to the person when it is said; the run's reason says it again if the run does not pass.
                     ctx.event("strategy", doubt_line(masked_for_agent(found.brief.cause, ctx.secrets())))
+        # Written after the replays above: it holds what the browser saw last, and nothing of what that replaced.
+        prompt = repair_prompt(
+            contract,
+            shown,
+            doubted={failure.label: failure.suspect for failure in aside},
+            repeated=state.get("repeats", {}).get(str(n), []),
+            reverted_from=reverted_from,
+            app_error=app_error,
+            fresh_session=state.get("fresh", False),
+            others=ctx.others,
+            # The second model starts where the first did: with the Planner's brief after the instruction.
+            brief=state.get("brief", "") if state.get("escalated_at") == n + 1 else "",
+            tried=tried_for_fresh_session(tried),  # a fresh session has no memory of the leads; a continued one is not told
+            start=ctx.app_start(),
+        )
+        said = _said_of_replays(replayed, state)
+        if said and said not in section:  # a reading that found no cause says it itself
+            prompt += "\n\n" + said
+        if section:
+            prompt += "\n\n" + section
         answer = (state.get("answer") or "").strip()
         if answer:
             prompt += "\n\nThe person you are working for was asked about these failures and answered:\n" + answer
@@ -1384,7 +1417,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         if terminal != "tampered" and best is not None:
             # On the files that are handed over: did the change happen to fix what was failing before it (COST-10)?
             replay_began = time.monotonic()
-            await _replay_stale_once(ctx, state, best)
+            await _replay_stale_once(ctx, state, best, lambda: _start_app(ctx, []))
             last_replay = time.monotonic() - replay_began
 
         # A run with an earlier check that was failing before it never reads as fully clean, whatever it ends as.
@@ -1615,33 +1648,18 @@ def _back_to(ctx: RunContext, snapshot: str) -> None:
         _go_back(ctx, snapshot)
 
 
-def _sign_in_scale(app: RunningApp) -> float:
-    """What the first sign-in's waits are multiplied by: a dev server that just started compiles that page too."""
-    return DEV_SERVER_TIMEOUT_SCALE if app.kind == "dev" else 1.0
-
-
 def _restart_on_changed_files(ctx: RunContext, app: RunningApp) -> None:
     """Start again what Contexer started, on the files as they are now, with an install when one is due (#341).
 
     A server that reads its files when it starts, or lost track of them, fails a right change and passes a check
-    the change broke. A start that fails at once is tried once more with everything stopped (``restart`` stops all
-    of it first): a port or a lock of the old process may not be free yet. One that took all its time is not: the
-    second wait would be as long and end the same. Raises what the last one raises.
+    the change broke.
     """
-    what = "the app" if app.services is None else "the app and its services"
-    due = "Dependencies changed; reinstalling and restarting the dev server" if app.needs_install else f"Restarting {what} on the changed files"
-    ctx.event("app", due)
-    try:
-        app.restart()
-    except Exception as exc:
-        if not getattr(exc, "quick", False):
-            raise
-        ctx.event("app", f"The restart failed; stopping everything and trying once more ({str(exc).splitlines()[0] if str(exc) else type(exc).__name__})")
-        app.restart()
+    _restart(ctx, app, "on the changed files")
 
 
 def _start_app(ctx: RunContext, changed: list[str]) -> str | None:
     """Start the app, or refresh it for the files that changed. Returns why it did not start, or None."""
+    ctx.app_is_new = False
     try:
         if ctx.app is None:
             ctx.app = ctx.stack.enter_context(
@@ -1662,6 +1680,7 @@ def _start_app(ctx: RunContext, changed: list[str]) -> str | None:
                 _restart_on_changed_files(ctx, app)
             else:
                 app.ensure_running()
+                return _started(ctx, new=False)
     except AppStartError as exc:
         ctx.event("app", f"The app did not start: {exc}")
         ctx.app_error = str(exc)
@@ -1670,8 +1689,13 @@ def _start_app(ctx: RunContext, changed: list[str]) -> str | None:
     except Exception as exc:  # restart failures (DevServerError) carry the install/server log
         ctx.event("app", f"The app did not restart: {exc}")
         return f"{exc}\n{getattr(exc, 'log_tail', '')}".strip()
+    return _started(ctx, new=True)
+
+
+def _started(ctx: RunContext, *, new: bool) -> None:
+    """The app runs. ``new``: it was started for this, and no other attempt was replayed on it."""
     ctx.app_error = ctx.service_error = ""
-    return None
+    ctx.app_is_new = new
 
 
 def _service_problem(ctx: RunContext) -> str | None:
@@ -1884,12 +1908,6 @@ def _stored_contract(ctx: RunContext, contract_id: str) -> Contract | None:
     return None
 
 
-def _contract(ctx: RunContext) -> Contract:
-    if ctx.contract is None:
-        raise RuntimeError("the run has no approved contract")  # routing makes this unreachable
-    return ctx.contract
-
-
 def _job_prompt(ctx: RunContext, contract: Contract, state: LoopState, correction: str) -> str:
     """The whole job: for a first turn, or restated after a correction changed it in the middle of a run. Masked."""
     if state.get("n", 0) > 0:
@@ -1898,10 +1916,6 @@ def _job_prompt(ctx: RunContext, contract: Contract, state: LoopState, correctio
     if correction:
         prompt += f"\n\nA correction from the person you are working for:\n{correction.strip()}"
     return masked_for_agent(prompt, ctx.secrets())
-
-
-def _contracts(ctx: RunContext) -> list[Contract]:
-    return [_contract(ctx), *ctx.others, *ctx.unbuilt]
 
 
 def _never_passed(ctx: RunContext, state: LoopState, found: dict[str, Any], cannot: set[str], causes: str) -> dict[str, Any]:
@@ -1931,7 +1945,6 @@ def _never_passed(ctx: RunContext, state: LoopState, found: dict[str, Any], cann
         ctx.event("strategy", line, never_passed=[c.id for c in said])
     guarded = take_up(ctx, found)
     return {"prompt": masked_for_agent(f"{state['prompt']}\n\n{must_keep(guarded)}", ctx.secrets())} if guarded else {}
-
 
 
 async def _review_check(ctx: RunContext, state: LoopState, contract: Contract, found: Any) -> dict[str, Any]:
@@ -2118,6 +2131,11 @@ def _situation(ctx: RunContext, state: LoopState) -> Situation:
 
 
 
+def _said_of_replays(replayed: dict[str, Any], state: LoopState) -> str:
+    """What the attempt's own replays came to, for the repair prompt; '' after a revert, as they are not about those files."""
+    return str(replayed.get("said") or "") if replayed.get("n") == state["n"] and state.get("reverted_from") is None else ""
+
+
 def _switch_models(ctx: RunContext, state: LoopState, situation: Situation) -> TriageDecision | None:
     """The decision to give the next turn to the second coding model, or None when that is not due.
 
@@ -2200,464 +2218,3 @@ def _restart_if_dependencies_changed(ctx: RunContext, a: str, b: str) -> None:
             _restart_on_changed_files(ctx, app)
         except Exception as exc:  # the next attempt restarts it and reports the failure
             ctx.event("app", f"The app did not restart after the revert: {exc}")
-
-
-# -- an earlier check that went away by itself (REL-20) -----------------------------------------------------
-
-# A line of a dev server's log that says a request failed on the server: a 5xx answer, an error it threw.
-_SERVER_ERROR = re.compile(
-    r"internal server error|fetch failed|unhandled|uncaught|econnrefused|econnreset|etimedout"
-    r"|\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b[^\n]*\b5\d\d\b"
-    r"|\b5\d\d\b[^\n]*\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b"
-    r"|^\s*(?:\[?error\]?\b|\w*Error\b)",
-    re.IGNORECASE | re.MULTILINE,
-)
-
-
-def _server_error(text: str) -> bool:
-    """Whether a piece of a dev server's log says a request failed on the server."""
-    return bool(_SERVER_ERROR.search(text))
-
-
-def _log_size(log: Path) -> int:
-    """Where the server log ends now: what is written after this is what the next checks made it say."""
-    try:
-        return log.stat().st_size
-    except OSError:
-        return 0
-
-
-def _restart_after_server_error(app: Any, log: Path, since: int, say: Callable[[str], None]) -> bool:
-    """Restart the dev server when its log shows a server error after byte ``since``. True when it was restarted.
-
-    Only a server Contexer started is restarted; a static site and an app at ``--url`` are left alone.
-    """
-    if app is None or getattr(app, "server", None) is None:
-        return False
-    try:
-        with log.open("rb") as f:
-            f.seek(since)
-            written = f.read().decode("utf-8", errors="replace")
-    except OSError:
-        return False
-    if not _server_error(written):
-        return False
-    say("The dev server's log shows a server error since the checks began; restarting it before the earlier checks are replayed alone")
-    try:
-        app.restart()
-    except Exception as exc:  # the replay that follows says what the app does now
-        say(f"The dev server did not restart: {exc}")
-        return False
-    return True
-
-
-def _decide_again(ctx: RunContext, state: LoopState, result: RunResult, n: int | None = None) -> None:
-    """Decide ``result`` (attempt ``n``; the latest unless given) again from its verdicts, with what the baseline says.
-
-    The checks that were failing before the first turn are left out; with no baseline, an earlier check that
-    fails is left out as not judged (``facts.py: _unjudged``).
-    """
-    result.decision = decide(
-        result.contracts,
-        require_approval=result.require_approval,
-        judged_policy=ctx.settings.judged_policy,
-        stale=_stale(ctx, state),
-        unjudged=_unjudged(ctx, state, n),
-        unjudged_why=no_baseline_why(state),
-    )
-
-
-def _verdicts(result: RunResult) -> dict[str, CriterionResult]:
-    """Every check a browser ran in ``result``, as ``contract/check``."""
-    return {
-        f"{outcome.contract.id}/{r.criterion_id}": r
-        for outcome in result.contracts
-        for r in (outcome.verification.criteria_results if outcome.verification else [])
-        if r.proven
-    }
-
-
-def _flaky(found: CriterionResult, first_failure: str) -> None:
-    """Mark a check that passed as flaky: it failed before on the same files, and ``first_failure`` says how."""
-    if found.check_result is None:
-        return
-    found.check_result.flaky = True
-    found.check_result.first_failure = first_failure
-    found.evidence = found.check_result.summary()
-
-
-async def _replay_earlier_alone(ctx: RunContext, state: LoopState, folder: RunDir, result: RunResult, log_from: int) -> None:
-    """Replay the earlier checks that failed in ``result`` once more, alone; the ones that pass now are flaky.
-
-    Seen on a real app (REL-20): a check of an earlier contract failed on a 500 from the dev server, went
-    through Triage, the Diagnoser and a coding turn that changed nothing, and passed on the same files (208 s).
-    Before that is paid for, the dev server is restarted when its log shows a server error since the checks
-    began, and each such check is replayed once, with no second try (the runner gave it one already). One that
-    fails again goes to Triage as before. The checks of the contract being built are not replayed: a repair is for them.
-
-    A pass alone proves nothing by itself: it leaves out what this change may break the check with (the data
-    the new checks make, the state a restart wiped). So every check is then replayed once more, in order, as
-    the attempt ran them; only a check that passes there too counts as passed, and it is named flaky wherever
-    it is shown and in the run's caveats. One that passed alone and fails with the others goes to Triage.
-    """
-    own = f"{ctx.contract.id}/" if ctx.contract is not None else ""
-    stale = _stale(ctx, state)
-    aside = stale | set(result.decision.not_judged)  # with no baseline nothing is judged, so nothing is replayed for it
-    failed = {
-        label: r
-        for label, r in _verdicts(result).items()
-        if r.verdict != "verified" and label not in aside and not (own and label.startswith(own))
-    }
-    if not failed or ctx.app is None:
-        return
-    restarted = _restart_after_server_error(ctx.app, ctx.run.server_log, log_from, lambda message: ctx.event("app", message))
-    again = await _replay_only(ctx, folder, set(failed), second_try=False)
-    alone = {label for label, r in again.items() if label in failed and r.verdict == "verified"}
-    if not alone:
-        return
-    # Every check, in order, as the attempt ran them (the ones carried from the baseline left out): what proves it.
-    every = {f"{c.id}/{k.id}" for c in _contracts(ctx) for k in c.criteria} - stale
-    together = await _replay_only(ctx, folder, every, second_try=False)
-    passed = {label: together[label] for label in alone if label in together and together[label].verdict == "verified"}
-    if not passed:
-        ctx.event(
-            "strategy",
-            f"{', '.join(sorted(alone))} passed when replayed alone and failed again with the other checks, so "
-            "this change may be why: it goes to a repair.",
-        )
-        return
-    for outcome in result.contracts:
-        rows = outcome.verification.criteria_results if outcome.verification else []
-        for i, r in enumerate(rows):
-            label = f"{outcome.contract.id}/{r.criterion_id}"
-            if label in passed:
-                now = passed[label]
-                _flaky(now, f"failed when all the checks ran, then passed alone and with them again: {r.evidence}")
-                rows[i] = now
-    _decide_again(ctx, state, result)
-    result.decision.regressions = _regressions(state, result)
-    after = " after the dev server was restarted" if restarted else ""
-    one = len(passed) == 1
-    ctx.event(
-        "strategy",
-        f"{len(passed)} earlier check{'' if one else 's'} failed in attempt {state['n']} and passed when replayed alone{after} "
-        f"and with every check again: "
-        f"{', '.join(sorted(passed))}. {'It is' if one else 'They are'} flaky, and no repair is asked for {'it' if one else 'them'}.",
-    )
-
-
-async def _replay_only(ctx: RunContext, folder: RunDir, labels: set[str], *, second_try: bool) -> dict[str, CriterionResult]:
-    """Replay only the checks named in ``labels`` (``contract/check``) on the app as it runs now. Their verdicts, by label."""
-    if ctx.app is None:
-        return {}
-    picked: list[Contract] = []
-    for contract in _contracts(ctx):
-        criteria = [c for c in contract.criteria if f"{contract.id}/{c.id}" in labels]
-        if criteria:
-            picked.append(contract.model_copy(update={"criteria": criteria}))
-    if not picked:
-        return {}
-    runner = copy.copy(ctx.runner) if ctx.runner is not None else CheckRunner()
-    runner.replay_failed = second_try
-    session = VerificationSession(ctx.project, folder, verifier=Verifier(llm_provider=None, runner=runner), config=ctx.config())
-    session.sign_in_scale = _sign_in_scale(ctx.app)
-    replayed = await session.verify(ctx.app, picked, require_approval=False, judged_policy=ctx.settings.judged_policy)
-    return {label: r for label, r in _verdicts(replayed).items() if label in labels}
-
-
-# -- a cause the Diagnoser did not find in the code: replayed before a coding turn (#250) --------------------
-
-
-def _restart_before_replay(app: Any, say: Callable[[str], None]) -> bool | None:
-    """Restart the app (its services too) before the failing checks are replayed. True when it was restarted.
-
-    False for an app Contexer did not start (a static site, an app at ``--url``): it is replayed on as it
-    runs. None when the server did not come back: nothing is replayed on it, and the next attempt starts
-    it and says why it could not.
-    """
-    if not app.restartable:
-        return False
-    try:
-        app.restart()
-    except Exception as exc:  # DevServerError carries the server's log
-        say(f"The dev server did not restart: {exc}")
-        return None
-    return True
-
-
-async def _replay_after_restart(ctx: RunContext, state: LoopState, result: RunResult) -> str:
-    """Restart the app and replay once the checks that fail in ``result``. What came of it, as a sentence for the repair prompt.
-
-    Seen on a real app: a check of the contract being built failed on a 500, the Diagnoser read the route,
-    the query and the page and found nothing wrong, and the run paid for a coding turn that changed no
-    file before the next replay passed. An earlier contract's check is replayed alone before Triage
-    (``_replay_earlier_alone``); this is the same for every failing check, asked for by a reading of the code
-    that found no cause in it. The reading only asks: what the checks then do decides.
-
-    As there, a pass alone proves nothing by itself, so every check is then replayed in order, with no
-    second try. Only when each failing check passes both times, and nothing else fails, are the verdicts
-    put into ``result``, marked flaky, decided again by the gate and kept; ``result`` then says ``pass``
-    and the caller spends no turn. Otherwise ``result`` is left as the attempt's replay saw it.
-    """
-    n = state["n"]
-    stale = _stale(ctx, state)
-    aside = stale | set(result.decision.not_judged)
-    failed = {label: r for label, r in _verdicts(result).items() if r.verdict != "verified" and label not in aside}
-    if not failed or ctx.app is None:
-        return ""
-    count = f"the {len(failed)} failing check{'' if len(failed) == 1 else 's'}"
-    restarted = _restart_before_replay(ctx.app, lambda message: ctx.event("app", message))
-    if restarted is None:
-        return ""
-    ctx.event("phase-quiet", f"No cause found in the code: replaying {count}{' after a restart of the app' if restarted else ''}", actor="chromium")
-    how = "restarted the app and replayed" if restarted else "replayed"
-    after = " after the app was restarted" if restarted else ""
-    folder = ctx.attempt_dir(n)
-    again = await _replay_only(ctx, folder, set(failed), second_try=False)
-    alone = {label for label in failed if label in again and again[label].verdict == "verified"}
-    if len(alone) < len(failed):
-        still = sorted(set(failed) - alone)
-        passed_then = f" ({', '.join(sorted(alone))} passed then)" if alone else ""
-        ctx.event(
-            "strategy",
-            f"The Diagnoser found no cause in the code, so {count} {'was' if len(failed) == 1 else 'were'} replayed{after}: "
-            f"{', '.join(still)} still fail{'s' if len(still) == 1 else ''}{passed_then}. The repair prompt holds what the "
-            "browser saw and the files that were read, without a cause.",
-        )
-        return f"Contexer then {how} {count} once: {', '.join(still)} still fail{'s' if len(still) == 1 else ''}{passed_then}."
-    # Every check, in order, as the attempt ran them (the ones carried from the baseline left out): what proves it.
-    every = {f"{c.id}/{k.id}" for c in _contracts(ctx) for k in c.criteria} - stale
-    together = await _replay_only(ctx, folder, every, second_try=False)
-    held = all(r.verdict == "verified" for r in together.values()) and all(label in together for label in failed)
-    if not held:
-        ctx.event(
-            "strategy",
-            f"{', '.join(sorted(failed))} passed when replayed alone{after} and failed again with the other checks, so "
-            "the change may be why: it goes to a repair.",
-        )
-        return f"Contexer then {how} {count} once: {'it' if len(failed) == 1 else 'they'} passed alone and failed again with the other checks."
-    # On a copy first: the attempt's result changes only when the gate, deciding again, says it passes.
-    trial = result.model_copy(deep=True)
-    for outcome in trial.contracts:
-        rows = outcome.verification.criteria_results if outcome.verification else []
-        for i, r in enumerate(rows):
-            label = f"{outcome.contract.id}/{r.criterion_id}"
-            if label in failed:
-                now = together[label]
-                _flaky(now, f"failed in attempt {n}, then passed alone and with every check again{after}: {r.evidence}")
-                rows[i] = now
-    _decide_again(ctx, state, trial)
-    if trial.decision.outcome != "pass":
-        return f"Contexer then {how} {count} once: {'it' if len(failed) == 1 else 'they'} passed, and the attempt still does not pass for another reason."
-    result.contracts, result.decision = trial.contracts, trial.decision
-    result.decision.regressions = _regressions(state, result)
-    ctx.save_result(n, result)
-    one = len(failed) == 1
-    ctx.event(
-        "strategy",
-        f"The Diagnoser found no cause in the code, and {', '.join(sorted(failed))} passed when replayed{after}, alone and "
-        f"with every check again. No coding turn was spent: {'it is' if one else 'they are'} flaky, and the attempt is scored again.",
-    )
-    return ""
-
-
-def _flaky_on_the_same_files(ctx: RunContext, state: LoopState, result: RunResult) -> None:
-    """A check that failed on these files in an earlier attempt and passes now, after a turn that changed no file, is flaky.
-
-    The turn began from the files of the attempt before it, or of the one they were put back to; with no file
-    changed those are the files this attempt replayed. A pass there says the check passes sometimes, not that
-    anything was fixed (REL-20). A turn that changed only what no snapshot holds (a name in ``.env``, a package)
-    changed what the app runs, so its pass is a fix. A local database is not a sign of that: the running app writes
-    it by itself, also while the coding agent works. The check is flaky then, and the person is told of the database,
-    since a migration can be a real fix.
-    """
-    attempts = _attempts(state)
-    outside = attempts[-1].outside_changes if attempts else []
-    if len(attempts) < 2 or state.get("changed") or attempts[-1].changed_files or not all(map(is_database, outside)):
-        return
-    names = ", ".join(outside)
-    since = f", with a local database that changed since ({names})" if outside else ""
-    before = attempts[-2]
-    base = before.reverted_to if before.reverted_to is not None else before.n
-    earlier = ctx.result(base)
-    if earlier is None:
-        return
-    failed_then = {label: r for label, r in _verdicts(earlier).items() if r.verdict != "verified"}
-    now = _verdicts(result)
-    flaky = sorted(
-        label
-        for label, r in now.items()
-        if label in failed_then and r.verdict == "verified" and not (r.check_result is not None and r.check_result.flaky)
-    )
-    for label in flaky:
-        _flaky(now[label], f"failed in attempt {base} on the same files{since}: {failed_then[label].evidence}")
-    if flaky:
-        # The same verdicts, decided again so that the attempt's decision names them as well (#216).
-        _decide_again(ctx, state, result)
-        result.decision.regressions = _regressions(state, result)
-        one = len(flaky) == 1
-        ctx.event(
-            "strategy",
-            f"{len(flaky)} check{'' if one else 's'} that failed in attempt {base} passed in attempt {state['n']}, whose turn "
-            f"changed no file{f' but a local database ({names})' if outside else ''}: {', '.join(flaky)}. {'It is' if one else 'They are'} flaky, not fixed"
-            + (", unless that was a migration the app needed." if outside else "."),
-        )
-
-
-# -- what already failed before the first turn is replayed at the baseline and at the end (COST-10) ---------
-
-# How the verdict of a check that was not replayed in an attempt begins: the baseline's verdict stands in for it.
-_NOT_REPLAYED = "Not replayed in this attempt: it was already failing before the first turn."
-
-
-def _carried_from_baseline(ctx: RunContext, stale: set[str]) -> dict[str, CriterionResult]:
-    """The baseline's verdicts on the checks in ``stale``, said as not replayed, by ``contract/check``.
-
-    Seen on a real app: two such checks were replayed twice each in every attempt, 178 of 290 s of check time,
-    and could not change the verdict. Empty when there is no baseline file to take them from: then they are
-    replayed as before.
-    """
-    if not stale:
-        return {}
-    path = ctx.run.path / BASELINE_DIR / "run-result.json"
-    try:
-        baseline = RunResult.model_validate_json(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    carried: dict[str, CriterionResult] = {}
-    for label, r in _verdicts(baseline).items():
-        if label in stale and r.verdict != "verified":
-            copied = r.model_copy(deep=True)
-            copied.evidence = f"{_NOT_REPLAYED} Then: {r.evidence}"
-            carried[label] = copied
-    return carried
-
-
-def _without(contracts: list[Contract], labels: set[str]) -> list[Contract]:
-    """``contracts`` without the checks named in ``labels``; a contract left with no criterion is left out."""
-    kept: list[Contract] = []
-    for contract in contracts:
-        criteria = [c for c in contract.criteria if f"{contract.id}/{c.id}" not in labels]
-        if len(criteria) == len(contract.criteria):
-            kept.append(contract)
-        elif criteria:
-            kept.append(contract.model_copy(update={"criteria": criteria}))
-    return kept
-
-
-def _put_back(result: RunResult, contracts: list[Contract], carried: dict[str, CriterionResult]) -> None:
-    """Put the verdicts that were not replayed back into ``result``, each contract whole and as it was approved."""
-    if not carried:
-        return
-    by_id = {outcome.contract.id: outcome for outcome in result.contracts}
-    outcomes: list[ContractOutcome] = []
-    for contract in contracts:
-        mine = {label.split("/", 1)[1]: r for label, r in carried.items() if label.startswith(f"{contract.id}/")}
-        outcome = by_id.get(contract.id)
-        if outcome is None:
-            if not mine:
-                continue  # not replayed for another reason; the result says what it says
-            outcome = ContractOutcome(contract=contract, verification=VerificationResult(passed=False))
-        outcome.contract = contract  # the copy that was replayed had fewer criteria, so another hash
-        if mine and outcome.verification is not None:
-            ran = {r.criterion_id: r for r in outcome.verification.criteria_results}
-            order = [c.id for c in contract.criteria]
-            rows = [ran.get(cid) or mine.get(cid) for cid in order]
-            extra = [r for cid, r in ran.items() if cid not in order]
-            outcome.verification.criteria_results = [r for r in rows if r is not None] + extra
-            outcome.verification.passed = False
-        outcomes.append(outcome)
-    result.contracts = outcomes
-
-
-async def _replay_not_checked(ctx: RunContext, state: LoopState, result: RunResult) -> str:
-    """Replay the checks of this attempt the app stopped once more, alone; what came of it as a sentence, '' when nothing ran.
-
-    Seen on a real app (#292): the repair fixed the failing check, another check was rate limited in its
-    replay, and the run ended needs human though a minute later the app would have answered. The files
-    are this attempt's, which was just replayed on them. The app's rate limit is waited for first: what
-    it asked for (``Retry-After``) when that is within ``[checks] rate_limit_wait``, the whole of it or none
-    (#293: a shorter wait only meets the limit again); no wait when it named none.
-
-    The verdicts go into ``result``, which the gate decides again: a check that passes now was run and is
-    proven, one the app stopped again stays "could not be checked", and one that fails now is a failure
-    like any other. Nothing is taken from an earlier attempt.
-    """
-    n = state["n"]
-    labels = [label for label, _r in result.not_checked()]
-    if not labels or ctx.app is None:
-        return ""
-    one = len(labels) == 1
-    config = ctx.config()
-    limit = config.checks.rate_limit_wait if config is not None else RATE_LIMIT_WAIT
-    asked = retry_after(result)
-    wait = asked if 0 < asked <= limit else 0.0
-    after = f" after a wait of {wait:g} s" if wait > 0 else ""
-    ctx.event("phase-quiet", f"Replaying the {'check' if one else f'{len(labels)} checks'} that could not be checked once more{after}", actor="chromium")
-    if wait > 0:
-        await asyncio.sleep(wait)
-        ctx.runner.limits.waited += wait  # time of the run spent on the app's rate limit (#302)
-    again = await _replay_only(ctx, ctx.attempt_dir(n), set(labels), second_try=False)
-    if not again:
-        return ""
-    for outcome in result.contracts:
-        rows = outcome.verification.criteria_results if outcome.verification else []
-        for i, r in enumerate(rows):
-            label = f"{outcome.contract.id}/{r.criterion_id}"
-            if label in again:
-                rows[i] = again[label]
-    _decide_again(ctx, state, result)
-    result.decision.regressions = _regressions(state, result)
-    ctx.save_result(n, result)
-    passing = [label for label in labels if label in again and again[label].verdict == "verified"]
-    stopped = [label for label in labels if label in again and again[label].limited]
-    failing = [label for label in labels if label in again and label not in passing and label not in stopped]
-    parts = [
-        f"now passing: {', '.join(passing)}" if passing else "",
-        f"could not be checked again: {', '.join(stopped)}" if stopped else "",
-        f"failing: {', '.join(failing)}" if failing else "",
-    ]
-    said = f"replayed once more{after}, alone, on attempt {n}; " + "; ".join(part for part in parts if part) + "."
-    ctx.event("strategy", f"The check{'' if one else 's'} that could not be checked {'was' if one else 'were'} {said}")
-    return f"{'It was' if one else 'They were'} {said}"
-
-
-async def _replay_stale_once(ctx: RunContext, state: LoopState, n: int) -> None:
-    """Replay the checks attempt ``n`` did not replay because they failed before the first turn: once, with no second try.
-
-    On the files that are handed over, so the hand-over can say whether the change happened to fix them. A
-    check that passes now counts as proven; one that fails is left out as it was. The verdict cannot get
-    worse: a failing check in the baseline's list does not count.
-    """
-    stale = _stale(ctx, state)
-    result = ctx.result(n)
-    if not stale or result is None or not result.contracts:
-        return
-    carried = sorted(label for label, r in _verdicts(result).items() if label in stale and r.evidence.startswith(_NOT_REPLAYED))
-    # Files that were just put back to attempt n's start the app again here, or nothing is replayed: a pass on the
-    # last attempt's code would be said of files that do not have it.
-    if not carried or _start_app(ctx, []) is not None:
-        return
-    again = await _replay_only(ctx, ctx.attempt_dir(n), set(carried), second_try=False)
-    if not again:
-        return
-    for outcome in result.contracts:
-        rows = outcome.verification.criteria_results if outcome.verification else []
-        for i, r in enumerate(rows):
-            label = f"{outcome.contract.id}/{r.criterion_id}"
-            if label in again:
-                rows[i] = again[label]
-    regressions = result.decision.regressions
-    _decide_again(ctx, state, result, n)
-    result.decision.regressions = regressions
-    ctx.save_result(n, result)
-    fixed = [label for label in carried if label in again and again[label].verdict == "verified"]
-    failing = [label for label in carried if label not in fixed]
-    said = [f"now passing: {', '.join(fixed)}" if fixed else "", f"still failing: {', '.join(failing)}" if failing else ""]
-    ctx.event(
-        "strategy",
-        f"The earlier check{'' if len(carried) == 1 else 's'} that failed before this change "
-        f"{'was' if len(carried) == 1 else 'were'} replayed once on the attempt that is kept; "
-        + "; ".join(part for part in said if part)
-        + ".",
-    )

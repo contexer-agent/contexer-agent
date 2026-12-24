@@ -22,6 +22,8 @@ from contexer.observer.network import (
     DEFAULT_NETWORK_ERRORS,
     NetworkErrors,
     RateLimits,
+    RequestLog,
+    watch_answers,
     watch_rate_limits,
     watch_requests,
 )
@@ -436,6 +438,8 @@ class CheckRunner:
         self.trace = trace
         # What the last `request` step of the check on each page was answered with: status and body.
         self._responses: weakref.WeakKeyDictionary[Any, tuple[int, str]] = weakref.WeakKeyDictionary()
+        # What the app's own server was asked by the check on each page, and how it answered (#353).
+        self._asked: weakref.WeakKeyDictionary[Any, RequestLog] = weakref.WeakKeyDictionary()
 
     async def run(
         self,
@@ -609,6 +613,12 @@ class CheckRunner:
         ``first`` is the result: the check ran and failed once, so it is failed, and ``second_replay_stopped``
         says the replay that tells flaky from failed could not be made, and why. Its screenshot and trace are
         the first replay's: a later replay writes the same files, so they are set aside and put back.
+
+        Two replays can fail for different reasons (#353). Seen on a real app: the first failed an expectation
+        with every request answered; in the second the dev server stalled and a click timed out, and that
+        replaced the first, so the coding agent was sent the stall and repaired something else. The result is
+        the replay that got further (``CheckResult.reached``), whichever came first, and the later one when they
+        got as far. The other is quoted beside it (``CheckResult.beside``). Both failed, so the check failed.
         """
         if self.pause > 0:
             await asyncio.sleep(self.pause)
@@ -635,6 +645,13 @@ class CheckRunner:
                 last.flaky = True
                 last.first_failure = first.summary()
                 last.trace = last.trace or first.trace  # the trace of the replay that failed
+            elif first.reached() > last.reached():
+                mine = set()
+                first.duration_seconds = last.duration_seconds
+                first.beside(last)
+                return first, storage_state, None
+            else:
+                last.beside(first)
             return last, storage_state, None
         finally:
             _put_back(aside, mine)
@@ -902,6 +919,9 @@ class CheckRunner:
         stubbed: list[str] = []  # the routes that answered a request of this check from a fixture
         hidden = mask_here()  # for the page's events (a request, a dialog), which run outside this context
         limits = RateLimits(mask=hidden)  # the requests the app's own server answered 429
+        # What the app's server did not answer in time, and what the check sent it (#353): evidence, never a failure.
+        asked = RequestLog(url, self.network_errors, slow_after=self.action_timeout, unanswered_after=self.expect_timeout, mask=hidden)
+        got_to = 0  # how far the check got (CheckResult.got_to)
 
         def finish(
             passed: bool,
@@ -944,6 +964,10 @@ class CheckRunner:
                 rate_limited=list(limits.requests),
                 retry_after=limits.retry_after,
                 signed_out=out,
+                got_to=got_to,
+                server_trouble=asked.trouble(),
+                writes=asked.writes(),
+                unanswered=asked.unanswered(),
                 duration_seconds=time.monotonic() - started,
             ).masked(hidden)
             return result.model_copy(update={"two_names": cut_names(result.two_names)})  # cut once a secret in one is masked
@@ -984,6 +1008,8 @@ class CheckRunner:
             watch_requests(page, url, self.network_errors, network_errors)
             watch_rate_limits(page, url, limits)
             under_way = _UnderWay(page) if first_load else None
+            watch_answers(page, asked)
+            self._asked[page] = asked
 
             async def answer(dialog: Any) -> None:
                 # A confirm, alert or prompt. A step of the check may have said how to answer the next one;
@@ -1018,6 +1044,7 @@ class CheckRunner:
 
             self._names[page] = [_Named(exp.target) for exp in check.expect if exp.target is not None and _expects_gone(exp)]
             for n, step in enumerate(check.steps, 1):
+                got_to = n
                 if step.action in DIALOG_ACTIONS:
                     armed.append(DIALOG_ACTIONS[step.action])
                     continue
@@ -1069,6 +1096,7 @@ class CheckRunner:
                         late = f"step {n} '{step.describe()}' (the page it opens did not come within the {first_load:g} s a first sign-in has)"
                         return finish(False, failed_step=late), page
 
+            got_to = len(check.steps) + 1
             await page.wait_for_timeout(self.settle_ms)
             if armed:
                 # The check said a dialog would open and none did: the app never asked.
@@ -1102,6 +1130,7 @@ class CheckRunner:
                         actual="; ".join(errors[:3]) if errors else "no errors",
                     )
 
+            got_to = len(check.steps) + 2
             ordered = [outcomes[i] for i in range(len(check.expect))]
             return finish(all(o.passed for o in ordered), ordered, missing=await _first_missing(page, check, ordered)), page
         except Exception as exc:
@@ -1159,9 +1188,17 @@ class CheckRunner:
                 raise ValueError(f"request would go to another site ({_site(address)}); a check stays on the app under test")
             # The context's own client: it sends the cookies the check's session has, and stores what it is sent.
             # A redirect is reported, not followed: the check is about what this address answers.
-            response = await page.context.request.fetch(
-                address, method=method, timeout=self.navigation_timeout * 1000, max_redirects=0, fail_on_status_code=False
-            )
+            asked = self._asked.get(page)
+            try:
+                response = await page.context.request.fetch(
+                    address, method=method, timeout=self.navigation_timeout * 1000, max_redirects=0, fail_on_status_code=False
+                )
+            except Exception:
+                if asked is not None:
+                    asked.asked(method, address, None)
+                raise
+            if asked is not None:
+                asked.asked(method, address, response.status)
             try:
                 body = (await response.text())[:MAX_RESPONSE_CHARS]
             except Exception:  # not text
