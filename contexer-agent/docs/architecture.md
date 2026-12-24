@@ -722,9 +722,13 @@ always stopped on exit.
   used.
 - The run loop restarts with a reinstall when an attempt (or a revert)
   changes `package.json` or a lockfile (`DEPENDENCY_FILES`). Every restart
-  of a run is `RunningApp.restart`: when an install is due
-  (`RunningApp.needs_install`) all is stopped and the install runs first; then
-  the services start, then the dev server.
+  of a run is `RunningApp.restart`: the dev server stops; when an install is
+  due (`RunningApp.needs_install`) it runs while the services still do, since
+  its scripts may need one; then the services stop and start, then the dev
+  server starts. An install that ends with an error stops the services as well,
+  and the second try (`_restart_on_changed_files`) is made with nothing
+  running: on Windows a running program holds its files. If that fails too, the
+  services start again, for the install of the next attempt.
 
 ### Services (`appserver/services.py`)
 

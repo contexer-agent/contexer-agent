@@ -36,7 +36,8 @@ Gets the target app running for a verification, and puts its data back. Group: P
 - The whole tree is stopped, not the first process.
 - A service is started before the app and stopped after it on every way out. One that is not ready is an error
   that names it (`ServiceStartError`), never an app started without it. Its folder is inside the project.
-- A restart in a run is `RunningApp.restart`: stop all, install when due, services, app. They all ran old code (#341).
+- A restart in a run is `RunningApp.restart`: stop the app, install when due beside the services (its scripts may need
+  one), then services and app again: they all ran old code (#341). A failed install is tried again with all stopped.
 - An error that is `quick` (a process ended, a port was held) may be tried again; a wait that ran out is not.
 - A wait calls `procutil.leave_if_stopping`: Ctrl+C reaches a run only through it while the wait holds the loop.
 - A reset must leave the `[auth]` account in place.

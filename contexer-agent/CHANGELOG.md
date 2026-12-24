@@ -16,8 +16,10 @@
   changed files. Data a service holds only in memory is gone after it: seed it in `[app] reset` or when the service
   starts. An app at `--url` and a static site are left alone. Every other restart in a run covers the services too;
   before, a worker kept running old code. The first sign-in of a replay on a dev server has the same longer waits as
-  its checks. When `package.json` or a lockfile changed, everything is stopped, the install runs, and then the
-  services and the app start; an install that failed is made again by the next attempt, whatever its turn changed.
+  its checks. When `package.json` or a lockfile changed, the app is stopped and the install runs beside the
+  services, since a `postinstall` may need one (a migration of the database); then the services and the app start
+  again. An install that fails at once is made once more with the services stopped too: on Windows a program that
+  runs holds its files. One that failed is made again by the next attempt, whatever its turn changed.
   An app that was ready earlier in the run and answers only server errors for 15 seconds after a restart counts as
   running, so the checks say what is wrong with a change that broke its first page. 502, 503 and 504 say that it is
   still starting (Nuxt answers 503 while it builds): it is waited for up to `[app] ready_timeout`, as a first start

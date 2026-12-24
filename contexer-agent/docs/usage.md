@@ -693,9 +693,11 @@ restart. A changed value of a name that was already there does not, in an app
 where a variable that is set wins over the file (dotenv, Vite and Next.js do
 this). Start the run again after such a change.
 
-When `package.json` or a lockfile changed, everything is stopped, the
-dependencies are installed, and then the services and the app start. An
-install that failed is made again by the next attempt.
+When `package.json` or a lockfile changed, the app is stopped, the
+dependencies are installed while the services still run (a `postinstall` may
+need the database), and then the services and the app start again. An install
+that fails at once is made once more with the services stopped too. One that
+failed is made again by the next attempt.
 
 The `[[app.services]]` are restarted with it. Data that a service holds only
 in memory is lost each time, so put it back in `[app] reset`, or have the
