@@ -809,7 +809,7 @@ def test_a_new_run_is_refused_only_while_the_files_are_as_the_killed_one_left_th
         return
     ran = asyncio.run(_run(project, contracts, [{"notes.txt": "x"}], rounds=0))
     [line] = [said for said in ran.said if run in said]
-    assert "so this run takes the files as they are" in line and f"`contexer restore {run} --attempt 1`" in line and "\n" not in line
+    assert "So this run takes the files as they are" in line and f"`contexer restore {run} --attempt 1`" in line and "\n" not in line
     first = ShadowRepo(project).resolve(f"{ran.outcome.run_id}/0")
     assert not mark.exists() and first is not None and ShadowRepo(project).read_file(first, "greets.txt") == files["greets_txt"]
 
