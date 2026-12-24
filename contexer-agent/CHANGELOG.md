@@ -75,10 +75,13 @@
   is replayed once on the code as it was found, with the data as it is now:
   - When it fails there in the same way it is **not judged**: not counted, not sent to a repair, never called proven,
     and named with what it saw on both codes. The attempt is kept. That it fails on both codes does not say why, so
-    the run **ends Needs human**, unless two replays on the code as it was found saw a count that only grew ("8 rows",
-    then "9 rows"): then the replays store what is counted, and the run succeeds. A counter that only stands beside
-    what the check looks for ("Tasks (5)" where the row "Milk" is missing) is no such count. Either way the pull request
-    is a draft, with the check at the top.
+    the run **ends Needs human**. It succeeds only when the check itself asks for a count ("1 row") and, on both codes,
+    one replay saw more than that and the next one more again ("8 rows", then "9 rows"): then the replays store what is
+    counted. A number that grows anywhere else is no such evidence, nor is one that is too small: a list that says
+    "5 tasks" and should name "Milk" has lost a row. Either way the pull request is a draft, with the check at the top.
+  - **The run of #370 itself would end Needs human, not succeeded.** One of its two checks looks for "2 symptoms logged in
+    the last 7 days." and the page shows no such count, so nothing shows why it fails. What the change gives that run is
+    the attempt that proved the whole goal, kept, in a draft pull request.
   - When it passes there it is a regression as before, for the rest of the run, and the repair prompt says that the
     data is not why. When it fails there for another reason, when the app's server fails there (a 5xx is no answer),
     or when it could not be asked, it stays a regression too. Another number is another reason ("0 rows" on the
@@ -88,9 +91,9 @@
     replay of those checks. An app at `--url` cannot be asked, nor can a run whose coding turn changed an `.env` or a
     package.
   - The app and its services are stopped before the files are changed and before they are put back, on Ctrl+C too. A
-    run that is killed in between leaves `asking.json` in its folder: `contexer run` and `contexer runs show` then say
-    that the project holds the code as it was found and name the `contexer restore` command, and `--resume` puts the
-    files back.
+    run that is killed in between leaves `asking.json` in its folder. `contexer runs show` then says that the project
+    holds the code as it was found and names the `contexer restore` command, `--resume` puts the files back, and a new
+    `contexer run` does not start before one of them was used: it would take that code for the project's own.
   - The next run names such a check as not judged since the run that could not judge it, and not only as already
     failing before the change.
   - **How a real regression is set aside by this, the likeliest way first:** a migration in the change that renames or

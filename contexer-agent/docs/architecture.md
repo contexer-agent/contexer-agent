@@ -1001,9 +1001,13 @@ the attempt (`ask_the_found_code`):
   ends on that and names `contexer restore RUN --attempt N`.
 - **A kill in between** leaves the project on the code as it was found, and
   `asking.json` in the run's folder, which is written before the files are
-  changed and removed when they are back. `contexer run` and `runs show`
-  read it and name the command (`resume_point.py: asking_line`), and a
-  resume puts the files back and says so.
+  changed and removed when they are back. `runs show` reads it and names the
+  command (`resume_point.py: asking_line`), and a resume puts the files back
+  and says so. A new run does not start while the newest one has that file
+  (`engine.py: _files_are_its_own`), whoever starts it: its first snapshot
+  would be the old code, and what the attempt made would be in no diff and in
+  no file. The message names the ways out: put the files back, resume that
+  run, or `contexer restore RUN --attempt 0` to go on without its work.
 - **The answer**: only a check that fails there in the same way is not
   judged. The same way is the same step, failed expectations with what they
   saw, closest elements, first exception and failed requests
@@ -1030,16 +1034,31 @@ old page cannot show, and rows a coding turn deleted. So the gate leaves the
 check out (`GateDecision.fails_as_found`), the attempt that proved the goal
 is kept, and `finalize` ends the run as `needs_human`, with the check, what
 it saw on both codes and what to look at (`GateDecision.to_judge_line`).
-There is one exception, and it is something that ran: the second replay on
-the code as it was found saw a larger count than the first, and nothing else
-changed (`numbers == "more"`; a time, a date and a number in a name are not
-counts). The count is one that an expectation read, or one that the closest
-elements show of what the check looks for: "9 tasks" for "1 task", and not
-"Tasks (9)" beside a missing "Milk" (`CheckResult._counted`).
-Then the replays store what is counted, and the run succeeds beside
-the check. The attempt's own replays are no such evidence: the change may be
-what stores the rows. Either way the pull request is a draft with the check
-at the top (`handoff.py: fails_on_both`).
+There is one exception, and it is something that ran: every expectation that
+failed asks for a count, saw a larger one than it asks for, and a larger one
+again in the next replay, with nothing else changed. That is
+`CheckResult.numbers == "more"`, and it is needed on both codes. Then the
+replays store what is counted, and the run succeeds beside the check. The rule
+is read from the words of the expectation (`checks.py: _asked_and_seen`):
+
+- A count of elements ("exactly 1", "at most 2"), or a text with a count in
+  it, as `equals`, `contains` or the name of an element that should be
+  visible. What was seen must say the same but for the count: "9 tasks" for
+  "1 task". A time, a date and a number in a name are not counts.
+- A number that grows where something else is asked for is no evidence. Where
+  a migration lost the row "Milk", "Tasks (5)" stands beside it or in the list
+  that should name it, and grows with each row a replay stores.
+- Nor is one that is too small. A table made again without its rows shows
+  fewer than were asked for until the replays have filled it, which is why the
+  change's own replays have to show too many as well. They are not enough
+  alone: the change may be what stores the rows.
+
+The run of #370 ends as `needs_human` by this: one of its two checks looks for
+"2 symptoms logged in the last 7 days." and the page shows no such count. The
+attempt that proved its goal is kept.
+
+Either way the pull request is a draft with the check at the top
+(`handoff.py: fails_on_both`).
 
 **The next run** finds the check failing before its first turn, so it is
 stale there. `RunOutcome.not_judged_since` says which run could not judge it,

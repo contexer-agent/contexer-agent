@@ -46,8 +46,8 @@ class AsFound(BaseModel):
 
     here: str = ""
     there: str = ""
-    # Two replays on the code as it was found, one after the other, saw counts that only grew: the replays store some of
-    # what the check counts. The only evidence there is that such a failure is not the change's.
+    # On both codes, two replays one after the other saw more than the check asks for, and more the second time: the replays
+    # store some of what it counts. The only evidence there is that such a failure is not the change's.
     stored: bool = False
 
 
@@ -237,7 +237,10 @@ class GateDecision(BaseModel):
         if not stored:
             return ""
         saw = "; ".join(f"{label}: {seen.there.rstrip('.')}" for label, seen in stored.items())
-        return f"A second replay on that code counted more than the first, so the replays store some of what is counted: {saw}."
+        return (
+            "On both codes a replay counted more than the check asks for, and the next one more again, so the replays store some of "
+            f"what is counted: {saw}."
+        )
 
 
 class AttemptRow(BaseModel):

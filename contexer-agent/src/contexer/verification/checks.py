@@ -740,16 +740,77 @@ def _grew(old: re.Match[str], new: re.Match[str]) -> bool:
 
 # A name between its quotes in ``CheckResult.near``, where a name from the page holds no such quote itself.
 _QUOTED = re.compile(r'"([^"]*)"')
+# What an expectation says of itself (``Expectation.describe``) when it asks for a count: how many elements there may be at
+# the most, or a text that has a count in it. "At least" is not one: what the replays store makes no count too small.
+_AT_THE_MOST = re.compile(r"(?:exactly|at most|between \d+ and) (\d+) × ")
+_MATCHING = re.compile(r"(\d+) matching")
+_COMPARED = re.compile(r' (?:(equals|contains) "([^"]*)"|matches /)')
+_READS_A_TEXT = ("text of ", "value of ", 'attribute "', "page title ", "body of ")
+_PART = re.compile(rf"{_WITH_A_NUMBER.pattern}|[^\W\d_]+", re.IGNORECASE)
 
 
-def _another_count(wanted: str, shown: str) -> bool:
-    """Whether a check that looks for ``wanted`` asks for a count, and ``shown`` is one of the same: "1 task", "Tasks (5)"."""
+def _parts(text: str, *, asked: bool = False) -> list[tuple[str, int | None]]:
+    """The words of ``text``, one and several alike ("entry", "entries"), and beside each that is a count its number.
 
-    def words(text: str) -> set[str]:
-        return {word.lower().rstrip("s") for word in re.findall(r"[^\W\d_]+", text)}
+    In what is ``asked`` for, a number after a word is part of a name ("Order 17") and must be that number.
+    """
+    parts: list[tuple[str, int | None]] = []
+    for found in _PART.finditer(text):
+        word = found[0].rstrip(".,:")
+        if found[1] is None and word.isdecimal():
+            in_a_name = asked and re.search(r"\w\s+$", text[: found.start()]) is not None
+            parts.append((word, None if in_a_name else int(word)))
+        else:
+            parts.append((re.sub(r"ies$", "y", " ".join(word.casefold().split())).rstrip("s"), None))
+    return parts
 
-    asks = any(not found[1] and found[0].rstrip(".,:").isdecimal() for found in _WITH_A_NUMBER.finditer(wanted))
-    return asks and words(wanted) <= words(shown) and (bool(words(wanted)) or not words(shown))
+
+def _same_count(wanted: str, shown: str, *, whole: bool) -> list[tuple[int, int]]:
+    """Each count that ``wanted`` asks for with the one ``shown`` has in its place: (1, 5) for "1 task" and "5 tasks".
+
+    Empty when ``shown`` does not say the same but for its counts: all of it when ``whole``, and else a part of it. A number
+    alone says nothing of what it counts, so it is looked for in a number alone.
+    """
+    asks, has = _parts(wanted, asked=True), _parts(shown)
+    if (whole or all(count is not None for _, count in asks)) and len(has) != len(asks):
+        return []
+    found: list[tuple[int, int]] = []
+    for at in range(len(has) - len(asks) + 1):
+        pairs = list(zip(asks, has[at : at + len(asks)], strict=True))
+        if all(here == word if count is None else seen is not None for (word, count), (here, seen) in pairs):
+            found += [(count, seen) for (_, count), (_, seen) in pairs if count is not None and seen is not None]
+    return found
+
+
+def _asked_and_seen(expects: str, actual: str, near: str) -> list[tuple[int, int]]:
+    """The counts an expectation that failed asks for, each with the one it saw of the same; empty when it asks for none.
+
+    Read from its own words, ``expects``, and what it saw. One that a missing element should be visible saw it in ``near``,
+    when an element there is called the same but for the count.
+    """
+    if at_the_most := _AT_THE_MOST.match(expects):
+        seen = _MATCHING.fullmatch(actual)
+        return [(int(at_the_most[1]), int(seen[1]))] if seen else []
+    if expects.endswith(" is visible"):
+        target = " ".join(expects.removesuffix(" is visible").split())
+        looked_for, _, closest = near.partition("; closest")
+        looked_for = looked_for.removeprefix("no ").removesuffix(" on the page")  # cut when it is long
+        wanted = _QUOTED.search(target)  # the first name is what is looked for, a second one says inside what
+        if wanted is None or not looked_for or not target.startswith(looked_for):
+            return []
+        return [pair for name in _QUOTED.findall(closest) for pair in _same_count(wanted[1], name, whole=True)]
+    compared = list(_COMPARED.finditer(expects))
+    if expects.startswith(_READS_A_TEXT) and len(compared) == 1 and compared[0][1] and compared[0].end() == len(expects):
+        return _same_count(compared[0][2], actual, whole=compared[0][1] == "equals")
+    return []
+
+
+def _too_many_and_more(before: list[tuple[int, int]], after: list[tuple[int, int]]) -> bool:
+    """Whether a count was larger than asked for and grew, and any other beside it is as asked for."""
+    if len(before) != len(after):
+        return False
+    counts = [(asked, old, new) for (asked, old), (_, new) in zip(before, after, strict=True)]
+    return any(new > old for _, old, new in counts) and all(new > old > asked or new == old == asked for asked, old, new in counts)
 
 
 class ExpectationOutcome(BaseModel):
@@ -863,8 +924,8 @@ class CheckResult(BaseModel):
     failed_twice: bool = False
     other_stalled: bool = False
     # A failed check only: how its numbers changed from one replay to the next on the same files, when both failed in the
-    # same words (`numbers_since`). "more": counts that only grew, one of what the check looks at among them, as when each
-    # replay stores a row (#370). "other": any other change. "": none, or other words.
+    # same words (`numbers_since`). "more": the check asks for a count and saw too many, and then more of the same, as when
+    # each replay stores a row (#370). "other": any other change. "": none, or other words.
     numbers: Numbers = ""
 
     def server_failed(self) -> bool:
@@ -933,19 +994,19 @@ class CheckResult(BaseModel):
             return ""
         pairs = zip(_WITH_A_NUMBER.finditer(then), _WITH_A_NUMBER.finditer(now), strict=True)
         grew = all(_grew(old, new) for old, new in pairs if old[0] != new[0])
-        return "more" if grew and first._counted() != self._counted() else "other"
+        return "more" if grew and self._saw_too_many_and_more(first) else "other"
 
-    def _counted(self) -> str:
-        """The part of ``_seen`` in which a larger number is evidence: what the expectations saw, and the closest elements
-        that show another count of what the check looks for.
+    def _saw_too_many_and_more(self, first: CheckResult) -> bool:
+        """Whether all that failed asks for a count, and saw one that was too large in ``first`` and is larger now.
 
-        The closest elements are also those of the same role. Beside a row that a migration lost stands "Tasks (5)", which
-        grows with each replay that stores one and says nothing of why the row is gone; nor does a number in an exception.
+        That is what rows the replays store look like. A number that grows anywhere else is no evidence: where a migration
+        lost the row "Milk", the list may still say "5 tasks", and "6 tasks" the next time. Nor is one that is too small:
+        rows are missing then, and the replays only fill up what was lost.
         """
-        looked_for, _, closest = self.near.partition("; closest")
-        wanted = _QUOTED.search(looked_for)  # the first is what is looked for, a second one says inside what
-        counts = [name for name in _QUOTED.findall(closest) if wanted is not None and _another_count(wanted[1], name)]
-        return "\n".join([*(actual for _, actual in self.failed_on()[1]), *counts])
+        if self.failed_step:
+            return False
+        before, after = ([_asked_and_seen(o.description, o.actual, r.near) for o in r.outcomes if not o.passed] for r in (first, self))
+        return bool(after) and len(before) == len(after) and all(_too_many_and_more(b, a) for b, a in zip(before, after, strict=True))
 
     def _seen(self) -> str:
         """What a failure is about in one text, the closest elements included."""

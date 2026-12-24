@@ -3,8 +3,9 @@
 The first version of the fix took such a failure for the data's, and let the run end as succeeded. Its review found four
 ordinary ways to a wrong app that ended so: a migration that forgets a page, a table made again without its rows, a row
 the new form stores and an old page cannot show, and a coding turn that empties a table. Each fails the check on both
-codes. So the attempt that proved the goal is kept, and the run succeeds beside such a check only when two replays on the
-code as it was found saw more and more of the same. Without that a person decides.
+codes. So the attempt that proved the goal is kept, and the run succeeds beside such a check only when the check asks for a
+count, and on both codes two replays saw a larger one than it asks for, and a larger one the second time. Without that a
+person decides: an app that lost data may show a number that grows as well.
 
 And what the question itself may leave behind: a file the app holds open, a restore that fails, a run that is killed while
 the project holds the code as it was found, and a next run that would take the check for one that always failed.
@@ -47,6 +48,8 @@ from tests.test_false_regression import (
     FOUND,
     IN_AN_ATTEMPT,
     KNOWN,
+    NO_ROWS,
+    SAYS_NEW,
     STORES,
     _app,
     _Asks,
@@ -100,6 +103,9 @@ SHOWS_MILK = '"new" if "Milk" in titles() else "Milk not visible"'
 UNLESS_UNTITLED = '"new" if "Milk" in titles() and None not in titles() else "Milk not visible"'
 NEEDS_TITLES = '"new" if "milk" in [t.lower() for t in titles()] else "Milk not visible"'
 COUNTS = '"new" if len(titles()) == 1 else f"{len(titles())} tasks"'
+# What the check of the earlier page expects in these apps: Milk in the list, or one task.
+NAMES_MILK = 'text of list "Tasks" contains "Milk"'
+ONE_TASK = 'text of list "Tasks" equals "1 task"'
 
 
 def _server(greets: str = '"old"', keeps: str = SHOWS_MILK, at_start: str = MADE) -> str:
@@ -156,7 +162,7 @@ WRONG: dict[str, tuple[str, str, type[ScriptedAgent]]] = {
 async def _wrong(root: Path, name: str, **kwargs: Any) -> tuple[Path, tuple[Contract, Contract], Any]:
     old, new, agent = WRONG[name]
     project, contracts = _with_rows(root, old)
-    ran = await _run(project, contracts, [{"server.py": new}], agent=agent([{"server.py": new}]), **kwargs)
+    ran = await _run(project, contracts, [{"server.py": new}], agent=agent([{"server.py": new}]), expects=NAMES_MILK, **kwargs)
     return project, contracts, ran
 
 
@@ -194,7 +200,7 @@ async def test_a_check_that_fails_on_both_codes_is_left_to_a_person_with_the_att
 async def test_a_server_error_on_the_code_as_it_was_found_is_no_answer(tmp_path: Path) -> None:
     """A row without a title: the earlier page answers 500 on both codes, and 500 says nothing of why."""
     project, contracts = _with_rows(tmp_path, _server(keeps=NEEDS_TITLES))
-    ran = await _run(project, contracts, [{"server.py": _server(_then("insert into tasks values(null)"), keeps=NEEDS_TITLES)}], rounds=0)
+    ran = await _run(project, contracts, [{"server.py": _server(_then("insert into tasks values(null)"), keeps=NEEDS_TITLES)}], rounds=0, expects=NAMES_MILK)
 
     assert ran.outcome.terminal == "failed_checks" and ran.outcome.regressions == {KEEPS: 1} and ran.outcome.not_judged == []
     assert "GET /keeps 500" in ran.found[0] and "no answer" in ran.found[0]
@@ -204,7 +210,7 @@ async def test_a_server_error_on_the_code_as_it_was_found_is_no_answer(tmp_path:
 async def test_a_count_that_stands_still_is_no_evidence_that_the_replays_store_it(tmp_path: Path) -> None:
     """Two tasks each time, on both codes: the goal's own form may have stored one, or the change something else."""
     project, contracts = _with_rows(tmp_path, _server(keeps=COUNTS))
-    ran = await _run(project, contracts, [{"server.py": _server(_then("insert into tasks values('Eggs')"), keeps=COUNTS)}])
+    ran = await _run(project, contracts, [{"server.py": _server(_then("insert into tasks values('Eggs')"), keeps=COUNTS)}], expects=ONE_TASK)
 
     assert ran.outcome.terminal == "needs_human" and ran.outcome.not_judged == [KEEPS] and "2 tasks" in ran.outcome.reason
 
@@ -214,7 +220,7 @@ async def test_rows_that_only_the_changed_code_stores_are_no_evidence(tmp_path: 
     """The change makes the earlier page store a row each time it is shown. The code as it was found shows the same count twice."""
     project, contracts = _with_rows(tmp_path, _server(keeps=COUNTS))
     stores_too = _server('"new"', keeps='[db().execute("insert into tasks values(\'Eggs\')"), f"{len(titles())} tasks"][1]')
-    ran = await _run(project, contracts, [{"server.py": stores_too}])
+    ran = await _run(project, contracts, [{"server.py": stores_too}], expects=ONE_TASK)
 
     assert [_check(_result(ran.outcome, 1), KEEPS).numbers] == ["more"]
     assert ran.outcome.terminal == "needs_human" and ran.outcome.not_judged == [KEEPS], ran.outcome.reason
@@ -227,8 +233,9 @@ class _Near(_Asks):
         seen = super()._ask(url, cid)
         if not seen.passed:
             said, seen.outcomes[0].actual = seen.outcomes[0].actual, "<no matching element>"
-            wanted = "1 row" if said.endswith(" rows") else cid  # a check that asks for a count, and one that does not
-            seen.missing_target, seen.near = f'text "{wanted}"', f'no text "{wanted}" on the page; closest: a p with text "{said}"'
+            wanted = {"rows": "0 rows", "tasks": "Milk"}.get(said.split()[-1], cid)  # one that asks for a count, and others
+            seen.outcomes[0].description, seen.missing_target = f'text "{wanted}" is visible', f'text "{wanted}"'
+            seen.near = f'no text "{wanted}" on the page; closest: a p with text "{said}"'
         return seen
 
 
@@ -240,17 +247,55 @@ ADDS_ONE = (
 
 
 @pytest.mark.anyio
-async def test_a_counter_beside_what_a_migration_lost_is_no_evidence(tmp_path: Path) -> None:
-    """The change renames the column and forgets the page, so Milk is gone on both codes. Beside it stands a counter, which
-    grows as each replay stores a row. That it does says nothing of why Milk is gone.
+@pytest.mark.parametrize("base", [_Near, _Asks], ids=["beside what is missing", "in the list the check reads"])
+async def test_a_counter_where_a_migration_lost_a_row_is_no_evidence(tmp_path: Path, base: type[_Asks]) -> None:
+    """The change renames the column and forgets the page, so Milk is gone on both codes. A counter stands beside it, or in
+    the list that should name it, and grows as each replay stores a row. That it does says nothing of why Milk is gone.
     """
     migrates = 'if "title" in columns(): db().execute("alter table tasks rename column title to name")'
     project, contracts = _with_rows(tmp_path, _server(keeps=ADDS_ONE))
-    ran = await _run(project, contracts, [{"server.py": _server('"new"', keeps=ADDS_ONE, at_start=migrates)}], base=_Near)
+    turn = {"server.py": _server('"new"', keeps=ADDS_ONE, at_start=migrates)}
+    ran = await _run(project, contracts, [turn], base=base, expects=NAMES_MILK)
 
     assert ran.outcome.terminal == "needs_human" and ran.outcome.final.decision.to_judge == [KEEPS], ran.outcome.reason
     assert ran.outcome.best_attempt == 1 and ran.outcome.regressions == {} and len(ran.prompts) == 1
     assert [_check(_result(ran.outcome, 1), KEEPS).numbers] == ["other"]
+
+
+# Each time the page is shown two more rows are stored. It holds with three, which is what a person's one row and those make.
+ADDS_TWO = (
+    '[db().execute("insert into tasks(title) values(\'Eggs\'), (\'Bread\')"), '
+    '(lambda n: "new" if n == 3 else "%d tasks" % n)(len(titles()))][1]'
+)
+
+
+@pytest.mark.anyio
+async def test_a_count_that_was_too_small_on_the_change_is_no_evidence(tmp_path: Path) -> None:
+    """The change makes the table again without the person's row. The check asks for 3 tasks and sees 2, then 4: a row is
+    missing, whatever the code as it was found counts later, when the replays have stored more than was lost.
+    """
+    project, contracts = _with_rows(tmp_path, _server(keeps=ADDS_TWO))
+    again = 'if "due" not in columns(): db().execute("drop table tasks"); db().execute("create table tasks(title, due)")'
+    turn = {"server.py": _server('"new"', keeps=ADDS_TWO, at_start=again)}
+    ran = await _run(project, contracts, [turn], expects='text of list "Tasks" equals "3 tasks"')
+
+    assert ran.outcome.terminal == "needs_human" and ran.outcome.final.decision.to_judge == [KEEPS], ran.outcome.reason
+    assert ran.outcome.best_attempt == 1 and ran.outcome.regressions == {}
+    assert [_check(_result(ran.outcome, 1), KEEPS).numbers] == ["other"]
+
+
+@pytest.mark.anyio
+async def test_a_check_of_the_goal_is_never_set_aside(tmp_path: Path) -> None:
+    """The goal changes a count itself: 7 entries, not 5. The agent makes 9 of it, and the code as it was found is asked about
+    an earlier check beside it. The goal's own check failed before the change too, and that excuses nothing.
+    """
+    project, contracts = _app(tmp_path)
+    (project / "greets.txt").write_text("5 entries", encoding="utf-8")
+    ran = await _run(project, contracts, [{"greets.txt": "9 entries"}], rounds=0, goal='text of heading "greets" equals "7 entries"')
+
+    assert ran.outcome.terminal == "failed_checks" and not _check(_result(ran.outcome, 1), "greeting/greets").passed
+    assert ran.outcome.not_judged == list(ran.outcome.final.decision.fails_as_found) == [KEEPS]  # it was asked, for this one alone
+    assert {text for ask, text in ran.on_disk.items() if ask.startswith("greets:")} == {"9 entries"}
 
 
 @pytest.mark.anyio
@@ -329,7 +374,7 @@ async def test_a_check_that_passed_there_is_never_set_aside_afterwards(tmp_path:
 @pytest.mark.anyio
 async def test_a_number_that_was_another_there_is_not_excused_by_a_larger_one_later(tmp_path: Path) -> None:
     project, contracts = _app(tmp_path)
-    ran = await _run(project, contracts, [{"greets.txt": "new", "keeps.txt": "0 rows"}, {"keeps.txt": "99 rows"}])
+    ran = await _run(project, contracts, [{"greets.txt": "new", "keeps.txt": "0 rows"}, {"keeps.txt": "99 rows"}], expects=SAYS_NEW)
 
     assert "another reason" in ran.found[0]
     assert ran.outcome.terminal == "failed_checks" and KEEPS in ran.outcome.regressions and ran.outcome.not_judged == []
@@ -371,65 +416,118 @@ def test_numbers_make_the_same_failure_only_when_none_became_less(then: str, now
     assert facts.same_failure(facts.failure_words(_failure(then)), facts.failure_words(_failure(now))) is same
 
 
+def _saw(*missed: tuple[str, str], near: str = "", **more: Any) -> CheckResult:
+    """A check that failed on each of ``missed``: what the expectation says of itself, and what it saw."""
+    outcomes = [ExpectationOutcome(description=expects, passed=False, actual=actual) for expects, actual in missed]
+    return CheckResult(criterion_id="c", passed=False, got_to=1, outcomes=outcomes, near=near, **more)
+
+
+READS = 'text of list "Tasks" '
+
+
 @pytest.mark.parametrize(
-    ("first", "second", "numbers"),
+    ("expects", "first", "second", "numbers"),
     [
-        ("3 rows", "3 rows", ""),
-        ("3 rows", "4 rows", "more"),
-        ("4 rows", "3 rows", "other"),
-        ("3 of 5 rows", "4 of 5 rows", "more"),
-        ("3 of 5 rows", "4 of 4 rows", "other"),
-        ("(3)", "(4)", "more"),
-        ("3 rows", "broken", ""),  # another failure, and not the same with another number
+        # A count is asked for, and there is more of the same each time.
+        pytest.param(READS + 'equals "0 rows"', "3 rows", "4 rows", "more", id="equals"),
+        pytest.param(READS + 'equals "1 row"', '"3 rows"', '"4 rows"', "more", id="one and several"),
+        pytest.param(READS + 'equals "2 of 5 rows"', "3 of 5 rows", "4 of 5 rows", "more", id="of so many"),
+        pytest.param(READS + 'equals "Tasks (1)"', '"Tasks (3)"', '"Tasks (4)"', "more", id="in brackets"),
+        pytest.param(READS + 'contains "1 entry"', '"Open: 3 entries. Milk"', '"Open: 4 entries. Milk"', "more", id="contains"),
+        pytest.param('text of [data-testid="count"] equals "1"', '"3"', '"4"', "more", id="a number alone"),
+        pytest.param('exactly 1 × listitem "Milk"', "3 matching", "4 matching", "more", id="exactly"),
+        pytest.param('at most 2 × listitem "Milk"', "3 matching", "4 matching", "more", id="at most"),
+        pytest.param('between 1 and 2 × listitem "Milk"', "3 matching", "4 matching", "more", id="between"),
+        # The numbers did not change, or not only to more.
+        pytest.param(READS + 'equals "0 rows"', "3 rows", "3 rows", "", id="the same"),
+        pytest.param(READS + 'equals "0 rows"', "3 rows", "broken", "", id="another failure"),
+        pytest.param(READS + 'equals "0 rows"', "4 rows", "3 rows", "other", id="fewer"),
+        pytest.param(READS + 'equals "2 of 5 rows"', "3 of 5 rows", "4 of 4 rows", "other", id="more and fewer"),
+        # Something else is asked for, and a number grows where it should be: it is missing.
+        pytest.param(READS + 'contains "Milk"', '"5 tasks"', '"6 tasks"', "other", id="a name"),
+        pytest.param(READS + 'contains "1 note"', '"5 tasks"', '"6 tasks"', "other", id="another thing"),
+        pytest.param(READS + 'contains "1"', '"Milk 5 tasks"', '"Milk 6 tasks"', "other", id="a number alone among words"),
+        pytest.param(READS + 'equals "Order 3"', '"Order 17"', '"Order 18"', "other", id="a number in a name"),
+        pytest.param(READS + 'matches /^1 task$/', '"5 tasks"', '"6 tasks"', "other", id="a pattern"),
+        pytest.param(READS + 'equals "1 task" and contains "Milk"', '"5 tasks"', '"6 tasks"', "other", id="two things at once"),
+        pytest.param('status of the response equals "200"', '"403"', '"404"', "other", id="a status"),
+        pytest.param('exactly 1 × button "Delete" in each listitem', 'item 1 of 2 has 3 ("Milk")', 'item 1 of 2 has 4 ("Milk")', "other", id="in each"),
+        # Fewer than were asked for: some are missing, though the replays store more.
+        pytest.param(READS + 'equals "9 tasks"', '"5 tasks"', '"6 tasks"', "other", id="too few"),
+        pytest.param('exactly 9 × listitem "Milk"', "5 matching", "6 matching", "other", id="too few elements"),
+        pytest.param('at least 9 × listitem "Milk"', "5 matching", "6 matching", "other", id="at least"),
         # A clock moves too, and says nothing of what the checks store.
-        ("saved at 12:01", "saved at 12:02", "other"),
-        ("on 2026-12-24", "on 2026-12-25", "other"),
-        ("3 seconds ago", "9 seconds ago", "other"),
-        ("took 1.2 s", "took 1.3 s", "other"),
-        ("order-17", "order-18", "other"),
+        pytest.param(READS + 'equals "saved at 11:00"', "saved at 12:01", "saved at 12:02", "other", id="a time"),
+        pytest.param(READS + 'equals "on 2026-12-01"', "on 2026-12-24", "on 2026-12-25", "other", id="a date"),
+        pytest.param(READS + 'equals "1 second ago"', "3 seconds ago", "9 seconds ago", "other", id="a while"),
+        pytest.param(READS + 'equals "took 1.0 s"', "took 1.2 s", "took 1.3 s", "other", id="a duration"),
+        pytest.param(READS + 'equals "order-1"', "order-17", "order-18", "other", id="an identifier"),
     ],
 )
-def test_only_a_count_that_became_larger_is_more_of_the_same(first: str, second: str, numbers: str) -> None:
-    [before, after] = [_failure(said).check_result for said in (first, second)]
-    assert before is not None and after is not None and after.numbers_since(before) == numbers
+def test_a_growing_number_is_evidence_only_where_a_count_is_asked_for_and_it_is_too_large(expects: str, first: str, second: str, numbers: str) -> None:
+    assert _saw((expects, second)).numbers_since(_saw((expects, first))) == numbers
 
 
 @pytest.mark.parametrize(
     ("wanted", "closest", "numbers"),
     [
-        # The two of the live run's kind: the page shows another number of what the check asks for.
-        ('text "1 symptom logged"', 'a p with text "{} symptoms logged in the last 7 days.", a heading "Log a symptom"', "more"),
-        ('heading "1 task"', 'a heading "Tasks ({})"', "more"),
+        pytest.param(
+            'text "1 symptom logged in the last 7 days."',
+            'a p with text "{} symptoms logged in the last 7 days.", a heading "Log a symptom", a span with text "Main symptom"',
+            "more",
+            id="the live run",
+        ),
+        pytest.param('heading "1 task"', 'a heading "{} tasks"', "more", id="a heading"),
         # An element of the same role is among the closest whatever it is called. Its number says nothing of what is missing.
-        ('heading "Milk"', 'a heading "Tasks ({})"', "other"),
-        ('heading "Milk 2"', 'a heading "Tasks ({})"', "other"),
-        ('heading "2"', 'a heading "Tasks ({})"', "other"),
-        ('text "Added in the last 7 days"', 'a p with text "{} added in the last 7 days"', "other"),  # 7 days are no count
-        ('heading "Milk" in region "1 task"', 'a heading "Tasks ({})"', "other"),  # where it looks is not what it looks for
-        # One that grows for each of the two: the count the check asks for is among them.
-        ('text "1 task"', 'a p with text "{0} tasks", a heading "Stored: {0}"', "more"),
+        pytest.param('heading "Milk"', 'a heading "Tasks ({})"', "other", id="a name"),
+        pytest.param('heading "Milk 2"', 'a heading "Tasks ({})"', "other", id="a name with a number"),
+        pytest.param('heading "Order 3"', 'a heading "Order {}"', "other", id="another of that name"),
+        pytest.param('heading "2"', 'a heading "Tasks ({})"', "other", id="a number alone"),
+        pytest.param('text "Added in the last 7 days"', 'a p with text "{} added in the last 7 days"', "other", id="7 days are no count"),
+        pytest.param('heading "Milk" in region "1 task"', 'a heading "{} tasks"', "other", id="where it looks"),
+        pytest.param('text "1 task"', 'a p with text "{} tasks archived"', "other", id="more than was asked for"),
+        pytest.param('text "20 tasks"', 'a p with text "{} tasks"', "other", id="too few"),
     ],
 )
 def test_a_number_beside_a_missing_element_is_a_count_only_when_the_check_asks_for_it(wanted: str, closest: str, numbers: str) -> None:
-    def seen(count: int) -> CheckResult:
-        found = _failure("<no matching element>", near=f"no {wanted} on the page; closest: {closest.format(count)}").check_result
-        assert found is not None
-        return found
+    first, second = (
+        _saw((f"{wanted} is visible", "<no matching element>"), near=f"no {wanted} on the page; closest: {closest.format(count)}") for count in (9, 10)
+    )
+    assert second.numbers_since(first) == numbers
 
-    assert seen(10).numbers_since(seen(9)) == numbers
+
+def test_every_expectation_that_failed_has_to_show_it() -> None:
+    """A count that is too large excuses itself alone: the row that is gone beside it is still gone."""
+    count = READS + 'equals "1 task"'
+
+    def seen(n: int, *beside: tuple[str, str], near: str = "") -> CheckResult:
+        return _saw((count, f"{n} tasks"), *beside, near=near)
+
+    gone = ('text "Milk" is visible', "<no matching element>")
+    near = 'no text "Milk" on the page; nothing on the page is close'
+    assert seen(6).numbers_since(seen(5)) == "more"
+    assert seen(6, gone, near=near).numbers_since(seen(5, gone, near=near)) == "other"
+    assert seen(6, (count, "3 tasks")).numbers_since(seen(5, (count, "3 tasks"))) == "other"  # that one stood still
+
+
+def test_a_step_that_found_nothing_to_act_on_asks_for_no_count() -> None:
+    first, second = (
+        _saw(near=f'no text "1 task" on the page; closest: a p with text "{n} tasks"', failed_step='step 1 of 2: click text "1 task"') for n in (5, 6)
+    )
+    assert second.numbers_since(first) == "other"
 
 
 def test_a_number_in_an_exception_is_no_count() -> None:
     """A page that fails on a row names it, and the next replay fails on the next one: a migration does that too."""
-    [before, after] = [_failure("not visible", page_errors=[f"TypeError: task {n} has no title"]).check_result for n in (5, 6)]
-    assert before is not None and after is not None and after.numbers_since(before) == "other"
+    before, after = (_saw(('text "Milk" is visible', "not visible"), page_errors=[f"TypeError: task {n} has no title"]) for n in (5, 6))
+    assert after.numbers_since(before) == "other"
 
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(("seen", "numbers"), [(["3 rows", "4 rows"], "more"), (["4 rows", "3 rows"], "other"), (["3 rows", "3 rows"], "")])
 async def test_the_runner_says_how_the_second_replay_differs_from_the_first(monkeypatch: pytest.MonkeyPatch, seen: list[str], numbers: str) -> None:
     results = [
-        CheckResult(criterion_id="c", passed=False, got_to=2, outcomes=[ExpectationOutcome(description="d", passed=False, actual=said)]) for said in seen
+        CheckResult(criterion_id="c", passed=False, got_to=2, outcomes=[ExpectationOutcome(description=NO_ROWS, passed=False, actual=said)]) for said in seen
     ]
     runner = CheckRunner()
 
@@ -549,27 +647,47 @@ async def test_files_that_cannot_be_put_back_are_named_with_the_command_and_a_re
     assert not (project / ".contexer" / "runs" / run / ASKING).exists()
 
 
-def test_the_next_run_says_that_the_files_were_not_put_back_and_a_restore_settles_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_new_run_does_not_take_the_code_a_killed_one_left_for_the_projects_own(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its first snapshot is what its change is measured from and what it goes back to: the attempt's work would be in neither."""
+    project, contracts = _app(tmp_path)
+    run, _said = asyncio.run(_left_on_the_found_code(project, contracts, monkeypatch))
+    saved = ShadowRepo(project).resolve(f"{run}/1")
+    agent = ScriptedAgent([{"greets.txt": "new"}])
+    runner = type("_Next", (_Asks,), {"asked": [], "on_disk": [], "project": project, "limited": set(), "failing": set()})
+    controller = GraphController(project, agent, RunSettings(max_repair_rounds=0, review=False), runner=runner())
+
+    for start in (lambda: controller.run(contracts[0], [contracts[1]]), lambda: controller.run_goal("Greet", draft=contracts[0])):
+        with pytest.raises(Exception, match="was ended while the project held the code as it was found"):
+            asyncio.run(start())
+    # Nothing was started: no folder and no snapshot of its own, no turn, and what was saved is still there.
+    assert [folder.name for folder in (project / ".contexer" / "runs").iterdir()] == [run] and agent.prompts == []
+    assert _text(project) == "old" and saved is not None and ShadowRepo(project).resolve(f"{run}/1") == saved
+
+
+@pytest.mark.parametrize(("attempt", "holds"), [("1", "new"), ("0", "old")], ids=["with its work", "without it"])
+def test_contexer_run_names_the_ways_out_and_starts_after_one_of_them(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, attempt: str, holds: str) -> None:
     project, contracts = _app(tmp_path)
     run, _said = asyncio.run(_left_on_the_found_code(project, contracts, monkeypatch))
 
-    async def stopped(_self: Any, *_args: Any, **_kwargs: Any) -> Any:
+    def stopped(_self: Any, *_args: Any, **_kwargs: Any) -> Any:  # where the first snapshot is taken: the run did start
         raise asyncio.CancelledError
 
-    monkeypatch.setattr(GraphController, "run", stopped)
+    monkeypatch.setattr(GraphController, "initial_state", stopped)
 
-    def told() -> str:
-        console = Console(file=io.StringIO(), width=400)
-        with pytest.raises(typer.Exit):
+    def started() -> tuple[int, str]:
+        console = Console(file=io.StringIO(), width=2000)  # no command is broken at the end of a line
+        with pytest.raises(typer.Exit) as ended:
             run_cli.execute_graph(console, project, ScriptedAgent([]), ContractStore(project), RunSettings(review=False), contract=contracts[0])
         assert isinstance(console.file, io.StringIO)
-        return console.file.getvalue()
+        return ended.value.exit_code, console.file.getvalue()
 
-    said = told()
-    assert run in said and "was ended while" in said and f"contexer restore {run} --attempt 1" in said
+    code, said = started()
+    assert code == 2 and "was ended while" in said
+    for way in (f"contexer restore {run} --attempt 1", f"contexer run --resume {run}", f"contexer restore {run} --attempt 0"):
+        assert way in said, way
 
-    assert CliRunner().invoke(cli, ["restore", run, "--attempt", "1", "--dir", str(project)]).exit_code == 0
-    assert _text(project) == "new" and "was ended while" not in told()
+    assert CliRunner().invoke(cli, ["restore", run, "--attempt", attempt, "--dir", str(project)]).exit_code == 0
+    assert _text(project) == holds and started()[0] == 130
 
 
 @pytest.mark.anyio

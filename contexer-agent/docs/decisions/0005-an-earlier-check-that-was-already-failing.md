@@ -40,9 +40,12 @@ That it fails on both codes does not say why: a migration in the change that
 forgets a page does that, and so do rows the checks stored. Code cannot tell
 them apart, so a person decides. The attempt that proved the goal is kept, the
 run ends Needs human, and the pull request is a draft with the check at the
-top. The one exception is evidence that ran: two replays on the code as it
-was found saw a count that only grew, so the replays store what is counted.
-Then the run succeeds, and the pull request is a draft too.
+top. The one exception is evidence that ran: the check asks for a count, and
+on both codes one replay saw more than that and the next one more again, so
+the replays store what is counted. Then the run succeeds, and the pull
+request is a draft too. A number that grows where the check asks for something
+else is no evidence: "5 tasks" in a list that should name "Milk" is a missing
+row, and "succeeded" on an app that lost data is worse than one more question.
 
 ## Alternatives considered
 

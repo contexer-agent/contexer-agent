@@ -388,14 +388,18 @@ change: a migration that renames or drops what an earlier page reads fails
 that page on the old code too, and it is the likeliest way a real regression
 ends up here. So the attempt that proved the goal is kept, and the run ends
 Needs human with the check, what it saw on both codes and what to look at.
-It succeeds beside such a check only when two replays on the code as it was
-found saw a count that only grew, which shows that the replays store what is
-counted. In both cases the pull request is a draft, with the check at the
+It succeeds beside such a check only when the check asks for a count and, on
+both codes, one replay saw more than that and the next one more again, which
+shows that the replays store what is counted. A list that says "5 tasks" and
+should name "Milk" is no such case: a row is missing, so a person decides. In
+both cases the pull request is a draft, with the check at the
 top. A run asks once for a check: it stops the app, puts the files as they
 were found into the project, starts the app, replays the check, and puts the
-attempt's files back. If the run is killed in between, the next `contexer
-run` and `contexer runs show RUN` say so and name the `contexer restore`
-command that puts them back. An app at `--url` cannot be asked, so there such
+attempt's files back. If the run is killed in between, `contexer runs show
+RUN` says so and names the `contexer restore` command that puts them back.
+A new `contexer run` does not start until that is settled (exit code 2): it
+would take the old code for your project's own.
+An app at `--url` cannot be asked, so there such
 a check counts as broken by the change. The
 commit holds only the files the run changed
 plus the approved contract, never other work in your checkout. A file that was

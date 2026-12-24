@@ -424,6 +424,9 @@ def _fails_as_found(state: LoopState, result: RunResult) -> dict[str, AsFound]:
     later attempt is compared with what it showed then. An attempt that broke the check in its own way is charged for
     that; the next, which repaired it, is not charged for the rows that are left. One that passed there is never
     set aside afterwards, whatever the data has become: a coding turn may have written or deleted it to get out.
+
+    ``stored`` needs the evidence on both codes (``CheckResult.numbers``). On the code as it was found alone it may come late:
+    a table the change made again without its rows shows too few at first, and too many once the replays have filled it.
     """
 
     def known(r: CriterionResult, seen: Mapping[str, Any]) -> bool:
@@ -436,7 +439,11 @@ def _fails_as_found(state: LoopState, result: RunResult) -> dict[str, AsFound]:
     asked = state.get("asked_as_found") or {}
     rows = {f"{o.contract.id}/{r.criterion_id}": r for o in result.contracts for r in (o.verification.criteria_results if o.verification else [])}
     return {
-        label: AsFound(here=what_it_saw(r), there=seen.get("saw", ""), stored=bool(seen.get("stored")))
+        label: AsFound(
+            here=what_it_saw(r),
+            there=seen.get("saw", ""),
+            stored=bool(seen.get("stored")) and r.check_result is not None and r.check_result.numbers == "more",
+        )
         for label, seen in asked.items()
         if seen["came"] in (FAILS_THERE, FAILS_OTHERWISE)
         and (r := rows.get(label)) is not None

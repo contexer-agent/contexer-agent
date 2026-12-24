@@ -13,12 +13,12 @@ So such a check is replayed once on the code as it was found, on the data as it 
   then not judged: named, never proven, and nobody is asked to repair it. One that passes there, that fails there for
   another reason or with other numbers, whose server failed there, or that could not be asked stays a regression.
 * That it fails on both codes does not say why. A migration that forgets a page does that, and so does a table a coding
-  turn emptied. So the attempt is kept, and a person decides (``nodes.py: finalize``), unless two replays there saw counts
-  that only grew: then the replays store what is counted.
+  turn emptied. So the attempt is kept, and a person decides (``nodes.py: finalize``), unless the check asks for a count and
+  on both codes saw too many, and then more: then the replays store what is counted (``checks.py: numbers_since``).
 * The project holds the code as it was found only while it is asked. The attempt's files are a snapshot before that, and
   are put back whatever happens in between, Ctrl+C too. After a kill they are in the attempt's own snapshot, and a file in
-  the run's folder says so (``context.py: ASKING_FILE``): ``contexer run`` and ``runs show`` name the command that puts
-  them back, and a resume does it.
+  the run's folder says so (``context.py: ASKING_FILE``): ``runs show`` names the command that puts them back, a resume
+  does it, and a new run does not start before one of them was used (``engine.py: _files_are_its_own``).
 """
 
 from __future__ import annotations

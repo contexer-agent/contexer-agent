@@ -111,7 +111,7 @@ from contexer.github.issues import issue_goal as shown_issue_goal
 from contexer.github.status import summarize_stop
 from contexer.graph import GraphController, ResumeError
 from contexer.graph.context import RunEvent
-from contexer.graph.resume_point import left_asking
+from contexer.graph.resume_point import FilesNotPutBack
 from contexer.llm import discovery
 from contexer.riskscan import scan_project
 from contexer.verification.runner import CheckRunner
@@ -859,10 +859,6 @@ def execute_graph(
     held = _take_lock(console, activity, agent, project, resume or "")
     stop.install()
     try:
-        if not resume and (left := left_asking(project)):  # this run starts on files that a killed one did not put back
-            term.note(console, "warn", escape(left))
-            if json_output:
-                emit_json(RunEvent("strategy", left).as_json())
         if resume:
             outcome = asyncio.run(stop.watch(controller.resume(resume, correction=correction, reapprove=reapprove)))
         elif contract is not None:
@@ -873,6 +869,9 @@ def execute_graph(
             )
     except SnapshotError as exc:
         _snapshot_failed(console, activity, exc)
+    except FilesNotPutBack as exc:
+        activity.stop()
+        _fail(console, "Not started", str(exc), "run one of these commands first.", code=2)
     except ResumeError as exc:
         activity.stop()
         _fail(console, "Cannot resume", str(exc), "`contexer runs` lists the runs of this project and how each ended.", code=2)

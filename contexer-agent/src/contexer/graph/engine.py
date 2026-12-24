@@ -47,7 +47,7 @@ from contexer.graph.context import (
 )
 from contexer.graph.cut_off import cut_off_turn, take_turn
 from contexer.graph.endings import crashed_outcome, stopped_outcome
-from contexer.graph.resume_point import asking_attempt
+from contexer.graph.resume_point import FilesNotPutBack, asking_attempt, left_asking
 from contexer.graph.state import UNSCORED, LoopState
 from contexer.intent.store import IntentStore
 from contexer.verification.runner import CheckRunner
@@ -106,6 +106,7 @@ class GraphController:
         """Drive the agent to an approved contract."""
         if contract.status != "approved":
             raise ValueError(f"contract '{contract.id}' must be approved before a run ({contract.status})")
+        self._files_are_its_own()
         ctx = self._context(RunDir.create(self.project))
         ctx.contract = contract
         ctx.others = self._others(contract.id, others)
@@ -126,6 +127,7 @@ class GraphController:
         """Start from a goal: draft the checks (or take ``draft``), wait for approval, then build."""
         if draft is None and self.model is None:
             raise ValueError("a goal needs a model to draft its checks, or a draft contract")
+        self._files_are_its_own()
         store = ContractStore(self.project)
         if draft is not None:
             store.save(draft)
@@ -134,6 +136,11 @@ class GraphController:
         ctx.others = self._others(contract_id or "", others if others is not None else store.list())
         state = self.initial_state(ctx, goal=goal, contract_id=contract_id or "", origin=origin)
         return await self._drive(ctx, state)
+
+    def _files_are_its_own(self) -> None:
+        """Refuse to start while the project holds the code a killed run put there to ask it: ``initial_state`` snapshots what is there."""
+        if left := left_asking(self.project):
+            raise FilesNotPutBack(left)
 
     def initial_state(self, ctx: RunContext, *, goal: str, contract_id: str, origin: str = "") -> LoopState:
         baseline = ctx.shadow.snapshot(f"{ctx.run.run_id}/0", "baseline")

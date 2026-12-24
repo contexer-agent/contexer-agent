@@ -89,9 +89,19 @@ def _no_page(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(PlaywrightObserver, "observe", observe)
 
 
-class _Asks(_HttpRunner):
-    """`_HttpRunner`, which notes the greeting on the disk at each ask: which files the app was asked on."""
+# What `keeps` expects, as `Expectation.describe` says it: that it holds nothing yet, which is a count, or a word.
+NO_ROWS = 'text of heading "keeps" equals "0 rows"'
+SAYS_NEW = 'text of heading "keeps" equals "new"'
 
+
+class _Asks(_HttpRunner):
+    """`_HttpRunner`, which notes the greeting on the disk at each ask: which files the app was asked on.
+
+    A check still holds when the app answers `new`. What it `expects` is what the result says of it: only a check that asks
+    for a count can show that the replays store what fails it (#370).
+    """
+
+    expects: dict[str, str] = {"keeps": NO_ROWS}
     project = Path()
     on_disk: list[tuple[str, str]] = []
     before: Callable[[str], None] = staticmethod(lambda _ask: None)
@@ -100,7 +110,10 @@ class _Asks(_HttpRunner):
         ask = f"{cid}:{type(self).asked.count(cid) + 1}"
         type(self).on_disk.append((ask, _text(type(self).project)))
         type(self).before(ask)
-        return super()._ask(url, cid)
+        seen = super()._ask(url, cid)
+        for outcome in seen.outcomes:
+            outcome.description = type(self).expects.get(cid, outcome.description)
+        return seen
 
     async def run(self, *args: Any, **kwargs: Any) -> list[CheckResult]:
         results = await super().run(*args, **kwargs)
@@ -157,8 +170,11 @@ async def _run(
     stop: _CtrlC | None = None,
     agent: ScriptedAgent | None = None,
     base: type[_Asks] = _Asks,
+    expects: str = NO_ROWS,
+    goal: str = "",
 ) -> SimpleNamespace:
-    named: dict[str, Any] = {"asked": [], "on_disk": [], "project": project, "before": staticmethod(before)}
+    wanted = {"keeps": expects, **({"greets": goal} if goal else {})}
+    named: dict[str, Any] = {"asked": [], "on_disk": [], "project": project, "before": staticmethod(before), "expects": wanted}
     runner = type("_Runner", (base,), {**named, "limited": limited or set(), "failing": failing or set()})
     details: list[RunEvent] = []
 
@@ -307,7 +323,7 @@ async def test_a_check_that_fails_for_another_reason_on_the_code_as_it_was_found
 async def test_a_number_the_change_shows_is_not_taken_for_a_number_the_data_shows(tmp_path: Path) -> None:
     """`0 rows` each time on the changed code, and more each time on the code as it was found: two failures, not one."""
     project, contracts = _app(tmp_path)
-    ran = await _run(project, contracts, [{"greets.txt": "new", "keeps.txt": "0 rows"}], rounds=0)
+    ran = await _run(project, contracts, [{"greets.txt": "new", "keeps.txt": "0 rows"}], rounds=0, expects=SAYS_NEW)
 
     assert _check(_result(ran.outcome, 1), KEEPS).outcomes[0].actual == "0 rows"
     assert ran.outcome.terminal == "failed_checks" and ran.outcome.regressions == {KEEPS: 1} and ran.outcome.not_judged == []

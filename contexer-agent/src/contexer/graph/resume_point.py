@@ -87,14 +87,25 @@ def asking_line(project: Path, run_id: str) -> str:
     )
 
 
-def left_asking(project: Path) -> str:
-    """The same of the newest run that changed files here, for a run that is about to start on them, or ''.
+class FilesNotPutBack(Exception):
+    """A new run would start on the code as it was found that a killed run left in the project (#370)."""
 
-    An older one is not named: the run after it took the files as they were.
+
+def left_asking(project: Path) -> str:
+    """Why no new run may start here: the newest one that changed files left the code as it was found. '' when it did not.
+
+    A run's first snapshot is taken for the project as it was: its change is measured from that, and it goes back to that.
+    An older run is not named: the run after it took the files as they were.
     """
     root = project / CONTEXER_DIR / RUNS_DIR
     newest = next((run for run in earlier_runs(root) if (root / run / CHECKPOINT_FILE).is_file()), None)
-    return asking_line(project, newest) if newest else ""
+    said = asking_line(project, newest) if newest else ""
+    if not said:
+        return ""
+    return (
+        f"{said} A new run would take that code for the project's own, so none is started. To go on with that run instead: "
+        f"`contexer run --resume {newest}`. To go on without its work: `contexer restore {newest} --attempt 0`."
+    )
 
 
 def started_lean(project: Path, run_id: str) -> dict[str, Any] | None:
