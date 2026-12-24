@@ -12,24 +12,34 @@ The model is asked; it is not trusted. What it returns is kept only as far as co
   same, every expectation that could fail is still there, and it has fewer flags than before. So the one
   thing that can change is the expectation that proved nothing.
 - A check nothing was said about is never replaced, whatever comes back under its id.
-- A new check is taken only when, with it, fewer gaps are left. One that closes nothing is dropped, and so is
-  one that cannot pass together with a check of the draft (#312: seen live, the round added exactly that).
+- A new check is taken only when it closes a gap. One that closes nothing is dropped; a gap that only its new
+  names reveal ("Edit") does not count against it (#326). Dropped too is one that cannot pass together with a
+  check of the draft (#312: seen live, the round added exactly that). There are never more new checks than gaps
+  that were asked about and gaps the checks kept for those reveal.
 - A check no correct app can pass (``filters.py``: it acts inside an item a filter hides, or on what another
   check expects gone after the same steps) cannot be mended with the same steps. It may come back with
-  others, and is taken when that leaves fewer such findings, no more flags and gaps than before, and a
-  check that reads no fewer elements of the page.
+  others, and is taken when that leaves fewer such findings, no more flags than before, no gap that the
+  old check covered, and a check that reads no fewer elements of the page.
+- An order against the goal (``owndata.py``, #322) needs other steps, as above, and must still prove it: the same
+  order expectation, the same control pressed in one item, and another item left alone.
+
+A check whose own data holds the word it looks for (#321) is not sent back. It can only be mended with other steps,
+and code cannot tell another name from a weaker check (a quantity that is 0, a valid address, a name the page has).
+It keeps its flag, which says what a person has to change.
 
 What is still flagged afterwards is printed as before. Nothing here refuses a draft or an approval.
 """
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 
 from contexer.contract.filters import HIDDEN_ASK, contradictions, hidden_item_flags
-from contexer.contract.gaps import coverage_gaps
+from contexer.contract.gaps import coverage_gaps, open_gaps
 from contexer.contract.lint import HELD_BEFORE, HELD_ELSEWHERE, cannot_fail, check_flags, scoped_count
+from contexer.contract.owndata import ORDER_ASK, keeps_the_order, order_flags
 from contexer.verification.checks import Check, Locator
 
 # A drafted check as both drafters hold it: its id, what it is said to prove, and the check.
@@ -71,6 +81,7 @@ def notes(goal: str, drafts: Sequence[Drafted], seen: str | None = None) -> list
             text = (expectation.target.text if expectation.target is not None else "") or "Saved"
             found.append(Note(check_id, flag, SAY_WHERE.format(form=scoped_count(text)) if held else SAY_WHAT_THE_APP_DID))
         found += [Note(check_id, flag, HIDDEN_ASK, rewrite=True) for flag in hidden_item_flags(check, goal)]
+        found += [Note(check_id, flag, ORDER_ASK, rewrite=True) for _e, flag in order_flags(check, goal)]
     gaps = coverage_gaps(goal, [(check_id, check) for check_id, _d, check in drafts], seen)
     return found + [Note(gap.check_id, gap.flag, gap.ask, rewrite=bool(gap.check_id)) for gap in gaps]
 
@@ -78,7 +89,8 @@ def notes(goal: str, drafts: Sequence[Drafted], seen: str | None = None) -> list
 def _cannot_pass(goal: str, drafts: Sequence[Drafted]) -> int:
     """How many findings say a check of ``drafts`` cannot pass on a correct app."""
     pairs = contradictions([(check_id, check) for check_id, _d, check in drafts])
-    return len(pairs) + sum(len(hidden_item_flags(check, goal)) for _id, _d, check in drafts)
+    alone = [len(hidden_item_flags(check, goal)) + len(order_flags(check, goal)) for _id, _d, check in drafts]
+    return len(pairs) + sum(alone)
 
 
 def _read(check: Check) -> int:
@@ -91,8 +103,8 @@ def _flags(goal: str, drafts: Sequence[Drafted], check_id: str, seen: str | None
     return sum(len(check_flags(check, description, seen=seen, goal=goal, others=others)) for name, description, check in drafts if name == check_id)
 
 
-def _gaps(goal: str, drafts: Sequence[Drafted], seen: str | None) -> int:
-    return len(coverage_gaps(goal, [(check_id, check) for check_id, _d, check in drafts], seen))
+def _gaps(goal: str, drafts: Sequence[Drafted], seen: str | None) -> Counter[str]:
+    return open_gaps(goal, [(check_id, check) for check_id, _d, check in drafts], seen)
 
 
 def settle(goal: str, drafts: Sequence[Drafted], answered: Sequence[Drafted], seen: str | None = None) -> list[Drafted]:
@@ -117,18 +129,26 @@ def settle(goal: str, drafts: Sequence[Drafted], answered: Sequence[Drafted], se
         elif check_id in rewritable and not same_shape:
             # It could not pass as it was, so other steps are allowed: fewer such findings, nothing else worse, no less read.
             fewer = _cannot_pass(goal, candidate) < _cannot_pass(goal, kept)
-            no_worse = _flags(goal, candidate, check_id, seen) <= _flags(goal, kept, check_id, seen) and _gaps(goal, candidate, seen) <= _gaps(goal, kept, seen)
-            if fewer and no_worse and check.steps and _read(check) >= max(_read(old), 1):
+            # A gap that is there with the old check still beside the new one is only revealed. Any other was covered, and is lost.
+            beside = [*kept, (f"{check_id} as returned", description, check)]  # an id of its own: checks are looked up by id
+            lost = _gaps(goal, candidate, seen) - _gaps(goal, kept, seen) - _gaps(goal, beside, seen)
+            no_worse = _flags(goal, candidate, check_id, seen) <= _flags(goal, kept, check_id, seen) and not lost
+            if fewer and no_worse and keeps_the_order(old, check, goal) and check.steps and _read(check) >= max(_read(old), 1):
                 kept = candidate
         said_of.discard(check_id)  # the first answer for a check is the answer
     if any(not note.check_id for note in asked):
-        for check_id, description, check in answered:
-            if check_id in known or any(name == check_id for name, _d, _c in kept):
-                continue
-            candidate = [*kept, (check_id, description, check)]
-            closes = _gaps(goal, candidate, seen) < _gaps(goal, kept, seen) and _cannot_pass(goal, candidate) <= _cannot_pass(goal, kept)
-            if closes and not _flags(goal, candidate, check_id, seen):
-                kept = candidate
+        # First for the gaps that were asked about, then for those the checks kept so far reveal ("Edit"). A gap lets in
+        # one check and is then off the list, also when a later check opens it again: an answer cannot grow the draft without end.
+        asked_about = _gaps(goal, drafts, seen)
+        for first in (True, False):
+            wanted = asked_about if first else _gaps(goal, kept, seen) - asked_about
+            for check_id, description, check in answered:
+                if check_id in known or any(name == check_id for name, _d, _c in kept):
+                    continue
+                candidate = [*kept, (check_id, description, check)]
+                closes = (_gaps(goal, kept, seen) - _gaps(goal, candidate, seen)) & wanted
+                if closes and _cannot_pass(goal, candidate) <= _cannot_pass(goal, kept) and not _flags(goal, candidate, check_id, seen):
+                    kept, wanted = candidate, wanted - closes
     return kept
 
 

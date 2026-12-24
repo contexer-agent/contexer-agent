@@ -238,6 +238,7 @@ def test_a_service_that_does_not_get_ready_is_named_and_the_app_is_never_started
     assert info.value.service == "greeter"
     assert "greeter" in str(info.value) and "[[app.services]]" in str(info.value) and "2s" in str(info.value)
     assert "warming up" in info.value.log_tail
+    assert not info.value.quick  # a wait that ran out: a run does not wait for it a second time (#341)
     assert time.monotonic() - began < 30
     assert not (project / "app.pid").exists()
 
@@ -246,7 +247,7 @@ def test_a_service_that_exits_is_named_with_its_log(tmp_path: Path) -> None:
     project, _ = _project(tmp_path / "app", service="print('no such module: wrangler', flush=True)\nraise SystemExit(3)\n")
     with pytest.raises(ServiceStartError) as info, open_app(project):
         pass
-    assert "greeter" in str(info.value) and "exited with code 3" in str(info.value)
+    assert "greeter" in str(info.value) and "exited with code 3" in str(info.value) and info.value.quick
     assert "no such module: wrangler" in info.value.log_tail
     assert not (project / "app.pid").exists()
 
@@ -259,8 +260,9 @@ def test_a_port_that_is_already_taken_is_not_taken_for_the_service(tmp_path: Pat
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as other:
         other.bind(("127.0.0.1", port))
         other.listen(64)  # every look at the port is a connection nobody accepts
-        with pytest.raises(ServiceStartError, match="already in use"), open_app(project):
+        with pytest.raises(ServiceStartError, match="already in use") as info, open_app(project):
             pass
+    assert info.value.quick
     assert not (project / "worker" / "service.pid").exists()
 
 

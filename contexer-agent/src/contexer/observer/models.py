@@ -3,14 +3,19 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, Field
+
+from contexer.observer.network import without_tokens
 
 
 class BrowserObservation(BaseModel):
     """Structured capture of a webpage's runtime state via Playwright."""
 
-    url: str
+    url: str  # the address that was asked for
+    # Where the browser was when the page was read, as `page_address` gives it: an app may send it on (#342).
+    landed_url: str = ""
     page_title: str = ""
     visible_text: str = ""
     html: str = ""
@@ -34,6 +39,8 @@ class BrowserObservation(BaseModel):
         texts = ("url", "page_title", "visible_text", "html", "ui_snapshot")
         lists = ("console_errors", "console_warnings", "page_errors", "network_errors", "interactive_elements", "headings")
         update: dict[str, object] = {name: mask(getattr(self, name)) for name in texts}
+        landed = urlsplit(mask(self.landed_url))
+        update["landed_url"] = landed._replace(path=without_tokens(landed.path)).geturl()
         update.update({name: [mask(item) for item in getattr(self, name)] for name in lists})
         update["error"] = mask(self.error) if self.error else self.error
         return self.model_copy(update=update)

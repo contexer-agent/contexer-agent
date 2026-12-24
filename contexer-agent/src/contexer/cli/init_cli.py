@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import typer
 from rich.console import Console
 
 from contexer import __version__
-from contexer.appserver.detect import StartPlanError, plan_start
+from contexer.appserver.detect import StartPlanError, node_install, plan_start, start_port_hint
 from contexer.cli import term
 from contexer.cli.term import escape
-from contexer.config.project import CONFIG_FILE, AppSettings
+from contexer.config.ci_secrets import ci_secret_names
+from contexer.config.project import CONFIG_FILE, AppSettings, ProjectConfigError, load_project_config
+from contexer.contract.history import git_root
 from contexer.contract.store import ensure_contexer_dir
 from contexer.workflow.inspector import RepositoryInspector
 
@@ -43,20 +46,43 @@ jobs:
   gate:
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    steps:
+{env}    steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-{node_setup}      - uses: contexer-agent/contexer-agent@__REF__
+{setup}      - uses: contexer-agent/contexer-agent@__REF__
         with:
           working-directory: {working_directory}
 """.replace("__REF__", ACTION_REF)
 
+# Node only, and no install step: Contexer installs the dependencies itself, with the package manager the
+# lockfile names. `npm ci` needs a package-lock.json, and a pnpm or Python project may have none.
 NODE_SETUP = """\
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: "22"
-      - run: npm ci
-        working-directory: {working_directory}
 """
+
+# How a package manager the runner may not have gets on its PATH. npm comes with Node.
+_MANAGER_SETUP = {"pnpm": "corepack enable", "yarn": "corepack enable", "bun": "npm install --global bun"}
+
+PYTHON_SETUP = """\
+      # Contexer does not install this project's Python dependencies. Install them here, on the Python
+      # the gate uses, for example:
+      # - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      #   with:
+      #     python-version: "3.12"
+      # - run: {install}
+      #   working-directory: {working_directory}
+"""
+# What says a project is Python, and the install its comment shows for it. The first one there wins.
+_PYTHON_INSTALLS = {
+    "requirements.txt": "pip install -r requirements.txt",
+    "Pipfile": "pip install pipenv && pipenv install --system",
+    "pyproject.toml": "pip install .",
+    "setup.py": "pip install .",
+    "manage.py": "pip install -r requirements.txt",
+}
+# Names YAML can read as a value of their own (`NO: ...`): written in quotes.
+_YAML_WORDS = frozenset({"y", "n", "yes", "no", "on", "off", "true", "false", "null"})
 
 
 ISSUES_WORKFLOW = """\
@@ -148,11 +174,56 @@ jobs:
 """.replace("__REF__", ACTION_REF)
 
 
+def gate_workflow(project: Path, app: AppSettings, working_directory: str, secrets: list[str]) -> str:
+    """The gate's workflow for ``project``: what its files need set up, and its sign-in names from repository secrets.
+
+    ``secrets`` are names ``ci_secret_names`` let through; ``working_directory`` is already a YAML value.
+    """
+    setup = ""
+    node = node_install(project)
+    if node is not None:
+        manager, install, _ = node
+        setup += NODE_SETUP
+        if manager in _MANAGER_SETUP:
+            setup += f"      - run: {_MANAGER_SETUP[manager]}\n"
+        if not app.install:  # Contexer was told not to, so the job does
+            setup += f"      - run: {install}\n        working-directory: {working_directory}\n"
+    if python := _python_install(project):
+        setup += PYTHON_SETUP.format(working_directory=working_directory, install=python)
+    env = ""
+    if secrets:
+        lines = [f"      {json.dumps(n) if n.lower() in _YAML_WORDS else n}: ${{{{ secrets.{n} }}}}\n" for n in secrets]
+        env = "    env: # what the [auth] sign-in types; GitHub gives no secret to a pull request from a fork\n" + "".join(lines)
+    return WORKFLOW.format(env=env, setup=setup, working_directory=working_directory)
+
+
+def _python_install(project: Path) -> str | None:
+    """An example of the install a Python project needs; None when the project is not one."""
+    return next((install for name, install in _PYTHON_INSTALLS.items() if (project / name).is_file()), None)
+
+
+def _yaml_folder(folder: str) -> str:
+    """A folder of the repository as a YAML value. One that holds a GitHub expression would be evaluated: refused."""
+    if "${{" in folder:
+        raise typer.BadParameter("the project's folder has '${{' in its name, which GitHub Actions would evaluate; rename it")
+    return folder if folder == "." else json.dumps(folder, ensure_ascii=False)
+
+
+def _workflow_root(project: Path, given: Path | None) -> Path:
+    """Where ``.github/`` belongs: ``--repo-root``, else the top of the git repository, the one place GitHub reads."""
+    if given is not None:
+        return given.resolve()
+    here = Path.cwd().resolve()
+    return git_root(project) or (here if project.is_relative_to(here) else project)
+
+
 def init(
     project_dir: Path = typer.Option(Path("."), "--dir", "-d", help="Project directory.", file_okay=False),
     ci: bool = typer.Option(False, "--ci", help="Also write a GitHub Actions workflow for the gate."),
     issues: bool = typer.Option(False, "--issues", help="Also write a workflow that builds labelled issues into pull requests."),
-    repo_root: Path = typer.Option(Path("."), "--repo-root", help="Repository root, for the workflow file."),
+    repo_root: Path | None = typer.Option(
+        None, "--repo-root", help="Repository root, for the workflow file (default: the top of the git repository)."
+    ),
     agent: str | None = typer.Option(
         None, "--agent", help="Also set up a coding agent you work in (MCP server, stop hook, a deny rule for .contexer/, instructions): claude-code, codex or opencode."
     ),
@@ -165,38 +236,67 @@ def init(
         raise typer.BadParameter(f"'{agent}' is not an agent Contexer knows. Choose one of: {', '.join(AGENTS)}.", param_hint="--agent")
     console = Console()
     project = project_dir.resolve()
+    try:
+        config = load_project_config(project)
+    except ProjectConfigError as exc:
+        term.error(console, "Nothing was set up", str(exc), f"correct {CONFIG_FILE}, then run this again.", 3)
+        raise typer.Exit(code=3) from None
     context = RepositoryInspector().inspect(project)
     ensure_contexer_dir(project)
     term.header(console, "init", project.name)
     console.print(f"{term.mark('pass')} Prepared {escape(term.path(project / '.contexer'))} [dim](commit its contracts/ folder)[/]")
 
     startable = True
-    if context.is_static_site:
+    if config.app.start:
+        # As it is written, {port} and all: the port is chosen at each start.
+        console.print(f"{term.mark('pass')} {CONFIG_FILE} says how the app starts: [bold]{escape(config.app.start)}[/]", highlight=False)
+        if hint := start_port_hint(config.app):
+            term.note(console, "warn", escape(hint))
+    elif context.is_static_site:
         console.print(f"{term.mark('pass')} Static site: Contexer will serve the files itself")
     else:
         try:
-            plan = plan_start(project, AppSettings())
+            plan = plan_start(project, config.app)
             console.print(f"{term.mark('pass')} Detected {escape(plan.framework)}: Contexer will run [bold]{escape(plan.display)}[/]")
         except StartPlanError as exc:
             startable = False
             term.note(console, "warn", escape(str(exc)))
             _write_config_template(project, console)
 
-    root = repo_root.resolve()
+    node = node_install(project)
+    if node is not None and node[2] != project and config.app.install:
+        manager, install, top = node
+        term.note(
+            console,
+            "warn",
+            f"This app is in the {manager} workspace of {escape(term.path(top))}. When node_modules is missing, Contexer runs "
+            f"`{install}` in {escape(term.path(project))}. That installs the whole workspace and can change files above the "
+            "project folder, which Contexer does not put back",
+        )
+
     if ci or issues:
+        root = _workflow_root(project, repo_root)
         try:
-            working_directory = project.relative_to(root).as_posix() or "."
+            working_directory = _yaml_folder(project.relative_to(root).as_posix())
         except ValueError:
             raise typer.BadParameter(f"{project} is not inside the repository root {root}") from None
+        secrets, refused = ci_secret_names(config.auth)
         if ci:
-            node_setup = "" if context.is_static_site else NODE_SETUP.format(working_directory=working_directory)
-            _write_workflow(console, root / WORKFLOW_PATH, WORKFLOW.format(node_setup=node_setup, working_directory=working_directory))
+            wrote = _write_workflow(console, root / WORKFLOW_PATH, gate_workflow(project, config.app, working_directory, secrets))
+            _say_what_the_gate_needs(console, project, secrets, refused, wrote=wrote)
         if issues:
             _write_workflow(console, root / ISSUES_WORKFLOW_PATH, ISSUES_WORKFLOW.format(working_directory=working_directory))
             console.print(
                 "  [dim]Add your model key as a repository secret and allow Actions to create pull requests; "
                 "the file says how.[/]"
             )
+            if secrets:
+                term.note(
+                    console,
+                    "warn",
+                    f"The issue workflow is not given {', '.join(secrets)}: its build job runs the coding agent and the code it writes, "
+                    "which could read them. Its signed-in checks cannot pass there",
+                )
 
     if agent is not None:
         _set_up_agent(console, project, agent)
@@ -208,6 +308,25 @@ def init(
         ("Later", "contexer verify --all [dim]· replay every approved check, with no model[/]"),
     ]
     term.fields(console, rows, indent=0)
+
+
+def _say_what_the_gate_needs(console: Console, project: Path, secrets: list[str], refused: list[str], *, wrote: bool) -> None:
+    """What the workflow file cannot do by itself. Names only: no value of a sign-in is read or shown."""
+    if secrets:
+        console.print(
+            f"  Add each as a repository secret (Settings > Secrets and variables > Actions): [bold]{', '.join(secrets)}[/]", highlight=False
+        )
+        if not wrote:
+            console.print("  and pass each to the job in the workflow file: env: NAME: ${{ secrets.NAME }}", highlight=False)
+    if refused:
+        term.note(
+            console,
+            "warn",
+            f"{escape('[auth]')} uses {', '.join(refused)}, which the gate cannot be given as a repository secret; "
+            f"use a name of its own there, such as CONTEXER_TEST_PASSWORD",
+        )
+    if wrote and _python_install(project):
+        term.note(console, "warn", "The gate does not install this project's Python dependencies: add that step where the workflow file says")
 
 
 def _set_up_agent(console: Console, project: Path, agent: str) -> None:
@@ -245,13 +364,15 @@ def _set_up_agent(console: Console, project: Path, agent: str) -> None:
         term.note(console, "warn", "`contexer` is not on your PATH; the agent starts it by that name, so install it where the agent can find it")
 
 
-def _write_workflow(console: Console, path: Path, text: str) -> None:
+def _write_workflow(console: Console, path: Path, text: str) -> bool:
+    """Write the workflow; False when one is there already, which is left as it is."""
     if path.exists():
         term.note(console, "warn", f"{escape(term.path(path))} already exists; left unchanged")
-        return
+        return False
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
     console.print(f"{term.mark('pass')} Wrote {escape(term.path(path))}")
+    return True
 
 
 def _write_config_template(project: Path, console: Console) -> None:

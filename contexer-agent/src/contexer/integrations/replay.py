@@ -14,6 +14,7 @@ from typing import Literal
 
 from contexer.appserver import AppStartError, RunningApp, open_app
 from contexer.contract import Contract
+from contexer.contract.unproven import note_passed
 from contexer.evidence import RunDir, write_evidence
 from contexer.gate import GateDecision, RunResult
 from contexer.gate.models import BrowserUsed
@@ -124,6 +125,9 @@ async def replay(project: Path, contracts: list[Contract], runner: CheckRunner, 
         decision = GateDecision(outcome="error", reasons=[str(exc)])
         result = session.result(None, [], decision, require_approval=True, error=str(exc))
         result.server_log_tail = exc.log_tail
+    unrecorded = note_passed(project, result.all_passed())  # a later run holds what passed here as earlier behaviour (#319)
+    if unrecorded:
+        result.decision.caveats.append(unrecorded)
     write_evidence(result, run)
     return result
 
@@ -131,6 +135,8 @@ async def replay(project: Path, contracts: list[Contract], runner: CheckRunner, 
 async def probe(session: VerificationSession, app: RunningApp, contracts: list[Contract]) -> AccessReport:
     """The signed-out probe of what the contracts' signed-in pages read. It reports; it never decides."""
     state = await session.signed_in_state(app)
+    if session.sign_in_error is not None:
+        return AccessReport(note="The access probe did not run: the [auth] sign-in failed.")
     if session.auth is None or state is None:
         return AccessReport(
             note="The access probe needs an [auth] sign-in in contexer.toml: it compares what a signed-in account and a visitor are given."

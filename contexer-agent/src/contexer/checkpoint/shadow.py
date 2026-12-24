@@ -50,6 +50,12 @@ TOOL_LEFTOVERS = (
 )
 # Not here: .opencode/. `contexer init --agent opencode` writes .opencode/plugins/contexer.js, which is the project's to commit.
 
+# A local database, and the files SQLite keeps beside it. A `-wal` holds rows that are not in the main file yet, so
+# it is as private as the database, and an older one put back beside a newer database takes rows out of it.
+DATABASES = (".db", ".sqlite", ".sqlite3")
+_LOCAL_DATA = tuple(f"*{ending}{beside}" for ending in DATABASES for beside in ("", "-wal", "-shm", "-journal"))
+_LOG = re.compile(rf"(?:{'|'.join(map(re.escape, DATABASES))})(-wal|-shm|-journal)$", re.IGNORECASE)
+
 # Heavy or generated directories that should never be snapshotted, even in a
 # project with no .gitignore of its own.
 DEFAULT_EXCLUDES = (
@@ -70,9 +76,7 @@ DEFAULT_EXCLUDES = (
     # Files that hold secrets or local data. A project with no .gitignore still must not lose them on a revert,
     # and they must never reach a diff, a prompt or a pull request.
     *SECRET_FILES,
-    "*.db",
-    "*.sqlite",
-    "*.sqlite3",
+    *_LOCAL_DATA,
     *(f"{folder}/" for folder in TOOL_LEFTOVERS),
 )
 # Paths git ignored at some snapshot of this project. Once here, a path stays out of every later snapshot.
@@ -181,10 +185,25 @@ class ShadowRepo:
     def restore(self, commit: str) -> None:
         """Make the work tree match ``commit`` (ignored files are left alone)."""
         self._ensure()
+        wanted = self._without_lone_logs(commit)
         # Index the current state first so files created since the snapshot
         # are known to git and get removed by the reset.
         self._stage()
-        self._git("read-tree", "-u", "--reset", commit)
+        self._git("read-tree", "-u", "--reset", wanted)
+
+    def _without_lone_logs(self, commit: str) -> str:
+        """``commit``, or its tree without each log of a database that ``commit`` does not hold.
+
+        Versions up to 0.11.0 recorded such logs. An older one, put back beside the database as it is now, takes
+        out the rows written since. A database the project keeps in git goes back together with its log.
+        """
+        held = set(self._git("ls-tree", "-r", "-z", "--name-only", commit).split("\0"))
+        lone = [name for name in held if (log := _LOG.search(name)) and name[: log.start(1)] not in held]
+        if not lone:
+            return commit
+        self._git("read-tree", commit)  # the index alone; `_stage` puts the files of today into it again
+        self._git("rm", "--cached", "--force", "--quiet", "--", *(f":(literal){name}" for name in sorted(lone)))
+        return self._git("write-tree").strip()
 
     def resolve(self, ref: str) -> str | None:
         """The commit a snapshot ref (``<run>/<n>``) points to, if it exists."""
@@ -219,9 +238,10 @@ class ShadowRepo:
         except (SnapshotError, ValueError):
             return None
 
-    def diff(self, a: str, b: str, max_chars: int = 200_000) -> str:
+    def diff(self, a: str, b: str, max_chars: int | None = 200_000) -> str:
+        """The change from ``a`` to ``b``, cut by ``cut_diff``. ``None`` is all of it as git gives it, unmasked: for code to read, never to show."""
         text = self._git("diff", "--no-ext-diff", "--no-textconv", "--no-color", "--stat", "--patch", a, b)
-        return cut_diff(text, max_chars)
+        return text if max_chars is None else cut_diff(text, max_chars)
 
     def run_refs(self, run: str) -> list[str]:
         """The snapshots one run owns, as ``<run>/<name>``. A run is named exactly: never a pattern, never a path."""
@@ -362,8 +382,8 @@ class ShadowRepo:
         """Give a snapshot repository that an earlier version made the list of today (``DEFAULT_EXCLUDES``).
 
         The list is written when the repository is made, and the project a leak was found in already had one.
-        What an earlier run recorded in a folder that is now left out is forgotten, not deleted: the files
-        stay on disk, and no later diff or revert sees them.
+        What an earlier run recorded in a folder that is now left out, or beside a database, is forgotten, not
+        deleted: the files stay on disk, and no later diff or revert sees them.
         """
         exclude = self.git_dir / "info" / "exclude"
         try:
@@ -374,7 +394,7 @@ class ShadowRepo:
             return
         exclude.parent.mkdir(parents=True, exist_ok=True)
         exclude.write_text("\n".join([*DEFAULT_EXCLUDES, *sorted(known)]) + "\n", encoding="utf-8")
-        inside = [f":(glob)**/{folder}/**" for folder in TOOL_LEFTOVERS]
+        inside = [*(f":(glob)**/{folder}/**" for folder in TOOL_LEFTOVERS), *(f":(glob)**/{name}" for name in _LOCAL_DATA)]
         self._git("rm", "--cached", "-r", "--force", "--quiet", "--ignore-unmatch", "--", *inside)
 
     def _seal(self) -> None:

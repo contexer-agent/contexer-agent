@@ -7,7 +7,8 @@ and OpenCode. It turns a goal (or a GitHub issue) into checks you approve, has
 your agent build it, runs every check in a real browser, repairs failures in
 a bounded loop, reads the diff, and hands you a pull request with the
 evidence. Every check you approve then replays on later changes, with no
-model involved.
+model involved. Codex is tested against its protocol with a stand-in program
+and has not been run against a real account yet.
 
 It also tests what an agent already built: `contexer test "what the app
 should do"` uses your running app like a person, reports only what a replay
@@ -50,7 +51,8 @@ endpoint.
 3. Your coding agent builds the change. Its own report never counts.
 4. Contexer runs every check in Chromium, sends failures back with expected
    vs actual, rolls back attempts that made things worse, and stops at a
-   fixed number of rounds or a budget. A passing change is read once for
+   fixed number of rounds, or at a budget in dollars with Claude Code (OpenCode
+   and Codex report no cost). A passing change is read once for
    what a check cannot see: a secret, a deleted test, a removed confirmation.
 5. With `--pr`, it ends in a pull request whose description lists every check
    and its verdict.

@@ -29,11 +29,11 @@ from typing import Any
 
 from langgraph.types import interrupt
 
-from contexer.agents.base import AgentTurn
-from contexer.appserver import AppStartError, ServiceStartError, open_app
+from contexer.agents.base import AgentTurn, quoted_command
+from contexer.appserver import AppStartError, RunningApp, ServiceStartError, open_app
 from contexer.appserver.reset import starting_data
 from contexer.checkpoint.outside import changed as changed_outside
-from contexer.checkpoint.outside import fingerprint, outside_line
+from contexer.checkpoint.outside import fingerprint, is_database, outside_line
 from contexer.config.project import (
     CONFIG_FILE,
     AuthSettings,
@@ -46,13 +46,18 @@ from contexer.contract import Contract
 from contexer.contract.coverage import observes_nothing
 from contexer.contract.lint import approval_flags, contract_flags, flagged_lines
 from contexer.contract.models import Unobservable, cannot_observe, unchecked_line, unobservable_line
+from contexer.contract.unproven import drop_replaced, not_a_promise_line, note_approval, note_passed, now_earlier_line
 from contexer.controller.models import Attempt
 from contexer.controller.prompts import (
     failure_report,
+    go_on_prompt,
     implement_prompt,
     masked_for_agent,
+    must_keep,
+    port_held,
     repair_prompt,
     restated_prompt,
+    stopped_commands_note,
     with_brief,
 )
 from contexer.controller.shared import (
@@ -101,7 +106,7 @@ from contexer.crew.triage import DEFAULT_MAX_STEPS as DEFAULT_TRIAGE_STEPS
 from contexer.crew.triage import MOVE_LABELS, AttemptView, Situation, TriageDecision, legal_moves, triage
 from contexer.crew.untrusted import quoted_goal
 from contexer.evidence.rundir import PROMPT_FILE, RunDir, write_whole
-from contexer.gate.decision import decide
+from contexer.gate.decision import decide, renamed_controls
 from contexer.gate.grounding import Grounding, read_goal_pages
 from contexer.gate.models import ContractOutcome, GateDecision, RunResult, records_read_line
 from contexer.gate.session import SIGN_IN_TRIES, VerificationSession
@@ -127,28 +132,35 @@ from contexer.graph.facts import (
     _unjudged,
     _used,
     already_failing_line,
+    baseline_causes,
     baseline_checks,
+    check_labels,
     could_not_sign_in,
     doubted_check,
     escalation_due,
+    kept_services_line,
     kept_words,
     never_seen,
     no_baseline_line,
     no_baseline_why,
     no_check_ran,
+    only_a_database_line,
     only_not_checked,
+    port_taken,
+    port_taken_line,
     repeated_line,
     retry_after,
     same_failure_line,
     session_cost,
     sign_in_files,
+    take_up,
     with_phase,
     with_wait,
 )
 from contexer.graph.routing import settle
 from contexer.graph.state import CARRIED_SCORE, UNSCORED, LoopState
 from contexer.graph.turn_events import TurnEvents
-from contexer.intent.store import IntentSpec
+from contexer.intent.store import IntentError, IntentSpec
 from contexer.llm.chat import model_failed
 from contexer.verification.checks import DEV_SERVER_TIMEOUT_SCALE, RATE_LIMIT_WAIT, Check, CheckResult
 from contexer.verification.models import AcceptanceCriterion, CriterionResult, VerificationResult
@@ -156,12 +168,14 @@ from contexer.verification.runner import CheckRunner, ReplayProgress
 from contexer.verification.verifier import Verifier
 
 Node = Callable[[LoopState], Awaitable[dict[str, Any]]]
-_REVIEW_DIFF_CHARS = 200_000
 # A review may ask the coding agent for one more turn on work that passed, and no more.
 MAX_REVIEW_REPAIRS = 1
 # How often a run replays the checks the app stopped (a 429, signed out) once more before it ends as needs
 # human on them (#292). It waits what the app asked for first, when [checks] rate_limit_wait allows it (#293).
 NOT_CHECKED_REPLAYS = 1
+
+# How many commands that did not end (#324) a prompt names: the last ones.
+MAX_STOPPED_COMMANDS = 3
 
 
 def make_nodes(ctx: RunContext) -> dict[str, Node]:
@@ -187,9 +201,15 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             return {"terminal": "needs_human", "reason": cannot_sign_in}
         goal = state.get("goal") or (existing.goal if existing else "")
         intent_id = state.get("intent_id") or ""
-        stored = ctx.intents.load(intent_id) if intent_id and ctx.intents.exists(intent_id) else ctx.intents.find(goal)
-        spec = stored or IntentSpec(id=ctx.intents.id_for(goal), goal=goal.strip())
-        known = _saved_checks(existing) if existing is not None else ctx.intents.load_checks(spec.id)
+        try:
+            stored = ctx.intents.load(intent_id) if intent_id and ctx.intents.exists(intent_id) else ctx.intents.find(goal)
+            spec = stored or IntentSpec(id=ctx.intents.id_for(goal), goal=goal.strip())
+            old_file = ctx.intents.old_file_line(goal) if stored is None else ""
+            known = _saved_checks(existing) if existing is not None else ctx.intents.load_checks(spec.id)
+        except IntentError as exc:  # a person's file, and before a model is paid: no fault of Contexer's
+            return {"terminal": "needs_human", "reason": f"{exc}. To go on, {exc.next_step}"}
+        if old_file:
+            ctx.event("strategy", old_file)
         ctx.event("phase-quiet", "Redrafting the checks for your correction" if correction else "Drafting checks from the goal", **_crew(ctx, "intent"))
         start_data, data_names = _start_data(ctx)
         grounding = await _grounding(ctx, goal)
@@ -220,6 +240,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             # Said above the checks when they are shown for approval: a grounded draft is told from a blind one.
             "drafted_from": list(grounding.pages),
             "drafted_seen": grounding.ui_snapshot,
+            "drafted_warning": grounding.warning,
+            "drafted_held": grounding.held,
         }
         if result.status != "ok":
             ctx.event("strategy", f"The Intent agent did not finish ({result.error or result.status}); the checks are as they were.")
@@ -282,6 +304,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             ctx.contract = contract
             if not restate:
                 return {}
+            note_approval(ctx.project, contract, ctx.intents.digest(contract.goal))  # these checks stand for the corrected intent
             return {"prompt": _job_prompt(ctx, contract, state, restate), "fresh": True, "restate": ""}
 
         spec = ctx.intents.load(state["intent_id"]) if state.get("intent_id") and ctx.intents.exists(state["intent_id"]) else None
@@ -302,6 +325,9 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 "no_app": _no_app_note(ctx),
                 # The pages the Intent agent was given; [] when it saw none; None when it drafted nothing here.
                 "drafted_from": state.get("drafted_from"),
+                # A page the goal names was answered with another one, and whether --yes may approve all the same.
+                "drafted_warning": state.get("drafted_warning", ""),
+                "drafted_held": state.get("drafted_held", False),
                 "source": contract.source,
                 # True when checks that were approved before have changed since.
                 "changed": bool(state.get("approved_hash") or state.get("corrections")),
@@ -312,11 +338,18 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         if typed:
             return {"correction": typed}
         if answer.get("approve") is not True:
-            return {"terminal": "needs_human", "reason": "The checks were not approved, so nothing was built against them."}
+            why = str(answer.get("why") or "") or "The checks were not approved, so nothing was built against them."
+            return {"terminal": "needs_human", "reason": why}
 
         approved = ctx.store.approve(contract.id, by=str(answer.get("by") or "") or None)
         ctx.contract = approved
         ctx.event("approved", f"Approved {approved.id}")
+        for line in drop_replaced(ctx.store, approved):  # before the guard is taken again below
+            ctx.event("strategy", line)
+        # One that was replaced is no promise any more, also not the part of it the baseline found working.
+        replaced = {cid for cid in state.get("unproven_ids") or [] if not ctx.store.exists(cid)}
+        ctx.others = [c for c in ctx.others if c.id not in replaced]
+        ctx.unbuilt = [c for c in ctx.unbuilt if c.id not in replaced]
         updates: dict[str, Any] = {"approved_hash": approved.content_hash(), "guard": ctx.recapture_guard(), "restate": ""}
         updates["prompt"] = _job_prompt(ctx, approved, state, restate)
         if state.get("n", 0) == 0:
@@ -390,17 +423,22 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         return updates
 
     async def earlier_checks(state: LoopState) -> dict[str, Any]:
-        if state.get("baseline") is not None or not ctx.others:
+        if state.get("baseline") is not None or not (ctx.others or ctx.unbuilt):
             return {}  # taken once in a run; with no earlier contract there is nothing to replay
         cannot_start = await _before_spending_problem(ctx)
         if cannot_start:
             return {"terminal": "needs_human", "reason": cannot_start}
+        # The contracts that never passed are replayed with the earlier ones: what passes is guarded too (#319). One
+        # that starts from data this project does not define would keep every check from being replayed.
+        needs = VerificationSession(ctx.project, ctx.run, config=ctx.config())
+        cannot = {c.id: why for c in ctx.unbuilt if (why := needs.undefined_data([c])) is not None}
+        contracts = [*ctx.others, *(c for c in ctx.unbuilt if c.id not in cannot)]
         # What passed on these very files in an earlier run is not replayed (#261, graph/baseline_reuse.py).
-        key = baseline_key(ctx.project, ctx.others, _config_as_kept(ctx))
+        key = baseline_key(ctx.project, contracts, _config_as_kept(ctx))
         earlier = find_reusable(ctx.project, key[0], ctx.run.run_id) if key is not None else None
-        ours = {f"{c.id}/{criterion.id}" for c in ctx.others for criterion in c.criteria}
+        ours = {f"{c.id}/{criterion.id}" for c in contracts for criterion in c.criteria}
         reused = sorted(ours & set(earlier.passed)) if earlier is not None else []
-        to_replay = _without(ctx.others, set(reused)) if reused else ctx.others
+        to_replay = _without(contracts, set(reused)) if reused else contracts
         if earlier is not None and reused:
             one = len(reused) == 1
             ctx.event(
@@ -422,6 +460,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         passed: list[str] = []
         failing: list[str] = []
         warning = ""
+        noted = {label for c in ctx.unbuilt for label in check_labels(c)}  # no earlier checks until they pass here
+        causes = " ".join(cannot.values())
         why = ""  # why the replay did not run, in the words of what failed (#304)
         ran = not count  # every earlier check was seen to pass on these files: there is nothing to replay
         not_started = _start_app(ctx, []) if count else None
@@ -434,7 +474,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 # The same steps signed in a moment ago, before anything was spent: this sign-in is tried as
                 # often as a replay's after a turn, and a dev server is given the time its checks get (#304).
                 session.sign_in_tries = SIGN_IN_TRIES
-                session.sign_in_scale = DEV_SERVER_TIMEOUT_SCALE if ctx.app.kind == "dev" else 1.0
+                session.sign_in_scale = _sign_in_scale(ctx.app)
             result = await session.verify(ctx.app, to_replay, judged_policy=ctx.settings.judged_policy, on_check=_replay_watcher(ctx))
             write_whole(path / "run-result.json", result.model_dump_json())  # what the baseline is read from, kept
             ran = bool(result.contracts)  # none when the page did not load or the sign-in failed
@@ -447,11 +487,13 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             if not ran:
                 why = " ".join(result.decision.reasons[:2]) or "no check could be replayed"
             passed, failing = baseline_checks(result)
-            warning = already_failing_line(result)  # which checks, and why: the reason is not left in the file
+            warning = already_failing_line(result, noted)  # which checks, and why: the reason is not left in the file
+            causes = " ".join(said for said in (baseline_causes(result, noted & set(failing)), causes) if said)
+            failing = [label for label in failing if label not in noted]
         elif count:
             why = (not_started or "the app is not running").splitlines()[0]
         if not ran:
-            ctx.event("strategy", no_baseline_line(why))
+            ctx.event("strategy", no_baseline_line(why, [c for c in ctx.unbuilt if c.id not in cannot]))
         elif failing:
             ctx.event("strategy", warning, stale=len(failing))
         found: dict[str, Any] = {"ran": ran, "passed": passed, "failing": failing}
@@ -462,7 +504,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             found.update(passed=sorted({*reused, *passed}), reused=len(reused), reused_from=earlier.run)
         if ran and key is not None:
             keep_for_reuse(ctx.run.path / BASELINE_DIR, key[0], key[1], found["passed"])
-        return {"baseline": found, "elapsed": ctx.elapsed()}
+        return {"baseline": found, "elapsed": ctx.elapsed(), **_never_passed(ctx, state, found, set(cannot), causes)}
 
     # -- coder_turn: the coding agent edits files --------------------------------------------
 
@@ -485,6 +527,13 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             cannot_start = await _before_spending_problem(ctx)
             if cannot_start:
                 return {"terminal": "needs_human", "reason": cannot_start}
+        elif ctx.app is not None and port_held(ctx.app.problem):
+            # The last restart (for a replay, or after files were put back) found a port taken. What the next turn
+            # changes could not be checked, so the app is tried once more before that turn is paid for.
+            error = _start_app(ctx, []) or ""
+            if port_held(error):
+                why = f"what it changes could not be checked, because the app does not start: {error.splitlines()[0]}"
+                return {"terminal": "needs_human", "reason": f"Stopped after attempt {state.get('n', 0)}, with no further coding turn: {why}"}
         cost = state.get("cost_usd", 0.0)
         remaining = None
         if ctx.settings.budget_usd is not None:
@@ -508,7 +557,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         ctx.event("phase", f"Attempt {n}: {doing}{' (fresh session)' if fresh and n > 1 else ''} with {coder.describe()}")
         # Every prompt to the coding agent passes here: the first instruction, a repair, a restated job. What is
         # sent is masked, and the same text is kept as evidence in the run folder (never in a snapshot or a hand-off).
-        sent = masked_for_agent(state["prompt"], ctx.secrets())
+        stopped_in = state.get("stopped_commands") or []
+        sent = masked_for_agent("\n\n".join([state["prompt"], *([stopped_commands_note(stopped_in)] if stopped_in else [])]), ctx.secrets())
         prompt_file = ctx.attempt_dir(n).path / PROMPT_FILE
         write_whole(prompt_file, sent)
         # What the agent does, says and uses while it works is passed on as events, and so is its silence. Its
@@ -530,6 +580,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 budget_usd=remaining,
                 on_progress=told.watcher,
                 silence_timeout=ctx.settings.silence_timeout,
+                call_timeout=ctx.settings.call_timeout,
             )
 
         turn: AgentTurn | None = None
@@ -554,12 +605,17 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         # adapter reported, so it is there for every agent and for a call that was refused.
         # What the agent said and why it stopped are masked here, once: they go on to run.json, the report, the
         # terminal and the pull request. The adapter cut them, and knows no secret.
-        mask = Masker(ctx.secrets()).cut_text
+        masker = Masker(ctx.secrets())
+        mask = masker.cut_text
+        # The command a turn was stopped in (#324) is a model's text: masked whole, then cut, and only then quoted.
+        command = quoted_command(turn.stopped_command, masker.text)
+        error, early = mask(turn.error or ""), mask(turn.stopped_early or "")
         turn = turn.model_copy(
             update={
                 "summary": mask(turn.summary),
-                "error": mask(turn.error) if turn.error else turn.error,
-                "stopped_early": mask(turn.stopped_early) if turn.stopped_early else turn.stopped_early,
+                "error": (f'{error} The command: "{command}".' if command else error) or None,
+                "stopped_early": f'{early} ("{command}")' if command else early,
+                "stopped_command": command,
                 "permission_denials": [mask(said) for said in turn.permission_denials],
                 "first_call": turn.first_call or told.calls.first,
                 "last_call": turn.last_call or told.calls.last,
@@ -573,6 +629,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         cost += lost + (turn.cost_usd or 0.0)
         ctx.spent(cost)  # so the agents that run next see it
         kept: dict[str, Any] = {"session_totals": {**(state.get("session_totals") or {}), **totals.saved()}} if totals is not None else {}
+        if command:
+            kept["stopped_commands"] = [*(c for c in stopped_in if c != command), command][-MAX_STOPPED_COMMANDS:]
         if ctx.signed_in_before:
             kept["signed_in_before"] = True  # asked before the first turn, in this process (`_sign_in_problem`)
         return {
@@ -594,6 +652,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         tampered = ctx.guard.restore_if_changed()
         snapshot = ctx.shadow.snapshot(f"{ctx.run.run_id}/{n}", f"attempt {n}")
         changed = ctx.shadow.changed_paths(state["current"], snapshot)
+        if changed:
+            _files_changed(ctx)
         # The pass a review set aside to ask for this turn, when the turn did not end as a turn should (#281).
         accepted = state.get("review_passed")
         unfinished_repair = accepted is not None and (not turn.ok or bool(turn.stopped_early))
@@ -641,14 +701,16 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 f"The coding agent was stopped {stopped} before it said it was done. "
                 "The checks are replayed on the files as it left them.",
             )
+        attempt.outside_changes = await _outside_changes(ctx, before_turn.pop(n, None), changed)
         updates: dict[str, Any] = {
             "snapshots": {**state.get("snapshots", {}), str(n): snapshot},
             "current": snapshot,
             "changed": changed,
             "reverted_from": None,
             "elapsed": ctx.elapsed(),
-            **await _outside_changes(ctx, state, before_turn.pop(n, None), changed),
         }
+        if attempt.outside_changes:
+            updates["outside_changes"] = sorted({*state.get("outside_changes", []), *attempt.outside_changes})
         if tampered:
             attempt.note = f"Agent modified what defines done (contracts, intent or contexer.toml): {', '.join(tampered)} (restored)."
             updates.update(terminal="tampered", reason=attempt.note)
@@ -659,7 +721,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             # had rewritten the lock file, and was the attempt kept). The files go back to the attempt that passed.
             assert accepted is not None
             passed = state["snapshots"][str(accepted)]
-            ctx.shadow.restore(passed)
+            _go_back(ctx, passed)
             attempt.reverted_to = accepted
             why = (
                 f"it was stopped at its time limit ({ctx.settings.turn_timeout:g} s)" if turn.status == "timeout"
@@ -697,6 +759,17 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 terminal="succeeded",
                 reason=f"Every check proven in the browser (attempt {accepted}).",
             )
+        elif not turn.ok and not changed and turn.stopped_command and n <= ctx.settings.max_repair_rounds:
+            # Stopped in a command that did not end, not for a model that is gone: the agent can do the work without
+            # that command. One repair round is used, as any repair uses one, and the rounds still end the run.
+            attempt.note = turn.error or turn.status
+            session = turn.session_id or state.get("session_id")
+            ctx.event(
+                "strategy",
+                f"Attempt {n} was stopped in a command before it changed a file. A repair round is used to go on"
+                f"{' in the same session' if session else ''}, without that command.",
+            )
+            updates.update(go_on_after=n, fresh=not session, prompt=go_on_prompt(state["prompt"]))
         elif not turn.ok and not changed:
             attempt.note = turn.error or turn.status
             updates.update(
@@ -733,6 +806,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             # The same steps signed in before the first turn: a sign-in that fails now is tried again first (#286).
             signed_in_before = bool(state.get("signed_in_before"))
             session.sign_in_tries = SIGN_IN_TRIES if signed_in_before else 1
+            session.sign_in_scale = _sign_in_scale(ctx.app)
             result = await session.verify(
                 ctx.app, _without(contracts, set(carried)), judged_policy=ctx.settings.judged_policy, on_check=_replay_watcher(ctx)
             )
@@ -757,13 +831,19 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 _flaky_on_the_same_files(ctx, state, result)
         else:
             session = VerificationSession(ctx.project, folder, config=ctx.config())
-            decision = GateDecision(outcome="error", reasons=[f"App did not start: {error}"])
+            taken = port_taken_line(error or "", _contract(ctx).id)
+            decision = (
+                GateDecision(outcome="needs_action", reasons=[taken])  # nothing is known of the change: `score` ends the run
+                if taken
+                else GateDecision(outcome="error", reasons=[f"App did not start: {error}"])
+            )
             result = session.result(ctx.app, [], decision, error=error)
             if not result.server_log_tail and error:
                 result.server_log_tail = error
         ctx.save_result(n, result)
         attempts = _attempts(state)
         attempts[-1].result_dir = str(folder.path)
+        attempts[-1].kept_services = ctx.app.kept_services if ctx.app is not None else []
         return {"attempts": _dump(attempts)}
 
     # -- score: is it done, is it the best so far, is it worse ---------------------------------
@@ -789,6 +869,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         )
         attempt.score = score(result, contract.id)
         attempt.could_not_sign_in = bool(result.sign_in_failed)
+        if ctx.app is not None:
+            attempt.kept_services = ctx.app.kept_services  # again: a replay the Diagnoser asked for restarted them
         sigs = signatures(result)
         attempt.signatures = sorted(sigs)
         ctx.event(
@@ -824,7 +906,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         if accepted is not None and str(accepted) in snapshots:
             # This attempt was the repair a review asked for, on work that had already passed. It broke a
             # check, so it is undone: a review can ask for more, it cannot take a pass away.
-            ctx.shadow.restore(snapshots[str(accepted)])
+            _go_back(ctx, snapshots[str(accepted)])
             attempt.reverted_to = accepted
             attempt.note = f"The repair the review asked for broke a check; went back to attempt {accepted}, which passed."
             ctx.event("revert", attempt.note)
@@ -859,7 +941,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             best, best_score = n, attempt.score
             stalled = 0 if order == "better" else stalled  # kept for being later is not progress
         elif best is not None and best != n and order == "worse":
-            ctx.shadow.restore(snapshots[str(best)])
+            _go_back(ctx, snapshots[str(best)])
             attempt.reverted_to = best
             reverted_from = best
             attempt.note = f"Worse than attempt {best}; reverted to it."
@@ -888,6 +970,10 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             # Contexer's own sign-in failed on a change that did not touch it: nothing for a coding agent to fix (#286).
             ctx.event("strategy", no_sign_in)
             updates.update(terminal="needs_human", reason=no_sign_in)
+        elif taken := port_taken(result):
+            # A port the app or a service needs is taken, by a program no coding turn may stop.
+            ctx.event("strategy", taken)
+            updates.update(terminal="needs_human", reason=taken)
         elif usable and (doubt := only_doubted((ctx.result(best) if reverted_from is not None else None) or result)):
             # Every failure left is one a comparison of the checks' steps doubts: no coding turn is spent on a
             # check no correct page can pass, and no lead about it is asked for (#250, #312). Code, not a model.
@@ -943,11 +1029,13 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         contract = _contract(ctx)
         ctx.event("phase-quiet", "Reading the change before it is handed over", **_crew(ctx, "reviewer"))
         found = await review(
-            ctx.shadow.diff(snapshots["0"], passed, max_chars=_REVIEW_DIFF_CHARS),
+            # All of it: the scans look for a secret in it. ``review`` masks and cuts what a model reads.
+            ctx.shadow.diff(snapshots["0"], passed, max_chars=None),
             ctx.project,
             ctx.model_for("reviewer"),
             intent=quoted_goal(contract.goal, contract.origin),
             checks=[c.description for c in contract.criteria],
+            uncovered=[*contract.unchecked_lines(), *contract.unobservable_lines()],
             behaviours=ctx.behaviours(state),  # what a note may quote as the goal's, beside the goal and the checks (#314)
             sources=ctx.sources(state) if ctx.model_for("reviewer") is not None else (),
             # Where the work was said to be: the files named here are the ones the change was expected to touch.
@@ -966,15 +1054,14 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         if found.prover is not None and (spent := found.prover.describe()):
             ctx.event("strategy", spent)  # what was spent on proving the notes, and whether anything was handed in
         # A project command may write files (a formatter, a snapshot test). What passed is the snapshot.
-        if ctx.shadow.changed_paths(passed, ctx.shadow.snapshot()):
-            ctx.shadow.restore(passed)
+        _back_to(ctx, passed)
         # The repair this review follows was asked for on a test a model wrote. The same test is run again:
         # kept in the project when it passes now, dropped when it does not (crew/reviewer.py: settle_proofs).
         earlier = [ReviewNote.model_validate(note) for note in state.get("review_proofs", [])]
         if earlier:
             updates["review_proofs"] = []
             settled, kept = settle_proofs(earlier, ctx.project, min(ctx.settings.command_timeout, PROOF_TIMEOUT))
-            ctx.shadow.restore(passed)  # what a test run wrote, and every test that is not kept
+            _back_to(ctx, passed)  # what a test run wrote, and every test that is not kept
             for note in settled:
                 if note.proof is not None and note.proof.status == "kept":
                     write_proof(ctx.project, note.proof)
@@ -982,7 +1069,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 # The review's lint and typecheck ran before the kept tests were there: they read them now,
                 # and a test they fail on is not handed over (crew/reviewer.py: check_kept_tests).
                 settled, _checked = check_kept_tests(settled, ctx.project, found.commands, ctx.settings.command_timeout, ctx.command_event)
-                ctx.shadow.restore(passed)  # what a command wrote (a formatter), and every test that is not kept
+                _back_to(ctx, passed)  # what a command wrote (a formatter), and every test that is not kept
                 kept = [note.proof.file for note in settled if note.proof is not None and note.proof.status == "kept"]
                 for note in settled:
                     if note.proof is not None and note.proof.status == "kept":
@@ -1126,7 +1213,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             best = state.get("best")
             snapshots = state.get("snapshots", {})
             if best is not None and str(best) in snapshots:  # legal_moves guarantees it; a missing snapshot must not crash a run
-                ctx.shadow.restore(snapshots[str(best)])
+                _go_back(ctx, snapshots[str(best)])
                 attempts = _attempts(state)
                 attempts[-1].reverted_to = best
                 attempts[-1].note = f"No better than attempt {best}; Triage went back to it."
@@ -1153,6 +1240,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 "failing": sorted({sig_label(s) for s in signatures(result)}) if result is not None else [],
             }
         )
+        _files_changed(ctx)  # the run waited for a person, who may have set a key in .env, or changed any file
         answer = answer if isinstance(answer, dict) else {}
         asked = state.get("asked", 0) + 1
         typed = str(answer.get("correction") or "").strip()
@@ -1276,29 +1364,27 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             one = len(gate.flaky) == 1
             reason = (
                 f"Every check passed, but {', '.join(gate.flaky)} passed only on a second replay (flaky), and "
-                f'[gate] flaky = "fail" in contexer.toml does not count {"that" if one else "those"} as passed.'
-            )
+                f'[gate] flaky = "fail" in contexer.toml does not count {"that" if one else "those"} as passed. '
+                + only_a_database_line(next((a for a in attempts if a.n == proven), None))
+            ).strip()
         last_replay = 0.0  # the seconds of the one replay this node makes itself
 
         # Leave the project in the best state that was reached, and never worse than it was found.
-        put_back = terminal != "tampered" and terminal != "succeeded" and best is not None and (
-            best != final_n or state.get("current") != snapshots[str(best)]
-        )
         if terminal == "tampered":
-            ctx.shadow.restore(snapshots[str(best if best is not None else 0)])
+            _go_back(ctx, snapshots[str(best if best is not None else 0)])
         elif terminal != "succeeded" and best is not None and (best != final_n or state.get("current") != snapshots[str(best)]):
-            ctx.shadow.restore(snapshots[str(best)])
+            _go_back(ctx, snapshots[str(best)])
             if best != final_n:
                 ctx.event("revert", f"Restored attempt {best}, the best one reached.")
                 _restart_if_dependencies_changed(ctx, snapshots[str(final_n)], snapshots[str(best)])
         elif terminal != "succeeded" and best is None and final_n > 0:
-            ctx.shadow.restore(baseline)
+            _go_back(ctx, baseline)
             ctx.event("revert", "No attempt produced a working app; restored the project as it was.")
         waited_before = ctx.runner.limits.waited
         if terminal != "tampered" and best is not None:
             # On the files that are handed over: did the change happen to fix what was failing before it (COST-10)?
             replay_began = time.monotonic()
-            await _replay_stale_once(ctx, state, best, files_put_back=put_back)
+            await _replay_stale_once(ctx, state, best)
             last_replay = time.monotonic() - replay_began
 
         # A run with an earlier check that was failing before it never reads as fully clean, whatever it ends as.
@@ -1317,8 +1403,11 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             terminal, reason = "needs_human", f"{reason} {refuted}".strip()
         # "Every check proven" is about the checks. What the goal states and no check expects is said next to it.
         left_out = [u.sentence for u in ctx.contract.still_unchecked()] if ctx.contract is not None else []
+        # So is what the goal claims and no check can show ("private"), by name: it is worked out, not drafted (#327).
+        claims = ctx.contract.unshown_claims() if ctx.contract is not None else []
+        left_out += [claim.part for claim in claims]
         if left_out and terminal == "succeeded":
-            reason = f"{reason} {unchecked_line(len(left_out))}".strip()
+            reason = " ".join([reason, unchecked_line(len(left_out)), *(f"Not checked: {claim.line()}." for claim in claims)]).strip()
         # The same for the parts of the goal that were never checks, because nothing in the app shows them.
         not_shown = ctx.contract.unobservable_lines() if ctx.contract is not None else []
         if not_shown and terminal == "succeeded":
@@ -1331,10 +1420,18 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             caveats.append(outside)
         elif outside:
             reason = f"{reason} {outside}".strip()
+        # A service that outlived its command ran as it was: a pass, or a failure, may be about its old code.
+        kept = kept_services_line(attempts, best) if terminal != "tampered" else ""
+        if kept and terminal == "succeeded":
+            caveats.append(kept)
+        elif kept:
+            reason = f"{reason} {kept}".strip()
         # What code and the coding agent doubted, beside the result and on a success too (#250, #312). Lines to
         # read: the verdict above was made without them, and stays.
         doubted = state.get("doubted") or {}
         doubts = [rule_doubt_line(doubted, succeeded=terminal == "succeeded", reason=reason), *agent_doubt_lines(attempts)]
+        # And a control the goal names that a person sees under other words, on the files that are handed over (#323).
+        doubts += renamed_controls(left.contracts) if left is not None else []
         doubts = [line for line in doubts if line] if terminal != "tampered" else []
         if terminal == "succeeded":
             caveats += doubts
@@ -1472,21 +1569,22 @@ def _baseline_worked(updates: dict[str, Any]) -> bool:
 # -- helpers ----------------------------------------------------------------------------------------------
 
 
-async def _outside_changes(ctx: RunContext, state: LoopState, before: dict[str, str] | None, changed: list[str]) -> dict[str, Any]:
-    """The state's ``outside_changes`` with what the coding turn changed that no snapshot holds (#227).
+async def _outside_changes(ctx: RunContext, before: dict[str, str] | None, changed: list[str]) -> list[str]:
+    """What the coding turn changed that no snapshot holds (#227).
 
     A turn that changed a dependency file is expected to reinstall, and a clean install does the same: its
     changes in ``node_modules`` are not counted. Env files and databases always are.
     """
     if before is None:
-        return {}
+        return []
     moved = changed_outside(before, await asyncio.to_thread(fingerprint, ctx.project))
+    if moved:
+        _files_changed(ctx)  # this turn's, not the run's list: an app reads its .env and its packages when it starts
     if DEPENDENCY_FILES & {Path(p).name for p in changed}:
         moved = [path for path in moved if "node_modules/" not in path]
-    if not moved:
-        return {}
-    ctx.event("strategy", f"Changed in this turn and held by no snapshot, diff or commit: {', '.join(moved[:6])}")
-    return {"outside_changes": sorted({*state.get("outside_changes", []), *moved})}
+    if moved:
+        ctx.event("strategy", f"Changed in this turn and held by no snapshot, diff or commit: {', '.join(moved[:6])}")
+    return moved
 
 
 def _config_as_kept(ctx: RunContext) -> bytes | None:
@@ -1497,6 +1595,49 @@ def _config_as_kept(ctx: RunContext) -> bytes | None:
         return (ctx.project / CONFIG_FILE).read_bytes()
     except OSError:
         return None
+
+
+def _files_changed(ctx: RunContext) -> None:
+    """Files changed under the app: what it answers from here may be the files it was started on, until it is started again (#341)."""
+    if ctx.app is not None:
+        ctx.app.files_changed = True
+
+
+def _go_back(ctx: RunContext, snapshot: str) -> None:
+    """Put the project's files back to ``snapshot``, under an app that runs others."""
+    ctx.shadow.restore(snapshot)
+    _files_changed(ctx)
+
+
+def _back_to(ctx: RunContext, snapshot: str) -> None:
+    """``_go_back``, and only when the files are not those of ``snapshot`` already: most commands write none."""
+    if ctx.shadow.changed_paths(snapshot, ctx.shadow.snapshot()):
+        _go_back(ctx, snapshot)
+
+
+def _sign_in_scale(app: RunningApp) -> float:
+    """What the first sign-in's waits are multiplied by: a dev server that just started compiles that page too."""
+    return DEV_SERVER_TIMEOUT_SCALE if app.kind == "dev" else 1.0
+
+
+def _restart_on_changed_files(ctx: RunContext, app: RunningApp) -> None:
+    """Start again what Contexer started, on the files as they are now, with an install when one is due (#341).
+
+    A server that reads its files when it starts, or lost track of them, fails a right change and passes a check
+    the change broke. A start that fails at once is tried once more with everything stopped (``restart`` stops all
+    of it first): a port or a lock of the old process may not be free yet. One that took all its time is not: the
+    second wait would be as long and end the same. Raises what the last one raises.
+    """
+    what = "the app" if app.services is None else "the app and its services"
+    due = "Dependencies changed; reinstalling and restarting the dev server" if app.needs_install else f"Restarting {what} on the changed files"
+    ctx.event("app", due)
+    try:
+        app.restart()
+    except Exception as exc:
+        if not getattr(exc, "quick", False):
+            raise
+        ctx.event("app", f"The restart failed; stopping everything and trying once more ({str(exc).splitlines()[0] if str(exc) else type(exc).__name__})")
+        app.restart()
 
 
 def _start_app(ctx: RunContext, changed: list[str]) -> str | None:
@@ -1510,13 +1651,17 @@ def _start_app(ctx: RunContext, changed: list[str]) -> str | None:
                     repo_context=ctx.repo,
                     log_path=ctx.run.server_log,
                     on_status=lambda m: ctx.event("app", m),
+                    started=ctx.services_started,
                 )
             )
-        elif ctx.app.server is not None and DEPENDENCY_FILES & {Path(p).name for p in changed}:
-            ctx.event("app", "Dependencies changed; reinstalling and restarting the dev server")
-            ctx.app.url = ctx.app.server.restart(install=True)
         else:
-            ctx.app.ensure_running()
+            app = ctx.app
+            if app.server is not None and DEPENDENCY_FILES & {Path(p).name for p in changed}:
+                app.needs_install = True
+            if app.restartable and (app.files_changed or app.needs_install):
+                _restart_on_changed_files(ctx, app)
+            else:
+                app.ensure_running()
     except AppStartError as exc:
         ctx.event("app", f"The app did not start: {exc}")
         ctx.app_error = str(exc)
@@ -1604,8 +1749,18 @@ def _no_check_tests_the_goal(ctx: RunContext, parts: list[str], state: LoopState
 
 
 async def _before_spending_problem(ctx: RunContext) -> str | None:
-    """Why the run cannot check anything whatever the coding agent does, or None: a service, the sign-in, then the reset."""
-    return _service_problem(ctx) or _routes_problem(ctx) or await _sign_in_problem(ctx) or await _reset_problem(ctx)
+    """Why the run cannot check anything whatever the coding agent does, or None: a service, the sign-in, the reset, the port."""
+    return _service_problem(ctx) or _routes_problem(ctx) or await _sign_in_problem(ctx) or await _reset_problem(ctx) or _port_problem(ctx)
+
+
+def _port_problem(ctx: RunContext) -> str | None:
+    """Why the app could not start, when that is a port that is taken, or None. No first turn makes an app that starts there.
+
+    Only what an earlier start of this run found (for the baseline, the sign-in, the reset): nothing is started here.
+    """
+    if ctx.app is not None or not port_held(ctx.app_error):
+        return None
+    return f"The app did not start: {ctx.app_error.rstrip('.')}. Nothing was built and nothing was spent on the coding agent."
 
 
 async def _reset_problem(ctx: RunContext) -> str | None:
@@ -1649,11 +1804,11 @@ async def _sign_in_problem(ctx: RunContext) -> str | None:
     if session.sign_in_error is None:
         ctx.signed_in_before = True
         return None
-    return (
+    said = (
         f"Could not sign in with the [auth] flow in contexer.toml: {session.sign_in_error}. Nothing was built and "
-        "nothing was spent on the coding agent. Fix the [auth] steps or the test account, then run again "
-        "(what the browser showed: sign-in.jpg in the run folder)."
+        f"nothing was spent on the coding agent. {session.sign_in_advice}"
     )
+    return said + (" What the browser showed: sign-in.jpg in the run folder." if session.sign_in_screenshot is not None else "")
 
 
 def _judge_sign_in(ctx: RunContext, state: LoopState, result: RunResult, auth: AuthSettings) -> None:
@@ -1695,7 +1850,9 @@ async def _grounding(ctx: RunContext, goal: str = "") -> Grounding:
         return Grounding()
     session = VerificationSession(ctx.project, ctx.run, config=ctx.config())
     try:
-        await session.observe(ctx.app)
+        # The sign-in worked a moment ago (`_sign_in_problem`); one that fails now is said, and nothing is read signed out.
+        session.sign_in_tries = SIGN_IN_TRIES if ctx.signed_in_before else 1
+        await session.observe_to_draft(ctx.app)
     except Exception as exc:  # a page that will not load must not stop the drafting
         ctx.event("app", f"The app could not be read before drafting: {exc}")
         return Grounding()
@@ -1744,7 +1901,36 @@ def _job_prompt(ctx: RunContext, contract: Contract, state: LoopState, correctio
 
 
 def _contracts(ctx: RunContext) -> list[Contract]:
-    return [_contract(ctx), *ctx.others]
+    return [_contract(ctx), *ctx.others, *ctx.unbuilt]
+
+
+def _never_passed(ctx: RunContext, state: LoopState, found: dict[str, Any], cannot: set[str], causes: str) -> dict[str, Any]:
+    """Settle the contracts that never passed by the baseline ``found``, and say it once (#319, ``facts.py: take_up``).
+
+    ``cannot`` are the ones that cannot be replayed in this project, and ``causes`` says why checks did not pass.
+    One whose checks all pass is an earlier contract from now on: its note goes. The coding agent's instruction was
+    written before any of this was known, so what is guarded is added to it.
+    """
+    unbuilt = [c for c in ctx.unbuilt if found["ran"] or c.id in cannot]
+    if not unbuilt:
+        return {}
+    failed = {c.id: [label for label in check_labels(c) if label not in found["passed"]] for c in unbuilt}
+    if any(failed.values()):
+        found["never_passed"] = [label for labels in failed.values() for label in labels]
+    whole = [c for c in unbuilt if check_labels(c) and not failed[c.id]]
+    if whole:
+        ctx.event("strategy", now_earlier_line(whole))
+        unrecorded = note_passed(ctx.project, whole)
+        if unrecorded:
+            ctx.event("strategy", unrecorded)
+    # One of this run's own goal was named when the run approved its checks or began.
+    goal = _contract(ctx).goal.split()
+    said = [c for c in unbuilt if c not in whole and (c.goal.split() != goal or len(failed[c.id]) < len(check_labels(c)))]
+    if said:
+        line = not_a_promise_line(said, [label for c in said for label in failed[c.id]], causes)
+        ctx.event("strategy", line, never_passed=[c.id for c in said])
+    guarded = take_up(ctx, found)
+    return {"prompt": masked_for_agent(f"{state['prompt']}\n\n{must_keep(guarded)}", ctx.secrets())} if guarded else {}
 
 
 
@@ -1762,9 +1948,8 @@ async def _review_check(ctx: RunContext, state: LoopState, contract: Contract, f
         return {}
 
     async def replay(check: Check) -> CheckResult | None:
-        if ctx.app is None and _start_app(ctx, []) is not None:
-            return None
-        if ctx.app is None:
+        # The app runs the files the review read: a project command, or a test, may have changed them since.
+        if _start_app(ctx, []) is not None or ctx.app is None:
             return None
         folder = RunDir(run_id=f"{ctx.run.run_id}/{REVIEW_CHECK_FOLDER}", path=ctx.run.path / REVIEW_CHECK_FOLDER)
         folder.path.mkdir(parents=True, exist_ok=True)
@@ -1855,7 +2040,7 @@ def _announce_checks(ctx: RunContext) -> None:
         contract_id=contract.id,
         goal=contract.goal,
         checks=[{"id": c.id, "description": c.description, "executable": c.check is not None} for c in contract.criteria],
-        earlier_checks=check_count(ctx.others),
+        earlier_checks=check_count([*ctx.others, *ctx.unbuilt]),
     )
 
 
@@ -2010,8 +2195,9 @@ def _restart_if_dependencies_changed(ctx: RunContext, a: str, b: str) -> None:
     if app is None or app.server is None:
         return
     if DEPENDENCY_FILES & {Path(p).name for p in ctx.shadow.changed_paths(a, b)}:
+        app.needs_install = True
         try:
-            app.url = app.server.restart(install=True)
+            _restart_on_changed_files(ctx, app)
         except Exception as exc:  # the next attempt restarts it and reports the failure
             ctx.event("app", f"The app did not restart after the revert: {exc}")
 
@@ -2058,7 +2244,7 @@ def _restart_after_server_error(app: Any, log: Path, since: int, say: Callable[[
         return False
     say("The dev server's log shows a server error since the checks began; restarting it before the earlier checks are replayed alone")
     try:
-        app.url = app.server.restart()
+        app.restart()
     except Exception as exc:  # the replay that follows says what the app does now
         say(f"The dev server did not restart: {exc}")
         return False
@@ -2174,6 +2360,7 @@ async def _replay_only(ctx: RunContext, folder: RunDir, labels: set[str], *, sec
     runner = copy.copy(ctx.runner) if ctx.runner is not None else CheckRunner()
     runner.replay_failed = second_try
     session = VerificationSession(ctx.project, folder, verifier=Verifier(llm_provider=None, runner=runner), config=ctx.config())
+    session.sign_in_scale = _sign_in_scale(ctx.app)
     replayed = await session.verify(ctx.app, picked, require_approval=False, judged_policy=ctx.settings.judged_policy)
     return {label: r for label, r in _verdicts(replayed).items() if label in labels}
 
@@ -2182,16 +2369,16 @@ async def _replay_only(ctx: RunContext, folder: RunDir, labels: set[str], *, sec
 
 
 def _restart_before_replay(app: Any, say: Callable[[str], None]) -> bool | None:
-    """Restart the dev server before the failing checks are replayed. True when it was restarted.
+    """Restart the app (its services too) before the failing checks are replayed. True when it was restarted.
 
     False for an app Contexer did not start (a static site, an app at ``--url``): it is replayed on as it
     runs. None when the server did not come back: nothing is replayed on it, and the next attempt starts
     it and says why it could not.
     """
-    if getattr(app, "server", None) is None:
+    if not app.restartable:
         return False
     try:
-        app.url = app.server.restart()
+        app.restart()
     except Exception as exc:  # DevServerError carries the server's log
         say(f"The dev server did not restart: {exc}")
         return None
@@ -2279,11 +2466,17 @@ def _flaky_on_the_same_files(ctx: RunContext, state: LoopState, result: RunResul
 
     The turn began from the files of the attempt before it, or of the one they were put back to; with no file
     changed those are the files this attempt replayed. A pass there says the check passes sometimes, not that
-    anything was fixed (REL-20).
+    anything was fixed (REL-20). A turn that changed only what no snapshot holds (a name in ``.env``, a package)
+    changed what the app runs, so its pass is a fix. A local database is not a sign of that: the running app writes
+    it by itself, also while the coding agent works. The check is flaky then, and the person is told of the database,
+    since a migration can be a real fix.
     """
     attempts = _attempts(state)
-    if len(attempts) < 2 or state.get("changed") or attempts[-1].changed_files:
+    outside = attempts[-1].outside_changes if attempts else []
+    if len(attempts) < 2 or state.get("changed") or attempts[-1].changed_files or not all(map(is_database, outside)):
         return
+    names = ", ".join(outside)
+    since = f", with a local database that changed since ({names})" if outside else ""
     before = attempts[-2]
     base = before.reverted_to if before.reverted_to is not None else before.n
     earlier = ctx.result(base)
@@ -2297,7 +2490,7 @@ def _flaky_on_the_same_files(ctx: RunContext, state: LoopState, result: RunResul
         if label in failed_then and r.verdict == "verified" and not (r.check_result is not None and r.check_result.flaky)
     )
     for label in flaky:
-        _flaky(now[label], f"failed in attempt {base} on the same files: {failed_then[label].evidence}")
+        _flaky(now[label], f"failed in attempt {base} on the same files{since}: {failed_then[label].evidence}")
     if flaky:
         # The same verdicts, decided again so that the attempt's decision names them as well (#216).
         _decide_again(ctx, state, result)
@@ -2306,7 +2499,8 @@ def _flaky_on_the_same_files(ctx: RunContext, state: LoopState, result: RunResul
         ctx.event(
             "strategy",
             f"{len(flaky)} check{'' if one else 's'} that failed in attempt {base} passed in attempt {state['n']}, whose turn "
-            f"changed no file: {', '.join(flaky)}. {'It is' if one else 'They are'} flaky, not fixed.",
+            f"changed no file{f' but a local database ({names})' if outside else ''}: {', '.join(flaky)}. {'It is' if one else 'They are'} flaky, not fixed"
+            + (", unless that was a migration the app needed." if outside else "."),
         )
 
 
@@ -2428,7 +2622,7 @@ async def _replay_not_checked(ctx: RunContext, state: LoopState, result: RunResu
     return f"{'It was' if one else 'They were'} {said}"
 
 
-async def _replay_stale_once(ctx: RunContext, state: LoopState, n: int, *, files_put_back: bool = False) -> None:
+async def _replay_stale_once(ctx: RunContext, state: LoopState, n: int) -> None:
     """Replay the checks attempt ``n`` did not replay because they failed before the first turn: once, with no second try.
 
     On the files that are handed over, so the hand-over can say whether the change happened to fix them. A
@@ -2440,16 +2634,10 @@ async def _replay_stale_once(ctx: RunContext, state: LoopState, n: int, *, files
     if not stale or result is None or not result.contracts:
         return
     carried = sorted(label for label, r in _verdicts(result).items() if label in stale and r.evidence.startswith(_NOT_REPLAYED))
+    # Files that were just put back to attempt n's start the app again here, or nothing is replayed: a pass on the
+    # last attempt's code would be said of files that do not have it.
     if not carried or _start_app(ctx, []) is not None:
         return
-    if files_put_back and ctx.app is not None and ctx.app.server is not None:
-        # The files were just put back to attempt n's: a dev server that has not reloaded them yet would be
-        # replayed on the last attempt's code, and a pass there would be said of files that do not have it.
-        try:
-            ctx.app.url = ctx.app.server.restart()
-        except Exception as exc:  # nothing is said to be fixed on an app that may not run these files
-            ctx.event("app", f"The dev server did not restart on the restored files ({exc}); the earlier failing checks are not replayed again.")
-            return
     again = await _replay_only(ctx, ctx.attempt_dir(n), set(carried), second_try=False)
     if not again:
         return

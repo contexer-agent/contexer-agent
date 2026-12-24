@@ -8,8 +8,8 @@ Watches a page in headless Chromium and reports what it showed. Group: Proof
 | File | What it holds |
 | --- | --- |
 | `playwright.py` | `PlaywrightObserver`, `record_console_error`, and the page snapshot used as evidence (it lists test ids and `data-*` attribute names) |
-| `network.py` | Which requests count against `no_errors`: the app's own server failing (`watch_requests`). The app's own 429s, noted apart (`watch_rate_limits`) |
-| `models.py` | `BrowserObservation`: what one visit saw |
+| `network.py` | Which requests count against `no_errors`: the app's own server failing (`watch_requests`). The app's own 429s, noted apart (`watch_rate_limits`). `page_address`, `without_tokens`: an address without what it can carry |
+| `models.py` | `BrowserObservation`: what one visit saw, and where the browser ended (`landed_url`) |
 | `browser.py` | `browser_problem`: recognises a missing or broken Chromium so the fix is shown |
 
 ## Inputs

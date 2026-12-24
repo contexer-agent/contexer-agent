@@ -19,7 +19,6 @@ what the person meant and tests again.
 from __future__ import annotations
 
 import asyncio
-import ipaddress
 import json
 import shutil
 import subprocess
@@ -29,7 +28,6 @@ import webbrowser
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
-from urllib.parse import urlparse
 
 import typer
 from rich.console import Console
@@ -42,6 +40,7 @@ from contexer.browser.tools import BrowserSession, credential_secrets
 from contexer.checkpoint.lock import RunLocked, run_lock
 from contexer.cli import term
 from contexer.cli.gate_cli import DirOption, UrlOption
+from contexer.cli.live_site import is_local_target, refuse_two_hosts
 from contexer.cli.term import escape
 from contexer.contract import ContractStore
 from contexer.contract.coverage import observes_nothing
@@ -161,24 +160,6 @@ def ask_user(question: str) -> str:
     return str(typer.prompt(term.inert(question), default="", show_default=False)).strip()
 
 
-_LOCAL_SUFFIXES = (".localhost", ".test", ".local", ".internal")
-
-
-def is_local_target(url: str) -> bool:
-    """Whether ``url`` is on this machine or a private network: somewhere a Tester may click freely."""
-    parsed = urlparse(url)
-    host = (parsed.hostname or "").lower()
-    if parsed.scheme not in ("http", "https") or not host:
-        return False
-    if host == "localhost" or host.endswith(_LOCAL_SUFFIXES):
-        return True
-    try:
-        address = ipaddress.ip_address(host)
-    except ValueError:
-        return False
-    return address.is_loopback or address.is_private or address.is_link_local
-
-
 def copy_to_clipboard(text: str) -> bool:
     """Put ``text`` on the system clipboard; False when no clipboard tool is there or it failed."""
     if sys.platform == "win32":
@@ -236,6 +217,7 @@ def test(
     if not intent and not again and correct is None:
         raise typer.BadParameter('say what the app should do: contexer test "users can add and complete tasks"')
 
+    refuse_two_hosts(console, url)
     if url and not allow_remote and not is_local_target(url):
         term.note(
             console,
@@ -488,6 +470,9 @@ class _Job:
     ) -> None:
         result = self.result
         spec = stored or IntentSpec(id=self.intents.id_for(goal), goal=goal)
+        old_file = self.intents.old_file_line(goal) if stored is None else ""
+        if old_file:
+            term.note(self.console, "warn", escape(old_file))
         checks = self.intents.load_checks(spec.id)
         result.intent_id = spec.id
 

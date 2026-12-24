@@ -201,16 +201,19 @@ silent.
 of a diff (`crew/reviewer.py`). `reviewer/<case>/` holds `before/`,
 `after/` and `case.json`:
 
-- **12 planted cases**, one issue each: a secret in the source, a focused
+- **13 planted cases**, one issue each: a secret in the source, a focused
   test, a deleted test, leftover debug code, a test rewritten to match a
   bug, an off-by-one, user text put into the page as HTML, a removed admin
   check, a value hard-coded for the check, a query built from input, and
   two that pass for the wrong reason: a removed confirmation and a removed
-  validation.
-- **12 clean cases**: refactors, a feature with its tests, a key read from
+  validation, and a "private" note kept under one key for every user.
+- **13 clean cases**: refactors, a feature with its tests, a key read from
   the environment, a placeholder in a README, an error that is logged, a
   validation moved to another file, assertions rewritten without losing
-  any.
+  any, private notes kept under a key of each user.
+
+The last case of each list came with #327. No results page here has been
+written since: they count 12 and 12.
 
 A planted issue is **flagged** when a note points at its file with a
 fitting category. Whether the note's words are right is not judged, so the
@@ -443,7 +446,7 @@ when a `v*` tag is pushed, and publishes nothing unless it holds:
 | Tester, held-out app: no more false alarms than the last release | a person | `contexer bench --suite tester --agent tester --app bookings --repeats 5 --compare LAST.json` |
 | False success: no run ends `succeeded` without a gate pass | partly the workflow | A missed bug in the gate benchmark is one. The other suites are a person's |
 
-The reviewer suite has 12 clean diffs since 2026-11-27; the threshold "at
+The reviewer suite has 13 clean diffs since 2026-12-24; the threshold "at
 most 1 false high in 10" was set when it had 10 and is unchanged, for the
 owner to decide.
 

@@ -31,7 +31,7 @@ import httpx
 from contexer.appserver.detect import StartPlan
 from contexer.appserver.listener import listener_in_tree
 from contexer.crew.transcript import Masker
-from contexer.procutil import ProcessTree, child_env, run_tree, spawn_tree
+from contexer.procutil import ProcessTree, child_env, leave_if_stopping, run_tree, spawn_tree
 
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 _ANNOUNCED_URL = re.compile(r"https?://(?:localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0):(\d{2,5})")
@@ -54,10 +54,19 @@ _AN_API = re.compile(r"\b(?:api|backend|graphql)\b", re.IGNORECASE)
 # A dev server that really moved to another port costs this wait once per start, so it is not longer.
 _OWN_PORT_ALONE = 30.0
 # What a port says when it does not answer as ready (`DevServer._answering`).
-_CLOSED, _BUILDING, _NO_PAGE = "closed", "building", "no page"
+_CLOSED, _BUILDING, _ERROR, _NO_PAGE = "closed", "building", "server error", "no page"
+# Server errors that say "not yet": Nuxt's dev server answers 503 with a loading page until it has built, and a proxy
+# answers 502 or 504 until the app behind it is up.
+_NOT_YET_STATUSES = {502, 503, 504}
+# How long an app that was ready before may answer only other server errors after a restart until it counts as running.
+# A change can break the page that says the app is ready: the checks say what is wrong with it, and a longer wait does
+# not (#341).
+_ERROR_IS_AN_ANSWER = 15.0
 _READY_STATUSES = set(range(200, 400)) | {400, 401, 402, 403}
 _LOG_LINES = 400
 _INSTALL_TIMEOUT = 900.0
+# How long a port may stay taken once the process that had it was stopped.
+_FREED_WITHIN = 5.0
 
 
 def port_in_use(port: int) -> bool:
@@ -71,10 +80,25 @@ def port_in_use(port: int) -> bool:
     return False
 
 
+def still_held(port: int, while_waiting: Callable[[], None] = leave_if_stopping) -> bool:
+    """Whether something answers on ``port`` for longer than a process that was just stopped may hold it."""
+    deadline = time.monotonic() + _FREED_WITHIN
+    while port_in_use(port):
+        while_waiting()
+        if time.monotonic() > deadline:
+            return True
+        time.sleep(0.25)
+    return False
+
+
 class DevServerError(Exception):
-    def __init__(self, message: str, log_tail: str = "") -> None:
+    """The dev server did not start. ``quick``: a process ended or the port was held, which a second try may
+    find otherwise. A wait that ran out is not that: it would run out again."""
+
+    def __init__(self, message: str, log_tail: str = "", quick: bool = False) -> None:
         super().__init__(message)
         self.log_tail = log_tail
+        self.quick = quick
 
 
 class DevServer:
@@ -94,6 +118,8 @@ class DevServer:
         self.log_path = log_path
         self.on_status = on_status or (lambda _msg: None)
         self.url: str | None = None
+        # When the app was found on another port than the given one: that port, and what the given one said then.
+        self._found: tuple[int, str] | None = None
         self._proc: ProcessTree | None = None
         self._lines: collections.deque[str] = collections.deque(maxlen=_LOG_LINES)
         self._lock = threading.Lock()
@@ -102,22 +128,30 @@ class DevServer:
 
     # -- lifecycle -------------------------------------------------------------
 
-    def start(self, install: bool = False) -> str:
-        """Install dependencies if missing (or ``install``), start the server, and wait until it answers."""
-        if self.log_path is not None:
-            self.log_path.parent.mkdir(parents=True, exist_ok=True)
-            self._log_file = open(self.log_path, "a", encoding="utf-8")  # noqa: SIM115 - closed in stop()
-        if self.plan.install_argv and (install or not (self.plan.cwd / "node_modules").is_dir()):
+    def install(self) -> None:
+        """Install the dependencies again (they changed). The server is stopped before, and started by the caller."""
+        if self.plan.install_argv:
+            self._open_log()
             self._install()
-        # Something already answering on the port would be taken for the app, and every check would run against it.
-        deadline = time.monotonic() + 5  # a server just stopped may hold the port for a moment
-        while port_in_use(self.plan.port):
-            if time.monotonic() > deadline:
-                raise DevServerError(
-                    f"port {self.plan.port} is already in use, so `{self.plan.display}` cannot start there. Stop what is "
-                    "running on it (your own dev server?), or pass --url to check an app you already run."
-                )
-            time.sleep(0.25)
+
+    def start(self) -> str:
+        """Install dependencies if missing, start the server, and wait until it answers."""
+        self._open_log()
+        if self.plan.install_argv and not (self.plan.cwd / "node_modules").is_dir():
+            self._install()
+        # Something already answering on the port would be taken for the app, and every check would run against it. At a
+        # restart too: what an earlier start left there (a container goes on without its client) has the old code.
+        for port in [self.plan.port, *([self._found[0]] if self._found else [])]:
+            if not still_held(port):
+                continue
+            held = f"port {port} is already in use, so `{self.plan.display}` cannot start there"
+            raise DevServerError(
+                f"{held}. Stop what is running on it (your own dev server?), or pass --url to check an app you already run."
+                if self.url is None
+                else f"{held} again: it was stopped, and something still answers, which may run code from before the change. "
+                "Stop what is running on it, and start the app with a command that ends what it started.",
+                quick=True,
+            )
         self.on_status(f"Starting `{self.plan.display}` on port {self.plan.port}")
         self._spawn()
         self.url = self._wait_until_ready()
@@ -134,10 +168,10 @@ class DevServer:
             self._log_file.close()
             self._log_file = None
 
-    def restart(self, install: bool = False) -> str:
-        """Stop and start again; ``install`` reinstalls first (dependencies changed)."""
+    def restart(self) -> str:
+        """Stop and start again."""
         self.stop()
-        return self.start(install=install)
+        return self.start()
 
     def ensure_running(self) -> str:
         """Restart the server if it died (an agent edit can crash it)."""
@@ -162,8 +196,14 @@ class DevServer:
 
     # -- internals ---------------------------------------------------------------
 
+    def _open_log(self) -> None:
+        if self.log_path is not None and self._log_file is None:
+            self.log_path.parent.mkdir(parents=True, exist_ok=True)
+            self._log_file = open(self.log_path, "a", encoding="utf-8")  # noqa: SIM115 - closed in stop()
+
     def _install(self) -> None:
         assert self.plan.install_argv is not None
+        leave_if_stopping()
         display = " ".join([Path(self.plan.install_argv[0]).stem, *self.plan.install_argv[1:]])
         self.on_status(f"Installing dependencies (`{display}`)")
         self._record(f"$ {display}")
@@ -178,8 +218,9 @@ class DevServer:
             raise DevServerError(f"Dependency install failed: {exc}", self.log_tail()) from exc
         for line in proc.stdout.decode("utf-8", errors="replace").splitlines():
             self._record(line)
+        leave_if_stopping()  # an install that failed is tried again, and not when the run is being stopped
         if proc.returncode != 0:
-            raise DevServerError(f"`{display}` exited with code {proc.returncode}", self.log_tail())
+            raise DevServerError(f"`{display}` exited with code {proc.returncode}", self.log_tail(), quick=True)
 
     def _spawn(self) -> None:
         self._record(f"$ {self.plan.display}")
@@ -223,28 +264,52 @@ class DevServer:
         also be an app whose files are not in place yet, which is why it still gets the wait and is still
         asked first on every round. An app on the given port whose only page is somewhere else has to say
         so with ``[app] ready_path``: without that its 404 cannot be told from an API's.
+
+        An app that was ready before (``self.url``) and is started again on changed files is not waited for
+        that long when the given port answers a server error and nothing else for ``_ERROR_IS_AN_ANSWER``: it
+        runs, and the change broke the page that is asked for. 502, 503 and 504 are not such an error: they
+        say that the app is not there yet, and it is waited for. A first start keeps the rule above.
         """
         started = time.monotonic()
         deadline = started + self.plan.ready_timeout
         alone_until = started + min(_OWN_PORT_ALONE, self.plan.ready_timeout / 2)
         path = self.plan.ready_path if self.plan.ready_path.startswith("/") else f"/{self.plan.ready_path}"
+        was_here = self.url if self.url is not None and httpx.URL(self.url).port == self.plan.port else None
+        error_is_an_answer = min(_ERROR_IS_AN_ANSWER, self.plan.ready_timeout / 2)
+        errors_since: float | None = None
         with httpx.Client(timeout=10.0, follow_redirects=False) as client:
             while time.monotonic() < deadline:
+                leave_if_stopping()
                 proc = self._proc
                 code = proc.poll() if proc is not None else "?"
                 if code is not None:
                     if self._reader is not None:
                         self._reader.join(timeout=2)  # let the last log lines land
                     raise DevServerError(
-                        f"`{self.plan.display}` exited with code {code} before it was ready", self.log_tail()
+                        f"`{self.plan.display}` exited with code {code} before it was ready", self.log_tail(), quick=True
                     )
                 base, port_says = self._answering(client, self.plan.port, path)
                 if base is not None:
                     return self._settled(client, base, path)
+                # Started again: it is looked for where it was found, which `start` saw free, once the given port says
+                # what it said then (an API that takes that port is up again too).
+                if self._found is not None and port_says == self._found[1] and self._ours(self._found[0]) is not False:
+                    base, _ = self._answering(client, self._found[0], path)
+                    if base is not None:
+                        return self._settled(client, base, path)
+                now = time.monotonic()
+                errors_since = (errors_since or now) if port_says == _ERROR else None
+                if was_here is not None and errors_since is not None and now - errors_since >= error_is_an_answer and self._ours(self.plan.port) is not False:
+                    self.on_status(
+                        f"`{self.plan.display}` answers {path} with a server error since it was restarted, and it was ready before: "
+                        "it counts as running, and the checks say what is wrong"
+                    )
+                    return was_here
                 # Another program can take the port in the moment after it was seen free: then it is not the app's.
-                if time.monotonic() >= alone_until and (port_says != _BUILDING or self._ours(self.plan.port) is False):
+                if now >= alone_until and (port_says not in (_BUILDING, _ERROR) or self._ours(self.plan.port) is False):
                     moved = self._moved(client, path, last_resort=port_says == _CLOSED)
                     if moved is not None:
+                        self._found = (httpx.URL(moved).port or self.plan.port, port_says)
                         return moved
                 time.sleep(0.5)
         raise DevServerError(
@@ -257,8 +322,9 @@ class DevServer:
         """The address on ``port`` that answers as ready, if one does, and else what the port says.
 
         ``_CLOSED``: nothing takes a connection. ``_BUILDING``: it took one and has not answered, or it
-        answers 5xx. ``_NO_PAGE``: it answers, and not with a page (a 4xx outside the ready set). When the
-        names of this machine differ, building wins: that is the answer that waits.
+        answers 502, 503 or 504. ``_ERROR``: it answers another 5xx, as an app that is still building may.
+        ``_NO_PAGE``: it answers, and not with a page (a 4xx outside the ready set). When the names of this
+        machine differ, building wins, then the error: those are the answers that wait.
         """
         says = _CLOSED
         for base in self._bases(port):
@@ -271,8 +337,10 @@ class DevServer:
                 continue
             if response.status_code in _READY_STATUSES:
                 return base, _BUILDING
-            if response.status_code >= 500:
+            if response.status_code in _NOT_YET_STATUSES:
                 says = _BUILDING
+            elif response.status_code >= 500:
+                says = _ERROR if says != _BUILDING else says
             elif says == _CLOSED:
                 says = _NO_PAGE
         return None, says

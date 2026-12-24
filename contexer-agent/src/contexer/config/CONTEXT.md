@@ -8,6 +8,7 @@ Settings: the project's `contexer.toml`, the person's saved choices and the envi
 | File | What it holds |
 | --- | --- |
 | `project.py` | `ProjectConfig` and its sections (`[app]`, `[[app.services]]`, `[auth]`, `[checks]`, `[checks.routes]`, `[agent]`...), `load_project_config`, `parse_project_config`, `load_env_file` |
+| `ci_secrets.py` | `ci_secret_names`: which `${NAME}` names of `[auth]` a CI job may get from repository secrets. Names only |
 | `settings.py` | `ContexerConfig`, `load_config`: model provider settings from the environment and `.env` |
 | `user.py` | Per-user settings and keys in `~/.contexer/`: `load_user_settings`, `save_credential`, `apply_user_settings` |
 

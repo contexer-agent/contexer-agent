@@ -17,11 +17,11 @@ from __future__ import annotations
 
 import io
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from contexer.appserver import RunningApp
 from contexer.cli import run_cli, term
 from contexer.contract import Contract, ContractStore
 from contexer.controller import RunOutcome, RunSettings
@@ -197,7 +197,7 @@ def test_the_dev_server_is_restarted_only_when_its_log_shows_a_server_error_sinc
     since = log.stat().st_size
     said: list[str] = []
     server = _Server()
-    app = SimpleNamespace(server=server, url="http://127.0.0.1:5173")
+    app = RunningApp(url="http://127.0.0.1:5173", kind="dev", server=server)  # type: ignore[arg-type]
 
     assert nodes._restart_after_server_error(app, log, since, said.append) is False  # nothing new in the log
     with log.open("a", encoding="utf-8") as f:
@@ -208,7 +208,7 @@ def test_the_dev_server_is_restarted_only_when_its_log_shows_a_server_error_sinc
     assert nodes._restart_after_server_error(app, log, since, said.append) is True
     assert server.restarts == 1 and app.url == "http://127.0.0.1:5999" and said
     # An app Contexer did not start (a static site, --url) is not restarted.
-    assert nodes._restart_after_server_error(SimpleNamespace(server=None, url="x"), log, since, said.append) is False
+    assert nodes._restart_after_server_error(RunningApp(url="x", kind="static"), log, since, said.append) is False
 
 
 @pytest.mark.parametrize(

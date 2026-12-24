@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 from contexer.agents import ScriptedAgent
-from contexer.checkpoint.outside import changed, fingerprint, outside_line
+from contexer.checkpoint.outside import changed, fingerprint, is_database, outside_line
 from contexer.contract import ContractStore
 from contexer.controller import RunSettings
 from contexer.github.handoff import hand_off, plan_handoff
@@ -92,6 +92,12 @@ def test_the_sentence_names_the_files_and_says_what_it_means() -> None:
     assert outside_line([]) == ""
     many = outside_line([f"node_modules/p{n}" for n in range(12)])
     assert "and 6 more" in many
+
+
+def test_a_database_is_told_apart_from_what_no_app_writes_by_itself() -> None:
+    assert all(map(is_database, ["dev.db", "prisma/dev.db", "data/app.SQLITE3", "instance/site.sqlite"]))
+    # A package may be named like one, and so may an env file: neither is written by the running app.
+    assert not any(map(is_database, [".env", "api/.env.local", ".env.db", ".dev.vars", "node_modules/left-pad", "api/node_modules/lite.db"]))
 
 
 # -- a run ----------------------------------------------------------------------------------------------------

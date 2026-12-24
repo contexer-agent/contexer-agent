@@ -49,7 +49,7 @@ is sent, and before the app's log is kept, three kinds of value are replaced:
   variable name (the model provider keys, `GITHUB_TOKEN`, `GH_TOKEN`,
   `CONTEXER_GITHUB_TOKEN`, `CODEX_API_KEY`, the Langfuse keys);
 - anything shaped like an OpenRouter, OpenAI-style (`sk-...`) or Google
-  (`AIza...`) key.
+  (`AIza...`) key, or like a GitHub token (`ghp_...`, `github_pat_...`).
 
 This covers the dev server's log (in `server.log`, `result.json`, the report
 and every prompt that quotes it), the task each of Contexer's agents is

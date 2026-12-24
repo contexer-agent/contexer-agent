@@ -30,7 +30,7 @@ def _configure_terminal_encoding() -> None:
 
 
 class _Commands(TyperGroup):
-    """Every command, with one place where a contract that cannot be read is said.
+    """Every command, with one place where a contract or an intent that cannot be read is said.
 
     Most commands read the project's contracts (``run`` and ``test`` to replay or name the others), and a
     file that was cut off, or a ``.contexer`` that is a file, ended each of them in a traceback. Here it is
@@ -42,12 +42,13 @@ class _Commands(TyperGroup):
 
     def invoke(self, ctx: Any) -> Any:
         from contexer.contract import ContractError
+        from contexer.intent.store import IntentError
         from contexer.procutil import ended_as_ctrl_c
 
         try:
             with ended_as_ctrl_c():
                 return super().invoke(ctx)
-        except ContractError as exc:
+        except (ContractError, IntentError) as exc:
             from rich.console import Console
 
             from contexer.cli import term

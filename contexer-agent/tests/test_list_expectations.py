@@ -237,10 +237,10 @@ async def test_a_card_with_two_fails_and_says_which_card(runner: CheckRunner, ap
     result = await seen(runner, app_url, within("#twice", min=1, max=1))
     assert not result.passed and not result.blocked
     assert result.outcomes[0].actual == (
-        'item 2 of 3 has 2 ("Backend Developer 2026-12-02 2026-12-02"); item 3 of 3 has 0 ("Designer")'
+        'item 2 of 3 has 2: span "2026-12-02", span "2026-12-02" ("Backend Developer 2026-12-02 2026-12-02"); item 3 of 3 has 0 ("Designer")'
     )
     at_most = await seen(runner, app_url, within("#twice", max=1))
-    assert at_most.outcomes[0].actual == 'item 2 of 3 has 2 ("Backend Developer 2026-12-02 2026-12-02")'
+    assert at_most.outcomes[0].actual == 'item 2 of 3 has 2: span "2026-12-02", span "2026-12-02" ("Backend Developer 2026-12-02 2026-12-02")'
 
 
 @pytest.mark.anyio

@@ -28,6 +28,7 @@ from contexer.contract.lint import contract_flags, flagged_lines
 from contexer.contract.models import utc_now
 from contexer.contract.runrecord import RecordError, RunRecord, forget, keep_approval, read_record, record_path
 from contexer.contract.store import CONTEXER_DIR
+from contexer.contract.unproven import left_beside, never_passed, note_approval, note_passed
 from contexer.controller.models import RunOutcome, RunSettings
 from contexer.controller.prompts import implement_prompt
 from contexer.controller.shared import ContractGuard
@@ -38,6 +39,7 @@ from contexer.graph.build import CHECKPOINT_FILE, build_graph, step_limit
 from contexer.graph.context import STOPPED_FILE, AskFn, DetailFn, EventFn, RunContext, RunEvent, guard_digest
 from contexer.graph.cut_off import cut_off_turn, take_turn
 from contexer.graph.endings import crashed_outcome, stopped_outcome
+from contexer.graph.facts import take_up
 from contexer.graph.state import UNSCORED, LoopState
 from contexer.intent.store import IntentStore
 from contexer.verification.checks import masking
@@ -99,7 +101,9 @@ class GraphController:
             raise ValueError(f"contract '{contract.id}' must be approved before a run ({contract.status})")
         ctx = self._context(RunDir.create(self.project))
         ctx.contract = contract
-        ctx.others = self._others(contract.id, others)
+        self._set_others(ctx, contract.id, others)
+        for line in left_beside(ctx.store, contract) if ctx.unbuilt else []:
+            ctx.event("strategy", line)  # this run approves nothing, so nothing replaces the others of its goal
         state = self.initial_state(ctx, goal=contract.goal, contract_id=contract.id)
         state["approved_hash"] = contract.content_hash()
         self._keep_approval(ctx, contract.id, state["approved_hash"])
@@ -122,7 +126,7 @@ class GraphController:
             store.save(draft)
             contract_id = draft.id
         ctx = self._context(RunDir.create(self.project))
-        ctx.others = self._others(contract_id or "", others if others is not None else store.list())
+        self._set_others(ctx, contract_id or "", others if others is not None else store.list())
         state = self.initial_state(ctx, goal=goal, contract_id=contract_id or "", origin=origin)
         return await self._drive(ctx, state)
 
@@ -137,6 +141,7 @@ class GraphController:
             started_at=utc_now(),
             contract_id=contract_id,
             other_ids=[c.id for c in ctx.others],
+            unproven_ids=[c.id for c in ctx.unbuilt],
             intent_id="",
             approved_hash="",
             guard=ctx.recapture_guard(),
@@ -233,8 +238,10 @@ class GraphController:
         try:
             contract = store.load(contract_id) if contract_id and store.exists(contract_id) else None
             ctx.others = [store.load(cid) for cid in values.get("other_ids", []) if store.exists(cid)]
+            ctx.unbuilt = [store.load(cid) for cid in values.get("unproven_ids", []) if store.exists(cid)]
         except ContractError as exc:
             raise ResumeError(f"Run '{ctx.run.run_id}' cannot be continued: {exc}") from exc
+        take_up(ctx, values.get("baseline"))
         if contract is not None and contract.status == "approved" and contract.content_hash() == values.get("approved_hash"):
             ctx.contract = contract
         elif not waiting and values.get("n", 0) > 0 and not values.get("restate"):
@@ -356,6 +363,7 @@ class GraphController:
                         self._stop_agents()
                         self.last_outcome = stopped_outcome(ctx)
                         self._count_repairs(ctx, self.last_outcome)
+                        self._note_passed(self.last_outcome)
                     if isinstance(exc, NodeCancelledError):
                         raise asyncio.CancelledError from exc
                     if stopped or getattr(exc, "stops_run", False):
@@ -372,6 +380,7 @@ class GraphController:
         if ctx.outcome is None:  # the graph ended without finalize; routing makes this unreachable
             raise RuntimeError("the run ended without an outcome")
         self._count_repairs(ctx, ctx.outcome)
+        self._note_passed(ctx.outcome)
         self.last_outcome = ctx.outcome
         return ctx.outcome
 
@@ -396,6 +405,8 @@ class GraphController:
                 shown = None  # the node finds the same problem and says it
             if shown is not None:
                 self._keep_approval(ctx, shown.id, shown.content_hash())
+                # Approved, and not built yet (#319).
+                note_approval(self.project, shown, IntentStore(self.project).digest(shown.goal))
         return answer
 
     def _ask_person(self, request: dict[str, Any]) -> dict[str, Any]:
@@ -523,7 +534,21 @@ class GraphController:
         except (OSError, ValueError, AttributeError):
             pass  # run.json stays as the run wrote it; the trace still has the calls
 
-    def _others(self, contract_id: str, others: list[Contract] | None) -> list[Contract]:
-        if not self.settings.replay_others:
-            return []
-        return [c for c in (others or []) if c.id != contract_id and c.status == "approved"]
+    def _set_others(self, ctx: RunContext, contract_id: str, others: list[Contract] | None) -> None:
+        """The approved contracts besides the run's own: the earlier ones, and the ones that never passed (#319).
+
+        What becomes of the second kind is settled by the replay before the first turn (``facts.py: take_up``).
+        """
+        if self.settings.replay_others:
+            approved = [c for c in (others or []) if c.id != contract_id and c.status == "approved"]
+            ctx.unbuilt = never_passed(self.project, approved)
+            ctx.others = [c for c in approved if c not in ctx.unbuilt]
+
+    def _note_passed(self, outcome: RunOutcome) -> None:
+        """A contract whose checks all pass on the files this run leaves is an earlier one from now on."""
+        if outcome.final is not None and outcome.terminal != "tampered":
+            unrecorded = note_passed(self.project, outcome.final.all_passed())
+            if unrecorded:
+                self.on_event("strategy", unrecorded)
+                if self.on_detail is not None:
+                    self.on_detail(RunEvent("strategy", unrecorded, {}, outcome.duration_seconds))

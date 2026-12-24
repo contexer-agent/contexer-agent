@@ -61,7 +61,8 @@ from contexer.crew.proofs import Proof
 from contexer.crew.quotes import NEAR_LINES, flat, found_at
 from contexer.crew.readtools import existing_files, project_tools
 from contexer.crew.review_check import REFUTED, ReviewCheck, repair_lines
-from contexer.crew.untrusted import untrusted
+from contexer.crew.untrusted import KEEP_THE_GOAL, untrusted
+from contexer.llm.base import GITHUB_TOKEN
 from contexer.procutil import spawn_tree, without_agent_session
 from contexer.verification.checks import knows_secrets, masked_first
 
@@ -353,12 +354,13 @@ _TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|specs?|e2e)(/|$)|\.(test|spec)\
 _KNOWN_SECRETS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("an AWS access key", re.compile(r"\b(AKIA|ASIA)[0-9A-Z]{16}\b")),
     ("an API key (sk-...)", re.compile(r"\bsk-[A-Za-z0-9_-]{20,}")),
-    ("a GitHub token", re.compile(r"\b(ghp|gho|ghs|ghu)_[A-Za-z0-9]{30,}|\bgithub_pat_[A-Za-z0-9_]{30,}")),
+    ("a GitHub token", GITHUB_TOKEN),
     ("a Slack token", re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}")),
     ("a private key", re.compile(r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----")),
 )
+# Nothing is read before the word, and little after it: a bundle is one line, and the scans read files of any size.
 _ASSIGNED = re.compile(
-    r"(?i)\b[\w.-]*(api[_-]?key|[a-z0-9]+[_-]key|secret|token|passwd|password|credential|private[_-]?key)[\w-]*[\"']?\s*[:=]\s*[\"'`]([^\"'`\s]{16,})[\"'`]"
+    r"(?i)(api[_-]?key|(?<![a-z0-9])[a-z0-9]+[_-]key|secret|token|passwd|password|credential|private[_-]?key)[\w-]{0,80}[\"']?\s*[:=]\s*[\"'`]([^\"'`\s]{16,})[\"'`]"
 )
 _PLACEHOLDER = re.compile(r"(?i)example|placeholder|your[-_ ]|changeme|dummy|sample|test|fake|xxxx|\.\.\.|[<>{}$/\\ ]")
 _FOCUSED = re.compile(r"\b(?:it|test|describe|context)\.only\s*\(|\b(?:fit|fdescribe)\s*\(")
@@ -368,7 +370,7 @@ _CONFIRM = re.compile(r"\bconfirm\s*\(")
 # What a pattern can know of a validation: a field that must be filled or has a length or a pattern, a call
 # to something named like a validator (not `invalidate...`, which empties a cache), a ValidationError raised.
 _VALIDATION = re.compile(
-    r"\brequired\b|\b(?i:min|max)(?i:length)\b|\bpattern\s*=|\b(?!\w*[Ii]nvalid)\w*[Vv]alid\w*\s*\(|\braise\s+\w*ValidationError\b"
+    r"\brequired\b|\b(?i:min|max)(?i:length)\b|\bpattern\s*=|\b(?!\w{0,80}[Ii]nvalid)\w{0,80}[Vv]alid\w{0,80}\s*\(|\braise\s+\w*ValidationError\b"
 )
 # Where a removed `required` is code or markup, and not a sentence in a document.
 _CODE_PATH = re.compile(r"\.(?:[cm]?[jt]sx?|vue|svelte|astro|html?|ejs|hbs|erb|py|rb|php|go|java|cs)$")
@@ -1412,6 +1414,7 @@ async def review(
     on_command: OnCommand | None = None,
     commands_before: Sequence[CommandRun] = (),
     behaviours: Sequence[str] = (),
+    uncovered: Sequence[str] = (),
 ) -> ReviewResult:
     """Review ``diff`` (the change from the baseline to the project as it is now in ``project_dir``).
 
@@ -1427,6 +1430,8 @@ async def review(
     and fails now is a low note, and asks for no repair (#281).
     ``behaviours`` is what the Intent agent drafted from the goal (``intent/store.py: IntentSpec.behaviours``):
     the Reviewer is shown them, so a sentence it quotes from them counts as one the goal states (#314).
+    ``uncovered`` is each part of the goal no check covers (``Contract.unchecked_lines``, ``unobservable_lines``):
+    the Reviewer reads the code for each (#327).
     """
     result = ReviewResult()
     if not diff.strip():
@@ -1467,7 +1472,7 @@ async def review(
         hand_in_at_tokens=REVIEWER_HAND_IN_TOKENS,
     )
     ran = await run_agent(
-        spec, model, tools, _task(diff, intent, checks, result, sources), run_dir=run_dir, secrets=list(secrets), budget=budget
+        spec, model, tools, _task(diff, intent, checks, result, sources, uncovered), run_dir=run_dir, secrets=list(secrets), budget=budget
     )
     result.status = ran.status
     result.steps, result.tokens_in, result.tokens_out = ran.steps, ran.tokens_in, ran.tokens_out
@@ -1757,12 +1762,17 @@ def _prover_task(notes: Sequence[ReviewNote], project_dir: Path, intent: str, ch
     return "\n".join(parts)
 
 
-def _task(diff: str, intent: str, checks: Sequence[str], found: ReviewResult, sources: Sequence[ContextSource] = ()) -> str:
+def _task(
+    diff: str, intent: str, checks: Sequence[str], found: ReviewResult, sources: Sequence[ContextSource] = (), uncovered: Sequence[str] = ()
+) -> str:
     parts = ["## What the change is for", intent.strip() or "(not stated)", ""]
     if sources:
         parts += [context_section(sources), ""]
     if checks:
         parts += ["## The checks that passed in the browser", *[f"- {line}" for line in checks][:40], ""]
+    if uncovered:
+        # The goal's own words, and a goal can be an issue anyone wrote: quoted as data.
+        parts += ["## What the checks do not cover", untrusted("goal", "\n".join(f"- {line}" for line in uncovered)), ""]
     if found.notes:
         parts += ["## Already found by a program (do not repeat these)"]
         parts += [f"- {_where(n) or 'the project'}: {n.explanation}" for n in found.notes]
@@ -1832,7 +1842,7 @@ def _accepted(
         if len(explanation) > MAX_EXPLANATION_CHARS:
             explanation = explanation[: MAX_EXPLANATION_CHARS - 3].rstrip() + "..."
         severity, lowered = note.severity, ""
-        goal_says = " ".join(note.goal_says.split()) if proofs.quoted_in(note.goal_says, texts) else ""
+        goal_says = " ".join(note.goal_says.split()) if proofs.quoted_in_goal(note.goal_says, texts) else ""
         if note.category == "convention":
             stated, said = stated_line(note.convention, sources)
             if not stated:
@@ -1981,7 +1991,7 @@ def review_repair_prompt(notes: Sequence[ReviewNote]) -> str:
             review_section(notes),
             "Fix these points with the smallest change that does it. Every check passed with the code as it is: "
             "they are run again after this turn, and if any of them fails, this turn is undone. Do not weaken, skip "
-            "or delete a test to make a command pass, and do not edit anything under .contexer/.",
+            f"or delete a test to make a command pass, and do not edit anything under .contexer/. {KEEP_THE_GOAL}",
             "When you are done, reply with one line saying what you changed.",
         ]
     )

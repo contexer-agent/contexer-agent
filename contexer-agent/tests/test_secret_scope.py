@@ -9,6 +9,8 @@ reads a page. So ``${NAME}`` is only expanded for the names the project's sign-i
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -85,6 +87,20 @@ async def test_a_draft_from_an_issue_is_not_run_before_someone_approves_it() -> 
     fixture = Path(__file__).resolve().parents[1] / "bench" / "fixtures" / "todo" / "app"
     draft = ContractStore(fixture).load("todo-basics").model_copy(update={"approval": None, "origin": "GitHub issue #7"})
     assert await preview_draft(Session(), None, draft) is None  # type: ignore[arg-type]
+
+
+async def test_the_error_of_a_drafts_trial_is_masked_before_it_is_cut() -> None:
+    word = "made-up-password-7f3a"
+
+    async def breaks(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError("x" * 490 + f" {word} was refused")  # clean_error cuts at 500 characters
+
+    runner = CheckRunner()
+    runner.secrets = [word]
+    session: Any = SimpleNamespace(verify=breaks, verifier=SimpleNamespace(runner=runner), result=lambda _app, _done, decision, **_kwargs: decision)
+    contract = ContractStore(Path(__file__).resolve().parents[1] / "bench" / "fixtures" / "todo" / "app").load("todo-basics")
+    decision: Any = await preview_draft(session, SimpleNamespace(url="http://127.0.0.1:3000"), contract)  # type: ignore[arg-type]
+    assert decision.outcome == "error" and word[:4] not in decision.reasons[0]
 
 
 # -- what an independent audit found on 2026-11-24 ----------------------------------------------

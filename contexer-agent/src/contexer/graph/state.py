@@ -39,6 +39,8 @@ class LoopState(_Always, total=False):
 
     # -- what done means ------------------------------------------------------------------
     other_ids: list[str]
+    # The approved contracts that had never passed when the run began (#319). Absent in an older checkpoint.
+    unproven_ids: list[str]
     # The content hash the person approved. "" until they have.
     approved_hash: str
     # sha256 of every file that says what done means, as Contexer last wrote or accepted them.
@@ -50,6 +52,9 @@ class LoopState(_Always, total=False):
     drafted_from: list[str]
     # What was read of those pages, for the flags on the draft (contract/lint.py). "" when no page was read.
     drafted_seen: str
+    # Set when a page the goal names was answered with another one (gate/grounding.py: Grounding.warning, .held).
+    drafted_warning: str
+    drafted_held: bool
     # Corrections that were applied.
     corrections: list[str]
     # Set when a correction arrived after work began: the next prompt restates the whole job.
@@ -64,6 +69,7 @@ class LoopState(_Always, total=False):
     # The replay of the other approved contracts on the project as it was found: whether it ran, and the
     # checks ("contract/check") that passed and that failed then. Absent until it was taken; taken once.
     # A check that passed here and fails after an attempt is a regression; one that failed here is stale.
+    # "never_passed" holds the ones that did not pass of a contract that never did: no promise, so not stale.
     baseline: dict[str, Any]
     # The project's own commands (test, lint, typecheck) as they ended on the project as it was found (#281).
     # Absent until they were run; run once, and [] when the review is off or the project has none. One that
@@ -98,6 +104,12 @@ class LoopState(_Always, total=False):
     # began (None: the turn started a session). A provider's cache lives for minutes: `facts.py: session_cost`.
     turn_ended: float
     turn_idle: float | None
+    # The commands turns were stopped in because they did not end (#324), masked and cut, the last ones: every
+    # prompt after that names them once.
+    stopped_commands: list[str]
+    # The attempt whose turn was stopped in a command before it changed a file: there is nothing to check, and
+    # `guard_snapshot` leads back to `coder_turn`, which uses a repair round.
+    go_on_after: int
     changed: list[str]
     # Files no snapshot holds that changed during a coding turn, over the whole run (checkpoint/outside.py).
     outside_changes: list[str]

@@ -331,6 +331,22 @@ class RunResult(BaseModel):
     # result was written before 0.11.
     browser: BrowserUsed | None = None
 
+    def all_passed(self) -> list[Contract]:
+        """The contracts of which every check ran in a browser and passed: nothing is said of one with no check.
+
+        A criterion a model judges is no check and does not hold a contract back. A check that passed only on its
+        second replay does where the project counts that as failed.
+        """
+        flaky = set(self.decision.flaky) if self.decision.flaky_fails else set()
+        passed: list[Contract] = []
+        for outcome in self.contracts:
+            rows = outcome.verification.criteria_results if outcome.verification is not None else []
+            held = {r.criterion_id for r in rows if r.proven and r.verdict == "verified"}
+            checks = [c.id for c in outcome.contract.criteria if c.check is not None]
+            if checks and all(cid in held and f"{outcome.contract.id}/{cid}" not in flaky for cid in checks):
+                passed.append(outcome.contract)
+        return passed
+
     def rate_limited(self) -> list[tuple[str, CriterionResult]]:
         """The checks of :meth:`not_checked` that the app's rate limit stopped (HTTP 429 during the replay) (#283)."""
         return [(label, r) for label, r in self.not_checked() if r.check_result is not None and r.check_result.rate_limited]

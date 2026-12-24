@@ -1,0 +1,678 @@
+{
+  "version": 1,
+  "id": "opportunities-page-let-me-keep-private",
+  "goal": "On the opportunities page let me keep a private note on each opportunity: an 'Add note' button opens a text box with Save and Cancel, a saved note is shown on that opportunity with an 'Edit note' button, and a 'With notes only' toggle shows just the opportunities that have a note. Notes are still there after the page is reloaded.",
+  "summary": "Drafted by the Intent agent from the goal.",
+  "source": "llm",
+  "created_at": "2026-12-23T14:27:56Z",
+  "origin": "",
+  "approval": {
+    "by": "--yes (not reviewed by a person)",
+    "at": "2026-12-23T14:27:56Z",
+    "sha256": "5a1eb4f684de50baf4a2e345383e17b9d4c3e7f7ec677ef370077a01731af7f6"
+  },
+  "criteria": [
+    {
+      "id": "add-note-opens-editor",
+      "description": "Clicking Add note on an opportunity opens a note textbox with Save and Cancel on that opportunity.",
+      "verification_method": "interactive_test",
+      "check": {
+        "steps": [
+          {
+            "action": "goto",
+            "value": "/dashboard/opportunities"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Add note",
+              "within": {
+                "role": "article",
+                "name": "Frontend Developer 1"
+              }
+            }
+          }
+        ],
+        "expect": [
+          {
+            "kind": "visible",
+            "target": {
+              "role": "textbox",
+              "within": {
+                "role": "article",
+                "name": "Frontend Developer 1"
+              }
+            }
+          },
+          {
+            "kind": "visible",
+            "target": {
+              "role": "button",
+              "name": "Save",
+              "within": {
+                "role": "article",
+                "name": "Frontend Developer 1"
+              }
+            }
+          },
+          {
+            "kind": "visible",
+            "target": {
+              "role": "button",
+              "name": "Cancel",
+              "within": {
+                "role": "article",
+                "name": "Frontend Developer 1"
+              }
+            }
+          },
+          {
+            "kind": "hidden",
+            "target": {
+              "role": "textbox",
+              "within": {
+                "role": "article",
+                "name": "Frontend Developer 2"
+              }
+            }
+          },
+          {
+            "kind": "no_errors"
+          }
+        ]
+      }
+    },
+    {
+      "id": "save-note-shows-note-edit",
+      "description": "Saving a note shows it on that opportunity and shows Edit note there.",
+      "verification_method": "interactive_test",
+      "check": {
+        "steps": [
+          {
+            "action": "goto",
+            "value": "/dashboard/opportunities"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Add note",
+              "within": {
+                "role": "article",
+                "name": "Frontend Developer 1"
+              }
+            }
+          },
+          {
+            "action": "fill",
+            "target": {
+              "role": "textbox",
+              "within": {
+                "role": "article",
+                "name": "Frontend Developer 1"
+              }
+            },
+            "value": "save-note-shows-note-and-edit private note"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Save",
+              "within": {
+                "role": "article",
+                "name": "Frontend Developer 1"
+              }
+            }
+          }
+        ],
+        "expect": [
+          {
+            "kind": "visible",
+            "target": {
+              "text": "save-note-shows-note-and-edit private note"
+            }
+          },
+          {
+            "kind": "visible",
+            "target": {
+              "role": "button",
+              "name": "Edit note",
+              "within": {
+                "role": "article",
+                "name": "Frontend Developer 1"
+              }
+            }
+          },
+          {
+            "kind": "hidden",
+            "target": {
+              "role": "button",
+              "name": "Add note",
+              "within": {
+                "role": "article",
+                "name": "Frontend Developer 1"
+              }
+            }
+          },
+          {
+            "kind": "hidden",
+            "target": {
+              "text": "save-note-shows-note-and-edit private note",
+              "within": {
+                "role": "article",
+                "name": "Frontend Developer 2"
+              }
+            }
+          },
+          {
+            "kind": "no_errors"
+          }
+        ]
+      }
+    },
+    {
+      "id": "edit-note-reopens-editor",
+      "description": "Clicking Edit note reopens that opportunity's saved note in an editable textbox with Save and Cancel.",
+      "verification_method": "interactive_test",
+      "check": {
+        "steps": [
+          {
+            "action": "goto",
+            "value": "/dashboard/opportunities"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Add note",
+              "within": {
+                "role": "article",
+                "name": "Frontend Developer 1"
+              }
+            }
+          },
+          {
+            "action": "fill",
+            "target": {
+              "role": "textbox",
+              "within": {
+                "role": "article",
+                "name": "Frontend Developer 1"
+              }
+            },
+            "value": "edit-note-reopens-editor private note"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Save",
+              "within": {
+                "role": "article",
+                "name": "Frontend Developer 1"
+              }
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Edit note",
+              "within": {
+                "role": "article",
+                "name": "Frontend Developer 1"
+              }
+            }
+          }
+        ],
+        "expect": [
+          {
+            "kind": "visible",
+            "target": {
+              "role": "textbox",
+              "within": {
+                "role": "article",
+                "name": "Frontend Developer 1"
+              }
+            }
+          },
+          {
+            "kind": "visible",
+            "target": {
+              "role": "button",
+              "name": "Save",
+              "within": {
+                "role": "article",
+                "name": "Frontend Developer 1"
+              }
+            }
+          },
+          {
+            "kind": "visible",
+            "target": {
+              "role": "button",
+              "name": "Cancel",
+              "within": {
+                "role": "article",
+                "name": "Frontend Developer 1"
+              }
+            }
+          },
+          {
+            "kind": "hidden",
+            "target": {
+              "role": "textbox",
+              "within": {
+                "role": "article",
+                "name": "Frontend Developer 2"
+              }
+            }
+          },
+          {
+            "kind": "no_errors"
+          }
+        ]
+      }
+    },
+    {
+      "id": "notes-only-filters-noted-opportunities",
+      "description": "With notes only shows an opportunity with a saved note and hides an opportunity without a note.",
+      "verification_method": "interactive_test",
+      "check": {
+        "steps": [
+          {
+            "action": "goto",
+            "value": "/dashboard/opportunities"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Add note",
+              "within": {
+                "role": "article",
+                "name": "Frontend Developer 1"
+              }
+            }
+          },
+          {
+            "action": "fill",
+            "target": {
+              "role": "textbox",
+              "within": {
+                "role": "article",
+                "name": "Frontend Developer 1"
+              }
+            },
+            "value": "with-notes-only-filters-to-noted-opportunities private note"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Save",
+              "within": {
+                "role": "article",
+                "name": "Frontend Developer 1"
+              }
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "checkbox",
+              "name": "With notes only"
+            }
+          }
+        ],
+        "expect": [
+          {
+            "kind": "visible",
+            "target": {
+              "role": "article",
+              "name": "Frontend Developer 1"
+            }
+          },
+          {
+            "kind": "hidden",
+            "target": {
+              "role": "article",
+              "name": "Frontend Developer 2"
+            }
+          },
+          {
+            "kind": "hidden",
+            "target": {
+              "role": "article",
+              "name": "Frontend Developer 3"
+            }
+          },
+          {
+            "kind": "no_errors"
+          }
+        ]
+      }
+    },
+    {
+      "id": "notes-only-can-turn-off-again",
+      "description": "Turning With notes only on and then off shows opportunities without notes again.",
+      "verification_method": "interactive_test",
+      "check": {
+        "steps": [
+          {
+            "action": "goto",
+            "value": "/dashboard/opportunities"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Add note",
+              "within": {
+                "role": "article",
+                "name": "Frontend Developer 1"
+              }
+            }
+          },
+          {
+            "action": "fill",
+            "target": {
+              "role": "textbox",
+              "within": {
+                "role": "article",
+                "name": "Frontend Developer 1"
+              }
+            },
+            "value": "with-notes-only-can-turn-off-again private note"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Save",
+              "within": {
+                "role": "article",
+                "name": "Frontend Developer 1"
+              }
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "checkbox",
+              "name": "With notes only"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "checkbox",
+              "name": "With notes only"
+            }
+          }
+        ],
+        "expect": [
+          {
+            "kind": "visible",
+            "target": {
+              "role": "article",
+              "name": "Frontend Developer 1"
+            }
+          },
+          {
+            "kind": "visible",
+            "target": {
+              "role": "article",
+              "name": "Frontend Developer 2"
+            }
+          },
+          {
+            "kind": "visible",
+            "target": {
+              "role": "article",
+              "name": "Frontend Developer 3"
+            }
+          },
+          {
+            "kind": "no_errors"
+          }
+        ]
+      }
+    },
+    {
+      "id": "note-persists-after-reload",
+      "description": "A saved note is still shown on its opportunity after the opportunities page is reloaded.",
+      "verification_method": "interactive_test",
+      "check": {
+        "steps": [
+          {
+            "action": "goto",
+            "value": "/dashboard/opportunities"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Add note",
+              "within": {
+                "role": "article",
+                "name": "Frontend Developer 1"
+              }
+            }
+          },
+          {
+            "action": "fill",
+            "target": {
+              "role": "textbox",
+              "within": {
+                "role": "article",
+                "name": "Frontend Developer 1"
+              }
+            },
+            "value": "note-persists-after-reload private note"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Save",
+              "within": {
+                "role": "article",
+                "name": "Frontend Developer 1"
+              }
+            }
+          },
+          {
+            "action": "goto",
+            "value": "/dashboard/opportunities"
+          }
+        ],
+        "expect": [
+          {
+            "kind": "visible",
+            "target": {
+              "text": "note-persists-after-reload private note"
+            }
+          },
+          {
+            "kind": "visible",
+            "target": {
+              "role": "button",
+              "name": "Edit note",
+              "within": {
+                "role": "article",
+                "name": "Frontend Developer 1"
+              }
+            }
+          },
+          {
+            "kind": "hidden",
+            "target": {
+              "text": "note-persists-after-reload private note",
+              "within": {
+                "role": "article",
+                "name": "Frontend Developer 2"
+              }
+            }
+          },
+          {
+            "kind": "no_errors"
+          }
+        ]
+      }
+    },
+    {
+      "id": "notes-only-persists-empty-after-reload",
+      "description": "After saving a note on one opportunity, With notes only still shows only that noted opportunity after reload.",
+      "verification_method": "interactive_test",
+      "check": {
+        "steps": [
+          {
+            "action": "goto",
+            "value": "/dashboard/opportunities"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Add note",
+              "within": {
+                "role": "article",
+                "name": "Frontend Developer 1"
+              }
+            }
+          },
+          {
+            "action": "fill",
+            "target": {
+              "role": "textbox",
+              "within": {
+                "role": "article",
+                "name": "Frontend Developer 1"
+              }
+            },
+            "value": "with-notes-only-persists-empty-after-reload private note"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Save",
+              "within": {
+                "role": "article",
+                "name": "Frontend Developer 1"
+              }
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "checkbox",
+              "name": "With notes only"
+            }
+          },
+          {
+            "action": "goto",
+            "value": "/dashboard/opportunities"
+          }
+        ],
+        "expect": [
+          {
+            "kind": "visible",
+            "target": {
+              "role": "article",
+              "name": "Frontend Developer 1"
+            }
+          },
+          {
+            "kind": "hidden",
+            "target": {
+              "role": "article",
+              "name": "Frontend Developer 2"
+            }
+          },
+          {
+            "kind": "hidden",
+            "target": {
+              "role": "article",
+              "name": "Frontend Developer 3"
+            }
+          },
+          {
+            "kind": "no_errors"
+          }
+        ]
+      }
+    },
+    {
+      "id": "cancel-note-hides-typed-text",
+      "description": "Cancel closes the note editor without showing newly typed note text on that opportunity.",
+      "verification_method": "interactive_test",
+      "check": {
+        "steps": [
+          {
+            "action": "goto",
+            "value": "/dashboard/opportunities"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Add note",
+              "within": {
+                "role": "article",
+                "name": "Frontend Developer 1"
+              }
+            }
+          },
+          {
+            "action": "fill",
+            "target": {
+              "role": "textbox",
+              "within": {
+                "role": "article",
+                "name": "Frontend Developer 1"
+              }
+            },
+            "value": "cancel-note-hides-typed-text private note"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Cancel",
+              "within": {
+                "role": "article",
+                "name": "Frontend Developer 1"
+              }
+            }
+          }
+        ],
+        "expect": [
+          {
+            "kind": "hidden",
+            "target": {
+              "text": "cancel-note-hides-typed-text private note"
+            }
+          },
+          {
+            "kind": "visible",
+            "target": {
+              "role": "button",
+              "name": "Add note",
+              "within": {
+                "role": "article",
+                "name": "Frontend Developer 1"
+              }
+            }
+          },
+          {
+            "kind": "no_errors"
+          }
+        ]
+      }
+    }
+  ]
+}

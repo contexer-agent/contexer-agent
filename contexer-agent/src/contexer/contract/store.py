@@ -96,6 +96,15 @@ class ContractStore:
     def exists(self, contract_id: str) -> bool:
         return self.path_for(contract_id).is_file()
 
+    def id_of(self, text: str) -> str | None:
+        """The id of the project's contract that ``text`` is, and nothing else: spaces around it and case aside.
+
+        For a command that takes a goal and was given an id (#339). The file is not read: one that is cut off
+        has its id all the same.
+        """
+        path = self._entry(text.strip()) if _is_an_id(text.strip()) else None
+        return path.stem if path is not None and path.is_file() else None
+
     # Above ``list``: below it, ``list[...]`` in a signature would name the method.
     def readable(self) -> tuple[list[Contract], list[ContractError]]:
         """The contracts that can be read, and why each of the others cannot: for a command that shows both."""
