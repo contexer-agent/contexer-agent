@@ -17,7 +17,8 @@ from pydantic import ValidationError
 from typer.testing import CliRunner
 
 from contexer.cli import app as cli
-from contexer.config.project import ProjectConfigError, load_project_config
+from contexer.config.project import LookSettings, ProjectConfigError, load_project_config
+from contexer.look.models import BROKEN, DEFAULT_WIDTHS, DRIFT, SLOP
 from contexer.verification.checks import Expectation, Step
 
 PACKAGE = Path(__file__).resolve().parents[1]
@@ -154,6 +155,55 @@ def test_a_cap_that_is_not_a_count_is_refused(tmp_path: Path, value: str) -> Non
 def test_the_cap_written_where_it_does_not_belong_is_pointed_to_its_section(tmp_path: Path) -> None:
     assert "[agent] max_blocks is not a setting; did you mean [hook] max_blocks?" in _refusal(tmp_path, "[agent]\nmax_blocks = 2\n")
     assert "[hook] max_block is not a setting; did you mean max_blocks?" in _refusal(tmp_path, "[hook]\nmax_block = 2\n")
+
+
+# -- [look]: how the pages look, before and after a change ---------------------------------------------
+
+
+def _look(tmp_path: Path, text: str) -> LookSettings:
+    (tmp_path / "contexer.toml").write_text(text, encoding="utf-8")
+    return load_project_config(tmp_path).look
+
+
+def test_how_the_pages_look_is_reported_at_three_widths_when_nothing_is_set(tmp_path: Path) -> None:
+    look = load_project_config(tmp_path).look
+    assert (look.mode, look.widths, look.allow) == ("report", list(DEFAULT_WIDTHS), [])
+    # The commands pass the project's mode on (tests/test_look_cli.py). A run that is given none measures nothing.
+
+
+def test_the_widths_keep_the_order_they_are_written_in(tmp_path: Path) -> None:
+    look = _look(tmp_path, '[look]\nmode = "repair"\nwidths = [1280, 390]\nallow = ["gradient", "new-colour"]\n')
+    assert (look.mode, look.widths, look.allow) == ("repair", [1280, 390], ["gradient", "new-colour"])
+    assert _look(tmp_path, '[look]\nmode = "off"\nwidths = [240, 768, 1024, 1440, 3840]\n').widths == [240, 768, 1024, 1440, 3840]
+
+
+@pytest.mark.parametrize(
+    ("line", "sentence"),
+    [
+        ('mode = "on"', "[look] mode: "),
+        ("mode = true", "[look] mode: "),
+        ("widths = []", "[look] widths: "),
+        ("widths = [320, 375, 768, 1024, 1280, 1440]", "[look] widths: "),
+        ("widths = [200]", "between 240 and 3840"),
+        ("widths = [5000]", "between 240 and 3840"),
+        ("widths = [375.0]", "[look] widths"),
+        ("widths = [true]", "[look] widths"),
+        ('widths = ["375"]', "[look] widths"),
+        ("widths = 375", "[look] widths"),
+        ("widths = [375, 768, 375]", "375 is there twice"),
+        ('allow = "gradient"', "[look] allow"),
+        ("colours = 3", "[look] colours is not a setting"),
+    ],
+)
+def test_a_look_setting_that_makes_no_sense_is_refused(tmp_path: Path, line: str, sentence: str) -> None:
+    assert sentence in _refusal(tmp_path, f"[look]\n{line}\n")
+
+
+def test_a_rule_nobody_has_is_refused_with_the_ones_there_are(tmp_path: Path) -> None:
+    said = _refusal(tmp_path, '[look]\nallow = ["gradient", "gradeint"]\n')
+    assert '"gradeint" is not a rule' in said
+    for rule in (*BROKEN, *SLOP, *DRIFT):
+        assert rule in said
 
 
 # -- what must still load -------------------------------------------------------------------------
