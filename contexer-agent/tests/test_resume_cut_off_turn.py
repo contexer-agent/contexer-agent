@@ -95,7 +95,7 @@ async def _stop(project: Path, agent: _CutOff) -> RunOutcome:
     """Run until the agent is in the middle of its turn, then stop the run as Ctrl+C does."""
     controller = _graph(project, agent)
     task = asyncio.create_task(controller.run(contract(project)))
-    await wait_in_run(agent.started, task)
+    await wait_in_run(agent.started, task, project)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task

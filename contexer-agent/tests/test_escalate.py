@@ -230,7 +230,7 @@ async def test_a_resumed_run_keeps_the_model_it_had_reached(project: Path) -> No
     stuck.model = LARGE
     controller = _graph(project, _agent(SMALL, _still_wrong(1), _still_wrong(2)), stuck, rounds=3, after=1)
     task = asyncio.create_task(controller.run(contract(project)))
-    await wait_in_run(stuck.started, task, 120)
+    await wait_in_run(stuck.started, task, project)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task

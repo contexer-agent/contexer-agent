@@ -324,7 +324,7 @@ async def test_a_run_stopped_after_the_baseline_keeps_it_and_does_not_replay_it_
     stuck = _StuckOnFirstTurn()
     first = _Run(project, stuck)
     task = asyncio.create_task(first.controller.run(new, [earlier]))
-    await wait_in_run(stuck.started, task)
+    await wait_in_run(stuck.started, task, project)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
