@@ -4403,7 +4403,8 @@ tampered or cancelled, and only when files changed:
    ignored before any agent ran is treated the same way, by its path and
    whatever an ignore file says by now (`HandoffPlan.ignored`, listed by
    `checkpoint/ignored.py` with `git ls-files --others --ignored --directory`:
-   files, and a folder where a rule names it). It is taken out of the index and
+   files, and a folder that git ignores whole and has no file of), and so is
+   what another repository inside the project holds. It is taken out of the index and
    named, and the pull request is a draft; a commit that holds such a file stays
    on the local branch.
    `make_patch` leaves them out too and `issue publish` names them

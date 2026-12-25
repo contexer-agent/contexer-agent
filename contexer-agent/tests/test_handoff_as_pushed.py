@@ -356,3 +356,48 @@ def test_a_real_binary_file_goes_through(checkout: Path) -> None:
     handoff, fake = _hand_over(checkout, plan, {**CHANGE, "logo.png": b"\x89PNG\r\n\x1a\n\0\0\0" + bytes(range(256)) * 64})
     assert _is_ready(checkout, handoff, fake), handoff
     assert "logo.png" in _ever_on_the_remote(checkout)
+
+
+# -- a repository inside the project -----------------------------------------------------------------
+
+
+def _library(root: Path, git_has_it: bool) -> Path:
+    """A repository of its own in ``lib/``, with a file that its own rules ignore."""
+    library = root / "lib"
+    library.mkdir()
+    git(library, "init", "--quiet", "-b", "main")
+    for setting in (("user.name", "Dev"), ("user.email", "dev@example.com"), ("core.autocrlf", "false")):
+        git(library, "config", *setting)
+    _write(library, {"index.js": "let lib = 0;\n", ".gitignore": "data.csv\n"})
+    _commit(library, "library")
+    _write(library, {"data.csv": PRIVATE})
+    if git_has_it:
+        _write(root, {".gitmodules": '[submodule "lib"]\n\tpath = lib\n\turl = https://example.com/lib.git\n'})
+        _commit(root, "lib")
+        git(root, "push", "--quiet", "origin", "HEAD:main")
+    return library
+
+
+@pytest.mark.parametrize("git_has_it", [False, True], ids=["its own", "a submodule"])
+@pytest.mark.parametrize("committed", [False, True], ids=["staged", "committed"])
+def test_what_a_repository_inside_the_project_holds_is_not_the_projects(checkout: Path, git_has_it: bool, committed: bool) -> None:
+    _write(checkout, {".gitignore": "uploads/\nseed.csv\n"})  # the project's own rules say nothing of lib/data.csv
+    _commit(checkout, "rules")
+    git(checkout, "push", "--quiet", "origin", "HEAD:main")
+    _library(checkout, git_has_it)
+    plan = plan_handoff(checkout)
+    blob = git(checkout, "hash-object", "-w", "lib/data.csv")
+    git(checkout, "update-index", "--add", "--replace", "--cacheinfo", f"100644,{blob},lib/data.csv")
+    if committed:
+        git(checkout, "commit", "--quiet", "-m", "chore")
+    handoff, _fake = _hand_over(checkout, plan)
+    assert "lib/data.csv" not in _ever_on_the_remote(checkout) and "lib/data.csv" in handoff.note
+    assert handoff.draft and handoff.pushed is not committed
+
+
+def test_a_project_with_a_repository_inside_is_handed_over_as_before(checkout: Path) -> None:
+    library = _library(checkout, git_has_it=True)
+    was = git(library, "rev-parse", "HEAD")
+    handoff, fake = _hand_over(checkout, plan_handoff(checkout))
+    assert _is_ready(checkout, handoff, fake), handoff.note
+    assert git(checkout, "ls-tree", "HEAD", "lib").split()[:3] == ["160000", "commit", was]

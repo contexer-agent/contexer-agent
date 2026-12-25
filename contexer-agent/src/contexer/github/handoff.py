@@ -36,7 +36,7 @@ from functools import wraps
 from pathlib import Path
 from typing import TYPE_CHECKING, ParamSpec, TypeVar
 
-from contexer.checkpoint.ignored import among, ignored_now
+from contexer.checkpoint.ignored import among, left_out_now
 from contexer.checkpoint.shadow import TOOL_LEFTOVERS, left_out
 from contexer.checkpoint.there import is_junction
 from contexer.config.project import ProjectConfigError, load_project_config
@@ -127,7 +127,8 @@ class HandoffPlan:
     # The files that were in the checkout and not in git before any agent ran, from the repository's root
     # (ignored ones left out). They are a person's own work that nobody chose to publish (``own_work``, #305).
     untracked: frozenset[str] = frozenset()
-    # What git ignored before any agent ran, from the repository's root (``checkpoint/ignored.py``). None of it is handed over.
+    # What git ignored before any agent ran, and the repositories inside this one, from its root (``checkpoint/ignored.py``).
+    # None of it is handed over: of a repository inside, git has the commit it is on, and that stays as it is.
     ignored: list[str] = field(default_factory=list)
     # The links to another folder that the run made (``checkpoint/there.py``), from the root, with a slash at the end: git reads
     # what is behind one as files of the repository, wherever it leads.
@@ -188,7 +189,7 @@ def plan_handoff(project: str | Path, resumed: str = "") -> HandoffPlan:
         # Not guessed: without the list, a file of the person's that the agent edits would be pushed whole (#305).
         raise HandoffError("git could not list the untracked files in the checkout, so a pull request could publish one of them unasked")
     began = _began(project, resumed) if resumed else None
-    ignored = began.ignored if began is not None else ignored_now(root)
+    ignored = began.ignored if began is not None else left_out_now(root)
     if ignored is None:
         raise HandoffError("git could not list the files it ignores in the checkout, so a pull request could publish one of them unasked")
     if began is not None:
@@ -620,7 +621,7 @@ def hand_off(
             f"a commit on the branch holds {_listed([_in_project(p, prefix) for p in secret])}, and "
             f"{'its name says it holds' if one else 'their names say they hold'} secrets. {put_in([_in_project(p, prefix) for p in secret]).strip()}"
         ) if secret else (
-            f"git ignored {_listed([f'{_in_project(p, prefix)} (in commit {own.holding.get(p, commit)[:8]})' for p in kept_back])} when the run began"
+            f"{_why_apart(kept_back, 'it' if one else 'them', _listed([f'{_in_project(p, prefix)} (in commit {own.holding.get(p, commit)[:8]})' for p in kept_back]))}"
             f"{', or the run made a link to where it is' if plan.links else ''}. Nothing left this computer."
         )  # fmt: skip
         return Handoff(
@@ -821,10 +822,15 @@ def _ignored_before(plan: HandoffPlan, entries: Iterable[tuple[str, str]]) -> li
     return [path for path in found if path in behind or path not in known]
 
 
+def _why_apart(paths: Sequence[str], it: str, named: str = "") -> str:
+    """Why ``paths`` are not handed over (``HandoffPlan.ignored``). Another repository is a folder, so it is no word for `seed.csv`."""
+    return f"git ignored {named or it} when the run began" + (f", or another repository in this one holds {it}" if any("/" in path for path in paths) else "")
+
+
 def _withheld_note(paths: Sequence[str], links: Sequence[str] = ()) -> str:
     """The sentence for the hand-over's note. Empty when nothing was held back."""
     it, belongs = ("it", "it belongs") if len(paths) == 1 else ("them", "they belong")
-    why = f"git ignored {it} when the run began" + (f", or {_listed(links)} is a link to another folder that the run made" if links else "")
+    why = _why_apart(paths, it) + (f", or {_listed(links)} is a link to another folder that the run made" if links else "")
     return f"Not committed: {_listed(paths)} ({why}; if {belongs} in the repository, commit {it} yourself). " if paths else ""
 
 

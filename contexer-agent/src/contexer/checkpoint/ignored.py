@@ -36,11 +36,27 @@ def ignored_now(folder: Path, ask: Callable[..., str] | None = None) -> list[str
     return [path for path, after in pairwise([*paths, ""]) if not (path.endswith("/") and after.startswith(path))]
 
 
+def left_out_now(folder: Path, ask: Callable[..., str] | None = None) -> list[str] | None:
+    """What a run that begins now leaves out: what git ignores in ``folder``, and each repository of its own in it, whole.
+
+    Of such a repository git records the commit it is on, and says of no file in it that it is ignored.
+    """
+    ignored = ignored_now(folder, ask)
+    question = ("ls-files", "--cached", "--others", "--exclude-standard", "--stage", "-z")
+    listed = ask(*question) if ask is not None else _git(folder, *question)
+    if ignored is None or listed is None:
+        return None
+    # One that git has is `160000 <commit> 0<tab>lib`, one it does not have is `lib/`, and any other new file has no slash there.
+    lines = listed.split("\0")
+    inside = [line.partition("\t")[2] + "/" for line in lines if line.startswith("160000 ")] + [line for line in lines if line.endswith("/")]
+    return sorted({*ignored, *inside})
+
+
 def before_a_run(project: Path) -> tuple[str, list[str]] | None:
-    """The commit the project's repository is on and what git ignores in all of it. None without a repository or a commit."""
+    """The commit the project's repository is on and what a run leaves out of it. None without a repository or a commit."""
     found = _git(project, "rev-parse", "--show-toplevel", "HEAD")
     top, _, commit = (found or "").strip().rpartition("\n")
-    ignored = ignored_now(Path(top)) if top else None
+    ignored = left_out_now(Path(top)) if top else None
     return None if ignored is None else (commit, ignored)
 
 

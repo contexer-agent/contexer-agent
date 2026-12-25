@@ -37,7 +37,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 
 from contexer.checkpoint import databases
-from contexer.checkpoint.ignored import among, fold, ignored_now
+from contexer.checkpoint.ignored import among, fold, ignored_now, left_out_now
 from contexer.checkpoint.outside import inside, named
 from contexer.checkpoint.there import REPOSITORY, in_the_way, junction
 from contexer.procutil import AS_STORED, REPOSITORY_TOKENS, run_to_the_end, to_the_end
@@ -256,14 +256,11 @@ class ShadowRepo:
     def beside_snapshot(self) -> tuple[list[str], dict[str, str]]:
         """What the snapshot that was just taken left out, and the junctions in it -> where they lead (``left_out``, ``links``).
 
-        A path that the snapshot holds is never one of the first. The files of a repository inside the project are: git
-        records its commit only.
+        A path that the snapshot holds is never one of the first.
         """
-        entries = self._entries()
-        ignored = ignored_now(self.work_tree, lambda *args: self._git(*args, errors="surrogateescape")) or []
-        repositories = [f"{path}/" for path, (mode, _) in entries.items() if mode == REPOSITORY]
-        links = {fold(folder): target for folder, target in self._junctions(entries).items()}
-        return sorted({*ignored, *repositories, *(self.left_out or ())}), links
+        ignored = left_out_now(self.work_tree, lambda *args: self._git(*args, errors="surrogateescape")) or []
+        links = {fold(folder): target for folder, target in self._junctions(self._entries()).items()}
+        return sorted({*ignored, *(self.left_out or ())}), links
 
     def tree(self) -> str:
         """The id of the current files as a tree: the same files give the same id. Records no snapshot."""
