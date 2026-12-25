@@ -1047,8 +1047,9 @@ cut at 4,000 characters (a check that failed reads more and cuts it around
 what it looked for, above). Password input values in the snapshot are replaced
 with `••••••` before the snapshot goes anywhere.
 
-A page that checks are drafted from (`patient`) is waited for longer, 30 s at
-most: while a request to the app for a page, code or data is open (`Answers`).
+A page that checks are drafted from (`patient`) is waited for longer, 15 s at
+most from the start, 30 s for a dev server Contexer started, and never less than
+10 s after the page was opened: while a request to the app for a page, code or data is open (`Answers`).
 Once the page shows something, that ends 10 s after the first 6 s, and an address
 that keeps answering is taken for a poll and not waited for (never a `POST`: a
 GraphQL server has one address for every question). When the app goes on to
@@ -1058,13 +1059,15 @@ first (#419). So it is looked at once the browser is idle, twice in a row
 (`_LOADING_JS`). What stands around the page is left out: menus, headers and
 buttons come first.
 
-- It says that it loads and little else ("Loading...", "Analyzing your data..."
-  or any one word with three dots, or nothing but an `aria-busy` part or a
-  progress mark without a value): it is waited for until the 30 s are up. If that
-  is still all it shows, `BrowserObservation.loading` says so to the draft.
+- It says that it loads and little else ("Loading...", or nothing but an
+  `aria-busy` part or a progress mark without a value; "Analyzing your data..."
+  or one word with three dots only when there is nothing to press): it is waited
+  for until that time is up. If that is still all it shows,
+  `BrowserObservation.loading` says so to the draft.
 - It may be loading: one part says so, a wheel turns beside other texts, nothing
   at all is shown, or "Analyzing your data" stands there without dots. It is
   waited for as long as a page that asks for things, and nothing is said of it.
+- "Nothing here yet...", "Pending approval..." and "Coming soon..." are pages.
 
 Not recognised is a sentence without dots in another language, and a script that
 holds the page for longer than that.
@@ -1944,13 +1947,16 @@ are not given by the goal in a sentence with the same word, are not a count
 that goes on by one, and are not the number of another row in that place. A
 value in words ("Paused") is not compared.
 
-- In a draft it is a flag. It goes back once when the check says in so many words
-  that the other rows stay as they are (`rest_stays`: "the other loans stay",
-  "changes only that loan", "is not saved"), and `settle` takes the page's own
-  text there and nothing else. "Nothing is owed on it" and "raises only the
-  payment of the next loan" say no such thing. A share or a total has to change,
-  and so has a row that gets something from another: when the goal or the check
-  says that, nothing is asked and no check is doubted.
+- In a draft it is a flag. It goes back once when the check says that the other
+  rows stay as they are, and `settle` takes the page's own text there and nothing
+  else. That is read by `contract/stays.py`, from whole statements about what the
+  list holds: "the other loans stay unchanged", "changes only that loan", "is not
+  saved". "The other loans keep their balance and get the new interest" and
+  "changes only the selected currency" say no such thing, nor does a statement
+  with "not", "until" or "except" about it. A share or a total has to change, and
+  so has a row that gets something from another: when the goal or the check says
+  that, nothing is asked and no check is doubted. A sentence it does not know is
+  taken for one that says nothing: the flag stays, and a person reads it.
 - A replay that fails keeps what the page says instead
   (`CheckResult.page_says`), and says it beside the expectation. That alone
   is no doubt: the change may have broken the row. `score` compares it with
@@ -2373,7 +2379,8 @@ changed nothing (`go_on_after`), while a repair round is left.
   steps or for its flags, never both, so it stays one more model call).
   The model proposes and code decides (`settle`). A check that had such
   an expectation is taken back under the same id only with the same
-  steps, with every expectation that could fail still in it, and with
+  steps, with every expectation that could fail still in it (that a row is
+  there is one, though a button of the page holds its name), and with
   fewer flags. A check nothing was said about is never replaced. A new
   check is taken only when it closes a gap (one that only its new
   names reveal does not count against it, #326; and never more new
@@ -2401,8 +2408,10 @@ changed nothing (`go_on_after`), while a repair round is left.
   second only when the check itself opens the page the list is on. What the list
   shows while the form is open is then not looked at, and `ID-kept` says so. The
   control has to be called "Cancel", "Close", "Discard" or the like and nothing
-  more ("Cancel subscription" ends something else), and to be in this check, in
-  one that opens the same form, or quoted in the goal. With none
+  more ("Cancel subscription" ends something else, "Dismiss" takes a message
+  away), and to be in this check, in one that presses the same button in the same
+  row, or quoted in the goal. "Cancel" goes first; of two others none is taken.
+  An address with a "#" is opened without it first, or nothing is loaded. With none
   the check is left as it is and flagged. Not when the goal says
   where the form opens or that the row stays in sight. Both drafters do it,
   before the draft is tried or flagged (`contract/drafted.py: mended`).

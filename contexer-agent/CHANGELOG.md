@@ -25,19 +25,24 @@
 - **A wrong value for something nobody changes does not cost a repair (#404).** Seen live: a check edited one loan and
   expected "Rate 0%" of the other, which has always said 6%. A program now reads the rows of the page's lists and gives
   them to the draft. A value that differs from the page, in a row no step touches, is flagged. When the check says that the
-  other rows stay as they are it is sent back once, and only the page's own text is taken for it. In a run, such a check is compared with the page as it was before the change.
-  When that said the same, no coding turn is spent on the check, and a person is told both texts. A row that the change
-  broke is repaired as before, also when an earlier run had broken it in the same way: the data is put back first.
+  other rows stay as they are ("changes only that loan") it is sent back once, and only the page's own text is taken for it.
+  In a run, such a check is compared with the page as it was before the change. When that said the same, no coding turn is
+  spent on the check, and a person is told both texts. A row that the change broke is repaired as before, also when an
+  earlier run had broken it in the same way: the data is put back first.
 - **"Not saved" is checked in a way every layout can pass (#405).** Checks expected the old row beside its own open form,
   and an app that shows the form in place of the row was repaired for it. Code now moves those texts to checks of their
   own: one after the form's "Cancel", and one after the page is opened again, where a refused value that was saved is seen
   all the same. What the list shows while the form is open is not looked at any more, and the check says so.
 - **A `goto` to the address a check is on loads the page also when the address has a "#".** A browser does nothing for
-  such an address, so a check that opened `/#/loans` again to see what was saved read the page it already had.
+  such an address, so a check that opened `/#/loans` again to see what was saved read the page it already had. An approved
+  check of that kind can fail now where it passed: on an app that keeps in memory only what the check says is saved. Where
+  the app itself writes another address after the "#", a check has to open the page without it first.
+- **A redraft can no longer drop that another row is still there.** "Car loan" was flagged when a button "Edit Car loan"
+  holds it too, and an answer about something else could then leave it out. It is all that catches an app that deletes both.
 - **A draft is not made from a loading screen (#419).** Seen live on a busy computer: a page ran its own script for some
   seconds before it asked for its data, and the checks were drafted from "Analyzing your financial data...". A page is now
-  looked at again once the browser is idle, and one that shows only that it loads is waited for, up to the 30 seconds there
-  were before. When it still loads then, the model is told and "Drafted from" says so. A page that may be loading (a
+  looked at again once the browser is idle, and one that shows only that it loads is waited for, as long as a page that asks
+  for things was before (15 seconds, 30 for a dev server Contexer starts) and at least 10 after it was opened. When it still loads then, the model is told and "Drafted from" says so. A page that may be loading (a
   turning wheel, nothing shown at all) is waited for up to 10 seconds.
 - **A draft says when a check expects a control to be gone that is always there (#346).** Seen live: two checks expected
   "Save" to be gone after a form closed, and the page has always had "Save profile and spending", which holds that name. No
