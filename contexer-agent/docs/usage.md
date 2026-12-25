@@ -1232,14 +1232,19 @@ looks" section, the terminal and the pull request then name what is new:
 
 | Kind | What is reported |
 | --- | --- |
-| Broken at a width | The page scrolls sideways; a control is cut off or covered; text is clipped or too pale (under 4.5:1, or 3:1 when large); a click target is under 24 × 24 px; an image did not load |
-| Looks generated | Purple gradients, other gradients, gradient text, glows, coloured side stripes, glass panels, emoji as icons, rows of icon tiles, cards in cards |
+| Broken at a width | The page scrolls sideways; a control is cut off or covered; text is clipped or too pale (under 4.5:1, or 3:1 when large); a click target is under 24 × 24 px; an image did not load; a text gets too pale under the pointer; a control does not show that the keyboard is on it |
+| Looks generated | Purple gradients, other gradients, gradient text, glows, coloured side stripes, glass panels, emoji as icons, rows of icon tiles, cards in cards, indigo or violet buttons, rows of feature cards, a pill over the headline, cards that lift under the pointer |
 | New to this app | A colour, font, text size, corner or shadow the app did not use before |
 
 What your app had before the change is not reported, whatever it is. Something
 your goal asked for ("a gradient header") is not held against the change. When
 nothing says whether the change made it, the report counts it and says so. A page
-that answered with an error before the change counts as unknown, not as new.
+that answered with an error before the change counts as unknown, not as new, and
+so does the page of one thing (`/orders/7`) that was not there yet.
+
+"Looks generated" is a habit and not a mistake. A row of equal cards can be the right
+choice, for the services of a practice for example: `allow = ["feature-cards"]` turns
+that rule off.
 
 ```toml
 [look]
@@ -1247,13 +1252,29 @@ mode = "report"            # "off": measure nothing; "repair": the coding agent 
                            # what is broken or looks generated, undone if a check breaks
                            # or more is broken after it than before
 widths = [375, 768, 1280]  # screen widths in px
+linked_pages = 4           # pages no check opens, found through links; 0 turns it off
 allow = ["gradient"]       # rules this project does not want to hear about
 ```
+
+A change to a shared style also reaches pages no check opens. So up to four pages
+that the measured ones link to are opened too, before the first turn and after an
+attempt that passed. To open a page can change something in an app, so only a plain
+link to an address of one to three plain words is followed: `/settings`, `/help/contact`.
+One with a number, an id or a query in it is not, nor one that says that it does something
+(sign out, delete), that a script or a form handles, or that lies under `/api` or `/auth`.
+When a page ends the session all the same, its look is thrown away, no more links are
+followed, and the checks sign in again. A followed link of your app that redirects to
+another site does reach that site. `linked_pages = 0` follows none.
+
+A run on files that an earlier run measured does not start the app again only to
+look: it takes that look, for three days. Not when your app seems to have its data on a
+server (a database, an API) and `[app] reset` does not put it back.
+`CONTEXER_NO_BASELINE_CACHE=1` measures everything again.
 
 You can also look without a run:
 
 ```bash
-contexer look                              # / and the pages the approved checks open
+contexer look                              # /, the pages the approved checks open, and pages those link to
 contexer look settings pricing --width 390
 contexer look --save before.json           # before a change
 contexer look --against before.json        # after it: what is new, and apart from it what the file cannot tell
@@ -1265,16 +1286,20 @@ It runs no `[app] reset`, calls no model and exits 0 whatever it finds, or 3
 when nothing could be measured. `--json` prints the findings: `origin` is `new`
 or `unclear`, `said` is Contexer's sentence and `seen` is text of the page.
 
-What it does not see: hover, menus no check opened, dark mode, frames, pages
-no check visits, and text over an image or a gradient (its contrast is counted
-as not judged). It has no opinion on whether a layout is good. While a page is
-measured, the data it asks your server for is held back: measuring a page that a
-check opened uses up no request limit and changes nothing. The pages opened
-before the first turn are requests of their own, at most ten and ten more for
-signed-out checks. They are opened `[checks] pause` apart, and none is opened
-after your app answered `429`. Measuring takes about a second a check, and stops
-after a minute in one replay; the report says when pages were left out. That
-time counts towards the hour a run may take, as the replays do.
+At the widest width it also looks at what the pointer and the keyboard change, at
+the page's own dark mode, at the app's own frames, and at parts that show only when
+they are scrolled to.
+
+What it does not see: menus no check opened, frames of another site, what is loaded
+only on scrolling, and text over an image or a gradient (its contrast is counted
+as not judged, and that is said). It has no opinion on whether a layout is good.
+While a page is measured, the data it asks your server for is held back: measuring a
+page that a check opened uses up no request limit and changes nothing. The pages
+opened before the first turn are requests of their own, at most ten and ten more for
+signed-out checks. They are opened `[checks] pause` apart, and none is opened after
+your app answered `429`. Measuring takes about a second a check, and stops after a
+minute in one replay; the report says when pages were left out. That time counts
+towards the hour a run may take, as the replays do.
 
 ## Gate merges in CI
 

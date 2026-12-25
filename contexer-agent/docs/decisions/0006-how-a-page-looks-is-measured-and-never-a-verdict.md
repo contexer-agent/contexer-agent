@@ -70,8 +70,9 @@ same app before the change (`look/`).
 - A run costs a little more time: each passed check's page is measured before its
   context closes (a minute at most in one replay), and the untouched project is
   started and opened once before the first turn.
-- Hover states, open menus no check opened, dark mode, frames, closed shadow roots
-  and pages no check visits are not looked at. The report says which pages were.
+- Open menus no check opened, frames of another site, closed shadow roots and what is
+  loaded only on scrolling are not looked at. Hover, keyboard focus, dark mode, the
+  app's own frames and up to four linked pages are. The report says which pages were.
 - The page is the coding agent's, and one that wants to look well while it is
   measured can. The measure catches carelessness; it is no guard against a liar.
 - Moving to `repair` as the default needs a count of false alarms on real

@@ -4,6 +4,16 @@
 
 ### Added
 
+- **Pages no check opens are measured too, through the links of those that are.** To open a page can change something in
+  an app, so a link is followed only when it is a plain one to an address of one to three plain words: with no number, id
+  or query in it, nothing that says it does something, nothing under an API or a sign-in, and no script or form behind
+  it. When a page ends the session all the same, its look is thrown away, no more links are followed, and the checks sign
+  in again. `[look] linked_pages` says how many a run opens before the first turn (4; 0 for none); `contexer look` has
+  `--no-linked`.
+- **The UI checks see more.** Hover, the ring of the keyboard, the page's own dark mode, the app's own frames, and
+  sections that show only when they are scrolled to. A run on files that an earlier run measured takes that look and does
+  not start the app for it, unless something that it cannot see may be different: too many files that git ignores, or
+  data on a server that `[app] reset` does not put back.
 - **A run says how the change made the pages look.** `contexer run` measures the pages its checks end on at 375, 768 and
   1280 px, before the coding agent starts and after each attempt, and reports what is new to your app: what is broken,
   looks that generated pages are known for where the app had none, and new colours, fonts, sizes, corners and shadows.
