@@ -7,17 +7,17 @@ uses (``contract/unused.py``, #409).
 
 ``verification/readfacts.py`` reads them from the page. A draft gets them after the outline (``fact_lines``), so the model
 reads them too, and whoever has that text has the facts (``rows_in``, ``fields_in``). Every text of the page is written as
-JSON on one line, so no page can write a line of its own. It is masked before (``observer/models.py:
-BrowserObservation.masked``).
+JSON on one line, so no page can write a line of its own, and they are read back only from right under ``HEADING``: a line
+like them anywhere else is the page's. It is masked before (``observer/models.py: BrowserObservation.masked``).
 """
 
 from __future__ import annotations
 
 import json
 import re
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 HEADING = "What a program read of the lists and forms of this page. Each line is one row of a list, or the fields that stand together:"
 # How much of it a draft is given of one page, and of one text.
@@ -25,8 +25,9 @@ MAX_FACT_CHARS = 4_000
 _MAX_TEXT_CHARS = 160
 
 _NAME = r'"(?:[^"\\]|\\.)*"'
-_ROW = re.compile(rf"^- list under ({_NAME}), row ({_NAME}): (\[.*\])$", re.MULTILINE)
-_FIELDS = re.compile(rf"^- fields together under ({_NAME}): (\[.*\])$", re.MULTILINE)
+_ROW = re.compile(rf"- list under ({_NAME}), row ({_NAME}): (\[.*\])")
+_FIELDS = re.compile(rf"- fields together under ({_NAME}): (\[.*)")
+_ALSO = ", also found as "
 _WORD = re.compile(r"\w+")
 
 
@@ -44,6 +45,8 @@ class PageFields(BaseModel):
 
     heading: str
     names: list[str] = Field(default_factory=list)
+    # What else a check may find a field by, its placeholder or its test id: of those that have such a name.
+    also: dict[str, list[str]] = Field(default_factory=dict)
 
 
 def fact_lines(rows: Sequence[PageRow], fields: Sequence[PageFields], goal: str, limit: int = MAX_FACT_CHARS) -> list[str]:
@@ -58,7 +61,7 @@ def fact_lines(rows: Sequence[PageRow], fields: Sequence[PageFields], goal: str,
         return -len(words & said)
 
     lines = [(named(row.heading), _row_line(row)) for row in rows]
-    lines += [(named(group.heading), f"- fields together under {_json(group.heading)}: {_json(group.names)}") for group in fields]
+    lines += [(named(group.heading), _fields_line(group)) for group in fields]
     if not lines:
         return []
     kept, size, left = [HEADING], len(HEADING), 0
@@ -77,19 +80,49 @@ def _row_line(row: PageRow) -> str:
     return f"- list under {_json(row.heading)}, row {_json(row.name)}: {_json([said, row.controls])}"
 
 
+def _fields_line(group: PageFields) -> str:
+    also = f"{_ALSO}{_json(group.also)}" if group.also else ""
+    return f"- fields together under {_json(group.heading)}: {_json(group.names)}{also}"
+
+
 def _json(value: object) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
 def rows_in(text: str) -> list[PageRow]:
     """The rows that are written in ``text`` by :func:`fact_lines`."""
-    found: list[PageRow] = []
-    for heading, name, said in _ROW.findall(text):
-        texts, controls = json.loads(said)
-        found.append(PageRow(heading=json.loads(heading), name=json.loads(name), texts=texts, controls=controls))
-    return found
+    return [fact for fact in _facts(text) if isinstance(fact, PageRow)]
 
 
 def fields_in(text: str) -> list[PageFields]:
     """The groups of fields that are written in ``text`` by :func:`fact_lines`."""
-    return [PageFields(heading=json.loads(heading), names=json.loads(names)) for heading, names in _FIELDS.findall(text)]
+    return [fact for fact in _facts(text) if isinstance(fact, PageFields)]
+
+
+def _facts(text: str) -> Iterator[PageRow | PageFields]:
+    """The facts under each ``HEADING``, up to the first line that is none."""
+    is_under = False
+    for line in text.split("\n"):
+        if not is_under or line == HEADING:
+            is_under = line == HEADING
+            continue
+        fact = _fact(line)
+        is_under = fact is not None
+        if fact is not None:
+            yield fact
+
+
+def _fact(line: str) -> PageRow | PageFields | None:
+    row, group = _ROW.fullmatch(line), _FIELDS.fullmatch(line)
+    try:
+        if row is not None:
+            texts, controls = json.loads(row[3])
+            return PageRow(heading=json.loads(row[1]), name=json.loads(row[2]), texts=texts, controls=controls)
+        if group is not None:
+            names, end = json.JSONDecoder().raw_decode(group[2])
+            also = group[2][end:]
+            if not also or also.startswith(_ALSO):
+                return PageFields(heading=json.loads(group[1]), names=names, also=json.loads(also.removeprefix(_ALSO)) if also else {})
+    except (ValueError, TypeError, ValidationError):
+        pass
+    return None

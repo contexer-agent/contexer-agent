@@ -63,7 +63,10 @@ class BrowserObservation(BaseModel):
             PageRow(heading=mask(r.heading), name=mask(r.name), texts=[mask(t) for t in r.texts], controls=[mask(c) for c in r.controls])
             for r in self.rows
         ]
-        update["fields"] = [PageFields(heading=mask(f.heading), names=[mask(name) for name in f.names]) for f in self.fields]
+        update["fields"] = [
+            PageFields(heading=mask(f.heading), names=[mask(n) for n in f.names], also={mask(n): [mask(one) for one in also] for n, also in f.also.items()})
+            for f in self.fields
+        ]
         update["error"] = mask(self.error) if self.error else self.error
         return self.model_copy(update=update)
 

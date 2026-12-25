@@ -65,11 +65,12 @@ _LOCATOR_EXTRAS_JS = """([most, room]) => {
         out.push([line, text]);
         size += line.length + (text || '').length;
     };
+    const given = (el, name) => el.getAttribute(name).replace(/[\\s\\x85]+/g, ' ');  // one line of the outline, whatever is in it
     document.querySelectorAll('[data-testid]').forEach(el => {
-        put(`[data-testid="${el.getAttribute('data-testid')}"] text=`, () => el.innerText || '');
+        put(`[data-testid="${given(el, 'data-testid')}"] text=`, () => el.innerText || '');
     });
     document.querySelectorAll('input[placeholder], textarea[placeholder]').forEach(el => {
-        put(`placeholder="${el.getAttribute('placeholder')}"`, null);
+        put(`placeholder="${given(el, 'placeholder')}"`, null);
     });
     // The names of the attributes the page makes up for itself, so a check on one of them can be told from
     // a check on one nobody has written yet (contract/lint.py). Names only, never values.
@@ -109,7 +110,7 @@ async def capture_ui_snapshot(page: Page, limit: int | None = UI_SNAPSHOT_MAX_CH
             parts.append("\n".join(f"- {line}" for line in lines))
     except Exception as e:
         logger.debug("Locator extras unavailable: %s", e)
-    snapshot = "\n".join(p for p in parts if p).strip()
+    snapshot = "\n".join(p for p in parts if p).strip().encode("utf-8", "replace").decode("utf-8")  # a page may cut an emoji in two
     snapshot = await _mask_password_values(page, snapshot)
     if limit is not None and len(snapshot) > limit:
         snapshot = masked_first(snapshot)[:limit] + "\n- ... (truncated)"
@@ -142,7 +143,7 @@ async def _mask_password_values(page: Page, snapshot: str) -> str:
     if not isinstance(values, list) or not values:
         return snapshot
     suffixes = {f": {printed}" for v in values if isinstance(v, str) and v.strip() for printed in _as_printed(v)}
-    lines = snapshot.splitlines()
+    lines = snapshot.split("\n")  # not at a line separator inside a text
     for i, line in enumerate(lines):
         for suffix in suffixes:
             if line.endswith(suffix):

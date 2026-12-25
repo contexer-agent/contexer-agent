@@ -41,7 +41,7 @@ from contexer.observer.models import BrowserObservation
 from contexer.observer.network import site
 from contexer.pagefacts import fact_lines
 from contexer.verification.checks import mask_here, masking, whole_words
-from contexer.verification.pagecut import cut_page
+from contexer.verification.pagecut import cut_page, with_texts_cut
 
 MAX_GOAL_PAGES = 3
 # How much of one page's outline a draft is given. The page a goal is about is often a long one, and its test ids are listed last.
@@ -224,7 +224,7 @@ def page_for_goal(outline: str, goal: str, *, shown: Sequence[str] = (), limit: 
     ``shown``: what the model is given of the pages before it. A menu that is there already is not repeated. When the
     page is still too long, a long list of options is shortened, and what is left is cut around the names the goal uses.
     """
-    page = _without_the_frame(outline, shown)
+    page = _without_the_frame(with_texts_cut(outline), shown)
     if len(page) <= limit:
         return page
     page = _with_few_options(page, goal)
