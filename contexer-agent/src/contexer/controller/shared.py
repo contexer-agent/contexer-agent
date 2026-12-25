@@ -58,6 +58,7 @@ def write_run_evidence(project: Path, outcome: RunOutcome, run: RunDir) -> None:
         baseline_ran=outcome.baseline["ran"] if outcome.baseline else None,
         baseline_why=str(outcome.baseline.get("why") or "") if outcome.baseline else "",
         limit_waits=dict(outcome.limit_waits),
+        look=outcome.look,
         attempts=[
             AttemptRow(
                 n=a.n,

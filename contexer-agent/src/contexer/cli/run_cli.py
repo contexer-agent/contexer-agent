@@ -94,6 +94,7 @@ from contexer.contract.store import AUTOMATIC_APPROVAL, AUTOMATIC_APPROVAL_UNSEE
 from contexer.contract.unproven import drop_replaced, note_approval
 from contexer.controller import RunOutcome, RunSettings
 from contexer.crew.budget import Budget, unenforceable
+from contexer.crew.reviewer import ReviewNote
 from contexer.evidence import RunDir
 from contexer.evidence.otel import export_trace
 from contexer.evidence.rundir import TRACE_FILE
@@ -121,6 +122,7 @@ from contexer.graph import GraphController, ResumeError
 from contexer.graph.context import RunEvent
 from contexer.intent.store import IntentStore
 from contexer.llm import discovery
+from contexer.look.words import widths_said
 from contexer.riskscan import scan_project
 from contexer.verification.runner import CheckRunner
 from contexer.workflow.criteria import GoalAnalyzer
@@ -322,6 +324,7 @@ def run(
         call_timeout=config.agent.call_timeout,
         command_timeout=config.review.command_timeout,
         prove_notes=config.review.prove_notes,
+        look=config.look.mode,
         judged_policy=config.gate.judged,
         flaky_policy=flaky_policy(config.gate.flaky, in_ci=running_in_ci(), run=True),
         replay_others=not no_replay,
@@ -511,7 +514,9 @@ def _finish(
                 "checks": outcome.final.decision.total if outcome.final is not None else None,
                 "cost_usd": coding_cost(outcome),
                 "crew_cost_usd": outcome.crew_cost_usd,
-                "review_notes": len(outcome.review),
+                # What reading the diff found; what was measured on the pages is counted apart.
+                "review_notes": sum(1 for note in outcome.review if note.source != "browser"),
+                "look_notes": sum(1 for note in outcome.review if note.source == "browser"),
                 # What a run that succeeded does not know (a project command that did not finish, a coding turn
                 # stopped at its time limit). Empty for a clean run; the same sentences end `reason`.
                 "caveats": outcome.caveats,
@@ -1225,6 +1230,27 @@ def attempts_line(outcome: RunOutcome) -> str:
     return line
 
 
+def _look_rows(outcome: RunOutcome, looks: list[ReviewNote]) -> list[tuple[str, str]]:
+    """What the change did to how the pages look (graph/look.py), in at most four lines.
+
+    That nothing is new is said only when every page was measured before and after. Anything less is in the report.
+    """
+    look = outcome.look
+    open_ = look is None or look.unclear or look.allowed or look.why or look.partly or (look.why_before and not look.new_app)
+    if look is not None and look.pages and not (looks or look.found or open_):
+        clear = "nothing broken or generated-looking" if look.new_app else "nothing new"
+        return [("Looks", f"{clear} on {look.pages} page{'' if look.pages == 1 else 's'} at {widths_said(look.widths)}")]
+    listed = sum(1 for found in look.found if not found.asked_for) + look.more if look is not None else 0
+    total = max(len(looks), listed)
+    shown = looks[: 4 if total <= 4 else 3]
+    if not shown:
+        return []
+    said = [f"[{'yellow' if n.severity == 'medium' else 'dim'}]{escape(n.explanation)}[/] [dim]{escape(n.seen)}[/]" for n in shown]
+    if total > len(shown):
+        said.append(f"[dim]and {total - len(shown)} more in the report[/]")
+    return [("Looks" if index == 0 else " ", line) for index, line in enumerate(said)]
+
+
 def _render(
     console: Console,
     outcome: RunOutcome,
@@ -1282,13 +1308,16 @@ def _render(
         rows.append(("Pull request", "[dim]none: the run left no changes[/]"))
     # What reading the diff found: the notes themselves, the ones that need a person first.
     order = {"high": 0, "medium": 1, "low": 2}
-    for index, note in enumerate(sorted(outcome.review, key=lambda n: order.get(n.severity, 3))[:4]):
+    looks = [note for note in outcome.review if note.source == "browser"]
+    of_diff = [note for note in outcome.review if note.source != "browser"]
+    for index, note in enumerate(sorted(of_diff, key=lambda n: order.get(n.severity, 3))[:4]):
         where = f"{note.file}:{note.line}" if note.file and note.line else note.file
         style = "red" if note.severity == "high" else "yellow" if note.severity == "medium" else "dim"
         text = f"[{style}]{note.severity}[/] {escape(where)} [dim]·[/] {escape(note.explanation)}" if where else f"[{style}]{note.severity}[/] {escape(note.explanation)}"
         rows.append(("Review" if index == 0 else " ", text))
-    if len(outcome.review) > 4:
-        rows.append((" ", f"[dim]and {len(outcome.review) - 4} more in the report[/]"))
+    if len(of_diff) > 4:
+        rows.append((" ", f"[dim]and {len(of_diff) - 4} more in the report[/]"))
+    rows += _look_rows(outcome, looks)
     # The browser check a model drafted from a note, and what became of it: shown, so a person can judge it (#314).
     for note in outcome.review:
         if note.check is not None:

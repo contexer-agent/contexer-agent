@@ -341,6 +341,7 @@ def build(
             call_timeout=config.agent.call_timeout,
             command_timeout=config.review.command_timeout,
             prove_notes=config.review.prove_notes,
+            look=config.look.mode,
             judged_policy=config.gate.judged,
             flaky_policy=flaky_policy(config.gate.flaky, in_ci=running_in_ci(), run=True),
             agent_steps={name: cap for name in RUN_AGENTS if (cap := config.agents.for_agent(name).max_steps)},

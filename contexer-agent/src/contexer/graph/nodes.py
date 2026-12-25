@@ -157,6 +157,16 @@ from contexer.graph.facts import (
     with_phase,
     with_wait,
 )
+from contexer.graph.look import (
+    before_first_turn,
+    look_notes,
+    look_summary,
+    looks_alone,
+    looks_worse,
+    measured,
+    undo_look_repair,
+    with_style,
+)
 from contexer.graph.routing import settle
 from contexer.graph.state import CARRIED_SCORE, UNSCORED, LoopState
 from contexer.graph.turn_events import TurnEvents
@@ -416,7 +426,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
     # -- baseline: which earlier checks hold on the project as it was found -------------------
 
     async def baseline(state: LoopState) -> dict[str, Any]:
-        updates = await earlier_checks(state)
+        # With how the pages look measured beside it (graph/look.py).
+        updates = await before_first_turn(ctx, state, earlier_checks, _before_spending_problem, _start_app)
         if not updates.get("terminal") and state.get("baseline_commands") is None:
             # The project's own commands, on the same files: what fails here is not the change's to fix (#281).
             updates.update(baseline_commands=_commands_before(ctx, state), elapsed=ctx.elapsed())
@@ -711,7 +722,10 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         }
         if attempt.outside_changes:
             updates["outside_changes"] = sorted({*state.get("outside_changes", []), *attempt.outside_changes})
-        if tampered:
+        if tampered and looks_alone(state):  # the turn was for how the pages look and nothing else (graph/look.py)
+            why = f"it changed a protected file ({', '.join(tampered)}), which was put back"
+            updates.update(undo_look_repair(ctx, state, attempt, why, _go_back, _restart_if_dependencies_changed))
+        elif tampered:
             attempt.note = f"Agent modified what defines done (contracts, intent or contexer.toml): {', '.join(tampered)} (restored)."
             updates.update(terminal="tampered", reason=attempt.note)
         elif unfinished_repair and changed:
@@ -807,9 +821,10 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             signed_in_before = bool(state.get("signed_in_before"))
             session.sign_in_tries = SIGN_IN_TRIES if signed_in_before else 1
             session.sign_in_scale = _sign_in_scale(ctx.app)
-            result = await session.verify(
+            replay = session.verify(
                 ctx.app, _without(contracts, set(carried)), judged_policy=ctx.settings.judged_policy, on_check=_replay_watcher(ctx)
             )
+            result = await measured(ctx, n, replay)  # with how the pages look where each passing check left them
             if result.sign_in_tries > 1 and not result.sign_in_failed:
                 ctx.event(
                     "strategy",
@@ -898,7 +913,10 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             updates["phases"] = with_phase(state.get("phases") or {}, "test", time.monotonic() - replay_began)
 
         if result.decision.outcome == "pass":
-            updates.update(attempts=_dump(attempts), best=n, terminal="succeeded", reason="Every check proven in the browser.")
+            updates.update(best=n, terminal="succeeded", reason="Every check proven in the browser.")
+            if worse := looks_worse(ctx, state):
+                updates.update(undo_look_repair(ctx, state, attempt, worse, _go_back, _restart_if_dependencies_changed))
+            updates["attempts"] = _dump(attempts)
             return updates
 
         snapshots = state.get("snapshots", {})
@@ -1022,6 +1040,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
     async def review_node(state: LoopState) -> dict[str, Any]:
         n = state["n"]
         updates: dict[str, Any] = {"reviewed": n}
+        looks = look_notes(ctx, state)  # said here, with the review off too
         if not ctx.settings.review:
             return updates
         snapshots = state["snapshots"]
@@ -1106,6 +1125,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         }
         if sign_in_repairs:
             found.notes = [*found.notes, *sign_in_repair_notes(sign_in_repairs, ctx.shadow.changed_paths(snapshots["0"], passed))]
+        found.notes = [*found.notes, *looks]
         updates["review"] = [note.model_dump(mode="json") for note in found.notes]
         # Kept, not only shown to the Reviewer: how each of the project's commands ended. What it printed stays
         # out (a failing or unfinished command's last lines are in its note); for one that was not run it is why.
@@ -1286,7 +1306,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             fresh_session=state.get("fresh", False),
             others=ctx.others,
             # The second model starts where the first did: with the Planner's brief after the instruction.
-            brief=state.get("brief", "") if state.get("escalated_at") == n + 1 else "",
+            brief=with_style(ctx, state, state.get("brief", "") if state.get("escalated_at") == n + 1 else ""),
             tried=tried_for_fresh_session(tried),  # a fresh session has no memory of the leads; a continued one is not told
             start=ctx.app_start(),
         )
@@ -1470,6 +1490,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         outcome.disputed = disputed(outcome.review) if terminal == "succeeded" else ""
         outcome.outside_changes = list(state.get("outside_changes", []))
         outcome.best_attempt = best
+        outcome.look = look_summary(ctx, state, best if best is not None else final_n)
         outcome.approved_hash = state.get("approved_hash") or ""
         outcome.doubted_checks = {label: str(seen.get("fact") or "") for label, seen in doubted.items()}
         outcome.unchecked = left_out
@@ -1800,7 +1821,7 @@ async def _sign_in_problem(ctx: RunContext) -> str | None:
     session = VerificationSession(ctx.project, ctx.run, config=ctx.config())
     if session.auth is None or _start_app(ctx, []) is not None or ctx.app is None:
         return None
-    await session.signed_in_state(ctx.app)
+    ctx.signed_in_state = await session.signed_in_state(ctx.app)
     if session.sign_in_error is None:
         ctx.signed_in_before = True
         return None
@@ -1893,11 +1914,12 @@ def _contract(ctx: RunContext) -> Contract:
 def _job_prompt(ctx: RunContext, contract: Contract, state: LoopState, correction: str) -> str:
     """The whole job: for a first turn, or restated after a correction changed it in the middle of a run. Masked."""
     if state.get("n", 0) > 0:
-        return masked_for_agent(restated_prompt(contract, ctx.others, correction or "The checks changed.", start=ctx.app_start()), ctx.secrets())
+        restated = restated_prompt(contract, ctx.others, correction or "The checks changed.", start=ctx.app_start())
+        return masked_for_agent(with_style(ctx, state, restated), ctx.secrets())
     prompt = implement_prompt(contract, ctx.repo, ctx.others, start=ctx.app_start())
     if correction:
         prompt += f"\n\nA correction from the person you are working for:\n{correction.strip()}"
-    return masked_for_agent(prompt, ctx.secrets())
+    return masked_for_agent(with_style(ctx, state, prompt), ctx.secrets())
 
 
 def _contracts(ctx: RunContext) -> list[Contract]:

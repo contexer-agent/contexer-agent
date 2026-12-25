@@ -40,7 +40,7 @@ Rules:
 HOW_CHECKED = f"""\
 How Contexer checks the work:
 - Each check runs in a new browser context (1280x800, nothing kept from another check), signed in with the
-  project's test account when it has one.
+  project's test account when it has one. Other widths may be looked at.
 - An 'expect:' is retried for up to {EXPECT_TIMEOUT:g} s ({EXPECT_TIMEOUT * DEV_SERVER_TIMEOUT_SCALE:g} s on a dev server Contexer started)."""
 # The start command as the prompt quotes it: one line, and no longer than this.
 _MAX_START_CHARS = 160

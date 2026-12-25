@@ -209,6 +209,8 @@ class ReviewRow(BaseModel):
     quote: str = ""
     quote_removed: bool = False
     case: str = ""
+    # For what was measured on a page: the page and its elements as the page names them. Page text, masked; escaped where shown.
+    seen: str = ""
 
 
 class CommandRow(BaseModel):
@@ -228,6 +230,44 @@ class CommandRow(BaseModel):
     # How it ended on the project as it was found, before the first turn: passed, failed, unstable, timed_out
     # or not_run. '' when it was not run then, and in an older run.json.
     before: str = ""
+
+
+class LookFound(BaseModel):
+    """One thing the change made on a page, measured in the browser (graph/look.py). Never part of a verdict."""
+
+    rule: str = ""  # its name in look/models.py, which `[look] allow` takes
+    family: str = ""  # broken, slop or drift
+    said: str = ""  # Contexer's own words and numbers
+    seen: str = ""  # the page and its elements as the page names them: page text, masked; escaped where it is shown
+    asked_for: bool = False  # the goal asks for it in words
+
+
+class LookRow(BaseModel):
+    """One page of the goal's checks as it looked before and after the change: pictures by width, inside the run folder."""
+
+    path: str = ""  # page text, masked
+    check: str = ""  # contract/check: the page after the change is as this check left it. '': as it opens
+    before: dict[int, str] = Field(default_factory=dict)
+    after: dict[int, str] = Field(default_factory=dict)
+    no_before: str = ""  # why there is no picture before, in Contexer's words
+
+
+class LookSummary(BaseModel):
+    """How the pages looked before and after a run's change. Advice beside the verdict: it passes and fails nothing."""
+
+    mode: str = "report"
+    widths: list[int] = Field(default_factory=list)
+    pages: int = 0  # pages measured after the change
+    why: str = ""  # why none was measured after the change; '' when one was
+    partly: str = ""  # why not every page was measured after the change; '' when each was
+    why_before: str = ""  # why nothing, or not every page, was measured before the first turn; '' when each was
+    new_app: bool = False  # the project held no page before the run: all of it is the change's
+    found: list[LookFound] = Field(default_factory=list)
+    more: int = 0  # found too, and not listed
+    unclear: int = 0  # nothing says whether the change made these: counted, never held against it
+    allowed: int = 0  # new, and left out because `[look] allow` names them
+    unknown_contrast: int = 0  # texts over an image, a gradient or a see-through layer: contrast not judged
+    rows: list[LookRow] = Field(default_factory=list)
 
 
 class AgentRow(BaseModel):
@@ -284,6 +324,8 @@ class AgentRunSummary(BaseModel):
     records_read: int = 0
     # Seconds of the run's "baseline" and "replays" its checks waited for the app's rate limit (#302).
     limit_waits: dict[str, float] = Field(default_factory=dict)
+    # How the pages looked before and after. None: `[look] mode` was off, the run was stopped, or an older record.
+    look: LookSummary | None = None
 
 
 class BrowserUsed(BaseModel):

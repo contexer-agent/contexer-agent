@@ -75,6 +75,10 @@ class LoopState(_Always, total=False):
     # Absent until they were run; run once, and [] when the review is off or the project has none. One that
     # failed here and fails in the review is a note for the person, never a repair turn.
     baseline_commands: list[dict[str, Any]]
+    # How the project looked as it was found (graph/look.py): whether a page was measured ("ran"), why not each ("why"),
+    # and whether it held no page at all ("new_app"). The measurement is in baseline/look.json. Absent: [look] mode is
+    # off, or an older checkpoint, which never measures it later: by then the files are not as they were found.
+    look_before: dict[str, Any]
 
     # -- the attempts ---------------------------------------------------------------------
     attempts: list[dict[str, Any]]
