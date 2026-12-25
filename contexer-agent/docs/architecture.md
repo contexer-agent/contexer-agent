@@ -1139,7 +1139,8 @@ MCP server, the stop hook, the benchmark).
   and a program that is busy is late as well (#432). So when 127.0.0.1 and
   ::1 did not answer within half a second each, the system is asked whether
   somebody listens at one of them (`listener.py: listens_here`). macOS cannot
-  say: there each gets three seconds more, and one that stays silent is held.
+  say: there each gets three seconds more, and one that stays silent is held,
+  but for ::1 alone: a firewall that drops IPv6 is silent on every port (#430).
   An app in a container that was busy at the restart was taken for stopped
   before, and its old code was judged.
 - A service that exits, or is not ready in time, raises `ServiceStartError`

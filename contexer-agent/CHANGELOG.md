@@ -138,7 +138,8 @@
   start command, as a container does, and Contexer looks for it on its port. A connection that took more than half a
   second counted as a free port. The app was then started again beside the old one, and the checks judged the code from
   before the change: a right change failed, and further turns were paid for. The system is now asked who listens there,
-  and on macOS, which cannot say, the port gets longer to answer.
+  and on macOS, which cannot say, the port gets longer to answer. There, a port is not taken only because `::1` is
+  silent, as behind a firewall that drops IPv6 (#430).
 - **The coding agent is told the project's own name (#377).** The first instruction named the project after the
   last file Contexer saw in it ("Project: route.ts"). It is the folder's name again, and so is what the Intent
   agent and `contexer test` are told.
