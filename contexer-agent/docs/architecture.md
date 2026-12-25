@@ -1304,8 +1304,9 @@ the attempt (`ask_the_found_code`):
   about as any other. The doubt is a part of what two failures are compared
   by (`facts.py: failure_words`): a failure in doubt here and a plain one
   there, or the other way round, are two. One in doubt on both codes is not
-  judged, with the doubt beside what it saw; one that stays a regression stays
-  doubted, so no coding turn is spent on it.
+  judged, with the doubt beside what it saw. One that stays a regression is
+  repaired as any other: a check that passed before the change is never
+  doubted (`facts.py: _failures`), for a page did pass it.
 - **A later attempt** is compared with what the check showed then, on the
   attempt and on the code as it was found (`facts.py: _fails_as_found`): one
   that repaired what the attempt before it broke, and fails now only as that

@@ -557,33 +557,15 @@ async def test_a_check_in_doubt_on_both_codes_is_left_to_a_person_with_the_doubt
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(
-    ("doubted_on", "terminal", "turns"),
-    [
-        # The rule for such a check holds as before: no coding turn is spent on it, and a person looks.
-        pytest.param("new", "needs_human", 1, id="on the change alone"),
-        pytest.param("old", "failed_checks", 2, id="on the code as it was found alone"),
-    ],
-)
-async def test_a_check_in_doubt_on_one_code_alone_is_not_excused_by_the_other(
-    tmp_path: Path, doubted_on: str, terminal: str, turns: int
-) -> None:
+@pytest.mark.parametrize("doubted_on", ["new", "old"], ids=["on the change alone", "on the code as it was found alone"])
+async def test_a_check_in_doubt_on_one_code_alone_is_not_excused_by_the_other(tmp_path: Path, doubted_on: str) -> None:
+    """It is a regression and is repaired as one, doubted or not: it passed before the change, so a page did pass it."""
     project, contracts = _app(tmp_path)
     ran = await _run(project, contracts, [{"greets.txt": "new"}, {"notes.txt": "x"}], base=_doubted(doubted_on))
 
     assert "another reason" in ran.found[0] and ran.outcome.not_judged == []
-    assert ran.outcome.terminal == terminal and KEEPS in ran.outcome.regressions and len(ran.prompts) == turns, ran.outcome.reason
+    assert ran.outcome.terminal == "failed_checks" and KEEPS in ran.outcome.regressions and len(ran.prompts) == 2, ran.outcome.reason
     assert not any("the page may be right" in prompt for prompt in ran.prompts)
-
-
-@pytest.mark.anyio
-async def test_the_coding_agent_is_not_told_that_a_doubted_check_passes_on_the_code_as_it_was_found(tmp_path: Path) -> None:
-    """That is a lead about it, and none reaches the coding agent (#250). The person who watches is told."""
-    project, contracts = _app(tmp_path, server=SERVER)
-    ran = await _run(project, contracts, [{"greets.txt": "wrong", "keeps.txt": "broken"}, {"greets.txt": "new"}], base=_doubted("wrong", "new"))
-
-    assert f"{KEEPS} passes on the code as it was found" in ran.found[0]
-    assert len(ran.prompts) == 2 and "passes on the code as it was found" not in ran.prompts[1]
 
 
 # A list on a page, once with the rows the change has and once with those the code as it was found has.

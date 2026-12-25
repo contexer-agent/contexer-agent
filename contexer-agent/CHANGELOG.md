@@ -36,8 +36,8 @@
     back by hand, the next run says so in one line and starts.
   - With an app that does not end when it is stopped the code as it was found could not be asked: the attempt's files
     stay, and the run goes on.
-  - A failure that a rule doubts (the page may be right) and one that nothing excuses are never the same failure. What
-    the question came to for a doubted check is told to you and not to the coding agent.
+  - A failure that a rule doubts (the page may be right) and one that nothing excuses are never the same failure. A
+    check that stays a regression is repaired, doubted or not: a page did pass it.
   - A repair that a review asked for is undone when an earlier check then fails on both codes. The run ends on the
     attempt that passed before it, as it does when such a repair breaks a check.
   - The next run names such a check as not judged since the run that could not judge it, and not only as already

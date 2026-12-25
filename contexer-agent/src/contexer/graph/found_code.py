@@ -40,7 +40,6 @@ from contexer.evidence.rundir import write_whole
 from contexer.gate.models import WHOSE_DATA, RunResult
 from contexer.gate.session import VerificationSession
 from contexer.graph.context import ASKING_FILE, RunContext
-from contexer.graph.doubt import doubted_labels
 from contexer.graph.facts import (
     FAILS_OTHERWISE,
     FAILS_THERE,
@@ -101,11 +100,10 @@ async def ask_the_found_code(ctx: RunContext, state: LoopState, result: RunResul
         result.decision.regressions = _regressions(now, result)
         ctx.save_result(n, result)
     # What the coding agent is told of this attempt's replays: nothing of a check that is set aside, and of one the change
-    # broke that the data is not why, when it is known. Seen live, it took the rows for the reason and deleted them. Nothing
-    # either of one a rule doubts: no lead about that reaches it (``doubt.py``).
-    so_far, aside, doubted = _replays_so_far(state, result), set(result.decision.fails_as_found), doubted_labels(result)
+    # broke that the data is not why, when it is known. Seen live, it took the rows for the reason and deleted them.
+    so_far, aside = _replays_so_far(state, result), set(result.decision.fails_as_found)
     told = list(so_far["told"])
-    if (passes := sorted(label for label, how in came.items() if how == _PASSES and label not in doubted)) and not went_back:
+    if (passes := sorted(label for label, how in came.items() if how == _PASSES)) and not went_back:
         text = f"{', '.join(passes)} {_verb(passes, 'passes', 'pass')} on the code as it was found, on the data as it is now, so the data is not why."
         told.append({"text": text})
     updates["replayed"] = {**so_far, "said": " ".join(line for replay in told if (line := _told(replay, aside))), "told": told}
