@@ -28,7 +28,7 @@ from contexer.observer.network import (
     watch_rate_limits,
     watch_requests,
 )
-from contexer.observer.playwright import capture_ui_snapshot, record_console_error
+from contexer.observer.playwright import UI_SNAPSHOT_MAX_CHARS, capture_ui_snapshot, record_console_error
 from contexer.verification.checks import (
     DIALOG_ACTIONS,
     EXPECT_TIMEOUT,
@@ -61,7 +61,8 @@ from contexer.verification.checks import (
     whole_words,
     word_edges,
 )
-from contexer.verification.near import NOT_VISIBLE, describe_missing, why_not_visible
+from contexer.verification.near import NOT_VISIBLE, describe_missing, places, why_not_visible, with_places_cut
+from contexer.verification.pagecut import names_in, with_page_cut
 from contexer.verification.shown_name import MAX_CONTROLS, cut_names, names_of_all, names_of_one
 from contexer.verification.under import INNER_ITEMS, LAST_HEADING, OTHER_ABOVE, heading_xpath, item_xpath
 from contexer.verification.uploads import Upload, UploadRefused, read_upload, upload_file
@@ -930,6 +931,7 @@ class CheckRunner:
         # What the app's server did not answer in time, and what the check sent it (#353): evidence, never a failure.
         asked = RequestLog(url, self.network_errors, slow_after=self.action_timeout, unanswered_after=self.expect_timeout, mask=hidden)
         got_to = 0  # how far the check got (CheckResult.got_to)
+        looked_for: dict[str, str] = {}  # what the step that failed names: the page is cut around it (#376)
 
         def finish(
             passed: bool,
@@ -938,6 +940,7 @@ class CheckRunner:
             ui_at_failure: str | None = None,
             blocked: bool | None = None,
             missing: tuple[str, str] = ("", ""),
+            several: str = "",
             not_told: bool = False,
             refused_item: str = "",
         ) -> CheckResult:
@@ -951,7 +954,7 @@ class CheckRunner:
                 out = on_sign_in_page(page.url, url, self.sign_in_page, check, signed_in_url=self.signed_in_url)
             stuck = ui_at_failure is not None if blocked is None else blocked
             if out:
-                moved, missing, ui_at_failure = ("", ""), ("", ""), None  # each would describe the sign-in page
+                moved, missing, ui_at_failure, several = ("", ""), ("", ""), None, ""  # each would describe the sign-in page
             result = CheckResult(
                 criterion_id=criterion_id,
                 passed=passed,
@@ -959,6 +962,8 @@ class CheckRunner:
                 failed_step=failed_step,
                 blocked=stuck,
                 ui_at_failure=ui_at_failure or "",
+                looked_for=looked_for if ui_at_failure else {},
+                several=several,
                 redirect=moved[0],
                 redirect_advice=moved[1],
                 missing_target=missing[0],
@@ -982,7 +987,9 @@ class CheckRunner:
                 unanswered=asked.unanswered(),
                 duration_seconds=time.monotonic() - started,
             ).masked(hidden)
-            return result.model_copy(update={"two_names": cut_names(result.two_names)})  # cut once a secret in one is masked
+            result = with_places_cut(result)  # this and what follows is cut once a secret in it is masked
+            result = result.model_copy(update={"two_names": cut_names(result.two_names)})
+            return with_page_cut(result, UI_SNAPSHOT_MAX_CHARS) if result.ui_at_failure else result
 
         for n, step in enumerate(check.steps, 1):
             if step.action == "upload":
@@ -1078,9 +1085,10 @@ class CheckRunner:
                     failed = f"step {n} '{step.describe()}' ({_short(exc)})"
                     if step.target is None:
                         return finish(False, failed_step=failed), page
+                    looked_for = names_in(step.target)
                     if isinstance(exc, UploadRefused):  # the file changed since the check started; nothing was sent
                         return finish(False, failed_step=failed, blocked=True), page
-                    ui = await capture_ui_snapshot(page)
+                    ui = await capture_ui_snapshot(page, None)
                     if isinstance(exc, NoFileInput):
                         return finish(False, failed_step=failed, ui_at_failure=ui), page
                     if isinstance(exc, ScopeNotOne):
@@ -1092,7 +1100,8 @@ class CheckRunner:
                             doubt = not exc.missing or await _not_told(page, step.target)
                             return finish(False, failed_step=failed, ui_at_failure=ui, missing=("", str(exc)), not_told=doubt, refused_item=within.describe()), page
                         absent = (within.describe(), await describe_missing(page, within)) if exc.missing and within else ("", "")
-                        return finish(False, failed_step=failed, ui_at_failure=ui, missing=absent), page
+                        several = "" if exc.missing else await _several(page, step.target)
+                        return finish(False, failed_step=failed, ui_at_failure=ui, missing=absent, several=several), page
                     target = await _found(page, step.target)
                     if not await _any_visible(target, await target.count()):
                         # The target is not on the page: either the feature is
@@ -1149,7 +1158,8 @@ class CheckRunner:
 
             got_to = len(check.steps) + 2
             ordered = [outcomes[i] for i in range(len(check.expect))]
-            return finish(all(o.passed for o in ordered), ordered, missing=await _first_missing(page, check, ordered)), page
+            missing, several = await _first_missing(page, check, ordered), await _first_several(page, check, ordered)
+            return finish(all(o.passed for o in ordered), ordered, missing=missing, several=several), page
         except Exception as exc:
             logger.debug("Check %s aborted: %s", criterion_id, _short(exc))
             return finish(False, failed_step=f"check execution ({_short(exc)})"), page
@@ -1239,7 +1249,7 @@ class CheckRunner:
             return
 
         target, matched, _called_so = await _step_target(page, step.target)
-        self._note_several(page, step.target, matched)
+        self._note_several(page, step.target, len(matched), await _where(step.target, matched))
         self._read_names(page, target, timeout)
         if self._names.get(page):
             # The action would wait for this too. What is noted has to come from a page that has drawn the target.
@@ -1260,6 +1270,7 @@ class CheckRunner:
         looks = _Looks(step, timeout)
         while True:
             target, matched = await looks.wait(page)
+            at = await _where(looks.target, matched)  # read now: after the action the page may be another one
             if found is None:
                 self._read_names(page, target, looks.left())
             await self._note_holders(page, target)
@@ -1277,16 +1288,16 @@ class CheckRunner:
             except Exception as exc:
                 if _had_left(exc) and not looks.over():
                     continue
-                self._note_several(page, looks.target, matched)
+                self._note_several(page, looks.target, len(matched), at)
                 raise looks.told(exc) from None
-            self._note_several(page, looks.target, matched)
+            self._note_several(page, looks.target, len(matched), at)
             return
 
-    def _note_several(self, page: Page, target: Locator, matched: int) -> None:
-        """For the evidence: a step's target was ``matched`` elements, and the first was used."""
+    def _note_several(self, page: Page, target: Locator, matched: int, at: str) -> None:
+        """For the evidence: a step's target was ``matched`` elements, ``at`` these places, and the first was used."""
         where = f"in {target.within.alone().removeprefix('any ')}" if target.within is not None else "on the page"
         if matched > 1:
-            said = f"the step on {target.describe()} matched {matched} elements {where}; the first was used"
+            said = f"the step on {target.describe()} matched {matched} elements {where}{f' ({at})' if at else ''}; the first was used"
             self._ambiguous.setdefault(page, []).append(said)
 
     async def _upload(self, page: Page, named: Sequence[PWLocator | ElementHandle], found: Upload, timeout: float) -> None:
@@ -1703,21 +1714,35 @@ async def _within(page: Page, loc: Locator) -> tuple[Page | PWLocator | None, st
         return page, "", False
     if loc.within.under:
         return await _under(page, loc)
-    said = loc.within.alone()
-    scope = await _as_read(page, loc.within)
+    said, matched = loc.within.alone(), await _scopes(page, loc.within)
+    if len(matched) == 1:
+        return matched[0], "", False
+    if matched:
+        return None, f'{said} matched {len(matched)} elements on the page; "within" has to name one', False
+    return None, f"no {said} on the page to look in", True
+
+
+async def _scopes(page: Page, within: Locator) -> list[PWLocator]:
+    """The elements ``within`` could mean: those :func:`_within` takes first, when there are any."""
+    scope = await _as_read(page, within)
     found, exact = _locate(page, scope), _locate_exact(page, scope)
     for candidates in (exact, found):
-        seen = await _visible(candidates) if candidates is not None else []
-        if len(seen) == 1:
-            return seen[0], "", False
-        if len(seen) > 1:
-            return None, f'{said} matched {len(seen)} elements on the page; "within" has to name one', False
-    total = await found.count()
-    if total == 1:
-        return found.first, "", False  # in the page and not seen: what is inside it is hidden, and can be said to be
-    if total > 1:
-        return None, f'{said} matched {total} elements on the page; "within" has to name one', False
-    return None, f"no {said} on the page to look in", True
+        if candidates is not None and (seen := await _visible(candidates)):
+            return seen
+    return [found.nth(i) for i in range(await found.count())]  # not seen: what is inside one is hidden, and can be said to be
+
+
+async def _several(page: Page, target: Locator | None) -> str:
+    """Where the elements are that ``target``'s ``within`` matches, when it matches several (#376); else ''.
+
+    Not of an item named ``under`` a heading: why that is not one item is said (:func:`_under`), and the others of its
+    name are not what the check means.
+    """
+    within = target.within if target is not None else None
+    if within is None or within.under:
+        return ""
+    found = await _scopes(page, within)
+    return await places(found) or "nothing on the page says where" if len(found) > 1 else ""
 
 
 async def _under(page: Page, loc: Locator) -> tuple[PWLocator | None, str, bool]:
@@ -2043,7 +2068,7 @@ class _Looks:
         """The rest of the step's time in ms; never 0, which the driver takes for no limit."""
         return max(1.0, (self.ends - time.monotonic()) * 1000)
 
-    async def wait(self, page: Page) -> tuple[PWLocator, int]:
+    async def wait(self, page: Page) -> tuple[PWLocator, list[PWLocator]]:
         """The first ``look`` that finds something to act on; when the time is over, the reason of the last one."""
         while True:
             try:
@@ -2055,8 +2080,9 @@ class _Looks:
                     raise self.told(exc) from None
             await asyncio.sleep(0.1)
 
-    async def look(self, page: Page, *, to_act: bool = True) -> tuple[PWLocator, int]:
-        """The target and how many elements of that name a person sees; raises why there is nothing to act on."""
+    async def look(self, page: Page, *, to_act: bool = True) -> tuple[PWLocator, list[PWLocator]]:
+        """The target and the elements of that name a person sees; raises why there is nothing to act on."""
+        matched: list[PWLocator] = []
         scope, problem, missing = await _within_again(page, self.target, self.others)
         now = time.monotonic()
         if scope is None and not missing:
@@ -2071,7 +2097,7 @@ class _Looks:
         if not self.came:
             self.came, self.ends = True, now + self.timeout / 1000
         if self.action == "upload":  # a file input is very often not visible
-            target, matched = _locate(scope, self.target), 0
+            target = _locate(scope, self.target)
         else:
             target, matched, exact = await _step_target(scope, self.target, exactly=self.exactly)
             self.exactly = self.exactly or exact
@@ -2079,14 +2105,14 @@ class _Looks:
             raise self._timed_out()
         return target, matched
 
-    async def _usable(self, target: PWLocator, matched: int) -> bool:
+    async def _usable(self, target: PWLocator, matched: Sequence[PWLocator]) -> bool:
         """Whether the driver would act on ``target`` now, as far as a look can tell. What covers it, it finds out itself."""
         if self.action in ("press", "upload"):
             return True
         if self.action in ("check", "uncheck") and await _ticked(target) == (self.action == "check"):
             return True  # nothing to click, so it may be locked, or drawn by its label
         # Asked of the locator: the driver asks an element that a new page took away without a time limit.
-        return matched > 0 and (self.action == "hover" or await target.is_enabled(timeout=500))
+        return bool(matched) and (self.action == "hover" or await target.is_enabled(timeout=500))
 
     async def tick(self, page: Page, target: PWLocator, el: ElementHandle, wanted: bool) -> None:
         """Tick or untick a box with one click at most.
@@ -2466,25 +2492,31 @@ async def _visible(loc: PWLocator) -> list[PWLocator]:
     return [loc.nth(i) for i in range(min(count, _VISIBILITY_SCAN_LIMIT)) if await loc.nth(i).is_visible()]
 
 
-async def _step_target(page: Page | PWLocator, loc: Locator, *, exactly: bool = False) -> tuple[PWLocator, int, bool]:
-    """The element a step acts on, how many visible elements it could have been, and whether they are called exactly that.
+async def _step_target(page: Page | PWLocator, loc: Locator, *, exactly: bool = False) -> tuple[PWLocator, list[PWLocator], bool]:
+    """The element a step acts on, the visible elements it could have been, and whether they are called exactly that.
 
     A name in a check is matched as whole words of a name (``checks.py: whole_words``), so a check written from what a
     person sees still finds its button. Seen on a real project: a click on the button named "Upload" pressed "Cancel
     upload", which came first on the page. So an element whose name is exactly what the check says is
     taken before one that only contains it. When several are left, the first is used, as before, and
-    the count is returned so the result can say so. ``exactly``: an earlier look of the step saw one called exactly
-    that, so one that only contains the name is another element.
+    all are returned so the result can say so, and where they are (#376). ``exactly``: an earlier look of the step saw
+    one called exactly that, so one that only contains the name is another element.
     """
     exact = _locate_exact(page, loc)
     candidates = await _visible(exact) if exact is not None else []
     if candidates:
-        return candidates[0], len(candidates), True
+        return candidates[0], candidates, True
     found = exact if exactly and exact is not None else _locate(page, loc)
     candidates = await _visible(found)
     if not candidates:
-        return found.first, 0, False  # nothing to see yet: Playwright's own wait applies
-    return candidates[0], len(candidates), False
+        return found.first, [], False  # nothing to see yet: Playwright's own wait applies
+    return candidates[0], candidates, False
+
+
+async def _where(target: Locator, matched: Sequence[PWLocator]) -> str:
+    """Where the elements are that a step on ``target`` could have meant, when they are several (#376); else ''."""
+    within = (target.within.name or "") if target.within is not None else ""
+    return await places(matched, within) if len(matched) > 1 else ""
 
 
 async def _first_visible(loc: PWLocator) -> PWLocator:
@@ -2555,6 +2587,14 @@ async def _first_missing(page: Page, check: Check, outcomes: list[ExpectationOut
         if not outcome.passed and absent and exp.target is not None:
             return await _missing(page, exp.target)
     return "", ""
+
+
+async def _first_several(page: Page, check: Check, outcomes: list[ExpectationOutcome]) -> str:
+    """:func:`_several` of the first expectation that failed because its ``within`` is several elements."""
+    for exp, outcome in zip(check.expect, outcomes, strict=True):
+        if not outcome.passed and (where := await _several(page, exp.target)):
+            return where
+    return ""
 
 
 async def _any_visible(loc: PWLocator, count: int) -> bool:

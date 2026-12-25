@@ -50,17 +50,26 @@ def record_console_error(msg: ConsoleMessage, sink: list[str]) -> None:
 
 UI_SNAPSHOT_MAX_CHARS = 4000
 # How much of an element's text is shown beside its test id, and of a control among the interactive elements.
-_EXTRA_TEXT_CHARS = 40
+EXTRA_TEXT_CHARS = 40
 _CONTROL_TEXT_CHARS = 60
+# How many test ids and placeholders a snapshot of a limited length lists, and how many characters of them any other.
+_MAX_EXTRAS = 60
+_MAX_EXTRAS_CHARS = 100_000
 
-_LOCATOR_EXTRAS_JS = """() => {
+_LOCATOR_EXTRAS_JS = """([most, room]) => {
     const out = [];  // [a line, the page's text that ends it]: the text is masked and then cut in Python
+    let size = 0, left = 0;
+    const put = (line, read) => {
+        if (most !== null && out.length >= most || room !== null && size >= room) { left += 1; return; }
+        const text = read && read().trim().replace(/\\s+/g, ' ').slice(0, 2000);
+        out.push([line, text]);
+        size += line.length + (text || '').length;
+    };
     document.querySelectorAll('[data-testid]').forEach(el => {
-        const text = (el.innerText || '').trim().replace(/\\s+/g, ' ').slice(0, 2000);
-        out.push([`[data-testid="${el.getAttribute('data-testid')}"] text=`, text]);
+        put(`[data-testid="${el.getAttribute('data-testid')}"] text=`, () => el.innerText || '');
     });
     document.querySelectorAll('input[placeholder], textarea[placeholder]').forEach(el => {
-        out.push([`placeholder="${el.getAttribute('placeholder')}"`, null]);
+        put(`placeholder="${el.getAttribute('placeholder')}"`, null);
     });
     // The names of the attributes the page makes up for itself, so a check on one of them can be told from
     // a check on one nobody has written yet (contract/lint.py). Names only, never values.
@@ -70,20 +79,23 @@ _LOCATOR_EXTRAS_JS = """() => {
             if (name.startsWith('data-') && name !== 'data-testid' && name.length <= 60) made.add(name);
         }
     });
-    const shown = out.slice(0, 60);
-    if (made.size) shown.push([`data attributes on the page: ${Array.from(made).sort().slice(0, 40).join(', ')}`, null]);
-    return shown;
+    if (made.size) out.push([`data attributes on the page: ${Array.from(made).sort().slice(0, 40).join(', ')}`, null]);
+    if (left && most === null) out.push([`... (${left} line${left === 1 ? '' : 's'} left out)`, null]);
+    return out;
 }"""
 
 
-async def capture_ui_snapshot(page: Page) -> str:
+async def capture_ui_snapshot(page: Page, limit: int | None = UI_SNAPSHOT_MAX_CHARS) -> str:
     """Locator vocabulary of the rendered page: ARIA tree plus test ids, placeholders and ``data-*`` attribute names.
 
     The ARIA tree comes from the same accessible-name computation that
-    ``get_by_role`` matches against, so names copied from it resolve.
-    What is cut is masked first (``checks.py: masked_first``).
+    ``get_by_role`` matches against, so names copied from it resolve. What is over ``limit`` is cut at the end: a
+    caller that knows which part of the page matters asks for all of it, texts of test ids included, and cuts it
+    itself, after it was masked (``verification/pagecut.py``). What is cut here is masked first
+    (``checks.py: masked_first``).
     """
     from contexer.verification.checks import masked_first  # verification/ imports this module
+    from contexer.verification.near import shorter
 
     parts: list[str] = []
     try:
@@ -91,16 +103,16 @@ async def capture_ui_snapshot(page: Page) -> str:
     except Exception as e:
         logger.debug("ARIA snapshot unavailable: %s", e)
     try:
-        extras = await page.evaluate(_LOCATOR_EXTRAS_JS)
+        extras = await page.evaluate(_LOCATOR_EXTRAS_JS, [None, _MAX_EXTRAS_CHARS] if limit is None else [_MAX_EXTRAS, None])
         if isinstance(extras, list) and extras:
-            lines = [line if text is None else f'{line}"{masked_first(text)[:_EXTRA_TEXT_CHARS]}"' for line, text in extras]
+            lines = [line if text is None else f'{line}"{text if limit is None else shorter(masked_first(text), EXTRA_TEXT_CHARS)}"' for line, text in extras]
             parts.append("\n".join(f"- {line}" for line in lines))
     except Exception as e:
         logger.debug("Locator extras unavailable: %s", e)
     snapshot = "\n".join(p for p in parts if p).strip()
     snapshot = await _mask_password_values(page, snapshot)
-    if len(snapshot) > UI_SNAPSHOT_MAX_CHARS:
-        snapshot = masked_first(snapshot)[:UI_SNAPSHOT_MAX_CHARS] + "\n- ... (truncated)"
+    if limit is not None and len(snapshot) > limit:
+        snapshot = masked_first(snapshot)[:limit] + "\n- ... (truncated)"
     return snapshot
 
 

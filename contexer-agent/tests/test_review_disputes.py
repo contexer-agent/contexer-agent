@@ -139,3 +139,4 @@ async def test_a_note_that_quotes_nothing_the_goal_says_leaves_the_headline_alon
     [note] = outcome.review
     assert note.severity == "medium"  # lowered, as before
     assert "disputes" not in _summary(outcome)
+    assert outcome.read_first == [] and "Succeeded" in _summary(outcome)  # a medium opinion is in the Review rows (#355)

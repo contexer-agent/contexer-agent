@@ -20,12 +20,24 @@ from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 
 from contexer.agents import ScriptedAgent
 from contexer.contract import ContractStore
-from contexer.contract.runrecord import read_record, record_path
+from contexer.contract.reading import Narrowed
+from contexer.contract.runrecord import keep_guard, read_record, record_path
+from contexer.contract.store import AUTOMATIC_APPROVAL, current_user, open_readings, settled_readings
 from contexer.controller import RunOutcome, RunSettings
 from contexer.controller.shared import ContractGuard
 from contexer.graph import GraphController, ResumeError
 from contexer.graph.context import guard_digest
-from tests.loop_helpers import CONTRACT_ID, COUNT_BUG_JS, GOOD_JS, RecordingAgent, contract, copy_todo, fast_runner
+from tests.fakes import AgentScript, submit
+from tests.loop_helpers import (
+    CONTRACT_ID,
+    COUNT_BUG_JS,
+    GOOD_JS,
+    RecordingAgent,
+    contract,
+    contract_checks,
+    copy_todo,
+    fast_runner,
+)
 
 pytestmark = pytest.mark.anyio
 
@@ -188,6 +200,197 @@ async def test_a_resume_that_must_ask_again_with_nobody_to_ask_is_refused(projec
     with pytest.raises(ResumeError, match="not approved again"):
         await _graph(project, agent).resume(stopped.run_id, reapprove=True)
     assert agent.prompts == []
+
+
+# -- checks that only --yes had approved (#371) ------------------------------------------------------
+
+LEFT_OPEN = Narrowed(question="All five values, or only the amount?", taken="Only the amount", left_out="All five values")
+
+
+class _NeverReturns(ScriptedAgent):
+    """Stopped in its first turn: no check is replayed, so these tests need no browser."""
+
+    def __init__(self) -> None:
+        super().__init__([])
+        self.started = asyncio.Event()
+
+    async def run_turn(self, workdir: Path, prompt: str, **kwargs: Any) -> Any:
+        self.started.set()
+        await asyncio.sleep(3600)
+        return await super().run_turn(workdir, prompt, **kwargs)
+
+
+async def _stop_in_the_first_turn(project: Path, run_id: str = "", *, ask: Any = None, **resume: Any) -> RunOutcome:
+    """Run the project's contract, or resume ``run_id``, and stop it once the coding agent is at work."""
+    agent = _NeverReturns()
+    controller = _graph(project, agent, ask=ask)
+    run = controller.resume(run_id, **resume) if run_id else controller.run(contract(project))
+    task = asyncio.create_task(run)
+    at_work = asyncio.create_task(agent.started.wait())
+    await asyncio.wait({task, at_work}, timeout=60, return_when=asyncio.FIRST_COMPLETED)
+    at_work.cancel()
+    if task.done():
+        return await task  # refused before the turn: the error is the test's to see
+    assert agent.started.is_set()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert controller.last_outcome is not None
+    return controller.last_outcome
+
+
+def _with_a_reading(project: Path, by: str) -> Path:
+    """The project's contract with a reading of the goal that was left open, approved by ``by``."""
+    store = ContractStore(project)
+    store.save(contract(project).model_copy(update={"narrowed": [LEFT_OPEN]}).approved_by(by))
+    return store.path_for(CONTRACT_ID)
+
+
+async def test_a_yes_at_a_resume_is_the_persons_approval_of_what_only_yes_had_approved(project: Path) -> None:
+    """They read "covers / does not cover" and said yes; the result went on to say that nobody was asked."""
+    _with_a_reading(project, AUTOMATIC_APPROVAL)
+    stopped = await _stop_in_the_first_turn(project)
+    assert open_readings(contract(project)) == [LEFT_OPEN]
+
+    asked: list[dict[str, Any]] = []
+    again = await _stop_in_the_first_turn(
+        project, stopped.run_id, ask=lambda request: asked.append(request) or {"approve": True}, reapprove=True
+    )
+    assert again.terminal == "cancelled", again.reason
+    held = contract(project)
+    assert held.status == "approved" and held.approval is not None and held.approval.by == current_user(project)
+    assert open_readings(held) == [] and settled_readings(held) == [LEFT_OPEN]
+
+    # The contract is one of the files that define done, and Contexer wrote it: the record outside the project
+    # knows the new one, or the next resume says that somebody changed it.
+    record = read_record(project, stopped.run_id)
+    assert record is not None and record.guard == guard_digest(ContractGuard(project))
+    third = await _stop_in_the_first_turn(project, stopped.run_id)
+    assert third.terminal == "cancelled" and third.run_id == stopped.run_id, third.reason
+    assert [(r["kind"], r["approved_by"]) for r in asked] == [("approve", AUTOMATIC_APPROVAL)]
+
+
+@pytest.mark.parametrize(
+    ("by", "answer"),
+    [(AUTOMATIC_APPROVAL, {"approve": True, "by": AUTOMATIC_APPROVAL}), ("Ada", {"approve": True})],
+    ids=["--yes again", "a person had approved them"],
+)
+async def test_a_resume_writes_no_approval_that_says_nothing_new(project: Path, by: str, answer: dict[str, Any]) -> None:
+    path = _with_a_reading(project, by)
+    stopped = await _stop_in_the_first_turn(project)
+    before = path.read_bytes()
+    again = await _stop_in_the_first_turn(project, stopped.run_id, ask=lambda _request: answer, reapprove=True)
+    assert again.terminal == "cancelled" and path.read_bytes() == before
+
+
+async def test_checks_edited_while_they_are_asked_about_again_are_put_back_and_not_approved(project: Path) -> None:
+    """In another window: the prompt offers no `e`. The run was built against the checks as they were."""
+    path = _with_a_reading(project, AUTOMATIC_APPROVAL)
+    stopped = await _stop_in_the_first_turn(project)
+    before = path.read_bytes()
+
+    def edits(_request: dict[str, Any]) -> dict[str, Any]:
+        _weaken_and_approve(project)
+        return {"approve": True}
+
+    with pytest.raises(ResumeError, match="edited while"):
+        await _stop_in_the_first_turn(project, stopped.run_id, ask=edits, reapprove=True)
+    assert path.read_bytes() == before
+    # Nothing is lost by it: the run can still be continued.
+    assert (await _stop_in_the_first_turn(project, stopped.run_id)).terminal == "cancelled"
+
+
+async def test_ctrl_c_with_the_yes_at_a_resume_writes_nothing_and_the_run_still_resumes(project: Path) -> None:
+    """The cancel waits until the run first gives way. That was after the approval was written, with the checkpoint behind."""
+    path = _with_a_reading(project, AUTOMATIC_APPROVAL)
+    stopped = await _stop_in_the_first_turn(project)
+    before = path.read_bytes()
+
+    def yes_and_ctrl_c(_request: dict[str, Any]) -> dict[str, Any]:
+        task = asyncio.current_task()
+        assert task is not None
+        asyncio.get_running_loop().call_soon_threadsafe(task.cancel)  # as the signal handler of `contexer run` does
+        return {"approve": True}
+
+    with pytest.raises(asyncio.CancelledError):
+        await _stop_in_the_first_turn(project, stopped.run_id, ask=yes_and_ctrl_c, reapprove=True)
+    assert path.read_bytes() == before
+    record = read_record(project, stopped.run_id)
+    assert record is not None and record.guard == guard_digest(ContractGuard(project))
+    assert (await _stop_in_the_first_turn(project, stopped.run_id)).terminal == "cancelled"
+
+
+async def test_a_run_whose_checkpoint_is_behind_its_record_goes_on(project: Path) -> None:
+    """Stopped between the two: Contexer wrote the contract and the record, and the step that holds the digest was not stored."""
+    _with_a_reading(project, AUTOMATIC_APPROVAL)
+    stopped = await _stop_in_the_first_turn(project)
+    ContractStore(project).approve(CONTRACT_ID, by="Ada")
+    keep_guard(project, stopped.run_id, guard_digest(ContractGuard(project)))
+    again = await _stop_in_the_first_turn(project, stopped.run_id)
+    assert again.terminal == "cancelled" and again.run_id == stopped.run_id, again.reason
+
+
+@pytest.mark.parametrize("more", ["other checks", "another file"])
+async def test_a_checkpoint_that_is_behind_in_more_than_who_approved_is_refused(project: Path, more: str) -> None:
+    _with_a_reading(project, AUTOMATIC_APPROVAL)
+    stopped = await _stop_in_the_first_turn(project)
+    if more == "other checks":
+        _weaken_and_approve(project)
+    else:
+        ContractStore(project).approve(CONTRACT_ID, by="Ada")
+        config = project / "contexer.toml"
+        config.write_text((config.read_text(encoding="utf-8") if config.is_file() else "") + "\n# a line more\n", encoding="utf-8")
+    keep_guard(project, stopped.run_id, guard_digest(ContractGuard(project)))
+    with pytest.raises(ResumeError, match="What defines done changed"):
+        await _stop_in_the_first_turn(project, stopped.run_id)
+
+
+async def test_an_answer_that_a_kill_took_is_not_dropped_without_a_word(tmp_path: Path, home: Path) -> None:
+    """Two questions, answered "1" and "2", and the process died before the step was stored: the contract held the first
+    answer and the record knew it, and the second was only in the state. A resume found nothing left to ask."""
+    empty = tmp_path / "no-app-yet"
+    empty.mkdir()
+    (empty / "notes.txt").write_text("nothing runs here yet\n", encoding="utf-8")
+    questions = [
+        {"question": LEFT_OPEN.question, "reading_a": LEFT_OPEN.taken, "reading_b": LEFT_OPEN.left_out, "narrows": True},
+        {"question": "Every loan, or only today's?", "reading_a": "Only today's loans", "reading_b": "Every loan", "narrows": True},
+    ]
+    draft = submit(behaviours=["A loan can be corrected"], questions=questions, checks=contract_checks()[:2])
+
+    class Left(Exception):
+        """The person closed the terminal at the question."""
+
+    def leaves(_request: dict[str, Any]) -> dict[str, Any]:
+        raise Left
+
+    def controller(ask: Any) -> GraphController:
+        return GraphController(empty, ScriptedAgent([]), RunSettings(review=False, plan=False), model=AgentScript(intent=[draft]), ask=ask)
+
+    first = controller(leaves)
+    with pytest.raises(Left):
+        await first.run_goal("The borrower can correct the values of a saved loan")
+    assert first.last_outcome is not None
+    run_id = first.last_outcome.run_id
+    store = ContractStore(empty)
+    [held] = store.list()
+    assert len(held.narrowed) == 2
+    # What the `reading` node writes for these answers, before its state is stored.
+    store.save(held.model_copy(update={"narrowed": [held.narrowed[0].model_copy(update={"chosen": True})]}))
+    keep_guard(empty, run_id, guard_digest(ContractGuard(empty)))
+
+    asked: list[dict[str, Any]] = []
+    with pytest.raises(ResumeError, match="What defines done changed"):
+        await controller(lambda request: asked.append(request) or {"approve": False}).resume(run_id)
+    assert asked == []
+
+
+async def test_a_contract_that_its_record_does_not_know_is_refused_as_before(project: Path) -> None:
+    """The same change to the file, by somebody else: the record outside the project says nothing of it."""
+    _with_a_reading(project, AUTOMATIC_APPROVAL)
+    stopped = await _stop_in_the_first_turn(project)
+    ContractStore(project).approve(CONTRACT_ID, by="Ada")  # not one check is another: only who approved them
+    with pytest.raises(ResumeError, match="What defines done changed"):
+        await _stop_in_the_first_turn(project, stopped.run_id)
 
 
 # -- a finished run ---------------------------------------------------------------------------------

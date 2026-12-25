@@ -580,6 +580,12 @@ What makes this more than "run tests in a loop":
   is replayed here too. Its checks that pass are guarded like the others.
   The ones that do not were never built: the run says so once and does not
   hold them against the change.
+- **Does it fail without the change?** A check that passed then and fails
+  later may fail on rows the checks left. Before a repair is asked for it, or
+  an attempt is undone for it, it is replayed once on the code as it was
+  found. If it fails there in the same way it is **not judged** either: a
+  migration in the change does that as well as leftover rows, so a person
+  decides, and the attempt is kept.
 - **Snapshots.** Every attempt is saved in a private git repository
   (`.contexer/shadow.git`) that never touches your own git history.
 - **Keep the best.** Each attempt is scored (+1 per check of this contract
@@ -1053,7 +1059,7 @@ Said plainly, so nobody finds them the hard way:
 | Baseline | How the earlier checks stood before the agent changed anything |
 | Regression | A check that passed at the baseline and fails now |
 | Stale | A check of an earlier contract that was already failing at the baseline |
-| Not judged | An earlier check that fails in a run with no baseline: nothing says whether it passed before |
+| Not judged | An earlier check that fails, and nothing says the change broke it: the run has no baseline, or the check fails on the code as it was found too |
 | Hand-off | Branch, commit, push and pull request at the end of a run |
 | Gate | The CI job that replays approved contracts on a pull request |
 | MCP | The protocol a coding agent uses to call Contexer's tools |

@@ -30,7 +30,9 @@ from contexer.intent.store import INTENT_DIR
 from contexer.skills.store import SKILLS_DIR
 from contexer.verification.routes import RouteRefused, fixture_file, fixture_paths
 
-DEPENDENCY_FILES = {"package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb"}
+# The files that say which packages there are. An install may write the lock files itself.
+LOCK_FILES = {"package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb"}
+DEPENDENCY_FILES = {"package.json", *LOCK_FILES}
 
 
 def write_run_evidence(project: Path, outcome: RunOutcome, run: RunDir) -> None:
@@ -54,6 +56,10 @@ def write_run_evidence(project: Path, outcome: RunOutcome, run: RunDir) -> None:
         commands=[CommandRow(**ran.model_dump(exclude={"name"})) for ran in outcome.commands],
         caveats=list(outcome.caveats),
         disputed=outcome.disputed,
+        narrowed=list(outcome.narrowed),
+        approved_readings=list(outcome.approved_readings),
+        assumed=list(outcome.assumed),
+        read_first=list(outcome.read_first),
         records_read=outcome.records_read,
         baseline_ran=outcome.baseline["ran"] if outcome.baseline else None,
         baseline_why=str(outcome.baseline.get("why") or "") if outcome.baseline else "",
@@ -187,7 +193,8 @@ def score(result: RunResult, target_id: str) -> int:
     """Verified target checks, minus double for every broken regression check.
 
     A check that was already failing before the run (``decision.stale``) costs nothing: the change did not break it.
-    Neither does one that fails with no baseline to judge it by (``decision.not_judged``, #304).
+    Neither does one that could not be judged (``decision.not_judged``): it fails with no baseline to judge it by
+    (#304), or on the code as it was found too (#370).
     """
     if result.decision.outcome == "error":
         return -(10**6)
@@ -209,7 +216,7 @@ def not_passed(result: RunResult, checks: Collection[str]) -> set[str]:
     """The checks (``contract/check``) held against an attempt: each of ``checks`` that did not pass in ``result``.
 
     Two kinds are not held against it. A check that was already failing before the run (``decision.stale``):
-    the change did not break it; one that no baseline can judge (``decision.not_judged``) is treated the same.
+    the change did not break it; one that could not be judged (``decision.not_judged``) is treated the same.
     And a check the app stopped, by its rate limit or by ending the session
     (``RunResult.not_checked``): it could not be checked, which says nothing about the code (#292).
 
@@ -283,7 +290,9 @@ def kept_over(result: RunResult, kept: RunResult, target_id: str, checks: Collec
 
     ``better`` and ``later`` both make ``result`` the kept attempt; only ``better`` is progress (what the
     switch to a second model waits for). ``worse`` puts the files back to the kept attempt; ``neither``
-    leaves them. ``checks`` is every check of the run, as ``contract/check``.
+    leaves them. ``checks`` is every check of the run, as ``contract/check``. One that is set aside in either
+    attempt (``decision.fails_as_found``, #370) says nothing in 3 and 4: a pass of it in the other attempt is no
+    more than luck. In 1 and 2 it is left out only of the attempt it is set aside in: one that breaks it is held to it.
     """
     mine, theirs = not_passed(result, checks), not_passed(kept, checks)
     own = f"{target_id}/"
@@ -293,6 +302,7 @@ def kept_over(result: RunResult, kept: RunResult, target_id: str, checks: Collec
     new, old = score(result, target_id), score(kept, target_id)
     if new != old:
         return "better" if new > old else "worse"
+    checks = set(checks) - set(result.decision.fails_as_found) - set(kept.decision.fails_as_found)
     if _passed(kept, checks) - _passed(result, checks):
         return "neither"
     met, met_before = expectations_met(result, checks), expectations_met(kept, checks)

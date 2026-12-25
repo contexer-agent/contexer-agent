@@ -30,7 +30,7 @@ import shutil
 import subprocess
 import tempfile
 import time
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
 
 from contexer.checkpoint import databases
@@ -399,6 +399,23 @@ class ShadowRepo:
             return self._git("cat-file", "blob", blob)
         except (SnapshotError, ValueError):
             return None
+
+    def texts(self, commit: str, max_bytes: int = 2_000_000) -> Iterator[tuple[str, str]]:
+        """(path, text) of each text file ``commit`` holds, read from the work tree: ask while it is what ``commit`` is.
+
+        Not a link, a binary file (one with a NUL in its first bytes, as git tells), one over ``max_bytes`` or a secret file.
+        """
+        for entry in self._git("ls-tree", "-r", "-l", "-z", commit, errors="surrogateescape").split("\0"):
+            about, _tab, path = entry.partition("\t")
+            mode, _kind, _blob, size = about.split() if len(about.split()) == 4 else ("", "", "", "-")
+            if mode not in _FILE_MODES or int(size) > max_bytes or is_secret_file(path):
+                continue
+            try:
+                data = (self.work_tree / path).read_bytes()
+            except OSError:
+                continue
+            if b"\0" not in data[:8000]:
+                yield path, data.decode("utf-8", errors="replace")
 
     def diff(self, a: str, b: str, max_chars: int | None = 200_000) -> str:
         """The change from ``a`` to ``b``, cut by ``cut_diff``. ``None`` is all of it as git gives it, unmasked: for code to read, never to show."""

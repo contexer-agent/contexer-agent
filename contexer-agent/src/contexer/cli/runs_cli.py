@@ -35,6 +35,7 @@ from contexer.cli.term import escape
 from contexer.cli.test_cli import is_interactive
 from contexer.cli.usage import PARTS, add_up, phase_words, sum_words, turns_words
 from contexer.contract import runrecord
+from contexer.contract.reading import said_of_run
 from contexer.contract.store import CONTEXER_DIR
 from contexer.crew.transcript import read_transcript
 from contexer.evidence.rundir import RUNS_DIR, TRACE_FILE
@@ -106,8 +107,10 @@ def _runs_table(rows: list[dict[str, Any]], project: Path, *, with_report: bool)
     if with_report:
         table.add_column("report", no_wrap=True)
     for row in rows:
-        style = _STYLE.get(row["outcome"], "yellow")
-        cells = [escape(row["run_id"]), escape(row["kind"]), f"[{style}]{escape(row['outcome'])}[/]", escape(row["checks"]), escape(row["detail"])]
+        first = str(row.get("first_line") or "")  # what the run's last screen said in place of "Succeeded"
+        style = "yellow" if first else _STYLE.get(row["outcome"], "yellow")
+        detail = " · ".join(part for part in (first, row["detail"]) if part)
+        cells = [escape(row["run_id"]), escape(row["kind"]), f"[{style}]{escape(row['outcome'])}[/]", escape(row["checks"]), escape(detail)]
         table.add_row(*cells, *([escape(_from_project(row["report"], project))] if with_report else []))
     return table
 
@@ -400,6 +403,7 @@ def _summarise(run_dir: Path) -> dict[str, Any] | None:
             "run_id": run_dir.name,
             "kind": f"run ({run.get('agent', '')})",
             "outcome": str(run.get("terminal", "")),
+            "first_line": said_of_run(run),
             "checks": checks,
             "detail": detail,
             "report": str(report) if report.exists() else "",
@@ -409,6 +413,7 @@ def _summarise(run_dir: Path) -> dict[str, Any] | None:
         "run_id": run_dir.name,
         "kind": "verify",
         "outcome": str(decision.get("outcome", "")),
+        "first_line": "",  # of a run; every row has the same keys
         "checks": checks,
         "detail": contracts or ((result or {}).get("error") or ""),
         "report": str(report) if report.exists() else "",
@@ -452,6 +457,7 @@ def show(
     data = _load(project / CONTEXER_DIR / RUNS_DIR / run / "run.json") if _RUN_ID.fullmatch(run) else None
     # A run that was killed wrote no run.json; its checkpoint is what is left, and what a resume reads.
     resumes = _resume_line(project, run, data) if _RUN_ID.fullmatch(run) and not diff else ""
+    left = _asking_line(project, run) if _RUN_ID.fullmatch(run) and not diff else ""
     if data is None and not resumes:
         _stop(console, f"No agent run named {escape(run)} in this project. `contexer runs` lists them.")
     data = data or {}
@@ -459,7 +465,7 @@ def show(
     if not diff:
         if attempt is not None:
             _stop(console, f"`--attempt` goes with `--diff`: `contexer runs show {run} --diff --attempt {attempt}`.")
-        term.header(console, "runs show", f"{run} · {data.get('terminal') or 'no outcome written'}")
+        term.header(console, "runs show", f"{run} · {said_of_run(data) or data.get('terminal') or 'no outcome written'}")
         if not data:
             console.print("  [dim]The run is still going, or was ended before it could write an outcome.[/]")
         elif not attempts:
@@ -471,6 +477,8 @@ def show(
             console.print(f"  [dim]Time · {escape(where)}[/]")
         for line in _not_found_lines(folder, attempts):
             console.print(f"  [dim]{escape(line)}[/]")
+        if left:  # its files are not in the project (#370)
+            term.note(console, "warn", escape(f"If it is not running: {left}"))  # a run that went on after a stop has a run.json too
         if resumes:
             term.note(console, "info", escape(resumes if data else f"If it is not running: {resumes}"))
         if attempts:
@@ -493,6 +501,13 @@ def _resume_line(project: Path, run: str, data: dict[str, Any] | None) -> str:
     from contexer.graph.resume_point import resume_point  # the graph and its checkpoint, only when asked
 
     return resume_point(project, run)
+
+
+def _asking_line(project: Path, run: str) -> str:
+    """That this run was killed while the project held the code as it was found, and how to undo that; '' for any other."""
+    from contexer.graph.resume_point import asking_line  # as above
+
+    return asking_line(project, run)
 
 
 def _stop(console: Console, sentence: str) -> None:
@@ -958,6 +973,10 @@ def _restore(console: Console, project: Path, run_id: str, name: str, secrets: b
         raise typer.Exit(code=2)
     shadow.snapshot(f"{run_id}/undo", "before a restore")  # so the restore itself can be undone
     left = shadow.restore(commit)
+    if not left and name != "undo" and _RUN_ID.fullmatch(run_id):
+        from contexer.graph.context import ASKING_FILE
+
+        (project / CONTEXER_DIR / RUNS_DIR / run_id / ASKING_FILE).unlink(missing_ok=True)  # they are put back now
     console.print(f"[green]✓[/] Files restored to {run} {name}. Undo: `contexer restore {run} --undo`")
     if left:  # opened after the question above
         what = f"Not restored: {escape(_names(left))}. A program opened it in the meantime. Stop that program, undo, and restore again."

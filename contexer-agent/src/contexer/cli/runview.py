@@ -445,16 +445,19 @@ class RunView:
         fails = broke - regressed
         # Earlier checks that failed before the run began: not counted, and said on every verdict, a pass too.
         stale = int(data.get("stale") or 0)
-        # Earlier checks that fail in a run with no replay before its first turn: not judged, not counted.
+        # Earlier checks that fail and were not judged, not counted: in a run with no replay before its first turn, or
+        # because they fail on the code as it was found too, on the data there is now (#370).
         not_judged = int(data.get("not_judged") or 0)
+        as_found = min(not_judged, int(data.get("fails_as_found") or 0))
         if regressed:
             parts.append(f"[red]{regressed} earlier check{'' if regressed == 1 else 's'} broke[/]")
         if fails:
             parts.append(f"[red]{fails} earlier check{'s fail' if fails != 1 else ' fails'} (not seen to pass before the run)[/]")
         if stale:
             parts.append(f"[yellow]{stale} earlier check{' was' if stale == 1 else 's were'} already failing before this change[/]")
-        if not_judged:
-            parts.append(f"[yellow]{not_judged} earlier check{'' if not_judged == 1 else 's'} not judged (no replay before the first turn)[/]")
+        for aside, why in ((not_judged - as_found, "no replay before the first turn"), (as_found, "fail{s} on the code as it was found too")):
+            if aside:
+                parts.append(f"[yellow]{aside} earlier check{'' if aside == 1 else 's'} not judged ({why.format(s='s' if aside == 1 else '')})[/]")
         if not broke and not stale and not not_judged and self.earlier_checks:
             parts.append(f"{self.earlier_checks} earlier checks still pass")
         style = "green" if passed else "red" if (failed or broke) else "yellow"

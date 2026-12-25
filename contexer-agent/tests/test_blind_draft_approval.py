@@ -94,6 +94,42 @@ def test_a_draft_that_saw_the_app_is_asked_about_once(monkeypatch: pytest.Monkey
     assert GOAL_ALONE not in shown
 
 
+@pytest.mark.parametrize(
+    ("by", "questions", "unread"),
+    [
+        (AUTOMATIC_APPROVAL_UNSEEN, [APPROVE_QUESTION, UNSEEN_QUESTION], True),
+        (AUTOMATIC_APPROVAL, [APPROVE_QUESTION], True),
+        ("Ada Lovelace", [APPROVE_QUESTION], False),
+    ],
+    ids=["--yes, app not seen", "--yes", "a person"],
+)
+def test_a_resume_asks_about_the_checks_as_what_the_first_approval_was(
+    monkeypatch: pytest.MonkeyPatch, by: str, questions: list[str], unread: bool
+) -> None:
+    """`contexer run --resume RUN --pr`: a yes to checks that only --yes had approved is the first anybody gives (#371)."""
+    request = {**_request(None), "again": True, "approved_by": by}
+    answer, shown, asked = _ask(monkeypatch, request, ["y"] * len(questions))
+    assert asked == questions and answer == {"approve": True}
+    assert ("nobody read them. With yes you approve them, in your name" in shown) is unread
+
+    answer, shown, asked = _ask(monkeypatch, request, [], yes=True)
+    assert asked == [] and answer["by"] == (AUTOMATIC_APPROVAL_UNSEEN if by == AUTOMATIC_APPROVAL_UNSEEN else AUTOMATIC_APPROVAL)
+    assert "in your name" not in shown
+
+
+def test_a_resume_that_asks_again_offers_no_change_to_the_checks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The run was built against them: an edit there was put back, a sentence ended the resume, and both were offered."""
+    offers = ("edit the checks in your editor", "or type what to change")
+    first = _ask(monkeypatch, _request(None), ["n"])[1]
+    assert all(offer in first for offer in offers)
+
+    monkeypatch.setattr(run_cli, "_edit_contract", lambda *_a: pytest.fail("the editor was opened"))
+    answer, shown, asked = _ask(monkeypatch, {**_request(None), "again": True}, ["e", "show the date too", "n"])
+    assert not any(offer in shown for offer in offers)
+    assert shown.count("--correct") == 2  # each time: what changes them
+    assert asked == [APPROVE_QUESTION] * 3 and answer == {"approve": False}
+
+
 # -- --yes: nobody is asked, and what is recorded says the app was not seen --------------------------
 
 

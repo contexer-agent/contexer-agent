@@ -4,6 +4,116 @@
 
 ### Fixed
 
+- **An earlier check that also fails on the code as it was found no longer costs the attempt that proved the goal
+  (#370).** Seen live: attempt 3 proved the whole goal and was put back to attempt 2, because two checks of another
+  page failed on rows that Contexer's own checks had stored and `[app] reset` does not clear. To make them pass, the
+  coding agent had deleted every row of two tables. An earlier check that passed before the first turn and fails now
+  is replayed once on the code as it was found, with the data as it is now:
+  - When it fails there in the same way it is **not judged**: not counted, not sent to a repair, never called proven,
+    and named with what it saw on both codes. The attempt is kept. That it fails on both codes does not say why, so
+    the run **always ends Needs human**, with a draft pull request and the check at the top. Nothing excuses such a
+    check, a count that grows on both codes neither: a form that now stores two rows for one submit does that too.
+  - **The run of #370 itself would end Needs human, not succeeded.** What the change gives that run is the attempt that
+    proved the whole goal, kept, in a draft pull request, and no turn spent on the two checks.
+  - To avoid the question, set `[app] reset` to a command that puts the data back before each check: rows of an earlier
+    check are then never why one fails.
+  - When it passes there it is a regression as before, for the rest of the run, and the repair prompt says that the
+    data is not why. When it fails there for another reason, when the app's server fails there (a 5xx is no answer),
+    or when it could not be asked, it stays a regression too. For a `count` the same way means too many on both, or too
+    few on both, whatever the number is and whatever the elements are called. In any other text a number may be larger
+    there, where the check is asked later, and not smaller.
+  - It is asked once for a check in a run, and a later attempt is compared with what was seen then: one that repaired
+    what the attempt before it broke is not charged for the rows that are left. It costs one start of the app and one
+    replay of those checks. An app at `--url` cannot be asked, nor can a run whose coding turn changed an `.env` or a
+    package. Nor is an answer taken from an app that may not be that code: its install failed, a service outlived its
+    command (a container goes on without its client), or a program kept a database open that git tracks.
+  - The app and its services are stopped before the files are changed and before they are put back, on Ctrl+C too. A
+    run that is killed in between leaves `asking.json` in its folder. `contexer runs show` then says that the project
+    holds the code as it was found and names the `contexer restore` command, and `--resume` puts the files back. While
+    the files are as that kill left them, a new `contexer run` or the `--resume` of an older run does not start: it would
+    take that code for the project's own. That is said before a draft is paid for, with the ways on; one keeps the files
+    as they are now (delete that `asking.json`). Once one of the files that attempt changed was edited, or all were put
+    back by hand, the next run says so in one line and starts.
+  - With an app that does not end when it is stopped the code as it was found could not be asked: the attempt's files
+    stay, and the run goes on.
+  - A failure that a rule doubts (the page may be right) and one that nothing excuses are never the same failure. A
+    check that stays a regression is repaired, doubted or not: a page did pass it.
+  - A repair that a review asked for is undone when an earlier check then fails on both codes. The run ends on the
+    attempt that passed before it, as it does when such a repair breaks a check.
+  - The next run names such a check as not judged since the run that could not judge it, and not only as already
+    failing before the change. It can succeed beside it, and **its pull request is a draft too**, with the run that left
+    the check to a person, until a later run sees the check pass before its first turn, or the check is removed. Running
+    again is no way around the person. That goes for a check of a contract that never passed whole as well.
+  - A run that is left to a person for such a check also says what a run that succeeds says beside its result: a coding
+    turn that was cut off, a flaky check, a check that passed with stubbed responses.
+  - **How a real regression is set aside by this, the likeliest way first:** a migration in the change that renames or
+    drops what an earlier page reads. The page then fails on the old code too, as the database is already migrated. A
+    table made again without its rows, a row the new form stores that an old page cannot show, a delete that no longer
+    deletes, and rows a coding turn deleted do the same. Read the checks under "Not judged" before you merge.
+  - A check that was set aside and passes in a later attempt is named in the result of a run that succeeds, because
+    that pass may rest on data that has changed since.
+  - A run that ends on an attempt which proved less of the goal than another says so, with what was held against the
+    other one and the `contexer restore` command that brings it back.
+  - New fields: `fails_as_found` (what each check saw on both codes), `fails_as_found_why` and `stale_since` in
+    `decision` of `result.json`, and `not_judged_since` in `run.json`.
+- **A repair is shown the part of the page its check is about, not the menu (#376).** Seen in two live runs: the
+  coding agent, Triage and the Diagnoser got the first lines of the page, and in one Triage said that there was no
+  Edit button on a page that had two. The page is now cut around what the step names: that element, its heading,
+  its row and what is next to it, within the same limit. It says how many lines are left out and where, and when a
+  name is not in this outline of the page. The page's start is shown only when nothing the step names is there. Its
+  test ids are looked through too, up to 100,000 characters of them and not only the first 60. `report.html` shows up
+  to 4,000 characters around it. Of an item named `under` a heading, that one is shown and not its namesakes. When
+  the page does not tell which item a check means, or what is left was there before (#346, #350), an agent that asks
+  through the MCP server or is stopped by the hook is not shown the page.
+- **"matched 2 elements" says where they are (#376)**: `the first under "Today's medicines", the second under
+  "Current medicines"`, at most three of them. Told only the number, a coding agent took the list role away from a
+  correct list until one element was left. It is also told that each of them may be right, and not to remove, rename
+  or hide one to leave one; so is an agent that asks through the MCP server or is stopped by the hook. This text is
+  masked like the rest of a result, and then shortened.
+- **The result says for which reading of the goal the checks passed (#371).** A goal such as "the borrower can
+  correct the values of a saved loan" can mean all values or only the amount. The draft assumed the smaller
+  reading, said so among other lines before the approval, and the run ended "Succeeded" with a half-built form.
+  The model that drafts the checks now marks a choice that asks for less than the goal's words can mean. At a
+  terminal `contexer run` asks about it before it shows the checks: `2` or your own words change the draft, `1` or
+  Enter takes the smaller reading as your choice. Wherever checks are approved (a run, `contexer contract approve`,
+  an issue) the reading stands beside them, "covers: ..." and "does not cover: ...", and a person who approves them
+  settles it: the result then has one calm row, `Covers`. A later draft that does not mention a reading keeps it, and
+  one that puts it in other words has both shown. One that says your correction settled it is a model's word, shown
+  beside the checks and open until you approve, also when you had chosen the reading before.
+  With `--yes` or without a terminal nobody is asked. The first line of a run whose checks passed is then "Checks
+  passed for a model's reading of the goal: ..." instead of "Succeeded", with the other reading under it, and its
+  pull request is a draft that says why, until a person approves the contract. A run that is left to a person says
+  the reading in its pull request too. The report, the pull request, the
+  issue comment, the MCP status and the last `--json` event (`narrowed`, `approved_readings`, `assumed`) say the same,
+  and so do `contexer runs` (`first_line` in its `--json`) and `contexer runs show`. Each begins as the last screen
+  does, with what the review disputes (#314) when there is that. `contexer verify`,
+  `contexer_verify` and the stop hook add one line to a pass. A choice between two readings that the
+  model did not mark is written out in the `Assumed` row. The Reviewer is given what was assumed and says which part
+  of the goal the change does not do. Exit codes are unchanged, and a run in which nothing was assumed ends as before.
+
+  **A yes at `contexer run --resume RUN --pr` is your approval (#371)** when only `--yes` had approved the checks: it is
+  written into the contract, where the resume used to go on as if nobody had read them. That question now takes
+  only `y` or `n`: the run was built against these checks, and `--correct` changes what done means.
+
+  **If a merge gate is pinned to an older version** (`uses: contexer-agent/contexer-agent@v0.11.1`, or an older
+  `contexer-agent` in the job): it refuses a contract that holds the new key `narrowed`, as it does any key it does
+  not know. Move the pin to this version before you commit such a contract. The key is written only when there is a
+  reading to say; every other contract stays readable for older versions.
+- **The first line of a run says what a person has to read before merging (#355).** To pass a check, a repair turn
+  renamed a button the goal never mentioned; the run said "Succeeded" and only the diff showed it. After a repair
+  turn code now looks for a text of the app that the failure named, that is gone from the whole source and that
+  neither the goal names nor a check you approved wants gone, and notes it; where it cannot be sure, it says nothing
+  (`docs/data-and-limits.md` has what it misses). A high note of the review counts too,
+  and a part of the goal that a model quotes as not done. A run with any of them begins "Checks passed · read 2
+  things before merging: ...", names at most two, and has the notes right under it; the pull request, the report,
+  the issue comment, the MCP status and the last `--json` event (`read_first`) say the same. A medium opinion stays
+  in the `Review` row, one line marked "a model's reading", and the first line stays "Succeeded". Such a note starts
+  no repair, and exit codes are unchanged. A run with nothing to read ends as before.
+- **No control or direction character reaches a pull request, an issue comment or the MCP answer (#371).** What an
+  app, a model or a file wrote could hold ESC sequences and characters that show the rest of a line backwards. They
+  are taken out where such text is made harmless for GitHub and for MCP, but for a pair of isolates around a word,
+  which changes nothing outside it; the terminal shows a direction character as its code, as it does for control
+  characters. A long text is cut between two drawn characters, and at a word when that keeps most of it.
 - **A step finds its row again when the page draws the row anew while the step waits (#372).** A step with a target
   `within` an element looked that element up once. After a save the page replaced the row, and the step waited in
   the old one until its time was over: the check said that a button was not there which a person saw. Every step
