@@ -618,26 +618,34 @@ before and after at 120 characters each.
   element that is not there, both within one expectation timeout. A button
   that did nothing passed when the text was read as soon as the first page had
   loaded: the list was not drawn yet, or the check was not on its page yet.
-  - An element that was not there and is there after the steps has changed, on
-    the same page. One that is gone has changed when it stays away for the
-    expectation timeout: after a reload it is only not drawn again yet.
-  - On another page a text that differs says nothing of the steps: after a
-    later `goto` to another address, and for an element that was not there also
-    when a click led there. Nor does one that could not be read before the
-    steps: its `within` matched several elements, it was no field yet, or the
-    page did not have the first step's target either. The expectation then
-    fails in doubt (`not_told`, section 9), also when its `equals`, `contains`
-    or `matches` holds, and says `nothing to compare with was read on this page
-    before the steps`. When one of those does not hold, or when the text is the
-    same on both pages, the failure is an ordinary one.
-  - A text that was there is still compared after a click that leads to
-    another page: that is the app's answer. A `goto` back to the address keeps
-    the comparison too.
+  - An element that was not there and is there after the steps has changed,
+    also on a page the app went to (a link, a form, a new address): that is its
+    answer. A text that was there is compared on such a page too. One that is
+    gone has changed when it stays away for the expectation timeout: after a
+    reload it is only not drawn again yet.
+  - While the element is not there it gets one more look before each later
+    step that acts, once that step's target is there, and `changed` compares
+    with what it says then. A text that is still the same at the end came up by
+    an earlier step, and the last ones did nothing to it: "add, then close the
+    drawer" is right, "open the tab, then press a button that does nothing" is
+    not, and code cannot tell them apart. One that is gone again is as before
+    the steps, so nothing changed.
+  - After a `goto` to another address that comes later than that, a text that
+    differs says nothing of the steps. Nor does one that could not be read
+    before them: its `within` matched several elements, it was no field yet, or
+    the page did not have the step's target either. A `goto` back keeps the
+    comparison.
+  - What code cannot tell fails in doubt (`not_told`, section 9), whether the
+    check says "changes" or "stays the same", and also when its `equals`,
+    `contains` or `matches` holds. The evidence ends with `nothing to compare
+    with was read on this page before the steps`, or with `an earlier step
+    brought it up, and the steps after that changed nothing in it`. When one of
+    those three does not hold, the failure is an ordinary one.
   - A button that does nothing still passes beside a text that changes by
     itself: a clock, a list drawn later than the time above, a value that
     comes over an open connection, by a timer after half a second, or after a
     `goto` that changes only what is behind the `#`. It also does when an
-    earlier step brought the element up (a tab) and the dead one came after it.
+    earlier step has the element fetched and the button is there before it.
 - A target that is not on the page, in a step or in an expectation, is
   reported with the closest elements the page does have
   (`verification/near.py`, `CheckResult.missing_target` and `near`):
