@@ -26,7 +26,16 @@ from contexer.graph import GraphController
 from contexer.graph.engine import ResumeError
 from contexer.graph.facts import escalation_due
 from tests.fakes import AgentScript, submit
-from tests.loop_helpers import BROKEN_JS, CONTRACT_ID, COUNT_BUG_JS, GOOD_JS, contract, copy_todo, fast_runner
+from tests.loop_helpers import (
+    BROKEN_JS,
+    CONTRACT_ID,
+    COUNT_BUG_JS,
+    GOOD_JS,
+    contract,
+    copy_todo,
+    fast_runner,
+    wait_in_run,
+)
 from tests.test_issue_flow import _post_draft, git, github  # noqa: F401  (a fixture and its helpers)
 
 SMALL, LARGE = "small-model", "large-model"
@@ -221,7 +230,7 @@ async def test_a_resumed_run_keeps_the_model_it_had_reached(project: Path) -> No
     stuck.model = LARGE
     controller = _graph(project, _agent(SMALL, _still_wrong(1), _still_wrong(2)), stuck, rounds=3, after=1)
     task = asyncio.create_task(controller.run(contract(project)))
-    await asyncio.wait_for(stuck.started.wait(), 120)
+    await wait_in_run(stuck.started, task, 120)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task

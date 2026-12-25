@@ -21,7 +21,7 @@ from contexer.cli import app as cli
 from contexer.controller import RunOutcome, RunSettings
 from contexer.graph import GraphController, ResumeError
 from tests.fakes import AgentScript, submit
-from tests.loop_helpers import CONTRACT_ID, COUNT_BUG_JS, GOOD_JS, contract, copy_todo, fast_runner
+from tests.loop_helpers import CONTRACT_ID, COUNT_BUG_JS, GOOD_JS, contract, copy_todo, fast_runner, wait_in_run
 
 pytestmark = pytest.mark.anyio
 
@@ -95,7 +95,7 @@ async def _stop(project: Path, agent: _CutOff) -> RunOutcome:
     """Run until the agent is in the middle of its turn, then stop the run as Ctrl+C does."""
     controller = _graph(project, agent)
     task = asyncio.create_task(controller.run(contract(project)))
-    await asyncio.wait_for(agent.started.wait(), 60)
+    await wait_in_run(agent.started, task)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task

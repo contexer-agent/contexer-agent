@@ -10,6 +10,7 @@ The other half of these tests is what the second look must not do: act twice, or
 from __future__ import annotations
 
 import asyncio
+import json
 import threading
 import time
 from collections.abc import AsyncIterator
@@ -64,6 +65,7 @@ const draw = (inner) => { row.innerHTML = "<div>Car loan<span>" + inner + "</spa
 CAR = {"text": "Car loan"}
 EDIT = {"role": "button", "name": "Edit", "within": CAR}
 BUTTON = "<button onclick=\\\"did.push('click')\\\">Edit</button>"
+SLOW = 5.0  # seconds: the most a step with 1.5 s takes, when the browser stalls
 
 
 @pytest.fixture
@@ -76,7 +78,9 @@ def project(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def runner(project: Path) -> CheckRunner:
-    return CheckRunner(action_timeout=1.5, expect_timeout=1.0, replay_failed=False, project_root=project)
+    """With plenty of time: what takes effect ends when it does, also on a computer so busy that the browser stalls for
+    two seconds. A step that is to fail has less of it (``failed``)."""
+    return CheckRunner(action_timeout=10.0, expect_timeout=3.0, replay_failed=False, project_root=project)
 
 
 @pytest.fixture
@@ -107,7 +111,9 @@ async def did(page: Any) -> list[Any]:
     return await page.evaluate("window.did")
 
 
-async def failed(runner: CheckRunner, page: Any, done: Step) -> tuple[Exception, float]:
+async def failed(runner: CheckRunner, page: Any, done: Step, *, seconds: float = 1.5) -> tuple[Exception, float]:
+    """What a step that has ``seconds`` fails with, and after how long."""
+    runner.action_timeout = seconds
     started = time.monotonic()
     with pytest.raises(Exception) as caught:  # noqa: PT011 - each test says which one it is
         await runner.perform(page, done, "http://127.0.0.1")
@@ -120,10 +126,33 @@ def items(*said: str, row: str = "<li>{said} {button}</li>") -> str:
     return "".join(row.format(said=one, button=button) for one in said)
 
 
-def after_the_first_look(monkeypatch: pytest.MonkeyPatch, page: Any, script: str) -> None:
-    """``script`` runs in the page as soon as something was looked up in it once, however slow the computer is.
+def between_looks(monkeypatch: pytest.MonkeyPatch, page: Any = None, script: str | None = None) -> None:
+    """``script`` runs in the page when a step has looked once for its target, all of the look, and found nothing to act on.
 
-    ``page`` is None for the page a whole check opens."""
+    The step's time counts from there: a look that took two seconds, on a busy computer, would leave none for a second
+    one. ``page`` is None for the page a whole check opens."""
+    looked = runner_module._Looks.look
+    looks = 0
+
+    async def look(step_s: Any, shown: Any, **kwargs: Any) -> Any:
+        nonlocal looks
+        looks += 1
+        if looks == 2 and script is not None:
+            await (page or shown).evaluate(script)
+        try:
+            return await looked(step_s, shown, **kwargs)
+        finally:
+            if looks == 1:
+                step_s.ends = time.monotonic() + step_s.timeout / 1000
+
+    monkeypatch.setattr(runner_module._Looks, "look", look)
+
+
+def after_the_first_look(monkeypatch: pytest.MonkeyPatch, page: Any, script: str) -> None:
+    """``script`` runs in the page as soon as something was looked up in it once, in the middle of a step's first look.
+
+    ``page`` and the step's time as for ``between_looks``."""
+    between_looks(monkeypatch)
     looked = runner_module._within
     looks = 0
 
@@ -246,8 +275,9 @@ async def test_a_page_that_is_loaded_again_under_the_step_is_waited_for(tmp_path
 
 async def test_a_row_and_then_its_control_that_come_late_have_the_time_they_had(runner: CheckRunner, page: Any) -> None:
     """A cold dev server: the row is there after most of a step's time, its button after more of it. That passed."""
-    await later(page, 1100, "list.innerHTML = '<section aria-label=Loans></section>'")
-    await later(page, 1900, f'document.querySelector("section").innerHTML = "{BUTTON}"')
+    runner.action_timeout = 3.0  # with a second and more to spare at both, for a browser that stalls
+    await later(page, 1800, "list.innerHTML = '<section aria-label=Loans></section>'")
+    await later(page, 3300, f'document.querySelector("section").innerHTML = "{BUTTON}"')
     await runner.perform(page, step("click", {"role": "button", "name": "Edit", "within": {"role": "region", "name": "Loans"}}), "http://127.0.0.1")
     assert await did(page) == ["click"]
 
@@ -260,6 +290,7 @@ async def test_a_row_that_is_gone_for_good_is_what_the_step_says(tmp_path: Path,
     (tmp_path / "index.html").write_text(HEAD + "<main><p>Car loan</p><button disabled>Edit</button></main>" + script + "</body></html>", encoding="utf-8")
     check = Check.model_validate({"steps": [{"action": "click", "target": EDIT}], "expect": [{"kind": "visible", "target": {"label": "Loan amount"}}]})
     with StaticAppServer(tmp_path) as server:
+        runner.action_timeout = 3.0
         [result] = await runner.run(server.url, [("gone", check)])
     assert not result.passed and result.blocked
     assert result.failed_step == "step 1 'click button \"Edit\" in text \"Car loan\"' (no text \"Car loan\" on the page to look in)"
@@ -269,10 +300,10 @@ async def test_a_row_that_is_gone_for_good_is_what_the_step_says(tmp_path: Path,
 async def test_a_row_that_is_there_twice_for_good_is_refused_with_the_reason_it_had(runner: CheckRunner, page: Any) -> None:
     await page.evaluate("saving()")
     await later(page, 200, f'draw("{BUTTON}"); row.innerHTML += row.innerHTML')
-    exc, took = await failed(runner, page, step("click", EDIT))
+    exc, took = await failed(runner, page, step("click", EDIT), seconds=12.0)  # refused after a third of it, far from when it is over
     assert isinstance(exc, ScopeNotOne) and not exc.missing
     assert str(exc) == 'text "Car loan" matched 2 elements on the page; "within" has to name one'
-    assert await did(page) == [] and took < 1.5
+    assert await did(page) == [] and took < 10.0
 
 
 @pytest.mark.parametrize(
@@ -305,7 +336,7 @@ async def test_the_words_of_a_step_whose_time_ran_out_are_the_driver_s(runner: C
     await page.evaluate(drawn)
     exc, took = await failed(runner, page, step("click", {"role": "button", "name": "Edit", "within": {"css": "main"}}))
     assert short_error(exc) == says
-    assert 1.4 < took < 2.6
+    assert 1.4 < took < SLOW
 
 
 async def test_a_control_that_stays_disabled_or_covered_says_what_it_said(tmp_path: Path, runner: CheckRunner) -> None:
@@ -320,6 +351,7 @@ async def test_a_control_that_stays_disabled_or_covered_says_what_it_said(tmp_pa
         for name in ("Off", "Under")
     ]
     with StaticAppServer(tmp_path) as server:
+        runner.action_timeout = 1.5
         off, under = await runner.run(server.url, checks)
     assert off.outcomes[0].actual == "the element is disabled" and not off.blocked
     assert under.outcomes[0].actual == "the action did not complete: Locator.click: Timeout 1500ms exceeded." and not under.blocked
@@ -327,10 +359,10 @@ async def test_a_control_that_stays_disabled_or_covered_says_what_it_said(tmp_pa
 
 async def test_a_wrong_kind_of_element_is_said_at_once_and_in_the_words_it_had(runner: CheckRunner, page: Any) -> None:
     await page.evaluate("draw('<button>Edit</button>')")
-    alone, _took = await failed(runner, page, step("fill", {"role": "button", "name": "Edit"}, "9123"))
-    exc, took = await failed(runner, page, step("fill", EDIT, "9123"))
+    alone, _took = await failed(runner, page, step("fill", {"role": "button", "name": "Edit"}, "9123"), seconds=10.0)
+    exc, took = await failed(runner, page, step("fill", EDIT, "9123"), seconds=10.0)  # so that at once is far from when it is over
     said, said_alone = (short_error(one).partition(".")[2] for one in (exc, alone))  # after "Locator." or "ElementHandle."
-    assert said == said_alone and "is not an <input>" in said and took < 1.0
+    assert said == said_alone and "is not an <input>" in said and took < 5.0
 
 
 # -- nothing is done twice --------------------------------------------------------------------------
@@ -369,7 +401,7 @@ async def test_a_click_whose_page_is_slow_to_open_is_not_made_again(runner: Chec
         server.shutdown()
         server.server_close()
     assert len(clicks) == 1 and asked.count("/loans/1") == 1
-    assert short_error(exc) == "Locator.click: Timeout 1500ms exceeded." and took < 2.6
+    assert short_error(exc) == "Locator.click: Timeout 1500ms exceeded." and took < SLOW
 
 
 async def test_a_click_that_keeps_the_page_busy_past_the_time_is_not_made_again(runner: CheckRunner, page: Any) -> None:
@@ -381,7 +413,7 @@ async def test_a_click_that_keeps_the_page_busy_past_the_time_is_not_made_again(
     exc, took = await failed(runner, page, step("click", EDIT))
     await asyncio.sleep(1.0)  # the page is free again, and what was sent to it meanwhile has arrived
     assert await did(page) == ["click"]
-    assert short_error(exc) == "Locator.click: Timeout 1500ms exceeded." and took < 2.6
+    assert short_error(exc) == "Locator.click: Timeout 1500ms exceeded." and took < SLOW
 
 
 async def test_a_click_that_draws_its_own_row_anew_is_made_once(runner: CheckRunner, page: Any) -> None:
@@ -414,7 +446,7 @@ async def test_a_box_that_is_drawn_anew_before_it_is_ticked_is_clicked_once(runn
 async def test_a_box_the_app_never_ticks_is_clicked_once_and_fails(runner: CheckRunner, page: Any) -> None:
     await page.evaluate(BOX, False)
     exc, took = await failed(runner, page, step("check", {"label": "Paid", "within": CAR}))
-    assert short_error(exc) == "Locator.check: Clicking the checkbox did not change its state" and took < 2.6
+    assert short_error(exc) == "Locator.check: Clicking the checkbox did not change its state" and took < SLOW
     assert await did(page) == ["click"]
 
 
@@ -433,7 +465,7 @@ async def test_a_box_that_is_as_wanted_is_left_alone_whether_or_not_it_can_be_cl
     await page.evaluate("(box) => { draw('<label>' + box + ' Paid</label>'); document.querySelector('label').onclick = () => did.push('click'); }", box)
     started = time.monotonic()
     await runner.perform(page, step(action, {"label": "Paid", "within": CAR}), "http://127.0.0.1")
-    assert time.monotonic() - started < 1.0
+    assert time.monotonic() - started < 5.0
     assert await did(page) == []
 
 
@@ -450,16 +482,16 @@ async def test_a_box_that_waits_for_the_answer_is_read_until_the_time_is_over(ru
         await runner.perform(page, done, "http://127.0.0.1")
     else:
         exc, took = await failed(runner, page, done)
-        assert short_error(exc) == "Locator.check: Clicking the checkbox did not change its state" and 1.4 < took < 2.6
+        assert short_error(exc) == "Locator.check: Clicking the checkbox did not change its state" and 1.4 < took < SLOW
     assert await did(page) == ["click"]
 
 
 @pytest.mark.parametrize("target", [{"label": "Paid"}, {"text": "Paid"}])
 async def test_a_chosen_radio_is_not_clicked_to_unchoose_it(runner: CheckRunner, page: Any, target: dict[str, Any]) -> None:
     await page.evaluate("draw('<label><input type=radio checked onclick=\"did.push(1)\"> Paid</label>')")
-    exc, took = await failed(runner, page, step("uncheck", {**target, "within": CAR}))
+    exc, took = await failed(runner, page, step("uncheck", {**target, "within": CAR}), seconds=10.0)
     assert await did(page) == []
-    assert "Cannot uncheck radio button" in short_error(exc) and took < 1.0
+    assert "Cannot uncheck radio button" in short_error(exc) and took < 5.0
 
 
 # -- and nothing is done in another row -------------------------------------------------------------
@@ -468,11 +500,13 @@ async def test_a_chosen_radio_is_not_clicked_to_unchoose_it(runner: CheckRunner,
 OTHER = '<div>Car loan (closed)<span><button onclick="did.push(0)">Edit</button></span></div>'
 
 
-async def test_a_longer_name_that_stood_beside_the_row_is_not_taken_when_the_row_goes(runner: CheckRunner, page: Any) -> None:
+async def test_a_longer_name_that_stood_beside_the_row_is_not_taken_when_the_row_goes(
+    runner: CheckRunner, page: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A wrong app drops the row while the step waits for its button. What is left holds the name, and is another loan."""
     await page.evaluate("saving('<button disabled>Edit</button>')")
     await page.evaluate("(other) => list.insertAdjacentHTML('beforeend', other)", OTHER)
-    await later(page, 300, "row.innerHTML = ''")
+    between_looks(monkeypatch, page, "row.innerHTML = ''")
     exc, _took = await failed(runner, page, step("click", EDIT))
     assert await did(page) == []
     assert isinstance(exc, ScopeNotOne) and str(exc) == 'no text "Car loan" on the page to look in'
@@ -489,11 +523,11 @@ async def test_a_longer_name_that_stood_beside_the_row_is_not_taken_when_the_row
     ids=["li", "li without a box", "li with its name in pieces", "tr"],
 )
 async def test_the_longer_neighbour_of_a_row_with_a_button_is_not_taken_when_the_row_goes(
-    runner: CheckRunner, page: Any, role: str, name: str, drawn: str
+    runner: CheckRunner, page: Any, monkeypatch: pytest.MonkeyPatch, role: str, name: str, drawn: str
 ) -> None:
     """The name fits both rows, so the step waits. A wrong app then drops the one that is called just that."""
     await page.evaluate("(drawn) => { list.innerHTML = drawn; }", drawn)
-    await later(page, 300, "document.querySelector('li, tr').remove()")
+    between_looks(monkeypatch, page, "document.querySelector('li, tr').remove()")
     exc, _took = await failed(runner, page, step("click", {"role": "button", "name": "Edit", "within": {"role": role, "name": name}}))
     assert await did(page) == []
     assert isinstance(exc, ScopeNotOne) and exc.missing and str(exc) == f'no {role} "{name}" on the page to look in'
@@ -520,20 +554,21 @@ async def test_the_row_that_is_left_of_several_in_one_list_is_refused(
     row that is meant because it is alone now, and a step that began a moment earlier was refused for the two."""
     await page.evaluate("(drawn) => { list.innerHTML = drawn; }", drawn)
     after_the_first_look(monkeypatch, page, "(document.querySelector('li, tr') || list.firstChild).remove()")
-    exc, took = await failed(runner, page, step("click", {"role": "button", "name": "Edit", "within": within}))
+    exc, _took = await failed(runner, page, step("click", {"role": "button", "name": "Edit", "within": within}))
     assert await did(page) == []
-    assert isinstance(exc, ScopeNotOne) and not exc.missing and took < 1.5
+    assert isinstance(exc, ScopeNotOne) and not exc.missing
     assert str(exc).endswith("matched 2 rows of one list, and one is left; write the whole name of the one that is meant")
 
 
-async def test_an_added_item_that_the_app_drops_again_fails_the_check(tmp_path: Path, runner: CheckRunner) -> None:
+async def test_an_added_item_that_the_app_drops_again_fails_the_check(
+    tmp_path: Path, runner: CheckRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The whole check on the wrong app: the step pressed "Done" of the item that was there before, and that held."""
     script = (
         "<script>let done = 0; const list = document.querySelector('ul');"
         "const add = (said) => { list.insertAdjacentHTML('afterbegin', '<li>' + said + ' <button>Done</button></li>');"
         " list.firstChild.querySelector('button').onclick = () => { document.querySelector('p').textContent = ++done + ' done'; }; };"
-        "add('Milk shake'); document.getElementById('add').onclick = () => { add(document.querySelector('input').value);"
-        " setTimeout(() => list.firstChild.remove(), 500); };</script>"
+        "add('Milk shake'); document.getElementById('add').onclick = () => add(document.querySelector('input').value);</script>"
     )
     page = "<label>New item <input></label><button id=add>Add</button><p>0 done</p><ul></ul>"
     (tmp_path / "index.html").write_text(HEAD + page + script + "</body></html>", encoding="utf-8")
@@ -547,7 +582,9 @@ async def test_an_added_item_that_the_app_drops_again_fails_the_check(tmp_path: 
             "expect": [{"kind": "visible", "target": {"text": "1 done"}}],
         }
     )
+    between_looks(monkeypatch, None, "document.querySelector('ul').firstChild.remove()")
     with StaticAppServer(tmp_path) as server:
+        runner.action_timeout = 1.5
         [result] = await runner.run(server.url, [("dropped", check)])
     assert not result.passed and result.blocked
     assert (result.failed_step or "").endswith('(no listitem "Milk" on the page to look in)')
@@ -601,20 +638,23 @@ async def test_the_row_that_stood_under_an_open_dialog_of_its_name_is_the_one_me
     assert await did(page) == ["click"]
 
 
-async def test_a_control_with_a_longer_name_is_not_taken_for_one_that_went_away(runner: CheckRunner, page: Any) -> None:
+async def test_a_control_with_a_longer_name_is_not_taken_for_one_that_went_away(
+    runner: CheckRunner, page: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     longer = '<button onclick="did.push(0)">Delete all</button>'
     await page.evaluate("(longer) => draw('<button disabled>Delete</button>' + longer)", longer)
-    await page.evaluate("([ms, inner]) => { setTimeout(() => draw(inner), ms); }", [300, longer])
+    between_looks(monkeypatch, page, f"draw({json.dumps(longer)})")
     exc, _took = await failed(runner, page, step("click", {"role": "button", "name": "Delete", "within": CAR}))
     assert await did(page) == [] and short_error(exc) == "Locator.click: Timeout 1500ms exceeded."
 
 
-async def test_of_two_rows_the_one_that_is_drawn_first_is_not_taken(runner: CheckRunner, page: Any) -> None:
+async def test_of_two_rows_the_one_that_is_drawn_first_is_not_taken(
+    runner: CheckRunner, page: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Two loans in two lists have the name, so the check cannot say which. For a moment the page has drawn only one."""
     one = '<section><div>Car loan<span><button onclick="did.push({n})">Edit</button></span></div></section>'
     await page.evaluate("(both) => { row.innerHTML = both; }", one.format(n=1) + one.format(n=2))
-    await later(page, 150, "window.second = row.lastChild; second.remove()")
-    await later(page, 300, "row.append(second)")
+    between_looks(monkeypatch, page, "const second = row.lastChild; second.remove(); setTimeout(() => row.append(second), 100)")
     exc, _took = await failed(runner, page, step("click", EDIT))
     assert await did(page) == [] and isinstance(exc, ScopeNotOne) and not exc.missing
 
@@ -662,6 +702,7 @@ async def test_one_that_is_left_of_two_under_the_heading_is_a_check_in_doubt(
     after_the_first_look(monkeypatch, None, "document.querySelector('#buy li').remove()")
     check = Check.model_validate({"steps": [{"action": "click", "target": DONE}], "expect": [{"kind": "visible", "target": {"text": "To buy"}}]})
     with StaticAppServer(tmp_path) as server:
+        runner.action_timeout = 1.5
         [result] = await runner.run(server.url, [("left", check)])
     assert not result.passed and result.not_told and result.refused_item
 

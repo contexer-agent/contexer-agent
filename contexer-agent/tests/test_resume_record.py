@@ -37,6 +37,7 @@ from tests.loop_helpers import (
     contract_checks,
     copy_todo,
     fast_runner,
+    wait_in_run,
 )
 
 pytestmark = pytest.mark.anyio
@@ -76,7 +77,7 @@ async def _stopped(project: Path) -> RunOutcome:
     agent = _Stuck([{"app.js": COUNT_BUG_JS}])
     controller = _graph(project, agent)
     task = asyncio.create_task(controller.run(contract(project)))
-    await asyncio.wait_for(agent.started.wait(), 60)
+    await wait_in_run(agent.started, task)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task

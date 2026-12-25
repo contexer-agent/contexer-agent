@@ -28,6 +28,7 @@ from tests.loop_helpers import (
     contract_checks,
     copy_todo,
     fast_runner,
+    wait_in_run,
 )
 
 
@@ -228,7 +229,7 @@ def _stopped_run(project: Path) -> str:
         agent.started = asyncio.Event()
         controller = GraphController(project, agent, RunSettings(), runner=fast_runner())
         task = asyncio.create_task(controller.run(contract(project)))
-        await asyncio.wait_for(agent.started.wait(), 60)
+        await wait_in_run(agent.started, task)
         task.cancel()
         try:
             await task

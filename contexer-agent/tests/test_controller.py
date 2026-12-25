@@ -14,6 +14,7 @@ from contexer.contract import ContractStore
 from contexer.controller import RunSettings
 from contexer.graph import GraphController
 from contexer.verification.runner import CheckRunner
+from tests.loop_helpers import wait_in_run
 
 pytestmark = pytest.mark.anyio
 
@@ -165,7 +166,7 @@ async def test_stopping_a_run_puts_the_project_back_and_keeps_the_unfinished_wor
     agent.started = asyncio.Event()
     controller = _controller(project, agent)
     task = asyncio.create_task(controller.run(_contract(project)))
-    await asyncio.wait_for(agent.started.wait(), 30)
+    await wait_in_run(agent.started, task, 30)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import shutil
 from pathlib import Path
@@ -38,6 +39,23 @@ def contract_checks() -> list[dict[str, Any]]:
     """The fixture's checks, in the shape the Intent agent submits them."""
     data = json.loads((FIXTURE / "app" / ".contexer" / "contracts" / f"{CONTRACT_ID}.json").read_text(encoding="utf-8"))
     return [{"id": c["id"], "description": c["description"], "check": c["check"]} for c in data["criteria"]]
+
+
+async def wait_in_run(reached: asyncio.Event, run: asyncio.Task[Any], timeout: float = 60) -> None:
+    """Wait until ``run`` has set ``reached``, or has ended without it.
+
+    The error it ended with is raised here. With ``--no-browser`` that is the skip of the browser it asked for.
+    """
+    waiting = asyncio.create_task(reached.wait())
+    try:
+        await asyncio.wait({waiting, run}, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        waiting.cancel()
+    if reached.is_set():
+        return
+    if run.done():
+        raise AssertionError(f"the run ended before the point this test waits for: {run.result()}")
+    raise TimeoutError(f"the run did not reach the point this test waits for within {timeout} s")
 
 
 class RecordingAgent(ScriptedAgent):
