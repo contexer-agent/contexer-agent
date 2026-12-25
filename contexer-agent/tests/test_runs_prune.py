@@ -240,6 +240,21 @@ def test_read_only_files_in_a_run_folder_are_removed(tmp_path: Path) -> None:
     assert _folders(project) == [MID, NEW]
 
 
+def test_looks_are_counted_apart_from_runs(tmp_path: Path) -> None:
+    """`contexer look` leaves a folder each time, which `contexer runs` does not list: three of them cost a run its evidence."""
+    project = _project(tmp_path)
+    looks = [f"2026110{day}-120000-dddd" for day in (4, 5, 6)]
+    for look in looks:
+        folder = project / ".contexer" / "runs" / look
+        folder.mkdir()
+        (folder / "look.json").write_text("{}", encoding="utf-8")
+    (project / ".contexer" / "runs" / OLD / "look.json").write_text("{}", encoding="utf-8")  # a run that measured is a run
+    code, out = _prune(project, "--keep", "2", "--yes")
+    assert code == 0, out
+    assert _folders(project) == [MID, NEW, *looks[1:]]
+    assert "keeping the newest 2 of 3 runs and 2 of 3 looks" in out
+
+
 def test_nothing_to_remove_and_no_runs_at_all(tmp_path: Path) -> None:
     code, out = _prune(tmp_path)
     assert code == 0 and "No runs" in out

@@ -111,6 +111,8 @@ def test_an_app_that_does_not_answer_is_exit_3(project: Path) -> None:
     result = _look("--dir", str(project), "--url", "http://127.0.0.1:9")
     assert result.exit_code == 3, result.output
     assert "Not measured" in result.output
+    [run] = (project / ".contexer" / "runs").iterdir()
+    assert (run / "look.json").is_file()  # what says that the folder is of a look: `runs prune` counts those apart
 
 
 def test_save_does_not_write_over_a_look_of_another_kind_of_file(project: Path, tmp_path: Path) -> None:

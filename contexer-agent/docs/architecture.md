@@ -2940,7 +2940,9 @@ grow until a person prunes.
 - **What goes.** Direct children of `.contexer/runs` that are plain folders
   named like a run id (`YYYYMMDD-HHMMSS-xxxx`), sorted by name, newest first
   as `contexer runs` lists them; the first `--keep N` (default 20, 0 allowed)
-  stay. A symlink or a Windows junction is never entered and is left where it
+  stay. The folders of `contexer look` are counted apart, so that many looks do
+  not push out a run.
+  A symlink or a Windows junction is never entered and is left where it
   is, also when it is named like a run; a `runs` folder or a `.contexer` that
   is itself a link is refused. Other folders and files are left and named.
   Outside `runs/` and `shadow.git`, only the run's record and its copy of

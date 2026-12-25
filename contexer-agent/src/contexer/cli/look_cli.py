@@ -72,6 +72,7 @@ def look(
 
     term.header(console, "look", project.name)
     run, after, address = asyncio.run(_measure(project, url, asked or _known_pages(project), widths, console))
+    write_whole(run.path / "look.json", after.model_dump_json(indent=1))
     if not any(seen_as.pages and not seen_as.missing for seen_as in after.looks):
         gone = "the app answers that it has no such page" if any(seen_as.missing for seen_as in after.looks) else "no page could be opened"
         why = after.why or next((seen_as.problem for seen_as in after.looks if seen_as.problem), "") or gone
@@ -131,9 +132,7 @@ async def _measure(project: Path, url: str | None, pages: Sequence[str], widths:
                 )
     except AppStartError as exc:
         return run, meter.result(str(exc)), address
-    looks = meter.result()
-    write_whole(run.path / "look.json", looks.model_dump_json(indent=1))
-    return run, looks, address
+    return run, meter.result(), address
 
 
 class _NotALook(Exception):
