@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Added
+
+- **`contexer look`: how the pages look, measured.** It opens your app's pages at 375, 768 and 1280 px and reports what
+  is broken there (a page that scrolls sideways, a control cut off or covered, text that is clipped or too pale, click
+  targets under 24 px, images that did not load) and looks that generated pages are known for (purple gradients, glows,
+  gradient text, side stripes, glass, emoji as icons, icon tiles, cards in cards). `--save` and `--against` compare two
+  looks and also name new colours, fonts, sizes, corners and shadows. It is never a gate and calls no model
+  ([decision 0006](docs/decisions/0006-how-a-page-looks-is-measured-and-never-a-verdict.md)).
+
 ### Fixed
 
 - **An earlier check that also fails on the code as it was found no longer costs the attempt that proved the goal
