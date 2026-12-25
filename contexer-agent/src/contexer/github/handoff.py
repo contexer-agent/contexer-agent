@@ -1232,12 +1232,13 @@ def pull_request_body(
         lines += [*_refuted_check_lines(outcome), *_to_judge_lines(decision), *_not_done_lines(outcome, contract)]
         for unknown in outcome.caveats:  # of a run that proved its goal and is left to a person (#370)
             lines += ["", f"⚠️ {_md(unknown)}"]
-    if outcome.terminal == "succeeded":
-        for reading in settled_readings(contract):
-            if reading not in readings:  # calm: a person read it beside the checks and approved them
-                covered, not_covered = reading.halves()
-                how = reading.settled_how()
-                lines += ["", f"ℹ️ **Covers:** {_md(covered)} **Not:** {_md(not_covered)} {how[:1].upper()}{how[1:]}."]
+        # That person may merge it. So the reading is said here too, as the report and the last screen say it (#371).
+        lines += [line for reading in readings for line in ("", f"⚠️ **Left open:** {_md(reading.line())} {reading.nobody()}")]
+    for reading in settled_readings(contract):
+        if reading not in readings:  # calm: a person read it beside the checks and approved them
+            covered, not_covered = reading.halves()
+            how = reading.settled_how()
+            lines += ["", f"ℹ️ **Covers:** {_md(covered)} **Not:** {_md(not_covered)} {how[:1].upper()}{how[1:]}."]
     left_open = left_open_checks(outcome)
     if left_open and outcome.terminal == "succeeded":
         lines += [

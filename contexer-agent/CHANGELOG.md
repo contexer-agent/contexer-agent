@@ -82,7 +82,8 @@
   beside the checks and open until you approve, also when you had chosen the reading before.
   With `--yes` or without a terminal nobody is asked. The first line of a run whose checks passed is then "Checks
   passed for a model's reading of the goal: ..." instead of "Succeeded", with the other reading under it, and its
-  pull request is a draft that says why, until a person approves the contract. The report, the pull request, the
+  pull request is a draft that says why, until a person approves the contract. A run that is left to a person says
+  the reading in its pull request too. The report, the pull request, the
   issue comment, the MCP status and the last `--json` event (`narrowed`, `approved_readings`, `assumed`) say the same,
   and so do `contexer runs` (`first_line` in its `--json`) and `contexer runs show`. Each begins as the last screen
   does, with what the review disputes (#314) when there is that. `contexer verify`,

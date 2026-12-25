@@ -874,6 +874,25 @@ def test_a_reading_the_person_approved_is_a_calm_row_and_the_run_succeeded(tmp_p
     assert "⚠️" not in body.split("### Goal")[0] and "draft" not in body.split("### Goal")[0]
 
 
+@pytest.mark.parametrize("by", [AUTOMATIC_APPROVAL, "Ada"], ids=["nobody was asked", "approved with the checks"])
+@pytest.mark.parametrize("terminal", ["needs_human", "failed_checks"])
+def test_the_pull_request_of_a_run_that_did_not_succeed_says_the_reading_too(tmp_path: Path, terminal: str, by: str) -> None:
+    """A run can prove its whole goal and be left to a person for another check (#370), who may merge the draft then.
+
+    The line under "Assumed without asking" is left out for a reading, so it has to be said above.
+    """
+    checks = contract(copy_todo(tmp_path)).model_copy(update={"narrowed": [LEFT_OPEN]}).approved_by(by)
+    intent = IntentSpec(id="loan", goal=LOAN, assumptions=[LEFT_OPEN.assumption(), "The list starts empty"])
+    body = pull_request_body(_outcome(tmp_path, terminal=terminal, narrowed=open_readings(checks)), checks, intent=intent)
+    top, rest = body.split("### Goal")
+
+    asked = f"⚠️ **Left open:** {AMOUNT}. The goal can also mean: {ALL_FIVE}. Nobody was asked which is meant."
+    covers = f"ℹ️ **Covers:** {AMOUNT}. **Not:** {ALL_FIVE}."
+    said, other = (asked, covers) if by == AUTOMATIC_APPROVAL else (covers, "Left open")
+    assert top.count(said) == 1 and other not in body
+    assert "The list starts empty" in rest and AMOUNT not in rest  # once, and not as a choice like the others
+
+
 @pytest.mark.parametrize(
     "said",
     [
