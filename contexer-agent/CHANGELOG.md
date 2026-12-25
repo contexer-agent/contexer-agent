@@ -28,6 +28,10 @@
   and an app that shows the form in place of the row was repaired for it. Code now moves those texts to checks of their
   own: one after the form's "Cancel", and one after the page is opened again, where a refused value that was saved is seen
   all the same.
+- **A draft is not made from a loading screen (#419).** Seen live on a busy computer: a page ran its own script for some
+  seconds before it asked for its data, and the checks were drafted from "Analyzing your financial data...". A page is now
+  looked at again once the browser is idle, and one that shows only that it loads is waited for, up to the 30 seconds there
+  were before. When it still loads then, the model is told and "Drafted from" says so.
 - **A draft no longer expects a control to be gone that is always there (#346).** Seen live: two checks expected "Save" to
   be gone after a form closed, and the page has always had "Save profile and spending", which holds that name. No app could
   pass them, and the last repair was spent on it. Such an expectation is taken out when the check also says in another way

@@ -1051,6 +1051,11 @@ Once the page shows something, that ends 10 s after the first 6 s, and an addres
 that keeps answering is taken for a poll and not waited for (never a `POST`: a
 GraphQL server has one address for every question). When the app goes on to
 another page while this one is read, that page is read instead.
+No open request does not say that a page is there: it may run its own script
+first (#419). So it is looked at once the browser is idle, twice in a row, and
+one that shows little more than that it loads ("Loading...", `aria-busy`, a
+progress mark without a value) is waited for until the 30 s are up. If that is
+still all it shows, `BrowserObservation.loading` says so to the draft.
 
 ### Verifier and session
 

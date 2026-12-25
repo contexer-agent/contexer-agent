@@ -375,7 +375,7 @@ async def read_goal_pages(session: VerificationSession, app: RunningApp, goal: s
     if app.kind == "dev":
         extra["timeout"] = DEV_SERVER_LOAD_TIMEOUT  # a dev server compiles a page the first time it is asked for
     parts = [session.page_said + _whole(load, goal, []) if load.outline else load.ui_snapshot]
-    read = [(place(began, app.url, mask), began, home)]
+    read = [(place(began, app.url, mask), began, home, load.loading)]
     for path, url in [] if first_only else opening[:MAX_GOAL_PAGES]:
         try:
             with masking(session.verifier.runner.secrets), masking(credential_values(app.url)):  # the observer cuts what it reads
@@ -389,18 +389,20 @@ async def read_goal_pages(session: VerificationSession, app: RunningApp, goal: s
         said = f"The page at {name}"
         if not same_page(url, landed):
             said = f"The app answered {name} with the page at {place(landed, app.url, mask)}"
-        above = any(same_page(before, landed) for _, _, before in read)
+        said += ", which was still loading when it was read" if page.loading else ""
+        above = any(same_page(before, landed) for _, _, before, _ in read)
         seen = page.masked(mask)  # it is cut after that
         shown = _whole(seen, goal, parts) if seen.outline else seen.ui_snapshot
         parts.append(f"{said}, which is shown above." if above else f"{said}:\n{shown}")
-        read.append((name, url, landed))
+        read.append((name, url, landed, page.loading))
 
     pages: list[str] = []
     missed: list[tuple[str, bool]] = []
-    for n, (name, asked, landed) in enumerate(read):
+    for n, (name, asked, landed, loading) in enumerate(read):
         to = place(landed, app.url, mask)
         notes = ["after sign-in"] if n == 0 and state is not None else []
         notes += [f"the app sent the browser to {to}"] if not same_page(asked, landed) else []
+        notes += ["it was still loading"] if loading else []
         pages.append(f"{name} ({'; '.join(notes)})" if notes else name)
         if n > 0 or len(read) == 1 or urlsplit(began).path in given:  # else the first page is only where the browser started
             missed.append(_missed(goal, asked, name, landed, app.url, to, signed_in=state is not None, app_seen=not step(began, home)))

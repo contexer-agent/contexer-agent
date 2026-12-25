@@ -21,6 +21,8 @@ class BrowserObservation(BaseModel):
     address: str = Field(default="", exclude=True, repr=False)
     # Where the browser was when the page was read, as `page_address` gives it: an app may send it on (#342).
     landed_url: str = ""
+    # Checks are drafted from it, and all it showed when the time was up is that it loads (#419).
+    loading: bool = Field(default=False, exclude=True)
     page_title: str = ""
     visible_text: str = ""
     html: str = ""

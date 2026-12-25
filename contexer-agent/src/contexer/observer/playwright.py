@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import logging
 import re
@@ -163,6 +164,23 @@ _SHOWN_LIMIT = 10.0
 # On such a page, a request to an address that answered this often is a poll.
 _POLL = 3
 _SHOWS_JS = "() => (document.body ? document.body.innerText : '').trim()"
+# Whether the page is still loading, once the browser has nothing to do: a page may run its own script for seconds, with no
+# request open, before it asks for its data (#419). "screen": it shows little more than that it loads. "part": one part does.
+_LOADING_JS = r"""() => new Promise((answer) => {
+  const shown = (el) => el.checkVisibility({ visibilityProperty: true }) && el.getClientRects().length > 0;
+  const says = (text) => /^(loading|fetching|please wait|one moment|just a moment)\b/i.test(text) || (text.length <= 60 && /(\.\.\.|\u2026)$/.test(text));
+  const look = () => {
+    if (!document.body) return answer('screen');
+    const busy = Array.from(document.querySelectorAll('[aria-busy=true], [role=progressbar]:not([aria-valuenow]), progress:not([value])')).some(shown);
+    const little = document.body.innerText.trim().length <= 200 && !document.querySelector('input:not([type=hidden]), select, textarea');
+    if (!little) return answer(busy ? 'part' : '');
+    const texts = Array.from(document.body.querySelectorAll('*')).filter((el) => !el.children.length && shown(el)).map((el) => el.textContent.trim());
+    answer(busy || texts.some(says) ? 'screen' : '');
+  };
+  requestIdleCallback(look, { timeout: 2000 });
+})"""
+# Seen quiet this often in a row a page is read: what it asks for once the browser is idle is waited for too.
+_QUIET_LOOKS = 2
 
 
 class Answers:
@@ -217,11 +235,19 @@ class _WentOn(Exception):
     """The app opened another page while one was read, so what was read is of two pages."""
 
 
-async def settled(page: Page, answers: Answers | None, deadline: float) -> None:
-    """Wait for what the page shows once it has loaded, not its loading screen.
+async def _loading(page: Page) -> str:
+    try:
+        return str(await asyncio.wait_for(page.evaluate(_LOADING_JS), 5))
+    except Exception:  # noqa: BLE001 - another page is being opened, or a script holds this one
+        return "screen"
+
+
+async def settled(page: Page, answers: Answers | None, deadline: float) -> bool:
+    """Wait for what the page shows once it has loaded, not its loading screen. False when that is still all it shows.
 
     Quiet means no request for half a second; a page that never is quiet (a live feed) is read when the limit is
-    up. With ``answers``, what ``Answers.awaited`` says is worth it is waited for then, until ``deadline`` at most.
+    up. With ``answers``, what ``Answers.awaited`` says is worth it is waited for then, until ``deadline`` at most, and so
+    is a page that says it is loading; one that shows more than that is waited for as long as its requests are.
     """
     from playwright.async_api import Error as PlaywrightError
 
@@ -230,9 +256,17 @@ async def settled(page: Page, answers: Answers | None, deadline: float) -> None:
     except PlaywrightError:
         pass
     shown_until = time.monotonic() + _SHOWN_LIMIT
-    while answers is not None and time.monotonic() < deadline and await answers.awaited(shown_until):
+    quiet, loads = 0, ""
+    while answers is not None and time.monotonic() < deadline:
+        asks = await answers.awaited(shown_until)
+        loads = "" if asks else await _loading(page)
+        waits = asks or loads == "screen" or (loads == "part" and time.monotonic() < shown_until)
+        quiet = 0 if waits else quiet + 1
+        if quiet == _QUIET_LOOKS:
+            break
         await page.wait_for_timeout(200)
     await page.wait_for_timeout(250)  # what the last answer made the page draw
+    return loads != "screen"
 
 
 class PlaywrightObserver:
@@ -304,7 +338,7 @@ class PlaywrightObserver:
                     timeout=int(timeout * 1000),
                     wait_until="domcontentloaded",
                 )
-                await settled(page, answers, deadline)
+                is_there = await settled(page, answers, deadline)
                 landed = page_address(page.url)
 
                 status_code = response.status if response else None
@@ -397,6 +431,7 @@ class PlaywrightObserver:
                 return BrowserObservation(
                     url=url,
                     landed_url=landed,
+                    loading=not is_there,
                     page_title=page_title,
                     visible_text=visible_text.strip(),
                     html=html,
