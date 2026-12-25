@@ -905,6 +905,9 @@ _DELETED = "000000"
 _FILE_MODES = frozenset({"100644", "100755", _DELETED})
 # The index refuses the names Windows and macOS read as ``.git``, whatever system applies the patch.
 _STRICT_NAMES = ("-c", "core.protectNTFS=true", "-c", "core.protectHFS=true")
+# A .gitmodules can have git leave a submodule out of what it says changed, and the change can bring that file itself.
+_EACH = "--ignore-submodules=none"
+_LISTED = ("--raw", "-z", "--no-renames", "--no-abbrev", _EACH)  # a change, path by path, for ``_raw_entries``
 
 
 @_knows_the_project
@@ -942,7 +945,7 @@ def make_patch(plan: HandoffPlan, outcome: RunOutcome, contract: Contract) -> by
         # HEAD holds what the agent committed itself. A secret file there is as it was before the run in the patch,
         # which a workflow uploads: left out by its path, like one that was not committed.
         def staged() -> list[tuple[str, str]]:
-            raw = _raw_or_fail(plan.root, "diff-index", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", plan.start, "--", index=index)
+            raw = _raw_or_fail(plan.root, "diff-index", "--cached", *_LISTED, plan.start, "--", index=index)
             return [(mode, path) for mode, _blob, path in _raw_entries(raw)]
 
         private = _ignored_before(plan, staged())
@@ -954,7 +957,7 @@ def make_patch(plan: HandoffPlan, outcome: RunOutcome, contract: Contract) -> by
         # would not apply there once the agent has committed something itself. That job reads all of it.
         patch = _raw_or_fail(
             plan.root, "diff", "--cached", "--binary", "--full-index", "--no-renames", "--no-ext-diff", "--no-textconv",
-            "--no-color", plan.start, "--", index=index,
+            "--no-color", _EACH, plan.start, "--", index=index,
         )  # fmt: skip
     return patch or None
 
@@ -1025,7 +1028,7 @@ def publish_patch(
         if applied is None or applied.returncode != 0:
             said = masked_first(applied.stderr.decode("utf-8", errors="replace").strip())[-400:] if applied is not None else "git could not be run"
             raise HandoffError(f"the change does not apply to {plan.base} as this job checked it out, so nothing was pushed: {said}")
-        raw = _raw_or_fail(plan.root, "diff-index", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", "HEAD", index=index)
+        raw = _raw_or_fail(plan.root, "diff-index", "--cached", *_LISTED, "HEAD", index=index)
         entries = _raw_entries(raw)
         if not entries:
             raise HandoffError("the change is empty once applied; nothing was pushed")
@@ -1120,19 +1123,19 @@ def _raw_entries(raw: bytes) -> list[tuple[str, str, str]]:
 
 def _changes(root: Path, start: str, commit: str) -> list[tuple[str, str, str]] | None:
     """What ``commit`` changes against ``start``, as ``_raw_entries``. None if git could not say."""
-    raw = _git_raw(root, "diff-tree", "-r", "--raw", "-z", "--no-renames", "--no-abbrev", start, commit, "--")
+    raw = _git_raw(root, "diff-tree", "-r", *_LISTED, start, commit, "--")
     return _raw_entries(raw.stdout) if raw is not None and raw.returncode == 0 else None
 
 
 def _staged_entries(root: Path, start: str) -> list[tuple[str, str, str]] | None:
     """What the checkout's whole index changes against the commit ``start``, as ``_raw_entries``. None if git could not say."""
-    raw = _git_raw(root, "diff-index", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", start, "--")
+    raw = _git_raw(root, "diff-index", "--cached", *_LISTED, start, "--")
     return _raw_entries(raw.stdout) if raw is not None and raw.returncode == 0 else None
 
 
 # `--text`: whether a file is shown is not for a .gitattributes to say, which the change can bring itself, nor for a NUL in it.
 # A real binary file costs the scan about 0.1 s per MB.
-_SCANNED = ("--text", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color")
+_SCANNED = ("--text", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", _EACH)
 
 
 def _scanned(raw: bytes) -> str:
@@ -1161,7 +1164,7 @@ def _own_commits(root: Path, start: str, commit: str) -> _OwnCommits | None:
         return None
     found = _OwnCommits(count=len(listed.split()))
     for one in listed.split():
-        raw = _git_raw(root, "diff-tree", "-r", "-m", "--root", "--no-commit-id", "--raw", "-z", "--no-renames", "--no-abbrev", one, "--")
+        raw = _git_raw(root, "diff-tree", "-r", "-m", "--root", "--no-commit-id", *_LISTED, one, "--")
         if raw is None or raw.returncode != 0:
             return None
         changed = _raw_entries(raw.stdout)

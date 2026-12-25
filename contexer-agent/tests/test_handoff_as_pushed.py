@@ -359,6 +359,28 @@ def test_a_real_binary_file_goes_through(checkout: Path) -> None:
     assert "logo.png" in _ever_on_the_remote(checkout)
 
 
+def _names_a_commit_elsewhere(root: Path) -> None:
+    """Commit a submodule, and the setting that has git leave it out of what it says changed."""
+    _write(root, {".gitmodules": '[submodule "vendor"]\n\tpath = vendor\n\turl = https://example.com/x.git\n\tignore = all\n'})
+    git(root, "add", ".gitmodules")
+    git(root, "update-index", "--add", "--cacheinfo", f"160000,{git(root, 'rev-parse', 'HEAD')},vendor")
+    git(root, "commit", "--quiet", "-m", "chore")
+
+
+def test_a_submodule_is_read_whatever_the_change_says_of_it(checkout: Path) -> None:
+    plan = plan_handoff(checkout)
+    _names_a_commit_elsewhere(checkout)
+    handoff, fake = _hand_over(checkout, plan)
+    assert _stays_here(checkout, handoff, fake) and "vendor is a symbolic link or a submodule" in handoff.note
+
+
+def test_nor_is_it_missing_in_a_patch(checkout: Path) -> None:
+    plan = plan_handoff(checkout)
+    _names_a_commit_elsewhere(checkout)
+    patch = make_patch(plan, *_ran(checkout))
+    assert patch is not None and b"b/vendor" in patch
+
+
 # -- a repository inside the project -----------------------------------------------------------------
 
 

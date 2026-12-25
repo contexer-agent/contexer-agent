@@ -152,6 +152,7 @@
 - **The secret scan before a push reads every file of the change as text**, also one that a `.gitattributes` says not to show
   in a diff, one with a NUL in it and one in UTF-16, and it reads each to its end. A real binary file is read too: about 0.1
   s per MB.
+- **A change to a submodule stops the push** as before, now also when `.gitmodules` says to ignore changes in it.
 - **Going back deletes and writes over only what a snapshot holds.** That goes for a run that goes back to an earlier
   attempt and for `contexer restore`. Something else that stands where a file is to be put back stays as it is, is named,
   and the rest is put back. Move it away and restore again to have that file too.
