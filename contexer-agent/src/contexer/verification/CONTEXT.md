@@ -13,6 +13,7 @@ Replays checks in a real browser and holds the check language. Group: Proof
 | `under.py` | The item under a heading |
 | `verifier.py` | `Verifier`: runs one goal's criteria, judges those with no check |
 | `near.py` | The closest elements to a target not found; `why_not_visible` |
+| `pagecut.py` | The masked page around what a failed step names |
 | `shown_name.py` | A control the goal quotes, under other words |
 | `access.py` | The access probe: signed-in `GET`s asked again with no session |
 | `routes.py` | `[checks.routes]`: browser requests answered from fixture files |
@@ -21,7 +22,7 @@ Replays checks in a real browser and holds the check language. Group: Proof
 ## Inputs
 
 - A `Check` or a contract, the app's address, and the `[auth]` and `[checks]` settings from `config/project.py`.
-- `browser/launch.py` starts Chromium; `observer/` records console errors and failed requests.
+- `browser/launch.py` starts Chromium; `observer/` records errors and failed requests.
 
 ## Outputs
 
@@ -38,18 +39,15 @@ Replays checks in a real browser and holds the check language. Group: Proof
 - Of two replays that fail differently the one that got further is the result (`CheckResult.reached`).
 - Secrets are `${NAME}` values, expanded only when a step runs and redacted from every result. A name must be
   allowed first (`allow_secret_names`).
-- A result is masked where it is made (`CheckRunner.masker`): the `[auth]` values in `secrets`, the known keys,
-  key-shaped text.
+- A result is masked where it is made (`CheckRunner.masker`): `[auth]` values, known keys, key-shaped text.
 - What `near.py` and `shown_name.py` read from a page is data: short, no field's value, masked, then cut.
-- A trace keeps typed values, cookies and request bodies, so a signed-in check or one that types a `${NAME}`
-  value is traced only with `--trace on`.
-- An `upload` value is a path inside the project and nothing else: never a secret
-  file (`secretfiles.py`), local data or a file git ignores (`checkpoint/shadow.py: left_out`, `ignored_by_git`).
+- A trace keeps typed values, cookies and request bodies: with a sign-in or a `${NAME}`, only on `--trace on`.
+- An `upload` value is a path inside the project and nothing else: never a secret file (`secretfiles.py`),
+  local data or a file git ignores (`checkpoint/shadow.py: left_out`, `ignored_by_git`).
 - A route's fixture is in the project and never a secret file; an unusable route refuses the replay; a check
   a route answered says so (`CheckResult.stubbed`).
-- The access probe sends `GET` only, only to the app's own address, and keeps no answer body. It never
-  changes a verdict.
-- Every browser start and close is timed (`browser/launch.py`).
+- The access probe sends `GET` only, to the app's own address, keeps no answer body and never changes a verdict.
+- Every browser start and close is timed.
 
 ## Tests
 
@@ -57,5 +55,5 @@ Replays checks in a real browser and holds the check language. Group: Proof
 `tests/test_auth.py`, `tests/test_dialogs.py`, `tests/test_upload_step.py`, `tests/test_runner_evidence.py`,
 `tests/test_check_evidence_masked.py`, `tests/test_check_routes.py`, `tests/test_near_target.py`,
 `tests/test_same_missing_target.py`, `tests/test_not_visible_reason.py`, `tests/test_shown_name.py`,
-`tests/test_two_failures.py`, `tests/test_item_under_a_heading.py`.
+`tests/test_two_failures.py`, `tests/test_item_under_a_heading.py`, `tests/test_page_around_the_check.py`.
 Reference: `docs/architecture.md`.

@@ -134,7 +134,8 @@ class RunOutcome(BaseModel):
     commands_before: list[CommandRun] = Field(default_factory=list)
     # What a run that succeeded does not know, in plain sentences that are also the end of `reason`: a project
     # command that did not finish or could not be run, a coding turn that was stopped at its time limit.
-    # Every check was still proven; these say what was not.
+    # Every check was still proven; these say what was not. A run that proved its goal and is left to a person
+    # for an earlier check (#370) has them too.
     caveats: list[str] = Field(default_factory=list)
     # The sentence of the goal the review of a run that succeeded disputes (crew/reviewer.py: disputing_note); ''
     # when none. A model's word: `terminal` and the exit code are the checks', and unchanged by it (#314).
@@ -180,8 +181,12 @@ class RunOutcome(BaseModel):
     stale: list[str] = Field(default_factory=list)
     regressions: dict[str, int] = Field(default_factory=dict)
     # Earlier checks that fail in that state and could not be judged: the replay before the first turn did not
-    # run (`baseline["why"]`), so nothing says whether they passed before. Not counted, not repaired, not proven.
+    # run (`baseline["why"]`), so nothing says whether they passed before; or they passed then and fail now on the
+    # code as it was found too (#370; `reason` says which). Not counted, not repaired, not proven.
     not_judged: list[str] = Field(default_factory=list)
+    # For the next run: each check of the second kind -> the run that could not judge it, this one or an earlier one.
+    # One of an earlier run is here when it passes now too (graph/facts.py: left_unjudged); `stale` has those that fail.
+    not_judged_since: dict[str, str] = Field(default_factory=dict)
     # Seconds of the run spent in each phase of the work: "baseline" (the earlier contracts, before the first
     # turn), "turns" (the coding agent), "replays" (the checks, in a browser) and "review". A phase that did
     # not happen is absent; what is left of `duration_seconds` is everything else. Empty in an older run.json.

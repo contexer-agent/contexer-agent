@@ -146,8 +146,17 @@ class LoopState(_Always, total=False):
     # an attempt does once each; "said", what came of it, for the repair prompt; "again", the failures such a replay
     # ended with (`_failure_keys`): a check that fails as one of them in a later attempt is not replayed for it; and
     # "left", every check of the run whose failure went away on data nobody had put back, for the caveat. One that a
-    # person corrects or removes is taken out of it.
+    # person corrects or removes is taken out of it. "told" holds what "said" is made of (replays.py: _told).
     replayed: dict[str, Any] | None
+    # The earlier checks that passed before the first turn, failed after a turn, and were asked about on the code as it
+    # was found (graph/found_code.py, #370), each once in a run: "contract/check" -> the attempt it was asked in ("n"),
+    # what "came" of it, the "failure" it was asked about, and of one that failed there too: that failure ("there") and
+    # its evidence ("saw"). An attempt that fails the check as that code did is not charged for it (facts.py:
+    # _fails_as_found).
+    asked_as_found: dict[str, dict[str, Any]]
+    # The earlier checks that were failing before the first turn and that an earlier run could not judge -> that run
+    # (graph/baseline_reuse.py: not_judged_since). "Already failing before this change" is not all that is known of them.
+    not_judged_since: dict[str, str]
     # How often the checks the app stopped were replayed once more before the run ended on them (nodes.py:
     # NOT_CHECKED_REPLAYS). Absent: never.
     not_checked_replays: int

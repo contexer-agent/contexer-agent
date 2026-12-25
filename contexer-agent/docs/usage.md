@@ -460,7 +460,38 @@ is kept in `review-check.json` in the run folder and never added to the
 contract. `[review] prove_notes = false` turns the drafted check off. An earlier check that was already failing before
 the run does not count: it is listed in the pull request as not proven. So
 is one that fails when the earlier checks could not be replayed before the
-first turn ("Not judged"): nothing says whether this change broke it. The
+first turn ("Not judged"): nothing says whether this change broke it. And so
+is one that passed before the run and fails now on the code as it was found
+too, with the data as it is now. That does not say why. It may be rows the
+checks stored that `[app] reset` does not clear. It may as well be this
+change: a migration that renames or drops what an earlier page reads fails
+that page on the old code too, and it is the likeliest way a real regression
+ends up here. So the attempt that proved the goal is kept, and the run always
+ends Needs human, with the check, what it saw on both codes and what to look
+at, and the pull request is a draft with the check at the top. No number
+settles it: a form that now stores two rows for one submit makes a count grow
+on both codes as leftover rows do. To avoid the question, set `[app] reset` to
+a command that puts the data back before each check.
+A run asks once for a check: it stops the app, puts the files as they
+were found into the project, starts the app, replays the check, and puts the
+attempt's files back. If the run is killed in between, `contexer runs show
+RUN` says so and names the `contexer restore` command that puts them back.
+While the files are as that kill left them, a new `contexer run`, and
+`--resume` of an older run, does not start (exit code 2): it would take the
+old code for your project's own. The message names the ways on: put the files
+back, resume that run, go on without its work, or delete its `asking.json` to
+go on from the files as they are now. A restore also removes files you made
+since; `contexer restore RUN --undo` brings them back. Once you have edited one
+of the files that attempt changed, or put them back, the next run says so and
+starts.
+The next run finds such a check failing before its first turn, and can succeed
+beside it. Its pull request is a draft too, with the run that left the check
+to a person, until a later run sees the check pass before its first turn, or
+the check is removed. A run whose own change makes it pass opens an ordinary
+one.
+An app at `--url` cannot be asked, nor can one with a service that goes on when
+its command has ended, as a container does. There such a check counts as broken
+by the change. The
 commit holds only the files the run changed
 plus the approved contract, never other work in your checkout. A file that was
 in the project and not in git before the run is your own work, and `git add`

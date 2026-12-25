@@ -4,19 +4,25 @@ Read from what a resume itself reads: the checkpoint (which node is next), ``tur
 that was under way) and ``stopped.ref``. Nothing is changed: no file is restored, no snapshot is taken, the
 record is left where it is. So the sentence is what a resume would do if the files are still as the run
 left them; the resume decides when it runs (``engine.py: _prepare_resume``).
+
+And whether a run may start at all where another was killed while the project held the code as it was found
+(``settle_left_asking``, which takes the mark of that run away once it is no longer true).
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 from contexer.checkpoint import ShadowRepo, SnapshotError
 from contexer.contract.store import CONTEXER_DIR
+from contexer.controller.shared import LOCK_FILES
 from contexer.evidence.rundir import RUNS_DIR
+from contexer.graph.baseline_reuse import earlier_runs
 from contexer.graph.build import CHECKPOINT_FILE, shape_only
-from contexer.graph.context import STOPPED_FILE
+from contexer.graph.context import ASKING_FILE, STOPPED_FILE
 from contexer.graph.cut_off import read_turn
 
 # The step a resume begins with, by the node that is next. ``{n}`` is the attempt the state has reached.
@@ -63,6 +69,103 @@ def resume_point(project: Path, run_id: str) -> str:
     if tuple(snapshot.next) != ("coder_turn",):
         return f"{command} continues after the last step that finished, with {step}."
     return f"{command} {_coding_turn(project, path, run_id, values, n + 1)}"
+
+
+def asking_attempt(run_dir: Path) -> int | None:
+    """The attempt whose files a killed run left out of the project, which holds the code as it was found; None for none (#370)."""
+    try:
+        held = json.loads((run_dir / ASKING_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    n = held.get("attempt") if isinstance(held, dict) else None
+    return n if isinstance(n, int) and n > 0 else None
+
+
+def _finished(run_dir: Path) -> bool:
+    """Whether the run reached its own end, so that what the project holds is what its outcome says.
+
+    A run that was stopped, went on and was killed still has the ``run.json`` of the stop ("cancelled"): that is no end.
+    """
+    try:
+        ended = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(ended, dict) and bool(ended.get("terminal")) and ended["terminal"] not in ("cancelled", "internal_error")
+
+
+def asking_line(project: Path, run_id: str) -> str:
+    """What to know of a run that was killed while the project held the code as it was found, or '' for any other."""
+    folder = project / CONTEXER_DIR / RUNS_DIR / run_id
+    n = asking_attempt(folder)
+    if n is None or _finished(folder):
+        return ""
+    return (
+        f"Run {run_id} was ended while the project held the code as it was found, to replay an earlier check on it. The files of attempt "
+        f"{n} were not put back: `contexer restore {run_id} --attempt {n}` does that."
+    )
+
+
+class FilesNotPutBack(Exception):
+    """A new run would start on the code as it was found that a killed run left in the project (#370)."""
+
+
+def left_asking(project: Path, resumed: str = "") -> str | None:
+    """The newest run that changed files, when it was killed while the project held the code as it was found; None when not.
+
+    An older run is not named: the run after it took the files as they were. Nor is the one to be ``resumed``: that resume
+    puts its files back (``engine.py: _prepare_resume``).
+    """
+    root = project / CONTEXER_DIR / RUNS_DIR
+    newest = next((run for run in earlier_runs(root) if (root / run / CHECKPOINT_FILE).is_file()), None)
+    return newest if newest and newest != resumed and asking_line(project, newest) else None
+
+
+def settle_left_asking(project: Path, resumed: str = "", *, look_only: bool = False) -> str:
+    """Before a run starts, or ``resumed`` goes on, where a killed one may have left the code as it was found (#370).
+
+    Raises :class:`FilesNotPutBack` while the files are as that kill left them: the new run's first snapshot is taken for
+    the project as it was, so its change would be measured from that code and it would go back to that code. Once
+    somebody has changed one of those files, or put them back by hand, the project is theirs again: the marker is taken
+    away, and the answer is the line that says so. '' when there is nothing to say. ``look_only`` changes nothing.
+    """
+    run = left_asking(project, resumed)
+    if run is None:
+        return ""
+    n = asking_attempt(project / CONTEXER_DIR / RUNS_DIR / run)
+    if _as_the_kill_left_them(ShadowRepo(project), run, n):
+        other = f"Run {resumed} would go on from that code" if resumed else "A new run would take that code for the project's own"
+        raise FilesNotPutBack(
+            f"{asking_line(project, run)} {other}, so it is not started. To go on with run {run} instead: "
+            f"`contexer run --resume {run}`. To go on without its work: `contexer restore {run} --attempt 0`. That also removes files "
+            f"made since, as the restore above does, and `contexer restore {run} --undo` brings them back. To go on from the files as "
+            f"they are now, delete {CONTEXER_DIR}/{RUNS_DIR}/{run}/{ASKING_FILE}."
+        )
+    if look_only:
+        return ""
+    (project / CONTEXER_DIR / RUNS_DIR / run / ASKING_FILE).unlink(missing_ok=True)
+    return (
+        f"Run {run} was ended while the project held the code as it was found, and that is not what the project holds now. So this run takes the "
+        f"files as they are; `contexer restore {run} --attempt {n}` still has the attempt that run was in."
+    )
+
+
+def _as_the_kill_left_them(shadow: ShadowRepo, run: str, n: int | None) -> bool:
+    """Whether every file that attempt ``n`` changed is still as it was found, or as the attempt had it, and not all are the latter.
+
+    Some of each is a kill while the files were being replaced. A file that is neither was changed by somebody since. What
+    the app wrote while the checks ran (its data in a file) says nothing: it writes that on either code. Nor does a lock
+    file beside other files: the install made for the question, on the package files of that code, may have written it.
+    """
+    found, turn, held = (shadow.resolve(f"{run}/{name}") for name in ("0", n, "asked"))
+    if found is None or held is None:
+        return False  # with its snapshots gone no command could put anything back, and no run would ever start
+    changed = set(shadow.changed_paths(found, held))
+    turned = changed - set(shadow.changed_paths(turn, held)) if turn is not None else changed
+    turned = turned or changed
+    code = {path for path in turned if Path(path).name not in LOCK_FILES}
+    now = shadow.snapshot()
+    not_found, not_held = ((code or turned) & set(shadow.changed_paths(of, now)) for of in (found, held))
+    return bool(not_held) and not (code & not_found & not_held)
 
 
 def started_lean(project: Path, run_id: str) -> dict[str, Any] | None:

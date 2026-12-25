@@ -766,9 +766,10 @@ def _result_headline(outcome: RunOutcome, handoff: Handoff | None, error: str | 
         headline = "⏹️ Stopped before the run ended"
     else:
         headline = f"⚠️ Not done: {outcome.reason[:200]}"
-    # Under "Done": what the run does not know (the project's tests did not finish, the coding turn was stopped).
+    # What the run does not know (the project's tests did not finish, the coding turn was stopped): under "Done", and
+    # where a run that proved its goal was left to a person (#370). No other run has any.
     # In the two-job flow they come from the build job's hand-over, which the coding agent can write: shown inert.
-    unknown = " ".join(f"⚠️ {_md(line)}" for line in outcome.caveats) if outcome.terminal == "succeeded" else ""
+    unknown = " ".join(f"⚠️ {_md(line)}" for line in outcome.caveats)
     lines = zip(outcome.narrowed, left_open_lines(outcome.narrowed, outcome.first_line), strict=True)
     left_open = " ".join(f"⚠️ {_md(said)} {reading.nobody()}" for reading, said in lines)
     covers = " ".join(f"ℹ️ Covers: {_md(reading.without())}" for reading in outcome.approved_readings)
