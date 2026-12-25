@@ -4411,7 +4411,10 @@ tampered or cancelled, and only when files changed:
    nor is a file the run made outside those folders. A resumed run is planned
    after an agent was at work, so there the list and the starting commit come
    from the run's record: what was committed since the run began is read as
-   well, also what the person committed or pulled in while it was stopped.
+   well, also what the person committed while it was stopped. What was pulled
+   in is not: when the commit the remote says its base branch is at lies
+   between that starting commit and the checkout's, the reading starts there
+   (`_is_published`; the remote is asked, never `refs/remotes/`).
    The untracked files that remain and that the commit is beside or names
    (`left_behind.py`: the folder of a committed file, a quoted path or a
    Python import on an added line) are named in the note and in the pull

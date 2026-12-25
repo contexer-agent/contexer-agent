@@ -199,8 +199,24 @@ def plan_handoff(project: str | Path, resumed: str = "") -> HandoffPlan:
         untracked=frozenset(untracked), ignored=ignored, resumed=began is not None,
     )  # fmt: skip
     if remote is not None:
-        plan.warnings += _base_on_remote(plan, remote)
+        plan.warnings, there = _base_on_remote(plan, remote)
+        if began is not None and there and _is_published(plan, remote, there):
+            plan.start = there  # pulled while the run was stopped: it is on the remote, and nothing of this run's
     return plan
+
+
+def _is_published(plan: HandoffPlan, remote: str, there: str) -> bool:
+    """Whether the remote's base branch is at ``there`` and that commit lies between the start and the checkout's.
+
+    ``there`` is what the remote answered (`ls-remote`). It is asked again as a push asks, without sending anything: a push
+    can go to another address than a fetch, and what is not read again has to be where the push goes.
+    """
+    if there == plan.start or any(
+        _git(plan.root, "merge-base", "--is-ancestor", first, then) is None for first, then in ((plan.start, there), (there, "HEAD"))
+    ):
+        return False
+    said = _to_remote(plan, *_NO_HOOKS, "push", "--dry-run", "--porcelain", remote, f"{there}:refs/heads/{plan.base}", timeout=60)
+    return any(line.startswith("=") for line in (said or "").splitlines())
 
 
 def _began(project: Path, run_id: str) -> RunRecord | None:
@@ -244,8 +260,9 @@ def write_token_exposed(client: GitHubClient | None, *, allowed: bool) -> str | 
     )
 
 
-def _base_on_remote(plan: HandoffPlan, remote: str) -> list[str]:
-    """Stop when the remote answers and does not have the base branch. Otherwise what the person should know.
+def _base_on_remote(plan: HandoffPlan, remote: str) -> tuple[list[str], str]:
+    """Stop when the remote answers and does not have the base branch. Otherwise what the person should know, and the
+    commit the remote says the branch is at, or ''. Never taken from ``refs/remotes/``: the coding agent can write those.
 
     Seen on a real project: the base was a branch only that machine had. The run worked for 19 minutes, the
     push went through, and GitHub refused the pull request (422 on ``base``).
@@ -262,7 +279,7 @@ def _base_on_remote(plan: HandoffPlan, remote: str) -> list[str]:
         return [
             f"Could not ask {remote} whether it has the branch {base} (no network, or no access to it), so that was not "
             f"checked. If it does not, the pull request cannot be opened: {push} puts it there."
-        ]
+        ], ""
     # A pattern matches the end of a name too (team/next for next), so the name is compared whole.
     there = next((parts[0] for line in listed.splitlines() if (parts := line.split()) and parts[1:] == [ref]), None)
     if there is None:
@@ -280,8 +297,8 @@ def _base_on_remote(plan: HandoffPlan, remote: str) -> list[str]:
         return [
             f"{base} has {ahead} commit{'' if one else 's'} that {remote} does not have, so the pull request will show "
             f"{'it' if one else 'them'} beside this run's work. `git push {remote} {base}` first keeps it to this run's work."
-        ]
-    return []
+        ], there
+    return [], there
 
 
 def _untracked(root: Path, under: str = "") -> list[str] | None:

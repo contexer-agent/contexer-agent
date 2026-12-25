@@ -142,8 +142,9 @@
   - A file that is in git goes as before, and so does one the run makes, unless its whole folder was ignored.
   - **If a goal asks for something git ignored to be committed, such as a build folder, commit it yourself** or change the
     ignore rule before the run.
-  - `--resume RUN --pr` goes by what was ignored when the run first began, and reads the commits made since then too. A run
-    that 0.11.1 or earlier began goes by what is ignored when it is resumed.
+  - `--resume RUN --pr` goes by what was ignored when the run first began, and reads the commits made since then too, but
+    not those the remote's base branch has: what you pulled in while the run was stopped is not this run's. A run that
+    0.11.1 or earlier began goes by what is ignored when it is resumed.
 - **Going back deletes and writes over only what a snapshot holds.** That goes for a run that goes back to an earlier
   attempt and for `contexer restore`. Something else that stands where a file is to be put back stays as it is, is named,
   and the rest is put back. Move it away and restore again to have that file too.

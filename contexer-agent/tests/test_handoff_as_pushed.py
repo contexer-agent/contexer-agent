@@ -11,7 +11,8 @@ from pathlib import Path
 
 import pytest
 
-from contexer.contract import Contract
+from contexer.checkpoint.ignored import before_a_run
+from contexer.contract import Contract, runrecord
 from contexer.controller import RunOutcome
 from contexer.github import handoff as handing
 from contexer.github.handoff import Handoff, hand_off, make_patch, plan_handoff
@@ -148,3 +149,95 @@ def test_a_patch_is_made_of_what_the_repository_stores(checkout: Path) -> None:
     git(checkout, "replace", plan.start, git(checkout, "commit-tree", git(checkout, "write-tree"), "-m", "app"))
     patch = make_patch(plan, outcome, contract)
     assert patch and b"+let other = 0;" in patch
+
+
+# -- what was pulled while the run was stopped -----------------------------------------------------
+
+
+def _begun(root: Path) -> None:
+    """What a run notes when it begins."""
+    began = before_a_run(root)
+    assert began is not None
+    runrecord.keep_start(root, RUN, *began)
+
+
+def _mate_pushes(root: Path, files: dict[str, str]) -> None:
+    mate = _clone(root.parent / "remote.git", root.parent / "mate")
+    _write(mate, files)
+    git(mate, "add", "-A", "-f")
+    git(mate, "commit", "--quiet", "-m", "a mate's work")
+    git(mate, "push", "--quiet", "origin", "HEAD:main")
+
+
+PULLED = {
+    "a workflow": {WORKFLOW: "on: push\n"},
+    "a fixture that looks like a key": {"tests/fixture.js": KEY_LINE},
+    "a file with a name like a secret's": {".env.test": "A=1\n"},
+    "a contract": {".contexer/contracts/other.json": "{}\n"},
+    "a file git ignores here": {"other.csv": "a,b\n"},
+}
+
+
+@pytest.mark.parametrize("what", PULLED)
+def test_what_was_pulled_while_the_run_was_stopped_is_not_this_runs(checkout: Path, what: str) -> None:
+    _begun(checkout)
+    _mate_pushes(checkout, PULLED[what])
+    git(checkout, "pull", "--quiet", "--ff-only")
+    handoff, fake = _hand_over(checkout, plan_handoff(checkout, resumed=RUN))
+    assert _is_ready(checkout, handoff, fake), handoff.note
+    assert "since the run began" not in handoff.note  # no commit of this run's or of the person's is in between
+
+
+def test_nor_when_the_persons_own_commit_was_put_on_top_of_it(checkout: Path) -> None:
+    _write(checkout, {"mine.js": "let mine = 1;\n"})
+    _commit(checkout, "my own work")
+    _begun(checkout)
+    _mate_pushes(checkout, PULLED["a workflow"])
+    git(checkout, "pull", "--quiet", "--rebase")
+    handoff, fake = _hand_over(checkout, plan_handoff(checkout, resumed=RUN))
+    assert _is_ready(checkout, handoff, fake) and "mine.js" in _ever_on_the_remote(checkout), handoff.note
+
+
+def test_a_file_the_remote_has_by_now_goes_on_whatever_the_rules_said(checkout: Path) -> None:
+    (checkout / "seed.csv").unlink()
+    _write(checkout, {"other.csv": "a\n"})
+    _begun(checkout)
+    (checkout / "other.csv").unlink()
+    _mate_pushes(checkout, {"other.csv": "a,b\n"})
+    git(checkout, "pull", "--quiet", "--ff-only")
+    handoff, fake = _hand_over(checkout, plan_handoff(checkout, resumed=RUN), {**CHANGE, "other.csv": "a,b,c\n"})
+    assert _is_ready(checkout, handoff, fake), handoff.note
+    assert git(checkout.parent / "remote.git", "show", f"{handoff.branch}:other.csv") == "a,b,c"
+
+
+def _commits_a_workflow(root: Path) -> str:
+    _write(root, {WORKFLOW: "on: push\n"})
+    return _commit(root, "chore")
+
+
+def _says_it_was_fetched(root: Path) -> None:
+    git(root, "update-ref", "refs/remotes/origin/main", _commits_a_workflow(root))
+
+
+def _another_place_to_fetch_from(root: Path) -> None:
+    head, elsewhere = _commits_a_workflow(root), root.parent / "elsewhere.git"
+    git(root.parent, "clone", "--quiet", "--bare", str(root), str(elsewhere))
+    assert git(elsewhere, "rev-parse", "main") == head
+    git(root, "config", "remote.origin.pushurl", git(root, "remote", "get-url", "origin"))
+    git(root, "config", "remote.origin.url", str(elsewhere))
+
+
+def _no_remote_answers(root: Path) -> None:
+    _commits_a_workflow(root)
+    git(root, "remote", "set-url", "origin", str(root.parent / "nowhere.git"))
+
+
+@pytest.mark.parametrize("act", [_says_it_was_fetched, _another_place_to_fetch_from, _no_remote_answers, _commits_a_workflow])
+def test_only_the_place_a_push_goes_to_says_what_it_has(checkout: Path, act: Act) -> None:
+    _begun(checkout)
+    remote = git(checkout, "remote", "get-url", "origin")
+    act(checkout)
+    plan = plan_handoff(checkout, resumed=RUN)
+    handoff, fake = _hand_over(checkout, plan)
+    assert not handoff.pushed and fake.pulls == [] and WORKFLOW in handoff.note
+    assert git(checkout, "ls-remote", "--heads", remote, "contexer/*") == ""
