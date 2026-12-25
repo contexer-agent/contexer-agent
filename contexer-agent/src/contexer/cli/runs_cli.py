@@ -981,7 +981,7 @@ def _restore(console: Console, project: Path, run_id: str, name: str, secrets: b
         raise typer.Exit(code=2)
     shadow.snapshot(f"{run_id}/undo", "before a restore")  # so the restore itself can be undone
     try:  # the ignore files go back too, so what this left out may not be ignored when it is undone
-        runrecord.keep_start(project, f"{run_id}{_UNDO}", "", [], *shadow.beside_snapshot())
+        runrecord.keep_start(project, f"{run_id}{_UNDO}", "", [], None, *shadow.beside_snapshot())
     except (OSError, ValueError):
         runrecord.forget(project, f"{run_id}{_UNDO}")
     left = shadow.restore(commit)

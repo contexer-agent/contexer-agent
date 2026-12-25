@@ -493,11 +493,11 @@ class GraphController:
             ctx.event("strategy", f"The approval could not be noted outside the project ({type(exc).__name__}), so this run cannot be resumed.")
 
     def _keep_start(self, ctx: RunContext) -> None:
-        """Note what git ignores now, and what the first snapshot left out, before any agent is at work: a resume that ends in
+        """Note what git ignores or does not have now, and what the first snapshot left out, before any agent is at work: a resume that ends in
         a pull request goes by the one, and every later process that puts files back by the other."""
-        commit, ignored = before_a_run(self.project) or ("", [])
+        began = before_a_run(self.project) or ("", [], [])
         try:
-            keep_start(self.project, ctx.run.run_id, commit, ignored, ctx.shadow.left_out, ctx.shadow.links)
+            keep_start(self.project, ctx.run.run_id, *began, ctx.shadow.left_out, ctx.shadow.links)
         except (OSError, ValueError) as exc:
             ctx.event(
                 "strategy",

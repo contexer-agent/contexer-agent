@@ -50,6 +50,8 @@ class RunRecord:
     # The commit the checkout was on before any agent ran, and what git ignored then. '' for a run of 0.11.1 or earlier.
     start: str = ""
     ignored: list[str] = field(default_factory=list)
+    # The files that were in the checkout then and not in git. None: nobody noted it.
+    untracked: list[str] | None = None
     # What was in the project and not in the run's first snapshot, and where its junctions led. None: nobody noted it.
     left_out: list[str] | None = None
     links: dict[str, str] = field(default_factory=dict)
@@ -77,8 +79,8 @@ def read_record(project: Path, run_id: str) -> RunRecord | None:
         approved = data.get("approved") or []
         guard = data.get("guard") or {}
         ignored = data.get("ignored") or []
-        left_out, links = data.get("left_out"), data.get("links") or {}
-        lists = (approved, ignored, left_out or [])
+        untracked, left_out, links = data.get("untracked"), data.get("left_out"), data.get("links") or {}
+        lists = (approved, ignored, untracked or [], left_out or [])
         if not all(isinstance(value, list) for value in lists) or not isinstance(guard, dict) or not isinstance(links, dict):
             raise ValueError("unexpected shape")
         return RunRecord(
@@ -87,6 +89,7 @@ def read_record(project: Path, run_id: str) -> RunRecord | None:
             guard={str(k): str(v) for k, v in guard.items()},
             start=str(data.get("start") or ""),
             ignored=[str(path) for path in ignored],
+            untracked=None if untracked is None else [str(path) for path in untracked],
             left_out=None if left_out is None else [str(path) for path in left_out],
             links={str(path): str(target) for path, target in links.items()},
         )
@@ -94,10 +97,13 @@ def read_record(project: Path, run_id: str) -> RunRecord | None:
         raise RecordError(f"{path} cannot be read ({type(exc).__name__})") from exc
 
 
-def keep_start(project: Path, run_id: str, start: str, ignored: list[str], left_out: list[str] | None = None, links: dict[str, str] | None = None) -> None:
+def keep_start(
+    project: Path, run_id: str, start: str, ignored: list[str], untracked: list[str] | None = None,
+    left_out: list[str] | None = None, links: dict[str, str] | None = None,
+) -> None:  # fmt: skip
     """Note where the run began, before any agent runs. Raises OSError when the record cannot be written."""
     record = _current(project, run_id)
-    record.start, record.ignored, record.left_out, record.links = start, ignored, left_out, links or {}
+    record.start, record.ignored, record.untracked, record.left_out, record.links = start, ignored, untracked, left_out, links or {}
     _write(project, run_id, record)
 
 
@@ -152,7 +158,7 @@ def _write(project: Path, run_id: str, record: RunRecord) -> None:
     body = json.dumps(
         {"project": str(Path(project).resolve()), "run_id": run_id, "contract_id": record.contract_id,
          "approved": record.approved, "guard": record.guard, "start": record.start, "ignored": record.ignored,
-         "left_out": record.left_out, "links": record.links},
+         "untracked": record.untracked, "left_out": record.left_out, "links": record.links},
         indent=2,
         sort_keys=True,
     )

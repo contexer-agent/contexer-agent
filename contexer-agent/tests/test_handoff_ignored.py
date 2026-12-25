@@ -323,6 +323,19 @@ async def test_a_resumed_run_goes_by_what_was_ignored_when_it_first_began(checko
     assert asked == []  # nobody is asked whether it may be published
 
 
+async def test_a_resumed_run_knows_what_was_not_in_git_when_it_first_began(checkout: Path) -> None:
+    _write(checkout, {"letter.txt": PRIVATE})
+
+    def commits(root: Path) -> None:
+        git(root, "add", "-A")
+        git(root, "commit", "--quiet", "-m", "all of it")
+
+    run_id = await _stopped(checkout, commits)
+    handoff, fake = _hand_over(*await _resumed(checkout, run_id, lambda _root: None))
+    assert "letter.txt" not in _ever_on_the_remote(checkout) and not handoff.pushed and fake.pulls == []
+    assert "Not pushed: letter.txt was in the project before the run" in handoff.note
+
+
 async def test_a_commit_of_the_persons_that_was_written_anew_is_read_too(checkout: Path) -> None:
     """The commit the run began on is in no history then: what the new one holds was not there before the run."""
 

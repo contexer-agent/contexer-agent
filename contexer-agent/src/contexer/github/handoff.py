@@ -36,7 +36,7 @@ from functools import wraps
 from pathlib import Path
 from typing import TYPE_CHECKING, ParamSpec, TypeVar
 
-from contexer.checkpoint.ignored import among, left_out_now
+from contexer.checkpoint.ignored import among, fold, left_out_now, untracked_now
 from contexer.checkpoint.shadow import TOOL_LEFTOVERS, left_out
 from contexer.checkpoint.there import is_junction
 from contexer.config.project import ProjectConfigError, load_project_config
@@ -134,7 +134,7 @@ class HandoffPlan:
     # what is behind one as files of the repository, wherever it leads.
     links: list[str] = field(default_factory=list)
     resumed: bool = False  # the run began before this plan was made: a commit since ``start`` can be the person's too
-    unnoted: bool = False  # it did, and nobody noted where: ``start`` and ``ignored`` are as they were when it was resumed
+    unnoted: bool = False  # it did, and nobody noted where: ``start`` and both lists are as they were when it was resumed
     withheld: list[str] = field(default_factory=list)  # what ``make_patch`` left out of the patch because it is on that list
 
 
@@ -185,7 +185,7 @@ def plan_handoff(project: str | Path, resumed: str = "") -> HandoffPlan:
     remotes = (_git(root, "remote") or "").split()
     remote = "origin" if "origin" in remotes else (remotes[0] if remotes else None)
     repo = repo_of(root, remote) if remote else None
-    untracked = _untracked(root)
+    untracked = untracked_now(root)
     if untracked is None:
         # Not guessed: without the list, a file of the person's that the agent edits would be pushed whole (#305).
         raise HandoffError("git could not list the untracked files in the checkout, so a pull request could publish one of them unasked")
@@ -194,6 +194,7 @@ def plan_handoff(project: str | Path, resumed: str = "") -> HandoffPlan:
     if ignored is None:
         raise HandoffError("git could not list the files it ignores in the checkout, so a pull request could publish one of them unasked")
     if began is not None:
+        untracked += began.untracked or []  # git can have one by now: the agent has a shell
         # What was committed before the run was stopped is read as the rest is, also when that commit itself was written anew.
         start = _git(root, "merge-base", began.start, start) or began.start
     plan = HandoffPlan(
@@ -227,7 +228,7 @@ def _began(project: Path, run_id: str) -> RunRecord | None:
         record = read_record(project, run_id)
     except (RecordError, ValueError):
         return None
-    return record if record and record.start else None
+    return record if record and record.start and record.untracked is not None else None
 
 
 def write_token_exposed(client: GitHubClient | None, *, allowed: bool) -> str | None:
@@ -324,11 +325,23 @@ def own_work(plan: HandoffPlan, outcome: RunOutcome) -> list[str]:
     A file the run deleted, or one the repository ignores, is in no commit and is not named.
     """
     prefix = plan.project.relative_to(plan.root)
-    paths = [(prefix / p).as_posix() for p in outcome.changed_files]
-    made = {(prefix / p).as_posix() for p in outcome.created_files}
-    mine = [p for p in paths if p in plan.untracked and p not in made and (plan.root / p).is_file()]
-    ignored = {*_ignored(plan.root, mine), *among(plan.ignored, mine)}
-    return [_in_project(p, prefix) for p in mine if p not in ignored]
+    paths = [(prefix / p).as_posix() for p in outcome.changed_files if (plan.project / p).is_file()]
+    ignored = {*_ignored(plan.root, paths), *among(plan.ignored, paths)}
+    return _persons_own(plan, outcome, [("", path) for path in paths if path not in ignored])
+
+
+def _persons_own(plan: HandoffPlan, outcome: RunOutcome, entries: Iterable[tuple[str, str]], contract_file: str = "") -> list[str]:
+    """The files among ``entries``, (new mode, path), that were there and not in git before any agent ran, named from the project.
+    The contract is none of them: its approval says that it is handed over."""
+    there, prefix = {fold(path) for path in plan.untracked}, plan.project.relative_to(plan.root)
+    paths = {path for mode, path in entries if mode != _DELETED and fold(path) in there} - {contract_file}
+    return sorted({_in_project(path, prefix) for path in paths - (_at_the_start(plan) if paths else set())} - {*outcome.created_files})
+
+
+def _at_the_start(plan: HandoffPlan) -> set[str]:
+    """The files of the commit the run started from. git goes on with a file it has, whatever a rule or a list says."""
+    had = _git_raw(plan.root, "ls-tree", "-r", "--name-only", "-z", plan.start)
+    return set(had.stdout.decode("utf-8", errors="replace").split("\0")) if had is not None and had.returncode == 0 else set()
 
 
 def _left_behind(plan: HandoffPlan, diff: str, committed: list[str]) -> list[str]:
@@ -448,8 +461,8 @@ def hand_off(
     note = "The repository's git hooks changed during the run, so they were not run for this commit or this push. " if hooks_changed else ""
     if plan.unnoted:
         note += (
-            "It is not on record what git ignored when this run began (0.11.1 and earlier did not note it). So this goes by what git ignored "
-            "when the run was resumed, and a commit from before that was not read: look through the branch before you merge. "
+            "It is not on record what git ignored or did not have when this run began (0.11.1 and earlier did not note it). So this goes by "
+            "what was so when the run was resumed, and a commit from before that was not read: look through the branch before you merge. "
         )
     ignored = _ignored(plan.root, paths)
     if ignored:
@@ -545,10 +558,7 @@ def hand_off(
     note += left_behind_note([_in_project(p, prefix) for p in behind])
     note += checks_need_note(needed)
     # Read from what the push would add, not only from what the run recorded: the agent can commit a file itself.
-    mine = sorted(
-        {_in_project(path, prefix) for mode, path in now_staged + in_history if mode != _DELETED and path in plan.untracked}
-        - {_in_project(contract_file, prefix), *outcome.created_files}
-    )
+    mine = _persons_own(plan, outcome, now_staged + in_history, contract_file)
     # A yes covers the files that were named in the question (``own_work``), and no other.
     own_work_allowed = own_work_allowed and set(mine) <= set(own_work(plan, outcome))
     if mine and own_work_allowed:
@@ -819,12 +829,11 @@ def _ignored_before(plan: HandoffPlan, entries: Iterable[tuple[str, str]]) -> li
     """The files among ``entries``, (new mode, path), that git ignored before any agent ran (``HandoffPlan.ignored``), or that are
     behind a link the run made.
 
-    Never one that the commit the run started from has: git goes on with a file it has, whatever a rule says.
+    Never one that the commit the run started from has.
     """
     paths = sorted({path for mode, path in entries if mode != _DELETED})
     behind, found = among(plan.links, paths), among([*plan.ignored, *plan.links], paths)
-    had = _git_raw(plan.root, "ls-tree", "-r", "--name-only", "-z", plan.start) if found else None
-    known = set(had.stdout.decode("utf-8", errors="replace").split("\0")) if had is not None and had.returncode == 0 else set()
+    known = _at_the_start(plan) if found else set[str]()
     return [path for path in found if path in behind or path not in known]
 
 
@@ -927,14 +936,6 @@ def make_patch(plan: HandoffPlan, outcome: RunOutcome, contract: Contract) -> by
     paths = [p for p in paths if p not in ignored and not is_secret_file(p)]
     if not paths:  # the repository ignores everything the run changed
         return None
-    mine = own_work(plan, outcome)
-    if mine:
-        # Nobody is there to ask in a workflow, and the other job publishes what this one hands it (#305).
-        names, was, it = _own_work_names(mine)
-        raise HandoffError(
-            f"{names} {was} in the checkout before the run and not in git, and the run changed {it}: a pull request would "
-            f"publish all of {it}, so nothing was handed over. Commit {it} or add {it} to .gitignore, then run again."
-        )
     contract_file = (prefix / CONTEXER_DIR / CONTRACTS_DIR / f"{contract.id}.json").as_posix()
     if (plan.root / contract_file).is_file() and _git(plan.root, "check-ignore", "--quiet", contract_file) is None:
         paths.append(contract_file)
@@ -953,6 +954,14 @@ def make_patch(plan: HandoffPlan, outcome: RunOutcome, contract: Contract) -> by
         plan.withheld = [_in_project(path, prefix) for path in private]
         if private and _ignored_before(plan, staged()):  # a name that is no text cannot be told to git
             raise HandoffError(f"{_listed(plan.withheld)}: git ignored this when the run began and it could not be left out, so nothing was handed over")
+        mine = _persons_own(plan, outcome, staged(), contract_file)
+        if mine:
+            # Nobody is there to ask in a workflow, and the other job publishes what this one hands it (#305).
+            names, was, it = _own_work_names(mine)
+            raise HandoffError(
+                f"{names} {was} in the checkout before the run and not in git, and the run changed or committed {it}: a pull request would "
+                f"publish all of {it}, so nothing was handed over. Commit {it} or add {it} to .gitignore, then run again."
+            )
         # Against the commit the run started from, which is what the other job checks out: a patch against HEAD
         # would not apply there once the agent has committed something itself. That job reads all of it.
         patch = _raw_or_fail(

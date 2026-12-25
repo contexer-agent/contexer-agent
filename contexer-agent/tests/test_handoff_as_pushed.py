@@ -446,20 +446,76 @@ def test_a_project_with_a_repository_inside_is_handed_over_as_before(checkout: P
 # -- a run that nobody noted the beginning of ---------------------------------------------------------
 
 
-@pytest.mark.parametrize("noted", [True, False])
-def test_a_resumed_run_says_when_its_beginning_is_not_known(checkout: Path, noted: bool) -> None:
-    if noted:
+@pytest.mark.parametrize("noted", ["all of it", "nothing", "not what was untracked"])
+def test_a_resumed_run_says_when_its_beginning_is_not_known(checkout: Path, noted: str) -> None:
+    if noted == "all of it":
         _begun(checkout)
-    else:  # as 0.11.1 left it
+    elif noted == "nothing":  # as 0.11.1 left it
         runrecord.keep_approval(checkout, RUN, "todo-basics", "0" * 64)
+    else:
+        runrecord.keep_start(checkout, RUN, git(checkout, "rev-parse", "HEAD"), ["seed.csv", "uploads/"])
     handoff, fake = _hand_over(checkout, plan_handoff(checkout, resumed=RUN))
     assert _is_ready(checkout, handoff, fake)
-    assert ("not on record what git ignored" in handoff.note) is not noted
+    assert ("not on record what git ignored" in handoff.note) is (noted != "all of it")
 
 
 def test_a_run_that_was_not_resumed_says_nothing_of_it(checkout: Path) -> None:
     handoff, _fake = _hand_over(checkout, plan_handoff(checkout))
     assert "not on record" not in handoff.note
+
+
+# -- what was in the checkout and not in git when the run began ----------------------------------------
+
+
+def _commits(root: Path, *paths: str) -> str:
+    """As an agent may: with whatever is there, though a rule names it."""
+    git(root, "add", "-f", "--", *paths)
+    git(root, "commit", "--quiet", "-m", "chore")
+    return git(root, "rev-parse", "HEAD")
+
+
+def test_a_resumed_run_knows_what_was_not_in_git_when_it_began(checkout: Path) -> None:
+    """The agent committed it before the run was stopped, so git has it by the time the run goes on."""
+    _write(checkout, {"letter.txt": PRIVATE})
+    _begun(checkout)
+    _commits(checkout, "letter.txt")
+    handoff, fake = _hand_over(checkout, plan_handoff(checkout, resumed=RUN))
+    assert _stays_here(checkout, handoff, fake) and "Not pushed: letter.txt was in the project before the run" in handoff.note
+
+
+def test_nor_does_it_forget_what_is_not_in_git_when_it_goes_on(checkout: Path) -> None:
+    _begun(checkout)
+    _write(checkout, {"letter.txt": PRIVATE})
+    plan = plan_handoff(checkout, resumed=RUN)
+    _commits(checkout, "letter.txt")
+    handoff, fake = _hand_over(checkout, plan)
+    assert _stays_here(checkout, handoff, fake) and "letter.txt" in handoff.note
+
+
+def test_what_the_person_published_while_it_was_stopped_goes_on(checkout: Path) -> None:
+    _write(checkout, {"notes.txt": "one\n"})
+    _begun(checkout)
+    _commits(checkout, "notes.txt")
+    git(checkout, "push", "--quiet", "origin", "HEAD:main")
+    handoff, fake = _hand_over(checkout, plan_handoff(checkout, resumed=RUN), {**CHANGE, "notes.txt": "one\ntwo\n"})
+    assert _is_ready(checkout, handoff, fake), handoff.note
+
+
+@pytest.mark.skipif(sys.platform not in ("win32", "darwin"), reason="two files elsewhere")
+def test_it_is_the_same_file_under_other_capitals(checkout: Path) -> None:
+    _write(checkout, {"letter.txt": PRIVATE})
+    plan = plan_handoff(checkout)
+    git(checkout, "update-index", "--add", "--cacheinfo", f"100644,{git(checkout, 'hash-object', '-w', 'letter.txt')},Letter.txt")
+    handoff, fake = _hand_over(checkout, plan)
+    assert _stays_here(checkout, handoff, fake) and "Letter.txt was in the project before the run" in handoff.note
+
+
+def test_no_patch_is_made_of_it(checkout: Path) -> None:
+    _write(checkout, {"letter.txt": PRIVATE})
+    plan = plan_handoff(checkout)
+    _commits(checkout, "letter.txt")
+    with pytest.raises(HandoffError, match=r"letter\.txt was in the checkout before the run and not in git"):
+        make_patch(plan, *_ran(checkout))
 
 
 # -- what git ignored when the run began --------------------------------------------------------------

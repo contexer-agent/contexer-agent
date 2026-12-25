@@ -52,12 +52,19 @@ def left_out_now(folder: Path, ask: Callable[..., str] | None = None) -> list[st
     return sorted({*ignored, *inside})
 
 
-def before_a_run(project: Path) -> tuple[str, list[str]] | None:
-    """The commit the project's repository is on and what a run leaves out of it. None without a repository or a commit."""
+def untracked_now(folder: Path) -> list[str] | None:
+    """The files in ``folder`` that git does not have and does not ignore, named from there. None when git cannot say."""
+    listed = _git(folder, "ls-files", "--others", "--exclude-standard", "-z")
+    return None if listed is None else [path for path in listed.split("\0") if path]
+
+
+def before_a_run(project: Path) -> tuple[str, list[str], list[str]] | None:
+    """The commit the project's repository is on, what a run leaves out of it, and what is there and not in git. None without a
+    repository or a commit."""
     found = _git(project, "rev-parse", "--show-toplevel", "HEAD")
     top, _, commit = (found or "").strip().rpartition("\n")
-    ignored = left_out_now(Path(top)) if top else None
-    return None if ignored is None else (commit, ignored)
+    ignored, untracked = (left_out_now(Path(top)), untracked_now(Path(top))) if top else (None, None)
+    return None if ignored is None or untracked is None else (commit, ignored, untracked)
 
 
 def among(ignored: Iterable[str], paths: Iterable[str]) -> dict[str, str]:
