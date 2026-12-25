@@ -190,7 +190,7 @@ async def test_going_on_does_not_buy_the_turn_more_time(tmp_path: Path) -> None:
     await _turn(server, tmp_path, timeout=600)
     assert server.timeouts[0] == 600 and len(server.timeouts) == 4
     for n, given in enumerate(server.timeouts):
-        assert given <= 600 - 0.2 * n  # what is left of the turn's limit, not a new one
+        assert given <= 600 - 0.15 * n  # what is left of the turn's limit; Windows' clock can read 0.2 s as 0.1875
 
     server = _Server(("length", ["a.css"]), takes=0.4)  # the limit is used up by the first answer
     turn = await _turn(server, tmp_path, timeout=0.3)
