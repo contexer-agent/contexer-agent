@@ -426,7 +426,7 @@ def _mended(goal: str, checks: Sequence[SavedCheck], ui_snapshot: str) -> list[S
     drafts = [(c.id, c.description, c.check) for c in checks]
     made: list[SavedCheck] = []
     for check, parts in zip(checks, mended(goal, drafts, ui_snapshot or None), strict=True):
-        if check.source == "confirmed":
+        if check.source == "confirmed" or parts == [(check.id, check.description, check.check)]:
             made.append(check)
         else:
             made += [check.model_copy(update={"id": i, "description": d, "check": c}) for i, d, c in parts]
