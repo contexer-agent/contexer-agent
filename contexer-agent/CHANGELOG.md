@@ -125,6 +125,9 @@
   that one is refused too, and the reason says to write the whole name. An element that is there twice is refused
   with the same words, after a third of the step's time instead of at once (1 s, 2.5 s on a dev server), because a
   dialog or a message that names the row may stand beside it for a moment.
+- **The coding agent is told the project's own name (#377).** The first instruction named the project after the
+  last file Contexer saw in it ("Project: route.ts"). It is the folder's name again, and so is what the Intent
+  agent and `contexer test` are told.
 
 ## 0.11.1 — 2026-12-25
 

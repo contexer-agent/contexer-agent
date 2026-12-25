@@ -152,14 +152,14 @@ class RepositoryInspector:
                 entry_points.append(candidate)
 
         # 4. Enumerate key files
-        for here, folders, names in os.walk(path):
-            folders[:] = sorted(name for name in folders if name not in IGNORED_FOLDERS)
-            for name in sorted(names):
+        for here, folders, files in os.walk(path):
+            folders[:] = sorted(folder for folder in folders if folder not in IGNORED_FOLDERS)
+            for file in sorted(files):
                 # This list is the "Files:" line of the coding agent's first instruction. A file that holds
                 # secrets is not named there: `.env` sorts first, and a name in that list reads as a file to open.
-                if is_secret_file(name):
+                if is_secret_file(file):
                     continue
-                key_files.append((Path(here) / name).relative_to(path).as_posix())
+                key_files.append((Path(here) / file).relative_to(path).as_posix())
             if len(key_files) >= 50:
                 break
         key_files = sorted(key_files)[:50]
