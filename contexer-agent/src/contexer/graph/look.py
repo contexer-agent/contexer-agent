@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import subprocess
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path, PurePosixPath
@@ -81,7 +82,7 @@ _BEGAN_EARLIER = "the run began before Contexer measured this"  # a checkpoint o
 
 T = TypeVar("T")
 # What the nodes hand in (graph/nodes.py): the replay of the earlier checks, `_before_spending_problem` (why the run could
-# check nothing, or None) and `_start_app` (why the app did not start, or None).
+# check nothing, or None) and `_start_to_look` (why the app does not run, or None).
 Earlier = Callable[[LoopState], Awaitable[dict[str, Any]]]
 CannotCheck = Callable[[RunContext], Awaitable[str | None]]
 StartApp = Callable[[RunContext, list[str]], str | None]
@@ -123,8 +124,13 @@ async def before_first_turn(
     if refused:
         return {**updates, "terminal": "needs_human", "reason": refused}
     try:
-        # The reset ran a moment ago, unless checks were replayed since: they leave their data behind.
-        why = await _measure_before(ctx, watch, folder, start, reset=bool(updates.get("baseline")))
+        as_it_was = ctx.shadow.snapshot() if ctx.app is None and not ctx.app_error else ""
+        try:
+            # The reset ran a moment ago, unless checks were replayed since: they leave their data behind.
+            why = await _measure_before(ctx, watch, folder, start, reset=bool(updates.get("baseline")))
+        finally:
+            if as_it_was:
+                _take_back(ctx, as_it_was)
         before = watch.result(why)
         before.looks += _reused(ctx, updates.get("baseline") or {}, before)
         _keep(ctx, 0, before)
@@ -141,11 +147,12 @@ async def _measure_before(ctx: RunContext, watch: _Watch, folder: Path, start: S
     """Measure the start page and the pages the goal's checks open. Why that was not possible, or ''."""
     if watch.meter is None:
         return watch.why
-    if ctx.app is None and not ctx.app_error:  # none was tried yet; one that did not start is not waited for again
-        start(ctx, [])
+    only_to_look, error = ctx.app is None, ctx.app_error
+    if only_to_look and not error:  # none was tried yet; one that did not start is not waited for again
+        error = start(ctx, []) or ""
     app = ctx.app
     if app is None:
-        lines = ctx.app_error.strip().splitlines()
+        lines = error.strip().splitlines()
         said = f" ({lines[0].rstrip('.')})" if lines else ""
         return f"the app did not start before the first turn{said}"
     try:
@@ -154,6 +161,32 @@ async def _measure_before(ctx: RunContext, watch: _Watch, folder: Path, start: S
         return f"measuring the pages before the first turn took longer than {BEFORE_SECONDS:g} s"
     except Exception as exc:  # noqa: BLE001 - as above
         return _said(ctx, exc)
+    finally:
+        if only_to_look:
+            _stop_app(ctx, app)
+
+
+def _stop_app(ctx: RunContext, app: RunningApp) -> None:
+    """End an app that was started only to be looked at. The first replay starts one, as it would without a look.
+
+    Left up, the server holds its port and its files while the coding agent works, and may write to the project. One that
+    does not end is kept: the next start ends it first, where a second one beside it would find the port taken.
+    """
+    try:
+        app.stop()
+    except (OSError, subprocess.SubprocessError) as exc:
+        ctx.event("app", f"The app that was started to be looked at did not stop ({type(exc).__name__}); it is stopped with the run.")
+    else:
+        ctx.app = None
+
+
+def _take_back(ctx: RunContext, as_it_was: str) -> None:
+    """Undo what a start only to look wrote (a lockfile, `next-env.d.ts`): the first turn would be taken for its author."""
+    try:
+        if ctx.shadow.changed_paths(as_it_was, ctx.shadow.snapshot()):
+            ctx.shadow.restore(as_it_was)
+    except Exception as exc:  # noqa: BLE001 - as above
+        ctx.event("strategy", f"What starting the app to look at it wrote could not be taken back ({type(exc).__name__}).")
 
 
 async def _open_pages(ctx: RunContext, app: RunningApp, meter: LookMeter, folder: Path, reset: bool) -> str:

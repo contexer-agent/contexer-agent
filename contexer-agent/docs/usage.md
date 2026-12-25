@@ -1205,7 +1205,10 @@ anything: only an approved check does.
 In `contexer run` it is on by default. Before the coding agent starts, your app
 is started once and measured at 375, 768 and 1280 px, and the agent is told
 the colours, fonts, sizes and corners your app really uses. (An app that is slow
-to start delays the first turn by that much.) After each attempt
+to start delays the first turn by that much.) An app that was started only for
+this is stopped again, and what its start wrote is taken back. When its
+dependencies are not installed yet, they are not installed for this: the report
+then says that the look before the change is not known. After each attempt
 the pages the passed checks ended on are measured again. The report's "How it
 looks" section, the terminal and the pull request then name what is new:
 

@@ -30,11 +30,13 @@ from langgraph.types import interrupt
 
 from contexer.agents.base import AgentTurn, quoted_command
 from contexer.appserver import AppStartError, RunningApp, ServiceStartError, open_app
+from contexer.appserver.app import installs_first
 from contexer.appserver.reset import starting_data
 from contexer.checkpoint.outside import changed as changed_outside
 from contexer.checkpoint.outside import fingerprint, outside_line
 from contexer.config.project import (
     CONFIG_FILE,
+    AppSettings,
     AuthSettings,
     ProjectConfigError,
     dependency_lookup,
@@ -511,7 +513,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
 
     async def baseline(state: LoopState) -> dict[str, Any]:
         # With how the pages look measured beside it (graph/look.py).
-        updates = await before_first_turn(ctx, state, earlier_checks, _before_spending_problem, _start_app)
+        updates = await before_first_turn(ctx, state, earlier_checks, _before_spending_problem, _start_to_look)
         found = updates.get("baseline") or {}
         # Those of a contract that never passed too (#319): one of them may have passed before an earlier run all the same.
         failing = [*found.get("failing", []), *found.get("never_passed", [])]
@@ -1870,6 +1872,21 @@ def _start_app(ctx: RunContext, changed: list[str]) -> str | None:
         ctx.event("app", f"The app did not restart: {exc}")
         return f"{exc}\n{getattr(exc, 'log_tail', '')}".strip()
     return _started(ctx, new=True)
+
+
+def _start_to_look(ctx: RunContext, changed: list[str]) -> str | None:
+    """``_start_app`` where nobody needs the app but to look at it. Why it does not run, or None.
+
+    A start that fails is forgotten: the run goes on as one that looks at nothing, and the first turn may be the one that
+    makes the app start. No install is made for it either: the first replay may need another, and it writes files.
+    """
+    config = ctx.config()
+    if not ctx.url and (ctx.needs_install or installs_first(ctx.project, config.app if config is not None else AppSettings(), ctx.repo)):
+        return "its dependencies are not installed, and that is not done only to look at it"
+    why = _start_app(ctx, changed)
+    if why is not None:
+        ctx.app_error = ctx.service_error = ""
+    return why
 
 
 def _started(ctx: RunContext, *, new: bool) -> None:
