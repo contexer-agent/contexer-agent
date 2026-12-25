@@ -125,6 +125,11 @@
   that one is refused too, and the reason says to write the whole name. An element that is there twice is refused
   with the same words, after a third of the step's time instead of at once (1 s, 2.5 s on a dev server), because a
   dialog or a message that names the row may stand beside it for a moment.
+- **An app that is slow to answer after a restart is not taken for stopped (#432).** An app or a service can outlive its
+  start command, as a container does, and Contexer looks for it on its port. A connection that took more than half a
+  second counted as a free port. The app was then started again beside the old one, and the checks judged the code from
+  before the change: a right change failed, and further turns were paid for. The system is now asked who listens there,
+  and on macOS, which cannot say, the port gets longer to answer.
 - **The coding agent is told the project's own name (#377).** The first instruction named the project after the
   last file Contexer saw in it ("Project: route.ts"). It is the folder's name again, and so is what the Intent
   agent and `contexer test` are told.
