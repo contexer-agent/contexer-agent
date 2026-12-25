@@ -17,8 +17,11 @@ It is said only of a form the checks are about: they change one of its fields, a
 than half. A sign-in, a search and a single field are no such form.
 
 Or they press "Edit" of a row and then type into one field, called as in the page's form for such a row. Seen live: every check
-typed the amount of a loan and none anything else, so nothing was said, and the form that was built had the amount only. When
-the goal says which field is changed ("change the rate of a loan"), only those it names there are meant.
+typed the amount of a loan and none anything else, so nothing was said, and the form that was built had the amount only.
+
+When all that the goal orders to change are fields it names ("change the rate of a loan"), only those are meant. One order that
+names none ("edit a loan") speaks of the whole. So does every sentence that is no order: a line too many is read and set aside,
+and one that is missing is missed by nobody.
 
 A field without a name counts when its type says what it is ("a date field"). Nothing is said when a check types into a field
 by a CSS selector, or by a test id no form has: nobody knows which field that is.
@@ -37,20 +40,28 @@ from contexer.pagefacts import PageRow, fields_in, rows_in
 from contexer.verification.checks import Check, Expectation, Locator, Step
 
 _FEWEST_USED = 2
-_MAX_NAMED = 4
+_MAX_NAMED = 4  # to a person. The model is told of more: it is to change them all.
+_MAX_ASKED = 20
 _MAX_NAME_CHARS = 60
-_ASIDE = re.compile(r"\([^)]*\)")
+_ASIDE = re.compile(r"\([^()]*\)")
 _WORD = re.compile(r"[^\W_]+")
 _NUMBER = re.compile(r"\d+")
 _NAMELESS = re.compile(r"^\((?P<what>an? (?P<kind>\w+) field without a name)\)$")
 _ISO_DATE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
 _SMALL = frozenset("a an the of in to for and or your optional required".split())
-# What a goal says is changed: up to five words after such a verb. No verb is a button called "Edit", which is quoted, nor
-# "the correct amount" and "a fixed rate".
-_CHANGES = re.compile(
-    r"(?<!\bthe )(?<!\ba )(?<!\ban )\b(?:chang|edit|updat|correct|fix|adjust|modif|set)(?:e|es|s|y|ies|ing|ting)?\b(?P<what>(?:\s+[^\W_]+(?:['’]s)?){1,5})(?P<rest>[^.!?;\n]*)",
+# Words of a heading that do not say what is under it.
+_EMPTY = frozenset("my our all every each new add edit change update create manage view show search find filter quick list form details".split())
+_SENTENCE = re.compile(r"[^.!?;\n]+")
+# An order to change something: "let me change", "to edit", "users can update", "Set". No order is a button called "Edit", "the
+# correct amount", "changing the amount" and "when the amount changes".
+_ORDER = re.compile(
+    r"(?:^\s*|\b(?:to|can|could|may|must|should|me|us|them|people|users?|admins?|please|i)\s+|\b(?:and|or)\s+(?!correct\b|set\b))"
+    r"(?:change|edit|update|correct|fix|adjust|modify|set)\b(?P<rest>.*)",
     re.IGNORECASE,
 )
+_NOT = re.compile(r"\b(?:not|never|without|cannot|no|but|except|unless|besides)\b|n['’]t\b", re.IGNORECASE)
+_OF = re.compile(r"\b(?:of|in|on|for|from|with|by|at|using|via|when|where|while|next|so|then|which|that)\b", re.IGNORECASE)
+_WHOLE = re.compile(r"\b(?:everything|details|values|fields|data|information)\b", re.IGNORECASE)
 _GIVES = ("fill", "select", "upload")  # the steps that put something into a field
 _READS = ("value", "checked", "unchecked")
 _FIELD_ROLES = frozenset({"textbox", "combobox", "spinbutton", "searchbox", "listbox", "slider"})
@@ -82,13 +93,12 @@ def find_unused(checks: Sequence[Check], seen: str | None, goal: str = "") -> li
     found: list[UnusedField] = []
     for heading, names in forms:
         changed, used = _changed(names, checks), _used(names, checks)
-        meant = set(names)
         if len(used) < _FEWEST_USED or len(used) * 2 <= len(names):
             if not goal or not _edits_a_row(heading, names, checks, rows_in(seen or "")):
                 continue
-            meant = _named_to_change(goal, heading, names) or meant
         if not changed:
             continue
+        meant = _named_to_change(goal, heading, names) or set(names)
         for name in names:
             beside = [_cut(other) for other in names if other != name and _shares(_words(other), _words(name))]
             field = UnusedField(form=_cut(heading), field=_cut(name), also=[_cut(one) for one in names[name]], beside=beside)
@@ -114,20 +124,25 @@ def _edits_a_row(heading: str, names: _Names, checks: Sequence[Check], rows: Seq
 
 
 def _named_to_change(goal: str, heading: str, names: _Names) -> set[str]:
-    """The fields that ``goal`` says are changed. Empty when it speaks of the whole: "correct a loan" names no field of it."""
+    """The fields that ``goal`` orders to change. Empty when it speaks of the whole: "correct a loan" names no field of it."""
     counted = Counter(word for name in names for word in _stems(name))
     # What tells one field from the others: "loan" is in the heading, or in two names.
     telling = {name: {word for word in _stems(name) if counted[word] == 1} - _stems(heading) for name in names}
     found: set[str] = set()
-    for change in _CHANGES.finditer(goal):
-        if any(words & _stems(change["what"]) for words in telling.values()):
-            said = _stems(change["what"] + change["rest"])
-            found |= {name for name, words in telling.items() if words & said}
+    for sentence in _SENTENCE.findall(goal):
+        order = _ORDER.search(sentence)
+        if order is None or _NOT.search(sentence[: order.start("rest")]):
+            continue
+        rest = _NOT.split(order["rest"], maxsplit=1)[0]
+        what = _OF.split(rest, maxsplit=1)[0]
+        if _WHOLE.search(what) or not any(words & _stems(what) for words in telling.values()):
+            return set()
+        found |= {name for name, words in telling.items() if words & _stems(rest)}
     return found
 
 
 def _stems(text: str) -> set[str]:
-    return {word.rstrip("s") for word in _words(re.sub(r"['’]s\b", "", text))}
+    return {word.rstrip("s") for word in _words(re.sub(r"['’]s\b", "", text)) - _EMPTY}
 
 
 def still_unused(fields: Sequence[UnusedField], checks: Sequence[Check]) -> list[UnusedField]:
@@ -163,19 +178,24 @@ def is_the_field(step: Step, field: UnusedField) -> bool:
     return field.field in _meant_by(step, field._names())
 
 
-def unused_lines(fields: Sequence[UnusedField]) -> list[str]:
-    """One sentence for each form."""
+def unused_lines(fields: Sequence[UnusedField], most: int = _MAX_NAMED) -> list[str]:
+    """One sentence for each form, with the first ``most`` of its fields."""
     forms: dict[str, list[str]] = {}
     for field in fields:
         nameless = _NAMELESS.match(field.field)
         forms.setdefault(field.form, []).append(nameless["what"] if nameless else f'"{field.field}"')
     lines: list[str] = []
     for form, names in forms.items():
-        named = [*names[:_MAX_NAMED], *([f"{len(names) - _MAX_NAMED} more"] if len(names) > _MAX_NAMED else [])]
+        named = [*names[:most], *([f"{len(names) - most} more"] if len(names) > most else [])]
         said = named[0] if len(named) == 1 else f"{', '.join(named[:-1])} and {named[-1]}"
         which = f'The form "{form}"' if form else "A form"
         lines.append(f"{which} on the page also has {said}. No check changes {'it' if len(names) == 1 else 'them'}.")
     return lines
+
+
+def asked_line(fields: Sequence[UnusedField]) -> str:
+    """The sentence for ``fields``, all of one form, as the drafting model is told it."""
+    return unused_lines(fields, _MAX_ASKED)[0]
 
 
 def _cut(text: str) -> str:

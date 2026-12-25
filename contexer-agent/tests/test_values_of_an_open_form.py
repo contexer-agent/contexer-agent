@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 
 from contexer.contract.lint import check_flags
-from contexer.contract.openform import HELD_IN_FIELDS, apart_from_the_form, read_from_fields
+from contexer.contract.openform import HELD_IN_FIELDS, apart_from_the_form, beside_the_form, opens_to_edit
 from contexer.contract.sendback import ask_text, notes, settle
 from contexer.crew.intent import run_intent
 from contexer.pagefacts import PageFields, PageRow, fact_lines
@@ -86,6 +86,65 @@ def test_one_value_the_page_writes_otherwise_is_enough(value: str) -> None:
     assert len(_flags(_with(shows(value)))) == 1
 
 
+def _mug(*said: str, outline: tuple[str, ...] = (), names: tuple[str, ...] = ("Name", "Price")) -> str:
+    """A page of another kind: products, one of them with the texts ``said``, and what ``outline`` adds to the page."""
+    row = PageRow(heading="Products", name="Blue mug", texts=["Blue mug", *said], controls=['button "Delete Blue mug"'])
+    return "\n".join(["- main", '  - heading "Products"', *outline, *fact_lines([row], [PageFields(heading="Add product", names=list(names))], MUG)])
+
+
+MUG = 'Each product in "Products" has an "Edit" button that opens its values in a form with "Save" and "Cancel".'
+OPEN_MUG = {"action": "click", "target": {"role": "button", "name": "Edit Blue mug"}}
+
+
+@pytest.mark.parametrize(
+    ("said", "typed"),
+    [
+        ("Price €8,000", "8000"),
+        ("Price 8.000 €", "8000"),
+        ("Price 1.234,56 €", "1234.56"),
+        ("Price 49,90 €", "49.90"),
+        ("Price 49,90 €", "49.9"),
+        ("Price 1 200 €", "1200"),
+        ("Price 120 EUR", "120"),
+        ("Price CHF 120", "120"),
+        ("Discount 15 %", "15"),
+        ("Interest 4.125%", "4.125"),
+    ],
+)
+def test_a_number_is_known_however_a_country_writes_it(said: str, typed: str) -> None:
+    assert len(_flags(_with(shows(typed), steps=[GO, OPEN_MUG]), MUG, _mug(said))) == 1
+
+
+@pytest.mark.parametrize(("said", "text"), [("Price 8.000 €", "8.000"), ("12 in stock | $12", "12"), ("Size 12", "12"), ("Made in 2019", "2019")])
+def test_a_number_the_page_writes_just_so_is_not_flagged(said: str, text: str) -> None:
+    """It is on the page as that text, or nobody can tell whether "8.000" is typed or read."""
+    assert not _flags(_with(shows(text), steps=[GO, OPEN_MUG]), MUG, _mug(said))
+
+
+def test_what_a_name_says_opens_nothing() -> None:
+    """A row that is called "Change of address" is not edited by the button that deletes it, nor one whose name another one's holds."""
+    rows = [PageRow(heading="Tasks", name=name, texts=[name, "Fee $80"]) for name in ("Change of address", "Invoice", "Update invoice")]
+    deleted, done, edited = ({"action": "click", "target": {"role": "button", "name": name}} for name in ("Delete Change of address", "Complete Update invoice", "Edit Update invoice"))
+    made = [_draft(check("x", "x", [step], [shows("80")]))[2] for step in (deleted, done, edited)]
+    assert [[row.name for row in opens_to_edit(one, one.steps[0], rows)] for one in made] == [[], [], ["Update invoice"]]
+    seen = "\n".join(["- main", *fact_lines(rows, [], "")])
+    assert not _flags(check("x", "x", [deleted], [shows("80")]), "", seen) and _flags(check("x", "x", [edited], [shows("80")]), "", seen)
+
+
+def test_the_flag_says_what_is_true_of_each_value() -> None:
+    """An app that keeps the row in sight beside its form has "$150" on the page, and the text "150" is found in it."""
+    [flag] = _flags(_with(shows("150")))
+    assert "no app" not in flag and "only in" in flag
+
+
+def test_a_text_with_its_label_is_the_lists_and_is_looked_for_there() -> None:
+    """Whoever wrote "First payment 2027-01-15" was reading the list: a field holds the date alone."""
+    draft = _draft(_with(shows("8000"), shows("First payment 2027-01-15")))
+    assert [e.describe() for e in beside_the_form(GOAL, draft[2], SEEN)] == ['text "First payment 2027-01-15" is visible']
+    opens, kept = apart_from_the_form(GOAL, [draft], SEEN)[0][:2]
+    assert _flags({"id": "opens", "description": SAID, "check": opens[2].model_dump(exclude_none=True)}) and kept[0] == "opens-kept"
+
+
 @pytest.mark.parametrize("text", ["$8,000", "4.5%", "Balance $8,000 | Rate 4.5%", "Car loan", "2027-01-15", "Payment 150 a month", "20000", "81", "4"])
 def test_a_text_as_the_page_writes_it_or_that_is_no_value_of_the_row_is_not(text: str) -> None:
     """"$8,000" is how the list says it, "20000" is the other loan's, and "81" is nobody's."""
@@ -140,6 +199,11 @@ FIELDS = [_holds(*pair) for pair in VALUES.items()]
         ("another value is read", _with(*FIELDS[:1], _holds("Loan amount", "8100"), *FIELDS[2:])),
         ("a part of the value is enough", _with(*FIELDS[:1], {"kind": "value", "target": {"label": "Loan amount"}, "contains": "8000"}, *FIELDS[2:])),
         ("one field cannot hold two values", _with(*FIELDS[:2], _holds("Loan amount", "4.5"), *FIELDS[3:])),
+        ("a field holds what is typed, without a comma", _with(*FIELDS[:1], _holds("Loan amount", "8,000"), *FIELDS[2:])),
+        ("a value is compared letter by letter", _with(_holds("Loan name", "car loan"), *FIELDS[1:])),
+        ("nobody can tell which field a selector finds", _with(*FIELDS[:1], {"kind": "value", "target": {"css": "input[value='8000']"}, "equals": "8000"}, *FIELDS[2:])),
+        ("nor one with no name", _with(*FIELDS[:1], {"kind": "value", "target": {"role": "spinbutton"}, "equals": "8000"}, *FIELDS[2:])),
+        ("one field in two words is one field", _with(*FIELDS[:2], {"kind": "value", "target": {"role": "spinbutton", "name": "Loan amount"}, "equals": "4.5"}, *FIELDS[3:])),
         ("the steps are others", _with(*FIELDS, steps=[GO, OPEN, SAVE])),
         ("the buttons are not looked for any more", check("opens", SAID, [GO, OPEN], [*FIELDS, CLEAN])),
     ],
@@ -149,12 +213,52 @@ def test_an_answer_that_asks_for_less_is_not_taken(why: str, answer: dict[str, A
     assert _settled(answer) == _draft(AS_TEXT)[2], why
 
 
-def test_an_answer_about_something_else_may_read_a_field_twice() -> None:
-    """Only the values of an open form each need a field of their own."""
-    twice = [_holds("Loan amount", "8100"), {"kind": "value", "target": {"label": "Loan amount"}, "matches": "^81"}, _holds("Loan amount", "8100", timeout_ms=9000)]
-    steps = [GO, OPEN, fill("Loan amount", "8100"), SAVE, GO, OPEN]
-    old = _draft(check("again", "The amount is saved", steps, [*twice, shows("Car loan"), {"kind": "value", "target": {"label": "Search"}, "equals": "x"}, CLEAN]))
-    assert read_from_fields([], old[2])
+def _answered(draft: dict[str, Any], answer: dict[str, Any], goal: str = GOAL, seen: str = SEEN) -> bool:
+    """Whether ``answer`` is taken in the place of ``draft``."""
+    kept = {name: made for name, _said, made in settle(goal, [_draft(draft)], [_draft(answer)], seen)}
+    assert kept["opens"] in (_draft(draft)[2], _draft(answer)[2])
+    return kept["opens"] == _draft(answer)[2]
+
+
+@pytest.mark.parametrize(
+    ("held", "taken"),
+    [
+        (('  - spinbutton "Max price": "1000"',), False),
+        (('  - textbox "Max price": 1,000',), False),
+        (('  - textbox "Search products":', "    - /placeholder: Max price", "    - text: up to 1000"), False),
+        (('  - combobox "Max price":', '    - option "500"', '    - option "1000" [selected]'), False),
+        (('  - combobox "Max price":', '    - option "500" [selected]', '    - option "1000"'), True),
+        (('  - spinbutton "Max price": "0"', '  - spinbutton "Weight": "1000"'), True),
+        ((), True),
+    ],
+)
+def test_a_field_that_held_the_value_before_the_form_was_open_proves_nothing(held: tuple[str, ...], taken: bool) -> None:
+    """Found in review: such an answer passes on an app whose "Edit" does nothing. A field of that name that held something
+    else is fine: an app may open its values in the form that adds one."""
+    text, steps = _with(shows("1000"), steps=[GO, OPEN_MUG]), [GO, OPEN_MUG]
+    assert _answered(text, _with(_holds("Max price", "1000"), steps=steps), MUG, _mug("Price $1,000", outline=held)) is taken
+    if not taken:  # a label is found by a part of it too
+        assert not _answered(text, _with(_holds("price", "1000"), steps=steps), MUG, _mug("Price $1,000", outline=held))
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ([shows("8000"), shows("4.5"), shows("150"), shows("2027-01-15")], [*FIELDS[1:4], shows("2027-01-15")]),
+        ([shows("Car loan"), shows("8000"), shows("4.5"), shows("150")], [shows("Car loan"), *FIELDS[1:4]]),
+        ([shows("8,000"), shows("150")], [_holds("Loan amount", "8000"), FIELDS[3]]),
+        ([shows("CAR LOAN"), shows("8000")], [_holds("Loan name", "Car loan"), FIELDS[1]]),
+    ],
+)
+def test_an_answer_that_corrects_what_was_asked_is_taken_whatever_else_is_said_of_the_rest(before: list[dict[str, Any]], after: list[dict[str, Any]]) -> None:
+    """Found in review: exactly the numbers the flag names were corrected, and the answer was refused for a flag that was
+    there before, or that the text left beside them now gets."""
+    assert _answered(_with(*before), _with(*after))
+
+
+def test_an_answer_that_brings_a_flag_of_its_own_is_not_taken() -> None:
+    invented = {"kind": "attribute", "target": {"role": "main"}, "attribute": "data-invented", "equals": "yes"}
+    assert not _answered(AS_TEXT, _with(*FIELDS, invented))
 
 
 def test_a_number_that_is_still_a_text_keeps_its_flag() -> None:
@@ -199,8 +303,8 @@ def test_a_number_the_page_writes_with_commas_is_the_one_that_was_typed(shown: s
     gone = {"kind": "hidden", "target": {"text": shown.replace("102", "100")}}
     twice = [GO, OPEN, fill("Loan amount", "9100"), SAVE, OPEN, fill("Loan amount", "9102"), SAVE]
     assert _kept(check("replaces", "The new amount replaces the old one", twice, [shows(shown), gone, CLEAN])) == {"replaces"}
-    other = [shows(shown.replace("102", "103")), gone, CLEAN]
-    assert _kept(check("replaces", "The new amount replaces the old one", twice, other)) == set()
+    for wrong in (shown.replace("102", "103"), shown.replace("$", "$1"), shown.replace("102", "1020"), shown.replace("$9", "$8.9")):
+        assert _kept(check("replaces", "The new amount replaces the old one", twice, [shows(wrong), gone, CLEAN])) == set(), wrong
 
 
 def test_a_new_check_may_say_that_the_row_is_still_there() -> None:
@@ -208,8 +312,41 @@ def test_a_new_check_may_say_that_the_row_is_still_there() -> None:
     gone = {"kind": "hidden", "target": {"text": "q4 cancelled loan"}}
     typed = [GO, OPEN, fill("Loan name", "q4 cancelled loan"), CANCEL]
     assert _kept(check("cancel", "Cancel drops what was typed", typed, [gone, shows("Car loan"), shows(CAR[1]), CLEAN])) == {"cancel"}
-    other_flag = [gone, shows("Car loan"), {"kind": "attribute", "target": {"role": "main"}, "attribute": "data-invented", "equals": "yes"}, CLEAN]
-    assert _kept(check("cancel", "Cancel drops what was typed", typed, other_flag)) == set()
+    invented = {"kind": "attribute", "target": {"role": "main"}, "attribute": "data-invented", "equals": "yes"}
+    for other_flag in (invented, shows("Loan"), shows("Save")):  # the last two are found in other names of the page
+        assert _kept(check("cancel", "Cancel drops what was typed", typed, [gone, shows("Car loan"), other_flag, CLEAN])) == set(), other_flag
+
+
+def _hidden(text: str) -> dict[str, Any]:
+    return {"kind": "hidden", "target": {"text": text}}
+
+
+@pytest.mark.parametrize(
+    ("expect", "taken"),
+    [
+        ([_hidden("9999"), shows("Car loan")], False),  # the page writes "$9,999": passes when "Cancel" saves
+        ([_hidden("9999")], False),
+        ([shows("Car loan")], False),
+        ([_hidden("$9,999"), shows("Car loan")], True),
+        ([_hidden("9,999"), shows(CAR[1])], True),
+        ([_hidden("19,999"), shows("Car loan")], False),  # another number
+    ],
+)
+def test_what_a_cancelled_number_leaves_is_looked_for_as_the_page_writes_it(expect: list[dict[str, Any]], taken: bool) -> None:
+    """Found in review: the name of the row was no reason to refuse a check any more, and was all that closed the gap."""
+    typed = [GO, OPEN, fill("Loan amount", "9999"), CANCEL]
+    assert _kept(check("cancel", "Cancel drops what was typed", typed, [*expect, CLEAN])) == ({"cancel"} if taken else set())
+
+
+def test_two_names_that_are_always_there_are_no_proof_that_two_rows_were_archived() -> None:
+    goal = 'In "Saved loans", each loan has an "Archive" button that turns into "Unarchive".'
+    archive, back = ([{"action": "click", "target": {"role": "button", "name": f"{verb} {name}"}} for name in (CAR[0], STUDENT[0])] for verb in ("Archive", "Unarchive"))
+    seen = "\n".join(["- main", *(f'  - button "Archive {name}"' for name in (CAR[0], STUDENT[0])), *fact_lines(ROWS, [], goal)])
+    there = [{"kind": "visible", "target": step["target"]} for step in (back[0], archive[0], back[1])]
+    drafts = [_draft(check("one", "It is archived", [GO, archive[0]], [there[0]])), _draft(check("back", "It is back", [GO, archive[0], back[0]], [there[1]]))]
+    names, controls = [shows(CAR[0]), shows(STUDENT[0])], [there[0], there[2]]
+    kept = [{n for n, _d, _c in settle(goal, drafts, [_draft(check("both", "Both are archived", [GO, *archive], [*e, CLEAN]))], seen)} for e in (names, [*names, *controls])]
+    assert kept == [{"one", "back"}, {"one", "back", "both"}]
 
 
 # -- in a browser ------------------------------------------------------------------------------------------

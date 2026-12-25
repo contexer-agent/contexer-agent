@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 import json
+import time
 from pathlib import Path
 from typing import Any
 
@@ -92,7 +93,10 @@ def test_a_row_that_is_edited_in_one_field_only_names_all_the_others() -> None:
         ('In "Saved loans", let me change the interest rate of a loan I saved with an "Edit" button.', "Interest rate (%)"),
         ("Let me correct the amount of a saved loan. The button is called Edit.", "Loan amount"),
         ("I want to update a loan's monthly payment.", "Monthly payment"),
-        ("Loans can be edited. Set the date of one by hand.", "Payment date"),
+        ("Set the date of a saved loan by hand.", "Payment date"),
+        ("Let me change every loan's interest rate.", "Interest rate (%)"),
+        ("Users can open a saved loan and change the interest rate.", "Interest rate (%)"),
+        ("Let me change the amount of a loan but not its name.", "Loan amount"),
     ],
 )
 def test_a_goal_that_names_the_field_to_change_says_which_one_it_means(goal: str, field: str) -> None:
@@ -107,9 +111,66 @@ def test_a_goal_that_lists_the_fields_means_each_of_them_and_no_other() -> None:
     assert _lines_of_a_row("Let me edit a loan's amount, interest rate and monthly payment.", [AMOUNT]) == [line]
 
 
-@pytest.mark.parametrize("said", ["Each loan shows the correct amount.", "Loans with a fixed rate can be edited.", "The updated amount is shown.", 'The "Edit" amount button is blue.'])
-def test_a_word_that_is_no_order_to_change_names_no_field(said: str) -> None:
+@pytest.mark.parametrize(
+    "said",
+    [
+        "Each loan shows the correct amount.",
+        "Loans with a fixed rate can be edited.",
+        "The updated amount is shown.",
+        'The "Edit" amount button is blue.',
+        "Changing the amount recalculates the monthly payment.",
+        "The balance updates when the amount changes.",
+        "The list shows correct amounts after that.",
+        "Add Edit button next to the amount of each loan.",
+        "Let me change everything but the date.",
+        "Let me edit all the values of a loan, the rate too.",
+        "Let me edit the details, the rate and the amount too.",
+        "Do it without changing the name of the loan.",
+        "Do not change the name of the loan.",
+        "It must work without having to change the name.",
+        "Let me edit a loan. I can change the rate there.",
+        "The page is called Change of rate.",
+    ],
+)
+def test_a_goal_that_speaks_of_the_whole_names_no_field(said: str) -> None:
+    """Alone too, not only beside the sentence that asks for the whole: a line that is lost is one nobody can miss."""
     assert _lines_of_a_row(f"{GOAL} {said}", [AMOUNT]) == [ALL_FOUR], said
+    assert _lines_of_a_row(f'In "Saved loans" there is an "Edit" button. {said}', [AMOUNT]) == [ALL_FOUR], said
+
+
+def test_the_fields_a_goal_names_are_the_ones_that_count_however_many_are_used() -> None:
+    goal = "Let me edit a loan's amount, interest rate and monthly payment."
+    steps = [fill("Loan amount", "8123"), fill("Interest rate (%)", "5.1"), fill("Monthly payment", "165")]
+    two, three = (check("e", "e", [OPEN, *steps[:n], SAVE], [shows("Balance $8,123")]) for n in (2, 3))
+    assert _lines_of_a_row(goal, [two]) == ['The form "Quick add loan" on the page also has "Monthly payment (0 if deferred)". No check changes it.']
+    assert _lines_of_a_row(goal, [three]) == []
+
+
+def test_the_model_is_told_every_field_and_a_person_the_first_few() -> None:
+    names = ["Name", "Email", "Phone", "Street", "City", "Team", "Manager", "Office"]
+    rows = [PageRow(heading="Users", name="Ann Lee", texts=["Ann Lee", "Team Red"])]
+    goal = 'Let me edit a user in "Users" with an "Edit" button.'
+    seen = "\n".join(fact_lines(rows, [PageFields(heading="Add user", names=names)], goal))
+    typed = check("e", "e", [{"action": "click", "target": {"role": "button", "name": "Edit Ann Lee"}}, fill("Email", "q@x.example"), SAVE], [shows("q@x.example")])
+    [note] = [n for n in notes(goal, [("e", "e", _of(typed)[0])], seen) if "No check changes" in n.flag]
+    assert all(f'"{name}"' in note.flag for name in names if name != "Email") and "more" not in note.flag
+    [line] = unused_lines(find_unused(_of(typed), seen, goal))
+    assert line.endswith('"Name", "Phone", "Street", "City" and 3 more. No check changes them.')
+
+
+@pytest.mark.parametrize(("listed", "form"), [("My appointments", "My profile"), ("All appointments", "Search all visits"), ("Your appointments", "Edit your profile"), ("New appointments", "Add a new person")])
+def test_a_form_under_a_heading_that_shares_an_empty_word_is_not_the_lists(listed: str, form: str) -> None:
+    rows = [PageRow(heading=listed, name="Dr. Lee", texts=["Dr. Lee", "Tuesday 10:00"])]
+    groups = [PageFields(heading=form, names=["Name", "Email", "Phone"])]
+    typed = check("e", "e", [{"action": "click", "target": {"role": "button", "name": "Change Dr. Lee"}}, fill("Phone for the reminder", "1"), SAVE], [shows("1")])
+    goal = "Let me change an appointment."
+    assert find_unused(_of(typed), "\n".join(fact_lines(rows, groups, goal)), goal) == []
+
+
+def test_a_goal_of_brackets_is_read_in_a_moment() -> None:
+    began = time.process_time()
+    _lines_of_a_row("Let me change the amount " + "(" * 40_000, [AMOUNT])
+    assert time.process_time() - began < 1
 
 
 def test_a_field_the_check_calls_by_a_part_of_its_name_is_that_field() -> None:

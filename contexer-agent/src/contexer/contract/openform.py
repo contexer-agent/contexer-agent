@@ -29,13 +29,15 @@ loan in a form, and the draft expected the texts "8000", "4.5" and "150". A fiel
 coding agent wrote a line into the app for it. The list writes "$8,000", "4.5%" and "$150": a bare number is what one types.
 Such values are no texts of the row and are not moved (``values_of_the_open_form``). The model is asked once to read the fields
 (``sendback.py``), and what it leaves is flagged. Said only of a form that has just been opened and that nothing was typed in.
+Its answer has to be able to hold, and to fail when no form opens (``read_from_fields``): a field compares letter by letter, so
+"8,000" is not 8000, and a field the page had before with that value in it says nothing about the form.
 """
 
 from __future__ import annotations
 
 import re
-from collections import Counter
 from collections.abc import Sequence
+from decimal import Decimal
 
 from contexer.contract.untouched import names_row
 from contexer.pagefacts import PageRow, rows_in
@@ -49,16 +51,22 @@ BESIDE_THE_FORM = (
     "place would fail"
 )
 HELD_IN_FIELDS = (
-    "a field of the open form holds that, and what a field holds is no text on the page: no app that shows it in a form can pass. "
+    "a field of the open form holds that, and what a field holds is no text on the page: an app that shows it only in its form would fail. "
     "Expect the `value` of the field"
 )
 _GIVES = {"fill", "select", "check", "uncheck", "upload"}
 # A control that opens a form in which a row is changed.
 _EDITS = re.compile(r"\b(?:edit|change|update|modify|correct)\b", re.IGNORECASE)
 # A number as a page writes it, with the sign beside it, and one as it is typed.
-_MONEY = "$€£¥₹"
-_SHOWN = re.compile(rf"(?P<before>[{_MONEY}]\s?)?(?P<number>\d[\d,]*(?:\.\d+)?)(?P<after>\s?[%{_MONEY}])?")
+_CODES = "USD|EUR|GBP|CHF|INR|JPY|CNY|CAD|AUD|SEK|NOK|DKK|PLN|CZK|BRL|ZAR|kr|zł"
+_MONEY = rf"[$€£¥₹]|(?<![^\W\d_])(?:{_CODES})(?![^\W\d_])"
+_SHOWN = re.compile(
+    rf"(?P<before>(?:{_MONEY})\s?)?(?P<number>\d{{1,3}}(?:[ \u00a0\u202f'’]\d{{3}})+(?:[.,]\d+)?(?![\d.,]*\d)|\d+(?:[.,]\d+)*)(?P<after>\s?(?:%|{_MONEY}))?"
+)
 _TYPED = re.compile(r"\d+(?:\.\d+)?")
+_DOTTED = re.compile(r"\d{1,3}(?:\.\d{3})+")  # 8.000 is eight thousand in one country and eight in another
+_COMMAS = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
+_LETTER = re.compile(r"[^\W\d_]")
 _FIELD_ROLES = {"textbox", "combobox", "spinbutton", "searchbox", "listbox", "slider", "switch", "checkbox", "radio"}
 # All that a control which closes a form is called: "Cancel subscription" ends something else.
 # Not "Dismiss": that takes a message away.
@@ -74,6 +82,10 @@ _REFUSAL = re.compile(r"\bnot (?:be )?(?:\w+ )?(?:saved|added|sent|stored|accept
 _SENTENCE = re.compile(r"(?<=[.!?])[\"'”’]*\s+(?=[A-Z\"“])|\n+")
 _QUOTED = re.compile(r"[\"“]([^\"“”]{2,40})[\"”]")
 _ON_PAGE = re.compile(r'^\s*- \w+ "((?:[^"\\]|\\.)*)"', re.MULTILINE)
+# A field in the outline of a page, and all that stands under it: its placeholder, its value, its options.
+_FIELD = re.compile(rf'^(?P<pad> *)- (?:{"|".join(sorted(_FIELD_ROLES))})\b(?: "(?P<name>(?:[^"\\]|\\.)*)")?(?P<rest>.*(?:\n(?P=pad) +.*)*)', re.MULTILINE)
+_PLACEHOLDER = re.compile(r"^\s*- /placeholder: (.*)$", re.MULTILINE)
+_NOT_CHOSEN = re.compile(r"^\s*- option (?!.*\[selected\]).*$", re.MULTILINE)
 _MAX_SAID = 2
 _MAX_VALUES = 4
 _NOT_LOOKED_AT = "While the form is open the list is not looked at."
@@ -154,8 +166,12 @@ def opens_to_edit(check: Check, step: Step, rows: Sequence[PageRow]) -> list[Pag
     if step.action != "click" or target is None:
         return []
     said = " ".join(one for one in (target.name, target.text, target.label, target.test_id) if one)
-    # Without the name of the row, which may have such a word itself.
-    return [row for row in rows if _names(check, step, row) and _EDITS.search(whole_words(row.name).sub(" ", said))]
+    named = [row for row in rows if _names(check, step, row)]
+    # Without the names of the rows, which may have such a word themselves. "Edit Update invoice" is not about "Invoice".
+    for name in sorted({row.name for row in named}, key=len, reverse=True):
+        said = whole_words(name).sub(" ", said)
+    longer = [row for row in named if not any(row.name != other.name and whole_words(row.name).search(other.name) for other in named)]
+    return longer if _EDITS.search(said) else []
 
 
 def _names(check: Check, step: Step, row: PageRow) -> bool:
@@ -163,35 +179,76 @@ def _names(check: Check, step: Step, row: PageRow) -> bool:
 
 
 def _is_typed_otherwise(text: str, rows: Sequence[PageRow]) -> bool:
-    """Whether ``text`` is a number of ``rows`` as it is typed, where the page writes it with a sign or with commas."""
+    """Whether ``text`` is a number of ``rows`` as it is typed, and everywhere they have it the page writes it with a sign, with
+    commas or in the way of another country. Not "12" of a row that says "12 in stock | $12"."""
     if not _TYPED.fullmatch(text):
         return False
-    shown = [number for row in rows for said in row.texts for number in _SHOWN.finditer(said) if number["number"].replace(",", "") == text]
-    return any(number["before"] or number["after"] or number["number"] != text for number in shown)
+    shown = [number for row in rows for said in row.texts for number in _SHOWN.finditer(said) if Decimal(text) in _numbers(number["number"])]
+    return bool(shown) and all(
+        number["number"] != text or number["after"] == "%" or ((number["before"] or number["after"]) and not _DOTTED.fullmatch(text)) for number in shown
+    )
+
+
+def _numbers(shown: str) -> set[Decimal]:
+    """What the number a page writes as ``shown`` can be: "1.234,56" is one, "8.000" is 8 or 8000."""
+    found: set[Decimal] = set()
+    for groups, point in ((",", "."), (".", ","), (" \u00a0\u202f'’", "."), (" \u00a0\u202f'’", ",")):
+        if re.fullmatch(rf"(?:\d{{1,3}}(?:[{groups}]\d{{3}})+|\d+)(?:[{point}]\d+)?", shown):
+            found.add(Decimal(re.sub(f"[{groups}]", "", shown).replace(point, ".")))
+    return found
 
 
 def _is_a_value(text: str, rows: Sequence[PageRow]) -> bool:
-    """Whether ``text`` is the name of one of ``rows``, or a part of what it says that has no sign of the page's own."""
+    """Whether ``text`` is the name of one of ``rows``, or a bare part of what it says: with no sign of the page's own, and not a
+    value with its label ("First payment 2027-01-15"), which is how a list says it."""
     if any(_folded(text) == _folded(row.name) for row in rows):
         return True
-    if "%" in text or any(sign in text for sign in _MONEY):
+    if "%" in text or re.search(_MONEY, text) or (_LETTER.search(text) and re.search(r"\d", text)):
         return False
     return any(_folded(text) != _folded(said) and whole_words(text).search(said) for row in rows for said in row.texts)
 
 
-def read_from_fields(values: Sequence[Expectation], check: Check) -> bool:
-    """Whether ``check`` reads each of ``values`` from a field of its own, or still expects it as the text it was."""
-    if not values:
+def read_from_fields(values: Sequence[Expectation], check: Check, seen: str | None) -> bool:
+    """Whether ``check`` reads each of ``values`` from a field of its own, or still expects it as the text it was.
+
+    Each as a field can hold it, and from a field that says something: one that has a name, and that did not hold the value
+    on the page the draft read (``seen``), before the form was open.
+    """
+    left = [e for e in values if e not in check.expect]
+    if not left:
         return True
-    left = Counter(_as_typed(e.target.text or "") for e in values if e not in check.expect and e.target is not None)
-    reads = [(e.target.model_dump_json(), _as_typed(e.equals)) for e in check.expect if e.kind == "value" and e.target is not None and e.equals]
+    reads = [(_called(e.target), " ".join(e.equals.split())) for e in check.expect if e.kind == "value" and e.target is not None and e.equals]
     if len({field for field, _value in reads}) != len(reads):
         return False  # one field cannot hold two values
-    return not left - Counter(value for _field, value in reads)
+    held = [value for field, value in reads if field and not _held_before(field, value, seen)]
+    for value in left:
+        found = next((one for one in held if one in _as_held(value, rows_in(seen or ""))), None)
+        if found is None:
+            return False
+        held.remove(found)
+    return True
 
 
-def _as_typed(text: str) -> str:
-    return re.sub(r"(?<=\d),(?=\d{3})", "", _folded(text))
+def _called(target: Locator) -> str:
+    """The name ``target`` finds a field by, folded. Empty for a selector or a test id: nobody can tell which field that is."""
+    return _folded(target.label or target.placeholder or (target.name if target.role in _FIELD_ROLES else None) or "")
+
+
+def _held_before(field: str, value: str, seen: str | None) -> bool:
+    """Whether the page ``seen`` has a field that is found by the name ``field`` and holds ``value``."""
+    for found in _FIELD.finditer(seen or ""):
+        names = [_folded(name) for name in (found["name"] or "", *_PLACEHOLDER.findall(found["rest"])) if name]
+        holds = _COMMAS.sub("", _NOT_CHOSEN.sub("", _PLACEHOLDER.sub("", found["rest"])))
+        if any(field in name for name in names) and whole_words(_COMMAS.sub("", value)).search(holds):
+            return True
+    return False
+
+
+def _as_held(value: Expectation, rows: Sequence[PageRow]) -> set[str]:
+    """What a field can hold for the text of ``value``: that text, a number without its commas, and as ``rows`` spell it."""
+    text = " ".join(((value.target.text if value.target is not None else None) or "").split())
+    spelled = {" ".join(found[0].split()) for row in rows for said in (row.name, *row.texts) for found in whole_words(text).finditer(said)}
+    return {text, _COMMAS.sub("", text), *spelled}
 
 
 def form_flags(goal: str, check: Check, seen: str | None) -> list[str]:

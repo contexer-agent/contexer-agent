@@ -2422,8 +2422,12 @@ changed nothing (`go_on_after`), while a repair round is left.
   row writes with a sign or commas ("$8,000", "4.5%"), right after a control
   opened the form and before anything is typed. The check goes back to the model
   once. Its answer is taken when each value is read from a field of its own by a
-  `value` expectation that `equals` it, and all else is as it was. What is left
-  is flagged.
+  `value` expectation that `equals` it, all else is as it was, and no other flag
+  is new. The field has to have a name: nobody can tell which one a selector
+  finds. And it must not have held that value on the page the draft read, or the
+  check would pass with a button that opens nothing. "8,000" is not taken for
+  8000: a field is compared letter by letter. A number is known however a country
+  writes it ("8.000 €", "49,90 €"). What is left is flagged.
 - **A control that is always there and is expected to be gone is flagged** (#346,
   `contract/gone.py`). `button "Save" is hidden` cannot hold on a page with a
   button "Save profile and spending", because the longer name is used where
@@ -2441,8 +2445,10 @@ changed nothing (`go_on_after`), while a repair round is left.
   a field and not save it. Nothing is said when a step types by a CSS selector or
   an unknown test id. It is said of a form the checks are about: they use at least
   two of its fields and more than half, or they press "Edit" of a row and type into
-  one field that is called as in the form for such a row. Of a goal that says what
-  is changed ("change the rate of a loan"), only the fields it names there count.
+  one field that is called as in the form for such a row. When all that the goal
+  orders to change are fields it names ("change the rate of a loan"), only those
+  count. One order that names none ("edit a loan") means them all, and a sentence
+  that is no order ("changing the amount updates the total") says nothing here.
   The others go back to the model once, in one line for a form, so that one
   check can change them all. What is left is kept in the contract
   (`unused_fields`, under its hash, only when there is one) and said beside the

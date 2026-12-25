@@ -37,9 +37,11 @@
 - **The values of an open form are read from its fields (#404, #405).** Seen live: a check pressed "Edit" and expected the text
   "8000", which a field holds and the page writes "$8,000". No right app could pass, and the coding agent added a line to the
   app to satisfy it. Such a check goes back to the drafting model once, and its answer is taken only when it reads each
-  value from a field of its own. What is left is flagged.
+  value from a field of its own that did not hold it before the form was open. What is left is flagged.
 - **Two good answers of the drafting model are no longer refused.** A check that types 9102 and expects "$9,102" counts as one
-  that sees what it typed, and a new check may say that a row is still there.
+  that sees what it typed, and a new check may say that a row is still there. That closes no gap by itself.
+- **A cancelled number is looked for as the page writes it.** On a page that writes "$8,000", a check that typed 9999, pressed
+  "Cancel" and expected the text "9999" to be gone counted as proof, and passed on an app that had saved it as "$9,999".
 - **A `goto` to the address a check is on loads the page also when the address has a "#".** A browser does nothing for
   such an address, so a check that opened `/#/loans` again to see what was saved read the page it already had. An approved
   check of that kind can fail now where it passed: on an app that keeps in memory only what the check says is saved. Where
