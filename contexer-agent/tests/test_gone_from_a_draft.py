@@ -51,6 +51,7 @@ def test_what_cannot_be_gone_is_taken_out_where_the_check_says_the_rest() -> Non
     ("check", "goal", "seen"),
     [
         (_check(gone("Save")), GOAL, SEEN),  # nothing else says that the form is closed
+        (_check(gone("Save"), gone("Add loan")), GOAL, SEEN),  # and neither does a button of the page
         (_check(gone("Save"), gone("Cancel")), GOAL, None),
         (_check(gone("Save"), gone("Cancel")), GOAL, '- main:\n  - button "Unsave Milk"\n  - button "Save"\n  - heading "Save money"'),
         (_check(gone("Save"), gone("Cancel")), GOAL + ' Take the button "Save profile and spending" away.', SEEN),

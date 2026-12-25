@@ -30,7 +30,7 @@ _NAMED = re.compile(r'^\s*- (\w+) "((?:[^"\\]|\\.)*)"', re.MULTILINE)
 def held_all_the_time(check: Check, seen: str | None, goal: str) -> list[tuple[Expectation, str]]:
     """The expectations of ``check`` that a control is gone whose name a longer one on the page holds, each with its flag."""
     found: list[tuple[Expectation, str]] = []
-    page = [(role, " ".join(name.replace('\\"', '"').split())) for role, name in _NAMED.findall(seen or "")]
+    page = _named_on(seen)
     acted = [_folded(step.target.name) for step in check.steps if step.target is not None and step.target.name]
     for expectation in check.expect if page else ():
         if not _gone(expectation) or expectation.target is None:
@@ -49,15 +49,23 @@ def held_all_the_time(check: Check, seen: str | None, goal: str) -> list[tuple[E
 def without_what_stays(goal: str, check: Check, seen: str | None) -> Check:
     """``check`` without what cannot be gone, where it says in another way that the same thing is closed."""
     held = [expectation for expectation, _flag in held_all_the_time(check, seen, goal)]
-    if not held or not says_what_is_gone(goal, check, seen):
+    if not held or not says_what_is_gone(check, seen):
         return check
     return check.model_copy(update={"expect": [e for e in check.expect if e not in held]})
 
 
-def says_what_is_gone(goal: str, check: Check, seen: str | None) -> bool:
-    """Whether ``check`` expects a control to be gone that can be."""
-    held = [expectation for expectation, _flag in held_all_the_time(check, seen, goal)]
-    return any(_gone(e) and e not in held for e in check.expect)
+def says_what_is_gone(check: Check, seen: str | None) -> bool:
+    """Whether ``check`` expects a control to be gone that the page did not have: one of what the steps opened."""
+    page = _named_on(seen)
+    return any(
+        _gone(e) and e.target is not None and not any(role == e.target.role and whole_words(e.target.name or "").search(name) for role, name in page)
+        for e in check.expect
+    )
+
+
+def _named_on(seen: str | None) -> list[tuple[str, str]]:
+    """The role and the name of each element of the pages in ``seen`` that has one."""
+    return [(role, " ".join(name.replace('\\"', '"').split())) for role, name in _NAMED.findall(seen or "")]
 
 
 def _gone(expectation: Expectation) -> bool:

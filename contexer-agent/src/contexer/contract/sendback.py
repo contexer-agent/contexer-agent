@@ -197,7 +197,7 @@ def settle(goal: str, drafts: Sequence[Drafted], answered: Sequence[Drafted], se
         same_shape = (old.steps, old.login, old.data) == (check.steps, check.login, check.data)
         as_the_page_says = _with_the_pages_values(old, description, seen, goal).expect
         # What cannot be gone may be left out when the answer names something that can.
-        stays = [e for e, _flag in held_all_the_time(old, seen, goal)] if says_what_is_gone(goal, check, seen) else []
+        stays = [e for e, _flag in held_all_the_time(old, seen, goal)] if says_what_is_gone(check, seen) else []
         nothing_lost = all(
             e in check.expect or right in check.expect
             for e, right in zip(old.expect, as_the_page_says, strict=True)
