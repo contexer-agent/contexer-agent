@@ -88,7 +88,7 @@ Expectations (all must hold):
   {"kind": "css", "target": {"css": "body"}, "property": "background-color", "changed": true}
   {"kind": "url", "contains": "/checkout"}    {"kind": "title", "contains": "Shop"}
   {"kind": "no_errors"}                       no uncaught exceptions, console errors or failed requests to the app
-Comparators: "equals", "contains" (case-insensitive), "matches" (regex), "changed" (vs. before the steps ran).
+Comparators: "equals", "contains" (case-insensitive), "matches" (regex), "changed" (vs. before the steps act).
 
 Rules (a program flags a check that breaks many of these):
 - Every check runs alone, in a fresh browser, on the freshly loaded app. Include every step that creates the state it
