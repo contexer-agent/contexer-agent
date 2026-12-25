@@ -28,6 +28,16 @@
 
 ### Added
 
+- **How the pages look, measured.** `contexer run` measures the pages its checks end on at 375, 768 and 1280 px,
+  before the coding agent starts and after each attempt, and reports what is new to your app: a page that scrolls
+  sideways, a control cut off or covered, text that is clipped or too pale, click targets under 24 px, images that
+  did not load; looks that generated pages are known for (purple gradients, glows, gradient text, side stripes,
+  glass, emoji as icons, icon tiles, cards in cards) where the app had none; and new colours, fonts, sizes, corners
+  and shadows. The coding agent is told your app's own look first. Nothing of this changes a verdict, an exit code
+  or a pull request's draft state. `[look] mode = "repair"` lets it start the one repair turn a review may start;
+  `"off"` measures nothing. `contexer look` does the same for any page without a run, and `--save` and `--against`
+  compare two looks. No model is called or shown a picture; the pictures are in the run folder
+  ([decision 0006](docs/decisions/0006-how-a-page-looks-is-measured-and-never-a-verdict.md)).
 - **A control the goal names in quotes that a person sees under other words is reported.** A goal that asks
   for an 'Unpin' button and a page with `<button aria-label="Unpin">Release</button>`: the checks pass on the
   label, and a caveat now says what the page shows. In a run's summary and pull request, and in
