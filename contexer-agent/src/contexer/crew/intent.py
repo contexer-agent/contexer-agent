@@ -763,7 +763,7 @@ def _flag_task(spec: IntentSpec, checks: Sequence[SavedCheck], shown: _Shown, as
         "A program read these draft checks before a person sees them. This is what it found, and it is shown to the "
         "person as a flag unless your answer takes it away:",
         "",
-        ask_text(asked, [(c.id, c.description, c.check) for c in checks]),
+        ask_text(asked, [(c.id, c.description, c.check) for c in checks], lambda said: untrusted("page", said)),
     ]
     return "\n".join(parts)
 

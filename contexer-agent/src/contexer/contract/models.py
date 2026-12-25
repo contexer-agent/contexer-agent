@@ -107,7 +107,7 @@ class Contract(BaseModel):
         if self.narrowed:
             payload["narrowed"] = [n.model_dump() for n in self.narrowed]
         if self.unused_fields:
-            payload["unused_fields"] = [u.model_dump() for u in self.unused_fields]
+            payload["unused_fields"] = [u.model_dump(exclude_defaults=True) for u in self.unused_fields]
         canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
@@ -152,7 +152,9 @@ class Contract(BaseModel):
             del data["unobservable"]
         if not self.narrowed:
             del data["narrowed"]
-        if not self.unused_fields:
+        if self.unused_fields:
+            data["unused_fields"] = [u.model_dump(exclude_defaults=True) for u in self.unused_fields]
+        else:
             del data["unused_fields"]
         data["criteria"] = [_criterion_payload(c) for c in self.criteria]
         return data

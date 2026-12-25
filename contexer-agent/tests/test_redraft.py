@@ -150,6 +150,10 @@ def test_a_control_the_goal_puts_on_every_row_is_named_with_the_row() -> None:
     assert missed_steps(contract, preview, seen) == []
     assert len(missed_steps(contract, preview)) == 1  # no row of that name was read
     assert len(missed_steps(contract.model_copy(update={"goal": "Let me correct a loan."}), preview, seen)) == 1
+    has_one = PageRow(heading="Saved loans", name="Car loan", texts=["Car loan"], controls=["Edit"])
+    part_of_it = PageRow(heading="Saved loans", name="loan", texts=["loan"])
+    for other in (has_one, part_of_it):  # the page's own name for it is the right one; and "loan" is not the row "Car loan"
+        assert len(missed_steps(contract, preview, "\n".join(fact_lines([other], [], "")))) == 1, other
 
 
 def test_a_correction_may_only_rename_targets() -> None:

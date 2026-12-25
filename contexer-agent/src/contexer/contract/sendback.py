@@ -36,9 +36,8 @@ What is still flagged afterwards is printed as before. Nothing here refuses a dr
 
 from __future__ import annotations
 
-import json
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from contexer.contract.filters import HIDDEN_ASK, contradictions, hidden_item_flags
@@ -54,7 +53,7 @@ from contexer.contract.lint import (
 )
 from contexer.contract.owndata import ORDER_ASK, keeps_the_order, order_flags
 from contexer.contract.untouched import OtherValue, holds_still
-from contexer.contract.unused import find_unused, unused_lines
+from contexer.contract.unused import UnusedField, find_unused, is_the_field, tries, unused_lines
 from contexer.verification.checks import Check, Expectation, Locator
 
 # A drafted check as both drafters hold it: its id, what it is said to prove, and the check.
@@ -68,8 +67,8 @@ SAY_WHERE = (
     "the name the item has on the page; or expect something only the steps can have changed"
 )
 SAY_WHAT_THE_PAGE_SAYS = (
-    "When the check means that this row stays as it is, expect the text the page has there: {shown}. When the goal changes that row, "
-    "return nothing for this line"
+    "When the check means that this row stays as it is, expect the text the page has there now, as it is quoted above. When the goal "
+    "changes that row, return nothing for this line"
 )
 USE_THE_FIELD = (
     "When the goal means this field too, add a check that changes it and expects what the page then shows. When it does not, return "
@@ -89,6 +88,8 @@ class Note:
     rewrite: bool = False
     # It says another value than the page: it may come back with the page's.
     value: bool = False
+    # The flag quotes the page, and the page is data to a model. True of a ``value`` too.
+    of_the_page: bool = False
 
 
 def _others(drafts: Sequence[Drafted]) -> list[Locator]:
@@ -107,12 +108,12 @@ def notes(goal: str, drafts: Sequence[Drafted], seen: str | None = None) -> list
             held = HELD_BEFORE in flag or HELD_ELSEWHERE in flag
             text = (expectation.target.text if expectation.target is not None else "") or "Saved"
             found.append(Note(check_id, flag, SAY_WHERE.format(form=scoped_count(text)) if held else SAY_WHAT_THE_APP_DID))
-        for _expectation, other, flag in _to_correct(check, description, seen, goal):
-            found.append(Note(check_id, flag, SAY_WHAT_THE_PAGE_SAYS.format(shown=json.dumps(other.shown, ensure_ascii=False)), value=True))
+        for _expectation, _other, flag in _to_correct(check, description, seen, goal):
+            found.append(Note(check_id, flag, SAY_WHAT_THE_PAGE_SAYS, value=True))
         found += [Note(check_id, flag, HIDDEN_ASK, rewrite=True) for flag in hidden_item_flags(check, goal)]
         found += [Note(check_id, flag, ORDER_ASK, rewrite=True) for _e, flag in order_flags(check, goal)]
     unused = find_unused([check for _id, _d, check in drafts], seen)
-    found += [Note("", unused_lines([field])[0], USE_THE_FIELD) for field in unused]
+    found += [Note("", unused_lines([field])[0], USE_THE_FIELD, of_the_page=True) for field in unused]
     gaps = coverage_gaps(goal, [(check_id, check) for check_id, _d, check in drafts], seen)
     return found + [Note(gap.check_id, gap.flag, gap.ask, rewrite=bool(gap.check_id)) for gap in gaps]
 
@@ -124,11 +125,20 @@ def _cannot_pass(goal: str, drafts: Sequence[Drafted]) -> int:
     return len(pairs) + sum(alone)
 
 
-def _is_clean(goal: str, drafts: Sequence[Drafted], check_id: str, seen: str | None, closes: Counter[str]) -> bool:
-    """Whether a new check has no flag. One for a field no check uses may name what the goal's own form will call it."""
+def _is_clean(goal: str, drafts: Sequence[Drafted], check_id: str, seen: str | None, fields: Sequence[UnusedField]) -> bool:
+    """Whether a new check has no flag. One for ``fields``, which no check used, may call such a field what the goal's own form will."""
     others = _others(drafts)
-    flags = [flag for name, said, check in drafts if name == check_id for flag in check_flags(check, said, seen=seen, goal=goal, others=others)]
-    return all(STEP_MAY_NOT_BE_THERE in flag and any(gap.startswith(_UNUSED) for gap in closes) for flag in flags)
+    for _name, said, check in (draft for draft in drafts if draft[0] == check_id):
+        its = [f'"{step.describe()}": ' for step in check.steps if any(is_the_field(step, field) for field in fields)]
+        for flag in check_flags(check, said, seen=seen, goal=goal, others=others):
+            if STEP_MAY_NOT_BE_THERE not in flag or not any(flag.startswith(step) for step in its):
+                return False
+    return True
+
+
+def _proven(closes: Counter[str], check: Check, unused: dict[str, UnusedField]) -> Counter[str]:
+    """``closes`` without the fields that ``check`` only names: it has to change one and to see what it typed again."""
+    return Counter({gap: n for gap, n in closes.items() if gap not in unused or tries(check, unused[gap])})
 
 
 def _read(check: Check) -> int:
@@ -142,8 +152,12 @@ def _flags(goal: str, drafts: Sequence[Drafted], check_id: str, seen: str | None
 
 
 def _gaps(goal: str, drafts: Sequence[Drafted], seen: str | None) -> Counter[str]:
-    unused = find_unused([check for _id, _d, check in drafts], seen)
-    return open_gaps(goal, [(check_id, check) for check_id, _d, check in drafts], seen) + Counter(f"{_UNUSED}{u.form}: {u.field}" for u in unused)
+    return open_gaps(goal, [(check_id, check) for check_id, _d, check in drafts], seen) + Counter(_unused(drafts, seen).keys())
+
+
+def _unused(drafts: Sequence[Drafted], seen: str | None) -> dict[str, UnusedField]:
+    """The fields no check of ``drafts`` uses, by how each is counted among the gaps."""
+    return {f"{_UNUSED}{u.form}: {u.field}": u for u in find_unused([check for _id, _d, check in drafts], seen)}
 
 
 def _to_correct(check: Check, description: str, seen: str | None, goal: str) -> list[tuple[Expectation, OtherValue, str]]:
@@ -205,14 +219,19 @@ def settle(goal: str, drafts: Sequence[Drafted], answered: Sequence[Drafted], se
                 if check_id in known or any(name == check_id for name, _d, _c in kept):
                     continue
                 candidate = [*kept, (check_id, description, check)]
-                closes = (_gaps(goal, kept, seen) - _gaps(goal, candidate, seen)) & wanted
-                if closes and _cannot_pass(goal, candidate) <= _cannot_pass(goal, kept) and _is_clean(goal, candidate, check_id, seen, closes):
+                unused = _unused(kept, seen)
+                closes = _proven((_gaps(goal, kept, seen) - _gaps(goal, candidate, seen)) & wanted, check, unused)
+                fields = [unused[gap] for gap in closes if gap in unused]
+                if closes and _cannot_pass(goal, candidate) <= _cannot_pass(goal, kept) and _is_clean(goal, candidate, check_id, seen, fields):
                     kept, wanted = candidate, wanted - closes
     return kept
 
 
-def ask_text(asked: Sequence[Note], drafts: Sequence[Drafted]) -> str:
-    """The round as both drafters send it: the checks something is said of, as they were written, and what is missing."""
+def ask_text(asked: Sequence[Note], drafts: Sequence[Drafted], as_data: Callable[[str], str]) -> str:
+    """The round as both drafters send it: the checks something is said of, as they were written, and what is missing.
+
+    ``as_data`` marks what a page says as data (``crew/untrusted.py``): the name of a field can read like an order.
+    """
     checks = {check_id: check for check_id, _d, check in drafts}
     parts: list[str] = []
     of_checks = [note for note in asked if note.check_id and not note.rewrite and not note.value]
@@ -225,7 +244,7 @@ def ask_text(asked: Sequence[Note], drafts: Sequence[Drafted]) -> str:
     if values:
         parts += ["Values the page does not have. Return each of these checks whole, with the same id, the same steps, and every other expectation as it is:", ""]
         for note in values:
-            parts += [f"- {note.check_id}: {note.flag}", f"  {note.ask}.", f"  you wrote: {checks[note.check_id].model_dump_json(exclude_none=True)}"[:1500]]
+            parts += [f"- {note.check_id}:", as_data(note.flag), f"  {note.ask}.", f"  you wrote: {checks[note.check_id].model_dump_json(exclude_none=True)}"[:1500]]
         parts.append("")
     rewrites = [note for note in asked if note.rewrite]
     if rewrites:
@@ -237,7 +256,7 @@ def ask_text(asked: Sequence[Note], drafts: Sequence[Drafted]) -> str:
     if missing:
         parts += ["What no check does. For each line add one new check with a new id, and leave the checks you already wrote as they are:", ""]
         for note in missing:
-            parts += [f"- {note.flag}", f"  {note.ask}"]
+            parts += [*(["- what the page has:", as_data(note.flag)] if note.of_the_page else [f"- {note.flag}"]), f"  {note.ask}"]
         parts.append("")
     parts.append(
         "A program compares what you return with the draft. It keeps a changed check only when its steps are the same and "

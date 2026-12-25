@@ -23,10 +23,12 @@ from contexer.contract.unused import UnusedField, find_unused, still_unused, unu
 from contexer.controller import RunSettings
 from contexer.crew.intent import run_intent
 from contexer.github.handoff import pull_request_body
+from contexer.github.issues import draft_comment
 from contexer.graph import GraphController
-from contexer.pagefacts import PageFields, fact_lines
+from contexer.pagefacts import PageFields, fact_lines, fields_in
 from contexer.verification.checks import Check
 from contexer.verification.readfacts import read_facts
+from contexer.workflow.criteria import page_data
 from tests import loan_page
 from tests.fakes import AgentScript, submit
 from tests.loan_page import GOAL, OPEN, SAVE, check, fill, shows
@@ -93,6 +95,51 @@ def test_a_check_added_later_takes_the_line_away() -> None:
     assert still_unused(left, _of(EDITS)) == left and still_unused(left, _of(EDITS, DATED)) == []
 
 
+def test_a_field_is_used_by_the_name_that_is_closest_to_it() -> None:
+    """Found in review: a check that types an e-mail address hid that no check types the address."""
+    form = PageFields(heading="Contact", names=["Email address", "Address", "Name", "Name on card"])
+    typed = [check("c", "c", [OPEN, fill("Email address", "a@b.example"), fill("Name on card", "Q One"), fill("Name", "q"), SAVE], [shows("ok")])]
+    assert _lines(typed, form) == ['The form "Contact" on the page also has "Address". No check uses it.']
+    [left] = find_unused(_of(*typed), "\n".join(fact_lines([], [form], GOAL)))
+    assert left.beside == ["Email address"] and still_unused([left], _of(*typed)) == [left]  # it still knows of the other after the draft
+    assert still_unused([left], _of(check("a", "a", [OPEN, fill("Address", "Elm 1"), SAVE], [shows("Elm 1")]))) == []
+
+
+def test_a_field_is_used_by_its_placeholder_or_its_test_id() -> None:
+    also = {"First payment": ["YYYY-MM-DD", "due-input"]}
+    form = PageFields(heading="Quick add loan", names=[*FORM.names[:4], "First payment"], also=also)
+    line = 'The form "Quick add loan" on the page also has "First payment". No check uses it.'
+    assert _lines([EDITS], form) == [line]
+    for target in ({"placeholder": "YYYY-MM-DD"}, {"test_id": "due-input"}, {"role": "textbox", "name": "First payment"}):
+        dated = check("d", "d", [OPEN, {"action": "fill", "target": target, "value": "2027-03-01"}, SAVE], [shows("ok")])
+        assert _lines([EDITS, dated], form) == [], target
+
+
+@pytest.mark.parametrize("target", [{"css": "form input:nth-child(5)"}, {"test_id": "field-9"}])
+def test_nothing_is_said_when_a_step_types_into_a_field_nobody_can_name(target: dict[str, str]) -> None:
+    unknown = check("d", "d", [OPEN, {"action": "fill", "target": target, "value": "9"}, SAVE], [shows("ok")])
+    assert _lines([EDITS, unknown]) == []
+
+
+def test_that_a_field_is_there_is_no_use_of_it() -> None:
+    seen = check("d", "The form has a date", [OPEN], [{"kind": "visible", "target": {"label": "Payment date"}}, shows("Payment date")])
+    assert _lines([EDITS, seen]) == [LINE]
+
+
+@pytest.mark.anyio
+async def test_what_a_field_is_called_besides_its_label_is_read_and_a_box_to_tick_is_not() -> None:
+    html = (
+        "<h2>Loan</h2><form><label>Name <input placeholder='e.g. Car'></label><label>Amount <input data-testid=amt></label>"
+        "<label><input type=checkbox> Keep me posted</label><label><input type=radio name=r> Fixed</label></form>"
+    )
+    async with chromium() as browser:
+        page = await browser.new_page()
+        await page.set_content(html)
+        _rows, fields = await read_facts(page)
+    assert fields == [PageFields(heading="Loan", names=["Name", "Amount"], also={"Name": ["e.g. Car"], "Amount": ["amt"]})]
+    assert fields_in("\n".join(fact_lines([], fields, GOAL))) == fields
+
+
 @pytest.mark.anyio
 async def test_a_sign_in_and_a_search_are_no_forms_to_ask_about() -> None:
     html = (
@@ -117,10 +164,25 @@ def _drafts(*made: dict[str, Any]) -> list[tuple[str, str, Check]]:
 def test_the_model_is_asked_once_and_a_check_that_uses_the_field_is_taken() -> None:
     asked = notes(GOAL, _drafts(EDITS), SEEN)
     mine = [note for note in asked if "date field without a name" in note.flag]
-    assert len(mine) == 1 and not mine[0].check_id and "return nothing" in ask_text(asked, _drafts(EDITS))
+    assert len(mine) == 1 and not mine[0].check_id and "return nothing" in ask_text(asked, _drafts(EDITS), page_data)
     assert {name for name, _d, _c in settle(GOAL, _drafts(EDITS), _drafts(DATED), SEEN)} == {"edit", "date"}
     other = check("more", "Another edit", [OPEN, fill("Loan amount", "9000"), SAVE], [shows("Balance $9,000")])
     assert {name for name, _d, _c in settle(GOAL, _drafts(EDITS), _drafts(other), SEEN)} == {"edit"}
+
+
+def test_a_check_that_only_names_the_field_is_not_taken() -> None:
+    """Found in review: a model silences the note with a check that proves nothing about the field."""
+    date = fill("Payment date", "2027-03-01")
+    unseen = check("a", "A date", [OPEN, date, SAVE], [shows("Loan name")])
+    there = check("b", "A date", [OPEN], [{"kind": "visible", "target": {"label": "Payment date"}}])
+    elsewhere = check("c", "A date", [OPEN, date, fill("Colour of the lender", "red"), SAVE], [shows("First payment 2027-03-01")])
+    echo = check("f", "A date", [OPEN, date, SAVE], [{"kind": "value", "target": {"label": "Payment date"}, "equals": "2027-03-01"}])
+    for bad in (unseen, there, elsewhere, echo):
+        assert {name for name, _d, _c in settle(GOAL, _drafts(EDITS), _drafts(bad), SEEN)} == {"edit"}, bad["id"]
+    read = check("d", "A date", [OPEN, date, SAVE, {"action": "goto", "value": "/"}, OPEN], [{"kind": "value", "target": {"label": "Payment date"}, "equals": "2027-03-01"}])
+    long = check("e", "A date", [OPEN, date, SAVE], [shows("First payment March 1, 2027")])
+    for good in (read, long):
+        assert {name for name, _d, _c in settle(GOAL, _drafts(EDITS), _drafts(good), SEEN)} == {"edit", good["id"]}, good["id"]
 
 
 # -- what a person reads -----------------------------------------------------------------------------
@@ -144,6 +206,15 @@ def test_the_contract_keeps_it_and_says_it_at_the_approval(tmp_path: Path) -> No
     again = store.approve("loans", by="test")
     assert again.status == "approved" and again.unused_lines() == [LINE]
     assert LINE in _printed(again) and "No check uses" not in _printed(plain)
+
+
+def test_the_comment_on_an_issue_shows_the_pages_words_and_does_nothing_with_them() -> None:
+    field = "Due @octocat #12 [x](https://evil.example) <img src=x>"
+    body = draft_comment(_contract(unused_fields=[{"form": "Quick add", "field": field}]), None)
+    said = next(line for line in body.splitlines() if line.startswith("ℹ️"))
+    assert "Due" in said
+    for live in ("@octocat", "#12", "](http", "://", "<img"):
+        assert live not in said, live
 
 
 @pytest.mark.anyio

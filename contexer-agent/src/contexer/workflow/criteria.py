@@ -149,6 +149,11 @@ Illustrative criterion (its names are made up; take real names from the current 
 """
 
 
+def page_data(text: str) -> str:
+    """What a page says, for a prompt: marked as data."""
+    return untrusted("page", text)
+
+
 class GoalAnalyzer:
     """Uses LLM to analyze user goals and generate acceptance criteria with executable checks."""
 

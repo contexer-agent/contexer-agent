@@ -37,10 +37,10 @@ from contexer.contract import Contract
 from contexer.contract.drafted import as_drafted
 from contexer.contract.sendback import Drafted, ask_text, notes, settle
 from contexer.gate.models import RunResult
-from contexer.pagefacts import rows_in
-from contexer.verification.checks import Check, CheckResult, Locator
+from contexer.pagefacts import PageRow, rows_in
+from contexer.verification.checks import Check, CheckResult, Locator, whole_words
 from contexer.verification.models import AcceptanceCriterion
-from contexer.workflow.criteria import GoalAnalyzer
+from contexer.workflow.criteria import GoalAnalyzer, page_data
 
 # How many times a draft goes back to the model after its replay. One pass is made below, and the line a
 # person reads says "once": a second would be another replay of unapproved steps and another model call.
@@ -106,22 +106,26 @@ def _folded(text: str) -> str:
     return " ".join(text.lower().split())
 
 
-def _goal_names(target: Locator, goal: str, rows: Sequence[str] = ()) -> bool:
+def _goal_names(target: Locator, goal: str, rows: Sequence[PageRow] = ()) -> bool:
     """Whether the goal itself says the name ``target`` is found by: then it is what the goal adds.
 
-    So is a control the goal puts on every item, with the name of one of ``rows`` in it: "Edit Car loan" for an "Edit" (#404).
+    So is a control the goal puts on every item, with the name of one of ``rows`` in it: "Edit Car loan" for an "Edit"
+    (#404). Not where that row has an "Edit" now: the check has it by another name, and the page's is the right one.
     """
     name = _folded(target.name or target.text or target.label or target.placeholder or target.test_id or "")
     if len(name) >= 2 and name in _folded(goal):
         return True
     quoted = {_folded(said) for said in _QUOTED.findall(goal)}
-    return any(_folded(name.replace(row, " ")).strip(" :-–—,") in quoted for row in map(_folded, rows) if row and row in name)
+    for row in rows:
+        said = _folded(whole_words(row.name).sub(" ", name)).strip(" :-–—,")
+        if said in quoted and said != name and not any(whole_words(said).search(control) for control in row.controls):
+            return True
+    return False
 
 
 def missed_steps(contract: Contract, preview: RunResult | None, seen: str = "") -> list[MissedStep]:
     """The steps of ``contract`` that go back to the model: not found on the page (``seen``), and not named by the goal."""
-    rows = list(dict.fromkeys(row.name for row in rows_in(seen)))
-    return [step for step, target in _not_found(contract, preview) if not _goal_names(target, contract.goal, rows)]
+    return [step for step, target in _not_found(contract, preview) if not _goal_names(target, contract.goal, rows_in(seen))]
 
 
 def _key(target: Locator | None) -> str:
@@ -232,7 +236,7 @@ async def _flags_once(
         return Tried(contract, preview)
     said = f"Redrafted once: {_flag_count(len(asked))} said what the checks cannot see."
     try:
-        answered = await analyzer.answer_flags(contract.goal, ask_text(asked, drafts), ui_snapshot, secrets, origin)
+        answered = await analyzer.answer_flags(contract.goal, ask_text(asked, drafts, page_data), ui_snapshot, secrets, origin)
     except Exception:  # noqa: BLE001 - no answer is no correction; the first draft stands
         answered = []
     settled = settle(contract.goal, drafts, answered, seen)
