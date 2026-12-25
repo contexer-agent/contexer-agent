@@ -1171,7 +1171,8 @@ def _own_commits(root: Path, start: str, commit: str) -> _OwnCommits | None:
         found.entries += changed
         found.holding |= {path: one for mode, _blob, path in changed if mode != _DELETED}  # the newest commit comes first
     if found.count:
-        log = _git_raw(root, "log", "-p", "-m", "--root", "--format=", *_SCANNED, f"{start}..{commit}", "--")
+        # `-m` shows a merge the way `log.diffMerges` says, which can be not at all.
+        log = _git_raw(root, "-c", "log.diffMerges=separate", "log", "-p", "-m", "--root", "--format=", *_SCANNED, f"{start}..{commit}", "--")
         if log is None or log.returncode != 0:
             return None
         found.diff = _scanned(log.stdout)

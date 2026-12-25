@@ -352,6 +352,23 @@ def test_nor_is_one_hidden_in_a_patch(repos: Repos, how: str) -> None:  # noqa: 
     assert repos.heads() == ["main"]
 
 
+def test_what_a_merge_adds_is_scanned_whatever_git_is_set_to_show_of_one(checkout: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "gitconfig").write_text("[log]\n\tdiffMerges = off\n", encoding="utf-8")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
+    plan = plan_handoff(checkout)
+    git(checkout, "switch", "--quiet", "-c", "side")
+    _write(checkout, {"list.js": "let list = [];\n"})
+    _commit(checkout, "list")
+    git(checkout, "switch", "--quiet", "main")
+    git(checkout, "merge", "--quiet", "--no-ff", "--no-commit", "side")
+    _write(checkout, {"conf.js": KEY_LINE})
+    _commit(checkout, "merge")
+    git(checkout, "rm", "--quiet", "conf.js")
+    git(checkout, "commit", "--quiet", "-m", "chore")
+    handoff, fake = _hand_over(checkout, plan)
+    assert _stays_here(checkout, handoff, fake) and "looks like a secret (conf.js" in handoff.note
+
+
 def test_a_real_binary_file_goes_through(checkout: Path) -> None:
     plan = plan_handoff(checkout)
     handoff, fake = _hand_over(checkout, plan, {**CHANGE, "logo.png": b"\x89PNG\r\n\x1a\n\0\0\0" + bytes(range(256)) * 64})
