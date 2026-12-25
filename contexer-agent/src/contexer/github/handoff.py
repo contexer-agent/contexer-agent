@@ -5,7 +5,8 @@ verdict, the regression replay, the attempts and what they cost. A run whose
 checks all passed opens a pull request ready for review; any other run with
 changes opens a draft that says what still fails. A run that passed but whose
 review found a high-severity security note is a draft too: the checks did
-pass, and a person looks before it is merged.
+pass, and a person looks before it is merged. So is one beside an earlier check
+that a run before it left to a person (#370).
 
 For a run on the graph engine the description also carries what was
 understood (the intent), each attempt with what was decided after it, and the
@@ -29,7 +30,7 @@ import os
 import re
 import subprocess
 import tempfile
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import wraps
 from pathlib import Path
@@ -39,9 +40,17 @@ from contexer.checkpoint.shadow import TOOL_LEFTOVERS, left_out
 from contexer.config.project import ProjectConfigError, load_project_config
 from contexer.contract import Contract
 from contexer.contract.models import UNCHECKED_HEADING, unchecked_line, unobservable_line
-from contexer.contract.store import AUTOMATIC_APPROVAL_UNSEEN, CONTEXER_DIR, CONTRACTS_DIR, approved_automatically
+from contexer.contract.reading import DISPUTED, PASSED_FOR, Narrowed, first_of, read_words, smaller_choices
+from contexer.contract.store import (
+    AUTOMATIC_APPROVAL_UNSEEN,
+    CONTEXER_DIR,
+    CONTRACTS_DIR,
+    approved_automatically,
+    open_readings,
+    settled_readings,
+)
 from contexer.crew.review_check import refuted_note
-from contexer.crew.reviewer import DISPUTED, found_by, holds_pull_request, prescan
+from contexer.crew.reviewer import found_by, holds_pull_request, prescan
 from contexer.crew.triage import MOVE_LABELS
 from contexer.evidence.rundir import write_whole
 from contexer.evidence.screenshots import CheckScreenshot, check_screenshots
@@ -49,12 +58,14 @@ from contexer.github.api import GitHubClient, GitHubError, github_token, repo_of
 from contexer.github.left_behind import checks_need_note, config_files, left_behind, left_behind_note
 from contexer.github.left_behind import listed as _listed
 from contexer.github.runs_in_ci import CiFile, runs_in_ci
+from contexer.oneline import drawn, shorten
 from contexer.procutil import REPOSITORY_TOKENS, run_to_the_end
+from contexer.secretfiles import is_secret_file
 from contexer.verification.checks import masked_first, masking
 
 if TYPE_CHECKING:
     from contexer.controller.models import RunOutcome
-    from contexer.gate.models import RunResult
+    from contexer.gate.models import GateDecision, RunResult
     from contexer.intent.store import IntentSpec
 
 PROJECT_URL = "https://github.com/contexer-agent/contexer-agent"
@@ -418,6 +429,7 @@ def hand_off(
     _git_or_fail(plan.root, *quiet, "switch", "--quiet", "-c", branch)
     try:
         _git_or_fail(plan.root, *quiet, "add", "--all", "--", *paths)
+        unstaged = _unstage_secret_files(plan)
     except HandoffError as exc:
         raise HandoffError(f"{exc}\n{_back_to_base(plan, branch, quiet)}") from exc
     # What is scanned is the whole index against the commit the run started from, all of it: the commit below takes
@@ -438,6 +450,16 @@ def hand_off(
     in_history = [(mode, path) for mode, _blob, path in own.entries] if own is not None else []
     now_staged = [(mode, path) for mode, _blob, path in entries or []]
     refused = list(dict.fromkeys(patch_problems(now_staged + in_history, contract_file)))
+    # What a commit has is not said to be left out, a deletion the agent committed among it.
+    committed = {_in_project(path, prefix): mode for mode, path in in_history + now_staged}
+    outside = [path for path in outcome.outside_changes if path not in committed]
+    withheld = sorted({path for path in [*(_in_project(p, prefix) for p in unstaged), *outside] if is_secret_file(path)} - committed.keys())
+    if withheld:
+        one = len(withheld) == 1
+        note += (
+            f"Not committed: {_listed(withheld)} (left out because {'its name says it holds' if one else 'their names say they hold'} secrets; if "
+            f"{'it belongs' if one else 'they belong'} in the repository, commit {'it' if one else 'them'} yourself). "
+        )
     ci_files = runs_in_ci([(path, mode == _DELETED) for mode, path in now_staged], _reader(plan.root, base=plan.start))
     note += _ci_note(ci_files)
     behind = _left_behind(plan, staged or "", [path for mode, path in now_staged if mode != _DELETED])
@@ -456,13 +478,21 @@ def hand_off(
         names, was, it = _own_work_names(mine)
         note += f"{names} {was} in the project before the run and not in git; all of {it} is in the commit, as you answered. "
     automatic = contract.approval is not None and approved_automatically(contract.approval.by)
-    flaky = flaky_checks(outcome)
-    held = holds_pull_request(outcome.review) or automatic or bool(flaky) or bool(outcome.outside_changes)
+    flaky, left_open = flaky_checks(outcome), left_open_checks(outcome)
+    deleted = [_in_project(path, prefix) for mode, path in now_staged if mode == _DELETED and is_secret_file(path)]
+    readings = _readings_left_open(outcome, contract)
+    held = (
+        holds_pull_request(outcome.review)
+        or automatic
+        or bool(flaky or left_open or readings or outcome.outside_changes or deleted)
+    )
     succeeded = outcome.terminal == "succeeded" and not held
     # Why a draft, said as done only once a pull request was opened (#300); until then it is what is left to do.
     why_draft: list[str] = []
-    if outcome.outside_changes:  # #227: the checks may rest on files this commit leaves out
-        why_draft.append(f"{', '.join(outcome.outside_changes[:6])} changed during the run and this commit leaves them out. ")
+    if outside:  # #227: the checks may rest on files this commit leaves out
+        why_draft.append(f"{', '.join(outside[:6])} changed during the run and this commit leaves them out. ")
+    if deleted:
+        why_draft.append(f"the branch deletes {_listed(deleted)}, which holds secrets by its name. ")
     if held and outcome.terminal == "succeeded":
         if holds_pull_request(outcome.review):
             why_draft.append("the review has a high-severity note. ")
@@ -473,6 +503,10 @@ def hand_off(
                 f"{', '.join(flaky)} failed on the first replay and passed on the second (flaky). "
                 "An intermittent bug looks the same. "
             )
+        if left_open:  # #370
+            why_draft.append(f"{_left_open_words(left_open)} ")
+        if readings:  # #371
+            why_draft.append(_NOBODY_SAID_WHICH)
     opened_note = note + "".join(f"Opened as a draft: {why}" for why in why_draft)
     note += "".join(f"Open it as a draft: {why}" for why in why_draft)
     try:
@@ -508,6 +542,17 @@ def hand_off(
             note + f"Not pushed: {'; '.join(refused[:3])}{more}. A pushed workflow runs with the repository's secrets, "
             "and the contracts are what later pull requests are held to. The work is committed on the local branch "
             f"{branch}; read it, then push it yourself.",
+        )  # fmt: skip
+    # By its path, from git's own list: the scan below reads lines, and a binary, a UTF-16 or an empty file has none.
+    secret = _secret_paths(now_staged + in_history)
+    if secret:
+        one = len(secret) == 1
+        return Handoff(
+            branch, commit, False, None, False, True,
+            note + f"Not pushed: a commit on the branch holds {_listed([_in_project(p, prefix) for p in secret])}, and "
+            f"{'its name says it holds' if one else 'their names say they hold'} secrets. The coding agent committed {'it' if one else 'them'} itself. The work is on "
+            f"the local branch {branch}. If {'it belongs' if one else 'they belong'} in the repository, push the branch yourself. If not, take "
+            f"{'it' if one else 'them'} out of every commit that has {'it' if one else 'them'} (a later commit that deletes a file still sends it), then push.",
         )  # fmt: skip
     leaked = [n for n in prescan(staged) if n.category == "security" and n.severity == "high"]
     if leaked:
@@ -644,6 +689,20 @@ def _ignored(root: Path, paths: list[str]) -> list[str]:
     return [path for path in paths if path in found]
 
 
+def _unstage_secret_files(plan: HandoffPlan) -> list[str]:
+    """Take the files that hold secrets (``secretfiles.py``) out of what is staged, and return them.
+
+    The run's snapshots hold none, so ``changed_files`` names none. The agent has a shell, and `git add -A` in it
+    stages them for the commit that takes the whole index. The files stay as they are on disk, and a file
+    that is in git keeps the content it has there. One in a commit of the agent's own is for the scan before the push.
+    """
+    secret = [path for _mode, _blob, path in _staged_entries(plan.root, "HEAD") or [] if is_secret_file(path)]
+    if secret:
+        data = "\0".join(f":(top,literal){path}" for path in secret).encode("utf-8", errors="surrogateescape")
+        _raw_or_fail(plan.root, "reset", "--quiet", "HEAD", "--pathspec-from-file=-", "--pathspec-file-nul", data=data)
+    return secret
+
+
 def _back_to_base(plan: HandoffPlan, branch: str, quiet: tuple[str, ...]) -> str:
     """Undo the start of a hand-over that stopped before its commit. A sentence that says where the checkout is.
 
@@ -721,7 +780,7 @@ def make_patch(plan: HandoffPlan, outcome: RunOutcome, contract: Contract) -> by
     prefix = plan.project.relative_to(plan.root)
     paths = [(prefix / p).as_posix() for p in outcome.changed_files]
     ignored = _ignored(plan.root, paths)
-    paths = [p for p in paths if p not in ignored]
+    paths = [p for p in paths if p not in ignored and not is_secret_file(p)]
     if not paths:  # the repository ignores everything the run changed
         return None
     mine = own_work(plan, outcome)
@@ -739,6 +798,13 @@ def make_patch(plan: HandoffPlan, outcome: RunOutcome, contract: Contract) -> by
         index = Path(scratch) / "index"
         _raw_or_fail(plan.root, "read-tree", "HEAD", index=index)
         _raw_or_fail(plan.root, "add", "--all", "--", *paths, index=index)
+        # HEAD holds what the agent committed itself. A secret file there is as it was before the run in the patch,
+        # which a workflow uploads: left out by its path, like one that was not committed.
+        staged = _raw_entries(_raw_or_fail(plan.root, "diff-index", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", plan.start, "--", index=index))
+        secret = _secret_paths([(mode, path) for mode, _blob, path in staged])
+        if secret:
+            data = "\0".join(f":(top,literal){path}" for path in secret).encode("utf-8", errors="surrogateescape")
+            _raw_or_fail(plan.root, "reset", "--quiet", plan.start, "--pathspec-from-file=-", "--pathspec-file-nul", data=data, index=index)
         # Against the commit the run started from, which is what the other job checks out: a patch against HEAD
         # would not apply there once the agent has committed something itself. That job reads all of it.
         patch = _raw_or_fail(
@@ -746,6 +812,11 @@ def make_patch(plan: HandoffPlan, outcome: RunOutcome, contract: Contract) -> by
             "--no-color", plan.start, "--", index=index,
         )  # fmt: skip
     return patch or None
+
+
+def _secret_paths(entries: list[tuple[str, str]]) -> list[str]:
+    """The files among ``entries``, (new mode, path), that are added or changed and hold secrets by their name."""
+    return list(dict.fromkeys(path for mode, path in entries if mode != _DELETED and is_secret_file(path)))
 
 
 def patch_problems(entries: list[tuple[str, str]], contract_file: str) -> list[str]:
@@ -811,7 +882,9 @@ def publish_patch(
         entries = _raw_entries(raw)
         if not entries:
             raise HandoffError("the change is empty once applied; nothing was pushed")
-        problems = patch_problems([(mode, path) for mode, _blob, path in entries], contract_file)
+        paths = [(mode, path) for mode, _blob, path in entries]
+        problems = patch_problems(paths, contract_file)
+        problems += [f"{_code(path)[:200]} holds secrets by its name" for path in _secret_paths(paths)]
         for _mode, blob, path in entries:
             if path == contract_file and not problems:
                 held = _approved_contract(plan.root, blob)
@@ -844,7 +917,15 @@ def publish_patch(
     message = _commit_message(outcome, shown)
     commit = _raw_or_fail(plan.root, *who, "commit-tree", "--no-gpg-sign", "-p", "HEAD", "-m", message, tree).decode().strip()
     automatic = shown.approval is not None and approved_automatically(shown.approval.by)
-    drafted = holds_pull_request(outcome.review) or automatic or bool(flaky_checks(outcome)) or bool(outcome.outside_changes)
+    readings = _readings_left_open(outcome, shown)
+    drafted = (
+        holds_pull_request(outcome.review)
+        or automatic
+        or bool(flaky_checks(outcome))
+        or bool(left_open_checks(outcome))
+        or bool(readings)
+        or bool(outcome.outside_changes)
+    )
     succeeded = outcome.terminal == "succeeded" and not drafted
     branch = _free_branch(plan, f"contexer/{contract.id}")
     # Pushed by its id: no local branch, no checkout, and no hook of the repository.
@@ -872,7 +953,8 @@ def publish_patch(
     finally:
         client.close()
     url = str(pull.get("html_url") or compare)
-    return Handoff(branch, commit, True, url, True, bool(pull.get("draft", not succeeded)), ci_note)
+    why_draft = f"Opened as a draft: {_NOBODY_SAID_WHICH}" if readings and outcome.terminal == "succeeded" else ""
+    return Handoff(branch, commit, True, url, True, bool(pull.get("draft", not succeeded)), ci_note + why_draft)
 
 
 def _raw_entries(raw: bytes) -> list[tuple[str, str, str]]:
@@ -1011,6 +1093,30 @@ def flaky_checks(outcome: RunOutcome) -> list[str]:
     return found
 
 
+def left_open_checks(outcome: RunOutcome) -> dict[str, str]:
+    """The earlier checks that fail since an earlier run left them to a person -> that run (#370).
+
+    Such a check fails before the first turn of the next run, which counts it as no fault of its own. Without this, running
+    again would turn the draft of the first run into an ordinary pull request, and nobody would have decided. It ends when
+    a later run sees the check pass before its first turn, or the check is removed. The run whose own work makes it pass
+    has none left open, so an ordinary pull request. A check of a contract that never passed whole is not replayed after
+    a turn (#319), so nothing says that of it, and it stays open. Read from the outcome, so from a ``run.json`` as well.
+    """
+    never = (outcome.baseline or {}).get("never_passed")
+    fails = [*outcome.stale, *(label for label in never if isinstance(label, str))] if isinstance(never, list) else outcome.stale
+    return {label: run for label in fails if (run := outcome.not_judged_since.get(label))}
+
+
+def _left_open_words(left_open: Mapping[str, str]) -> str:
+    """Which run left which checks to a person, and that nobody has settled them."""
+    said: list[str] = []
+    for run in dict.fromkeys(left_open.values()):
+        labels = [label for label, since in left_open.items() if since == run]
+        still = "it: it still fails" if len(labels) == 1 else "them: they still fail"
+        said.append(f"run {run} left {', '.join(labels)} to a person, and nobody has settled {still}")
+    return "; ".join(said) + "."
+
+
 # -- the pull request ---------------------------------------------------------------------
 
 
@@ -1025,6 +1131,18 @@ def _intent(project: Path, outcome: RunOutcome) -> IntentSpec | None:
         return store.load(outcome.intent_id) if store.exists(outcome.intent_id) else None
     except Exception:  # the evidence matters more than one section of it
         return None
+
+
+# Why a pull request whose checks passed is a draft when a reading of the goal was left open (#371).
+_NOBODY_SAID_WHICH = "nobody said which reading of the goal is meant. "
+
+
+def _readings_left_open(outcome: RunOutcome, contract: Contract) -> list[Narrowed]:
+    """The readings of the goal nobody was asked about, from the run and from the contract that is pushed.
+
+    Both: in the two-job issue flow the run's word is the other job's, and the contract says who approved it.
+    """
+    return list(dict.fromkeys([*outcome.narrowed, *open_readings(contract)]))
 
 
 def pull_request_body(
@@ -1049,14 +1167,28 @@ def pull_request_body(
             "this. No program checked that, so the run did not fail on it: read the note under Review before merging.",
             "",
         ]
+    readings = _readings_left_open(outcome, contract)
+    if outcome.terminal == "succeeded" and readings:
+        # The checks below are for the smaller of two readings of the goal, and nobody was asked which is meant (#371).
+        # This is a draft for that (``why_draft``), so it says what makes it ready and not "before merging".
+        for reading in readings:
+            lines += [
+                f"⚠️ **{PASSED_FOR}:** {_md(reading.line())} {reading.nobody()} **Opened as a draft:** if {'that' if reading.settled else 'the first'} is meant, "
+                "mark this ready for review; if not, say so in the goal and run it again.",
+                "",
+            ]
+    if outcome.terminal == "succeeded" and outcome.read_first:
+        # What a person has to read, named before what was proven (#355). The notes are under Review.
+        said = "Read before merging" if lines else f"Checks passed · {read_words(outcome.read_first)}"
+        lines += [f"⚠️ **{said}:** {_md(first_of(outcome.read_first))}. See Review below.", ""]
     if outcome.terminal == "succeeded" and decision is not None:
         if decision.stale or decision.not_judged:
             # Never "all": an earlier approved check was failing before the run, or fails and could not be judged.
             lines += [f"✅ **{decision.verified} checks proven in a real browser.**"]
-            if decision.stale:
-                lines += ["", f"⚠️ {_md(decision.stale_line())} See \"Already failing before this change\" below."]
             if decision.not_judged:
                 lines += ["", f"⚠️ {_md(decision.not_judged_line())} See \"Not judged\" below."]
+            if decision.stale:
+                lines += ["", f"⚠️ {_md(decision.stale_line())} See \"Already failing before this change\" below."]
         elif decision.verified != decision.total:
             # Never "all" here either: a check that a model judged counts for nothing, and it is not proven.
             lines += [
@@ -1079,7 +1211,7 @@ def pull_request_body(
         if outcome.outside_changes:  # #227: named in the caveat above
             lines += [
                 "",
-                "⚠️ **Opened as a draft:** files this pull request leaves out changed while the checks were proven "
+                "⚠️ **Opened as a draft:** files that no snapshot holds changed while the checks were proven "
                 "(named above). A person should check that the change passes on a clean checkout before this is merged.",
             ]
         flaky = flaky_checks(outcome)
@@ -1097,7 +1229,23 @@ def pull_request_body(
             "so what was proven cannot be listed here."
         )
     else:
-        lines += [*_refuted_check_lines(outcome), *_not_done_lines(outcome, contract)]
+        lines += [*_refuted_check_lines(outcome), *_to_judge_lines(decision), *_not_done_lines(outcome, contract)]
+        for unknown in outcome.caveats:  # of a run that proved its goal and is left to a person (#370)
+            lines += ["", f"⚠️ {_md(unknown)}"]
+        # That person may merge it. So the reading is said here too, as the report and the last screen say it (#371).
+        lines += [line for reading in readings for line in ("", f"⚠️ **Left open:** {_md(reading.line())} {reading.nobody()}")]
+    for reading in settled_readings(contract):
+        if reading not in readings:  # calm: a person read it beside the checks and approved them
+            covered, not_covered = reading.halves()
+            how = reading.settled_how()
+            lines += ["", f"ℹ️ **Covers:** {_md(covered)} **Not:** {_md(not_covered)} {how[:1].upper()}{how[1:]}."]
+    left_open = left_open_checks(outcome)
+    if left_open and outcome.terminal == "succeeded":
+        lines += [
+            "",
+            f"⚠️ **Opened as a draft:** {_md(_left_open_words(left_open))} The change of that run may be why. "
+            "A person should decide before this is merged: it is settled once a later run finds it passing before its first turn, or it is removed.",
+        ]
     if contract.approval is not None and approved_automatically(contract.approval.by):
         unseen = contract.approval.by == AUTOMATIC_APPROVAL_UNSEEN
         lines += [
@@ -1118,13 +1266,14 @@ def pull_request_body(
         # The same for what was never a check: no "proven" above covers these.
         lines += ["", f"⚠️ **{unobservable_line(len(not_checked))}**", "", *[f"- {_md(line)}" for line in not_checked]]
     lines += ["", "### Goal", "", _quote(contract.goal), ""]
-    if intent is not None and (intent.behaviours or intent.assumptions or intent.corrections):
+    assumed = smaller_choices(intent.assumptions, contract.narrowed) if intent is not None else []  # the readings are said above
+    if intent is not None and (intent.behaviours or assumed or intent.corrections):
         lines += ["### What was understood", ""]
         lines += [f"- {_md(line)}" for line in intent.behaviours]
         if intent.corrections:
             lines += ["", "Corrections from the person:", "", *[f"- {_md(c.text)}" for c in intent.corrections]]
-        if intent.assumptions:
-            lines += ["", "Assumed without asking:", "", *[f"- {_md(line)}" for line in intent.assumptions]]
+        if assumed:
+            lines += ["", "Assumed without asking, in a model's words:", "", *[f"- {_md(line)}" for line in assumed]]
         lines.append("")
 
     for result in final.contracts if final is not None else []:
@@ -1202,6 +1351,19 @@ def _refuted_check_lines(outcome: RunOutcome) -> list[str]:
     ]
 
 
+def _to_judge_lines(decision: GateDecision | None) -> list[str]:
+    """The top of the text for a run that leaves an earlier check to a person, with what it saw on both codes; none otherwise (#370)."""
+    if decision is None or not decision.fails_as_found:
+        return []
+    count = f"{len(decision.fails_as_found)} earlier check{'' if len(decision.fails_as_found) == 1 else 's'}"
+    return [
+        f"⚠️ **Not done yet: a person has to decide about {count}.** See \"Not judged\" below.",
+        "",
+        f"⚠️ {_md(decision.not_judged_line())}",
+        "",
+    ]
+
+
 def _not_done_lines(outcome: RunOutcome, contract: Contract) -> list[str]:
     """The top of the text for a run that did not succeed: one sentence with the count, then what the run said, folded (#310).
 
@@ -1274,19 +1436,37 @@ def _earlier_lines(final: RunResult | None) -> list[str]:
             "result above, nobody was asked to repair them, and they are not proven:",
             "",
         ]
-        lines += [f"- ❔ {_md(described.get(label, label))} (`{_code(label)}`)" for label in final.decision.stale]
+        for label in final.decision.stale:
+            since = final.decision.since(label)  # an earlier run could not judge it (#370)
+            lines.append(f"- ❔ {_md(described.get(label, label))} (`{_code(label)}`)" + (f": {_md(since)}" if since else ""))
         lines.append("")
     if final.decision.not_judged:
-        lines += [
-            "### Not judged",
-            "",
-            "These earlier approved checks fail, and they could not be judged: the earlier checks were not replayed "
-            "before the first turn, so nothing says whether they passed before this change. They did not count toward "
-            "the result above, nobody was asked to repair them, and they are not proven:",
-            "",
-        ]
-        lines += [f"- ❔ {_md(described.get(label, label))} (`{_code(label)}`)" for label in final.decision.not_judged]
-        lines.append("")
+        from contexer.gate.models import AS_FOUND, WHOSE_DATA
+
+        lines += ["### Not judged", ""]
+        known = f" ({_md(final.decision.fails_as_found_why)})" if final.decision.fails_as_found_why else ""
+        for labels, why in (
+            (
+                final.decision.no_baseline,
+                "the earlier checks were not replayed before the first turn, so nothing says whether they passed before this change",
+            ),
+            (
+                final.decision.fails_as_found,
+                f"they passed before this change, and {AS_FOUND.format(verb='fail')}{known}. {WHOSE_DATA[:-1]}",
+            ),
+        ):
+            if not labels:
+                continue
+            lines += [
+                f"These earlier approved checks fail, and they could not be judged: {why}. They did not count toward "
+                "the result above, nobody was asked to repair them, and they are not proven:",
+                "",
+            ]
+            for label in labels:
+                seen = final.decision.fails_as_found.get(label)
+                saw = f": on the change {_md(seen.here)}; on the code as it was found {_md(seen.there)}" if seen is not None else ""
+                lines.append(f"- ❔ {_md(described.get(label, label))} (`{_code(label)}`){saw}")
+            lines.append("")
     return lines
 
 
@@ -1439,7 +1619,7 @@ def _review_lines(outcome: RunOutcome) -> list[str]:
 def _title(outcome: RunOutcome, contract: Contract, limit: int = 100) -> str:
     """The goal's first line, shortened and then made plain: a goal that says "closes #12" closes nothing."""
     title = contract.goal.strip().splitlines()[0].strip() if contract.goal.strip() else contract.id
-    return _plain(_shorten(title, limit))
+    return _plain(shorten(title, limit))
 
 
 def _pull_title(outcome: RunOutcome, contract: Contract, limit: int = 100) -> str:
@@ -1455,14 +1635,6 @@ def _pull_title(outcome: RunOutcome, contract: Contract, limit: int = 100) -> st
     failing = total - passed
     mark = f"[{failing} of {total} check{'' if total == 1 else 's'} failing] " if failing else "[not done] "
     return mark + _title(outcome, contract, limit - len(mark))
-
-
-def _shorten(text: str, limit: int) -> str:
-    """Cut at a word boundary, so a subject never ends mid-word."""
-    if len(text) <= limit:
-        return text
-    cut = text[: limit - 1].rsplit(" ", 1)[0].rstrip(" ,;:-")
-    return f"{cut}…"
 
 
 def _commit_message(outcome: RunOutcome, contract: Contract) -> str:
@@ -1509,7 +1681,7 @@ def _md(text: str, limit: int | None = None) -> str:
 
 def _code(text: str) -> str:
     """Text for a code span: nothing in it ends the span, and a file name is copied as it is."""
-    return " ".join(str(text).replace("`", "").split())
+    return " ".join(drawn(str(text)).replace("`", "").split())
 
 
 # What GitHub acts on in text, each matched just before the character that completes it: a mention or an
@@ -1525,11 +1697,12 @@ def _plain(text: str) -> str:
     """Text from the app, an issue, a model or git, so that GitHub shows it and does nothing with it.
 
     A zero-width space goes where a mention, an issue reference, a URL, a link, an image, a tag or a code
-    fence would otherwise form: nobody is notified and no issue is linked or closed. Nothing is removed, and
-    doing it twice changes nothing. Used alone where the text is not markdown or is shown as it is: a
-    title, a commit message, a note, an error.
+    fence would otherwise form: nobody is notified and no issue is linked or closed. Control characters and
+    direction overrides are taken out first (``oneline.drawn``); nothing else is removed, and doing it twice
+    changes nothing. Used alone where the text is not markdown or is shown as it is: a title, a commit
+    message, a note, an error.
     """
-    return _LIVE.sub(lambda found: found.group(0) + "\u200b", text)
+    return _LIVE.sub(lambda found: found.group(0) + "\u200b", drawn(text))
 
 
 def _inert(text: str) -> str:
@@ -1692,8 +1865,8 @@ def _git_raw(
         return None
 
 
-def _raw_or_fail(cwd: Path, *args: str, index: Path | None = None) -> bytes:
-    out = _git_raw(cwd, *args, index=index)
+def _raw_or_fail(cwd: Path, *args: str, data: bytes | None = None, index: Path | None = None) -> bytes:
+    out = _git_raw(cwd, *args, data=data, index=index)
     verb = next((a for a in args if not a.startswith("-") and "=" not in a), args[0])
     if out is None:
         raise HandoffError(f"git {verb} could not be run")

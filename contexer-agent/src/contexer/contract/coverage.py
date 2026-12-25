@@ -231,7 +231,7 @@ def _named(target: Locator | None) -> list[str]:
     """The texts the page must show for ``target`` to be found: its own, and those of the element it is within."""
     if target is None:
         return []
-    return [text for text in (target.text, target.name, target.label, target.placeholder) if text] + _named(target.within)
+    return [text for text in (target.text, target.name, target.label, target.placeholder, target.under) if text] + _named(target.within)
 
 
 def _needs_its_target(expectation: Expectation) -> bool:

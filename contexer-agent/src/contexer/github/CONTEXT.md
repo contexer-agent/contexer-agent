@@ -8,11 +8,11 @@ Group: Reporting (`docs/decisions/0004-where-code-lives.md`).
 | File | What it holds |
 | --- | --- |
 | `api.py` | `GitHubClient`: REST for issues, pull requests and comments. `github_token()` finds the token |
-| `status.py` | `post_status()` and the Actions job summary for a gate decision. "Needs action" is reported as `failure` |
-| `handoff.py` | `plan_handoff()` and `hand_off()`: a branch, one commit and a pull request that carries the evidence |
+| `status.py` | `post_status()`, job summary, `action_output()` (`status/post.py` posts for the gate action). "Needs action": `failure` |
+| `handoff.py` | `plan_handoff()` and `hand_off()`: a branch, one commit and a pull request with the evidence |
 | `runs_in_ci.py` | `runs_in_ci()`: the changed files CI runs (manifests, lockfiles, package scripts, build files, local actions) |
 | `left_behind.py` | `left_behind()`: untracked files the commit is beside or names, or `contexer.toml` names |
-| `issues.py` | The issue flow's text: commands (`/contexer draft`, `approve`, `answer`), the discussion, an issue's goal |
+| `issues.py` | Issue flow text: commands (`/contexer draft`, `approve`, `answer`), the discussion, an issue's goal |
 
 ## Inputs
 
@@ -32,7 +32,7 @@ Group: Reporting (`docs/decisions/0004-where-code-lives.md`).
   or `_code` in `handoff.py`, and an issue's text is quoted when it reaches a prompt.
 - Only `/contexer approve` from a person with write access, checked through the API, approves a contract.
 - A run whose checks all passed opens a ready pull request; any other with changes opens a draft. A passing run
-  with a high-severity security note, or with `outside_changes` (files no commit holds), is a draft too.
+  with a high-severity note, `outside_changes`, or a check an earlier run left to a person, is a draft too.
 - The commit stages only the files the run changed and the approved contract. Screenshots are pushed only when asked.
 - `own_work` (changed, untracked before the run) is pushed only when a person at a terminal says so. So is a run
   where none of the goal's own checks passed (`nothing_passed`), or by `--draft-anyway`; the issue flow pushes it.

@@ -11,8 +11,9 @@ import json
 import os
 import sys
 import webbrowser
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
+from typing import NamedTuple
 
 import typer
 from rich.console import Console
@@ -32,6 +33,8 @@ from contexer.contract.models import (
     cannot_observe,
     unobservable_parts,
 )
+from contexer.contract.reading import CLOSED_HEADING, READING_HEADING, Narrowed
+from contexer.contract.store import unread_readings
 from contexer.contract.unproven import left_beside, note_approval, note_passed
 from contexer.evidence import RunDir, write_evidence
 from contexer.evidence.report import result_json
@@ -367,7 +370,7 @@ async def run_verification(
         if undefined is not None:  # known from the contracts and contexer.toml: said before the app is started
             raise AppStartError(undefined)
         with open_app(project, url, log_path=run.server_log, on_status=status) as app:
-            term.fields(console, [("App", f"{escape(app.url)} [dim]({app.kind})[/]")])
+            term.fields(console, [("App", f"{escape(app.shown_url)} [dim]({app.kind})[/]")])
             with console.status("[dim]Loading the app...[/dim]"):
                 await session.observe(app, patient=bool(goal))
             not_tested: str | None = None
@@ -415,6 +418,9 @@ async def run_verification(
     result.decision = held_for_base(result.decision, compared)  # before the evidence: it says what the exit code says
     if unrecorded:  # true of the result without deciding it
         result.decision.caveats.append(unrecorded)
+    unread = unread_readings(contracts) if result.decision.outcome == "pass" else ""
+    if unread:  # nor does this: the checks passed, for a reading of the goal no person approved (#371)
+        result.decision.caveats.insert(0, unread)  # first: a list of caveats is cut at its end
     write_evidence(result, run)
     render_result(console, result)
     if access is not None:
@@ -472,7 +478,7 @@ async def preview_draft(session: VerificationSession, app: RunningApp, contract:
     try:
         return await session.verify(app, [contract], require_approval=False)
     except Exception as exc:  # a preview must never cost the user their draft
-        why = f"{type(exc).__name__}: {clean_error(exc, session.verifier.runner.masker())}"  # masked, then cut
+        why = f"{type(exc).__name__}: {clean_error(exc, session.verifier.runner.masker(app.url))}"  # masked, then cut
         return session.result(app, [], GateDecision(outcome="error", reasons=[why]), require_approval=False)
 
 
@@ -506,6 +512,48 @@ async def try_draft(
     )
     analyzer.redraft_line = tried.line
     return tried.contract, tried.preview
+
+
+class DraftedOnTheApp(NamedTuple):
+    """A draft as ``contexer contract draft`` ends with it, before it is saved or shown."""
+
+    contract: Contract
+    # The draft tried on the app as it is. An error with its reason when the app did not start or the trial broke.
+    preview: RunResult | None
+    grounding: Grounding
+    start_error: str = ""  # why the app did not start: the draft was then made without the live UI, and not tried
+
+
+async def draft_on_the_app(
+    project_dir: Path,
+    goal: str,
+    analyzer: GoalAnalyzer,
+    contract_id: str,
+    url: str | None = None,
+    *,
+    on_start_error: Callable[[AppStartError], None] | None = None,
+) -> DraftedOnTheApp:
+    """Draft a goal's checks on the running app and try them there: all of ``contract draft`` but the saving and the printing.
+
+    The draft suite of ``contexer bench`` calls it too, so what it measures is what the command does (#352).
+    ``on_start_error`` is told when the app does not start, before the model is asked. Raises ``SignInFailed``,
+    also before it, where the signed-out site would be read instead (#337).
+    """
+    grounding = Grounding()
+    session = VerificationSession(project_dir, RunDir.create(project_dir))
+    try:
+        with open_app(project_dir, url) as app:
+            await session.observe_to_draft(app)
+            grounding = await read_goal_pages(session, app, goal)  # and the pages the goal names
+            drafted = await session.compile(goal, analyzer, contract_id, app.repo_context, ui_snapshot=grounding.ui_snapshot)
+            contract, preview = await try_draft(session, app, analyzer, drafted, grounding.ui_snapshot)
+            return DraftedOnTheApp(contract, preview, grounding)
+    except AppStartError as exc:
+        if on_start_error is not None:
+            on_start_error(exc)
+        not_started = GateDecision(outcome="error", reasons=["the app did not start"])  # why is in ``start_error``
+        preview = session.result(None, [], not_started, require_approval=False)
+        return DraftedOnTheApp(await session.compile(goal, analyzer, contract_id), preview, grounding, str(exc))
 
 
 def print_draft_preview(console: Console, result: RunResult | None, redrafted: str = "", not_tried: str = "") -> None:
@@ -554,6 +602,8 @@ def print_draft_preview(console: Console, result: RunResult | None, redrafted: s
                 console.print(f"        [dim]{escape(r.check_result.near)}[/]")
             if r.check_result is not None and r.check_result.once_line():  # its second replay was stopped (#295)
                 console.print(f"        [dim]{escape(r.check_result.once_line())}[/]", highlight=False)
+            if r.check_result is not None and r.check_result.other_line():  # its two replays failed differently (#353)
+                console.print(f"        [dim]{escape(r.check_result.other_line())}[/]", highlight=False)
     if blocked:
         console.print(
             f"  {term.mark('open')} {len(blocked)} could not run [dim]· the element is not there yet, "
@@ -566,6 +616,8 @@ def print_draft_preview(console: Console, result: RunResult | None, redrafted: s
                 console.print(f"        [dim]{escape(r.check_result.near)}[/]")
             if r.check_result is not None and r.check_result.once_line():  # its second replay was stopped (#295)
                 console.print(f"        [dim]{escape(r.check_result.once_line())}[/]", highlight=False)
+            if r.check_result is not None and r.check_result.other_line():  # its two replays failed differently (#353)
+                console.print(f"        [dim]{escape(r.check_result.other_line())}[/]", highlight=False)
     if stopped:
         console.print(
             f"  {term.mark('open')} {len(stopped)} could not be checked [dim]· the app stopped the replay; "
@@ -770,6 +822,17 @@ def render_decision(console: Console, result: RunResult) -> None:
     term.fields(console, rows, indent=0)
 
 
+def print_readings(console: Console, readings: Sequence[Narrowed]) -> None:
+    """Under the checks: for which reading of the goal they are. A person who approves them settles it (#371)."""
+    taken = [line for reading in readings if not reading.settled for line in reading.covers()]
+    closed = [reading.closed_line() for reading in readings if reading.settled]
+    for heading, lines in ((READING_HEADING, taken), (CLOSED_HEADING, closed)):
+        if lines:
+            console.print()
+            console.print(f"  [yellow]{heading}[/]")
+            term.bullets(console, [escape(line) for line in lines], indent=4)
+
+
 def print_checklist(console: Console, contract: Contract, *, steps: bool = True, seen: str | None = None) -> None:
     """A contract as a numbered checklist, each check's steps beneath it.
 
@@ -789,6 +852,7 @@ def print_checklist(console: Console, contract: Contract, *, steps: bool = True,
     if steps:  # what the checks leave out together (contract/gaps.py): about none of them alone, so after the last
         for gap in contract_gaps(contract, seen):
             console.print(f"      [yellow]{FLAG_LABEL}{escape(gap)}[/]", highlight=False)
+    print_readings(console, contract.narrowed)
     left_out = contract.unchecked_lines()
     if left_out:  # wherever the checks are read, what they leave out of the goal is read with them
         console.print()
@@ -895,6 +959,9 @@ def contract_approve(
     for line in _load_or_exit(store, contract_id).unchecked_lines():  # approving these checks approves leaving this out
         term.note(console, "warn", f"{UNCHECKED_HEADING} {escape(line)}")
     before = _load_or_exit(store, contract_id)
+    if before.narrowed:  # said before the approval that settles it
+        print_readings(console, before.narrowed)
+        console.print()
     if before.approval is None and before.source != "user" and not approved_in_last_commit(store.project_dir, before.id):
         # The first approval of checks Contexer drafted: nothing was built against them yet (#319).
         note_approval(store.project_dir, before, IntentStore(store.project_dir).digest(before.goal))
@@ -925,26 +992,12 @@ def contract_draft(
 
     analyzer = GoalAnalyzer(llm_provider=compiler_llm(project_dir))
 
-    grounding = Grounding()
-
-    async def _draft() -> tuple[Contract, RunResult | None]:
-        nonlocal grounding
-        run = RunDir.create(project_dir)
-        session = VerificationSession(project_dir, run)
-        try:
-            with open_app(project_dir, url) as app:
-                await session.observe_to_draft(app)
-                grounding = await read_goal_pages(session, app, goal)  # and the pages the goal names
-                drafted = await session.compile(goal, analyzer, cid, app.repo_context, ui_snapshot=grounding.ui_snapshot)
-                return await try_draft(session, app, analyzer, drafted, grounding.ui_snapshot)
-        except AppStartError as exc:
-            term.note(console, "warn", f"{escape(str(exc))} [dim]Drafting without the live UI.[/]")
-            not_started = GateDecision(outcome="error", reasons=["the app did not start"])  # why is in the line above
-            return await session.compile(goal, analyzer, cid), session.result(None, [], not_started, require_approval=False)
+    def no_app(exc: AppStartError) -> None:
+        term.note(console, "warn", f"{escape(str(exc))} [dim]Drafting without the live UI.[/]")
 
     try:
         with console.status("[dim]Compiling the goal into checks, then trying them on the app as it is...[/dim]"):
-            contract, preview = asyncio.run(_draft())
+            contract, preview, grounding, _ = asyncio.run(draft_on_the_app(project_dir, goal, analyzer, cid, url, on_start_error=no_app))
     except SignInFailed as exc:  # before a model is called, as `run` and `verify` stop on it (#337)
         term.error(console, "Nothing was drafted", str(exc), sign_in_remedy(exc.advice, exc.screenshot), 3)
         raise typer.Exit(code=3) from exc

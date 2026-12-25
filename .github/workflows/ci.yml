@@ -20,13 +20,17 @@ permissions:
 # every test that starts no browser on each push, a clean install that follows docs/try-it.md,
 # and the benchmark (which does use a browser) once a week. The Ubuntu jobs keep the names
 # "Tests" and "Seeded-bug benchmark": other systems add a suffix, so nothing that waits for
-# those two names has to change.
+# those two names has to change. "Tests" is the first half of the suite since 2026-12-25, so who
+# waits for the tests waits for "Tests (second half)" too, or for the whole run.
 jobs:
   test:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     # On one process the suite took 29 to 35 minutes on Ubuntu. On one worker per core (-n auto, below)
-    # the job took 12 minutes on Ubuntu (4 cores), 8 on Windows (4) and 9 on macOS (3) on 2026-11-26.
+    # the job took 12 minutes on Ubuntu (4 cores), 8 on Windows (4) and 9 on macOS (3) on 2026-11-26. The
+    # suite has grown since: 40 to 44 minutes on Ubuntu on 2026-12-25, and two runs were cancelled at the
+    # limit with every test passed. So Ubuntu runs it in two halves, on two machines at the same time
+    # (--part, tests/conftest.py; tests/test_ci_halves.py checks that no test is in neither).
     # The limit leaves room for the apt step, which adds about 9 minutes when Chromium will not start.
     timeout-minutes: 45
     strategy:
@@ -36,6 +40,11 @@ jobs:
           - os: ubuntu-latest
             name: Tests
             browser: true
+            part: 1/2
+          - os: ubuntu-latest
+            name: Tests (second half)
+            browser: true
+            part: 2/2
           - os: windows-latest
             name: Tests (Windows, no browser)
             browser: false
@@ -79,8 +88,10 @@ jobs:
           python -c "from playwright.sync_api import sync_playwright as s; p = s().start(); p.chromium.launch().close(); p.stop()" \
             || python -m playwright install-deps chromium
       - name: Lint
+        if: matrix.part != '2/2'
         run: python -m ruff check src tests
       - name: Type check
+        if: matrix.part != '2/2'
         # The interpreter is named so the checker resolves imports from this environment, whatever the
         # editor settings in pyrightconfig.json say. Each system checks the code written for it.
         run: python -m pyright --pythonpath "$(python -c 'import sys; print(sys.executable)')" src
@@ -93,7 +104,8 @@ jobs:
           python -c "import os; print('cores:', os.cpu_count())"
           python -m pytest -q -p no:cacheprovider --durations=15 -n auto \
             --deselect tests/test_opencode_integration.py::test_live_opencode_e2e \
-            ${{ !matrix.browser && '--no-browser -rs' || '' }}
+            ${{ !matrix.browser && '--no-browser -rs' || '' }} \
+            ${{ matrix.part && format('--part {0}', matrix.part) || '' }}
 
   install:
     # docs/try-it.md, steps 1 and 2, as a new user would: nothing from the checkout on the path
@@ -145,7 +157,7 @@ jobs:
     # Every push: Ubuntu. Weekly and when started by hand: all three systems.
     name: ${{ matrix.os == 'ubuntu-latest' && 'Seeded-bug benchmark' || format('Seeded-bug benchmark ({0})', matrix.os) }}
     runs-on: ${{ matrix.os }}
-    # About 18 minutes on Ubuntu, 23 on Windows and macOS.
+    # About 18 minutes on Ubuntu, 23 on Windows and macOS, before the draft suite was added (#352).
     timeout-minutes: 40
     strategy:
       fail-fast: false
@@ -184,9 +196,15 @@ jobs:
             || python -m playwright install-deps chromium
       - name: Benchmark (catch rate and false failures)
         run: contexer bench --repeats 2 --out bench-results.json
+      # Recorded drafts, no model: a drafted check with a known fault must still be scored as one.
+      - name: Draft suite (the scoring, on recorded drafts)
+        if: always() # a gate benchmark that failed says nothing about the scoring
+        run: contexer bench --suite draft --out draft-results.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: ${{ matrix.os == 'ubuntu-latest' && 'bench-results' || format('bench-results-{0}', matrix.os) }}
-          path: contexer-agent/bench-results.json
+          path: |
+            contexer-agent/bench-results.json
+            contexer-agent/draft-results.json
           if-no-files-found: ignore

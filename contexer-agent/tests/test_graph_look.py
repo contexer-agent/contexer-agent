@@ -96,7 +96,7 @@ async def test_a_purple_gradient_is_reported_and_the_run_succeeds_as_it_would_wi
     assert notes and all(n.for_person and n.backed and n.category == "look" and n.severity != "high" for n in notes)
     [purple] = [n for n in notes if "gradient" in n.explanation.lower()]
     assert purple.severity == "low" and HOSTILE not in purple.explanation and HOSTILE in purple.seen
-    assert not outcome.disputed and not outcome.caveats
+    assert not outcome.disputed and not outcome.caveats and not outcome.first_line and not outcome.read_first
 
     # Said once, where the run's other decisions are said; kept, and shown with a picture before and after.
     assert len(_said_of_looks(said)) == 1
@@ -109,6 +109,14 @@ async def test_a_purple_gradient_is_reported_and_the_run_succeeds_as_it_would_wi
     section = report[report.index("How it looks") :].split("</section>")[0]
     assert section.count("data:image") == 4  # before and after, at the narrowest and the widest width
     assert "Looks generated" in section and HOSTILE in section
+
+
+async def test_a_page_that_breaks_on_a_phone_is_said_and_the_run_still_says_succeeded(project: Path) -> None:
+    wide = {"index.html": PAGE.replace("</footer>", '</footer>\n<p class="wide">All your tasks</p>'), "style.css": STYLE + ".wide{width:900px}\n"}
+    outcome = await _graph(project, RecordingAgent([wide])).run(_contract(project))
+    assert outcome.terminal == "succeeded" and outcome.exit_code == 0, outcome.reason
+    assert [n.severity for n in _looks_of(outcome) if "wider than the screen" in n.explanation] == ["medium"]
+    assert not outcome.first_line and not outcome.read_first
 
 
 async def test_the_coding_agent_is_told_the_look_of_the_app_last_and_the_prompt_is_kept(project: Path) -> None:

@@ -6,7 +6,9 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from contexer.addresses import ShownAddress
 from contexer.contract.models import Contract, ContractStatus
+from contexer.contract.reading import Narrowed
 from contexer.observer.models import BrowserObservation
 from contexer.verification.models import CriterionResult, VerificationResult
 
@@ -30,6 +32,28 @@ class ContractOutcome(BaseModel):
         return self.contract.status
 
 
+# What is known of a check of ``GateDecision.fails_as_found``; every place that names one says it in these words. Not why:
+# a migration that forgets a page fails its check on both codes too, and so does a table a coding turn emptied.
+AS_FOUND = "also {verb} on the code as it was found, with the data as it is now"
+WHOSE_DATA = (
+    "That data may be rows the checks stored, rows the change no longer removes, or what the change (a migration, say) or a "
+    "coding turn wrote, changed or removed."
+)
+# What a person is asked to look at, and how a run gets by without that question.
+LOOK_AT = (
+    "Look at what the change does to the data (a migration, a table made again, a row its form stores that this page cannot show, "
+    "a delete that no longer deletes), at what a coding turn did outside the project, and at the rows there are now. "
+    "A command that puts the data back before each check ([app] reset in contexer.toml) avoids this question: rows of an earlier check are then never why."
+)
+
+
+class AsFound(BaseModel):
+    """What an earlier check saw that passed before the run and fails now, on the changed code and on the code as it was found (#370)."""
+
+    here: str = ""
+    there: str = ""
+
+
 class GateDecision(BaseModel):
     """The verdict a merge gate acts on, with the reasons behind it."""
 
@@ -43,11 +67,18 @@ class GateDecision(BaseModel):
     # Checks of earlier contracts ("contract/check") that already failed before the run and fail now. They did
     # not count toward the outcome, and they are not proven. Only a run has a baseline to know this from.
     stale: list[str] = Field(default_factory=list)
+    # Those of `stale` that an earlier run could not judge, and the run (#370): "already failing before this change" is
+    # true of them, and leaves out that the change of that run may be why.
+    stale_since: dict[str, str] = Field(default_factory=dict)
     # Checks of earlier contracts ("contract/check") that fail in a run whose replay before the first turn did
     # not run (#304). Nothing says whether they passed before: they do not count toward the outcome, nobody is
     # asked to repair them, and they are not proven. `not_judged_why` is why that replay did not run.
     not_judged: list[str] = Field(default_factory=list)
     not_judged_why: str = ""
+    # Those of `not_judged` that passed before the run and fail now, and fail in the same way on the code as it was
+    # found, on the data as it is now (#370), with what each saw. `fails_as_found_why` is what is known of that data.
+    fails_as_found: dict[str, AsFound] = Field(default_factory=dict)
+    fails_as_found_why: str = ""
     # Checks ("contract/check") that failed once and then passed on the same code. Under `[gate] flaky = "pass"`
     # they count as verified and change no outcome; each has a caveat, so the terminal, the report, the job
     # summary and the status name it. Under "fail" (`flaky_fails`) each counts as refuted and has a reason.
@@ -56,8 +87,11 @@ class GateDecision(BaseModel):
     # They count as verified, and prove the app against the fixture only; each has a caveat (#265).
     stubbed: list[str] = Field(default_factory=list)
     flaky_fails: bool = False
-    # What is true of a decision without having decided it: a flaky pass. Never in `reasons`, which say why the
-    # outcome is what it is, and which the MCP server, the stop hook and a repair prompt read as what to fix.
+    # The app ran though its install failed or was not made; the sentence is in `caveats`. For the one line of a commit status.
+    install_unfinished: bool = False
+    # What is true of a decision without having decided it: a flaky pass, an install that failed. Never in `reasons`,
+    # which say why the outcome is what it is, and which the MCP server, the stop hook and a repair prompt read as
+    # what to fix.
     caveats: list[str] = Field(default_factory=list)
     # Checks of earlier contracts that passed before the run and fail now -> the attempt that broke them.
     regressions: dict[str, int] = Field(default_factory=dict)
@@ -89,7 +123,7 @@ class GateDecision(BaseModel):
 
     @property
     def set_aside(self) -> list[str]:
-        """The failing earlier checks that are not this change's: failing before it, or not judged for want of a baseline."""
+        """The failing earlier checks that are not this change's: failing before it, or not judged."""
         return [*self.stale, *self.not_judged]
 
     @property
@@ -121,13 +155,15 @@ class GateDecision(BaseModel):
                 f"{len(self.stale)} earlier check{' was' if one else 's were'} already failing before this change "
                 f"and {'is' if one else 'are'} not proven: {named}{more}"
             )
-        if self.not_judged:
-            one = len(self.not_judged) == 1
-            named = ", ".join(" ".join(label.split())[:80] for label in self.not_judged[:names])
-            more = f" and {len(self.not_judged) - names} more" if len(self.not_judged) > names else ""
+        for labels, why in ((self.no_baseline, "not replayed before this change"), (list(self.fails_as_found), AS_FOUND)):
+            if not labels:
+                continue
+            one = len(labels) == 1
+            named = ", ".join(" ".join(label.split())[:80] for label in labels[:names])
+            more = f" and {len(labels) - names} more" if len(labels) > names else ""
             parts.append(
-                f"{len(self.not_judged)} earlier check{'' if one else 's'} could not be judged (not replayed before this "
-                f"change) and {'is' if one else 'are'} not proven: {named}{more}"
+                f"{len(labels)} earlier check{'' if one else 's'} could not be judged ({why.format(verb='fails' if one else 'fail')}) "
+                f"and {'is' if one else 'are'} not proven: {named}{more}"
             )
         for count, what in (
             (self.advisory, "judged by a model or a heuristic, not proven"),
@@ -139,25 +175,63 @@ class GateDecision(BaseModel):
         return "; ".join(parts)
 
     def stale_line(self) -> str:
-        """One sentence for the checks that were failing before the run, or '' when there are none."""
+        """What is said of the checks that were failing before the run, or '' when there are none."""
         if not self.stale:
             return ""
         one = len(self.stale) == 1
-        return (
+        line = (
             f"{len(self.stale)} earlier check{' was' if one else 's were'} already failing before this change "
             f"and {'is' if one else 'are'} not proven: {', '.join(self.stale)}."
         )
+        return " ".join([line, *(f"{label}: {since}." for label in self.stale if (since := self.since(label)))])
+
+    def since(self, label: str) -> str:
+        """For a check of ``stale`` that an earlier run could not judge, since when; '' for any other."""
+        run = self.stale_since.get(label)
+        return f"not judged since run {run}, whose own change may be why" if run else ""
+
+    @property
+    def no_baseline(self) -> list[str]:
+        """Those of ``not_judged`` that no replay before the run can judge."""
+        return [label for label in self.not_judged if label not in self.fails_as_found]
 
     def not_judged_line(self) -> str:
-        """One sentence for the earlier checks that fail and that no replay before the run can judge, or ''."""
-        if not self.not_judged:
+        """What is said of the earlier checks that fail and could not be judged, with the reason of each kind, or ''."""
+        said: list[str] = []
+        if self.no_baseline:
+            one = len(self.no_baseline) == 1
+            why = f" ({self.not_judged_why.rstrip('.')})" if self.not_judged_why else ""
+            said.append(
+                f"{len(self.no_baseline)} earlier check{' fails and' if one else 's fail and'} could not be judged: the earlier "
+                f"checks were not replayed before this change{why}, so nothing says whether {'it' if one else 'they'} passed "
+                f"before. {'It is' if one else 'They are'} not counted against the change, and not proven: {', '.join(self.no_baseline)}."
+            )
+        if self.fails_as_found:
+            one = len(self.fails_as_found) == 1
+            why = f" ({self.fails_as_found_why.rstrip('.')})" if self.fails_as_found_why else ""
+            said.append(
+                f"{len(self.fails_as_found)} earlier check{' fails and' if one else 's fail and'} could not be judged: "
+                f"{'it' if one else 'they'} passed before this change, and {'it' if one else 'they'} {AS_FOUND.format(verb='fails' if one else 'fail')}{why}. "
+                f"{WHOSE_DATA} {'The check is' if one else 'The checks are'} not counted against the change, and not proven: {', '.join(self.fails_as_found)}."
+            )
+            said.append(self.to_judge_line())
+        return " ".join(said)
+
+    def to_judge_line(self) -> str:
+        """What a person has to decide, with what each check saw on both codes and where to look, or ''.
+
+        Code cannot tell whose the data is, so a run that proved its goal beside such a check ends for a person (``graph/nodes.py: finalize``).
+        """
+        if not self.fails_as_found:
             return ""
-        one = len(self.not_judged) == 1
-        why = f" ({self.not_judged_why.rstrip('.')})" if self.not_judged_why else ""
+        saw = " ".join(
+            f"{label} saw, on the change: {seen.here.rstrip('.')}; on the code as it was found: {seen.there.rstrip('.')}."
+            for label, seen in self.fails_as_found.items()
+        )
+        one = len(self.fails_as_found) == 1
         return (
-            f"{len(self.not_judged)} earlier check{' fails and' if one else 's fail and'} could not be judged: the earlier "
-            f"checks were not replayed before this change{why}, so nothing says whether {'it' if one else 'they'} passed "
-            f"before. {'It is' if one else 'They are'} not counted against the change, and not proven: {', '.join(self.not_judged)}."
+            f"{'An earlier check fails' if one else 'Earlier checks fail'} on both codes and nothing shows why: a person has to decide about "
+            f"{', '.join(self.fails_as_found)}. {saw} {LOOK_AT}"
         )
 
 
@@ -316,6 +390,13 @@ class AgentRunSummary(BaseModel):
     caveats: list[str] = Field(default_factory=list)
     # The sentence of the goal the review of a run that succeeded disputes; '' when none, and in an older record.
     disputed: str = ""
+    # The readings of the goal nobody was asked about, the ones a person approved, and the other choices of the draft
+    # (contract/reading.py).
+    narrowed: list[Narrowed] = Field(default_factory=list)
+    approved_readings: list[Narrowed] = Field(default_factory=list)
+    assumed: list[str] = Field(default_factory=list)
+    # What a person has to read before merging a run that succeeded, one short line each (crew/to_read.py).
+    read_first: list[str] = Field(default_factory=list)
     # Whether the earlier contracts were replayed before the first turn. None: there were none to replay.
     baseline_ran: bool | None = None
     # Why they were not, in the words of what failed (#304); '' when they were, or in an older record.
@@ -346,7 +427,7 @@ class RunResult(BaseModel):
 
     run_id: str
     project_dir: str
-    app_url: str = ""
+    app_url: ShownAddress = ""
     started_at: str
     duration_seconds: float = 0.0
     # Gate mode requires approved contracts; ad-hoc mode (a fresh goal) does not.
@@ -372,6 +453,17 @@ class RunResult(BaseModel):
     # The browser the checks were replayed in. None: no check was replayed (the app did not start), or the
     # result was written before 0.11.
     browser: BrowserUsed | None = None
+    # The app ran though its install failed (`RunningApp.install_problem`), as a sentence; '' when it did not.
+    install_problem: str = ""
+
+    def told(self, decision: GateDecision) -> GateDecision:
+        """``decision`` with what this result knows and no verdict says, as a caveat: an install that failed (#360).
+
+        Every decision made from a result's verdicts goes through here, the ones made again later too.
+        """
+        if not self.install_problem or self.install_problem in decision.caveats:
+            return decision
+        return decision.model_copy(update={"caveats": [*decision.caveats, self.install_problem], "install_unfinished": True})
 
     def all_passed(self) -> list[Contract]:
         """The contracts of which every check ran in a browser and passed: nothing is said of one with no check.

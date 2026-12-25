@@ -52,6 +52,9 @@ class LoopState(_Always, total=False):
     drafted_from: list[str]
     # What was read of those pages, for the flags on the draft (contract/lint.py). "" when no page was read.
     drafted_seen: str
+    # Questions about the reading of the goal that `reading` does not ask again (contract/reading.py): no answer came
+    # for it in this run. The reading is shown with the checks. Absent: none.
+    readings_left: list[str]
     # Set when a page the goal names was answered with another one (gate/grounding.py: Grounding.warning, .held).
     drafted_warning: str
     drafted_held: bool
@@ -117,7 +120,10 @@ class LoopState(_Always, total=False):
     changed: list[str]
     # Files no snapshot holds that changed during a coding turn, over the whole run (checkpoint/outside.py).
     outside_changes: list[str]
+    put_back: list[str]  # secret files a turn deleted, put back before the checks (kept_secrets.py)
     app_error: str | None
+    # A dependency file changed and the install it asks for has not worked yet: a resume makes it (#360). Absent: none is due.
+    needs_install: bool
     # The [auth] sign-in worked on the project as it was found, before the first turn. Absent: there is no
     # [auth], the app did not start then, or the run began before this was kept. A sign-in that fails after
     # a turn is tried again, and may be "could not be checked", only when this is set (#286).
@@ -134,9 +140,27 @@ class LoopState(_Always, total=False):
     # Checks a rule doubted, by their steps alone (doubt.py): "contract/check" -> the fact and the attempt it
     # was first seen in. No coding turn is spent on one; the end of the run says each.
     doubted: dict[str, dict[str, Any]]
-    # The attempt whose failing checks passed when they were replayed after the Diagnoser found no cause in
-    # the code: `diagnose` leads back to `score` for it, and no coding turn is spent. None or absent otherwise.
-    replay_passed: int | None
+    # The attempt whose failing checks passed, or failed for another reason, when they were replayed because the
+    # Diagnoser found no cause in the code: `diagnose` leads back to `score` for it. None or absent otherwise.
+    score_again: int | None
+    # What stood before attempt "n" was scored first ("best", "best_score", "stalled", "last_signatures"), so that
+    # scoring it again counts nothing twice.
+    before_score: dict[str, Any]
+    # The failing checks of attempt "n" that were replayed before a repair (graph/replays.py, #353): "checks", which
+    # an attempt does once each; "said", what came of it, for the repair prompt; "again", the failures such a replay
+    # ended with (`_failure_keys`): a check that fails as one of them in a later attempt is not replayed for it; and
+    # "left", every check of the run whose failure went away on data nobody had put back, for the caveat. One that a
+    # person corrects or removes is taken out of it. "told" holds what "said" is made of (replays.py: _told).
+    replayed: dict[str, Any] | None
+    # The earlier checks that passed before the first turn, failed after a turn, and were asked about on the code as it
+    # was found (graph/found_code.py, #370), each once in a run: "contract/check" -> the attempt it was asked in ("n"),
+    # what "came" of it, the "failure" it was asked about, and of one that failed there too: that failure ("there") and
+    # its evidence ("saw"). An attempt that fails the check as that code did is not charged for it (facts.py:
+    # _fails_as_found).
+    asked_as_found: dict[str, dict[str, Any]]
+    # The earlier checks that were failing before the first turn and that an earlier run could not judge -> that run
+    # (graph/baseline_reuse.py: not_judged_since). "Already failing before this change" is not all that is known of them.
+    not_judged_since: dict[str, str]
     # How often the checks the app stopped were replayed once more before the run ended on them (nodes.py:
     # NOT_CHECKED_REPLAYS). Absent: never.
     not_checked_replays: int

@@ -29,6 +29,7 @@ from html.parser import HTMLParser
 from typing import Any
 from urllib.parse import urljoin, urlsplit
 
+from contexer.addresses import credential_values, with_credentials_of
 from contexer.appserver import RunningApp
 from contexer.gate.landing import SIGN_IN, about, below, place, same_page, same_site, step
 from contexer.gate.session import DEV_SERVER_LOAD_TIMEOUT, VerificationSession
@@ -176,7 +177,8 @@ class Grounding:
 
     ui_snapshot: str = ""
     pages: tuple[str, ...] = ()
-    # A page the goal is about was answered with another one: which, and what to do. "" when none was.
+    # What whoever approves the draft has to know: a page the goal is about was answered with another one (which, and
+    # what to do), and an install that failed before the app was started. "" when there is nothing.
     warning: str = ""
     # That page is a step somebody has to finish, so the checks are not approved or passed unread.
     held: bool = False
@@ -227,9 +229,9 @@ async def read_goal_pages(session: VerificationSession, app: RunningApp, goal: s
     """
     load = session.load
     if load is None or not load.success or not load.ui_snapshot.strip():
-        return Grounding()
+        return Grounding(warning=app.install_problem)
     state = await session.signed_in_state(app)
-    with masking(session.verifier.runner.secrets):
+    with masking(session.verifier.runner.secrets), masking(credential_values(app.url)):
         mask = mask_here()
     began, home = session.opened  # compared as they are: a masked value can be a word of a path
     # A path in the goal is a path of the app, as before; a link's address is where the page itself says it leads.
@@ -238,7 +240,7 @@ async def read_goal_pages(session: VerificationSession, app: RunningApp, goal: s
     wanted = {path: app.url.rstrip("/") + path for path in given if not _NEVER_FOLLOWED.search(path)}
     if site(home) == site(app.url):
         for path in links_the_goal_names(goal, links_in(load.html, home), home):
-            wanted.setdefault(path, urljoin(home, path))
+            wanted.setdefault(path, with_credentials_of(urljoin(home, path), app.url))
     opening = [(path, url) for path, url in wanted.items() if not same_page(url, began) and not same_page(url, home)]
     extra: dict[str, Any] = {"storage_state": state} if state is not None else {}
     if app.kind == "dev":
@@ -247,7 +249,7 @@ async def read_goal_pages(session: VerificationSession, app: RunningApp, goal: s
     read = [(place(began, app.url, mask), began, home)]
     for path, url in [] if first_only else opening[:MAX_GOAL_PAGES]:
         try:
-            with masking(session.verifier.runner.secrets):  # the observer cuts what it reads
+            with masking(session.verifier.runner.secrets), masking(credential_values(app.url)):  # the observer cuts what it reads
                 page = await session.observer.observe(url, screenshot=False, patient=True, **extra)
         except Exception:  # one page that will not load is not a reason to draft blind on the others
             continue
@@ -273,5 +275,6 @@ async def read_goal_pages(session: VerificationSession, app: RunningApp, goal: s
             missed.append(_missed(goal, asked, name, landed, app.url, to, signed_in=state is not None, app_seen=not step(began, home)))
     return Grounding(
         ui_snapshot="\n\n".join(parts), pages=tuple(pages),
-        warning=" ".join(said for said, _ in missed if said), held=any(held for _, held in missed),
+        warning=" ".join(said for said in (*(said for said, _ in missed), app.install_problem) if said),
+        held=any(held for _, held in missed),
     )  # fmt: skip

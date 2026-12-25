@@ -330,6 +330,8 @@ NEVER = 1000.0
 
 
 class _Request:
+    method, url = "GET", "http://127.0.0.1:9/login"
+
     def __init__(self, resource_type: str, frame: Any = None) -> None:
         self.resource_type = resource_type
         self.frame = frame
@@ -359,7 +361,7 @@ class _Page:
         self, field: float = NEVER, shows: float = NEVER, requests: list[tuple[str, float, float]] | None = None, clock: _Clock | None = None
     ) -> None:  # fmt: skip
         self.clock, self.field, self.shows = clock, field, shows
-        self.told: dict[str, Any] = {}
+        self.told: dict[str, list[Any]] = {}  # who listens: several may, as on a real page
         self.events: list[tuple[float, str, Any]] = []
         for kind, begins, ends in requests or []:
             request = _Request(kind)
@@ -367,7 +369,11 @@ class _Page:
         self.events.sort(key=lambda event: event[0])
 
     def on(self, name: str, told: Any) -> None:
-        self.told[name] = told
+        self.told.setdefault(name, []).append(told)
+
+    def tell(self, name: str, request: Any) -> None:
+        for told in self.told.get(name, []):
+            told(request)
 
     def _past(self, moment: float) -> bool:
         return self.clock is not None and self.clock.now >= moment
@@ -375,7 +381,7 @@ class _Page:
     async def evaluate(self, _script: str) -> bool:
         while self.events and self._past(self.events[0][0]):
             _at, name, request = self.events.pop(0)
-            self.told[name](request)
+            self.tell(name, request)
         return self._past(self.shows)
 
     def is_closed(self) -> bool:
@@ -488,7 +494,7 @@ class _Site(_Page):
     def deliver(self) -> None:
         while self.events and self._past(self.events[0][0]):
             _at, name, request = self.events.pop(0)
-            self.told[name](request)
+            self.tell(name, request)
 
 
 CLICK = {"action": "click", "target": {"role": "button", "name": "Sign in"}}
@@ -659,9 +665,8 @@ async def test_a_step_that_opens_a_page_does_not_wait_for_a_cold_server(monkeypa
         told.append(options)
 
     async def target(*_a: Any) -> Any:
-        return SimpleNamespace(click=acts, press=acts), 1
+        return SimpleNamespace(click=acts, press=acts), [], True
 
-    monkeypatch.setattr(runner_module, "_step_scope", target)
     monkeypatch.setattr(runner_module, "_step_target", target)
     runner = CheckRunner()
     runner.cold = cold

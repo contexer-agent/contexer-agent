@@ -14,12 +14,14 @@ from typing import Literal
 
 from contexer.appserver import AppStartError, RunningApp, open_app
 from contexer.contract import Contract
+from contexer.contract.store import unread_readings
 from contexer.contract.unproven import note_passed
 from contexer.evidence import RunDir, write_evidence
 from contexer.gate import GateDecision, RunResult
 from contexer.gate.models import BrowserUsed
 from contexer.gate.session import VerificationSession
 from contexer.verification.access import AccessReport, pages_of, probe_signed_out
+from contexer.verification.near import leave_them
 from contexer.verification.runner import CheckRunner, ReplayProgress
 from contexer.verification.verifier import Verifier
 
@@ -116,7 +118,7 @@ async def replay(project: Path, contracts: list[Contract], runner: CheckRunner, 
             narrator.start()
         with open_app(project, None, log_path=run.server_log) as app:
             if narrator is not None:
-                narrator.app(app.url)
+                narrator.app(app.shown_url)
             await session.observe(app)
             result = await session.verify(
                 app, contracts, require_approval=True, judged_policy="advisory", on_check=narrator.heard if narrator is not None else None
@@ -128,6 +130,9 @@ async def replay(project: Path, contracts: list[Contract], runner: CheckRunner, 
     unrecorded = note_passed(project, result.all_passed())  # a later run holds what passed here as earlier behaviour (#319)
     if unrecorded:
         result.decision.caveats.append(unrecorded)
+    unread = unread_readings(contracts) if result.decision.outcome == "pass" else ""  # true of the result without deciding it (#371)
+    if unread:
+        result.decision.caveats.insert(0, unread)
     write_evidence(result, run)
     return result
 
@@ -155,6 +160,8 @@ async def probe_project(project: Path, contracts: list[Contract]) -> AccessRepor
     try:
         with open_app(project, None, log_path=run.server_log) as app:
             report = await probe(session, app, contracts)
+            if app.install_problem:
+                report.note = f"{report.summary()} {app.install_problem}"
     except AppStartError as exc:
         report = AccessReport(note=f"The access probe could not run: the app did not start ({exc}).")
     (run.path / "access.json").write_text(json.dumps(report.as_dict(), indent=2), encoding="utf-8")
@@ -185,6 +192,7 @@ def verdict(result: RunResult, *, then: str) -> str:
     if result.browser is not None:  # none: no check was replayed, and nothing here says one was
         lines.append(f"Replayed in a real browser: {result.browser.describe()}.")
     failures: list[str] = []
+    unclear: list[str] = []  # its `within` matched several elements: "fix what is below" is not to leave one of them
     for held in result.contracts:
         for item in held.verification.criteria_results if held.verification is not None else []:
             line = f"- [{item.criterion_id}] {item.verdict}: {item.description}"
@@ -194,14 +202,27 @@ def verdict(result: RunResult, *, then: str) -> str:
                 line += f" (stubbed, not the live service: {', '.join(item.check_result.stubbed)})"
             lines.append(line)
             if not item.passed:
-                failures.append(item.check_result.failure_report() if item.check_result is not None else f"[{item.criterion_id}] {item.evidence}")
+                seen = item.check_result
+                if seen is not None and seen.several:
+                    unclear.append(item.criterion_id)
+                if seen is not None and seen.in_doubt():  # the page may be right: it is not shown as what to change
+                    seen = seen.model_copy(update={"ui_at_failure": ""})
+                failures.append(seen.failure_report() if seen is not None else f"[{item.criterion_id}] {item.evidence}")
         if held.error:
             failures.append(f"[{held.contract.id}] {held.error}")
     if decision.outcome == "pass":
         lines.append("Every approved check passed in the browser.")
+        unread = unread_readings(held.contract for held in result.contracts)
+        if unread:
+            lines.append(f"{unread} You cannot approve it.")
     else:
         lines.append(f"Not done: fix what is below. {then} Do not edit the checks.")
+    if result.install_problem:  # on a pass too: it is what the browser saw, on packages that may not be the project's
+        lines.append(result.install_problem)
+    if decision.outcome != "pass":
         lines.extend(reason for reason in decision.reasons if reason not in lines)
+        if unclear:
+            lines.append(leave_them(unclear))
         if failures:
             lines.append("\nWhat the browser saw:")
             lines.extend(failures)

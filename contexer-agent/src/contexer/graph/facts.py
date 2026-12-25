@@ -6,6 +6,7 @@ result) and answers from it, so the nodes stay about what happens next and these
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
@@ -22,10 +23,11 @@ from contexer.crew.diagnoser import Failure, Tried
 from contexer.crew.reviewer import CommandRun, command_caveats
 from contexer.crew.session_cost import SessionCost
 from contexer.evidence.test_report import AgentUsage
-from contexer.gate.models import RunResult
+from contexer.gate.models import AsFound, RunResult
 from contexer.graph.context import RunContext
 from contexer.graph.state import LoopState
 from contexer.intent.store import SavedCheck
+from contexer.observer.network import without_seconds
 from contexer.verification.checks import PAUSE_ADVICE, SIGNED_OUT_ADVICE
 from contexer.verification.models import AcceptanceCriterion, CriterionResult
 from contexer.verification.near import NOT_VISIBLE
@@ -37,6 +39,16 @@ def _attempts(state: LoopState) -> list[Attempt]:
 
 def _dump(attempts: list[Attempt]) -> list[dict[str, Any]]:
     return [a.model_dump(mode="json") for a in attempts]
+
+
+def _contract(ctx: RunContext) -> Contract:
+    if ctx.contract is None:
+        raise RuntimeError("the run has no approved contract")  # routing makes this unreachable
+    return ctx.contract
+
+
+def _contracts(ctx: RunContext) -> list[Contract]:
+    return [_contract(ctx), *ctx.others, *ctx.unbuilt]
 
 
 def left_by_a_stop(state: Mapping[str, Any]) -> str:
@@ -121,7 +133,10 @@ def _caveats(state: LoopState, attempts: list[Attempt], best: int | None, turn_t
       run: the agent ended a turn on that work by its own account;
     * a project command the review could not finish, or could not run (``crew/reviewer.py: command_caveats``);
     * a check that counts as passed in the attempt that stands but failed once on the same files (flaky, REL-20);
-    * a check that passed in the attempt that stands with a request answered from a fixture (``[checks.routes]``, #265).
+    * a check that passed in the attempt that stands with a request answered from a fixture (``[checks.routes]``, #265);
+    * a check whose failure went away in an earlier attempt on data other checks had left, which nobody puts back (#353);
+    * a check that passes in the attempt that stands, and failed in another one and on the code as it was found too
+      (#370): the data has changed since, and nobody saw by whom.
     """
     handed = {best, state.get("review_passed")}
     said = [
@@ -131,7 +146,31 @@ def _caveats(state: LoopState, attempts: list[Attempt], best: int | None, turn_t
         for a in attempts
         if a.n in handed and (a.agent.status == "timeout" or a.agent.stopped_early)
     ]
-    return said + command_caveats([CommandRun.model_validate(ran) for ran in state.get("review_commands", [])]) + _flaky_caveats(attempts, best) + _stubbed_caveats(attempts, best)
+    said += command_caveats([CommandRun.model_validate(ran) for ran in state.get("review_commands", [])])
+    failed_there = {label for label, seen in (state.get("asked_as_found") or {}).items() if seen.get("there")}
+    if left := [label for label in (state.get("replayed") or {}).get("left", []) if label not in failed_there]:
+        said.append(
+            f"{', '.join(left)} failed at first in a way that went away on data other checks had left, and nothing puts that data back, "
+            f"so {'its pass' if len(left) == 1 else 'their passes'} may rest on it: set [app] reset in contexer.toml to be sure."
+        )
+    if passes := sorted(failed_there & _passed_in(attempts, best)):
+        said.append(
+            f"{', '.join(passes)} failed in another attempt, and also on the code as it was found, with the data as it was then, "
+            f"so {'its pass' if len(passes) == 1 else 'their passes'} may rest on data that has changed since."
+        )
+    return said + _flaky_caveats(attempts, best) + _stubbed_caveats(attempts, best)
+
+
+def _passed_in(attempts: list[Attempt], best: int | None) -> set[str]:
+    """The checks that a replay proved in the attempt that stands, as ``contract/check``."""
+    kept = next((a for a in attempts if a.n == best), None)
+    if kept is None or not kept.result_dir:
+        return set()
+    try:
+        result = RunResult.model_validate_json((Path(kept.result_dir) / "run-result.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    return _passed(result)
 
 
 def _stubbed_caveats(attempts: list[Attempt], best: int | None) -> list[str]:
@@ -166,17 +205,18 @@ def _flaky_caveats(attempts: list[Attempt], best: int | None) -> list[str]:
         result = RunResult.model_validate_json((Path(kept.result_dir) / "run-result.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return []
-    flaky = sorted(
-        f"{outcome.contract.id}/{r.criterion_id}"
-        for outcome in result.contracts
-        for r in (outcome.verification.criteria_results if outcome.verification else [])
-        if r.passed and r.check_result is not None and r.check_result.flaky
-    )
-    if not flaky:
-        return []
-    named = ", ".join(flaky)
-    line = f"{named} failed once and then passed on the same files (flaky), so {'it is' if len(flaky) == 1 else 'they are'} proven less firmly than the rest."
-    return [f"{line} {only_a_database_line(kept)}".strip()]
+    flaky: dict[str, list[str]] = {}
+    for outcome in result.contracts:
+        for r in outcome.verification.criteria_results if outcome.verification else []:
+            if r.passed and r.check_result is not None and r.check_result.flaky:
+                flaky.setdefault(r.check_result.flaky_how or "failed once and then passed", []).append(f"{outcome.contract.id}/{r.criterion_id}")
+    lines = [
+        f"{', '.join(sorted(labels))} {how} on the same files (flaky), so {'it is' if len(labels) == 1 else 'they are'} proven less firmly than the rest."
+        for how, labels in flaky.items()
+    ]
+    if lines and (database := only_a_database_line(kept)):
+        lines[-1] += f" {database}"
+    return lines
 
 
 def only_a_database_line(attempt: Attempt | None) -> str:
@@ -392,6 +432,143 @@ def no_baseline_line(why: str, unbuilt: Sequence[Contract] = ()) -> str:
     )
 
 
+# What came of asking the code as it was found about a check (found_code.py): it failed there in the same way, or for
+# another reason.
+FAILS_THERE, FAILS_OTHERWISE = "fails", "fails for another reason"
+
+
+# A number in what a check saw, or a request with its status. A status is what the server did, and no amount of data.
+_NUMBER = re.compile(r"\b((?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) \S+) (\d{3})\b|\d+")
+
+
+def _any_number(text: str) -> str:
+    """``text`` with ``#`` for every number but the status of a request."""
+    return _NUMBER.sub(lambda m: f"{re.sub(r'[0-9]+', '#', m[1])} {m[2]}" if m[1] else "#", text)
+
+
+# How a `count` begins (checks.py: Expectation.describe): how many elements there may be. And what one that failed says it
+# counted (runner.py: _probe, _count_within): "3 matching", with or without the names of the elements after it, or
+# "item 2 of 3 has 5 (...)" for each item it failed in.
+_COUNT = re.compile(r"(?:exactly (?P<just>\d+)|at least (?P<least>\d+)|at most (?P<most>\d+)|between (?P<low>\d+) and (?P<high>\d+)) × ")
+_COUNTED = re.compile(r"(\d+) matching\b")
+_COUNTED_IN_ITEM = re.compile(r"(?:^|; )item \d+ of \d+ has (\d+)\b")
+
+
+def _too_few_or_many(expects: str, saw: str) -> str:
+    """``saw``, or for a ``count`` that failed only whether there were too few or too many elements.
+
+    How many there are and what they are called is the data's: one more row is another number and another name, and the
+    same failure. Too few is not too many: a button the change took away is no row the checks stored.
+    """
+    asked = _COUNT.match(expects)
+    if asked is None:
+        return saw
+    counted = [whole[1]] if (whole := _COUNTED.match(saw)) else _COUNTED_IN_ITEM.findall(saw)
+    least, most = asked["just"] or asked["least"] or asked["low"], asked["just"] or asked["most"] or asked["high"]
+    few = least is not None and any(int(n) < int(least) for n in counted)
+    many = most is not None and any(int(n) > int(most) for n in counted)
+    return " and ".join(word for word, so in (("too few", few), ("too many", many)) if so) or saw
+
+
+def failure_words(r: CriterionResult) -> str:
+    """What a failure is about, to know the same one again on other files or later (:func:`same_failure`): the step, what
+    the expectations that did not hold saw, the closest elements the page has, its first exception, the requests the
+    app's server failed, and why the page may be right (``CheckResult.in_doubt``). The closest elements, because a button the
+    change renamed and a row too many are both "no matching element". The doubt, because one element too many that was there
+    before the check's steps is another failure than one its steps should have taken away.
+    """
+    seen = r.check_result
+    if seen is None:
+        return r.verdict
+    step, missed, error = seen.failed_on()
+    saw = [(expects, _too_few_or_many(expects, actual)) for expects, actual in missed]
+    trouble = sorted({_any_number(without_seconds(line)) for line in seen.server_trouble})  # its path may name a row
+    return json.dumps([step, saw, seen.near, error.split("\n")[0], trouble, seen.in_doubt()], ensure_ascii=False)
+
+
+def same_failure(then: str, now: str) -> bool:
+    """Whether two failures of one check, as :func:`failure_words` says them, are one: ``now`` was seen after ``then``.
+
+    In the same words, a number may have become more in between and none less: rows the checks store only become more. So
+    a change that shows too few of them ("0 rows", and "13 rows" on the code as it was found) is taken for the same
+    failure too. That excuses nothing: such a check goes to a person (``nodes.py: finalize``).
+    """
+    return then == now or (_any_number(then) == _any_number(now) and _only_more(then, now))
+
+
+def _only_more(then: str, now: str) -> bool:
+    """Whether no number of ``now`` is smaller than its number in ``then``."""
+    before, after = ([int(number) for number in re.findall(r"\d+", text)] for text in (then, now))
+    return len(before) == len(after) and all(new >= old for old, new in zip(before, after, strict=True))
+
+
+# How much of what a check saw is repeated beside it.
+_SAW_CHARS = 200
+
+
+def what_it_saw(r: CriterionResult) -> str:
+    """The evidence of a verdict on one line, cut, and why the page may be right all the same (``CheckResult.in_doubt``)."""
+    said = " ".join(r.evidence.split())
+    said = said if len(said) <= _SAW_CHARS else f"{said[: _SAW_CHARS - 1]}…"
+    doubt = r.check_result.in_doubt() if r.check_result is not None else ""
+    return f"{said} (the page may be right: {doubt})" if doubt else said
+
+
+def _fails_as_found(state: LoopState, result: RunResult) -> dict[str, AsFound]:
+    """The earlier checks that fail in ``result`` as they do on the code as it was found, on the data there is now (#370).
+
+    They are not judged (``gate/decision.py: decide``), and each comes with what it saw on both codes. A check that fails
+    in a way nobody has seen on that code is not among them. The code as it was found is asked once in a run, so a
+    later attempt is compared with what it showed then. An attempt that broke the check in its own way is charged for
+    that; the next, which repaired it, is not charged for the rows that are left. One that passed there is never
+    set aside afterwards, whatever the data has become: a coding turn may have written or deleted it to get out.
+    """
+
+    def known(r: CriterionResult, seen: Mapping[str, Any]) -> bool:
+        now, failure, there = failure_words(r), seen["failure"], seen.get("there", "")
+        if seen["came"] == FAILS_THERE:
+            return same_failure(failure, now) or same_failure(there, now)
+        # Only as that code failed it, and no longer as the change did: "99 rows" where that code showed 3 is the change's doing.
+        return bool(there) and same_failure(there, now) and not same_failure(failure, now)
+
+    asked = state.get("asked_as_found") or {}
+    rows = {f"{o.contract.id}/{r.criterion_id}": r for o in result.contracts for r in (o.verification.criteria_results if o.verification else [])}
+    return {
+        label: AsFound(here=what_it_saw(r), there=seen.get("saw", ""))
+        for label, seen in asked.items()
+        if seen["came"] in (FAILS_THERE, FAILS_OTHERWISE)
+        and (r := rows.get(label)) is not None
+        and r.verdict != "verified"
+        and not r.limited
+        and known(r, seen)
+    }
+
+
+def as_found_why(ctx: RunContext, state: LoopState) -> str:
+    """What is known of the data such a check fails on. Nothing looked into it, so nothing is said of what is in it."""
+    config = ctx.config()
+    reset = config is not None and config.app.reset
+    why = "[app] reset ran before each check" if reset else "no [app] reset is set in contexer.toml"
+    databases = [path for path in state.get("outside_changes", []) if is_database(path)]
+    return why + (f"; {', '.join(databases[:3])} changed during a coding turn" if databases else "")
+
+
+def left_unjudged(state: LoopState, run: str, result: RunResult | None) -> dict[str, str]:
+    """What ``run`` leaves for the next one to say: each check nobody could judge -> the run that could not (#370).
+
+    Its own, and the ones of an earlier run, those that pass now too: this run's work may never land, and the next run
+    then starts from code where they fail. Only a pass before a later run's first turn settles one
+    (``baseline_reuse.py: not_judged_since``). One that a review's repair was undone for passed in the attempt that
+    stands before that repair, and fails since: it is named.
+    """
+    held = dict(state.get("not_judged_since") or {})
+    if result is None:
+        return held
+    stands, asked = state.get("accepted"), state.get("asked_as_found") or {}
+    undone = [label for label, seen in asked.items() if stands is not None and seen["n"] > stands and seen["came"] == FAILS_THERE]
+    return {**held, **dict.fromkeys([*result.decision.fails_as_found, *undone], run)}
+
+
 def _regressions(state: LoopState, result: RunResult) -> dict[str, int]:
     """The earlier checks that passed before the first turn and fail in ``result`` -> the attempt that broke each."""
     passed = set((state.get("baseline") or {}).get("passed", []))
@@ -487,10 +664,47 @@ def _failures(result: RunResult, goal: str = "") -> list[Failure]:
                     siblings=siblings(r.criterion_id, criterion.check, others),
                     facts=[fact.line for fact in read],
                     suspect=hit.line if hit is not None else "",
+                    suspect_kind=hit.kind if hit is not None else "",
                     suspect_names=[r.criterion_id, *hit.names] if hit is not None else [],
                 )
             )
     return failures
+
+
+def _goal_proven(ctx: RunContext, result: RunResult) -> int | None:
+    """How many of the goal's checks a replay proved in ``result``; None when it was replayed on other checks than these."""
+    contract = _contract(ctx)
+    mine = next((o for o in result.contracts if o.contract.id == contract.id), None)
+    if mine is None or mine.verification is None or mine.contract.content_hash() != contract.content_hash():
+        return None
+    return sum(1 for r in mine.verification.criteria_results if r.proven and r.verdict == "verified")
+
+
+def proved_more_line(ctx: RunContext, tried: Sequence[int], kept: int | None) -> str:
+    """The attempt of ``tried`` that proved more of the goal than the one that is kept, and what speaks against it; '' for none.
+
+    Seen on a live run (#370): attempt 3 proved the whole goal and was undone, and the run ended "none of the goal proven".
+    """
+    left = ctx.result(kept)
+    standing = _goal_proven(ctx, left) if left is not None else None
+    if standing is None:
+        return ""
+    most, best, against = standing, 0, list[str]()
+    for n in tried:
+        seen = ctx.result(n) if n != kept else None
+        proven = _goal_proven(ctx, seen) if seen is not None else None
+        if seen is not None and proven is not None and proven > most:
+            own = f"{_contract(ctx).id}/"
+            most, best = proven, n
+            against = sorted({label for s in signatures(seen) if not (label := sig_label(s)).startswith(own)})
+    if not best:
+        return ""
+    total = len(_contract(ctx).criteria)
+    why = f", and is not kept because it fails {', '.join(against)}" if against else ", and is not kept"
+    return (
+        f"Attempt {best} proved {most} of the goal's {total} checks, more than attempt {kept} ({standing}){why}. "
+        f"`contexer restore {ctx.run.run_id} --attempt {best}` brings it back."
+    )
 
 
 def kept_words(kept: int, attempts: int) -> str:
@@ -520,7 +734,7 @@ def same_failure_runs(attempts: Sequence[Attempt]) -> dict[str, int]:
     for signature in attempts[-1].signatures:
         seen = 1
         for earlier, later in zip(reversed(attempts[:-1]), reversed(attempts[1:]), strict=True):
-            if not later.changed_files or signature not in earlier.signatures:
+            if not (later.changed_files or later.outside_changes) or signature not in earlier.signatures:
                 break
             seen += 1
         runs[signature] = seen
@@ -844,7 +1058,7 @@ def _tried(state: LoopState) -> list[Tried]:
                 cause=lead.get("cause", ""),
                 instruction=lead.get("instruction", ""),
                 found=lead.get("found", "code"),  # a lead from before the field existed named a cause
-                changed_files=after.changed_files,
+                changed_files=[*after.changed_files, *after.outside_changes],
                 fixed=sorted(was - now),
                 broke=sorted(now - was),
                 still_failing=sorted(was & now),

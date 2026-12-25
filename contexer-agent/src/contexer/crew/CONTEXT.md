@@ -7,19 +7,19 @@ Contexer's own model-driven agents and the code that bounds them. Group: Agents
 
 | File | What it holds |
 | --- | --- |
-| `base.py` | `run_agent`, `AgentSpec`: the one loop every agent runs in, hard limits |
-| `budget.py`, `estimate.py` | `Budget` (run-wide spend, asked before each call); `estimate_run` (ceilings before a run) |
+| `base.py` | `run_agent`, `AgentSpec`: the loop every agent runs in, hard limits |
+| `budget.py`, `estimate.py` | `Budget` (asked before each call); `estimate_run` (ceilings before a run) |
 | `untrusted.py` | `untrusted`, `quoted_goal`: wrap text from the app as data |
 | `transcript.py` | `Masker`, `Transcript`, `Trace`: secret masking and `agents/<name>.jsonl` |
 | `intent.py`, `planner.py` | Intent agent (drafts checks and questions); Planner (reads the project, writes a brief) |
 | `tester.py`, `challenger.py` | Tester (explores the app, records findings); Challenger (app's fault or the tester's) |
 | `reviewer.py`, `proofs.py`, `review_check.py` | Reviewer (prescan, scripts, diff agent); a model's test or browser check, run by code |
-| `quotes.py` | `found_at`: the line a note quotes, found by code |
+| `quotes.py`, `to_read.py` | `found_at`: the line a note quotes; `to_read`, `taken_out`: what a person reads before merging |
 | `diagnoser.py`, `triage.py` | Diagnoser (fix prompt naming the cause); Triage (next move from `legal_moves`) |
 | `checkfacts.py` | `check_facts`: what a check's steps and its siblings' say |
 | `session_cost.py` | `session_choice`: continue or start fresh, by cost |
-| `readtools.py` | `project_tools`: `read_file` and `grep`, shared by Diagnoser, Planner, Reviewer and Prover |
-| `context_sources.py`, `dependencies.py` | Issue, instruction-file and intent context; package-registry lookups |
+| `readtools.py` | `project_tools`: `read_file` and `grep` |
+| `context_sources.py`, `dependencies.py` | Issue, instruction-file and intent context; registry lookups |
 
 Prompts: `prompts/`, one per agent.
 
@@ -49,6 +49,6 @@ Prompts: `prompts/`, one per agent.
 
 `tests/test_crew_base.py`, `tests/test_agent_check.py`, `tests/test_agent_steps_left.py`, `tests/test_answer_caps.py`,
 `tests/test_budget.py`, `tests/test_tester.py`, `tests/test_challenger.py`, `tests/test_reviewer.py`,
-`tests/test_review_notes.py`, `tests/test_quotes.py`, `tests/test_review_proofs.py`, `tests/test_review_check.py`, `tests/test_diagnoser.py`, `tests/test_planner.py`,
+`tests/test_review_notes.py`, `tests/test_read_first.py`, `tests/test_quotes.py`, `tests/test_review_proofs.py`, `tests/test_review_check.py`, `tests/test_diagnoser.py`, `tests/test_planner.py`,
 `tests/test_read_tools.py`, `tests/test_reader_marks.py`, `tests/test_reader_prompts.py`, `tests/test_triage.py`, `tests/test_session_cost.py`, `tests/test_intent.py`, `tests/test_context_sources.py`, `tests/test_dependencies.py`,
 `tests/test_transcripts.py`, `tests/test_guardrails.py`. Reference: `docs/agentic/architecture.md`.

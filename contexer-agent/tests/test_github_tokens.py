@@ -40,7 +40,9 @@ AROUND = ["%s", "GITHUB_TOKEN=%s", "token: '%s',", "\x1b[31m%s\x1b[0m", "\x1b[1;
 @pytest.mark.parametrize("token", TOKENS.values(), ids=TOKENS)
 def test_every_form_is_masked_and_noted_wherever_it_stands(token: str, around: str) -> None:
     kind = "github_pat_" if token.startswith("github") else token[:4]
-    assert sanitize_sensitive_text(around.replace("%s", token)) == around.replace("%s", f"{kind}...[MASKED]")
+    # Of a web address the whole user and password go, not the token alone (addresses.py).
+    left = around.replace("x-access-token:%s@", "").replace("%s", f"{kind}...[MASKED]")
+    assert sanitize_sensitive_text(around.replace("%s", token)) == left
     assert secret_kind(around.replace("%s", token)) == "a GitHub token"
 
 

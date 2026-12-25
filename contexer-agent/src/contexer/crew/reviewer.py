@@ -52,6 +52,7 @@ from langchain_core.tools import StructuredTool
 from pydantic import BaseModel, Field, ValidationError, ValidationInfo, field_validator
 
 from contexer.checkpoint.shadow import cut_diff
+from contexer.contract.reading import disputed_line
 from contexer.crew import proofs
 from contexer.crew.base import SUBMIT_TOOL, AgentResult, AgentSpec, run_agent
 from contexer.crew.budget import Budget
@@ -64,6 +65,7 @@ from contexer.crew.review_check import REFUTED, ReviewCheck, repair_lines
 from contexer.crew.untrusted import KEEP_THE_GOAL, untrusted
 from contexer.llm.base import GITHUB_TOKEN
 from contexer.procutil import spawn_tree, without_agent_session
+from contexer.secretfiles import is_secret_file
 from contexer.verification.checks import knows_secrets, masked_first
 
 Severity = Literal["low", "medium", "high"]
@@ -317,10 +319,6 @@ def holding_notes(notes: Sequence[ReviewNote]) -> list[ReviewNote]:
     return [n for n in notes if n.severity == "high" and not contradicted(n)]
 
 
-# What a run whose checks passed says first when its own review holds that a sentence of the goal is not met.
-DISPUTED = "Checks passed; the review disputes"
-
-
 def disputing_note(notes: Sequence[ReviewNote]) -> ReviewNote | None:
     """The model's note that disputes a success: high, quoting a sentence of the goal, and answered by nothing that ran.
 
@@ -347,8 +345,7 @@ def disputed(notes: Sequence[ReviewNote]) -> str:
 
 def dispute_line(notes: Sequence[ReviewNote]) -> str:
     """``Checks passed; the review disputes: «the sentence»``, or '' when no note disputes the success."""
-    sentence = disputed(notes)
-    return f"{DISPUTED}: «{sentence}»" if sentence else ""
+    return disputed_line(disputed(notes))
 
 
 def reviewer_prompt() -> str:
@@ -464,6 +461,41 @@ def changed_files(diff: str) -> list[str]:
     return list(dict.fromkeys(f.path for f in _parse(diff) if f.path))
 
 
+def changed_blocks(diff: str) -> list[tuple[str, str, str]]:
+    """(file, the lines a change removed, the lines it put in their place), one for each run of changed lines in the app's own files.
+
+    Not of a test file, nor of Contexer's own: neither holds a text of the app.
+    """
+    blocks: list[tuple[str, str, str]] = []
+    path, old, removed, added = "", "", list[str](), list[str]()
+
+    def end() -> None:
+        if (removed or added) and path and not is_test_path(path) and not path.startswith(".contexer/"):
+            blocks.append((path, "\n".join(removed), "\n".join(added)))
+        removed.clear()
+        added.clear()
+
+    in_hunk = False
+    for raw in diff.splitlines():
+        if raw.startswith("diff --git "):
+            end()
+            path, old, in_hunk = "", "", False
+        elif raw.startswith("@@"):
+            end()
+            in_hunk = True
+        elif not in_hunk:
+            old = _path(raw[4:]) if raw.startswith("--- ") else old
+            path = (_path(raw[4:]) or old) if raw.startswith("+++ ") else path
+        elif raw.startswith("-"):
+            removed.append(raw[1:])
+        elif raw.startswith("+"):
+            added.append(raw[1:])
+        elif not raw.startswith("\\"):
+            end()
+    end()
+    return blocks
+
+
 def secret_kind(line: str) -> str:
     """What kind of secret ``line`` holds, or ''. The value itself is never returned."""
     for label, pattern in _KNOWN_SECRETS:
@@ -495,10 +527,8 @@ def prescan(diff: str) -> list[ReviewNote]:
             if tests:
                 add(file.path, 0, "medium", "tests", "A test file was deleted. Tests are removed only when what they test is removed.")
             continue
-        name = file.path.rsplit("/", 1)[-1]
-        if name == ".env" or name.startswith(".env."):
-            if not name.endswith((".example", ".sample", ".template")):
-                add(file.path, 0, "high", "security", "An environment file is part of the change. They hold secrets and do not belong in a commit.")
+        if is_secret_file(file.path):
+            add(file.path, 0, "high", "security", "A file that holds secrets by its name is part of the change. It does not belong in a commit.")
             continue
         for line, text in file.added:
             found = secret_kind(text)
@@ -1334,6 +1364,8 @@ def _command_notes(runs: Sequence[CommandRun]) -> list[ReviewNote]:
 # -- the agent ---------------------------------------------------------------------------------------
 
 
+MAX_NOT_DONE = 3  # parts of the goal a review may say are missing: they are for a person to read
+
 # In a validation context: take a text that is over its limit, to be cut by ``_accepted``.
 _CUT = "cut_long_texts"
 
@@ -1382,17 +1414,40 @@ class _Note(BaseModel):
         the model of a limit, and the cut text is what the Prover read. ``_CUT`` in the context turns this
         off, for the one answer nobody can be asked to shorten (``_last_answer``).
         """
-        limit = MAX_EXPLANATION_CHARS if info.field_name == "explanation" else MAX_CASE_CHARS
-        length = len(" ".join(text.split()))
-        if length > limit and not (info.context or {}).get(_CUT):
-            raise ValueError(f"{length} characters, and it may have at most {limit}: say it shorter and hand in again")
-        return text
+        return _short_enough(text, MAX_EXPLANATION_CHARS if info.field_name == "explanation" else MAX_CASE_CHARS, info)
+
+
+def _short_enough(text: str, limit: int, info: ValidationInfo) -> str:
+    length = len(" ".join(text.split()))
+    if length > limit and not (info.context or {}).get(_CUT):
+        raise ValueError(f"{length} characters, and it may have at most {limit}: say it shorter and hand in again")
+    return text
+
+
+class _NotDone(BaseModel):
+    """A part of the goal the change leaves out. Code that is missing has no line to quote, so it is no ``_Note`` (#371)."""
+
+    goal_says: str = Field(
+        description="The words of the goal that ask for it, copied word for word. A program looks for them: what it does not find is kept as low."
+    )
+    explanation: str = Field(
+        description=f"What the change does not do, in one sentence. At most {MAX_EXPLANATION_CHARS} characters: a longer one is sent back."
+    )
+
+    @field_validator("explanation")
+    @classmethod
+    def _within_its_limit(cls, text: str, info: ValidationInfo) -> str:
+        return _short_enough(text, MAX_EXPLANATION_CHARS, info)
 
 
 class Review(BaseModel):
     """The Reviewer's answer."""
 
     notes: list[_Note] = Field(default_factory=list, description="Empty when nothing is wrong. Do not pad.")
+    not_done: list[_NotDone] = Field(
+        default_factory=list,
+        description=f"The parts of the goal this change does not do. At most {MAX_NOT_DONE}, the largest first; the rest are dropped. Empty when it does all of it.",
+    )
 
 
 class _NoArgs(BaseModel):
@@ -1421,6 +1476,8 @@ async def review(
     on_command: OnCommand | None = None,
     commands_before: Sequence[CommandRun] = (),
     behaviours: Sequence[str] = (),
+    assumed: Sequence[str] = (),
+    known: Sequence[ReviewNote] = (),
     uncovered: Sequence[str] = (),
 ) -> ReviewResult:
     """Review ``diff`` (the change from the baseline to the project as it is now in ``project_dir``).
@@ -1437,13 +1494,17 @@ async def review(
     and fails now is a low note, and asks for no repair (#281).
     ``behaviours`` is what the Intent agent drafted from the goal (``intent/store.py: IntentSpec.behaviours``):
     the Reviewer is shown them, so a sentence it quotes from them counts as one the goal states (#314).
+    ``assumed`` is what the draft took without asking (``contract/reading.py``). The checks passed for that
+    reading, so the Reviewer is asked what the goal says and the change does not do (#371).
+    ``known`` is what a program found in the run before this (``crew/to_read.py: taken_out``): the Reviewer is
+    shown it with the rest, and it comes back among the notes.
     ``uncovered`` is each part of the goal no check covers (``Contract.unchecked_lines``, ``unobservable_lines``):
     the Reviewer reads the code for each (#327).
     """
     result = ReviewResult()
     if not diff.strip():
         return result
-    result.notes = prescan(diff) + scope_notes(diff, project_dir, intent, checks, plan)
+    result.notes = [*known, *prescan(diff), *scope_notes(diff, project_dir, intent, checks, plan)]
     if lookup is not None and dependency_lookup:
         result.notes += dependency_notes(diff, project_dir, lookup)
     if run_project_commands:
@@ -1479,7 +1540,13 @@ async def review(
         hand_in_at_tokens=REVIEWER_HAND_IN_TOKENS,
     )
     ran = await run_agent(
-        spec, model, tools, _task(diff, intent, checks, result, sources, uncovered), run_dir=run_dir, secrets=list(secrets), budget=budget
+        spec,
+        model,
+        tools,
+        _task(diff, intent, checks, result, sources, assumed=assumed, uncovered=uncovered),
+        run_dir=run_dir,
+        secrets=list(secrets),
+        budget=budget,
     )
     result.status = ran.status
     result.steps, result.tokens_in, result.tokens_out = ran.steps, ran.tokens_in, ran.tokens_out
@@ -1496,6 +1563,7 @@ async def review(
         # lowered, because the behaviours were shown to it and were not in this list (#314).
         stated = [intent, *checks, *behaviours]
         opinions = _accepted(answer.notes, files, result.notes, sources, project_dir=project_dir, texts=stated)
+        opinions += _left_out(answer.not_done, [intent, *behaviours])
         if prove and run_project_commands and not (budget is not None and budget.exhausted()):
             # A note is an opinion. A second call asks for a test for it, and code runs the test: the notes
             # whose test fails are facts now, and may cost a turn.
@@ -1660,7 +1728,11 @@ def unreachable(notes: Sequence[ReviewNote]) -> list[ReviewNote]:
 
 
 def _worth_a_test(notes: Sequence[ReviewNote]) -> list[ReviewNote]:
-    return [n for n in notes if n.source == "reviewer" and n.proof is None and n.severity != "low" and n.category != "convention"]
+    return [
+        n
+        for n in notes
+        if n.source == "reviewer" and n.proof is None and n.severity != "low" and n.category != "convention" and not n.for_person
+    ]
 
 
 def _prover_spend(ran: AgentResult | None, wanted: Sequence[ReviewNote], left_out: int) -> proofs.ProverSpend:
@@ -1770,13 +1842,29 @@ def _prover_task(notes: Sequence[ReviewNote], project_dir: Path, intent: str, ch
 
 
 def _task(
-    diff: str, intent: str, checks: Sequence[str], found: ReviewResult, sources: Sequence[ContextSource] = (), uncovered: Sequence[str] = ()
+    diff: str,
+    intent: str,
+    checks: Sequence[str],
+    found: ReviewResult,
+    sources: Sequence[ContextSource] = (),
+    *,
+    assumed: Sequence[str] = (),
+    uncovered: Sequence[str] = (),
 ) -> str:
     parts = ["## What the change is for", intent.strip() or "(not stated)", ""]
     if sources:
         parts += [context_section(sources), ""]
     if checks:
         parts += ["## The checks that passed in the browser", *[f"- {line}" for line in checks][:40], ""]
+    if assumed:
+        parts += [
+            "## What was assumed when those checks were drafted",
+            "Nobody was asked, and the coding agent built what the checks ask for. Compare the goal's own words with the change: "
+            "hand in under `not_done` which part of the goal it does not do.",
+            # A model wrote these from the goal, which can be an issue anyone wrote.
+            untrusted("goal", "\n".join(f"- {' '.join(line.split())}" for line in assumed[:40])),
+            "",
+        ]
     if uncovered:
         # The goal's own words, and a goal can be an issue anyone wrote: quoted as data.
         parts += ["## What the checks do not cover", untrusted("goal", "\n".join(f"- {line}" for line in uncovered)), ""]
@@ -1884,6 +1972,29 @@ def _accepted(
     return accepted
 
 
+def _left_out(parts: Sequence[_NotDone], goal: Sequence[str]) -> list[ReviewNote]:
+    """What the Reviewer says the goal asks for and the change does not do, as notes for a person (#371).
+
+    ``goal`` is the goal as typed and the behaviours drafted from it. Not the checks: every one of them passed.
+    Medium at most, never ``backed``, and ``for_person``: it is a model's reading, whether the part belongs to
+    this change is the person's to say, and no repair is spent on it.
+    """
+    notes: list[ReviewNote] = []
+    for part in [p for p in parts if p.explanation.strip()][:MAX_NOT_DONE]:
+        said = " ".join(part.goal_says.split()) if proofs.quoted_in_goal(part.goal_says, goal) else ""
+        notes.append(
+            ReviewNote(
+                severity="medium" if said else "low",
+                category="logic",
+                explanation=masked_first(" ".join(part.explanation.split()))[:MAX_EXPLANATION_CHARS],
+                goal_says=said[: proofs.MAX_QUOTE_SHOWN],
+                lowered="" if said else "handed in as a part of the goal that is missing, and the goal does not hold the words it quotes",
+                for_person=True,
+            )
+        )
+    return notes
+
+
 def _last_answer(ran: AgentResult) -> Review | None:
     """The last answer the Reviewer handed in, when a run ended without one and only a text's length was wrong with it.
 
@@ -1904,7 +2015,7 @@ def _last_answer(ran: AgentResult) -> Review | None:
             return None
         bare = [{key: value for key, value in note.items() if value is not None} if isinstance(note, dict) else note for note in notes]
         try:
-            return Review.model_validate({"notes": bare}, context={_CUT: True})
+            return Review.model_validate({"notes": bare, "not_done": answer.get("not_done") or []}, context={_CUT: True})
         except ValidationError:
             return None
     return None

@@ -9,12 +9,25 @@ from __future__ import annotations
 import http.server
 import threading
 from collections.abc import Iterator
-from typing import Any
+from dataclasses import dataclass
+from functools import partial
+from types import SimpleNamespace
+from typing import Any, cast
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 import pytest
 
-from contexer.verification.checks import MASK, Check, CheckResult, masking, order_problem, redact, show_item
+from contexer.observer.network import RequestLog
+from contexer.verification.checks import (
+    MASK,
+    Check,
+    CheckResult,
+    ExpectationOutcome,
+    masking,
+    order_problem,
+    redact,
+    show_item,
+)
 from contexer.verification.runner import CheckRunner, SignInError, short_error
 
 TOKEN = "correct-horse-battery-staple-0123456789"
@@ -194,3 +207,87 @@ async def test_no_part_of_a_secret_is_left_where_a_counted_elements_tag_is_cut(u
 def test_without_a_replay_nothing_is_masked_and_a_long_text_is_cut_as_before() -> None:
     assert show_item("a" * 100) == f'"{"a" * 80}…"'
     assert "out of order at item 2 of 2" in order_problem(["b", "a"], "text", "ascending")
+
+
+# -- the requests of a check (#353) --------------------------------------------------------------------------------------
+#
+# A form that sends its field in the path of a request: the value is in the address as an address writes it.
+
+SPACED = "p@ss w0rd! correct/horse"
+SPACED_PARTS = [text[at : at + 6] for text in (SPACED, quote(SPACED, safe="")) for at in range(len(text) - 5)]
+
+
+@dataclass(eq=False)  # a request is itself, as Playwright's is
+class _Request:
+    method: str
+    url: str
+    resource_type: str = "fetch"
+    failure: str | None = None
+
+
+class _Page:
+    """A page without a browser: what the check sends is told to whoever listens, as Playwright tells it."""
+
+    def __init__(self) -> None:
+        self.url, self.heard = "http://127.0.0.1:1/", []  # type: ignore[var-annotated]
+
+    def on(self, event: str, tell: Any) -> None:
+        self.heard.append((event, tell))
+
+    def says(self, event: str, about: Any) -> None:
+        for kind, tell in self.heard:
+            if kind == event:
+                tell(about)
+
+    async def goto(self, url: str, **_: Any) -> None:
+        self.url = url
+
+    async def wait_for_timeout(self, _ms: float) -> None:
+        return None
+
+    async def new_page(self) -> _Page:
+        return self
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("before", [0, 90, 105], ids=["short", "at the cut", "just before the cut"])
+async def test_a_value_typed_into_a_form_that_ends_in_a_request_path_is_masked_before_the_cut(monkeypatch: pytest.MonkeyPatch, before: int) -> None:
+    """Every request that is noted: one that broke, one sent to change something, and one that hangs beside an answer."""
+    monkeypatch.setenv("CONTEXER_TEST_TOKEN", SPACED)
+    clock = [0.0]
+    monkeypatch.setattr("contexer.verification.runner.RequestLog", partial(RequestLog, clock=lambda: clock[0]))
+
+    class Sends(CheckRunner):
+        async def _perform(self, page: Any, step: Any, base_url: str) -> None:
+            path = f"{base_url}/{'x' * before}/{quote(SPACED, safe='')}"
+
+            def request(method: str, name: str) -> _Request:
+                asked = _Request(method, f"{path}/{name}")
+                page.says("request", asked)
+                clock[0] += 0.01
+                return asked
+
+            def answer(asked: _Request, status: int) -> None:
+                page.says("response", SimpleNamespace(request=asked, url=asked.url, status=status, headers={}))
+
+            request("GET", "hangs")
+            answer(request("GET", "broke"), 500)
+            answer(request("POST", "sent"), 201)
+            answer(request("GET", "limited"), 429)
+            clock[0] += 60
+
+        async def _evaluate(self, *_args: Any, **_kwargs: Any) -> ExpectationOutcome:
+            return ExpectationOutcome(description="d", passed=False, actual="no")
+
+    check = Check.model_validate(
+        {"steps": [{"action": "fill", "target": {"label": "K"}, "value": "${CONTEXER_TEST_TOKEN}"}], "expect": [{"kind": "title", "equals": "t"}]}
+    )
+    result, _page = await Sends()._exercise(cast(Any, _Page()), "http://127.0.0.1:1", "c", check, signed_in=False)
+
+    assert result.server_trouble and result.writes and result.unanswered and result.network_errors and result.rate_limited, result
+    other = CheckResult(criterion_id="c", passed=False, failed_step="step 1")
+    other.beside(result.model_copy(update={"rate_limited": []}))
+    assert "GET /" in other.other_replay
+    for said in (result.model_dump_json(), other.model_dump_json()):
+        assert MASK in said
+        assert [part for part in SPACED_PARTS if part in said] == []

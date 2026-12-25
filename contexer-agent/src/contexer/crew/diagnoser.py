@@ -35,6 +35,7 @@ from contexer.crew.proofs import quoted_in
 from contexer.crew.readtools import existing_files, project_tools
 from contexer.crew.untrusted import untrusted
 from contexer.verification.checks import Check, CheckResult, knows_secrets, masked_first
+from contexer.verification.near import LEAVE_THEM
 
 if TYPE_CHECKING:
     from contexer.browser.freeze import Confirmed
@@ -115,6 +116,8 @@ class Failure(BaseModel):
     # The one of those facts that IS this failure (the step it names is the one that failed, on a page without
     # the item): the run spends no coding turn on the check (``graph/doubt.py``). '' for any other failure.
     suspect: str = ""
+    # Which fact it is (``crew/checkfacts.py: FactKind``): what a replay saw may be the app's fault too.
+    suspect_kind: str = ""
     # What a lead would name to be about that fact: the check's id, the item, the "... only" control.
     suspect_names: list[str] = Field(default_factory=list)
 
@@ -259,7 +262,9 @@ def diagnoser_prompt() -> str:
 def _seen(result: CheckResult) -> str:
     """What the browser saw of one failure: the report, then the failed requests and console errors it leaves out."""
     lines = [result.failure_report()]
-    lines += [f"  failed request: {_capped(said, _MAX_SEEN_CHARS)}" for said in result.network_errors[:_MAX_SEEN_LINES]]
+    said_there = [*result.server_trouble, *result.unanswered]  # the report says what the app's server did
+    rest = result.request_lines()[len(said_there) :]
+    lines += [f"  failed request: {_capped(said, _MAX_SEEN_CHARS)}" for said in rest[:_MAX_SEEN_LINES]]
     lines += [f"  console error: {_capped(said, _MAX_SEEN_CHARS)}" for said in result.console_errors[:_MAX_SEEN_LINES]]
     return "\n".join(lines)
 
@@ -282,6 +287,7 @@ async def diagnose(
     baseline_ran: bool | None = None,
     not_judged: Sequence[str] = (),
     changed_files: Sequence[str] = (),
+    outside_changes: Sequence[str] = (),
     set_aside: Sequence[Failure] = (),
 ) -> DiagnosisResult:
     """Let ``model`` look for the cause of ``failures`` in the project. No brief when it could not finish.
@@ -290,7 +296,9 @@ async def diagnose(
     the check passed before the change, and the checks that pass now (``passing``, as a run names them).
     It also says what is known of the change (#304): whether the earlier checks were replayed before the
     first turn (``baseline_ran``; None when there were none), the earlier checks that fail and are not judged
-    for want of that replay (``not_judged``), and the files the change touched (``changed_files``).
+    (``not_judged``: for want of that replay, or, when it ran, because they fail on the code as it was found too),
+    the files the change touched (``changed_files``), and those of them no snapshot holds (``outside_changes``): their
+    names, never what is in them.
     And what code read from the checks themselves (#250, #312): the checks that begin with the same steps as
     a failing one, a sentence where their steps contradict, and the failures a rule set aside for that
     (``set_aside``), which the Diagnoser is told of and not asked to explain.
@@ -311,7 +319,7 @@ async def diagnose(
             parts.append("A check of an earlier contract, not of the goal. It was not seen to pass before the first turn: do not assume the change broke it.")
         parts += [*failure.check.describe_lines(), "", untrusted("browser", _seen(failure.result)), ""]
     parts += read_from_the_checks(failures, set_aside)
-    parts += known_of_the_change(baseline_ran, not_judged, changed_files)
+    parts += known_of_the_change(baseline_ran, not_judged, changed_files, outside_changes)
     if passing:
         left = len(passing) - _MAX_PASSING
         named = ", ".join(passing[:_MAX_PASSING]) + (f", and {left} more" if left > 0 else "")
@@ -389,14 +397,17 @@ def _named(names: Sequence[str], most: int = MAX_KNOWN_NAMES) -> str:
     return ", ".join(names[:most]) + (f", and {left} more" if left > 0 else "")
 
 
-def known_of_the_change(baseline_ran: bool | None, not_judged: Sequence[str], changed_files: Sequence[str]) -> list[str]:
+def known_of_the_change(baseline_ran: bool | None, not_judged: Sequence[str], changed_files: Sequence[str], outside_changes: Sequence[str] = ()) -> list[str]:
     """What code knows of the change, for the Diagnoser's task: a few lines, or none when it knows nothing (#304).
 
     The names are a run's own: check ids, and paths from its snapshots, as the leads that were tried name them.
     """
     lines: list[str] = []
     if baseline_ran:
-        lines.append("The earlier checks were replayed before the first turn: one that passed then and fails now says so above.")
+        lines.append(
+            "The earlier checks were replayed before the first turn: one that passed then and fails now says so above."
+            + (f" These fail on the code as it was found too, on the data there is now; they are not yours to explain: {_named(not_judged)}." if not_judged else "")
+        )
     elif baseline_ran is not None:
         lines.append(
             "The earlier checks could not be replayed before the first turn, so nothing says which of them the change broke."
@@ -404,6 +415,8 @@ def known_of_the_change(baseline_ran: bool | None, not_judged: Sequence[str], ch
         )
     if changed_files:
         lines.append(f"Files the change touched: {_named(changed_files)}.")
+    if outside_changes:
+        lines.append(f"Also changed during its turns, in no diff because they hold secrets, data or installed packages: {_named(outside_changes)}.")
     return ["## What is known of the change", *lines, ""] if lines else []
 
 
@@ -666,14 +679,20 @@ def fix_prompt(
         for outcome in result.outcomes:
             if not outcome.passed:
                 seen += [f"- Expected: {outcome.description}", f"- Actual: {outcome.actual}"]
+        if result.several:
+            seen += [f"- Where they are: {result.several}"]
+        if result.other_line():
+            seen += [f"- {result.other_line()}"]
         for error in result.page_errors[:3]:
             seen += [f"- Uncaught exception: {error}"]
-        for error in result.network_errors[:3]:
+        for error in result.request_lines()[:3]:
             seen += [f"- Request: {error}"]
         for error in result.console_errors[:3]:
             seen += [f"- Console: {error}"]
         # What the page showed is the app's own text: quoted, so it cannot pass for part of this request.
         lines += [untrusted("browser", "\n".join(seen)), ""]
+        if result.several:
+            lines += [f"This check does not say which of several elements it means. {LEAVE_THEM}", ""]
 
     in_code = brief is not None and brief.found == "code"
     cause = brief.cause.strip() if brief and in_code else ""

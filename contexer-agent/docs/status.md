@@ -5,8 +5,8 @@ front page until 2026-11-28; the front page now carries a summary.
 
 ## What works today
 
-Version 0.11.0, and the fixes on `main` since (under "Unreleased" in the
-[changelog](../CHANGELOG.md)). What works today, with about 4,300 tests and CI:
+Version 0.11.1, and the fixes on `main` since (under "Unreleased" in the
+[changelog](../CHANGELOG.md)). What works today, with about 6,200 tests and CI:
 
 - **`contexer test`**: an agent uses the running app against what you said
   it should do; every finding is replayed by code; a fix prompt names the

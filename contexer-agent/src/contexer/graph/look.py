@@ -27,7 +27,6 @@ from contexer.config.project import LookSettings
 from contexer.contract import Contract
 from contexer.contract.store import CONTEXER_DIR
 from contexer.controller.models import Attempt
-from contexer.controller.prompts import masked_for_agent
 from contexer.crew.reviewer import ReviewNote, blocking_notes
 from contexer.crew.transcript import Masker
 from contexer.evidence.rundir import RunDir, write_whole
@@ -132,7 +131,7 @@ async def before_first_turn(
         new_app = _no_page_yet(ctx, state)
         updates["look_before"] = {"ran": before.measured, "why": _left_out(before), "new_app": new_app}
         prompt = with_style(ctx, {**state, **updates}, updates.get("prompt") or state["prompt"])  # type: ignore[typeddict-item]
-        updates["prompt"] = masked_for_agent(prompt, ctx.secrets())
+        updates["prompt"] = ctx.for_the_coder(prompt)
     except Exception as exc:  # noqa: BLE001 - looking must never cost a run
         updates["look_before"] = {"ran": False, "why": _said(ctx, exc), "new_app": False}
     return updates

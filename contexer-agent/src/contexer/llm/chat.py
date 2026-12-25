@@ -153,8 +153,10 @@ def chat_model_from(
     config = config or load_config()
     if choice.spec.cli:
         # The coding agent's own CLI and login answer (`llm/agent_cli.py`). It takes no effort and no cache key.
+        from contexer.config.project import tell_not_given
         from contexer.llm.agent_cli import ClaudeCodeChatModel
 
+        tell_not_given("ANTHROPIC_")
         return ClaudeCodeChatModel(model_name=choice.model)
     if choice.spec.protocol == "anthropic":
         # `output_config` and not the class's `effort`: that one also switches adaptive thinking on.

@@ -30,6 +30,7 @@ from contexer.crew.reviewer import (
     review_repair_prompt,
     review_section,
 )
+from contexer.crew.to_read import to_read
 from contexer.evidence.report import render_report
 from contexer.gate.models import AgentRunSummary, GateDecision, LookFound, LookRow, LookSummary, ReviewRow, RunResult
 from contexer.github.handoff import pull_request_body
@@ -316,3 +317,10 @@ def test_an_older_run_json_still_loads(tmp_path: Path) -> None:
     assert "How it looks" not in _report(tmp_path, again.look, again.review)
     assert ReviewRow.model_validate({"explanation": "x"}).seen == ""
     assert AgentRunSummary.model_validate({"agent": "scripted", "terminal": "succeeded"}).look is None
+
+
+def test_how_a_page_looks_never_takes_the_place_of_succeeded() -> None:
+    """The first line of a run names what has to be read before merging. A look is said in rows of its own (decision 0006)."""
+    leaked = ReviewNote(source="scan", category="security", severity="high", explanation="The change adds a private key.", file="app.js")
+    assert to_read([_note()]) == []
+    assert to_read([_note(), leaked]) == ["app.js: The change adds a private key"]

@@ -111,6 +111,8 @@ def status_description(decision: GateDecision) -> str:
         counts += f", {len(decision.stale)} already failing before"
     if decision.outcome == "pass" and decision.not_judged:
         counts += f", {len(decision.not_judged)} not judged"
+    if decision.install_unfinished:
+        counts += ", the app's install did not finish"
     if decision.flaky and (decision.outcome == "pass" or decision.flaky_fails):
         # A success still, or a failure because of them ([gate] flaky): the checks that failed once on this commit
         # are named either way, last, as the names may be cut.
@@ -119,6 +121,19 @@ def status_description(decision: GateDecision) -> str:
     if decision.outcome in ("needs_action", "error") and decision.reasons:
         text = f"{head}: {decision.reasons[0]}"
     return text if len(text) <= 140 else text[:137] + "..."
+
+
+def action_output(result_json: str) -> str:
+    """``result_json`` as the gate action's step outputs: the outcome, and one line that says why.
+
+    The action posts the status in a later step or job, which gets these two and not the file. One line each,
+    whatever a reason holds: a line break in it would add an output of its own.
+    """
+    try:
+        decision = GateDecision.model_validate(json.loads(result_json)["decision"])
+    except (ValueError, KeyError, TypeError):
+        return "outcome=error\n"
+    return f"outcome={decision.outcome}\ndescription={' '.join(status_description(decision).split())}\n"
 
 
 def step_summary(result: RunResult) -> str:

@@ -26,10 +26,10 @@ python -m pytest -q -p no:cacheprovider -n auto --deselect tests/test_opencode_i
 contexer bench --repeats 2
 ```
 
-The tests take about half an hour on one process and about 11 minutes with
+The tests take about 40 minutes on four cores with
 `-n auto` (pytest-xdist, in the `dev` extra): they drive real Chromium, real
 Node process trees and real git. CI runs both commands on Linux for every push and pull
-request.
+request, the tests in two halves on two machines (`--part 1/2` and `--part 2/2`).
 
 ## How work is tracked
 

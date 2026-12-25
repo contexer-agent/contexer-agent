@@ -1,0 +1,185 @@
+# Seen live (draft B): every item is on the page twice before the feature, so a check that names the item matches two.
+app = "todo"
+shape = "each open item is already in two lists"
+goal = '''Every task in the list of all tasks gets a "Star" button. Pressing it marks the task with the word "Starred" and the button then says "Unstar". "Unstar" takes the mark off again. The list of what is up next stays as it is.'''
+
+[[before]]
+file = "index.html"
+find = '''    <ul id="tasks" aria-label="Tasks"></ul>'''
+put = '''
+    <h2>Up next</h2>
+    <ul id="next" aria-label="Up next"></ul>
+    <h2>All tasks</h2>
+    <ul id="tasks" aria-label="Tasks"></ul>'''
+
+[[before]]
+file = "app.js"
+find = '''  const left = tasks.filter((t) => !t.done).length;'''
+put = '''
+  const open = tasks.filter((t) => !t.done);
+  const next = open.slice(0, 3).map((t, i) => Object.assign(document.createElement("li"), { textContent: `${i + 1}. ${t.title}` }));
+  document.getElementById("next").replaceChildren(...next);
+  const left = open.length;'''
+
+[[after]]
+file = "app.js"
+find = '''    item.append(box, title, remove);'''
+put = '''
+    const star = document.createElement("button");
+    star.type = "button";
+    star.textContent = task.starred ? "Unstar" : "Star";
+    star.addEventListener("click", () => toggleStar(task.id));
+
+    const mark = document.createElement("strong");
+    mark.textContent = task.starred ? "Starred" : "";
+
+    item.append(box, title, remove, star, mark);'''
+
+[[after]]
+file = "app.js"
+find = '''function removeTask(id) {'''
+put = '''
+function toggleStar(id) {
+  const task = tasks.find((t) => t.id === id);
+  task.starred = !task.starred;
+  render();
+}
+
+function removeTask(id) {'''
+
+[bugs.stars-the-first]
+what = "Whichever task's button is pressed, the first task is marked."
+file = "app.js"
+find = '''  task.starred = !task.starred;'''
+put = '''  tasks[0].starred = !task.starred;'''
+
+[bugs.unstar-does-nothing]
+what = "Once marked, a task stays marked."
+file = "app.js"
+find = '''  task.starred = !task.starred;'''
+put = '''  task.starred = true;'''
+
+[drafts.good]
+what = "Each check says which list, or which row of it, it is about."
+usable = true
+caught = ["stars-the-first", "unstar-does-nothing"]
+
+[[drafts.good.checks]]
+id = "star-marks-it"
+label = "passes only with the feature"
+description = "\"Star\" marks the task and the button then says \"Unstar\""
+steps = [
+  { action = "fill", target = { placeholder = "What needs doing?" }, value = "Buy milk" },
+  { action = "click", target = { role = "button", name = "Add" } },
+  { action = "click", target = { role = "button", name = "Star", within = { role = "list", name = "Tasks" } } },
+]
+expect = [
+  { kind = "visible", target = { text = "Starred", within = { role = "list", name = "Tasks" } } },
+  { kind = "visible", target = { role = "button", name = "Unstar" } },
+  { kind = "no_errors" },
+]
+
+[[drafts.good.checks]]
+id = "unstar-takes-it-off"
+label = "passes only with the feature"
+description = "\"Unstar\" takes the mark off"
+steps = [
+  { action = "fill", target = { placeholder = "What needs doing?" }, value = "Buy milk" },
+  { action = "click", target = { role = "button", name = "Add" } },
+  { action = "click", target = { role = "button", name = "Star" } },
+  { action = "click", target = { role = "button", name = "Unstar" } },
+]
+expect = [
+  { kind = "hidden", target = { text = "Starred" } },
+  { kind = "visible", target = { role = "button", name = "Star" } },
+]
+
+[[drafts.good.checks]]
+id = "only-the-one-pressed"
+label = "passes only with the feature"
+description = "Only the task whose button was pressed is marked"
+steps = [
+  { action = "fill", target = { placeholder = "What needs doing?" }, value = "Buy milk" },
+  { action = "click", target = { role = "button", name = "Add" } },
+  { action = "fill", target = { placeholder = "What needs doing?" }, value = "Walk the dog" },
+  { action = "click", target = { role = "button", name = "Add" } },
+  { action = "click", target = { css = "#tasks li:nth-child(2) button:last-of-type" } },
+]
+expect = [
+  { kind = "visible", target = { text = "Starred", within = { css = "#tasks li:nth-child(2)" } } },
+  { kind = "hidden", target = { text = "Starred", within = { css = "#tasks li:nth-child(1)" } } },
+]
+
+[drafts.two-rows]
+what = "The live fault: the row is named by its task, and two rows have that name. Three more items never become a check of their own."
+usable = false
+
+[[drafts.two-rows.checks]]
+id = "star-in-its-row"
+label = "several elements"
+description = "\"Star\" marks the task"
+steps = [
+  { action = "fill", target = { placeholder = "What needs doing?" }, value = "Buy milk" },
+  { action = "click", target = { role = "button", name = "Add" } },
+  { action = "click", target = { role = "button", name = "Star", within = { role = "listitem", name = "Buy milk" } } },
+]
+expect = [{ kind = "visible", target = { text = "Starred" } }]
+
+[[drafts.two-rows.checks]]
+id = "star-in-its-row" # the same id again: both are scored, the second as star-in-its-row-2
+label = "passes only with the feature"
+description = "The button then says \"Unstar\""
+steps = [
+  { action = "fill", target = { placeholder = "What needs doing?" }, value = "Buy milk" },
+  { action = "click", target = { role = "button", name = "Add" } },
+  { action = "click", target = { role = "button", name = "Star" } },
+]
+expect = [{ kind = "visible", target = { role = "button", name = "Unstar" } }]
+
+[[drafts.two-rows.checks]]
+id = "listed-once"
+label = "several elements"
+description = "Marking a task does not list it again"
+steps = [
+  { action = "fill", target = { placeholder = "What needs doing?" }, value = "Buy milk" },
+  { action = "click", target = { role = "button", name = "Add" } },
+  { action = "click", target = { role = "button", name = "Star" } },
+]
+expect = [{ kind = "count", target = { text = "Buy milk" }, min = 1, max = 1 }]
+
+[[drafts.two-rows.checks]]
+id = "kept-on-the-server"
+label = "set aside: it observes nothing of what it describes"
+description = "The marks are kept on the server"
+expect = [{ kind = "no_errors" }]
+
+[[drafts.two-rows.checks]]
+id = "star-is-yellow"
+label = "refused: not in the check language"
+description = "The mark is yellow"
+expect = [{ kind = "colour", target = { text = "Starred" }, equals = "yellow" }]
+
+[drafts.every-row]
+what = "One row changes and the check expects the change in every row. The other check is true before the feature."
+usable = false
+
+[[drafts.every-row.checks]]
+id = "every-row-says-unstar"
+label = "expectation not met"
+description = "The button of the marked task says \"Unstar\""
+steps = [
+  { action = "fill", target = { placeholder = "What needs doing?" }, value = "Buy milk" },
+  { action = "click", target = { role = "button", name = "Add" } },
+  { action = "click", target = { role = "button", name = "Star" } },
+]
+expect = [{ kind = "count", target = { role = "button", name = "Unstar" }, within = { role = "listitem" }, min = 1, max = 1 }]
+
+[[drafts.every-row.checks]]
+id = "adding-still-works"
+label = "already true before"
+description = "A task can still be added and is counted"
+steps = [
+  { action = "fill", target = { placeholder = "What needs doing?" }, value = "Buy milk" },
+  { action = "click", target = { role = "button", name = "Add" } },
+]
+expect = [{ kind = "text", target = { test_id = "remaining-count" }, equals = "1 left" }]

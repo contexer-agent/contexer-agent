@@ -241,6 +241,27 @@ async def test_the_tester_agent_is_measured_through_the_same_replays(tmp_path: P
     assert kept == ["todo-bug-count-ignores-done-1.jsonl", "todo-good-good-1.jsonl"]
 
 
+async def test_no_browser_is_left_open_after_a_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each variant's browser was started twice and closed once: 13 were open after 12 runs, and the memory was gone."""
+    from contexer.bench.tester import LiveTester
+    from contexer.browser import tools
+    from tests.fakes import ScriptedChatModel, submit
+
+    opened = []
+    start = tools.start_chromium
+
+    async def counted(*args, **kwargs):
+        playwright, browser = await start(*args, **kwargs)
+        opened.append(browser)
+        return playwright, browser
+
+    monkeypatch.setattr(tools, "start_chromium", counted)
+    model = ScriptedChatModel(submit(summary="Done."), submit(summary="Done."))  # the correct app, then the bug
+    await run_tester_bench(_mini_fixture(tmp_path / "fixtures"), LiveTester(model=model))
+
+    assert [browser.is_connected() for browser in opened] == [False, False]
+
+
 async def test_an_agent_that_crashes_on_one_variant_does_not_end_the_suite(tmp_path: Path) -> None:
     """A dropped connection to one app took the whole live benchmark down; one run's failure is one run's."""
 

@@ -13,9 +13,12 @@ import html
 import json
 from pathlib import Path
 
+from contexer.contract.reading import first_line, first_of
 from contexer.evidence.rundir import PROMPT_FILE, RunDir, write_whole
 from contexer.evidence.screenshots import image_in_run
 from contexer.gate.models import (
+    AS_FOUND,
+    WHOSE_DATA,
     AgentRunSummary,
     CommandRow,
     ContractOutcome,
@@ -172,17 +175,25 @@ def _earlier_section(result: RunResult) -> str:
         items = "".join(item(label, f", broken in attempt {n}") for label, n in d.regressions.items())
         parts.append(f"<p><strong>Regressions.</strong> These passed before this change and fail now:</p><ul>{items}</ul>")
     if d.stale:
-        items = "".join(item(label) for label in d.stale)
+        items = "".join(item(label, f": {since}" if (since := d.since(label)) else "") for label in d.stale)
         parts.append(
             "<p><strong>Not proven.</strong> These were already failing before this change. They did not count "
             f"toward the verdict, and nobody was asked to repair them:</p><ul>{items}</ul>"
         )
-    if d.not_judged:
-        items = "".join(item(label) for label in d.not_judged)
+    if d.no_baseline:
+        items = "".join(item(label) for label in d.no_baseline)
         parts.append(
             "<p><strong>Not judged.</strong> These fail, and the earlier checks were not replayed before the first turn, "
             "so nothing says whether they passed before this change. They did not count toward the verdict, nobody "
             f"was asked to repair them, and they are not proven:</p><ul>{items}</ul>"
+        )
+    if d.fails_as_found:
+        items = "".join(item(label, f": on the code as it was found, {seen.there}") for label, seen in d.fails_as_found.items())
+        why = f" ({_e(d.fails_as_found_why)})" if d.fails_as_found_why else ""
+        parts.append(
+            f"<p><strong>Not judged.</strong> These passed before this change, and {AS_FOUND.format(verb='fail')}{why}. {_e(WHOSE_DATA)} "
+            f"They did not count toward the verdict, nobody was asked to repair them, and they are not proven:</p><ul>{items}</ul>"
+            f"<p>{_e(d.to_judge_line())}</p>"
         )
     if result.agent_run is not None and result.agent_run.baseline_ran is False:
         why = result.agent_run.baseline_why.rstrip(".")
@@ -294,6 +305,15 @@ def _criterion_row(
                 f"<tr><td>{_e(o.description)}</td><td class='bad'>{_e(o.actual)}</td></tr>" for o in failed
             )
             details.append(f"<table class='diff'><tr><th>Expected</th><th>Actual</th></tr>{table}</table>")
+        if check.several:  # its `within` matched several elements (#376)
+            details.append(f"<p class='warn'>Where they are: {_e(check.several)}</p>")
+        if check.other_line():  # its two replays failed for different reasons (#353)
+            details.append(f"<p class='warn'>{_e(check.other_line())}</p>")
+        if verdict != "verified" and check.request_lines():
+            asked = "".join(f"<li>{_e(r)}</li>" for r in check.request_lines()[:5])
+            details.append(f"<p>Requests that failed or were slow:</p><ul class='errors'>{asked}</ul>")
+        if verdict != "verified" and check.writes:
+            details.append(f"<p class='muted'>Sent to the app: {_e(', '.join(check.writes))}</p>")
         if check.page_errors:
             errs = "".join(f"<li>{_e(e)}</li>" for e in check.page_errors[:5])
             details.append(f"<p class='bad'>Uncaught exceptions:</p><ul class='errors'>{errs}</ul>")
@@ -352,9 +372,9 @@ def _agent_run_section(result: RunResult) -> str:
         label = f"{d.proven_count()} proven"
     if run.terminal == "succeeded" and run.caveats:
         cls = "warn"  # proven, and the reason under it says what was not finished: not the colour of "all is well"
-    if run.terminal == "succeeded" and run.disputed:
-        # The run's own review says a sentence of the goal is not met: a model's word, said before the count (#314).
-        label, cls = f"Checks passed; the review disputes: «{run.disputed}»", "warn"
+    first = first_line(run.narrowed, run.read_first, run.disputed) if run.terminal == "succeeded" else ""
+    if first:  # what the review disputes, for which reading of the goal, what to read: before the count (#314, #371, #355)
+        label, cls = first, "warn"
     rows: list[str] = []
     for a in run.attempts:
         best = " <span class='pill pill-ok'>kept</span>" if a.n == run.best_attempt else ""
@@ -386,6 +406,10 @@ def _agent_run_section(result: RunResult) -> str:
     # Said when the coding agent's calls named Contexer's own records: it changes no verdict (#301).
     read = records_read_line(run.records_read)
     records = f"<p class='warn'>{_e(read)}</p>" if read else ""
+    readings = "".join(f"<p class='warn'>{_e(reading.line())} {reading.nobody()}</p>" for reading in run.narrowed)
+    readings += "".join(f"<p class='muted'>Covers: {_e(reading.without())}</p>" for reading in run.approved_readings)
+    if run.disputed and run.read_first:  # the first line is the dispute's
+        readings += f"<p class='warn'>Read before merging: {_e(first_of(run.read_first))}</p>"
     diff = (
         f"<details><summary>Final diff</summary><pre class='log'>{_e(run.diff)}</pre></details>"
         if run.diff.strip()
@@ -395,6 +419,7 @@ def _agent_run_section(result: RunResult) -> str:
   <h2>Agent run</h2>
   <p><span class="{cls}"><strong>{_e(label)}</strong></span> · {_e(run.agent)}{_e(cost)}</p>
   <p class="muted">{_e(run.reason)}</p>
+  {readings}
   {records}
   {_limit_waits(run)}
   {table}
@@ -485,6 +510,11 @@ def _loop_details(run: AgentRunSummary) -> str:
         parts.append(
             f"<h3>Intent</h3><p class='muted'>{intent}</p>"
             + (f"<p>Corrections given during the run:</p><ul>{corrections}</ul>" if corrections else "")
+        )
+    if run.assumed:
+        parts.append(
+            "<h3>Assumed without asking</h3><p class='muted'>Choices the goal does not settle, taken when the checks were drafted, in a model's words.</p>"
+            f"<ul>{''.join(f'<li>{_e(line)}</li>' for line in run.assumed)}</ul>"
         )
     if run.triage:
         rows = "".join(
