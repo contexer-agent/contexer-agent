@@ -128,6 +128,18 @@
 - **The coding agent is told the project's own name (#377).** The first instruction named the project after the
   last file Contexer saw in it ("Project: route.ts"). It is the folder's name again, and so is what the Intent
   agent and `contexer test` are told.
+- **"The text changes" no longer passes on an app that did nothing (#420).** `changed` compares with the text from before
+  the steps, and that was read once, as soon as the first page had loaded. A list that the app still had to fetch was
+  not there yet, and a check that begins with a `goto` was not on its page yet. Any later text then counted as a change,
+  so a button that does nothing passed; "stays the same" failed on a right app for the same reason. The text is now read
+  right before the first step that acts, on that step's page, once the page has fetched its data. An element that is not
+  there gets the time an expectation has, and one that the steps bring up there still counts as a change.
+  - **A check that passed before can fail now.** When there is nothing to compare with, `changed` fails and the check is
+    left to a person: no coding turn is spent on it. That is so when a later `goto` opens another page where the text
+    differs, when an element that was not there shows up on a page a click led to, and when it could not be read before
+    the steps. Let such a check say what the page has to show (`equals`, `contains`).
+  - A check with `changed` takes about half a second longer, and 2 s (5 s on a dev server) when the element is not there
+    before the steps, or gone after them, or the page never stops asking for something. No other check takes longer.
 
 ## 0.11.1 — 2026-12-25
 
