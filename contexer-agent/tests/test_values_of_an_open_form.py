@@ -182,6 +182,36 @@ async def test_the_intent_agents_draft_is_corrected_in_its_one_round() -> None:
     assert [flag for flag in check_flags(left.check, left.description, seen=SEEN, goal=GOAL) if HELD_IN_FIELDS in flag]
 
 
+# -- good answers that code refused --------------------------------------------------------------------------
+
+CANCEL = {"action": "click", "target": {"role": "button", "name": "Cancel"}}
+_EDITED = check("edited", "An edit is saved", [GO, OPEN, fill("Loan amount", "8100"), SAVE, GO], [shows("Balance $8,100 | Rate 4.5%"), CLEAN])
+
+
+def _kept(*answers: dict[str, Any]) -> set[str]:
+    return {name for name, _d, _c in settle(GOAL, [_draft(_EDITED)], [_draft(answer) for answer in answers], SEEN)} - {"edited"}
+
+
+@pytest.mark.parametrize("shown", ["Balance $9,102 | Rate 4.5%", "Balance $9102 | Rate 4.5%"])
+def test_a_number_the_page_writes_with_commas_is_the_one_that_was_typed(shown: str) -> None:
+    """Seen in two of three drafts: "nothing checks that a saved edit replaces the old value" was asked for, the model wrote this
+    check, and it was dropped, because "9102" is no part of "$9,102". The draft then kept the flag."""
+    gone = {"kind": "hidden", "target": {"text": shown.replace("102", "100")}}
+    twice = [GO, OPEN, fill("Loan amount", "9100"), SAVE, OPEN, fill("Loan amount", "9102"), SAVE]
+    assert _kept(check("replaces", "The new amount replaces the old one", twice, [shows(shown), gone, CLEAN])) == {"replaces"}
+    other = [shows(shown.replace("102", "103")), gone, CLEAN]
+    assert _kept(check("replaces", "The new amount replaces the old one", twice, other)) == set()
+
+
+def test_a_new_check_may_say_that_the_row_is_still_there() -> None:
+    """Seen live: the check of "Cancel" was dropped for it, though that is what catches an app that takes the loan away."""
+    gone = {"kind": "hidden", "target": {"text": "q4 cancelled loan"}}
+    typed = [GO, OPEN, fill("Loan name", "q4 cancelled loan"), CANCEL]
+    assert _kept(check("cancel", "Cancel drops what was typed", typed, [gone, shows("Car loan"), shows(CAR[1]), CLEAN])) == {"cancel"}
+    other_flag = [gone, shows("Car loan"), {"kind": "attribute", "target": {"role": "main"}, "attribute": "data-invented", "equals": "yes"}, CLEAN]
+    assert _kept(check("cancel", "Cancel drops what was typed", typed, other_flag)) == set()
+
+
 # -- in a browser ------------------------------------------------------------------------------------------
 
 

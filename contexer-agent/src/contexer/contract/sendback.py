@@ -159,11 +159,18 @@ def _cannot_pass(goal: str, drafts: Sequence[Drafted]) -> int:
 
 
 def _is_clean(goal: str, drafts: Sequence[Drafted], check_id: str, seen: str | None, fields: Sequence[UnusedField]) -> bool:
-    """Whether a new check has no flag. One for ``fields``, which no check used, may call such a field what the goal's own form will."""
+    """Whether a new check has no flag. One for ``fields``, which no check used, may call such a field what the goal's own form will.
+
+    That a row is still there may be said: its name is flagged when a button has it too, and it is no mark (``_says_nothing``).
+    """
     others = _others(drafts)
     for _name, said, check in (draft for draft in drafts if draft[0] == check_id):
         its = [f'"{step.describe()}": ' for step in check.steps if any(is_the_field(step, field) for field in fields)]
+        nothing = {flag for _e, flag in _says_nothing(check, said, seen, goal, others)}
+        of_a_row = {flag for _e, flag in cannot_fail(check, said, seen=seen, goal=goal, others=others)} - nothing
         for flag in check_flags(check, said, seen=seen, goal=goal, others=others):
+            if flag in of_a_row:
+                continue
             if STEP_MAY_NOT_BE_THERE not in flag or not any(flag.startswith(step) for step in its):
                 return False
     return True

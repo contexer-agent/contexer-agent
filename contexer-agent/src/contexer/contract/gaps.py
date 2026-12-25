@@ -503,11 +503,19 @@ def _is_gone(expectation: Expectation) -> bool:
     return expectation.kind == "hidden" or (expectation.kind == "count" and expectation.max == 0)
 
 
+# "8,100" on a page is the 8100 somebody typed.
+_THOUSANDS = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
+
+
+def _as_typed(text: str) -> str:
+    return _THOUSANDS.sub("", _folded(text))
+
+
 def _said_by(expectation: Expectation) -> list[str]:
-    """The texts ``expectation`` names, folded: of its element and of what it compares with."""
+    """The texts ``expectation`` names, folded, numbers without commas: of its element and of what it compares with."""
     target = expectation.target
     named = (target.text, target.name) if target is not None else ()
-    return [_folded(text) for text in (*named, expectation.equals, expectation.contains) if text and text.strip()]
+    return [_as_typed(text) for text in (*named, expectation.equals, expectation.contains) if text and text.strip()]
 
 
 def _names_value(expectation: Expectation, value: str, others: Sequence[str] = ()) -> bool:
@@ -567,7 +575,7 @@ def opened_after_a_save(steps: Sequence[Step], typed_at: int) -> bool:
 
 
 def _typed(steps: Sequence[Step]) -> list[str]:
-    return [_folded(step.value) for step in steps if step.action in ("fill", "select") and step.value and step.value.strip()]
+    return [_as_typed(step.value) for step in steps if step.action in ("fill", "select") and step.value and step.value.strip()]
 
 
 def _edit_of(check: Check) -> _Edit | None:
@@ -599,7 +607,7 @@ def _new_for_old(check: Check, new: Sequence[str], old: Sequence[str]) -> bool:
     new = [value for value in new if value not in old]
     if not any(_shows_value(check, value, old) for value in new):
         return False
-    whole = any(e.kind in ("text", "value") and e.equals and _folded(e.equals) in new for e in check.expect)
+    whole = any(e.kind in ("text", "value") and e.equals and _as_typed(e.equals) in new for e in check.expect)
     gone = [e for e in check.expect if e.target is not None and _is_gone(e) and _said_by(e)]
     # A value the app started with is not known here: anything named as gone counts for it.
     return whole or any(any(_names_value(e, value, new) for value in old) if old else True for e in gone)
@@ -625,7 +633,7 @@ def _opens_with_value(check: Check) -> bool:
             if not edit.before:
                 return True  # a value the app started with
             typed = [at for at, s in enumerate(check.steps) if s.action in ("fill", "select") and (s.value or "").strip()]
-            held = [at for at in typed if e.matches or _names_value(e, _folded(check.steps[at].value or ""))]
+            held = [at for at in typed if e.matches or _names_value(e, _as_typed(check.steps[at].value or ""))]
             if held and opened_after_a_save(check.steps, held[-1]):
                 return True
     return False
