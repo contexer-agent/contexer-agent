@@ -13,6 +13,7 @@ from typer.testing import CliRunner
 from contexer.cli import app
 from contexer.cli.look_cli import _render
 from contexer.look.models import Finding, Look, Looks, Origin, PageFacts
+from contexer.workflow.app_server import StaticAppServer
 
 PLAIN = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Notes</title>
 <style>body{font:16px Arial;color:#222;background:#fff;margin:20px} button{font:inherit;padding:8px 14px;min-height:32px;
@@ -159,6 +160,22 @@ expect = [{ kind = "visible", target = { role = "heading", name = "Notes" } }]
     assert result.exit_code == 0 and "Share" in result.stdout, result.output  # the control is named, without its secret
     for text in (result.output, kept.read_text(encoding="utf-8"), (run / "look.json").read_text(encoding="utf-8")):
         assert secret not in text
+
+
+def test_the_password_in_the_address_of_the_app_is_not_printed(project: Path) -> None:
+    with StaticAppServer(project) as server:
+        result = _look("--dir", str(project), "--url", server.url.replace("://", "://ada:orchid-lantern-42@"), "--width", "375")
+    assert result.exit_code == 0 and "127.0.0.1" in result.output, result.output
+    assert "orchid" not in result.output and "ada" not in result.output
+
+
+def test_the_json_holds_no_control_character_that_a_page_put_in_its_address(project: Path) -> None:
+    """0x9b begins a terminal sequence as ESC [ does, and U+202E turns the text after it around."""
+    _write(project, "<script>history.replaceState(0, '', '/a%C2%9B31m%E2%80%AEb')</script>")
+    result = _look("--dir", str(project), "--width", "375", "--json")
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["pages"][0]["path"] == "/a\x9b31m\u202eb"
+    assert "\x9b" not in result.stdout and "\u202e" not in result.stdout
 
 
 def _wide(origin: Origin, path: str) -> Finding:

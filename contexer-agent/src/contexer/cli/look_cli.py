@@ -83,7 +83,8 @@ def look(
         save.parent.mkdir(parents=True, exist_ok=True)
         write_whole(save, after.model_dump_json(indent=1))
     if json_output:
-        sys.stdout.write(json.dumps(_as_json(run, after, found), indent=2, ensure_ascii=False) + "\n")
+        # In ASCII: a path is text of the page, and a terminal obeys some of what is beyond it.
+        sys.stdout.write(json.dumps(_as_json(run, after, found), indent=2) + "\n")
         return
     term.fields(
         console,
@@ -113,7 +114,7 @@ async def _measure(project: Path, url: str | None, pages: Sequence[str], widths:
         if session.routes_error is not None:  # a request it should have answered would go out
             return run, meter.result(session.routes_error), address
         with open_app(project, url, log_path=run.server_log, on_status=status) as app:
-            address = f"{app.url} ({app.kind})"
+            address = f"{app.shown_url} ({app.kind})"
             state = await session.signed_in_state(app)
             if session.sign_in_error is not None:  # the signed-out site is another site than the one asked about
                 return run, meter.result(session.sign_in_failure(app)), address

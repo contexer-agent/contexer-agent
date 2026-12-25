@@ -414,14 +414,15 @@ def page_of(url: str) -> str:
     path = _without_ids(parts.path)
     route = re.match(r"!?/", parts.fragment)
     if route:
-        path += f"#{route.group().rstrip('/')}{_without_ids(parts.fragment[route.end() - 1:].partition('?')[0])}"
+        path += f"#{route.group().rstrip('/')}{_without_ids(re.split('[?&#]', parts.fragment[route.end() - 1:])[0])}"
     return path[:MAX_PATH]
 
 
 def _without_ids(path: str) -> str:
     # Masked first, and whole: an id of a secret is no secret, and a piece of one still is.
     written = re.sub(r"[\x00-\x20\x7f]+", " ", mask_here()(unquote(path)))
-    segments = [_segment(one) for one in written.strip("/").split("/")]
+    # `app;jsessionid=...` and `access_token=...`: what stands behind the name says who asked, not which page it is.
+    segments = [_segment(re.split("[;=]", one)[0]) for one in written.strip("/").split("/")]
     return "/" + "/".join(segments)
 
 

@@ -134,6 +134,18 @@ async def test_what_the_check_typed_from_the_environment_is_masked_in_it(runner:
     assert "orchid" not in said[0] and "account" not in said[0]
 
 
+async def test_the_password_in_the_address_of_the_app_is_masked_in_it(runner: CheckRunner, url: str) -> None:
+    said: list[str] = []
+
+    async def judged(*_: Any) -> None:
+        said.append(masked_first("the feed is at orchid-lantern-42"))
+
+    runner.on_judged = judged
+    [result] = await runner.run(url.replace("://", "://ada:orchid-lantern-42@"), [("saves", PASSES)])
+    assert result.passed, result.summary()
+    assert len(said) == 1 and "the feed" in said[0] and "orchid" not in said[0]
+
+
 # -- what a look costs the app ------------------------------------------------------------------------------------
 
 

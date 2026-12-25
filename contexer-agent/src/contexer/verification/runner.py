@@ -859,12 +859,12 @@ class CheckRunner:
             if artifacts_dir is not None:
                 await self._capture_evidence(context, page, result, artifacts_dir, tracing)
             if self.on_judged is not None and result.passed and page is not None and not _left_app(page.url, url):
-                await self._show_judged(self.on_judged, criterion_id, check, page, artifacts_dir)
+                await self._show_judged(self.on_judged, url, criterion_id, check, page, artifacts_dir)
             return result
         finally:
             await close_browser(context)  # bounded: a cancelled check must not wait on its page forever
 
-    async def _show_judged(self, on_judged: Judged, criterion_id: str, check: Check, page: Page, artifacts_dir: Path | None) -> None:
+    async def _show_judged(self, on_judged: Judged, url: str, criterion_id: str, check: Check, page: Page, artifacts_dir: Path | None) -> None:
         """Give ``on_judged`` the page, for :data:`JUDGED_SECONDS` at most. What goes wrong in it is logged and dropped.
 
         It runs beside the wait for it: a Playwright call that is cancelled waits for the driver once more.
@@ -874,7 +874,7 @@ class CheckRunner:
             from contexer.config.project import with_app_values  # it imports checks.py
 
             known = with_app_values()
-            with masking(self.secrets), masking([known[name] for name in check.secrets() if name in known]):
+            with masking(self.secrets), masking(credential_values(url)), masking([known[name] for name in check.secrets() if name in known]):
                 await on_judged(criterion_id, check, page, artifacts_dir)
 
         looking = asyncio.ensure_future(look())
