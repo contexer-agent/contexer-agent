@@ -764,6 +764,11 @@ lists the names it does define. `{url}` and `{port}` are filled in, as for
 `reset`. The command replaces the reset for that check, so it must also remove
 what other checks stored.
 
+`contexer contract draft` and `contexer verify "GOAL"` run `[app] reset` once
+more before they read the page, so the checks expect the data every check
+starts from and not what an earlier run left. When that fails, the draft says
+so beside "Drafted from".
+
 If a reset or a data command fails, its check is not run: it is unverified
 (exit code 2), never refuted, and the result says why. `contexer run` runs
 `[app] reset` once on the app as it is before the coding agent starts, and a

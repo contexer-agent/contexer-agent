@@ -1104,7 +1104,7 @@ def _draft(
         cid = contract_id or store.unique_id(goal)
         try:
             with open_app(project, url) as app:
-                await session.observe_to_draft(app)
+                await session.observe_to_draft(app, origin=origin)
                 grounding = await read_goal_pages(session, app, goal)
                 if read is not None:
                     read.append(grounding)

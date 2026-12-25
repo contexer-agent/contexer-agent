@@ -56,6 +56,8 @@ async def read_before_the_change(ctx: RunContext, state: LoopState, start: Calla
     if not checks or start() is not None or ctx.app is None:
         return {}
     session = VerificationSession(ctx.project, ctx.run, config=ctx.config())
+    if await session.put_data_back(ctx.app) is not None:
+        return {"page_before": ""}  # what an earlier run left there is not what the page has always said
     kept: list[str] = []
     try:
         signed_in = await session.signed_in_state(ctx.app)

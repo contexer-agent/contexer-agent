@@ -18,12 +18,16 @@
   line says how much is left out. And the rows that `[app] reset` puts in are given to the drafter of
   `contexer contract draft`, `contexer verify "GOAL"` and of `contexer run` without a crew model too: only the Intent
   agent had them, and the others invented names. Both are masked and marked as data.
+- **A draft no longer expects what an earlier run left in the app (#351).** Seen live: a check of a run had saved 8,111 as a
+  loan's amount, and the next `contexer contract draft` expected "Balance $8,111" in five checks, though `[app] reset`
+  puts 8,000 back before every one. The reset now runs before the page is read for a draft. When it fails, that is said
+  beside the draft. For a goal from an issue it is not run on an app at `--url`.
 - **A wrong value for something nobody changes does not cost a repair (#404).** Seen live: a check edited one loan and
   expected "Rate 0%" of the other, which has always said 6%. A program now reads the rows of the page's lists and gives
   them to the draft. A value that differs from the page, in a row no step touches, is flagged and sent back once, and
   only the page's own text is taken for it. In a run, such a check is compared with the page as it was before the change.
   When that said the same, no coding turn is spent on the check, and a person is told both texts. A row that the change
-  broke is repaired as before.
+  broke is repaired as before, also when an earlier run had broken it in the same way: the data is put back first.
 - **"Not saved" is checked in a way every layout can pass (#405).** Checks expected the old row beside its own open form,
   and an app that shows the form in place of the row was repaired for it. Code now moves those texts to checks of their
   own: one after the form's "Cancel", and one after the page is opened again, where a refused value that was saved is seen

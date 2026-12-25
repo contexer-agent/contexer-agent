@@ -687,7 +687,7 @@ async def _draft_with_intent(
 
     try:
         with open_app(project, url) as app:
-            await session.observe_to_draft(app)
+            await session.observe_to_draft(app, origin=origin)
             grounding = await read_goal_pages(session, app, goal, first_only=True)
             if read is not None:
                 read.append(grounding)

@@ -406,8 +406,14 @@ async def read_goal_pages(session: VerificationSession, app: RunningApp, goal: s
         pages.append(f"{name} ({'; '.join(notes)})" if notes else name)
         if n > 0 or len(read) == 1 or urlsplit(began).path in given:  # else the first page is only where the browser started
             missed.append(_missed(goal, asked, name, landed, app.url, to, signed_in=state is not None, app_seen=not step(began, home)))
+    left = (
+        f"The data was not put back before the page was read, so a check may expect what an earlier run left there ([app] reset "
+        f"in contexer.toml: {session.data_left.rstrip('.')})."
+        if session.data_left
+        else ""
+    )
     return Grounding(
         ui_snapshot="\n\n".join(parts), pages=tuple(pages),
-        warning=" ".join(said for said in (*(said for said, _ in missed), app.install_problem) if said),
+        warning=" ".join(said for said in (*(said for said, _ in missed), left, app.install_problem) if said),
         held=any(held for _, held in missed),
     )  # fmt: skip

@@ -1294,6 +1294,17 @@ it. A contract that names data the project does not define is an error before
 any check runs (`VerificationSession.undefined_data`; `verify`, `replay` and
 the MCP replay say it before the app is started). The approval hash covers the
 field when it is set and is unchanged for a check without it.
+The page a draft is made from is read after a reset too, by
+`VerificationSession.observe_to_draft` (`put_data_back`): seen live, a check of
+an earlier run had saved 8,111, and the next draft expected it although every
+check starts from 8,000 (#351). It runs before the sign-in, which it may end.
+When it fails the page is read all the same and the draft says so. For a goal
+that came from an issue nothing is run on an app a person runs (`--url`): the
+checks are not tried there before an approval either. A run with a crew model
+has just tried the reset when it drafts, so it runs it again only for a later
+correction. What the page says before the change (`graph/untouched_rows.py`) is
+read after a reset as well: a row an earlier wrong change spoiled is not what
+the page has always said.
 `starting_data` lists each name, its command and the files it names for the
 agent that drafts, with at most 12,000 characters of file text over all of them,
 and a drafted check that names data the project lacks is sent back once.

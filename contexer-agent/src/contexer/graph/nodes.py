@@ -228,6 +228,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         if intent_model is None:
             return {"terminal": "needs_human", "reason": "No model is configured to draft checks from the goal."}
 
+        data_is_back = not ctx.reset_checked  # it is put back in the next line, once in a run
         cannot_sign_in = await _before_spending_problem(ctx)
         if cannot_sign_in:
             return {"terminal": "needs_human", "reason": cannot_sign_in}
@@ -245,7 +246,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         held = _held_readings(existing)
         ctx.event("phase-quiet", "Redrafting the checks for your correction" if correction else "Drafting checks from the goal", **_crew(ctx, "intent"))
         start_data, data_names = _start_data(ctx)
-        grounding = await _grounding(ctx, goal)
+        grounding = await _grounding(ctx, goal, data_is_back=data_is_back)
         result = await run_intent(
             goal,
             intent_model,
@@ -1973,8 +1974,7 @@ async def _reset_problem(ctx: RunContext) -> str | None:
     session = VerificationSession(ctx.project, ctx.run, config=ctx.config())
     if not session.reset or _start_app(ctx, []) is not None or ctx.app is None:
         return None
-    reset = session.reset_before_each(ctx.app)
-    problem = await reset() if reset is not None else None
+    problem = await session.put_data_back(ctx.app)
     if problem is None:
         return None
     return (
@@ -2033,7 +2033,7 @@ def _judge_sign_in(ctx: RunContext, state: LoopState, result: RunResult, auth: A
         )
 
 
-async def _grounding(ctx: RunContext, goal: str = "") -> Grounding:
+async def _grounding(ctx: RunContext, goal: str = "", *, data_is_back: bool = False) -> Grounding:
     """What the app shows now (its roles, labels, placeholders and test ids) and the pages that was read on.
 
     Checks drafted without it invent names, and a coding agent told to make them pass renames the app to
@@ -2049,7 +2049,7 @@ async def _grounding(ctx: RunContext, goal: str = "") -> Grounding:
     try:
         # The sign-in worked a moment ago (`_sign_in_problem`); one that fails now is said, and nothing is read signed out.
         session.sign_in_tries = SIGN_IN_TRIES if ctx.signed_in_before else 1
-        await session.observe_to_draft(ctx.app)
+        await session.observe_to_draft(ctx.app, data_is_back=data_is_back)
     except Exception as exc:  # a page that will not load must not stop the drafting
         ctx.event("app", f"The app could not be read before drafting: {exc}")
         return Grounding()

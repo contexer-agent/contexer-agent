@@ -173,6 +173,8 @@ class VerificationSession:
         # The line that comes before what `load` read when that is not the page a check starts at; '' when it is.
         self.page_said = ""
         self.sign_in_error: str | None = None
+        # Why the data was not put back before the page of a draft was read; '' when it was, and without a reset.
+        self.data_left = ""
         # How often the sign-in may be tried (1, or SIGN_IN_TRIES where the caller knows the steps worked
         # before), and how often it was.
         self.sign_in_tries = 1
@@ -299,11 +301,18 @@ class VerificationSession:
             said += " (screenshot: sign-in.jpg in the run folder)"
         return said + "."
 
-    async def observe_to_draft(self, app: RunningApp) -> BrowserObservation:
+    async def observe_to_draft(self, app: RunningApp, *, origin: str = "", data_is_back: bool = False) -> BrowserObservation:
         """``observe`` for a draft: raises ``SignInFailed`` where the signed-out site would be read instead (#337).
 
         Checks drafted from the signed-out site name what its pages do not have, and look like any others.
+
+        The data is put back first, unless ``data_is_back`` (the caller just did): seen live, a draft expected the value a
+        check of an earlier run had saved (#351). ``origin`` is where a goal nobody typed came from (an issue). The checks of
+        such a draft are not tried before a person approved them, so nothing is run on the data of an app a person runs either.
         """
+        is_a_persons_app = bool(origin.strip()) and app.kind == "external"
+        if self.routes_error is None and not (data_is_back or is_a_persons_app or self.unset_sign_in_values):
+            await self.put_data_back(app)  # before the sign-in, which it may end
         if self.routes_error is None and await self.signed_in_state(app) is None and self.sign_in_error is not None:
             raise SignInFailed(self.sign_in_failure(app), self.sign_in_advice, self.sign_in_screenshot, self.unset_sign_in_values)
         return await self.observe(app, patient=True)
@@ -354,6 +363,13 @@ class VerificationSession:
         if not landed.path or landed.netloc.rpartition("@")[2] != base.netloc.rpartition("@")[2] or landed.path.rstrip("/") == base.path.rstrip("/"):
             return ""
         return landed.path
+
+    async def put_data_back(self, app: RunningApp) -> str | None:
+        """Run ``[app] reset`` once, so a page read now shows the data every check starts from. Answers why it failed."""
+        reset = self.reset_before_each(app) if self.reset else None
+        problem = await reset() if reset is not None else None
+        self.data_left = problem or ""
+        return problem
 
     def reset_before_each(self, app: RunningApp) -> ResetBeforeEach | None:
         """What puts the app's data back before each check, or None when the project has no such command.

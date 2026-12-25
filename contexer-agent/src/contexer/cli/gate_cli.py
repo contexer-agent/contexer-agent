@@ -370,6 +370,8 @@ async def run_verification(
         with open_app(project, url, log_path=run.server_log, on_status=status) as app:
             term.fields(console, [("App", f"{escape(app.shown_url)} [dim]({app.kind})[/]")])
             with console.status("[dim]Loading the app...[/dim]"):
+                if goal:
+                    await session.put_data_back(app)  # checks are drafted from the page
                 await session.observe(app, patient=bool(goal))
             not_tested: str | None = None
             signed_out = bool(goal) and session.sign_in_error is not None  # nothing is drafted from the signed-out site (#337)
