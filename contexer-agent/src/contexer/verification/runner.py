@@ -15,7 +15,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
 
 from contexer.addresses import credential_values, has_credentials, without_credentials
 from contexer.browser.launch import chromium, close_browser
@@ -1206,7 +1206,7 @@ class CheckRunner:
             return
         if step.action == "goto":
             address = app_address(base_url, step.value or "")
-            same, open_already = page.url.split("#")[0] == address.split("#")[0], page.url == address
+            same, open_already = page.url.split("#")[0] == address.split("#")[0], _same_address(page.url, address)
             if same:
                 await self._note_still_there(page)
             await page.goto(address, wait_until="load", timeout=self.navigation_timeout * 1000)
@@ -2774,6 +2774,13 @@ def _plain_address(base_url: str, value: str) -> str:
     if "@" in (site := urlsplit(address).netloc) and (site != urlsplit(base_url).netloc or "@" in urlsplit(value).netloc):
         raise ValueError("a goto address may not contain a user name")
     return address
+
+
+def _same_address(one: str, other: str) -> bool:
+    """Whether two addresses are one: a browser writes a space as "%20" and adds the "/" after the host."""
+    first, second = (urlsplit(address) for address in (one, other))
+    parts = [(at.scheme, at.netloc, unquote(at.path) or "/", unquote(at.query), unquote(at.fragment)) for at in (first, second)]
+    return parts[0] == parts[1]
 
 
 def app_address(base_url: str, value: str) -> str:

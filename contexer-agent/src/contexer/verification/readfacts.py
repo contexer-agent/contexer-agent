@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable, Sequence
-from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from contexer.pagefacts import PageFields, PageRow
@@ -131,8 +130,8 @@ async def page_says(page: Page, check: Check) -> dict[str, OtherValue]:
     """For a check that failed: the expectations of a value no step changes, as they are described, each with what the page
     says now in its place. Often empty.
 
-    The page is asked only when the check expects such a text at all. What it says is masked here, whole: a name is cut where
-    it is said, and half a secret is one that no mask finds.
+    The page is asked only when the check expects such a text at all. Its rows are masked whole before anything is looked for
+    in them: a name is cut where it is said, a number is read as far as it goes, and half a secret is one that no mask finds.
     """
     from contexer.contract.untouched import expected_value, values_in  # contract/ is built on this package's checks
 
@@ -140,4 +139,5 @@ async def page_says(page: Page, check: Check) -> dict[str, OtherValue]:
         return {}
     rows, _fields = await read_facts(page)
     mask = mask_here()
-    return {at: replace(other, shown=mask(other.shown), row=mask(other.row)) for at, other in values_in(check, rows).items()}
+    masked = [row.model_copy(update={"heading": mask(row.heading), "name": mask(row.name), "texts": [mask(text) for text in row.texts]}) for row in rows]
+    return values_in(check, masked)
