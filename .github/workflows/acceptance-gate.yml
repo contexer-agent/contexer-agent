@@ -9,15 +9,39 @@ on:
 
 permissions:
   contents: read
-  statuses: write
 
 jobs:
   gate:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      outcome: ${{ steps.contexer.outputs.outcome }}
+      description: ${{ steps.contexer.outputs.description }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Contexer acceptance gate
+        id: contexer
         uses: ./
         with:
           working-directory: contexer-agent/bench/fixtures/todo/app
+          post-status: "false"
+
+  # The token that can write is here, where the app does not run.
+  status:
+    needs: gate
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      statuses: write
+    steps:
+      # For ./status, this repository's own action: a pull request here brings its own copy of it.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./status
+        with:
+          result: ${{ needs.gate.result }}
+          outcome: ${{ needs.gate.outputs.outcome }}
+          description: ${{ needs.gate.outputs.description }}

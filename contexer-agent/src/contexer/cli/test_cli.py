@@ -33,6 +33,7 @@ import typer
 from rich.console import Console
 
 from contexer import __version__
+from contexer.addresses import credential_values, without_credentials, without_credentials_in
 from contexer.appserver import AppStartError, RunningApp, open_app
 from contexer.appserver.reset import starting_data
 from contexer.browser.freeze import Confirmed, ReplayReport, draft_contract, freeze, replay_findings, write_unconfirmed
@@ -45,6 +46,7 @@ from contexer.cli.term import escape
 from contexer.contract import ContractStore
 from contexer.contract.coverage import observes_nothing
 from contexer.contract.models import UNCHECKED_HEADING, UNOBSERVABLE_HEADING, cannot_observe, utc_now
+from contexer.contract.reading import CLOSED_HEADING, Narrowed, smaller_choices
 from contexer.crew import challenger as challenger_agent
 from contexer.crew import diagnoser as diagnoser_agent
 from contexer.crew import intent as intent_agent
@@ -160,6 +162,13 @@ def ask_user(question: str) -> str:
     return str(typer.prompt(term.inert(question), default="", show_default=False)).strip()
 
 
+def ask_reading(reading: Narrowed) -> str:
+    """Which of two readings of the goal is meant: the answer as it was typed. `contexer run` asks the same way."""
+    return ask_user(
+        f"{reading.question}\n  1) {reading.taken}\n  2) {reading.left_out}\nAnswer in your own words (Enter takes 1)"
+    )
+
+
 def copy_to_clipboard(text: str) -> bool:
     """Put ``text`` on the system clipboard; False when no clipboard tool is there or it failed."""
     if sys.platform == "win32":
@@ -222,7 +231,7 @@ def test(
         term.note(
             console,
             "warn",
-            f"{escape(url)} is not on this machine or a private network. The tester clicks, types and submits "
+            f"{escape(without_credentials(url))} is not on this machine or a private network. The tester clicks, types and submits "
             "for real, so it can change or delete data there. Point it at a local or staging copy, or add "
             "--allow-remote if this is one you may test freely.",
         )
@@ -394,8 +403,8 @@ async def run_test(
     try:
         with open_app(project, url, log_path=run.server_log, on_status=status) as app:
             on_app_started(app)
-            result.app_url = app.url
-            term.fields(console, [("App", f"{escape(app.url)} [dim]({app.kind})[/]")])
+            result.app_url = app.shown_url
+            term.fields(console, [("App", f"{escape(app.shown_url)} [dim]({app.kind})[/]")])
             # A route that cannot be used: nothing is opened without it, or the request would go to the live service.
             state = await session.signed_in_state(app) if session.routes_error is None else None
             if session.routes_error is not None:
@@ -436,6 +445,7 @@ class _Job:
         self.scale = DEV_SERVER_TIMEOUT_SCALE if app.kind == "dev" else 1.0
         self.reset = session.reset_before_each(app)
         self.credentials = credential_secrets(session.auth.as_check()) if session.auth is not None else []
+        self.credentials += credential_values(app.url)
         self.intents = IntentStore(project)
         self.contracts = ContractStore(project)
         # What [agents.<name>] gives an agent: its own model (built when first needed) and its step cap.
@@ -514,7 +524,7 @@ class _Job:
         except Exception as exc:
             from contexer.observer.browser import browser_problem
 
-            result.error = browser_problem(str(exc)) or f"The app could not be opened in Chromium: {str(exc).splitlines()[0]}"
+            result.error = browser_problem(str(exc)) or f"The app could not be opened in Chromium: {without_credentials_in(str(exc)).splitlines()[0]}"
             return
         try:
             if mode == "explore":
@@ -724,7 +734,7 @@ class _Job:
                 f"The intent could not be refined ({escape(first.error)}); testing against what is written.",
             )
         if first.questions:
-            spec = self._ask(spec, first.questions)
+            spec, held = self._ask(spec, first.questions, first.narrowed)
             with self.console.status("[dim]Updating the intent with your answers...[/dim]"):
                 second = await run_intent(
                     spec.goal,
@@ -739,9 +749,17 @@ class _Job:
                     max_steps=self._cap("intent"),
                     start_data=start_data,
                     data_names=data_names,
+                    narrowed=held,
                 )
             self._spent("intent", second)
-            # Asked once: whatever the agent would ask now is left for `--correct`.
+            # Asked once: whatever the agent would ask now is left for `--correct`. What narrows the goal is still said.
+            unasked = [r.assumption() for r in second.narrowed if not r.chosen and not r.settled]
+            still_open = [line for line in unasked if line not in second.spec.assumptions]
+            closed = [r.closed_line() for r in second.narrowed if r.settled]
+            if closed:
+                term.section(self.console, CLOSED_HEADING.rstrip(":"), "correct it with --correct")
+                term.bullets(self.console, [escape(line) for line in closed])
+            second.spec = second.spec.model_copy(update={"assumptions": [*second.spec.assumptions, *still_open]})
             spec, checks, dropped, unchecked = second.spec, second.checks, dropped + list(second.dropped), second.unchecked
             # What the first draft set aside stays named unless the second one has a check for it.
             described = {c.description for c in checks}
@@ -753,7 +771,7 @@ class _Job:
             # Shown every time: the intent decides what gets tested, and a page can try to steer what is written.
             term.section(self.console, "Intent changed", "added or rewritten in this run; edit the file to undo")
             term.bullets(self.console, [escape(b) for b in changed])
-        assumed = [a for a in spec.assumptions if a not in known]
+        assumed = smaller_choices([a for a in spec.assumptions if a not in known], [])  # not what was just answered
         if assumed:
             term.section(self.console, "Assumptions", "taken without asking; correct one with --correct")
             term.bullets(self.console, [escape(a) for a in assumed])
@@ -770,27 +788,20 @@ class _Job:
         self.result.dropped_checks = [f"{check_id}: {why}" for check_id, why in dropped]
         return spec, checks
 
-    def _ask(self, spec: IntentSpec, questions: list[Question]) -> IntentSpec:
+    def _ask(self, spec: IntentSpec, questions: list[Question], narrowed: list[Narrowed]) -> tuple[IntentSpec, list[Narrowed]]:
+        """(the intent with the answers in it, the readings the next draft is told of): one that was answered is chosen or gone."""
         term.section(self.console, "Before testing", "the goal can be read two ways")
+        held = list(narrowed)
         for question in questions:
-            answer = ask_user(
-                f"{question.question}\n  1) {question.reading_a}\n  2) {question.reading_b}\n"
-                "Answer in your own words (Enter takes 1)"
-            )
-            if answer in ("1", ""):
-                spec = spec.model_copy(
-                    update={
-                        "assumptions": [
-                            *spec.assumptions,
-                            f"{question.reading_a} (assumed without asking; the other reading was: {question.reading_b})"
-                            if answer == ""
-                            else f"{question.reading_a} (your answer to: {question.question})",
-                        ]
-                    }
-                )
+            reading = question.reading()
+            correction = reading.answered(ask_reading(reading))
+            if correction:
+                spec = spec.with_correction(correction)
+                held = [r for r in held if r != reading]
             else:
-                spec = spec.with_correction(f"{question.question} {question.reading_b if answer == '2' else answer}")
-        return spec
+                spec = spec.model_copy(update={"assumptions": [*spec.assumptions, reading.chosen_line()]})
+                held = [r.model_copy(update={"chosen": True}) if r == reading else r for r in held]
+        return spec, held
 
     def _save_draft(self, goal: str, report: ReplayReport, save: bool) -> None:
         draft = draft_contract(goal, report)

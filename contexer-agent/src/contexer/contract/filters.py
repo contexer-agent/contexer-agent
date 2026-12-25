@@ -330,7 +330,7 @@ def _acts_on(step: Step, expectation: Expectation, mine: Sequence[str], theirs: 
     if expectation.kind == "hidden":
         if _canon(target, mine) == _canon(gone, theirs):
             return "on"
-        return "inside" if target.within is not None and _canon(target.within, mine) == _canon(gone, theirs) else ""
+        return "inside" if target.within is not None and _canon(target.within.bare(), mine) == _canon(gone, theirs) else ""
     # A count of none: of every such element, or of every such element inside ``within``.
     scope = expectation.within
     named = Locator.model_validate(json.loads(_canon(gone, theirs)))

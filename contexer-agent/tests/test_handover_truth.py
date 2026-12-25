@@ -145,6 +145,11 @@ def test_the_issue_comment_says_six_of_nine_and_a_clean_run_says_all() -> None:
     assert "6 of 9 checks proven in a real browser" in headline and "3 earlier checks were already failing" in headline
     clean, _ = _result_headline(outcome_with(GateDecision(outcome="pass", verified=6))[0], None, None)
     assert clean == "✅ Done: all 6 checks proven in a real browser"
+    open_still = [{"question": "All of them, or one?", "taken": "One can be deleted", "left_out": "All can be deleted"}]
+    disputed, _ = outcome_with(GateDecision(outcome="pass", verified=6), disputed="delete them", narrowed=open_still)
+    said, below = _result_headline(disputed, None, None)
+    assert said == "⚠️ Checks passed; the review disputes: «delete them». all 6 checks proven in a real browser"
+    assert "One can be deleted. The goal can also mean: All can be deleted." in below
 
 
 def test_the_commit_status_says_all_only_when_every_check_was_proven() -> None:

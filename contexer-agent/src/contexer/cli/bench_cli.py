@@ -5,6 +5,8 @@ Three suites share the fixtures: ``gate`` replays each app's approved contract
 replays what it reports, and ``repair`` has a coding agent fix each seeded bug
 with ``contexer run``'s loop. ``reviewer`` has cases of its own, and ``agent``
 runs one of Contexer's own agents alone on the cases of :mod:`contexer.bench.agent`.
+``draft`` drafts checks before a feature exists and replays them on the app that has
+it (:mod:`contexer.bench.draft`): with no model it scores recorded drafts, ``--live`` asks one.
 
 The three that call a model take ``--sample N`` (:mod:`contexer.bench.sample`)
 and print what the run spent beside what it scored. The gate suite does
@@ -16,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -50,13 +53,19 @@ def bench(
         help="A report --out wrote earlier for the same suite: say which rates differ from it, and which cannot be told apart. "
         "Given twice, nothing runs: the second report is compared with the first.",
     ),
-    live: bool = typer.Option(False, "--live", help="Score contracts the LLM compiles from each goal instead."),
+    live: bool = typer.Option(
+        False,
+        "--live",
+        help="gate: score contracts the LLM compiles from each goal instead. "
+        "draft: ask the model for the drafts, instead of scoring the recorded ones.",
+    ),
     suite: str = typer.Option(
         "gate",
         "--suite",
         help="gate: replay each app's contract. tester: an agent explores each app from its goal. "
         "repair: a coding agent, driven by Contexer, fixes each seeded bug. reviewer: planted issues in diffs. "
-        "agent: one of Contexer's own agents alone on fixed cases, scored by code (--agent names it).",
+        "agent: one of Contexer's own agents alone on fixed cases, scored by code (--agent names it). "
+        "draft: checks drafted before a feature exists, replayed unedited on the correct app that has it.",
     ),
     agent: str = typer.Option(
         "stub",
@@ -64,7 +73,13 @@ def bench(
         help="tester suite: the agent it measures (stub: reports nothing). repair suite: the coding agent. "
         "agent suite: the one of Contexer's agents to run on its cases (triage, intent).",
     ),
-    case: list[str] = typer.Option([], "--case", help="Agent suite: only these cases (repeatable)."),
+    case: list[str] = typer.Option([], "--case", help="Agent and draft suites: only these cases (repeatable)."),
+    drafter: str | None = typer.Option(
+        None,
+        "--drafter",
+        help="Draft suite: whose drafts. contract-draft: what `contexer contract draft` makes (the default). "
+        "run: what `contexer run` asks a person to approve, by the Intent agent (only with --live).",
+    ),
     model: str | None = typer.Option(None, "--model", help="Repair suite: the coding agent's model."),
     bug: list[str] = typer.Option([], "--bug", help="Repair suite: only these bugs, as app/bug (repeatable)."),
     limit: int | None = typer.Option(None, "--limit", min=1, help="Repair suite: only the first N bugs."),
@@ -123,10 +138,17 @@ def bench(
     """Run the seeded-bug benchmark against every fixture app."""
     console = Console()
     suite = "agent" if suite == "agents" else suite
-    if suite not in ("gate", "tester", "repair", "reviewer", "agent"):
-        raise typer.BadParameter(f"unknown suite '{suite}': choose gate, tester, repair, reviewer or agent", param_hint="--suite")
-    if case and suite != "agent":
-        raise typer.BadParameter("--case belongs to the agent suite (--suite agent)", param_hint="--case")
+    if suite not in ("gate", "tester", "repair", "reviewer", "agent", "draft"):
+        raise typer.BadParameter(f"unknown suite '{suite}': choose gate, tester, repair, reviewer, agent or draft", param_hint="--suite")
+    if case and suite not in ("agent", "draft"):
+        raise typer.BadParameter("--case belongs to the agent and draft suites (--suite agent, --suite draft)", param_hint="--case")
+    if drafter is not None and suite != "draft":
+        raise typer.BadParameter("--drafter belongs to the draft suite (--suite draft)", param_hint="--drafter")
+    if suite == "draft" and (app or sample is not None):
+        raise typer.BadParameter(
+            "the draft suite is a few cases and runs whole: --case picks some of them, --app and --sample do not",
+            param_hint="--app" if app else "--sample",
+        )
     if len(compare) > 2:
         raise typer.BadParameter("--compare takes one report (compared with this run) or two (compared with each other)", param_hint="--compare")
     if len(compare) == 2:
@@ -165,6 +187,9 @@ def bench(
         return
     if suite == "agent":
         _bench_agent(console, root, agent, case, out, repeats or 1, earlier, sample)
+        return
+    if suite == "draft":
+        _bench_draft(console, root, drafter, live, case, out, repeats or 1, earlier)
         return
     if suite == "repair":
         _bench_repair(
@@ -244,7 +269,7 @@ def render_bench(console: Console, report: BenchReport) -> None:
 
 
 class _Earlier(NamedTuple):
-    """The report ``--compare`` names: one of the four suites' report models."""
+    """The report ``--compare`` names: one of the suites' report models."""
 
     path: Path
     report: Any
@@ -284,6 +309,10 @@ def _earlier_report(path: Path, suite: str) -> Any:
             from contexer.bench.agent import AgentBenchReport
 
             return AgentBenchReport.model_validate(data)
+        if suite == "draft":
+            from contexer.bench.draft_score import DraftBenchReport
+
+            return DraftBenchReport.model_validate(data)
         return BenchReport.model_validate(data)
     except ValidationError as exc:
         raise refuse(f"is not a report of the {suite} suite: {exc.errors()[0]['msg']}") from exc
@@ -315,7 +344,13 @@ def _print_rates(console: Console, report: Any, earlier: _Earlier | None, now_na
     rates: dict[str, Rate] = report.rates()
     spend = report.spend() if hasattr(report, "spend") else {}
     term.section(console, "Rates")
-    term.fields(console, [(name, escape(rate.text())) for name, rate in rates.items()])
+    if about := getattr(report, "about", ""):
+        console.print(f"  {escape(about)}")
+    # What has to be read with the rates, when a suite says so: what they leave out, and how far they go.
+    beside: dict[str, str] = report.beside() if hasattr(report, "beside") else {}
+    _rows(console, [*beside.items(), *((name, escape(rate.text())) for name, rate in rates.items())])
+    if note := getattr(report, "note", ""):
+        console.print(f"  [dim]{escape(note)}[/]")
     if spend:
         term.section(console, "Tokens and cost", "totals and plain means per run, no interval")
         term.fields(console, [(name, escape(used.text())) for name, used in spend.items()])
@@ -326,7 +361,9 @@ def _print_rates(console: Console, report: Any, earlier: _Earlier | None, now_na
     if hasattr(report, "label") and hasattr(then, "label"):
         console.print(f"  {now_name}: {escape(report.label())}")
         console.print(f"  That report: {escape(then.label())}")
-    why = _unlike_stacks(report, then) or unlike(_sample(report), _cases(report), _sample(then), _cases(then))
+    # A suite whose reports can differ in more than their cases says so itself.
+    why = report.unlike(then) if hasattr(report, "unlike") else ""
+    why = why or _unlike_stacks(report, then) or unlike(_sample(report), _cases(report), _sample(then), _cases(then))
     if why:
         term.fields(console, [("not compared", escape(why))])
         return
@@ -334,7 +371,7 @@ def _print_rates(console: Console, report: Any, earlier: _Earlier | None, now_na
     was_spend = then.spend() if hasattr(then, "spend") else {}
     means: dict[str, str] = report.means() if hasattr(report, "means") else {}
     was_means: dict[str, str] = then.means() if hasattr(then, "means") else {}
-    term.fields(
+    _rows(
         console,
         [
             *((name, escape(f"was {was_rates[name].text()}: {compare_rates(rate, was_rates[name])}")) for name, rate in rates.items()),
@@ -342,6 +379,14 @@ def _print_rates(console: Console, report: Any, earlier: _Earlier | None, now_na
             *((name, escape(f"{used.text()}; was {was_spend[name].text()}")) for name, used in spend.items() if name in was_spend),
         ],
     )
+
+
+def _rows(console: Console, rows: list[tuple[str, str]]) -> None:
+    """Names beside their values; one after the other when a name is so long that it leaves the values no room."""
+    if any(len(name) > 60 for name, _ in rows):
+        term.bullets(console, [f"[dim]{escape(name)}:[/] {value}" for name, value in rows])
+    else:
+        term.fields(console, rows)
 
 
 def _unlike_stacks(report: Any, then: Any) -> str:
@@ -576,6 +621,108 @@ def _bench_agent(
         page = root.parent / "agent-results" / f"{agent}.md"
         page.parent.mkdir(parents=True, exist_ok=True)
         page.write_text(results_markdown(report), encoding="utf-8", newline=chr(10))
+
+
+def _bench_draft(
+    console: Console,
+    root: Path,
+    drafter: str | None,
+    live: bool,
+    only: list[str],
+    out: Path | None,
+    repeats: int,
+    earlier: _Earlier | None,
+) -> None:
+    """Checks drafted before a feature exists, replayed on the app that has it. Recorded drafts test the scoring only."""
+    from contexer.bench.draft import CONTRACT_DRAFT, DRAFTERS, load_cases, run_draft_bench
+    from contexer.bench.draft_score import DraftRun, results_markdown
+    from contexer.cli import gate_cli, run_cli
+    from contexer.config.project import load_project_config, load_project_env
+    from contexer.llm.chat import describe_model
+
+    drafter = drafter or CONTRACT_DRAFT
+    if drafter not in DRAFTERS:
+        raise typer.BadParameter(f"no drafter named '{drafter}': choose {' or '.join(DRAFTERS)}", param_hint="--drafter")
+    if drafter != CONTRACT_DRAFT and not live:
+        raise typer.BadParameter(f"no drafts are recorded for {drafter}: add --live, which asks your model", param_hint="--drafter")
+    try:
+        cases = load_cases(root.parent / "draft", root, only or None)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc), param_hint="--case") from exc
+    if not cases:
+        raise typer.BadParameter(f"no draft cases in {root.parent / 'draft'}", param_hint="--fixtures")
+    model: Any = None
+    models: dict[str, Any] = {}
+    named = ""
+    if live:
+        load_project_env(Path.cwd())
+        # Each drafter on the models its own command would use.
+        if drafter == CONTRACT_DRAFT:
+            model = gate_cli.compiler_llm(Path.cwd())
+            named = model.model if model is not None else ""
+        else:
+            model = run_cli.crew_model(Path.cwd())
+            if model is not None:
+                config = load_project_config(Path.cwd())
+                try:
+                    models = run_cli.crew_models(Path.cwd(), config, default_provider=config.compiler.provider, agents=run_cli.RUN_AGENTS)
+                except run_cli.AgentSettingError as exc:
+                    raise typer.BadParameter(str(exc), param_hint="--drafter") from exc
+                named = describe_model(models.get("intent") or model)  # the agent that drafts
+        if model is None:
+            raise typer.BadParameter("--live needs a model to draft with: run `contexer setup`", param_hint="--live")
+
+    def progress(run: DraftRun) -> None:
+        mark = "[red]not scored[/]" if run.error else "[green]usable[/]" if run.usable else "[yellow]not usable[/]"
+        name = f"{run.case}/{run.draft}" if run.draft else run.case
+        used = "" if run.draft else f"{run.calls} call(s) · {run.tokens_in:,} in / {run.tokens_out:,} out · "
+        why = run.error or run.why_not
+        console.print(f"  {mark} {escape(name)}{f' [dim]{escape(why)}[/]' if why else ''} [dim]{used}{run.seconds:.0f}s[/]")
+        if run.pages:
+            console.print(f"       [dim]drafted from {escape(', '.join(run.pages))}{f'. {run.scored_on}' if run.scored_on else ''}[/]")
+        for check in run.shown():
+            evidence = f" [dim]{escape(check.said())}[/]" if check.said() else ""  # it may quote the app: shown, never obeyed
+            console.print(f"       {escape(check.id)}: {check.label}{evidence}")
+        for item in run.left_out:
+            console.print(f"       {escape(item.id)}: {item.why} [dim]{escape(item.description)}[/]")
+        for bug in run.bugs:
+            console.print(f"       seeded bug {escape(bug.bug)}: {bug.verdict}{f' [dim]{escape(bug.why)}[/]' if bug.why else ''}")
+        for wrong in run.mismatches:
+            console.print(f"       [red]scored otherwise than recorded:[/] {escape(wrong)}")
+
+    mode = f"{drafter} · {named} · {repeats} repeat(s)" if live else "recorded drafts, no model"
+    term.header(console, "bench", f"{term.path(root.parent / 'draft')} · draft suite · {escape(mode)}")
+    report = asyncio.run(run_draft_bench(cases, drafter=drafter, model=model, models=models, repeats=repeats, on_run=progress))
+    report.model = named
+
+    console.print()
+    if live:
+        term.section(console, "Checks", "counts, no interval")
+        term.fields(console, list(report.counts().items()))
+        console.print(f"Why checks fail on the correct app: {report.reasons() or 'none does'}")
+    else:
+        console.print("Recorded drafts test the scoring. This is not a measure of how well a model drafts: --live is.")
+    _print_rates(console, report, earlier)
+    if not report.whole():
+        console.print("[red]Not everything was measured. What was not is in no number, and is no score of 0.[/]")
+    if out:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(report.model_dump_json(indent=2), encoding="utf-8")
+        console.print(f"[dim]Report written to {escape(str(out))}[/]")
+    # Next to bench/RESULTS.md, when the fixtures are the repository's own. Only a whole run of the whole suite is a
+    # result, and each has a file of its own: none is ever written over another.
+    if live and not only and (root.parent / "RESULTS.md").is_file():
+        if report.whole():
+            when = report.started_at[:19].replace("T", "-").replace(":", "")
+            page = root.parent / "draft-results" / f"{when}-{drafter}-{re.sub(r'[^a-z0-9.]+', '-', named.lower()).strip('-')}.md"
+            page.parent.mkdir(parents=True, exist_ok=True)
+            with page.open("x", encoding="utf-8", newline="\n") as file:
+                file.write(results_markdown(report))
+            console.print(f"[dim]Results written to {escape(term.path(page))}[/]")
+        else:
+            console.print("[yellow]No results page: something was not measured.[/]")
+    # A live run is a measurement and fails only when it could not measure. A recorded one is a test of the scoring.
+    raise typer.Exit(code=1 if not report.whole() or any(run.mismatches for run in report.runs) else 0)
 
 
 def _bench_repair(

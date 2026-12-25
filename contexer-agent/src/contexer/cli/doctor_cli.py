@@ -18,6 +18,7 @@ from rich.padding import Padding
 from rich.table import Table
 
 from contexer import __version__
+from contexer.addresses import without_credentials
 from contexer.cli import term
 from contexer.cli.term import escape
 from contexer.github.api import github_token
@@ -81,7 +82,7 @@ def doctor(
 def environment_findings() -> list[Finding]:
     from contexer.cli.gate_cli import compiler_llm
     from contexer.config.settings import OPENROUTER_FREE_ROUTER
-    from contexer.observer.browser import INSTALL_COMMAND, chromium_status
+    from contexer.observer.browser import DOES_NOT_START, INSTALL_COMMAND, LINUX_DEPS_HINT, SLOW_HINT, chromium_status
 
     findings: list[Finding] = []
     py = sys.version_info
@@ -90,7 +91,9 @@ def environment_findings() -> list[Finding]:
     )
 
     ok, detail = asyncio.run(chromium_status())
-    findings.append(Finding("Browser", "ok" if ok else "fail", detail, INSTALL_COMMAND))
+    # The two hints say themselves what helps, and it is not a download.
+    fix = "" if detail in (LINUX_DEPS_HINT, SLOW_HINT) else INSTALL_COMMAND + (" (downloads it again)" if detail.startswith(DOES_NOT_START) else "")
+    findings.append(Finding("Browser", "ok" if ok else "fail", detail, fix))
 
     git = _version(["git", "--version"])
     findings.append(
@@ -269,6 +272,9 @@ def _services_finding(project: Path, services: list[ServiceSettings]) -> Finding
     return Finding("Services", "ok", f"started before the app, stopped after it: {listed}")
 
 
+_FIX_THE_INSTALL = "Run the install in the project until it works, then run `contexer doctor --start` again"
+
+
 def start_findings(project: Path) -> list[Finding]:
     """`doctor --start`: start the services and the app as a run would, load the first page once, and stop them.
 
@@ -285,14 +291,15 @@ def start_findings(project: Path) -> list[Finding]:
         with open_app(project) as running:
             seen = asyncio.run(PlaywrightObserver().observe(running.url, screenshot=False))
             started = [service.name for service in running.services.services] if running.services is not None else []
+            install = [Finding("Install", "warn", running.install_problem, _FIX_THE_INSTALL)] if running.install_problem else []
     except AppStartError as exc:
         return [Finding("Starts", "fail", str(exc), "Fix what did not start, then run `contexer doctor --start` again")]
     with_services = f" with {', '.join(started)}" if started else ""
     if not seen.success:
         why = " ".join(str(seen.error or "the page did not load").split("Call log")[0].split())
-        return [Finding("Starts", "fail", f"the app started{with_services}, and its first page did not load: {why}")]
+        return [Finding("Starts", "fail", f"the app started{with_services}, and its first page did not load: {why}"), *install]
     title = f' ("{seen.page_title}")' if seen.page_title else ""
-    return [Finding("Starts", "ok", f"the app started{with_services} and its first page loaded{title}; everything was stopped again")]
+    return [Finding("Starts", "ok", f"the app started{with_services} and its first page loaded{title}; everything was stopped again"), *install]
 
 
 def _settings_finding() -> Finding:
@@ -348,11 +355,11 @@ def _opencode_finding(settings: ProjectConfig) -> Finding | None:
 
 
 def _sign_in_finding(project: Path, auth: AuthSettings) -> Finding:
-    from dotenv import dotenv_values
+    from contexer.config.project import load_project_env, with_app_values
 
     secrets = auth.as_check().secrets()
-    env_file = project / ".env"
-    known = set(os.environ) | (set(dotenv_values(env_file)) if env_file.is_file() else set())
+    load_project_env(project)  # read as a run reads it, so what the sign-in will not find is missing here too
+    known = with_app_values()
     missing = [name for name in secrets if name not in known]
     if missing:
         return Finding(
@@ -365,11 +372,11 @@ def _sign_in_finding(project: Path, auth: AuthSettings) -> Finding:
         return Finding(
             "Sign-in",
             "warn",
-            f"[auth] signs in at {auth.url} with credentials written in contexer.toml",
+            f"[auth] signs in at {without_credentials(auth.url)} with credentials written in contexer.toml",
             'Use a test account and reference it as value = "${CONTEXER_TEST_PASSWORD}"',
         )
     using = f" with {', '.join(secrets)}" if secrets else ""
-    return Finding("Sign-in", "ok", f"[auth] signs in at {auth.url}{using}")
+    return Finding("Sign-in", "ok", f"[auth] signs in at {without_credentials(auth.url)}{using}")
 
 
 def _agent_findings(project: Path, settings: ProjectConfig) -> list[Finding]:
@@ -460,7 +467,7 @@ def _model_findings(provider: str, model: str) -> list[Finding]:
         try:
             listed = ask_provider(choice)
             if listed is not None:
-                reached.append(Finding("Provider", "ok", f"{choice.spec.label} answers at {choice.base_url}"))
+                reached.append(Finding("Provider", "ok", f"{choice.spec.label} answers at {without_credentials(choice.base_url)}"))
         except discovery.DiscoveryError as exc:
             listed = []  # it was asked once: the record below does not ask again
             cannot = isinstance(exc, discovery.ProviderUnreachable) or "rejected the key" in str(exc)

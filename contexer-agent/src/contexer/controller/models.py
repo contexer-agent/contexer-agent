@@ -8,7 +8,8 @@ from pydantic import BaseModel, Field
 
 from contexer import __version__
 from contexer.agents.base import AgentTurn
-from contexer.crew.reviewer import DEFAULT_COMMAND_TIMEOUT, DISPUTED, CommandRun, ReviewNote
+from contexer.contract.reading import Narrowed, disputed_line, first_line, passed_line
+from contexer.crew.reviewer import DEFAULT_COMMAND_TIMEOUT, CommandRun, ReviewNote
 from contexer.crew.triage import TriageDecision
 from contexer.evidence.test_report import AgentUsage
 from contexer.gate.models import FlakyPolicy, JudgedPolicy, RunResult
@@ -73,7 +74,7 @@ class Attempt(BaseModel):
     agent: AgentTurn
     snapshot: str
     changed_files: list[str] = Field(default_factory=list)
-    # What this turn changed that no snapshot holds (`.env`, a database, a package). The run's list is on RunOutcome.
+    # What this attempt's turn changed that no snapshot holds, by name (checkpoint/outside.py). The run's list is on RunOutcome.
     outside_changes: list[str] = Field(default_factory=list)
     # The [[app.services]] that outlived their command and ran as they were before the restart for this attempt, by name.
     kept_services: list[str] = Field(default_factory=list)
@@ -133,7 +134,8 @@ class RunOutcome(BaseModel):
     commands_before: list[CommandRun] = Field(default_factory=list)
     # What a run that succeeded does not know, in plain sentences that are also the end of `reason`: a project
     # command that did not finish or could not be run, a coding turn that was stopped at its time limit.
-    # Every check was still proven; these say what was not.
+    # Every check was still proven; these say what was not. A run that proved its goal and is left to a person
+    # for an earlier check (#370) has them too.
     caveats: list[str] = Field(default_factory=list)
     # The sentence of the goal the review of a run that succeeded disputes (crew/reviewer.py: disputing_note); ''
     # when none. A model's word: `terminal` and the exit code are the checks', and unchanged by it (#314).
@@ -161,6 +163,16 @@ class RunOutcome(BaseModel):
     # Parts of the goal that were never checks, because nothing in the app shows them (contract/coverage.py:
     # hollow_checks). The reason of a run that ends "every check proven" says that these are not among them.
     unobservable: list[str] = Field(default_factory=list)
+    # Where the checks are for the smaller of two readings of the goal and nobody was asked which is meant
+    # (contract/store.py: open_readings): a run that succeeded says it in its first line, `passed_line`, and its
+    # pull request is a draft. `approved_readings` are the ones a person chose or approved with the checks, said
+    # calmly. `assumed` are the other choices of the draft. Empty: there was none, or an older run.json.
+    narrowed: list[Narrowed] = Field(default_factory=list)
+    approved_readings: list[Narrowed] = Field(default_factory=list)
+    assumed: list[str] = Field(default_factory=list)
+    # What a person has to read before merging a run that succeeded, one short line each, facts first
+    # (crew/to_read.py: to_read). It is in `passed_line` too, and changes no verdict and no exit code.
+    read_first: list[str] = Field(default_factory=list)
     # The earlier contracts replayed before the first turn: whether that ran, and the checks ("contract/check")
     # that passed and failed then. None: there was no earlier contract, so nothing was replayed.
     baseline: dict[str, Any] | None = None
@@ -169,8 +181,12 @@ class RunOutcome(BaseModel):
     stale: list[str] = Field(default_factory=list)
     regressions: dict[str, int] = Field(default_factory=dict)
     # Earlier checks that fail in that state and could not be judged: the replay before the first turn did not
-    # run (`baseline["why"]`), so nothing says whether they passed before. Not counted, not repaired, not proven.
+    # run (`baseline["why"]`), so nothing says whether they passed before; or they passed then and fail now on the
+    # code as it was found too (#370; `reason` says which). Not counted, not repaired, not proven.
     not_judged: list[str] = Field(default_factory=list)
+    # For the next run: each check of the second kind -> the run that could not judge it, this one or an earlier one.
+    # One of an earlier run is here when it passes now too (graph/facts.py: left_unjudged); `stale` has those that fail.
+    not_judged_since: dict[str, str] = Field(default_factory=dict)
     # Seconds of the run spent in each phase of the work: "baseline" (the earlier contracts, before the first
     # turn), "turns" (the coding agent), "replays" (the checks, in a browser) and "review". A phase that did
     # not happen is absent; what is left of `duration_seconds` is everything else. Empty in an older run.json.
@@ -187,7 +203,17 @@ class RunOutcome(BaseModel):
     @property
     def dispute_line(self) -> str:
         """``Checks passed; the review disputes: «the sentence»`` for a run that succeeded and is disputed; '' otherwise."""
-        return f"{DISPUTED}: «{self.disputed}»" if self.terminal == "succeeded" and self.disputed else ""
+        return disputed_line(self.disputed) if self.terminal == "succeeded" else ""
+
+    @property
+    def passed_line(self) -> str:
+        """For which reading of the goal a run that succeeded did, and what a person has to read first; '' when there is neither."""
+        return passed_line(self.narrowed, self.read_first) if self.terminal == "succeeded" else ""
+
+    @property
+    def first_line(self) -> str:
+        """What stands in place of "Succeeded", one of the two above; '' when the run says "Succeeded" or did not."""
+        return first_line(self.narrowed, self.read_first, self.disputed) if self.terminal == "succeeded" else ""
 
     @property
     def records_read(self) -> int:

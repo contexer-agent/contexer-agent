@@ -783,8 +783,11 @@ Quick(("127.0.0.1", int(sys.argv[1])), App).serve_forever()
 HOME_CHECK = Check.model_validate({"steps": [], "expect": [{"kind": "visible", "target": {"role": "heading", "name": "Home"}}]})
 
 
-def _run_project(root: Path, status: int) -> tuple[Path, Contract, Contract]:
-    """An app whose `/auth/me` answers once (the replay before the first turn) and then refuses with ``status``."""
+def _run_project(root: Path, status: int | str) -> tuple[Path, Contract, Contract]:
+    """An app whose `/auth/me` answers once (the replay before the first turn) and then refuses with ``status``.
+
+    ``status`` may be an expression of the server's, for an app that refuses because of its files.
+    """
     project = root / "app"
     project.mkdir(parents=True)
     (project / "server.py").write_text(SERVER.replace("__STATUS__", str(status)), encoding="utf-8")
@@ -836,7 +839,8 @@ async def test_a_run_names_no_regression_and_sends_no_repair_for_a_rate_limited_
 
 @pytest.mark.anyio
 async def test_a_run_whose_change_breaks_sign_in_with_no_429_still_names_the_regression_and_repairs(tmp_path: Path) -> None:
-    project, new, earlier = _run_project(tmp_path, 401)
+    # The file the turn writes breaks it: without it the app answers 200, also on the code as it was found (#370).
+    project, new, earlier = _run_project(tmp_path, "(401 if (here / 'notes.md').exists() else 200)")
     agent = ScriptedAgent([{"notes.md": "one\n"}, {"notes.md": "two\n"}])
     controller = GraphController(project, agent, RunSettings(max_repair_rounds=1, review=False), runner=_runner())
     outcome = await controller.run(new, [earlier])

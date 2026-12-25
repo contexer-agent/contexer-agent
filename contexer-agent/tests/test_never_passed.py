@@ -462,14 +462,18 @@ def _run(project: Path, built: Contract, turns: int = 1, **settings: Any) -> tup
     return asyncio.run(controller.run(built, ContractStore(project).list())), said, agent
 
 
-def _breaks_after(replays: _Replays, first: int, *labels: str) -> None:
-    """From replay ``first`` on, ``labels`` fail too: what a coding turn did to them."""
+def _breaks_with(replays: _Replays, project: Path, mark: str, *labels: str) -> None:
+    """``labels`` fail too while ``app.js`` holds ``mark``, which a coding turn wrote: not on the code as it was found (#370)."""
     real = replays._rows
 
     def rows(contract: Contract) -> list[CriterionResult]:
-        if len(replays.asked) >= first:
-            replays.failing |= set(labels)
-        return real(contract)
+        without = replays.failing
+        if mark in (project / "app.js").read_text(encoding="utf-8"):
+            replays.failing = without | set(labels)
+        try:
+            return real(contract)
+        finally:
+            replays.failing = without
 
     replays._rows = rows  # type: ignore[method-assign]
 
@@ -489,7 +493,7 @@ def test_what_never_worked_does_not_count_and_what_worked_does(project: Path, re
 def test_a_check_of_it_that_worked_and_fails_after_a_turn_is_a_regression(project: Path, replays: _Replays) -> None:
     built, _unbuilt = _two(project, ["add-shows-task", "complete-decrements"])
     replays.failing = {COMPLETES}
-    _breaks_after(replays, 2, ADDS)
+    _breaks_with(replays, project, "// turn", ADDS)
     outcome, _, agent = _run(project, built, turns=2)
 
     assert outcome.terminal == "failed_checks" and outcome.regressions == {ADDS: 1}
@@ -629,7 +633,7 @@ async def test_a_resumed_run_guards_what_the_first_replay_found(project: Path, r
         await task
     assert first.last_outcome is not None and len(replays.asked) == 1
 
-    replays.failing = {*failing, ADDS}
+    _breaks_with(replays, project, "// on", ADDS)
     second = GraphController(project, RecordingAgent([{"app.js": GOOD_JS + "\n// on\n"}]), RunSettings(max_repair_rounds=0), runner=fast_runner())
     resumed = await second.resume(first.last_outcome.run_id)
     assert replays.asked[1] == ["heading/loads-clean", ADDS, *([] if failing else [COMPLETES])]

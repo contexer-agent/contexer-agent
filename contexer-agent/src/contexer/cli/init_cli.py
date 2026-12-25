@@ -31,6 +31,11 @@ WORKFLOW = """\
 # In a pull request the gate also compares the contracts and contexer.toml with the base
 # branch, which it fetches itself: a change to what defines done is named and needs action.
 # (With `persist-credentials: false` in a private repository, add `fetch-depth: 0`.)
+#
+# Two jobs. "gate" runs the app, with a token that can only read. "status" holds the token that posts the
+# status and runs nothing of this repository. The result still comes from the job the app ran in, so code
+# written to deceive the gate can falsify it: review the change as well. On runners of your own, use ones
+# that are thrown away after a job, and never put `continue-on-error` on the gate.
 name: Contexer acceptance gate
 
 on:
@@ -40,10 +45,12 @@ on:
 
 permissions:
   contents: read
-  statuses: write
 
 jobs:
   gate:
+    outputs:
+      outcome: ${{{{ steps.contexer.outputs.outcome }}}}
+      description: ${{{{ steps.contexer.outputs.description }}}}
     runs-on: ubuntu-latest
     timeout-minutes: 20
 {env}    steps:
@@ -51,6 +58,22 @@ jobs:
 {setup}      - uses: contexer-agent/contexer-agent@__REF__
         with:
           working-directory: {working_directory}
+          post-status: "false"
+        id: contexer
+
+  status:
+    needs: gate
+    if: always()  # a gate that crashed or was cancelled is posted as an error
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      statuses: write
+    steps:
+      - uses: contexer-agent/contexer-agent/status@__REF__
+        with:
+          result: ${{{{ needs.gate.result }}}}
+          outcome: ${{{{ needs.gate.outputs.outcome }}}}
+          description: ${{{{ needs.gate.outputs.description }}}}
 """.replace("__REF__", ACTION_REF)
 
 # Node only, and no install step: Contexer installs the dependencies itself, with the package manager the
@@ -317,7 +340,7 @@ def _say_what_the_gate_needs(console: Console, project: Path, secrets: list[str]
             f"  Add each as a repository secret (Settings > Secrets and variables > Actions): [bold]{', '.join(secrets)}[/]", highlight=False
         )
         if not wrote:
-            console.print("  and pass each to the job in the workflow file: env: NAME: ${{ secrets.NAME }}", highlight=False)
+            console.print("  and pass each to the job in the workflow file that runs the gate: env: NAME: ${{ secrets.NAME }}", highlight=False)
     if refused:
         term.note(
             console,

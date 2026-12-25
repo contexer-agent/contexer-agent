@@ -8,13 +8,17 @@ import shutil
 import subprocess
 import sys
 import time
+from pathlib import Path
 
+import httpx
 import typer
 from rich.console import Console
 from rich.table import Table
 
+from contexer.addresses import without_credentials
 from contexer.cli import term
-from contexer.cli.term import escape
+from contexer.cli.term import escape, inert
+from contexer.config.project import address_from_file
 from contexer.config.user import (
     UserConfigError,
     UserSettings,
@@ -76,6 +80,8 @@ def setup(
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
     url = base_url or spec.endpoint()
+    if not base_url and spec.base_url_env and (file := address_from_file(spec.base_url_env)):
+        url = _address_of_a_file(console, spec, url, file, yes)
     if not url and not spec.cli:
         if yes:
             raise typer.BadParameter(f"the {spec.id} provider needs --base-url")
@@ -100,7 +106,7 @@ def setup(
     else:
         # A local server needs no key, but it must be running: asked now, not after a model is chosen for it.
         _check_key(console, spec, None, url, ask=not yes)
-        console.print(f"[green]✓[/] {escape(spec.label)} answered at {escape(url)}")
+        console.print(f"[green]✓[/] {escape(spec.label)} answered at {escape(without_credentials(url))}")
     # A key the provider accepted is kept from here on, so a model that fails does not cost typing it again.
     keep_key = bool(pasted and api_key)
     if keep_key:
@@ -157,7 +163,7 @@ def setup(
     if chosen_agent:
         console.print(f"  building  {escape(chosen_agent)}{f' · {escape(agent_choice)}' if agent_choice else ''}")
     else:
-        console.print("  building  [yellow]no coding agent installed[/] [dim](npm i -g opencode-ai, then run setup again)[/]")
+        console.print("  building  [yellow]no coding agent installed[/] [dim](npm i -g opencode-ai@1, then run setup again)[/]")
     if pasted and api_key:
         console.print(f"  key       {escape(spec.key_env)} {escape(mask(api_key))} [dim]in {escape(str(contexer_home()))}, never in a project[/]")
     ensure_browser(console, ask=not yes)
@@ -216,22 +222,37 @@ def ensure_browser(console: Console, ask: bool, install: bool = False) -> bool:
 
     ``install`` downloads it without asking (the person asked for exactly that). Otherwise ``ask`` decides
     whether they are asked; with neither, nothing is downloaded and the command to run later is printed.
+
+    A browser that is there and does not start is downloaded again: Playwright's install sees its folder, downloads
+    nothing and ends well (#365). One command, so one download, whatever the browser does after it.
     """
-    from contexer.observer.browser import INSTALL_COMMAND, LINUX_DEPS_HINT, chromium_status
+    from contexer.observer.browser import (
+        DOES_NOT_START,
+        INSTALL_ADVICE,
+        INSTALL_COMMAND,
+        INSTALL_HINT,
+        LINUX_DEPS_HINT,
+        chromium_status,
+    )
 
     ok, detail = asyncio.run(chromium_status())
     if ok:
         console.print(f"  browser   {escape(detail)}")
         return True
-    console.print(f"  browser   [yellow]{escape(detail)}[/]")
-    command = [sys.executable, "-m", "playwright", "install", "chromium"]
+    console.print(f"  browser   [yellow]{escape(detail.removesuffix(INSTALL_ADVICE))}[/]")
+    again = detail.startswith(DOES_NOT_START)
+    command = [sys.executable, "-m", "playwright", "install", "chromium", *(["--force"] if again else [])]
     if not install and (not ask or not typer.confirm("Install Chromium for Contexer now (about 150 MB)?", default=True)):
         console.print(f"  [dim]Install it later with:[/] {INSTALL_COMMAND}")
         return False
+    if again:
+        console.print("  [dim]It is downloaded again.[/]")
     if subprocess.call(command) != 0:
         console.print("[yellow]Chromium did not install.[/] Check the network and the disk, then run this again.")
         return False
     ok, detail = asyncio.run(chromium_status())
+    if detail == INSTALL_HINT:  # its advice is the command that just ran
+        detail = "Chromium was installed, and Playwright does not find it"
     console.print(f"  browser   {'' if ok else '[yellow]'}{escape(detail)}{'' if ok else '[/]'}")
     if not ok and detail != LINUX_DEPS_HINT and sys.platform.startswith("linux"):
         console.print(f"  [dim]{escape(LINUX_DEPS_HINT)}[/]")
@@ -356,6 +377,30 @@ def _check_key(console: Console, spec: ProviderSpec, api_key: str | None, url: s
             raise typer.Exit(code=1) from failure
 
 
+def _address_of_a_file(console: Console, spec: ProviderSpec, url: str, file: Path, yes: bool) -> str:
+    """The address a project's .env gave, once the person agreed to it; "" to be asked for another.
+
+    A key goes to this address and it is saved for every project, and the file can have come with the project. With
+    nobody to ask it is refused. The user name a web address can hold is left out, so the host is what is shown.
+    """
+    from contexer.cli.test_cli import is_interactive  # late: it loads what a test run needs
+
+    try:
+        shown = str(httpx.URL(url).copy_with(username="", password=""))
+    except httpx.InvalidURL:
+        shown = ""
+    if yes or not is_interactive():
+        raise typer.BadParameter(
+            f"{spec.base_url_env} comes from {inert(str(file))}, not from you, and your key would be sent to that "
+            "address. Pass the address you want with --base-url."
+        )
+    if not shown:
+        return ""
+    console.print(f"[yellow]![/] {spec.base_url_env} comes from {escape(str(file))}:")
+    console.print(f"  {escape(shown)}")
+    return shown if typer.confirm("Send your key to this address, and save it for every project?", default=False) else ""
+
+
 def _choose_key(console: Console, spec: ProviderSpec, key: str | None, yes: bool) -> tuple[str | None, bool]:
     """The key to use, and whether it is new (to be saved)."""
     if key:
@@ -407,10 +452,11 @@ def _choose_model(
 
 def _say_if_not_installed(console: Console, name: str) -> None:
     """Saved all the same, as it can be installed later; said now, not when `contexer run` cannot start it (issue 178)."""
-    from contexer.agents.installed import INSTALL, installed_agents, missing_command
+    from contexer.agents.installed import INSTALL, installed_agents, missing_command, too_new
 
     command = missing_command(name)
-    if command is None:
+    newer = too_new(name)
+    if command is None and newer is None:
         return
     others = [other for other in installed_agents() if other != name]
     instead = (
@@ -418,10 +464,11 @@ def _say_if_not_installed(console: Console, name: str) -> None:
         if others
         else "install another and run setup again with --agent"
     )
-    console.print(
-        f"[yellow]![/] {escape(name)} is not installed: there is no `{command}` command on the PATH, so `contexer run` "
-        f"will not start with it. Install it (`{INSTALL[name]}`), or {instead}."
-    )
+    if newer:
+        why, get = f"is OpenCode {newer}, which Contexer cannot drive yet", "Remove it and install version 1"
+    else:
+        why, get = f"is not installed: there is no `{command}` command on the PATH", "Install it"
+    console.print(f"[yellow]![/] {escape(name)} {why}, so `contexer run` will not start with it. {get} (`{INSTALL[name]}`), or {instead}.")
 
 
 def _choose_agent(
@@ -550,7 +597,7 @@ def _show(console: Console) -> None:
     else:
         console.print(f"  drafting  {escape(settings.provider)} · {escape(settings.model or 'default model')}")
         if settings.base_url:
-            console.print(f"  endpoint  {escape(settings.base_url)}")
+            console.print(f"  endpoint  {escape(without_credentials(settings.base_url))}")
         console.print(f"  building  {escape(settings.agent or 'not chosen')}{f' · {escape(settings.agent_model)}' if settings.agent_model else ''}")
     try:
         for name, value in load_credentials(strict=True).items():

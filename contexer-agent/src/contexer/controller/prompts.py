@@ -10,18 +10,22 @@ from __future__ import annotations
 import re
 from collections.abc import Collection, Mapping, Sequence
 
+from contexer.addresses import without_credentials_in
 from contexer.contract import Contract
 from contexer.crew.transcript import Masker
 from contexer.crew.untrusted import KEEP_THE_GOAL, quoted_goal, untrusted
 from contexer.gate.models import RunResult
-from contexer.verification.checks import DEV_SERVER_TIMEOUT_SCALE, EXPECT_TIMEOUT
+from contexer.verification.checks import DEV_SERVER_TIMEOUT_SCALE, EXPECT_TIMEOUT, redact
 from contexer.verification.models import CriterionResult, VerificationResult, format_contract
+from contexer.verification.near import leave_them
+from contexer.verification.pagecut import cut_page
 from contexer.workflow.inspector import RepositoryContext
 
 RULES = """\
 Rules:
 - Make the smallest complete change that satisfies every check. Use exactly the accessible names, visible texts,
-  labels, placeholders and data-testid values the checks reference.
+  labels, placeholders and data-testid values the checks reference. Where a name is longer
+  than the text shown, keep the text and put the name in aria-label.
 - Contexer starts and stops the app. Do not start, stop or restart a dev server yourself.
 - Contexer runs the browser checks itself. Do not install Playwright or browsers, and do not write or run
   end-to-end tests for these checks: that only costs time.
@@ -209,6 +213,9 @@ def repair_prompt(
     if failing:
         observed = "\n\n".join(_bundle(cid, r, said) for cid, r in failing)
         parts.append(f"{len(failing)} check(s) did not pass:\n\n" + untrusted("browser", observed))
+    unclear = [f"{cid}/{r.criterion_id}" for cid, r in [*broken, *failing] if r.check_result is not None and r.check_result.several]
+    if unclear:
+        parts.append(leave_them(unclear))
     if doubted:
         # Seen live: told of a check no correct page passes, a coding agent removed the filter the goal asked for (#312).
         parts.append(
@@ -288,7 +295,7 @@ def restated_prompt(contract: Contract, others: list[Contract], correction: str,
     )
 
 
-def masked_for_agent(prompt: str, secrets: Sequence[str]) -> str:
+def masked_for_agent(prompt: str, secrets: Sequence[str], keep: Sequence[str] = ()) -> str:
     """A prompt as the coding agent is sent it, and as it is kept: with every secret the run knows replaced.
 
     The coding agent is another program, and what it reads goes to its own provider. A repair prompt quotes
@@ -300,8 +307,16 @@ def masked_for_agent(prompt: str, secrets: Sequence[str]) -> str:
     or Google key. A secret outside those, such as a session cookie or another service's token that a page
     prints, is not recognised and is sent as it is. A password that is also an ordinary word is masked
     wherever that word stands, in the rules and the checks too.
+
+    ``keep``: addresses of a database on this machine that the person named in the goal or in a check. The agent
+    is sent those as they are (``addresses.py: local_databases_in``), unless one holds a secret the run knows.
     """
-    return Masker(secrets).text(prompt)
+    masker = Masker(secrets)
+    masked = masker.text(prompt)
+    for address in keep:
+        if redact(address, masker.values) == address:
+            masked = masked.replace(without_credentials_in(address), address)
+    return masked
 
 
 def _results(verification: VerificationResult | None) -> list[CriterionResult]:
@@ -370,20 +385,28 @@ def _bundle(contract_id: str, result: CriterionResult, said: dict[str, str]) -> 
         if not o.passed:
             lines.append(f"  expected: {o.description}")
             lines.append(f"  actual:   {_cut(o.actual)}")
+    if check.several:  # its `within` matched several elements (#376)
+        lines.append(f"  where they are: {check.several}")
+    if check.other_line():  # its two replays failed for different reasons (#353)
+        lines.append(f"  {check.other_line()}")
     errors = [f"  uncaught exception: {_cut(err)}" for err in check.page_errors[:3]]
-    errors += [f"  request: {_cut(err)}" for err in check.network_errors[:3]]
+    errors += [f"  request: {_cut(err)}" for err in check.request_lines()[:3]]
     errors += [f"  console: {_cut(err)}" for err in check.console_errors[:3]]
     shown_by = [said[line] for line in errors if said.get(line, label) != label]
     lines.extend(line for line in errors if said.setdefault(line, label) == label)
     if shown_by:
         lines.append(f"  the same {len(shown_by)} error line(s) as [{shown_by[0]}]")
+    if check.writes:
+        lines.append(f"  sent to the app: {_cut(', '.join(check.writes))}")
     lines.extend(check.dialog_lines())
     if check.once_line():  # it failed once, and the app stopped the replay that tells flaky from failed (#295)
         lines.append(f"  {check.once_line()}")
     if check.ui_at_failure and check.blocked:
-        offered = [f"    {line}" for line in check.ui_at_failure.splitlines()[:_MAX_UI_LINES]]
-        first = said.setdefault("the page offered:\n" + "\n".join(offered), label)
-        lines.extend(["  the page offered instead:", *offered] if first == label else [f"  the page offered the same as [{first}]"])
+        # Around what the step names (#376).
+        offered = cut_page(check.ui_at_failure, check.looked_for, max_lines=_MAX_UI_LINES, absent=check.absent, read_to=check.read_to)
+        shown = [f"    {line}" for line in offered.lines]
+        first = said.setdefault("the page offered:\n" + "\n".join(shown), label)
+        lines.extend([f"  {offered.heading()}", *shown] if first == label else [f"  the page offered the same as [{first}]"])
     return "\n".join(lines)
 
 

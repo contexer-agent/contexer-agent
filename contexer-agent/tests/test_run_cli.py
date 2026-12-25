@@ -14,6 +14,8 @@ from typer.testing import CliRunner
 from contexer.agents import ScriptedAgent
 from contexer.cli import app as cli
 from contexer.contract import ContractStore
+from contexer.contract.reading import Narrowed
+from contexer.contract.store import AUTOMATIC_APPROVAL, approved_automatically
 from contexer.controller import RunSettings
 from contexer.graph import GraphController
 from tests.fakes import AgentScript, submit
@@ -290,6 +292,24 @@ def test_resume_with_pr_shows_the_checks_and_asks_for_approval_again(
     assert "Approve these checks again" in _plain(approved.output)
     [(outcome, _contract)] = handoffs
     assert outcome.run_id == run_id and outcome.terminal == "succeeded"
+
+
+def test_a_yes_at_a_resume_with_pr_settles_the_reading_that_only_yes_had_approved(
+    project: Path, tmp_path: Path, handoffs: list[Any]
+) -> None:
+    """The person read the reading beside the checks: the result is no longer yellow, nor the pull request a draft for it (#371)."""
+    reading = Narrowed(question="All five values, or only the amount?", taken="Only the amount", left_out="All five values")
+    ContractStore(project).save(contract(project).model_copy(update={"narrowed": [reading]}).approved_by(AUTOMATIC_APPROVAL))
+    run_id = _stopped_run(project)
+
+    result = _run(project, "--resume", run_id, "--pr", "--model", _turns(tmp_path, {"app.js": GOOD_JS}), input="y\n")
+    out = _plain(result.output)
+    assert result.exit_code == 0, result.output
+    assert "does not cover: All five values" in out and "in your name" in out
+    [(outcome, handed)] = handoffs
+    assert outcome.narrowed == [] and outcome.approved_readings == [reading]
+    assert handed.approval is not None and not approved_automatically(handed.approval.by)
+    assert "Checks passed for a model's reading" not in out
 
 
 def test_a_finished_run_with_an_edited_run_json_is_not_handed_off(project: Path, tmp_path: Path, handoffs: list[Any]) -> None:

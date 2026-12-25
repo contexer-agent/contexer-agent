@@ -1,6 +1,6 @@
 """What the app can load that no snapshot holds: a fingerprint of it, taken around each coding turn (#227).
 
-Snapshots leave out installed packages, env files and local databases (``shadow.py: DEFAULT_EXCLUDES``, and
+Snapshots leave out installed packages, files that hold secrets and local databases (``shadow.py: DEFAULT_EXCLUDES``, and
 what the repository ignores), so a change there is in no diff, no review and no commit. A feature patched into
 ``node_modules/<dep>``, a flag set in ``.env`` or ``prisma db push`` can make the checks pass on files the pull
 request leaves out. The fingerprint is cheap: the path, size and modification time of each file, never its
@@ -9,18 +9,21 @@ content, and a package folder is one entry, a digest of its files' entries.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 
-from contexer.secretfiles import EXAMPLE_ENDINGS
+from contexer.secretfiles import is_secret_file, is_template
 
 # Folders that hold no file the app loads at run time, or that a snapshot holds: not walked.
 _NOT_WALKED = frozenset(
     {".git", ".contexer", ".venv", "venv", "__pycache__", ".next", ".nuxt", ".svelte-kit", ".turbo", ".cache", ".vercel"}
-    | {"dist", "build", "coverage", ".playwright-mcp", "playwright-report", "test-results"}
+    | {"dist", "coverage", ".playwright-mcp", "playwright-report", "test-results"}
 )
+# A snapshot holds this one, so a restore puts its files back, except those that hold secrets: only they are looked for.
+_ONLY_SECRETS = "build"
 _DATABASES = (".db", ".sqlite", ".sqlite3")
 # What one fingerprint may stat; a project with more is fingerprinted up to here.
 _MAX_FILES = 300_000
@@ -29,9 +32,11 @@ _MAX_NAMED = 6
 
 
 def loadable(name: str) -> bool:
-    """An env file (``.env``, ``.env.production``, ``.dev.vars``) or a local database, by its name."""
+    """A file that holds secrets (``.env``, ``.npmrc``, a key), another env file or a local database, by its name."""
+    if is_secret_file(name):
+        return True
     low = name.lower()
-    if low.endswith(EXAMPLE_ENDINGS):
+    if is_template(low):
         return False
     return low.startswith((".env", ".dev.vars")) or low.endswith(_DATABASES)
 
@@ -42,8 +47,20 @@ def is_database(path: str) -> bool:
     return "node_modules" not in folder.split("/") and not name.startswith((".env", ".dev.vars")) and name.endswith(_DATABASES)
 
 
-def fingerprint(project: str | Path) -> dict[str, str]:
-    """Path in the project -> ``size:mtime`` of each env file and database, and ``node_modules/<package>`` ->
+def secret_files(project: str | Path) -> dict[str, str]:
+    """The part of :func:`fingerprint` that is about files that hold secrets, for the stop hook: a snapshot's id
+    does not change when one of them does."""
+    return {path: seen for path, seen in fingerprint(project, packages=False).items() if is_secret_file(path)}
+
+
+def inside(project: Path, path: str) -> bool:
+    """Whether ``path`` is in the project once every link on the way to it is followed (a Windows junction too).
+    ``project`` is resolved."""
+    return (project / path).parent.resolve().is_relative_to(project)
+
+
+def fingerprint(project: str | Path, packages: bool = True) -> dict[str, str]:
+    """Path in the project -> ``size:mtime`` of each secret file and database, and (with ``packages``) ``node_modules/<package>`` ->
     a digest of its files' paths, sizes and times. Folders whose name starts with a dot inside ``node_modules``
     (``.bin``, ``.vite``, ``.cache``, ``.pnpm``) are a tool's, not a package, and are left out."""
     root = Path(project)
@@ -56,14 +73,18 @@ def fingerprint(project: str | Path) -> dict[str, str]:
             continue
         for entry in entries:
             if entry.name == "node_modules" and _is_dir(entry):
-                for name, package in _packages(Path(entry.path), f"{rel}node_modules/"):
+                for name, package in _packages(Path(entry.path), f"{rel}node_modules/") if packages else ():
                     found[name] = _digest(package, budget)
-            elif loadable(entry.name) and _is_file(entry):
+            elif (is_secret_file if f"/{_ONLY_SECRETS}/" in f"/{rel}" else loadable)(f"{rel}{entry.name}") and (_is_file(entry) or entry.is_symlink()):
                 try:
                     stat = entry.stat(follow_symlinks=False)
+                    seen = f"{stat.st_size}:{stat.st_mtime_ns}"
                 except OSError:
                     continue
-                found[f"{rel}{entry.name}"] = f"{stat.st_size}:{stat.st_mtime_ns}"
+                if entry.is_symlink():  # `.env -> ../shared/app.env`: what the app reads is behind the link
+                    with contextlib.suppress(OSError):
+                        seen += f">{entry.stat().st_size}:{entry.stat().st_mtime_ns}"
+                found[f"{rel}{entry.name}"] = seen
     return found
 
 

@@ -11,6 +11,7 @@ Settings: the project's `contexer.toml`, the person's saved choices and the envi
 | `ci_secrets.py` | `ci_secret_names`: which `${NAME}` names of `[auth]` a CI job may get from repository secrets. Names only |
 | `settings.py` | `ContexerConfig`, `load_config`: model provider settings from the environment and `.env` |
 | `user.py` | Per-user settings and keys in `~/.contexer/`: `load_user_settings`, `save_credential`, `apply_user_settings` |
+| `envfile.py` | `file_values`: the names and values of a `.env`, each `${NAME}` filled in or its name left out |
 
 ## Inputs
 
@@ -30,15 +31,21 @@ Settings: the project's `contexer.toml`, the person's saved choices and the envi
 - Everything in `contexer.toml` is optional; detection fills the gaps.
 - Keys live in `~/.contexer/credentials.toml`, never in a project. The file is created owner-only on POSIX.
   A key is masked in output and never echoed.
+- A `${NAME}` in a `.env` is filled in from the same file and from what the app may see (`file_values`). A name that
+  refers to anything else is left out, not empty, and the command says which (`tell_left_out`). Contexer's own settings
+  take nothing from the environment that way. Never read such a file with `dotenv_values` alone.
 - `load_env_file` is the only `.env` loader. A file sets in Contexer's environment only the names Contexer
   reads (`file_may_set`), and names that only carry a credential for the coding agent's provider (`_API_KEY`,
   `_AUTH_TOKEN`, `_ORG_ID`, four `AWS_` names); every other name is kept for the app's own processes (`app_values`). Names that steer
   git, proxies, certificates, interpreters, `OTEL_`, `LANGFUSE_` and `CONTEXER_HOME` are refused outright. An
-  endpoint is taken only with its key from the same source, so a file cannot send a saved key to another address.
-- A `.env` is read once, before any coding agent runs.
+  endpoint is taken from a file only when every credential sent there is in that file (`_not_taken`): add a second
+  credential a client sends along to `_SENT_ALONG`. So a file cannot send a key of the person to another address.
+- An address a file gave is Contexer's alone (`address_from_file`): no agent gets it, and `contexer setup` asks first.
+- A `.env` is read once per process, before any coding agent runs (`_first_read`).
 - No secret in a prompt, log, transcript or commit (`CONTRIBUTING.md`, "Rules for the code").
 
 ## Tests
 
-`tests/test_config.py`, `tests/test_project_config.py`, `tests/test_env_hygiene.py`, `tests/test_byok.py`,
+`tests/test_config.py`, `tests/test_project_config.py`, `tests/test_env_hygiene.py`, `tests/test_env_references.py`,
+`tests/test_env_endpoints.py`, `tests/test_env_address_use.py`, `tests/test_byok.py`,
 `tests/test_capabilities.py`. Reference: `docs/architecture.md` (configuration reference, user settings).

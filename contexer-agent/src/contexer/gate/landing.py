@@ -110,5 +110,5 @@ def about(goal: str, found: str, landed: str) -> bool:
 def place(address: str, app_url: str, mask: Callable[[str], str]) -> str:
     """``address`` as it is said to a person and a model: its path, with the host when it is another site."""
     path = without_tokens(mask(urlsplit(address).path or "/"))[:120]
-    here, there = urlsplit(app_url), urlsplit(address)
-    return path if here.netloc == there.netloc else there.netloc + path
+    here, there = (urlsplit(given).netloc.rpartition("@")[2] for given in (app_url, address))  # without a user and password
+    return path if here == there else there + path

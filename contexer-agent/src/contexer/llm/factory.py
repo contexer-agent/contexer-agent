@@ -51,8 +51,10 @@ def create_llm_provider(config: ContexerConfig, provider: str | None = None, mod
         return AnthropicProvider(api_key=config.anthropic_api_key, model=model or config.anthropic_model)
     spec = provider_spec(name)  # ValueError for an unknown provider
     if spec.cli:
+        from contexer.config.project import tell_not_given
         from contexer.llm.agent_cli import ClaudeCodeProvider
 
+        tell_not_given("ANTHROPIC_")
         return ClaudeCodeProvider(model=model or spec.default_model)
     base_url = normalize_endpoint(base_override) if base_override else spec.endpoint()
     if not base_url:

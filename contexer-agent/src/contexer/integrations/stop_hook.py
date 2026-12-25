@@ -41,12 +41,13 @@ from pathlib import Path
 from typing import Any
 
 from contexer.checkpoint.lock import LOCK_FILE, RunLocked, run_lock
+from contexer.checkpoint.outside import secret_files
 from contexer.checkpoint.shadow import ShadowRepo, SnapshotError
 from contexer.config.user import contexer_home, home_dir
 from contexer.contract import Contract, ContractError, ContractStore
 from contexer.contract.history import contracts_at
 from contexer.contract.runrecord import project_key
-from contexer.contract.store import CONTEXER_DIR
+from contexer.contract.store import CONTEXER_DIR, unread_readings
 from contexer.evidence.rundir import write_whole
 from contexer.gate import RunResult
 from contexer.integrations.replay import ReplayNote, checks_said, replay, verdict
@@ -262,8 +263,9 @@ def _passed(checks: int, result: RunResult) -> str:
     """
     which = "the 1 approved check" if checks == 1 else f"all {checks_said(checks)}"
     where = f" in {result.browser.describe()}" if result.browser is not None else ""
+    but = f" {result.install_problem}" if result.install_problem else ""
     evidence = f" Evidence: {Path(result.run_dir) / 'report.html'}" if result.run_dir else ""
-    return f"Contexer: {which} passed{where}.{evidence}"
+    return f"Contexer: {which} passed{where}.{but}{evidence}"
 
 
 def _held(project: Path, store: ContractStore, contracts: list[Contract]) -> dict[str, str]:
@@ -338,8 +340,12 @@ def _decide(
     if result.decision.outcome == "pass":
         _write_state(project, session, 0, seen, "pass")
         # Who read that a replay began reads that it passed. A harness that is told nothing while the hook
-        # works (Claude Code, Codex) is told nothing now either.
-        return StopAnswer(block=False, message=_passed(told, result)) if told else _ALLOW
+        # works (Claude Code, Codex) is told nothing now either, unless the app ran on an install that failed or no
+        # person approved the reading of the goal the checks are for.
+        checks = told or sum(criterion.check is not None for contract in approved for criterion in contract.criteria)
+        passed = _passed(checks, result) if told or result.install_problem else ""
+        said = " ".join(part for part in (passed, unread_readings(approved)) if part)
+        return StopAnswer(block=False, message=said) if said else _ALLOW
     evidence = f" Evidence: {Path(result.run_dir) / 'report.html'}" if result.run_dir else ""
     if blocks >= max_blocks:
         _write_state(project, session, 0, seen, "gave_up")
@@ -392,6 +398,7 @@ def _fingerprint(project: Path, approved: list[Contract], held: list[str] | None
     except SnapshotError:
         return ""
     digest = hashlib.sha256(tree.encode())
+    digest.update(json.dumps(secret_files(project), sort_keys=True).encode())  # in no snapshot, and the app reads them
     for item in approved:  # `.contexer/` is outside the tree, and a newly approved contract must be replayed
         digest.update(json.dumps(item.to_file_dict(), sort_keys=True, ensure_ascii=False).encode())
     for reason in held or []:  # none: the same id as before there was anything to hold
