@@ -226,6 +226,11 @@ TraceMode = Literal["off", "on", "on-failure"]
 # replay that check with, or None when no new sign-in is made. Whoever signed the replay in sets it
 # (gate/session.py: VerificationSession.sign_in_again) and keeps count; the runner asks once for a check.
 SignInAgain = Callable[[dict[str, Any]], Awaitable[dict[str, Any] | None]]
+# What looks at the page of a check that passed, while it is still open: the criterion's id, the check, the page and
+# the folder of its evidence. The verdict is made by then and nothing this does can change it (look/measure.py).
+Judged = Callable[[str, Check, "Page", "Path | None"], Awaitable[None]]
+# Seconds it may take. It keeps a shorter limit of its own; this one is for a page that stops answering.
+JUDGED_SECONDS = 30.0
 
 
 @dataclass(frozen=True)
@@ -422,6 +427,7 @@ class CheckRunner:
         # address no check is ever "signed out"; with no `sign_in_again` one that is gets no second replay (#290).
         self.sign_in_page = ""
         self.sign_in_again: SignInAgain | None = None
+        self.on_judged: Judged | None = None
         self.headless = headless
         self.navigation_timeout = navigation_timeout
         self.action_timeout = action_timeout
@@ -823,9 +829,34 @@ class CheckRunner:
             result, page = await self._exercise(context, url, criterion_id, check, signed_in=signed_in)
             if artifacts_dir is not None:
                 await self._capture_evidence(context, page, result, artifacts_dir, tracing)
+            if self.on_judged is not None and result.passed and page is not None and not _left_app(page.url, url):
+                await self._show_judged(self.on_judged, criterion_id, check, page, artifacts_dir)
             return result
         finally:
             await close_browser(context)  # bounded: a cancelled check must not wait on its page forever
+
+    async def _show_judged(self, on_judged: Judged, criterion_id: str, check: Check, page: Page, artifacts_dir: Path | None) -> None:
+        """Give ``on_judged`` the page, for :data:`JUDGED_SECONDS` at most. What goes wrong in it is logged and dropped.
+
+        It runs beside the wait for it: a Playwright call that is cancelled waits for the driver once more.
+        """
+
+        async def look() -> None:
+            from contexer.config.project import with_app_values  # it imports checks.py
+
+            known = with_app_values()
+            with masking(self.secrets), masking([known[name] for name in check.secrets() if name in known]):
+                await on_judged(criterion_id, check, page, artifacts_dir)
+
+        looking = asyncio.ensure_future(look())
+        looking.add_done_callback(lambda task: task.cancelled() or task.exception())
+        try:
+            done, _ = await asyncio.wait({looking}, timeout=JUDGED_SECONDS)
+        finally:
+            looking.cancel()  # nothing to a task that ended
+        failed = looking.exception() if done and not looking.cancelled() else None
+        if failed is not None or not done:
+            logger.debug("The page of %s was not looked at: %s", criterion_id, type(failed).__name__ if failed else "it took too long")
 
     def masker(self) -> Callable[[str], str]:
         """What masks a result: ``secrets``, the keys and tokens in the environment, and key-shaped text."""
