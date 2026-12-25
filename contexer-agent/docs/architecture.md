@@ -1581,9 +1581,11 @@ Per attempt *n*:
    and `turn_timeout`. The session is resumed unless a fresh one is needed.
 2. **Tamper guard** (`_ContractGuard`): the contract files are compared with
    the bytes saved at the start; any change is put back and the run ends
-   `tampered`. `finalize` compares them once more, after the app's code ran,
-   with the same ending; every replay reads `contexer.toml` from the saved
-   bytes (`RunContext.config`).
+   `tampered` (a repair of the looks alone is undone instead, and the pass
+   before it stands: `look.py: undo_look_repair`). `finalize` compares them
+   once more, after the app's code ran, and a change always ends the run
+   `tampered` there; every replay reads `contexer.toml` from the saved bytes
+   (`RunContext.config`).
 3. **Snapshot** `refs/contexer/<run>/<n>`; changed files are the diff against
    the previous state the agent started from.
 4. **Agent failure**: a failed turn with no changes ends the run
@@ -4101,7 +4103,7 @@ wants (`tests/test_guardrails.py`). The plan is in
 | Read secrets or Contexer's files | `read_file` and `grep` refuse paths outside the project, `.contexer/`, `.git/`, dependencies and `.env` files; the secrets the masker knows (see Masking above: the `[auth]` password, the known key variables, key and token shapes) are masked in the task, in tool results and in transcripts |
 | Steer the coding agent through the fix prompt | `validated_brief`: files must exist inside the project, the cause and instruction are capped, and the prompt tells the coding agent what a model-written section may not ask for |
 | Plant instructions for later runs | Skills are capped (160 and 800 characters, 30 in the store) and `--no-skills` ignores them; the Intent agent cannot change the goal, writes at most 25 behaviours, and what it adds or rewrites is printed |
-| Redefine "done" or the command Contexer runs | The tamper guard covers `contracts/`, `intent/`, `contexer.toml` and the fixture files its `[checks.routes]` names, after every turn and once more in `finalize`, after the app's own code ran; a change found either time ends the run `tampered`, with no hand-over. Every replay reads `contexer.toml` from the bytes the guard keeps (`graph/context.py: RunContext.config`), so the app's code cannot rewrite what a replay uses (`[checks] network_errors`, `[app] reset`, `[auth]`) between two checks. A resumed run compares those files with the hashes in its checkpoint and in the run's record outside the project (`~/.contexer/runs/`), and refuses to continue if one changed while it was stopped |
+| Redefine "done" or the command Contexer runs | The tamper guard covers `contracts/`, `intent/`, `contexer.toml` and the fixture files its `[checks.routes]` names, after every turn and once more in `finalize`, after the app's own code ran; a change found either time ends the run `tampered`, with no hand-over (after a turn that was a repair of the looks alone, that turn is undone whole instead). Every replay reads `contexer.toml` from the bytes the guard keeps (`graph/context.py: RunContext.config`), so the app's code cannot rewrite what a replay uses (`[checks] network_errors`, `[app] reset`, `[auth]`) between two checks. A resumed run compares those files with the hashes in its checkpoint and in the run's record outside the project (`~/.contexer/runs/`), and refuses to continue if one changed while it was stopped |
 | Declare the work done | `graph/routing.py: settle`: a run ends `succeeded` only when the gate's decision, computed again from the replayed checks, is `pass`. Triage's moves do not include one that passes a run, and a move outside the legal list is replaced by the rules |
 
 Text from the app (page snapshots, project summaries, diffs, server logs,

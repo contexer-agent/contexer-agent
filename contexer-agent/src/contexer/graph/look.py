@@ -521,16 +521,29 @@ def looks_worse(ctx: RunContext, state: LoopState) -> str:
     """Why the repair of the looks is not kept although every check passes, or '': more is broken after it than before.
 
     Only what is held against the change counts, and only what stops somebody from using the page: taste is not a
-    reason to undo a turn. For a turn that had other notes to mend too, it is said and nothing is undone.
+    reason to undo a turn. For a turn that had other notes to mend too, it is said and nothing is undone. And a pass that
+    the gate will not count (``[gate] flaky = "fail"``) is not taken in place of the one the turn followed.
     """
     accepted = state.get("review_passed")
     if accepted is None or not looks_alone(state):
         return ""
+    if ctx.settings.flaky_policy == "fail" and (result := ctx.result(state["n"])) is not None and result.decision.flaky:
+        return f'{", ".join(result.decision.flaky)} passed only on a second replay (flaky), which [gate] flaky = "fail" does not count as passed'
     try:
-        was, now = (sum(1 for f in _said_of(ctx, state, n) if f.family == "broken") for n in (accepted, state["n"]))
+        # What nobody measured after the first turn may have been broken then: only what was, after both, is compared.
+        then, since = (_measured_whole(_looks(ctx, n)) for n in (accepted, state["n"]))
+        both = {path for path, after in then.items() if since.get(path) == after}
+        was, now = (sum(1 for f in _said_of(ctx, state, n) if f.family == "broken" and f.path in both) for n in (accepted, state["n"]))
     except Exception:  # noqa: BLE001 - as everywhere here
         return ""
     return f"the pages looked worse after it ({now} broken, {was} before it)" if now > was else ""
+
+
+def _measured_whole(looks: Looks | None) -> dict[str, set[str]]:
+    """The pages of which no look was cut short, each with the checks it was measured after."""
+    found = looks.looks if looks is not None else []
+    partly = {look.path for look in found if look.problem or not look.pages}
+    return {path: {look.after for look in found if look.path == path} for path in {look.path for look in found} - partly}
 
 
 def undo_look_repair(ctx: RunContext, state: LoopState, attempt: Attempt, why: str, go_back: GoBack, restart: Restart) -> dict[str, Any]:
@@ -555,7 +568,7 @@ def undo_look_repair(ctx: RunContext, state: LoopState, attempt: Attempt, why: s
         "accepted": accepted,
         "reviewed": state["n"],  # what the review found on that attempt still stands; it is not read again
         "terminal": "succeeded",
-        "reason": f"Every check proven in the browser (attempt {accepted}). A repair the review asked for was undone.",
+        "reason": f"Every check proven in the browser (attempt {accepted}). A repair the review asked for was undone: {why}.",
     }
 
 

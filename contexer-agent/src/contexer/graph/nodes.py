@@ -399,7 +399,14 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             if not restate:
                 return {}
             note_approval(ctx.project, contract, ctx.intents.digest(contract.goal))  # these checks stand for the corrected intent
-            return {"prompt": _job_prompt(ctx, contract, state, restate), "fresh": True, "restate": ""}
+            corrected: dict[str, Any] = {"prompt": _job_prompt(ctx, contract, state, restate), "fresh": True, "restate": ""}
+            passed = state.get("review_passed")
+            if passed is not None:
+                # The turn that follows is for what the person said, not the repair the review asked for: it is not undone
+                # as that one would be. The attempt that passed is kept like any other, by its score.
+                scores = [a.score for a in _attempts(state) if a.n == passed]
+                corrected.update(review_passed=None, accepted=None, review_repairs=0, review_proofs=[], best_score=max(scores, default=CARRIED_SCORE))
+            return corrected
 
         spec = ctx.intents.load(state["intent_id"]) if state.get("intent_id") and ctx.intents.exists(state["intent_id"]) else None
         answer = interrupt(
@@ -1290,7 +1297,9 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 high=len(holding_notes(found.notes)),
             )
 
-        budget_left = ctx.settings.budget_usd is None or ctx.settings.budget_usd - state.get("cost_usd", 0.0) > 0
+        cost = state.get("cost_usd", 0.0)
+        # Both budgets, as `coder_turn` asks them: a turn it would refuse ends the run, and the pass with it.
+        budget_left = (ctx.settings.budget_usd is None or ctx.settings.budget_usd - cost > 0) and not ctx.spent(cost)
         if (
             to_fix
             and state.get("review_repairs", 0) < MAX_REVIEW_REPAIRS

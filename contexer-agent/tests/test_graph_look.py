@@ -367,12 +367,21 @@ async def test_nothing_of_it_that_fails_reaches_the_run(project: Path, monkeypat
     assert (Path(outcome.run_dir) / "run.json").is_file() and (Path(outcome.run_dir) / "report.html").is_file()
 
 
-async def test_later_replays_of_single_checks_do_not_measure(project: Path) -> None:
-    """The runner is the run's one runner: left set, a replay of the Diagnoser's would write over the attempt's look."""
-    controller = _graph(project, RecordingAgent([JS_ONLY]))
-    runner = controller.runner
-    await controller.run(_contract(project, "loads-clean"))
-    assert runner is not None and runner.on_judged is None
+async def test_later_replays_of_single_checks_do_not_measure(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The runner is the run's one runner: left set, the last replay of a check that was failing before would be measured too."""
+    judged: list[str] = []
+
+    class Noting(graph_look.LookMeter):
+        async def judged(self, criterion_id: str, *rest: Any) -> None:
+            judged.append(criterion_id)
+            await super().judged(criterion_id, *rest)
+
+    monkeypatch.setattr(graph_look, "LookMeter", Noting)
+    earlier = _made(project, {"shows": _shows("/", "All your tasks")}, "earlier")
+    said: Said = []
+    outcome = await _graph(project, RecordingAgent([CLEAN]), said).run(_contract(project, "loads-clean"), [earlier])
+    assert outcome.terminal == "succeeded" and any("now passing: earlier/shows" in message for _kind, message in said), outcome.reason
+    assert [name.rpartition("/")[2] for name in judged] == ["loads-clean"]
 
 
 async def test_one_page_that_could_not_be_measured_is_said_and_the_others_count(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -501,7 +510,7 @@ async def test_a_look_repair_that_changes_a_protected_file_is_undone_and_the_pas
     assert outcome.best_attempt == 1 and outcome.attempts[1].reverted_to == 1
     assert (project / "contexer.toml").read_text(encoding="utf-8") == '[look]\nmode = "repair"\n'
     assert (project / "style.css").read_text(encoding="utf-8") == PURPLE  # all of the turn is undone, not only that file
-    [line] = [message for _kind, message in said if "protected file" in message]
+    [line] = [message for kind, message in said if kind == "revert" and "protected file" in message]
     assert "contexer.toml" in line and "undone" in line
     assert "purple-gradient" in _rules(outcome) and _looks_of(outcome)
 
