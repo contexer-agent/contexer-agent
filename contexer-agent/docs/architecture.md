@@ -108,6 +108,7 @@ A `contexer run "GOAL" --pr`, end to end:
 | `contract/` | `Contract` model, canonical hash, approval, file store |
 | `verification/` | The check language (`checks.py`), the Playwright runner (`runner.py`), the verifier (`verifier.py`), result models |
 | `observer/` | Page observation: ARIA snapshot, password masking, Chromium status |
+| `look/` | How a page looks: measured at three widths (`measure.py`, `facts.js`), compared with the app before the change (`compare.py`, `rules.py`, `colour.py`), and put in words (`words.py`). Never a verdict |
 | `gate/` | `GateDecision`, `RunResult`, the decision rules (`decision.py`) and `VerificationSession` |
 | `appserver/` | Start-plan detection, the dev server, `open_app`, `[app] reset`, Windows Job Objects |
 | `agents/` | `CodingAgentAdapter` and the Claude Code, Codex, OpenCode and scripted adapters |
@@ -4877,6 +4878,9 @@ provider's bare error.
 | `[review] dependency_lookup` | `true` | Whether the review asks npm or PyPI about each package a change adds. `false`: no request, no note. A misspelt key in `[review]` is an error |
 | `[review] prove_notes` | `true` | Whether a model is asked for a unit test for the review's notes, and whether such a test is run with the project's `test` script. It is also the switch for the Checker, which drafts one browser check for one note in a run (`crew/review_check.py`). `false`: no Prover, no Referee, no Checker, no test; the model's notes are advice only |
 | `[review] command_timeout` | 600 | Seconds each of the project's own commands (`npm run test`, `lint`, `typecheck`) may take in the review, not all of them together. A command that takes longer is stopped: the run says the project's tests are not known to pass and a pull request stays a draft. Must be above 0 |
+| `[look] mode` | `report` | How the pages look, measured in a run: `report` tells a person, `repair` also lets what is broken or looks generated start the one repair turn a review may start, `off` measures nothing. Never changes a verdict or an exit code |
+| `[look] widths` | `[375, 768, 1280]` | Screen widths in px, 1 to 5 of them, 240 to 3840 |
+| `[look] allow` | `[]` | Rules not reported in this project, by name (`look/models.py`); an unknown name is an error |
 | `[limits] tokens` | 1,500,000 | Tokens (in and out) Contexer's own agents may use in one run |
 | `[limits] cost_usd` | none | Cost limit for the same. Refused at the start when a model that will be called has no known price |
 | `[hook] max_blocks` | 3 | Times in a row the stop hook (`contexer hook stop`) keeps a coding agent working while an approved check fails, before the stop goes through and the person is told the work is not proven. A whole number, 0 or more; 0 never keeps the agent working. `--max-blocks` wins ([adapters](#11-coding-agent-adapters)) |
@@ -5176,7 +5180,9 @@ tool-calling check runs only with `CONTEXER_LIVE_TESTS=1` and a provider key:
   and Codex are tested against their real protocols with fake binaries.
 - No GitHub App (check runs, an approve button) and no run database yet:
   `contexer runs` reads each run's `run.json`.
-- No visual-design checks; `sessionStorage` sign-ins are not carried over.
+- How a page looks is measured where a check ends or a page opens, and never
+  decides (decision 0006): no hover, no menu no check opened, no dark mode.
+- `sessionStorage` sign-ins are not carried over.
 - Draft quality depends on the model (33/40 seeded bugs from one-line goals on
   the pinned free model on 2026-10-26; 46/46 with hand-written contracts on
   0.11.0, 2026-12-22).

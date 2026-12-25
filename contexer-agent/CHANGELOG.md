@@ -4,6 +4,12 @@
 
 ### Added
 
+- **A run says how the change made the pages look.** `contexer run` measures the pages its checks end on at 375, 768 and
+  1280 px, before the coding agent starts and after each attempt, and reports what is new to your app: what is broken,
+  looks that generated pages are known for where the app had none, and new colours, fonts, sizes, corners and shadows.
+  The coding agent is told your app's own look first. Nothing of this changes a verdict, an exit code or a pull
+  request's draft state. `[look] mode = "repair"` lets it start the one repair turn a review may start; `"off"` measures
+  nothing. No model is called or shown a picture; the pictures are in the run folder.
 - **`contexer look`: how the pages look, measured.** It opens your app's pages at 375, 768 and 1280 px and reports what
   is broken there (a page that scrolls sideways, a control cut off or covered, text that is clipped or too pale, click
   targets under 24 px, images that did not load) and looks that generated pages are known for (purple gradients, glows,
