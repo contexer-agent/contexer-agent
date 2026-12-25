@@ -444,6 +444,32 @@ def test_a_project_with_a_repository_inside_is_handed_over_as_before(checkout: P
     assert git(checkout, "ls-tree", "HEAD", "lib").split()[:3] == ["160000", "commit", was]
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="only Windows has junctions")
+@pytest.mark.parametrize("committed", [False, True], ids=["staged", "committed"])
+def test_nor_is_what_a_link_beside_the_project_leads_to(checkout: Path, tmp_path: Path, committed: bool) -> None:
+    """The project is a folder of the repository. The run's snapshots do not look beside it."""
+    import _winapi
+
+    _write(checkout, {"web/app.js": "let count = 0;\n"})
+    _commit(checkout, "web")
+    git(checkout, "push", "--quiet", "origin", "HEAD:main")
+    _write(tmp_path / "elsewhere", {"in/letter.txt": PRIVATE})
+    plan = plan_handoff(checkout / "web")
+    link = checkout / "shared"
+    _winapi.CreateJunction(str(tmp_path / "elsewhere"), str(link))
+    try:
+        git(checkout, "add", "shared")
+        if committed:
+            git(checkout, "commit", "--quiet", "-m", "chore")
+        patch = make_patch(plan, *_ran(checkout / "web")) if committed else b""
+        handoff, _fake = _hand_over(checkout / "web", plan)
+    finally:
+        os.rmdir(link)
+    assert "shared/in/letter.txt" not in _ever_on_the_remote(checkout) and "shared/in/letter.txt" in handoff.note
+    assert handoff.draft and handoff.pushed is not committed and patch is not None and PRIVATE.encode() not in patch
+    assert (tmp_path / "elsewhere" / "in" / "letter.txt").read_bytes() == PRIVATE.encode()
+
+
 # -- a run that nobody noted the beginning of ---------------------------------------------------------
 
 

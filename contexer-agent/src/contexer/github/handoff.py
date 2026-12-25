@@ -843,6 +843,9 @@ def _ignored_before(plan: HandoffPlan, entries: Iterable[tuple[str, str]]) -> li
     Never one that the commit the run started from has.
     """
     paths = sorted({path for mode, path in entries if mode != _DELETED})
+    beside = {folder for path in paths if not plan.root.joinpath(path).is_relative_to(plan.project) for folder in Path(path).parents}
+    # The run names the links in the project; what is beside it, in the same repository, no snapshot looks at.
+    plan.links = sorted({*plan.links, *(f"{folder.as_posix()}/" for folder in beside if is_junction(plan.root / folder))})
     behind, found = among(plan.links, paths), among([*plan.ignored, *plan.links], paths)
     known = _at_the_start(plan) if found else set[str]()
     return [path for path in found if path in behind or path not in known]
