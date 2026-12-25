@@ -401,3 +401,22 @@ def test_a_project_with_a_repository_inside_is_handed_over_as_before(checkout: P
     handoff, fake = _hand_over(checkout, plan_handoff(checkout))
     assert _is_ready(checkout, handoff, fake), handoff.note
     assert git(checkout, "ls-tree", "HEAD", "lib").split()[:3] == ["160000", "commit", was]
+
+
+# -- a run that nobody noted the beginning of ---------------------------------------------------------
+
+
+@pytest.mark.parametrize("noted", [True, False])
+def test_a_resumed_run_says_when_its_beginning_is_not_known(checkout: Path, noted: bool) -> None:
+    if noted:
+        _begun(checkout)
+    else:  # as 0.11.1 left it
+        runrecord.keep_approval(checkout, RUN, "todo-basics", "0" * 64)
+    handoff, fake = _hand_over(checkout, plan_handoff(checkout, resumed=RUN))
+    assert _is_ready(checkout, handoff, fake)
+    assert ("not on record what git ignored" in handoff.note) is not noted
+
+
+def test_a_run_that_was_not_resumed_says_nothing_of_it(checkout: Path) -> None:
+    handoff, _fake = _hand_over(checkout, plan_handoff(checkout))
+    assert "not on record" not in handoff.note

@@ -148,7 +148,7 @@
     a file git ignored, a workflow or a secret. The note names it.
   - `--resume RUN --pr` goes by what was ignored when the run first began, and reads the commits made since then too, but
     not those the remote's base branch has: what you pulled in while the run was stopped is not this run's. A run that
-    0.11.1 or earlier began goes by what is ignored when it is resumed.
+    0.11.1 or earlier began goes by what is ignored when it is resumed, and the note says so.
 - **The secret scan before a push reads every file of the change as text**, also one that a `.gitattributes` says not to show
   in a diff, one with a NUL in it and one in UTF-16, and it reads each to its end. A real binary file is read too: about 0.1
   s per MB.

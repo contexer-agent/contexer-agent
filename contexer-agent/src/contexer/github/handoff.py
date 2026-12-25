@@ -134,6 +134,7 @@ class HandoffPlan:
     # what is behind one as files of the repository, wherever it leads.
     links: list[str] = field(default_factory=list)
     resumed: bool = False  # the run began before this plan was made: a commit since ``start`` can be the person's too
+    unnoted: bool = False  # it did, and nobody noted where: ``start`` and ``ignored`` are as they were when it was resumed
     withheld: list[str] = field(default_factory=list)  # what ``make_patch`` left out of the patch because it is on that list
 
 
@@ -197,7 +198,7 @@ def plan_handoff(project: str | Path, resumed: str = "") -> HandoffPlan:
         start = _git(root, "merge-base", began.start, start) or began.start
     plan = HandoffPlan(
         project=project, root=root, base=base, remote=remote, repo=repo, start=start, git_state=_git_state(root),
-        untracked=frozenset(untracked), ignored=ignored, resumed=began is not None,
+        untracked=frozenset(untracked), ignored=ignored, resumed=began is not None, unnoted=bool(resumed) and began is None,
     )  # fmt: skip
     if remote is not None:
         plan.warnings, there = _base_on_remote(plan, remote)
@@ -445,6 +446,11 @@ def hand_off(
     paths = _changed_here(plan, outcome)
     contract_file = (prefix / CONTEXER_DIR / CONTRACTS_DIR / f"{contract.id}.json").as_posix()
     note = "The repository's git hooks changed during the run, so they were not run for this commit or this push. " if hooks_changed else ""
+    if plan.unnoted:
+        note += (
+            "It is not on record what git ignored when this run began (0.11.1 and earlier did not note it). So this goes by what git ignored "
+            "when the run was resumed, and a commit from before that was not read: look through the branch before you merge. "
+        )
     ignored = _ignored(plan.root, paths)
     if ignored:
         # Seen: `git add` stopped at such a path after the whole run, with the new branch made and half of the change staged.
