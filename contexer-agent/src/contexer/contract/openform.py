@@ -7,15 +7,15 @@ it failed. It was repaired for that, and the repair broke what the form saves.
 So code takes such a check apart, whatever the model is told. The check keeps what it expects of the form. The texts the
 list had before are expected where every layout shows them:
 
-- after the same steps and the form's own "Cancel" (``-kept``). An app that has changed the row in the page fails there;
+- after the same steps and the form's own "Cancel" (``-kept``). An app that has changed the row in the page fails there, and
+  so does one that asks "Discard changes?" first, which the evidence of the check then says;
 - when something was typed, after the same steps and the page opened again (``-reopened``). An app that sent the refused
   value to its server fails there. Only when the check itself opened the page the list is on: a list behind a click or a tab
   is not there after the page is opened again, and that would fail a right app.
 
-Nothing that could fail is lost, and an app that was wrong for the draft is wrong for one of these. Left out is a text that
-the name of a control the steps use holds: "Car loan" is there as long as "Edit Car loan" is. With no control that
-closes the form, in the checks or quoted in the goal, there is no such place. The check is then left as it is and flagged
-(``beside_the_form``), and a person decides.
+One thing is no longer looked at, and the check says so: what the list shows while the form is open. An app that shows a
+refused value there until "Cancel" is pressed passes. With no control that closes the form, in the checks or quoted in the
+goal, there is no such place. The check is then left as it is and flagged (``beside_the_form``), and a person decides.
 
 Only when it is clear, from the rows a program read of the page (``verification/readfacts.py``):
 
@@ -41,8 +41,10 @@ BESIDE_THE_FORM = (
     "a form is open when these steps end, and the goal does not say that the list is seen beside it: an app that shows the form in its "
     "place would fail"
 )
+_GIVES = {"fill", "select", "check", "uncheck", "upload"}
 _FIELD_ROLES = {"textbox", "combobox", "spinbutton", "searchbox", "listbox", "slider", "switch", "checkbox", "radio"}
-_SHUTS = re.compile(r"cancel|close|discard|dismiss|never ?mind", re.IGNORECASE)
+# All that a control which closes a form is called: "Cancel subscription" ends something else.
+_SHUTS = re.compile(r"\s*(?:cancel|close|discard|dismiss|never ?mind)(?: (?:edit(?:s|ing)?|changes?|(?:the )?form))?\s*", re.IGNORECASE)
 _A_FORM = re.compile(r"\b(?:forms?|fields?|dialog|edit(?:s|ed|ing|or)?)\b", re.IGNORECASE)
 # The goal says where the form is, or that the row is still seen.
 _SAYS_WHERE = re.compile(
@@ -55,6 +57,7 @@ _SENTENCE = re.compile(r"(?<=[.!?])[\"'”’]*\s+(?=[A-Z\"“])|\n+")
 _QUOTED = re.compile(r"[\"“]([^\"“”]{2,40})[\"”]")
 _ON_PAGE = re.compile(r'^\s*- \w+ "((?:[^"\\]|\\.)*)"', re.MULTILINE)
 _MAX_SAID = 2
+_NOT_LOOKED_AT = "While the form is open the list is not looked at."
 
 
 def apart_from_the_form(goal: str, drafts: Sequence[_Drafted], seen: str | None) -> list[list[_Drafted]]:
@@ -70,29 +73,19 @@ def apart_from_the_form(goal: str, drafts: Sequence[_Drafted], seen: str | None)
         if shut is None:
             continue
         rest = [expectation for expectation in check.expect if expectation not in old]
-        old = [expectation for expectation in old if not _shown_by_a_step(check, expectation)]
-        if not old:
-            found[at] = [(check_id, description, check.model_copy(update={"expect": rest}))]
-            continue
         old += [expectation for expectation in rest if expectation.kind == "no_errors"]
         said = [f'"{e.target.text}"' for e in old if e.target is not None]
         still = f"it still has {', '.join(said[:_MAX_SAID])}{f' and {len(said) - _MAX_SAID} more' if len(said) > _MAX_SAID else ''}."
         what = description.strip().rstrip(".")
         found[at] = [(check_id, description, check.model_copy(update={"expect": rest}))]
-        ends = [("kept", f"after {shut.describe()}, {still}", Step(action="click", target=shut))]
+        ends = [("kept", f"after {shut.describe()}, {still} {_NOT_LOOKED_AT}", [Step(action="click", target=shut)])]
         if again := _opens_the_list_again(check, rows_in(seen or "")):
             ends.append(("reopened", f"when the page is opened again, {still}", again))
-        for ending, where, step in ends:
+        for ending, where, steps in ends:
             name = _free(f"{check_id}-{ending}", taken)
             taken.add(name)
-            found[at].append((name, f"{what}: {where}", check.model_copy(update={"steps": [*check.steps, step], "expect": old})))
+            found[at].append((name, f"{what}: {where}", check.model_copy(update={"steps": [*check.steps, *steps], "expect": old})))
     return found
-
-
-def _shown_by_a_step(check: Check, expectation: Expectation) -> bool:
-    """Whether the name of a control that a step uses holds the text: "Car loan" is there as long as "Edit Car loan" is."""
-    text = _folded(expectation.target.text or "") if expectation.target is not None else ""
-    return bool(text) and any(step.target is not None and text in _folded(step.target.name or "") for step in check.steps)
 
 
 def beside_the_form(goal: str, check: Check, seen: str | None) -> list[Expectation]:
@@ -128,31 +121,42 @@ def _on_page(seen: str | None) -> set[str]:
 
 
 def _what_shuts(goal: str, check: Check, drafts: Sequence[_Drafted], before: set[str]) -> Locator | None:
-    """The control that closes the form: one this check expects, one another check of the draft names, one the goal quotes.
+    """The control that closes the form: one this check expects, one that a check of the draft with the same form names, one
+    the goal quotes.
 
-    One the page had before the form was open may close something else.
+    One the page had before the form was open may close something else, and so may one that another control opens.
     """
-    others = [other for _id, _d, other in drafts if other is not check]
+    opens = _pressed_first(check)
+    others = [other for _id, _d, other in drafts if other is not check and opens is not None and _pressed_first(other) == opens]
     for named in (check, *others):
         for target in [*(e.target for e in named.expect), *(step.target for step in named.steps)]:
-            if target is not None and target.role == "button" and target.name and target.within is None and _SHUTS.search(target.name) and _folded(target.name) not in before:
+            if target is not None and target.role == "button" and target.name and target.within is None and _SHUTS.fullmatch(target.name) and _folded(target.name) not in before:
                 return target
-    quoted = next((said.strip() for said in _QUOTED.findall(goal) if _SHUTS.search(said) and _folded(said) not in before), "")
+    quoted = next((said.strip() for said in _QUOTED.findall(goal) if _SHUTS.fullmatch(said) and _folded(said) not in before), "")
     return Locator(role="button", name=quoted) if quoted else None
 
 
-def _opens_the_list_again(check: Check, rows: Sequence[PageRow]) -> Step | None:
-    """The step that opens the page ``check`` found its list on, when opening it is all it took to get there."""
-    if not any(step.value for step in check.steps if step.action != "goto" and step.action != "wait"):
-        return None  # nothing was typed or chosen: there is nothing that could have been saved
+def _pressed_first(check: Check) -> Locator | None:
+    return next((step.target for step in check.steps if step.action == "click"), None)
+
+
+def _opens_the_list_again(check: Check, rows: Sequence[PageRow]) -> list[Step]:
+    """The steps that open the page ``check`` found its list on, when opening it is all it took to get there. Empty when not.
+
+    An address with a "#" is opened twice: the first time may only leave the form's own address, with nothing loaded anew.
+    """
+    if not any(step.action in _GIVES or (step.action == "press" and step.value) for step in check.steps):
+        return []  # nothing was typed, emptied or chosen: there is nothing that could have been saved
     opened: Step | None = None
     for step in check.steps:
         if step.action == "goto":
             opened = step
         elif step.action != "wait":
             first = check.model_copy(update={"steps": [step]})
-            return opened if any(names_row(first, row) for row in rows) else None
-    return None
+            if opened is None or not any(names_row(first, row) for row in rows):
+                return []
+            return [opened, opened] if "#" in (opened.value or "") else [opened]
+    return []
 
 
 def _free(name: str, taken: set[str]) -> str:

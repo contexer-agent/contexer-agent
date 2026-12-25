@@ -27,12 +27,11 @@ The model is asked; it is not trusted. What it returns is kept only as far as co
   there, and to nothing else. Taken out, it would leave nothing that watches that row. That is asked only of a check that
   says the other rows stay as they are: a share or a total has to change, and the page's value would then be the wrong one.
 
-- A control that is expected to be gone while the page has another that holds its name (``gone.py``, #346) may be left out
-  when the check then names something of the form that can be gone.
-
 A check whose own data holds the word it looks for (#321) is not sent back. It can only be mended with other steps,
 and code cannot tell another name from a weaker check (a quantity that is 0, a valid address, a name the page has).
-It keeps its flag, which says what a person has to change.
+Nor is one that expects a control to be gone while the page has another that holds its name (``gone.py``, #346): code
+cannot tell another control that is gone from one that never was there. Each keeps its flag, which says what a person has
+to change.
 
 What is still flagged afterwards is printed as before. Nothing here refuses a draft or an approval.
 """
@@ -45,7 +44,6 @@ from dataclasses import dataclass
 
 from contexer.contract.filters import HIDDEN_ASK, contradictions, hidden_item_flags
 from contexer.contract.gaps import coverage_gaps, open_gaps
-from contexer.contract.gone import SAY_WHAT_IS_GONE, held_all_the_time, says_what_is_gone
 from contexer.contract.lint import (
     HELD_BEFORE,
     HELD_ELSEWHERE,
@@ -58,6 +56,7 @@ from contexer.contract.lint import (
 from contexer.contract.owndata import ORDER_ASK, keeps_the_order, order_flags
 from contexer.contract.untouched import OtherValue, holds_still
 from contexer.contract.unused import UnusedField, find_unused, is_the_field, tries, unused_lines
+from contexer.pagefacts import rows_in
 from contexer.verification.checks import Check, Expectation, Locator
 
 # A drafted check as both drafters hold it: its id, what it is said to prove, and the check.
@@ -90,7 +89,7 @@ class Note:
     ask: str
     # The check cannot pass as it is: it may come back with other steps.
     rewrite: bool = False
-    # What the page has keeps one expectation from holding: a value it says otherwise, a control that stays. The flag quotes it.
+    # The page says another value than the check expects. The flag quotes it.
     against_the_page: bool = False
     # The flag quotes the page, and the page is data to a model.
     of_the_page: bool = False
@@ -106,15 +105,17 @@ def _others(drafts: Sequence[Drafted]) -> list[Locator]:
 def notes(goal: str, drafts: Sequence[Drafted], seen: str | None = None) -> list[Note]:
     """What goes back to the model for ``drafts``: each expectation that cannot fail, each step no correct app passes, then each gap. Empty: no round."""
     others = _others(drafts)
+    rows = {" ".join(row.name.split()).casefold() for row in rows_in(seen or "")}
     found: list[Note] = []
     for check_id, description, check in drafts:
         for expectation, flag in cannot_fail(check, description, seen=seen, goal=goal, others=others):
             held = HELD_BEFORE in flag or HELD_ELSEWHERE in flag
             text = (expectation.target.text if expectation.target is not None else "") or "Saved"
+            if held and " ".join(text.split()).casefold() in rows:
+                continue  # the name of a row is no mark on it: it says that the row is there, wherever that is read
             found.append(Note(check_id, flag, SAY_WHERE.format(form=scoped_count(text)) if held else SAY_WHAT_THE_APP_DID))
         for _expectation, _other, flag in _to_correct(check, description, seen, goal):
             found.append(Note(check_id, flag, SAY_WHAT_THE_PAGE_SAYS, against_the_page=True))
-        found += [Note(check_id, flag, SAY_WHAT_IS_GONE, against_the_page=True) for _e, flag in held_all_the_time(check, seen, goal)]
         found += [Note(check_id, flag, HIDDEN_ASK, rewrite=True) for flag in hidden_item_flags(check, goal)]
         found += [Note(check_id, flag, ORDER_ASK, rewrite=True) for _e, flag in order_flags(check, goal)]
     unused = find_unused([check for _id, _d, check in drafts], seen)
@@ -141,9 +142,9 @@ def _is_clean(goal: str, drafts: Sequence[Drafted], check_id: str, seen: str | N
     return True
 
 
-def _proven(closes: Counter[str], check: Check, unused: dict[str, UnusedField]) -> Counter[str]:
+def _proven(closes: Counter[str], check: Check, unused: dict[str, UnusedField], seen: str | None) -> Counter[str]:
     """``closes`` without the fields that ``check`` only names: it has to change one and to see what it typed again."""
-    return Counter({gap: n for gap, n in closes.items() if gap not in unused or tries(check, unused[gap])})
+    return Counter({gap: n for gap, n in closes.items() if gap not in unused or tries(check, unused[gap], seen)})
 
 
 def _read(check: Check) -> int:
@@ -196,12 +197,10 @@ def settle(goal: str, drafts: Sequence[Drafted], answered: Sequence[Drafted], se
         could_not_fail = [e for e, _flag in cannot_fail(old, description, seen=seen, goal=goal, others=others)]
         same_shape = (old.steps, old.login, old.data) == (check.steps, check.login, check.data)
         as_the_page_says = _with_the_pages_values(old, description, seen, goal).expect
-        # What cannot be gone may be left out when the answer names something that can.
-        stays = [e for e, _flag in held_all_the_time(old, seen, goal)] if says_what_is_gone(check, seen) else []
         nothing_lost = all(
             e in check.expect or right in check.expect
             for e, right in zip(old.expect, as_the_page_says, strict=True)
-            if e not in could_not_fail and e not in stays
+            if e not in could_not_fail
         )
         candidate = [*kept[:position], (check_id, description, check), *kept[position + 1 :]]
         if same_shape and nothing_lost and _flags(goal, candidate, check_id, seen) < _flags(goal, kept, check_id, seen):
@@ -227,7 +226,7 @@ def settle(goal: str, drafts: Sequence[Drafted], answered: Sequence[Drafted], se
                     continue
                 candidate = [*kept, (check_id, description, check)]
                 unused = _unused(kept, seen)
-                closes = _proven((_gaps(goal, kept, seen) - _gaps(goal, candidate, seen)) & wanted, check, unused)
+                closes = _proven((_gaps(goal, kept, seen) - _gaps(goal, candidate, seen)) & wanted, check, unused, seen)
                 fields = [unused[gap] for gap in closes if gap in unused]
                 if closes and _cannot_pass(goal, candidate) <= _cannot_pass(goal, kept) and _is_clean(goal, candidate, check_id, seen, fields):
                     kept, wanted = candidate, wanted - closes

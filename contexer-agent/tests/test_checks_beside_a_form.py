@@ -20,6 +20,7 @@ from contexer.contract import Contract
 from contexer.contract.drafted import as_drafted
 from contexer.contract.lint import check_flags
 from contexer.contract.openform import apart_from_the_form, beside_the_form
+from contexer.contract.sendback import notes
 from contexer.crew.intent import run_intent
 from contexer.pagefacts import PageRow, fact_lines
 from contexer.verification.checks import Check
@@ -49,6 +50,10 @@ def _said(check: Check) -> list[str]:
     return [line.strip() for line in check.describe_lines()]
 
 
+def _click(name: str) -> dict[str, Any]:
+    return {"action": "click", "target": {"role": "button", "name": name}}
+
+
 def _drafted(steps: list[dict[str, Any]], *expect: dict[str, Any]) -> tuple[str, str, Check]:
     return ("one", "One check", Check.model_validate({"steps": steps, "expect": list(expect)}))
 
@@ -66,9 +71,10 @@ def test_the_rows_old_texts_are_expected_where_every_layout_shows_them() -> None
     assert first[2].expect == [LIVE[2].expect[0], LIVE[2].expect[1], LIVE[2].expect[4]]
     assert kept[0] == "crit-7-kept" and kept[2].steps == [*LIVE[2].steps, *_steps(CANCEL)]
     assert reopened[0] == "crit-7-reopened" and reopened[2].steps == [*LIVE[2].steps, *_steps(GO)]
-    assert kept[2].expect == reopened[2].expect == LIVE[2].expect[3:]  # without "Car loan", which "Edit Car loan" shows
+    assert kept[2].expect == reopened[2].expect == LIVE[2].expect[2:]
     assert kept[1].startswith('Zero is refused: after button "Cancel"') and CAR[1] in kept[1]
     assert reopened[1].startswith("Zero is refused: when the page is opened again") and CAR[1] in reopened[1]
+    assert "While the form is open the list is not looked at." in kept[1]  # what no check sees any more is said
     made = [first, kept, reopened]
     assert apart_from_the_form(GOAL, made, SEEN) == [[one] for one in made]  # and once is enough
     for _id, description, part in made:  # and none is flagged for more than the draft was
@@ -83,14 +89,20 @@ def test_the_message_of_a_refusal_says_that_the_form_is_open() -> None:
 def test_the_other_rows_of_that_list_move_too() -> None:
     """The form may be a page of its own, and then none of the list is there."""
     [[first, kept, _reopened]] = apart_from_the_form(GOAL, [_drafted(REFUSED, MESSAGE, STILL_OPEN, shows(CAR[0]), shows(STUDENT[1]))], SEEN)
-    assert len(first[2].expect) == 2 and [e.describe() for e in kept[2].expect] == [f'text "{STUDENT[1]}" is visible']
+    assert len(first[2].expect) == 2 and [e.describe() for e in kept[2].expect] == [f'text "{text}" is visible' for text in (CAR[0], STUDENT[1])]
 
 
-def test_a_name_that_the_pressed_button_shows_gets_no_check_of_its_own() -> None:
-    """Seen live: the check made for "Car loan" was flagged, because "Edit Car loan" holds it, and the model put one nobody can pass in its place."""
-    [[only]] = apart_from_the_form(GOAL, [_drafted([GO, OPEN], STILL_OPEN, shows(CAR[0]), CLEAN)], SEEN)
-    assert only[0] == "one" and [e.kind for e in only[2].expect] == ["visible", "no_errors"]
-    assert "Save" in only[2].expect[0].describe()
+def test_the_name_of_the_row_is_kept_and_no_model_is_asked_to_say_it_otherwise() -> None:
+    """The name is all that catches an app that takes the loan away, though "Edit Car loan" holds it too.
+
+    Seen live: such a check was sent back because of that button, and the model put one nobody can pass in its place.
+    """
+    empty = [GO, OPEN, fill("Loan name", ""), SAVE]
+    [made] = apart_from_the_form(GOAL, [_drafted(empty, MESSAGE, shows(CAR[0]))], SEEN)
+    assert [name for name, _d, _c in made] == ["one", "one-kept", "one-reopened"]
+    assert all([e.describe() for e in part.expect] == [f'text "{CAR[0]}" is visible'] for _n, _d, part in made[1:])
+    goal = GOAL + " The Car loan is the first one."
+    assert not [note for note in notes(goal, made, SEEN) if note.check_id]
 
 
 def test_the_page_is_opened_again_only_when_that_leads_to_the_list() -> None:
@@ -101,6 +113,13 @@ def test_the_page_is_opened_again_only_when_that_leads_to_the_list() -> None:
         assert [name for name, _d, _c in made] == ["one", "one-kept"]
 
 
+def test_an_address_with_a_fragment_is_opened_twice() -> None:
+    """The first one may only leave a page of the app for another; the second is the page that is open, and that is loaded anew."""
+    there = {"action": "goto", "value": "/#/loans"}
+    [[_first, _kept, reopened]] = apart_from_the_form(GOAL, [_drafted([there, *REFUSED[1:]], MESSAGE, shows(CAR[1]))], SEEN)
+    assert [step.value for step in reopened[2].steps[-2:]] == ["/#/loans", "/#/loans"]
+
+
 def test_with_nothing_that_closes_the_form_the_check_is_flagged_and_left() -> None:
     goal = GOAL.replace(' and "Cancel"', "").replace("Cancel closes the form and changes nothing. ", "")
     assert apart_from_the_form(goal, [LIVE], SEEN) == [[LIVE]]
@@ -109,6 +128,10 @@ def test_with_nothing_that_closes_the_form_the_check_is_flagged_and_left() -> No
     # Another check of the draft names it.
     cancels = ("cancel", "Cancel closes the form", Check.model_validate({"steps": [GO, OPEN, CANCEL], "expect": [shows(CAR[1])]}))
     assert [len(made) for made in apart_from_the_form(goal, [LIVE, cancels], SEEN)] == [3, 1]
+    # One that ends something else does not, nor one that another control opens.
+    for steps in ([GO, OPEN, _click("Cancel subscription")], [GO, _click("More Car loan"), CANCEL]):
+        other = ("ends", "It ends", Check.model_validate({"steps": steps, "expect": [shows("Ended")]}))
+        assert apart_from_the_form(goal, [LIVE, other], SEEN) == [[LIVE], [other]]
     # A "Cancel" the page had before may cancel something else.
     assert apart_from_the_form(GOAL, [LIVE], f'- button "Cancel"\n{SEEN}') == [[LIVE]]
 
@@ -191,6 +214,18 @@ async def test_both_layouts_pass_and_a_refused_amount_that_is_taken_fails(tmp_pa
     assert right == [True, True, True]
     assert saved == [True, True, False]  # as an app that sends it to its server
     assert shown == [True, False, True]  # as one that has it in the page only
+
+
+@pytest.mark.anyio
+async def test_a_page_with_a_fragment_that_is_opened_again_is_loaded_again(tmp_path: Path) -> None:
+    root = loan_page.project(tmp_path / "hash", loan_page.page(script=f"const IN_PLACE=true,WRONG='saved';{_FORM}"))
+    there = {"action": "goto", "value": "index.html#/loans"}
+    draft = _drafted([there, *REFUSED[1:]], MESSAGE, shows(CAR[1]))
+    reopened = apart_from_the_form(GOAL, [draft], SEEN)[0][2]
+    for script, passed in ((f"const IN_PLACE=true,WRONG='';{_FORM}", True), (f"const IN_PLACE=true,WRONG='saved';{_FORM}", False)):
+        (root / "index.html").write_text(loan_page.page(script=script), encoding="utf-8")
+        [result] = await CheckRunner(expect_timeout=1.0, action_timeout=5.0).run((root / "index.html").as_uri(), [(reopened[0], reopened[2])])
+        assert result.passed is passed and not result.failed_step, result.summary()
 
 
 @pytest.mark.anyio

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from contexer.contract.gone import without_what_stays
 from contexer.contract.models import Contract
 from contexer.contract.openform import apart_from_the_form
 from contexer.contract.sendback import Drafted
@@ -13,12 +12,12 @@ from contexer.verification.models import AcceptanceCriterion
 
 
 def mended(goal: str, drafts: Sequence[Drafted], seen: str | None) -> list[list[Drafted]]:
-    """What each of ``drafts`` becomes, so that a right app can pass it: a control that is always there is not expected to be
-    gone (``gone.py``, #346), and a row is not asked for beside its open form (``openform.py``, #405).
+    """What each of ``drafts`` becomes, so that a right app can pass it: a row is not asked for beside its open form
+    (``openform.py``, #405).
 
     ``seen`` is the page the draft was made from. The first of each is the draft itself, under its own id.
     """
-    return apart_from_the_form(goal, [(i, d, without_what_stays(goal, check, seen)) for i, d, check in drafts], seen)
+    return apart_from_the_form(goal, drafts, seen)
 
 
 def as_drafted(contract: Contract, seen: str | None) -> Contract:

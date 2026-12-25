@@ -25,7 +25,7 @@ from contexer.crew.intent import run_intent
 from contexer.github.handoff import pull_request_body
 from contexer.github.issues import draft_comment
 from contexer.graph import GraphController
-from contexer.pagefacts import PageFields, fact_lines, fields_in
+from contexer.pagefacts import PageFields, PageRow, fact_lines, fields_in
 from contexer.verification.checks import Check
 from contexer.verification.readfacts import read_facts
 from contexer.workflow.criteria import page_data
@@ -183,6 +183,20 @@ def test_a_check_that_only_names_the_field_is_not_taken() -> None:
     long = check("e", "A date", [OPEN, date, SAVE], [shows("First payment March 1, 2027")])
     for good in (read, long):
         assert {name for name, _d, _c in settle(GOAL, _drafts(EDITS), _drafts(good), SEEN)} == {"edit", good["id"]}, good["id"]
+
+
+def test_a_check_that_passes_whatever_the_field_does_is_not_taken() -> None:
+    """Found in review: "5" is a part of "4.5%", and what the page said all along says nothing of the field."""
+    form = PageFields(heading="Quick add loan", names=["Loan name", "Loan amount", "Interest rate (%)", "Monthly payment (0 if deferred)", "Due day", DATE])
+    rows = [PageRow(heading="Saved loans", name="Car loan", texts=["Car loan", "Balance $8,000 | Rate 4.5% | first paid 2026-01-15 | due on 9"])]
+    seen = "\n".join(["- main", *fact_lines(rows, [form], GOAL)])
+    for typed, said in (("5", "Rate 4.5%"), ("8", "Balance $8,000"), ("6", "Rate 6.1%"), ("9", "due on 9"), ("1", "q1 atlas")):
+        bad = check("day", "The due day", [OPEN, fill("Loan name", "q1 atlas"), fill("Due day", typed), SAVE], [shows(said)])
+        assert {name for name, _d, _c in settle(GOAL, _drafts(EDITS), _drafts(bad), seen)} == {"edit"}, said
+    date = check("date", "The date", [OPEN, fill("Payment date", "2026-01-20"), SAVE], [shows("first paid 2026-01-15")])
+    assert {name for name, _d, _c in settle(GOAL, _drafts(EDITS), _drafts(date), seen)} == {"edit"}
+    good = check("day", "The due day", [OPEN, fill("Due day", "17"), SAVE], [shows("due on 17")])
+    assert {name for name, _d, _c in settle(GOAL, _drafts(EDITS), _drafts(good), seen)} == {"edit", "day"}
 
 
 # -- what a person reads -----------------------------------------------------------------------------

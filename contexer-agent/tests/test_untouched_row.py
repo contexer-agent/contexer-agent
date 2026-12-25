@@ -221,6 +221,21 @@ def test_it_goes_back_to_the_model_once_and_only_the_pages_text_is_taken() -> No
         ("Only the share of the other loans is worked out again", False),
         ("Save updates the loan", False),
         ("", False),
+        # "Nothing", "only the" and "no other" of something else; and a value that goes on to another row.
+        ("Nothing is owed on the car loan once it is paid off, and its payment goes to the student loan", False),
+        ("Paying off the car loan raises only the payment of the student loan", False),
+        ("Paying off a loan changes no other rate and moves its payment to the next loan", False),
+        ("Without saving anything else, the payment moves on to the next loan", False),
+        ("Only the next loan changes", False),
+        ("The balance is unchanged and the payment is added to the loan below", False),
+        ("Another loan gets the payment and keeps it after a reload", False),
+        ("The new rate is kept after a reload, and the other loans get it too", False),
+        ("Refinancing one gives the other loans the same rate", False),
+        ("The other loans stay the same", True),
+        ("Nothing else on the page changes", True),
+        ("The other loans are not changed", True),
+        ("Editing one loan does not affect the others", True),
+        ("A negative amount cannot be saved", True),
     ],
 )
 def test_whether_a_check_says_that_the_other_rows_stay(description: str, stays: bool) -> None:
@@ -235,6 +250,7 @@ def test_whether_a_check_says_that_the_other_rows_stay(description: str, stays: 
         (GOAL, "Save updates only that loan, and the total", "Balance $28,123 | 2 loans", ("All loans", "Balance $28,000 | 2 loans")),
         (f"{GOAL} Student loan gets the best rate.", "Only the edited loan changes", WRONG, STUDENT),
         (GOAL, "Only the edited loan changes", "Balance $20,000 | 68% of all debt", ("Student loan", "Balance $20,000 | 71% of all debt")),
+        ("The payment of a loan that is paid off is added to the next loan.", "The other loans stay as they are", "Balance $20,000 | Rate 9%", STUDENT),
     ],
 )
 def test_a_value_the_goal_may_change_is_flagged_and_never_replaced(goal: str, description: str, wrong: str, row: tuple[str, ...]) -> None:
@@ -288,3 +304,34 @@ async def test_what_the_page_says_is_masked(tmp_path: Path) -> None:
     runner.secrets = ["20,000 | Rate 6"]
     [result] = await runner.run(_app(tmp_path), [("crit-3", LIVE[2])])
     assert "Rate 6" not in json.dumps(result.model_dump())
+
+
+@pytest.mark.anyio
+async def test_a_secret_in_the_name_of_a_row_is_masked_before_the_name_is_cut(tmp_path: Path) -> None:
+    """The first half of one is no secret to a mask that looks for all of it."""
+    secret = "harbour lantern quartz violet meadow 0815"  # nothing tells it from words but that it is known
+    name = f"Student loan of the bank {secret} in town"
+    html = loan_page.with_edit().replace("<p>Student loan</p>", f"<p>{name}</p>")
+    runner = CheckRunner(expect_timeout=1.0, action_timeout=1.0)
+    runner.secrets = [secret]
+    address = (loan_page.project(tmp_path / "app", html) / "index.html").as_uri()
+    [result] = await runner.run(address, [("crit-3", _check(shows("q1 atlas"), shows(WRONG)))])
+    said = json.dumps(result.model_dump(), ensure_ascii=False)
+    assert result.page_says and "Student loan of the bank" in said and "harbour" not in said
+
+
+@pytest.mark.anyio
+async def test_a_page_whose_rows_take_too_long_is_let_go() -> None:
+    """The browser goes on with a script that nobody waits for any more, and nothing else can be asked of the page."""
+    import time
+
+    from contexer.verification import rows
+
+    card = "<section><h3>Product {n}</h3><p>${n}.00</p><label>Quantity <input type=number></label><button>Add</button></section>"
+    async with chromium() as browser:
+        page = await browser.new_page()
+        await page.set_content("<h1>Shop</h1><div>" + "".join(card.replace("{n}", str(n)) for n in range(1200)) + "</div>")
+        started = time.monotonic()
+        assert await rows.inventory(page, seconds=0.5) == []
+        await page.evaluate("1")
+        assert time.monotonic() - started < 6
