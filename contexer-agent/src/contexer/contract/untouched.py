@@ -7,14 +7,18 @@ first step, so the text was never compared with the page; the run then had the a
 The rule compares an expected text with the rows of the page (``verification/readfacts.py``). It speaks only when all of this holds:
 
 - a row has the same text with other numbers in it, it shares at least one of them, and more than any other row does;
-- no step names that row, and a step names another row of the same list: then what the check does is known;
+- no step names that row, and a step names another row of the same list: then what the check does is known. One step that
+  acts by a CSS selector or a test id, or on a control several rows have, and it is not;
 - the numbers that differ are typed by no step, and the goal does not give them for the same thing: "greater than 0" in a
   sentence about an amount says nothing of a rate;
 - they do not look like what one row changes in another: a count or a place that goes on by one, or the number another row
   has in that place.
 
-It is a reason to flag a draft and to doubt a failed check. It is never a reason for a check to pass. A value in words
-("Active", "Paused") is not compared.
+It is a reason to flag a draft. It is never a reason for a check to pass. A value in words ("Active", "Paused") is not compared.
+
+A row no step names may change all the same: a share, a total, "sets the interest of all other loans". So the flag says what
+the page has, and more follows only when the check itself says that the other rows stay as they are (``holds_still``): the
+drafting model may then put in the page's value, and a run may doubt the check instead of repairing the app.
 """
 
 from __future__ import annotations
@@ -23,6 +27,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from contexer.oneline import one_line
 from contexer.pagefacts import PageRow
 from contexer.verification.checks import Check, Expectation, Locator, whole_words
 
@@ -31,6 +36,22 @@ _WORD = re.compile(r"[^\W\d_]{2,}")
 _SENTENCE = re.compile(r"(?<=[.!?])\s+|\n+")
 # What a field's name gives as an example names no row: "Loan name (e.g. Student loan)".
 _EXAMPLE = re.compile(r"\([^)]*\)|\be\.?g\.?(?=\W).*|\bfor example\b.*", re.IGNORECASE)
+_MAX_ROW_CHARS = 60
+
+# How a check says that what it does not touch stays as it is: in one sentence the others and that they stay, "only that
+# loan" with no word of the others, or that nothing changes.
+_THE_OTHERS = re.compile(r"\b(?:others?|another|rest|remaining|neighbou?r\w*)\b", re.IGNORECASE)
+_STAY = re.compile(
+    r"\b(?:un(?:changed|touched|affected|modified|edited)|intact|alone|same|stay\w*|remain(?:s|ed)?|keeps?|kept"
+    r"|as (?:it|they) (?:is|are|was|were)|(?:not|never|no longer|n't) (?:be |been )?(?:chang|touch|affect|alter|modif|edit|updat)\w*)\b",
+    re.IGNORECASE,
+)
+_ONLY_THAT = re.compile(r"\b(?:only|just) (?:that|this|the|one)\b|\b(?:that|this|the \w+) \w+ only\b", re.IGNORECASE)
+_NOTHING_CHANGES = re.compile(
+    r"\bnothing\b|\bno other\b|\bun(?:changed|touched)\b|\bnot (?:be )?(?:sav|chang|appl|commit)\w*|\bwithout (?:sav|chang|appl)ing\b|\bdiscard", re.IGNORECASE
+)
+# A row or a text that is worked out from other rows.
+_WORKED_OUT = re.compile(r"\b(?:totals?|sub-?totals?|sum|all|overall|average|combined|altogether|share|rank|place|position|left|of \d+)\b", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -43,7 +64,32 @@ class OtherValue:
 
     def line(self) -> str:
         """What is added to what the browser saw of the expectation."""
-        return f'; the page says "{self.shown}" in the row "{self.row}", which no step of this check touches'
+        return f'; the page says "{self.shown}" in the row "{self.name}", which no step of this check touches'
+
+    @property
+    def name(self) -> str:
+        """The row as it is said to a person: on one line, and not without end."""
+        return one_line(self.row, _MAX_ROW_CHARS)
+
+
+def rest_stays(description: str) -> bool:
+    """Whether a check that is described so says that what it does not touch stays as it is."""
+    for sentence in _SENTENCE.split(description):
+        if _THE_OTHERS.search(sentence):
+            if _STAY.search(sentence) or re.search(r"\bno other\b", sentence, re.IGNORECASE):
+                return True
+        elif _ONLY_THAT.search(sentence) or _NOTHING_CHANGES.search(sentence):
+            return True
+    return False
+
+
+def holds_still(other: OtherValue, description: str, goal: str) -> bool:
+    """Whether ``other`` has to be what the page still says after the steps of a check described as ``description``.
+
+    Not when the goal names that row, and not when the row or the text is worked out from others: "All loans", "71% of all debt".
+    """
+    named = whole_words(other.row).search(goal) is not None
+    return rest_stays(description) and not named and not _WORKED_OUT.search(other.row) and not _WORKED_OUT.search(other.shown)
 
 
 def value_nobody_changes(check: Check, expectation: Expectation, rows: Sequence[PageRow], goal: str = "") -> OtherValue | None:
@@ -67,7 +113,7 @@ def value_nobody_changes(check: Check, expectation: Expectation, rows: Sequence[
     if not shared or (len(fits) > 1 and fits[1][0] == shared):
         return None
     named = [other for other in rows if other.heading == row.heading and names_row(check, other)]
-    if row in named or not named:
+    if row in named or not named or _acts_on_more(check, rows):
         return None
     typed = {_number(found) for step in check.steps for found in _NUMBER.findall(step.value or "")}
     if _goal_gives(goal, expected, numbers):
@@ -140,6 +186,19 @@ def names_row(check: Check, row: PageRow) -> bool:
     """Whether a step of ``check`` names ``row``, in what it acts on, in what that is inside, or in what it types."""
     name = whole_words(row.name)
     return any(name.search(_EXAMPLE.sub(" ", said)) for step in check.steps for said in [*_said(step.target), step.value or ""])
+
+
+def _acts_on_more(check: Check, rows: Sequence[PageRow]) -> bool:
+    """Whether a step of ``check`` acts where ``rows`` do not say which row that is: by a selector or a test id, or on a
+    control that several rows have."""
+    for target in (step.target for step in check.steps if step.target is not None):
+        where = target.within or target
+        if where.css or where.test_id:
+            return True
+        name = " ".join((target.name or target.text or "").split()).casefold()
+        if target.within is None and name and sum(any(f'"{name}"' in " ".join(c.split()).casefold() for c in row.controls) for row in rows) > 1:
+            return True
+    return False
 
 
 def _said(target: Locator | None) -> list[str]:

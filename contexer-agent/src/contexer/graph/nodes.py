@@ -191,7 +191,7 @@ from contexer.graph.replays import (
 from contexer.graph.routing import settle
 from contexer.graph.state import CARRIED_SCORE, UNSCORED, LoopState
 from contexer.graph.turn_events import TurnEvents
-from contexer.graph.untouched_rows import ask_what_the_page_said
+from contexer.graph.untouched_rows import doubt_what_it_always_said, read_before_the_change
 from contexer.intent.store import IntentError, IntentSpec
 from contexer.llm.chat import model_failed
 from contexer.verification.checks import Check, CheckResult
@@ -524,6 +524,9 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                     f"{', '.join(labels)} {'is' if len(labels) == 1 else 'are'} not judged since run {run}: {'it' if len(labels) == 1 else 'they'} passed "
                     "before that run and failed after it, and nobody could tell whether its change is why. Look at what that run changed.",
                 )
+        if not updates.get("terminal"):
+            # What the page says of rows a check does not touch, while no turn has changed it or its data (#404).
+            updates.update(await read_before_the_change(ctx, state, lambda: _start_app(ctx, [])))
         if not updates.get("terminal") and state.get("baseline_commands") is None:
             # The project's own commands, on the same files: what fails here is not the change's to fix (#281).
             updates.update(baseline_commands=_commands_before(ctx, state), elapsed=ctx.elapsed())
@@ -984,7 +987,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         # anything is held against the attempt, once for a check in a run (#370).
         asked = await ask_the_found_code(ctx, state, result, lambda: _start_app(ctx, [])) if result.contracts else {}
         # And whether a value the goal's own checks expect in a row they do not touch was ever on the page (#404).
-        asked |= await ask_what_the_page_said(ctx, state, result, lambda: _start_app(ctx, [])) if result.contracts else {}
+        doubt_what_it_always_said(ctx, state, result)
         attempt.outcome = result.decision.outcome
         attempt.verified, attempt.refuted, attempt.unverified = (
             result.decision.verified,

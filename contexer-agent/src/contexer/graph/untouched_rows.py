@@ -5,97 +5,112 @@ check failed, so it was repaired for it, and the repair broke something else.
 
 A replay keeps what the page says in the place of such a value (``contract/untouched.py``, ``CheckResult.page_says``).
 That alone is no reason to doubt the check: the change may have broken that row, and that is repaired. So it is compared
-with what the page said before the change:
+with what the page said before the first turn:
 
 * the page the checks were drafted from, when they were drafted in this run (``drafted_seen``);
-* else the code as it was found, asked once for a check in a run (``found_code.py``). Its first step may well fail there,
-  because the feature is missing. What the page says in that row is read all the same.
+* else the pages those checks open, read once before the first turn (``page_before``). They are only read: no step of a
+  check is taken on them.
 
-Only when that is the same text, for everything that failed in the check, is it doubted (``crew/checkfacts.py:
-never_said``): no coding turn is spent on it, and a person corrects the check or says that the app has to change that row.
-Nothing is passed, failed or dropped here. When there is no answer the check is repaired as before.
+The code as it was found is not asked for it afterwards, as it is for an earlier check (``found_code.py``): a change that
+spoiled the row in a database spoiled it for that code too, and the page would "always have said so".
+
+The check is doubted (``crew/checkfacts.py: never_said``) when all that failed in it is such a value, the page says there
+what it said before, and the check itself says that the other rows stay as they are (``untouched.py: holds_still``). Then no
+coding turn is spent on it, and a person corrects the check or says that the app has to change that row. Nothing is passed,
+failed or dropped here. Where nothing was read, or the page did have the expected value, it is repaired as before.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
 from typing import Any
+from urllib.parse import urljoin
 
-from contexer.contract.untouched import goal_gives, values_in
+from contexer.addresses import credential_values
+from contexer.contract.untouched import expected_value, goal_gives, holds_still, rest_stays, values_in
 from contexer.gate.models import RunResult
+from contexer.gate.session import DEV_SERVER_LOAD_TIMEOUT, VerificationSession
 from contexer.graph.context import RunContext
 from contexer.graph.facts import _contract
-from contexer.graph.found_code import on_the_found_code, why_not
 from contexer.graph.replays import _verdicts
 from contexer.graph.state import LoopState
-from contexer.pagefacts import rows_in
-from contexer.verification.checks import CheckResult
+from contexer.pagefacts import fact_lines, rows_in
+from contexer.verification.checks import Check, mask_here, masking
 from contexer.verification.models import AcceptanceCriterion
 
+# How many pages are read before the first turn, and how much of their rows is kept.
+_MAX_PAGES = 3
+_MAX_CHARS = 40_000
 
-async def ask_what_the_page_said(ctx: RunContext, state: LoopState, result: RunResult, start: Callable[[], str | None]) -> dict[str, Any]:
-    """In the ``score`` node, before the failures of ``result`` are read. What the state gets; empty: there was nothing to ask.
 
-    ``start`` starts the app and answers why it did not: a run that was resumed in this node has none yet.
+async def read_before_the_change(ctx: RunContext, state: LoopState, start: Callable[[], str | None]) -> dict[str, Any]:
+    """In the ``baseline`` node: the rows of the pages the checks of an approved contract open. ``start`` starts the app.
+
+    Only for a check that says the other rows stay and expects a value of one. Nothing is read once a turn has run.
     """
-    failing = _to_ask(ctx, result)
-    if not failing:
+    turned = any(n != "0" for n in state.get("snapshots") or {})
+    if turned or state.get("page_before") is not None or rows_in(state.get("drafted_seen") or ""):
         return {}
-    said = dict(state.get("said_before") or {})
-    contract, drafted = _contract(ctx), rows_in(state.get("drafted_seen") or "")
-    for label, (criterion, seen) in failing.items():
-        if label not in said and criterion.check is not None:
-            read = {at: other.shown for at, other in values_in(criterion.check, drafted, contract.goal).items()}
-            if _failed(seen) <= read.keys():
-                said[label] = read
-    left = {label: seen for label, (_criterion, seen) in failing.items() if label not in said}
-    if left:
-        said |= await _as_it_was_found(ctx, state, left, start)
-    for label, (_criterion, seen) in failing.items():
-        before = said.get(label) or {}
-        if all(before.get(at) == seen.page_says[at] for at in _failed(seen)):
-            seen.page_said_as_found = True
-            ctx.event("strategy", f"{label} expects a value in a row that no step of it touches, and the page said another one there before this change too.")
-    ctx.save_result(state["n"], result)
-    return {"said_before": said}
+    contract = _contract(ctx)
+    checks = [c.check for c in contract.criteria if c.check is not None and rest_stays(c.description) and _of_a_value(c.check)]
+    if not checks or start() is not None or ctx.app is None:
+        return {}
+    session = VerificationSession(ctx.project, ctx.run, config=ctx.config())
+    kept: list[str] = []
+    try:
+        signed_in = await session.signed_in_state(ctx.app)
+        extra: dict[str, Any] = {"storage_state": signed_in} if signed_in is not None else {}
+        if ctx.app.kind == "dev":
+            extra["timeout"] = DEV_SERVER_LOAD_TIMEOUT
+        for path in list(dict.fromkeys(_opens(check) for check in checks))[:_MAX_PAGES]:
+            with masking(session.verifier.runner.secrets), masking(credential_values(ctx.app.url)):
+                page = (await session.observer.observe(urljoin(ctx.app.url, path), screenshot=False, patient=True, **extra)).masked(mask_here())
+            if page.success:
+                kept += fact_lines(page.rows, [], contract.goal, _MAX_CHARS)
+    except Exception as exc:  # noqa: BLE001 - what cannot be read is not known, and the check is repaired as before
+        ctx.event("strategy", f"What the page says before this change could not be read ({type(exc).__name__}).")
+    return {"page_before": "\n".join(kept)}
 
 
-def _to_ask(ctx: RunContext, result: RunResult) -> dict[str, tuple[AcceptanceCriterion, CheckResult]]:
-    """The goal's own checks of which nothing failed but such values, and none that the goal gives."""
-    contract, rows = _contract(ctx), _verdicts(result)
-    found: dict[str, tuple[AcceptanceCriterion, CheckResult]] = {}
-    for criterion in contract.criteria:
+def _of_a_value(check: Check) -> bool:
+    """Whether ``check`` expects a value this can be asked of, on the data and as the user every check starts with."""
+    return not check.data and not check.login and any(expected_value(expectation) for expectation in check.expect)
+
+
+def _opens(check: Check) -> str:
+    """The page ``check`` is on when it does something: the last address it opens before that. '' is where the app starts."""
+    path = ""
+    for step in check.steps:
+        if step.action == "goto":
+            path = step.value or ""
+        elif step.action != "wait":
+            break
+    return path
+
+
+def doubt_what_it_always_said(ctx: RunContext, state: LoopState, result: RunResult) -> None:
+    """In the ``score`` node, before the failures of ``result`` are read: marks the check results the page has always
+    said that way."""
+    before = rows_in(state.get("drafted_seen") or "") or rows_in(state.get("page_before") or "")
+    contract, found, marked = _contract(ctx), _verdicts(result), False
+    for criterion in contract.criteria if before else ():
         label = f"{contract.id}/{criterion.id}"
-        seen = rows[label].check_result if label in rows and rows[label].verdict != "verified" else None
-        if criterion.check is None or seen is None or seen.limited or seen.failed_step or not seen.page_says:
+        if label not in found or found[label].verdict == "verified" or criterion.check is None:
             continue
-        given = {e.describe() for e in criterion.check.expect if (at := e.describe()) in seen.page_says and goal_gives(contract.goal, e, seen.page_says[at])}
-        if _failed(seen) and _failed(seen) <= seen.page_says.keys() - given:
-            found[label] = (criterion, seen)
-    return found
+        seen = found[label].check_result
+        if seen is None or seen.limited or seen.failed_step or not seen.page_says:
+            continue
+        failed = {outcome.description for outcome in seen.outcomes if not outcome.passed}
+        said = values_in(criterion.check, before, contract.goal)
+        if failed and all(at in said and said[at].shown == seen.page_says.get(at) for at in failed) and _all_stay(criterion, failed, said, contract.goal):
+            seen.page_said_as_found = marked = True
+            ctx.event("strategy", f"{label} expects a value in a row that no step of it touches, and the page said another one there before this change too.")
+    if marked:
+        ctx.save_result(state["n"], result)
 
 
-def _failed(seen: CheckResult) -> set[str]:
-    return {outcome.description for outcome in seen.outcomes if not outcome.passed}
-
-
-async def _as_it_was_found(
-    ctx: RunContext, state: LoopState, failing: dict[str, CheckResult], start: Callable[[], str | None]
-) -> dict[str, dict[str, str]]:
-    """What the page of the code as it was found says there, for each of ``failing``. An empty one had no answer."""
-    n, problem = state["n"], why_not(ctx, state)
-    if not problem:
-        found = state["snapshots"]["0"]
-        changed = ctx.shadow.changed_paths(found, ctx.shadow.snapshot())
-        if not changed:  # the attempt is that code
-            return {label: dict(seen.page_says) for label, seen in failing.items()}
-        if ctx.app is None and (why := start()) is not None:
-            problem = f"the app did not start: {why.splitlines()[0]}"
-        else:
-            count = f"{len(failing)} check{'' if len(failing) == 1 else 's'} of the goal"
-            why = f"expect{'s' if len(failing) == 1 else ''} a value in a row that no step touches"
-            rows, problem, _went_back = await on_the_found_code(ctx, n, set(failing), found, state["snapshots"].get(str(n)), changed, count, why)
-            if not problem:
-                return {label: dict(r.check_result.page_says) if (r := rows.get(label)) and r.check_result else {} for label in failing}
-    ctx.event("strategy", f"What the page said before this change could not be read ({problem}), so {', '.join(sorted(failing))} is repaired as any other.")
-    return {label: {} for label in failing}
+def _all_stay(criterion: AcceptanceCriterion, failed: set[str], said: dict[str, Any], goal: str) -> bool:
+    """Whether the check says that each of those rows stays as it is, and the goal gives none of the values."""
+    assert criterion.check is not None
+    given = {e.describe() for e in criterion.check.expect if e.describe() in failed and goal_gives(goal, e, said[e.describe()].shown)}
+    return not given and all(holds_still(said[at], criterion.description, goal) for at in failed)

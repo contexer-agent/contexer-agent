@@ -24,7 +24,8 @@ The model is asked; it is not trusted. What it returns is kept only as far as co
   order expectation, the same control pressed in one item, and another item left alone.
 
 - A value of a row no step touches that is not what the page says (#404) may be corrected to the text the page has
-  there, and to nothing else. Taken out, it would leave nothing that watches that row.
+  there, and to nothing else. Taken out, it would leave nothing that watches that row. That is asked only of a check that
+  says the other rows stay as they are: a share or a total has to change, and the page's value would then be the wrong one.
 
 A check whose own data holds the word it looks for (#321) is not sent back. It can only be mended with other steps,
 and code cannot tell another name from a weaker check (a quantity that is 0, a valid address, a name the page has).
@@ -52,8 +53,9 @@ from contexer.contract.lint import (
     values_nobody_changes,
 )
 from contexer.contract.owndata import ORDER_ASK, keeps_the_order, order_flags
+from contexer.contract.untouched import OtherValue, holds_still
 from contexer.contract.unused import find_unused, unused_lines
-from contexer.verification.checks import Check, Locator
+from contexer.verification.checks import Check, Expectation, Locator
 
 # A drafted check as both drafters hold it: its id, what it is said to prove, and the check.
 Drafted = tuple[str, str, Check]
@@ -105,7 +107,7 @@ def notes(goal: str, drafts: Sequence[Drafted], seen: str | None = None) -> list
             held = HELD_BEFORE in flag or HELD_ELSEWHERE in flag
             text = (expectation.target.text if expectation.target is not None else "") or "Saved"
             found.append(Note(check_id, flag, SAY_WHERE.format(form=scoped_count(text)) if held else SAY_WHAT_THE_APP_DID))
-        for _expectation, other, flag in values_nobody_changes(check, seen, goal):
+        for _expectation, other, flag in _to_correct(check, description, seen, goal):
             found.append(Note(check_id, flag, SAY_WHAT_THE_PAGE_SAYS.format(shown=json.dumps(other.shown, ensure_ascii=False)), value=True))
         found += [Note(check_id, flag, HIDDEN_ASK, rewrite=True) for flag in hidden_item_flags(check, goal)]
         found += [Note(check_id, flag, ORDER_ASK, rewrite=True) for _e, flag in order_flags(check, goal)]
@@ -144,9 +146,14 @@ def _gaps(goal: str, drafts: Sequence[Drafted], seen: str | None) -> Counter[str
     return open_gaps(goal, [(check_id, check) for check_id, _d, check in drafts], seen) + Counter(f"{_UNUSED}{u.form}: {u.field}" for u in unused)
 
 
-def _with_the_pages_values(check: Check, seen: str | None, goal: str) -> Check:
-    """``check`` with each value no step changes as the page says it: what a model may make of them, and nothing else (#404)."""
-    corrected = {id(expectation): other.shown for expectation, other, _flag in values_nobody_changes(check, seen, goal)}
+def _to_correct(check: Check, description: str, seen: str | None, goal: str) -> list[tuple[Expectation, OtherValue, str]]:
+    """The values of ``check`` that have to be the page's: no step changes them, and the check says that such rows stay."""
+    return [found for found in values_nobody_changes(check, seen, goal) if holds_still(found[1], description, goal)]
+
+
+def _with_the_pages_values(check: Check, description: str, seen: str | None, goal: str) -> Check:
+    """``check`` with each such value as the page says it: what a model may make of them, and nothing else (#404)."""
+    corrected = {id(expectation): other.shown for expectation, other, _flag in _to_correct(check, description, seen, goal)}
     expect = [
         e.model_copy(update={"target": e.target.model_copy(update={"text": corrected[id(e)]})}) if id(e) in corrected and e.target is not None else e
         for e in check.expect
@@ -169,7 +176,7 @@ def settle(goal: str, drafts: Sequence[Drafted], answered: Sequence[Drafted], se
         _name, description, old = kept[position]
         could_not_fail = [e for e, _flag in cannot_fail(old, description, seen=seen, goal=goal, others=others)]
         same_shape = (old.steps, old.login, old.data) == (check.steps, check.login, check.data)
-        as_the_page_says = _with_the_pages_values(old, seen, goal).expect
+        as_the_page_says = _with_the_pages_values(old, description, seen, goal).expect
         nothing_lost = all(
             e in check.expect or right in check.expect
             for e, right in zip(old.expect, as_the_page_says, strict=True)

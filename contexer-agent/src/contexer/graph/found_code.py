@@ -76,7 +76,7 @@ async def ask_the_found_code(ctx: RunContext, state: LoopState, result: RunResul
     failing = _to_ask(ctx, state, result, asked)
     if not failing:
         return {}
-    n, problem = state["n"], why_not(ctx, state)
+    n, problem = state["n"], _why_not(ctx, state)
     rows: dict[str, CriterionResult] = {}
     went_back: list[str] = []
     if not problem:
@@ -88,9 +88,7 @@ async def ask_the_found_code(ctx: RunContext, state: LoopState, result: RunResul
         elif ctx.app is None and (why := start()) is not None:
             problem = f"the app did not start: {why.splitlines()[0]}"
         else:
-            count = f"{len(failing)} earlier check{'' if len(failing) == 1 else 's'}"
-            why = f"that passed before this change {_verb(failing, 'fails', 'fail')}"
-            rows, problem, went_back = await on_the_found_code(ctx, n, set(failing), found, state["snapshots"].get(str(n)), changed, count, why)
+            rows, problem, went_back = await _on_the_found_code(ctx, n, set(failing), found, state["snapshots"].get(str(n)), changed)
 
     came = {label: _answer(was, rows.get(label)) for label, was in failing.items()}
     new = {label: _kept(n, how, failing[label], rows.get(label)) for label, how in came.items()}
@@ -126,7 +124,7 @@ def _to_ask(ctx: RunContext, state: LoopState, result: RunResult, asked: Collect
     }
 
 
-def why_not(ctx: RunContext, state: LoopState) -> str:
+def _why_not(ctx: RunContext, state: LoopState) -> str:
     """Why the code as it was found cannot be asked, or ''.
 
     What no snapshot holds is not put back with it: with an ``.env`` or a package a turn changed it would not be that
@@ -140,12 +138,11 @@ def why_not(ctx: RunContext, state: LoopState) -> str:
     return f"{named(lost)} changed during a coding turn, and no snapshot holds what it was" if lost else ""
 
 
-async def on_the_found_code(
-    ctx: RunContext, n: int, labels: set[str], found: str, turned: str | None, changed: list[str], count: str, why: str
+async def _on_the_found_code(
+    ctx: RunContext, n: int, labels: set[str], found: str, turned: str | None, changed: list[str]
 ) -> tuple[dict[str, CriterionResult], str, list[str]]:
     """Replay ``labels`` on the files of ``found`` and put those there are now back. The verdicts, why there are none, and
-    the files that were written since the turn (its snapshot is ``turned``) and went back with the code. ``count`` and
-    ``why`` are what the run's log says of them.
+    the files that were written since the turn (its snapshot is ``turned``) and went back with the code.
 
     The app is stopped for each change of the files and not started again after the last: whatever needs it next starts it
     on the files there are then (``RunningApp.files_changed``). Packages are different: nothing would install those of the
@@ -159,9 +156,10 @@ async def on_the_found_code(
     installed = app.install_problem
     rows: dict[str, CriterionResult] = {}
     problem = ""
+    count = f"{len(labels)} earlier check{'' if len(labels) == 1 else 's'}"
     ctx.event(
         "strategy",
-        f"{count} {why}: replayed once on the code as it was found, then the files of attempt {n} "
+        f"{count} that passed before this change {_verb(labels, 'fails', 'fail')}: replayed once on the code as it was found, then the files of attempt {n} "
         f"are put back. If this run is killed meanwhile, `contexer restore {ctx.run.run_id} --attempt {n}` puts them back.",
     )
     ctx.event("phase-quiet", f"Replaying {count} on the code as it was found", actor="chromium")

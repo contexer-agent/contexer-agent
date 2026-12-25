@@ -16,7 +16,7 @@ import pytest
 from contexer.browser.launch import chromium
 from contexer.contract.lint import check_flags
 from contexer.contract.sendback import ask_text, notes, settle
-from contexer.contract.untouched import value_nobody_changes
+from contexer.contract.untouched import rest_stays, value_nobody_changes
 from contexer.gate.grounding import page_for_goal
 from contexer.observer.playwright import PlaywrightObserver
 from contexer.pagefacts import PageRow, fact_lines, fields_in, rows_in
@@ -103,6 +103,22 @@ def test_one_number_written_two_ways_is_one_number() -> None:
     assert _said("Balance $20,000 | Rate 6", steps=[*EDIT]) == ""  # a part of what the page says
 
 
+@pytest.mark.parametrize(
+    "target",
+    [
+        {"css": "#student-loan .edit"},
+        {"test_id": "edit-loan-2"},
+        {"role": "button", "name": "Edit", "within": {"css": ".row:nth-child(2)"}},
+        {"role": "button", "name": "Pay off"},  # every row has one, and the check does not say which
+    ],
+)
+def test_nothing_is_said_when_a_step_acts_on_what_these_rows_do_not_explain(target: dict[str, Any]) -> None:
+    rows = [row.model_copy(update={"controls": [*row.controls, 'button "Pay off"']}) for row in ROWS]
+    assert _said(WRONG, steps=[*EDIT, {"action": "click", "target": target}], rows=rows) == ""
+    inside = {"action": "click", "target": {"role": "button", "name": "Pay off", "within": {"text": "Car loan"}}}
+    assert _said(WRONG, steps=[*EDIT, inside], rows=rows) == STUDENT[1]
+
+
 def test_two_rows_that_fit_as_well_are_not_told_apart() -> None:
     twin = PageRow(heading="Saved loans", name="Boat loan", texts=["Boat loan", "Balance $20,000 | Rate 7%"])
     assert _said(WRONG, rows=[*ROWS, twin]) == ""
@@ -183,6 +199,60 @@ def test_it_goes_back_to_the_model_once_and_only_the_pages_text_is_taken() -> No
     assert answer(shows("q1 atlas"), shows("Student loan"), shows("Balance $20,000 | Rate 7%")) == first
     assert answer(shows("Student loan"), shows(STUDENT[1])) == first  # what could fail was taken out
     assert answer(shows("q1 atlas"), shows("Student loan"), shows(STUDENT[1]), steps=EDIT[:1]) == first
+
+
+@pytest.mark.parametrize(
+    ("description", "stays"),
+    [
+        ("Saving valid edits updates only the selected saved loan and leaves the other saved loans unchanged.", True),
+        ("Saving an edited loan updates only that loan and keeps the new values after reloading.", True),
+        ("Only the edited loan changes", True),
+        ("Save updates that loan only", True),
+        ("The other loan stays as it is", True),
+        ("Starting a task changes nothing else", True),
+        ("No other task is changed", True),
+        ("Cancel closes the form and changes nothing", True),
+        ("A loan amount of 0 is not saved and shows the message", True),
+        ("Every share is worked out again", False),
+        ('"Refinance" sets the interest of all other loans to 5%', False),
+        ("What was left moves to the next loan", False),
+        ("Only the share of the other loans is worked out again", False),
+        ("Save updates the loan", False),
+        ("", False),
+    ],
+)
+def test_whether_a_check_says_that_the_other_rows_stay(description: str, stays: bool) -> None:
+    assert rest_stays(description) is stays
+
+
+@pytest.mark.parametrize(
+    ("goal", "description", "wrong", "row"),
+    [
+        ('"Refinance" on a loan sets the interest of all other loans to 3%.', "All other loans get the new interest", "Balance $20,000 | Rate 3%", STUDENT),
+        ("Paying off a loan moves what was left to the loan under it.", "What was left moves on", "Balance $28,000 | Rate 6%", STUDENT),
+        (GOAL, "Save updates only that loan, and the total", "Balance $28,123 | 2 loans", ("All loans", "Balance $28,000 | 2 loans")),
+        (f"{GOAL} Student loan gets the best rate.", "Only the edited loan changes", WRONG, STUDENT),
+        (GOAL, "Only the edited loan changes", "Balance $20,000 | 68% of all debt", ("Student loan", "Balance $20,000 | 71% of all debt")),
+    ],
+)
+def test_a_value_the_goal_may_change_is_flagged_and_never_replaced(goal: str, description: str, wrong: str, row: tuple[str, ...]) -> None:
+    rows = [ROWS[0], PageRow(heading="Saved loans", name=row[0], texts=list(row))]
+    seen = "- main\n" + "\n".join(fact_lines(rows, [], goal))
+    draft = ("one", description, _check(shows("q1 atlas"), shows(wrong)))
+    assert any("no step of this check changes it" in flag for flag in check_flags(draft[2], description, seen=seen, goal=goal))
+    assert not [note for note in notes(goal, [draft], seen) if note.value]
+    answered = ("one", description, _check(shows("q1 atlas"), shows(row[1])))
+    assert settle(goal, [draft], [answered], seen) == [draft]
+
+
+def test_a_long_name_of_a_row_is_cut_where_it_is_said() -> None:
+    rows = [ROWS[0], PageRow(heading="Saved loans", name="Student loan " * 40, texts=["Student loan", STUDENT[1]])]
+    check = _check(shows(WRONG))
+    found = value_nobody_changes(check, check.expect[0], rows, GOAL)
+    assert found is not None and len(found.line()) < 200
+    seen = "- main\n" + "\n".join(fact_lines(rows, [], GOAL))
+    [flag] = [flag for flag in check_flags(check, seen=seen, goal=GOAL) if "no step of this check changes it" in flag]
+    assert len(flag) < 320
 
 
 # -- the replay: what the page says instead is kept with the result ------------------------------------
