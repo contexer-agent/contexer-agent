@@ -193,10 +193,19 @@ def test_a_check_that_passes_whatever_the_field_does_is_not_taken() -> None:
     for typed, said in (("5", "Rate 4.5%"), ("8", "Balance $8,000"), ("6", "Rate 6.1%"), ("9", "due on 9"), ("1", "q1 atlas")):
         bad = check("day", "The due day", [OPEN, fill("Loan name", "q1 atlas"), fill("Due day", typed), SAVE], [shows(said)])
         assert {name for name, _d, _c in settle(GOAL, _drafts(EDITS), _drafts(bad), seen)} == {"edit"}, said
-    date = check("date", "The date", [OPEN, fill("Payment date", "2026-01-20"), SAVE], [shows("first paid 2026-01-15")])
-    assert {name for name, _d, _c in settle(GOAL, _drafts(EDITS), _drafts(date), seen)} == {"edit"}
-    good = check("day", "The due day", [OPEN, fill("Due day", "17"), SAVE], [shows("due on 17")])
-    assert {name for name, _d, _c in settle(GOAL, _drafts(EDITS), _drafts(good), seen)} == {"edit", "day"}
+    main = {"kind": "text", "target": {"role": "main"}}
+    for typed, seen_again in (
+        ("2026-01-20", shows("first paid 2026-01-15")),
+        ("2026-01-15", {**main, "contains": "first paid 2026-01-15"}),  # in whatever way it is read
+        ("2026-01-20", {**main, "contains": "first paid 2026-01-16"}),  # the day is another one
+    ):
+        date = check("date", "The date", [OPEN, fill("Payment date", typed), SAVE], [seen_again])
+        assert {name for name, _d, _c in settle(GOAL, _drafts(EDITS), _drafts(date), seen)} == {"edit"}, seen_again
+    # "due on 1" is only a part of what the page has, "due on 17".
+    later = seen.replace("due on 9", "due on 17")
+    for typed, said in (("17", "due on 17"), ("1", "due on 1")):
+        good = check("day", "The due day", [OPEN, fill("Due day", typed), SAVE], [shows(said)])
+        assert {name for name, _d, _c in settle(GOAL, _drafts(EDITS), _drafts(good), seen if typed == "17" else later)} == {"edit", "day"}
 
 
 # -- what a person reads -----------------------------------------------------------------------------

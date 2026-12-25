@@ -47,6 +47,7 @@ from contexer.contract.gaps import coverage_gaps, open_gaps
 from contexer.contract.lint import (
     HELD_BEFORE,
     HELD_ELSEWHERE,
+    READS_BACK_ONE,
     STEP_MAY_NOT_BE_THERE,
     cannot_fail,
     check_flags,
@@ -105,14 +106,11 @@ def _others(drafts: Sequence[Drafted]) -> list[Locator]:
 def notes(goal: str, drafts: Sequence[Drafted], seen: str | None = None) -> list[Note]:
     """What goes back to the model for ``drafts``: each expectation that cannot fail, each step no correct app passes, then each gap. Empty: no round."""
     others = _others(drafts)
-    rows = {" ".join(row.name.split()).casefold() for row in rows_in(seen or "")}
     found: list[Note] = []
     for check_id, description, check in drafts:
-        for expectation, flag in cannot_fail(check, description, seen=seen, goal=goal, others=others):
+        for expectation, flag in _says_nothing(check, description, seen, goal, others):
             held = HELD_BEFORE in flag or HELD_ELSEWHERE in flag
             text = (expectation.target.text if expectation.target is not None else "") or "Saved"
-            if held and " ".join(text.split()).casefold() in rows:
-                continue  # the name of a row is no mark on it: it says that the row is there, wherever that is read
             found.append(Note(check_id, flag, SAY_WHERE.format(form=scoped_count(text)) if held else SAY_WHAT_THE_APP_DID))
         for _expectation, _other, flag in _to_correct(check, description, seen, goal):
             found.append(Note(check_id, flag, SAY_WHAT_THE_PAGE_SAYS, against_the_page=True))
@@ -122,6 +120,16 @@ def notes(goal: str, drafts: Sequence[Drafted], seen: str | None = None) -> list
     found += [Note("", unused_lines([field])[0], USE_THE_FIELD, of_the_page=True) for field in unused]
     gaps = coverage_gaps(goal, [(check_id, check) for check_id, _d, check in drafts], seen)
     return found + [Note(gap.check_id, gap.flag, gap.ask, rewrite=bool(gap.check_id)) for gap in gaps]
+
+
+def _says_nothing(check: Check, description: str, seen: str | None, goal: str, others: Sequence[Locator]) -> list[tuple[Expectation, str]]:
+    """The expectations of ``check`` that hold whatever its steps do, each with its flag: what may be said otherwise or left out.
+
+    Not the name of a row, though a button of the page may hold it: that is no mark on the row, it says that the row is there.
+    """
+    rows = {" ".join(row.name.split()).casefold() for row in rows_in(seen or "")}
+    found = cannot_fail(check, description, seen=seen, goal=goal, others=others)
+    return [(e, flag) for e, flag in found if READS_BACK_ONE in flag or e.target is None or " ".join((e.target.text or "").split()).casefold() not in rows]
 
 
 def _cannot_pass(goal: str, drafts: Sequence[Drafted]) -> int:
@@ -194,7 +202,7 @@ def settle(goal: str, drafts: Sequence[Drafted], answered: Sequence[Drafted], se
             continue
         position = next(n for n, (name, _d, _c) in enumerate(kept) if name == check_id)
         _name, description, old = kept[position]
-        could_not_fail = [e for e, _flag in cannot_fail(old, description, seen=seen, goal=goal, others=others)]
+        could_not_fail = [e for e, _flag in _says_nothing(old, description, seen, goal, others)]
         same_shape = (old.steps, old.login, old.data) == (check.steps, check.login, check.data)
         as_the_page_says = _with_the_pages_values(old, description, seen, goal).expect
         nothing_lost = all(

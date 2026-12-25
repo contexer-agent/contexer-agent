@@ -90,13 +90,19 @@ def tries(check: Check, field: UnusedField, seen: str | None = None) -> bool:
     Not a text that the page read for the draft (``seen``) has already: it is there whatever the app does with the field.
     """
     given = [step.value for step in check.steps if step.value and field.field in _meant_by(step, field._names())]
-    page = _folded(" ".join([seen or "", *(text for row in rows_in(seen or "") for text in row.texts)]))
-    return any(_shows(expectation, value) and not _said_in(expectation, page) for value in given for expectation in check.expect)
+    page = _folded(" ".join([seen or "", *(text for row in rows_in(seen or "") for text in row.texts)])).replace(",", "")
+    return any(_shows(expectation, value) and not _whole(_text_of(expectation), page) for value in given for expectation in check.expect)
 
 
-def _said_in(expectation: Expectation, page: str) -> bool:
+def _text_of(expectation: Expectation) -> str:
+    """What has to be read for ``expectation`` to hold, as the page's text is compared with it."""
     text = expectation.target.text if expectation.kind == "visible" and expectation.target is not None else None
-    return bool(text) and _folded(text or "") in page
+    return _folded(" ".join(one for one in (text, expectation.equals, expectation.contains) if one)).replace(",", "")
+
+
+def _whole(said: str, text: str) -> bool:
+    """Whether ``text`` has ``said``, and all of a number: "5" is no part of "4.5%", nor "8" of "8000"."""
+    return re.search(rf"(?<![\w.]){re.escape(said)}(?!\w|\.\d)", text) is not None
 
 
 def is_the_field(step: Step, field: UnusedField) -> bool:
@@ -195,15 +201,18 @@ def _shows(expectation: Expectation, value: str) -> bool:
     """Whether ``expectation`` can hold only with ``value`` on the page: the value in it, however a date or a number is written."""
     if expectation.kind not in ("visible", "text", "value"):
         return False
-    text = expectation.target.text if expectation.kind == "visible" and expectation.target is not None else None
-    said = _folded(" ".join(one for one in (text, expectation.equals, expectation.contains) if one)).replace(",", "")
+    said = _text_of(expectation)
     if not said:
         return False
-    # All of a number: "5" is no part of "4.5%", nor "8" of "8000".
-    if re.search(rf"(?<![\w.]){re.escape(_folded(value).replace(',', ''))}(?!\w|\.\d)", said):
+    if _whole(_folded(value).replace(",", ""), said):
         return True
-    typed, shown = ({int(n) for n in _NUMBER.findall(one)} for one in (value, said))
-    return bool(_ISO_DATE.search(value)) and len(typed & shown) >= 2
+    typed = _ISO_DATE.search(value)
+    if typed is None:
+        return False
+    # A date in other words has its day, and the month or the year as a number too.
+    year, month, day = (int(n) for n in typed[0].split("-"))
+    shown = {int(n) for n in _NUMBER.findall(said)}
+    return day in shown and bool(shown & ({year, month} - {day}))
 
 
 def _folded(text: str) -> str:

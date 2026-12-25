@@ -16,7 +16,7 @@ import pytest
 from contexer.browser.launch import chromium
 from contexer.contract.lint import check_flags
 from contexer.contract.sendback import ask_text, notes, settle
-from contexer.contract.untouched import rest_stays, value_nobody_changes
+from contexer.contract.untouched import value_nobody_changes
 from contexer.gate.grounding import page_for_goal
 from contexer.observer.playwright import PlaywrightObserver
 from contexer.pagefacts import HEADING, PageRow, fact_lines, fields_in, rows_in
@@ -204,49 +204,12 @@ def test_it_goes_back_to_the_model_once_and_only_the_pages_text_is_taken() -> No
 
 
 @pytest.mark.parametrize(
-    ("description", "stays"),
-    [
-        ("Saving valid edits updates only the selected saved loan and leaves the other saved loans unchanged.", True),
-        ("Saving an edited loan updates only that loan and keeps the new values after reloading.", True),
-        ("Only the edited loan changes", True),
-        ("Save updates that loan only", True),
-        ("The other loan stays as it is", True),
-        ("Starting a task changes nothing else", True),
-        ("No other task is changed", True),
-        ("Cancel closes the form and changes nothing", True),
-        ("A loan amount of 0 is not saved and shows the message", True),
-        ("Every share is worked out again", False),
-        ('"Refinance" sets the interest of all other loans to 5%', False),
-        ("What was left moves to the next loan", False),
-        ("Only the share of the other loans is worked out again", False),
-        ("Save updates the loan", False),
-        ("", False),
-        # "Nothing", "only the" and "no other" of something else; and a value that goes on to another row.
-        ("Nothing is owed on the car loan once it is paid off, and its payment goes to the student loan", False),
-        ("Paying off the car loan raises only the payment of the student loan", False),
-        ("Paying off a loan changes no other rate and moves its payment to the next loan", False),
-        ("Without saving anything else, the payment moves on to the next loan", False),
-        ("Only the next loan changes", False),
-        ("The balance is unchanged and the payment is added to the loan below", False),
-        ("Another loan gets the payment and keeps it after a reload", False),
-        ("The new rate is kept after a reload, and the other loans get it too", False),
-        ("Refinancing one gives the other loans the same rate", False),
-        ("The other loans stay the same", True),
-        ("Nothing else on the page changes", True),
-        ("The other loans are not changed", True),
-        ("Editing one loan does not affect the others", True),
-        ("A negative amount cannot be saved", True),
-    ],
-)
-def test_whether_a_check_says_that_the_other_rows_stay(description: str, stays: bool) -> None:
-    assert rest_stays(description) is stays
-
-
-@pytest.mark.parametrize(
     ("goal", "description", "wrong", "row"),
     [
         ('"Refinance" on a loan sets the interest of all other loans to 3%.', "All other loans get the new interest", "Balance $20,000 | Rate 3%", STUDENT),
         ("Paying off a loan moves what was left to the loan under it.", "What was left moves on", "Balance $28,000 | Rate 6%", STUDENT),
+        ('"Refinance" on a loan sets the interest of all loans.', "The other loans are not changed but for their interest", "Balance $20,000 | Rate 3%", STUDENT),
+        ('"Refinance" on a loan sets the interest of all loans.', "The other loans keep their balance and get the new interest", "Balance $20,000 | Rate 3%", STUDENT),
         (GOAL, "Save updates only that loan, and the total", "Balance $28,123 | 2 loans", ("All loans", "Balance $28,000 | 2 loans")),
         (f"{GOAL} Student loan gets the best rate.", "Only the edited loan changes", WRONG, STUDENT),
         (GOAL, "Only the edited loan changes", "Balance $20,000 | 68% of all debt", ("Student loan", "Balance $20,000 | 71% of all debt")),
@@ -318,6 +281,18 @@ async def test_a_secret_in_the_name_of_a_row_is_masked_before_the_name_is_cut(tm
     [result] = await runner.run(address, [("crit-3", _check(shows("q1 atlas"), shows(WRONG)))])
     said = json.dumps(result.model_dump(), ensure_ascii=False)
     assert result.page_says and "Student loan of the bank" in said and "harbour" not in said
+
+
+@pytest.mark.anyio
+async def test_a_number_that_begins_a_secret_is_no_value_of_the_page(tmp_path: Path) -> None:
+    """The rule reads as far as the number goes, and "4711" is the first part of "4711-0815-2342-9999"."""
+    secret = "4711-0815-2342-9999"
+    html = loan_page.with_edit().replace("Balance $20,000 | Rate 6%", f"Slot 2 | Code {secret}")
+    runner = CheckRunner(expect_timeout=1.0, action_timeout=1.0)
+    runner.secrets = [secret]
+    address = (loan_page.project(tmp_path / "app", html) / "index.html").as_uri()
+    [result] = await runner.run(address, [("crit-3", _check(shows("q1 atlas"), shows("Slot 2 | Code 1234")))])
+    assert not result.passed and "4711" not in json.dumps(result.model_dump(), ensure_ascii=False)
 
 
 @pytest.mark.anyio

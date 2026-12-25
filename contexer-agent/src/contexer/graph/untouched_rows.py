@@ -26,7 +26,8 @@ from collections.abc import Callable
 from typing import Any
 
 from contexer.addresses import credential_values
-from contexer.contract.untouched import expected_value, goal_gives, holds_still, rest_stays, values_in
+from contexer.contract.stays import rest_stays
+from contexer.contract.untouched import expected_value, goal_gives, holds_still, values_in
 from contexer.gate.models import RunResult
 from contexer.gate.session import DEV_SERVER_LOAD_TIMEOUT, VerificationSession
 from contexer.graph.context import RunContext

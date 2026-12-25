@@ -113,11 +113,15 @@ def test_the_page_is_opened_again_only_when_that_leads_to_the_list() -> None:
         assert [name for name, _d, _c in made] == ["one", "one-kept"]
 
 
-def test_an_address_with_a_fragment_is_opened_twice() -> None:
-    """The first one may only leave a page of the app for another; the second is the page that is open, and that is loaded anew."""
-    there = {"action": "goto", "value": "/#/loans"}
+@pytest.mark.parametrize(
+    ("address", "steps"),
+    [("/#/loans", ["/", "/#/loans"]), ("app/index.html?tab=1#/loans", ["app/index.html?tab=1", "app/index.html?tab=1#/loans"]), ("#/loans", ["#/loans", "#/loans"])],
+)
+def test_an_address_with_a_fragment_is_opened_without_it_first(address: str, steps: list[str]) -> None:
+    """A browser loads nothing when only the fragment is another one, and what the list says then is what was in memory."""
+    there = {"action": "goto", "value": address}
     [[_first, _kept, reopened]] = apart_from_the_form(GOAL, [_drafted([there, *REFUSED[1:]], MESSAGE, shows(CAR[1]))], SEEN)
-    assert [step.value for step in reopened[2].steps[-2:]] == ["/#/loans", "/#/loans"]
+    assert [step.value for step in reopened[2].steps[-2:]] == steps
 
 
 def test_with_nothing_that_closes_the_form_the_check_is_flagged_and_left() -> None:
@@ -132,6 +136,11 @@ def test_with_nothing_that_closes_the_form_the_check_is_flagged_and_left() -> No
     for steps in ([GO, OPEN, _click("Cancel subscription")], [GO, _click("More Car loan"), CANCEL]):
         other = ("ends", "It ends", Check.model_validate({"steps": steps, "expect": [shows("Ended")]}))
         assert apart_from_the_form(goal, [LIVE, other], SEEN) == [[LIVE], [other]]
+    # What closes the message is no way out of the form, and of two names none is picked.
+    for said in ('a "Dismiss" button', 'a "Close" button, and "Discard changes"'):
+        assert apart_from_the_form(f'{goal} The message has {said}.', [LIVE], SEEN) == [[LIVE]]
+    [[_first, kept, _reopened]] = apart_from_the_form(f'{GOAL} The message has a "Close" button.', [LIVE], SEEN)
+    assert kept[2].steps[-1].describe() == Check.model_validate({"steps": [CANCEL], "expect": [CLEAN]}).steps[0].describe()
     # A "Cancel" the page had before may cancel something else.
     assert apart_from_the_form(GOAL, [LIVE], f'- button "Cancel"\n{SEEN}') == [[LIVE]]
 
@@ -175,6 +184,21 @@ def test_a_goal_that_says_where_the_row_stays_is_obeyed() -> None:
     for said in ("The form opens below the loan.", "The saved values stay visible while the form is open.", "Show the form next to the row it is for."):
         assert apart_from_the_form(f"{GOAL} {said}", [LIVE], SEEN) == [[LIVE]]
     assert apart_from_the_form(GOAL, [LIVE], None) == [[LIVE]]  # no page was read: nothing is known
+    # An amount "below 0" is no place on the page.
+    for said in ("An amount below 0 is not saved.", "An amount under $1 is refused.", "A rate above the maximum is refused."):
+        [made] = apart_from_the_form(f"{GOAL} {said}", [LIVE], SEEN)
+        assert len(made) == 3
+
+
+def test_the_form_of_another_row_or_another_button_says_nothing_of_how_this_one_closes() -> None:
+    """Both checks open the tab first: what tells the forms apart is the button in the row."""
+    goal = GOAL.replace(' and "Cancel"', "").replace("Cancel closes the form and changes nothing. ", "")
+    tab, details = {"action": "click", "target": {"role": "tab", "name": "Loans"}}, _click("Details of Car loan")
+    edits = _drafted([GO, tab, *REFUSED[1:]], MESSAGE, STILL_OPEN, shows(CAR[1]))
+    closes = ("details", "Close closes the details", Check.model_validate({"steps": [GO, tab, details, _click("Close")], "expect": [shows(CAR[1])]}))
+    assert apart_from_the_form(goal, [edits, closes], SEEN) == [[edits], [closes]]
+    cancels = ("cancel", "Cancel closes the form", Check.model_validate({"steps": [GO, tab, OPEN, CANCEL], "expect": [shows(CAR[1])]}))
+    assert [len(made) for made in apart_from_the_form(goal, [edits, cancels], SEEN)] == [2, 1]
 
 
 def test_the_new_id_is_free() -> None:
@@ -226,6 +250,22 @@ async def test_a_page_with_a_fragment_that_is_opened_again_is_loaded_again(tmp_p
         (root / "index.html").write_text(loan_page.page(script=script), encoding="utf-8")
         [result] = await CheckRunner(expect_timeout=1.0, action_timeout=5.0).run((root / "index.html").as_uri(), [(reopened[0], reopened[2])])
         assert result.passed is passed and not result.failed_step, result.summary()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("address", "goes_to"), [("index.html#/", "#/loans"), ("index.html#/my loans", "")])
+async def test_an_address_the_app_or_the_browser_writes_otherwise_is_loaded_again(tmp_path: Path, address: str, goes_to: str) -> None:
+    """Found in review: "#/" becomes "#/loans" and a space "%20", so the address that is open is not the one of the step."""
+    shows_old = "const kept=localStorage.getItem('amount');if(kept)document.querySelectorAll('#loans p')[1].textContent='Balance $'+kept;"
+    root = loan_page.project(tmp_path / "hash", loan_page.page(script=shows_old + (f"location.hash='{goes_to}';" if goes_to else "")))
+    (root / "index.html").write_text((root / "index.html").read_text(encoding="utf-8").replace(">Save profile<", " onclick=\"localStorage.setItem('amount','0')\">Save profile<"), encoding="utf-8")
+    there, press = {"action": "goto", "value": address}, _click("Save profile")
+    # As code writes such a check, and, where only the browser writes the address otherwise, as a model does.
+    ways = [[there, press, {"action": "goto", "value": "index.html"}, there], *([] if goes_to else [[there, press, there]])]
+    for steps in ways:
+        check = Check.model_validate({"steps": steps, "expect": [shows(CAR[1])]})
+        [result] = await CheckRunner(expect_timeout=1.0, action_timeout=5.0).run((root / "index.html").as_uri(), [("again", check)])
+        assert not result.passed and not result.failed_step, steps
 
 
 @pytest.mark.anyio

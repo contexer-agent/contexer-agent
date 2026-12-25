@@ -44,11 +44,12 @@ BESIDE_THE_FORM = (
 _GIVES = {"fill", "select", "check", "uncheck", "upload"}
 _FIELD_ROLES = {"textbox", "combobox", "spinbutton", "searchbox", "listbox", "slider", "switch", "checkbox", "radio"}
 # All that a control which closes a form is called: "Cancel subscription" ends something else.
-_SHUTS = re.compile(r"\s*(?:cancel|close|discard|dismiss|never ?mind)(?: (?:edit(?:s|ing)?|changes?|(?:the )?form))?\s*", re.IGNORECASE)
+# Not "Dismiss": that takes a message away.
+_SHUTS = re.compile(r"\s*(?:cancel|close|discard|never ?mind)(?: (?:edit(?:s|ing)?|changes?|(?:the )?form))?\s*", re.IGNORECASE)
 _A_FORM = re.compile(r"\b(?:forms?|fields?|dialog|edit(?:s|ed|ing|or)?)\b", re.IGNORECASE)
 # The goal says where the form is, or that the row is still seen.
 _SAYS_WHERE = re.compile(
-    r"\b(beside|next to|alongside|side by side|below|under(?:neath)?|above|inline|modal|dialog|pop-?up|drawer)\b"
+    r"\b(?:beside|next to|alongside|side by side|(?:below|under(?:neath)?|above)(?! (?:[\d$€£]|zero\b|the (?:min|max|limit)))|inline|modal|dialog|pop-?up|drawer)\b"
     r"|\b(?:stays?|remains?|still|keeps?)\b[^.!?\n]{0,30}\b(?:visible|shown|in sight|on the page)\b|\bwhile\b[^.!?\n]{0,40}\bopen\b",
     re.IGNORECASE,
 )
@@ -69,7 +70,7 @@ def apart_from_the_form(goal: str, drafts: Sequence[_Drafted], seen: str | None)
     taken = {check_id for check_id, _d, _c in drafts}
     for at, (check_id, description, check) in enumerate(drafts):
         old = beside_the_form(goal, check, seen)
-        shut = _what_shuts(goal, check, drafts, _on_page(seen)) if old else None
+        shut = _what_shuts(goal, check, drafts, seen) if old else None
         if shut is None:
             continue
         rest = [expectation for expectation in check.expect if expectation not in old]
@@ -120,30 +121,36 @@ def _on_page(seen: str | None) -> set[str]:
     return {_folded(name) for name in _ON_PAGE.findall(seen or "")}
 
 
-def _what_shuts(goal: str, check: Check, drafts: Sequence[_Drafted], before: set[str]) -> Locator | None:
-    """The control that closes the form: one this check expects, one that a check of the draft with the same form names, one
-    the goal quotes.
+def _what_shuts(goal: str, check: Check, drafts: Sequence[_Drafted], seen: str | None) -> Locator | None:
+    """The control that closes the form: one this check names, one that a check of the draft with the same form names, one
+    the goal quotes. "Cancel" before any other. Of several others none: a "Close" may close the message.
 
     One the page had before the form was open may close something else, and so may one that another control opens.
     """
-    opens = _pressed_first(check)
-    others = [other for _id, _d, other in drafts if other is not check and opens is not None and _pressed_first(other) == opens]
-    for named in (check, *others):
-        for target in [*(e.target for e in named.expect), *(step.target for step in named.steps)]:
-            if target is not None and target.role == "button" and target.name and target.within is None and _SHUTS.fullmatch(target.name) and _folded(target.name) not in before:
-                return target
-    quoted = next((said.strip() for said in _QUOTED.findall(goal) if _SHUTS.fullmatch(said) and _folded(said) not in before), "")
-    return Locator(role="button", name=quoted) if quoted else None
+    before, rows = _on_page(seen), rows_in(seen or "")
+    opens = _pressed_in_a_row(check, rows)
+    others = [other for _id, _d, other in drafts if other is not check and opens is not None and _pressed_in_a_row(other, rows) == opens]
+    named = [target for one in (check, *others) for target in [*(e.target for e in one.expect), *(step.target for step in one.steps)] if target is not None]
+    named = [target for target in named if target.role == "button" and target.within is None]
+    named += [Locator(role="button", name=said.strip()) for said in _QUOTED.findall(goal)]
+    found = {_folded(target.name or ""): target for target in reversed(named) if _SHUTS.fullmatch(target.name or "") and _folded(target.name or "") not in before}
+    cancels = [target for name, target in found.items() if name.startswith("cancel")]
+    return cancels[-1] if cancels else next(iter(found.values())) if len(found) == 1 else None
 
 
-def _pressed_first(check: Check) -> Locator | None:
-    return next((step.target for step in check.steps if step.action == "click"), None)
+def _pressed_in_a_row(check: Check, rows: Sequence[PageRow]) -> Locator | None:
+    """The first control ``check`` presses that names a row of the page: what opens the form of that row."""
+    for step in check.steps:
+        if step.action == "click" and any(names_row(check.model_copy(update={"steps": [step]}), row) for row in rows):
+            return step.target
+    return None
 
 
 def _opens_the_list_again(check: Check, rows: Sequence[PageRow]) -> list[Step]:
     """The steps that open the page ``check`` found its list on, when opening it is all it took to get there. Empty when not.
 
-    An address with a "#" is opened twice: the first time may only leave the form's own address, with nothing loaded anew.
+    An address with a "#" is opened without it first: a browser loads nothing when only what follows the "#" is another one,
+    and the app may have written another one there itself.
     """
     if not any(step.action in _GIVES or (step.action == "press" and step.value) for step in check.steps):
         return []  # nothing was typed, emptied or chosen: there is nothing that could have been saved
@@ -155,7 +162,8 @@ def _opens_the_list_again(check: Check, rows: Sequence[PageRow]) -> list[Step]:
             first = check.model_copy(update={"steps": [step]})
             if opened is None or not any(names_row(first, row) for row in rows):
                 return []
-            return [opened, opened] if "#" in (opened.value or "") else [opened]
+            whole, fragment, _rest = (opened.value or "").partition("#")
+            return [opened.model_copy(update={"value": whole}) if whole else opened, opened] if fragment else [opened]
     return []
 
 

@@ -27,6 +27,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from contexer.contract.stays import others_change, rest_stays
 from contexer.oneline import one_line
 from contexer.pagefacts import PageRow
 from contexer.verification.checks import Check, Expectation, Locator, whole_words
@@ -38,30 +39,6 @@ _SENTENCE = re.compile(r"(?<=[.!?])\s+|\n+")
 _EXAMPLE = re.compile(r"\([^)]*\)|\be\.?g\.?(?=\W).*|\bfor example\b.*", re.IGNORECASE)
 _MAX_ROW_CHARS = 60
 
-# How a check says that what it does not touch stays as it is. It has to say that in so many words: that the others stay or
-# are not changed, that only the one it acts on is, that nothing else changes, or that what was typed is not saved. "Nothing",
-# "only the" and "no other" alone can be said of anything: "Nothing is owed once it is paid off".
-_CHANGE = r"(?:chang|touch|affect|alter|modif|edit|updat)\w*"
-_NOT_CHANGED = rf"(?:(?:not|never|no longer|cannot|n't) (?:be |been )?{_CHANGE})"
-_STAY = rf"(?:un(?:changed|touched|affected|modified|edited)|intact|alone|stay\w*|remain(?:s|ed)?|keeps?|kept|as (?:it|they) (?:is|are|was|were)|{_NOT_CHANGED})"
-_THE_OTHERS = r"(?:others?|the rest|the remaining|neighbou?r\w*)"
-# From one word to the other in one part of the sentence: "the new values are kept, and the other loans get them too".
-_ON = r"(?:(?!\b(?:and|but|while)\b)[^.!?,;\n]){0,40}"
-_THIS_ONE = r"(?:that|this|the (?:edited|changed|selected|chosen|same|clicked|pressed|corrected|updated))"
-_REST_STAYS = re.compile(
-    rf"\b{_THE_OTHERS}\b{_ON}\b{_STAY}\b|\b{_STAY}\b{_ON}\b{_THE_OTHERS}\b"
-    rf"|\b{_CHANGE} (?:only|just) {_THIS_ONE}\b|\b{_CHANGE} {_THIS_ONE}(?: \w+){{1,3}} only\b"
-    rf"|\b(?:only|just) {_THIS_ONE}(?: \w+){{1,3}} (?:(?:is|are|was|were|gets?|be) )?{_CHANGE}"
-    rf"|\b{_CHANGE} (?:nothing|no other)\b|\bno other\b{_ON}\b{_CHANGE}|\bnothing (?:else )?{_ON}\b(?:{_CHANGE}|saved)\b"
-    r"|\b(?:not|never|cannot|n't) (?:be )?(?:sav|chang|appl)ed\b",
-    re.IGNORECASE,
-)
-# What one row had goes to another, or is worked out over all of them: then the others do change, whatever else is said.
-_GOES_ON = re.compile(
-    r"\b(?:mov(?:e|es|ed|ing)|transfer\w*|carr(?:y|ies|ied)|spread\w*|split\w*|divid\w+|pass(?:es|ed)?)\b[^.!?\n]{0,40}\b(?:to|on|over|among|between|across)\b"
-    r"|\b(?:goes|added) (?:on )?to\b|\bnext (?!to\b|page\b|step\b|time\b)\w+|\b(?:recalculat|redistribut|recomput)\w*|\bworked out\b",
-    re.IGNORECASE,
-)
 # A row or a text that is worked out from other rows.
 _WORKED_OUT = re.compile(r"\b(?:totals?|sub-?totals?|sum|all|overall|average|combined|altogether|share|rank|place|position|left|of \d+)\b", re.IGNORECASE)
 
@@ -73,6 +50,7 @@ class OtherValue:
     expected: str
     shown: str
     row: str
+    heading: str = ""
 
     def line(self) -> str:
         """What is added to what the browser saw of the expectation."""
@@ -84,20 +62,15 @@ class OtherValue:
         return one_line(self.row, _MAX_ROW_CHARS)
 
 
-def rest_stays(description: str) -> bool:
-    """Whether a check that is described so says that what it does not touch stays as it is."""
-    return _REST_STAYS.search(description) is not None and not _GOES_ON.search(description)
-
-
 def holds_still(other: OtherValue, description: str, goal: str) -> bool:
     """Whether ``other`` has to be what the page still says after the steps of a check described as ``description``.
 
-    Not when the goal names that row or moves something from one to another, and not when the row or the text is worked out
-    from others: "All loans", "71% of all debt".
+    Only when the check says so (``stays.py``). Not when the goal names that row or changes rows nobody acts on, and not when
+    the row or the text is worked out from others: "All loans", "71% of all debt".
     """
     named = whole_words(other.row).search(goal) is not None
-    worked_out = _WORKED_OUT.search(other.row) or _WORKED_OUT.search(other.shown) or _GOES_ON.search(goal)
-    return rest_stays(description) and not named and not worked_out
+    worked_out = _WORKED_OUT.search(other.row) or _WORKED_OUT.search(other.shown)
+    return rest_stays(description, (other.row, other.heading), other.row) and not named and not worked_out and not others_change(goal)
 
 
 def value_nobody_changes(check: Check, expectation: Expectation, rows: Sequence[PageRow], goal: str = "") -> OtherValue | None:
@@ -132,7 +105,7 @@ def value_nobody_changes(check: Check, expectation: Expectation, rows: Sequence[
         beside = {fit_numbers[at] for _shared, of, _shown, fit_numbers in fits if of is not row}
         if one in typed or one in beside or _goes_on_by_one(one, other):
             return None
-    return OtherValue(expected, shown, row.name)
+    return OtherValue(expected, shown, row.name, row.heading)
 
 
 def _word_before_each(text: str) -> list[str]:
