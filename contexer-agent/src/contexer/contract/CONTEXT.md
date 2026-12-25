@@ -19,7 +19,7 @@ The acceptance contract: a goal, its criteria and their checks, approved at a co
 | `filters.py` | Checks no correct app passes; a filter never read while on |
 | `owndata.py` | A check that finds its own test data, or an order against the goal: flagged, never changed |
 | `sendback.py` | `notes`, `settle`: what goes back to the drafter once; what code keeps of it |
-| `runrecord.py` | A run's record in `~/.contexer/runs/`: the approved hashes and the guard's digest, for a resume |
+| `runrecord.py` | `~/.contexer/runs/`, for a resume: the approved hashes, the guard's digest, where the run began |
 | `unproven.py` | Approved contracts that never passed: a later run keeps only what works |
 
 ## Inputs

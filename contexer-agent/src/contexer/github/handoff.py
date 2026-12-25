@@ -30,17 +30,19 @@ import os
 import re
 import subprocess
 import tempfile
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import wraps
 from pathlib import Path
 from typing import TYPE_CHECKING, ParamSpec, TypeVar
 
+from contexer.checkpoint.ignored import among, ignored_now
 from contexer.checkpoint.shadow import TOOL_LEFTOVERS, left_out
 from contexer.config.project import ProjectConfigError, load_project_config
 from contexer.contract import Contract
 from contexer.contract.models import UNCHECKED_HEADING, unchecked_line, unobservable_line
 from contexer.contract.reading import DISPUTED, PASSED_FOR, Narrowed, first_of, read_words, smaller_choices
+from contexer.contract.runrecord import RecordError, RunRecord, read_record
 from contexer.contract.store import (
     AUTOMATIC_APPROVAL_UNSEEN,
     CONTEXER_DIR,
@@ -124,6 +126,10 @@ class HandoffPlan:
     # The files that were in the checkout and not in git before any agent ran, from the repository's root
     # (ignored ones left out). They are a person's own work that nobody chose to publish (``own_work``, #305).
     untracked: frozenset[str] = frozenset()
+    # What git ignored before any agent ran, from the repository's root (``checkpoint/ignored.py``). None of it is handed over.
+    ignored: list[str] = field(default_factory=list)
+    resumed: bool = False  # the run began before this plan was made: a commit since ``start`` can be the person's too
+    withheld: list[str] = field(default_factory=list)  # what ``make_patch`` left out of the patch because it is on that list
 
 
 @dataclass
@@ -145,10 +151,12 @@ class Handoff:
 
 
 @_knows_the_project
-def plan_handoff(project: str | Path) -> HandoffPlan:
+def plan_handoff(project: str | Path, resumed: str = "") -> HandoffPlan:
     """Check the checkout can take a branch and a pull request, before any agent runs.
 
     The one thing asked of the remote is whether it has the base branch (``_base_on_remote``).
+    ``resumed``: the run that goes on. An agent has worked in the checkout by then, so where that run began and what
+    git ignored there come from the run's record outside the project. One of 0.11.1 or earlier has neither: then both are as now.
     """
     project = Path(project).resolve()
     top = _git(project, "rev-parse", "--show-toplevel")
@@ -175,13 +183,29 @@ def plan_handoff(project: str | Path) -> HandoffPlan:
     if untracked is None:
         # Not guessed: without the list, a file of the person's that the agent edits would be pushed whole (#305).
         raise HandoffError("git could not list the untracked files in the checkout, so a pull request could publish one of them unasked")
+    began = _began(project, resumed) if resumed else None
+    ignored = began.ignored if began is not None else ignored_now(root)
+    if ignored is None:
+        raise HandoffError("git could not list the files it ignores in the checkout, so a pull request could publish one of them unasked")
+    if began is not None:
+        # What was committed before the run was stopped is read as the rest is, also when that commit itself was written anew.
+        start = _git(root, "merge-base", began.start, start) or began.start
     plan = HandoffPlan(
         project=project, root=root, base=base, remote=remote, repo=repo, start=start, git_state=_git_state(root),
-        untracked=frozenset(untracked),
+        untracked=frozenset(untracked), ignored=ignored, resumed=began is not None,
     )  # fmt: skip
     if remote is not None:
         plan.warnings += _base_on_remote(plan, remote)
     return plan
+
+
+def _began(project: Path, run_id: str) -> RunRecord | None:
+    """The record of a run that goes on, when it says where the run began. The resume itself refuses one that cannot be read."""
+    try:
+        record = read_record(project, run_id)
+    except (RecordError, ValueError):
+        return None
+    return record if record and record.start else None
 
 
 def write_token_exposed(client: GitHubClient | None, *, allowed: bool) -> str | None:
@@ -280,7 +304,7 @@ def own_work(plan: HandoffPlan, outcome: RunOutcome) -> list[str]:
     paths = [(prefix / p).as_posix() for p in outcome.changed_files]
     made = {(prefix / p).as_posix() for p in outcome.created_files}
     mine = [p for p in paths if p in plan.untracked and p not in made and (plan.root / p).is_file()]
-    ignored = set(_ignored(plan.root, mine))
+    ignored = {*_ignored(plan.root, mine), *among(plan.ignored, mine)}
     return [_in_project(p, prefix) for p in mine if p not in ignored]
 
 
@@ -293,7 +317,8 @@ def _left_behind(plan: HandoffPlan, diff: str, committed: list[str]) -> list[str
     prefix = plan.project.relative_to(plan.root)
     top = "" if prefix.as_posix() == "." else prefix.as_posix()
     there = [path for path in _untracked(plan.root, top) or [] if not left_out(_in_project(path, prefix))]
-    return left_behind(diff, committed, there, top)
+    kept = set(among(plan.ignored, there))  # git ignored them: that this branch does not have them is no news
+    return left_behind(diff, committed, [path for path in there if path not in kept], top)
 
 
 def _own_work_names(named: list[str]) -> tuple[str, str, str]:
@@ -375,6 +400,9 @@ def hand_off(
 
     A changed file that was in the project and not in git before the run (``own_work``) is committed on the
     local branch and not pushed, unless ``own_work_allowed``: only a person at a terminal says that (#305).
+    What git ignored before the run (``HandoffPlan.ignored``) is never pushed, whatever an ignore file says by now and
+    whoever staged it: it is taken out of what is staged and named, and the pull request is a draft. A commit that holds
+    one stays on the local branch.
     The untracked files the commit leaves behind and seems to need are named (``left_behind.py``): the checks
     were replayed in the working folder, not on a clean checkout of the commit, which is not done here.
     So are the files ``contexer.toml`` names for the checks that git does not have (``_checks_need``).
@@ -430,6 +458,8 @@ def hand_off(
     try:
         _git_or_fail(plan.root, *quiet, "add", "--all", "--", *paths)
         unstaged = _unstage_secret_files(plan)
+        private = _ignored_before(plan, [(mode, path) for mode, _blob, path in _staged_entries(plan.root, "HEAD") or []])
+        _unstage(plan.root, private)
     except HandoffError as exc:
         raise HandoffError(f"{exc}\n{_back_to_base(plan, branch, quiet)}") from exc
     # What is scanned is the whole index against the commit the run started from, all of it: the commit below takes
@@ -441,8 +471,11 @@ def hand_off(
     own = _own_commits(plan.root, plan.start)
     if own is not None and own.count:
         one = own.count == 1
+        made = f"The agent made {own.count} commit{'' if one else 's'} of its own during the run"
+        if plan.resumed:  # it can also be the person's, made while the run was stopped
+            made = f"{own.count} commit{' was' if one else 's were'} made since the run began"
         note += (
-            f"The agent made {own.count} commit{'' if one else 's'} of its own during the run; {'it is' if one else 'they are'} "
+            f"{made}; {'it is' if one else 'they are'} "
             f"on the branch, and what was read before the push includes {'it' if one else 'them'}. "
         )
         if staged is not None:
@@ -460,6 +493,7 @@ def hand_off(
             f"Not committed: {_listed(withheld)} (left out because {'its name says it holds' if one else 'their names say they hold'} secrets; if "
             f"{'it belongs' if one else 'they belong'} in the repository, commit {'it' if one else 'them'} yourself). "
         )
+    note += _withheld_note([_in_project(p, prefix) for p in private])
     ci_files = runs_in_ci([(path, mode == _DELETED) for mode, path in now_staged], _reader(plan.root, base=plan.start))
     note += _ci_note(ci_files)
     behind = _left_behind(plan, staged or "", [path for mode, path in now_staged if mode != _DELETED])
@@ -484,7 +518,7 @@ def hand_off(
     held = (
         holds_pull_request(outcome.review)
         or automatic
-        or bool(flaky or left_open or readings or outcome.outside_changes or deleted)
+        or bool(flaky or left_open or readings or outcome.outside_changes or deleted or private)
     )
     succeeded = outcome.terminal == "succeeded" and not held
     # Why a draft, said as done only once a pull request was opened (#300); until then it is what is left to do.
@@ -493,6 +527,8 @@ def hand_off(
         why_draft.append(f"{', '.join(outside[:6])} changed during the run and this commit leaves them out. ")
     if deleted:
         why_draft.append(f"the branch deletes {_listed(deleted)}, which holds secrets by its name. ")
+    if private:
+        why_draft.append(_WITHHELD)
     if held and outcome.terminal == "succeeded":
         if holds_pull_request(outcome.review):
             why_draft.append("the review has a high-severity note. ")
@@ -527,8 +563,9 @@ def hand_off(
             f"published, push the branch yourself. If not, take {it} out of the commit (`git rm --cached`, then "
             f"`git commit --amend`) and push; before the next run, commit {it} yourself or add {it} to .gitignore.",
         )  # fmt: skip
+    after = _staged_entries(plan.root, plan.start)  # again, after the commit: a hook of the repository can have staged more
     # A draft is still a push. Whatever the outcome, a change that adds a secret stays on this machine.
-    if staged is None or entries is None or own is None:
+    if staged is None or entries is None or own is None or after is None:
         return Handoff(
             branch, commit, False, None, False, True,
             note + f"Not pushed: the change could not be read back to scan it for secrets. The work is committed on the local "
@@ -545,13 +582,19 @@ def hand_off(
         )  # fmt: skip
     # By its path, from git's own list: the scan below reads lines, and a binary, a UTF-16 or an empty file has none.
     secret = _secret_paths(now_staged + in_history)
-    if secret:
-        one = len(secret) == 1
+    kept_back = _ignored_before(plan, in_history + [(mode, path) for mode, _blob, path in after])
+    if secret or kept_back:
+        one = len(secret or kept_back) == 1
+        why = (
+            f"a commit on the branch holds {_listed([_in_project(p, prefix) for p in secret])}, and "
+            f"{'its name says it holds' if one else 'their names say they hold'} secrets. The coding agent committed {'it' if one else 'them'} itself."
+        ) if secret else (
+            f"git ignored {_listed([f'{_in_project(p, prefix)} (in commit {own.holding.get(p, commit)[:8]})' for p in kept_back])} when the run began. "
+            "Nothing left this computer."
+        )  # fmt: skip
         return Handoff(
             branch, commit, False, None, False, True,
-            note + f"Not pushed: a commit on the branch holds {_listed([_in_project(p, prefix) for p in secret])}, and "
-            f"{'its name says it holds' if one else 'their names say they hold'} secrets. The coding agent committed {'it' if one else 'them'} itself. The work is on "
-            f"the local branch {branch}. If {'it belongs' if one else 'they belong'} in the repository, push the branch yourself. If not, take "
+            note + f"Not pushed: {why} The work is on the local branch {branch}. If {'it belongs' if one else 'they belong'} in the repository, push the branch yourself. If not, take "
             f"{'it' if one else 'them'} out of every commit that has {'it' if one else 'them'} (a later commit that deletes a file still sends it), then push.",
         )  # fmt: skip
     leaked = [n for n in prescan(staged) if n.category == "security" and n.severity == "high"]
@@ -697,10 +740,41 @@ def _unstage_secret_files(plan: HandoffPlan) -> list[str]:
     that is in git keeps the content it has there. One in a commit of the agent's own is for the scan before the push.
     """
     secret = [path for _mode, _blob, path in _staged_entries(plan.root, "HEAD") or [] if is_secret_file(path)]
-    if secret:
-        data = "\0".join(f":(top,literal){path}" for path in secret).encode("utf-8", errors="surrogateescape")
-        _raw_or_fail(plan.root, "reset", "--quiet", "HEAD", "--pathspec-from-file=-", "--pathspec-file-nul", data=data)
+    _unstage(plan.root, secret)
     return secret
+
+
+def _unstage(root: Path, paths: Sequence[str], commit: str = "HEAD", index: Path | None = None) -> None:
+    """Put ``paths`` in the index back to what ``commit`` has of them, or to nothing. The files on disk stay as they are.
+
+    Entry by entry: `git reset` compares every path with every entry (8 seconds for 8,000 files, 0.3 this way).
+    """
+    if paths:
+        names = {path.encode("utf-8", errors="surrogateescape") for path in paths}
+        _raw_or_fail(root, "update-index", "--force-remove", "-z", "--stdin", data=b"\0".join(names), index=index)
+        has = _raw_or_fail(root, "ls-tree", "-r", "-z", "--full-tree", commit, index=index).split(b"\0")
+        back = b"\0".join(entry for entry in has if entry.partition(b"\t")[2] in names)
+        _raw_or_fail(root, "update-index", "-z", "--index-info", data=back, index=index)
+
+
+def _ignored_before(plan: HandoffPlan, entries: Iterable[tuple[str, str]]) -> list[str]:
+    """The files among ``entries``, (new mode, path), that git ignored before any agent ran (``HandoffPlan.ignored``).
+
+    Never one that the commit the run started from has: git goes on with a file it has, whatever a rule says.
+    """
+    found = among(plan.ignored, sorted({path for mode, path in entries if mode != _DELETED}))
+    had = _git_raw(plan.root, "ls-tree", "-r", "--name-only", "-z", plan.start) if found else None
+    known = set(had.stdout.decode("utf-8", errors="replace").split("\0")) if had is not None and had.returncode == 0 else set()
+    return [path for path in found if path not in known]
+
+
+def _withheld_note(paths: Sequence[str]) -> str:
+    """The sentence for the hand-over's note. Empty when nothing was held back."""
+    it, belongs = ("it", "it belongs") if len(paths) == 1 else ("them", "they belong")
+    return f"Not committed: {_listed(paths)} (git ignored {it} when the run began; if {belongs} in the repository, commit {it} yourself). " if paths else ""
+
+
+_WITHHELD = "the run would have published files that git ignored when it began. "
 
 
 def _back_to_base(plan: HandoffPlan, branch: str, quiet: tuple[str, ...]) -> str:
@@ -772,7 +846,8 @@ def make_patch(plan: HandoffPlan, outcome: RunOutcome, contract: Contract) -> by
     """The run's change as a patch: the files the run changed and the approved contract. None if nothing changed.
 
     For a job that holds no token to push with (the issue workflow's first job). The checkout's own index and
-    branch are left as they are: the files are staged in an index of their own.
+    branch are left as they are: the files are staged in an index of their own. What git ignored before the run is
+    left out and is in ``plan.withheld`` then, for the job that publishes to name.
     """
     if not outcome.changed_files:
         return None
@@ -800,11 +875,15 @@ def make_patch(plan: HandoffPlan, outcome: RunOutcome, contract: Contract) -> by
         _raw_or_fail(plan.root, "add", "--all", "--", *paths, index=index)
         # HEAD holds what the agent committed itself. A secret file there is as it was before the run in the patch,
         # which a workflow uploads: left out by its path, like one that was not committed.
-        staged = _raw_entries(_raw_or_fail(plan.root, "diff-index", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", plan.start, "--", index=index))
-        secret = _secret_paths([(mode, path) for mode, _blob, path in staged])
-        if secret:
-            data = "\0".join(f":(top,literal){path}" for path in secret).encode("utf-8", errors="surrogateescape")
-            _raw_or_fail(plan.root, "reset", "--quiet", plan.start, "--pathspec-from-file=-", "--pathspec-file-nul", data=data, index=index)
+        def staged() -> list[tuple[str, str]]:
+            raw = _raw_or_fail(plan.root, "diff-index", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", plan.start, "--", index=index)
+            return [(mode, path) for mode, _blob, path in _raw_entries(raw)]
+
+        private = _ignored_before(plan, staged())
+        _unstage(plan.root, [*_secret_paths(staged()), *private], plan.start, index)
+        plan.withheld = [_in_project(path, prefix) for path in private]
+        if private and _ignored_before(plan, staged()):  # a name that is no text cannot be told to git
+            raise HandoffError(f"{_listed(plan.withheld)}: git ignored this when the run began and it could not be left out, so nothing was handed over")
         # Against the commit the run started from, which is what the other job checks out: a patch against HEAD
         # would not apply there once the agent has committed something itself. That job reads all of it.
         patch = _raw_or_fail(
@@ -853,6 +932,7 @@ def publish_patch(
     issue: int | None = None,
     intent: IntentSpec | None = None,
     client_factory: Callable[[str, str], GitHubClient] | None = None,
+    withheld: Sequence[str] = (),
 ) -> Handoff:
     """Commit a patch that another job made, push it and open the pull request.
 
@@ -862,7 +942,8 @@ def publish_patch(
     nothing of the project is run. What it would commit is then read back from the index (not from the
     patch's text) and refused when ``patch_problems`` finds anything, when the contract in it is not the one
     approved on the issue, or when the secret scan finds a secret. What ``outcome`` says about the checks is
-    shown as it was reported; this job cannot replay them.
+    shown as it was reported; this job cannot replay them. So is ``withheld``, what the other job left out of the
+    patch because git ignored it before the run: it is named, and the pull request is a draft.
     """
     if len(patch) > MAX_PATCH_BYTES:
         raise HandoffError(f"the change is {len(patch):,} bytes as a patch, over the {MAX_PATCH_BYTES:,} this job publishes; nothing was pushed")
@@ -906,7 +987,8 @@ def publish_patch(
                 "this workflow run's artifact for whoever takes it from here."
             )
         ci_files = runs_in_ci([(path, mode == _DELETED) for mode, _blob, path in entries], _reader(plan.root, index))
-        ci_note = _ci_note(ci_files)  # for the issue's comment, beside the pull request
+        # For the issue's comment, beside the pull request.
+        ci_note = _withheld_note([path[:200] for path in withheld]) + _ci_note(ci_files)
         tree = _raw_or_fail(plan.root, "write-tree", index=index).decode().strip()
 
     # Text for a commit message: the run's id is the other job's word, and a line break in it would add a trailer.
@@ -925,6 +1007,7 @@ def publish_patch(
         or bool(left_open_checks(outcome))
         or bool(readings)
         or bool(outcome.outside_changes)
+        or bool(withheld)
     )
     succeeded = outcome.terminal == "succeeded" and not drafted
     branch = _free_branch(plan, f"contexer/{contract.id}")
@@ -954,6 +1037,7 @@ def publish_patch(
         client.close()
     url = str(pull.get("html_url") or compare)
     why_draft = f"Opened as a draft: {_NOBODY_SAID_WHICH}" if readings and outcome.terminal == "succeeded" else ""
+    why_draft += f"Opened as a draft: {_WITHHELD}" if withheld else ""
     return Handoff(branch, commit, True, url, True, bool(pull.get("draft", not succeeded)), ci_note + why_draft)
 
 
@@ -981,6 +1065,7 @@ class _OwnCommits:
     count: int = 0
     entries: list[tuple[str, str, str]] = field(default_factory=list)  # every path any of them changes, as ``_raw_entries``
     diff: str = ""  # what each of them changes, for the secret scan
+    holding: dict[str, str] = field(default_factory=dict)  # a file any of them has -> the first that has it
 
 
 def _own_commits(root: Path, start: str) -> _OwnCommits | None:
@@ -999,7 +1084,9 @@ def _own_commits(root: Path, start: str) -> _OwnCommits | None:
         )
         if raw is None or raw.returncode != 0:
             return None
-        found.entries += _raw_entries(raw.stdout)
+        changed = _raw_entries(raw.stdout)
+        found.entries += changed
+        found.holding |= {path: commit for mode, _blob, path in changed if mode != _DELETED}  # the newest commit comes first
     if found.count:
         log = ("log", "-p", "-m", "--format=", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color")
         diff = _git(root, *log, f"{start}..HEAD", "--", timeout=120)

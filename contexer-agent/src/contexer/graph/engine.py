@@ -23,10 +23,19 @@ from langgraph.types import Command
 
 from contexer.agents.base import CodingAgentAdapter
 from contexer.checkpoint import ShadowRepo, SnapshotError
+from contexer.checkpoint.ignored import before_a_run
 from contexer.contract import Contract, ContractError, ContractStore
 from contexer.contract.lint import contract_flags, flagged_lines
 from contexer.contract.models import utc_now
-from contexer.contract.runrecord import RecordError, RunRecord, forget, keep_approval, read_record, record_path
+from contexer.contract.runrecord import (
+    RecordError,
+    RunRecord,
+    forget,
+    keep_approval,
+    keep_start,
+    read_record,
+    record_path,
+)
 from contexer.contract.store import CONTEXER_DIR, CONTRACTS_DIR, approved_automatically
 from contexer.contract.unproven import left_beside, never_passed, note_approval, note_passed
 from contexer.controller.models import RunOutcome, RunSettings
@@ -148,6 +157,7 @@ class GraphController:
         return await self._drive(ctx, state)
 
     def initial_state(self, ctx: RunContext, *, goal: str, contract_id: str, origin: str = "") -> LoopState:
+        self._keep_start(ctx)
         baseline = ctx.shadow.snapshot(f"{ctx.run.run_id}/0", "baseline")
         lean = getattr(ctx.agent, "lean", None)
         return LoopState(
@@ -480,6 +490,15 @@ class GraphController:
         except (OSError, ValueError) as exc:
             # The run goes on; a resume finds no such approval noted and refuses, which is the safe side.
             ctx.event("strategy", f"The approval could not be noted outside the project ({type(exc).__name__}), so this run cannot be resumed.")
+
+    def _keep_start(self, ctx: RunContext) -> None:
+        """Note what git ignores now: a resume that ends in a pull request plans it after an agent was at work."""
+        began = before_a_run(self.project)
+        try:
+            if began is not None:
+                keep_start(self.project, ctx.run.run_id, *began)
+        except (OSError, ValueError) as exc:
+            ctx.event("strategy", f"What git ignores could not be noted outside the project ({type(exc).__name__}): a resume goes by what it ignores then.")
 
     def _record(self, ctx: RunContext) -> RunRecord:
         try:

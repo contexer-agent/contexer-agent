@@ -7,7 +7,8 @@ project's files only with the checkpoint beside them would take a weakened contr
 So each run also keeps, under the per-user folder (``CONTEXER_HOME``, by default ``~/.contexer``)::
 
     runs/<project hash>/<run id>.json   the contract's id, every content hash a person approved in the run,
-                                        and the digest of the files that define done
+                                        the digest of the files that define done, and the commit the run began
+                                        on with the paths git ignored then (``checkpoint/ignored.py``)
 
 written when the run starts, when its checks are approved and when Contexer itself rewrites those files. A
 resume is refused when the project's copies disagree with it (``graph/engine.py: _prepare_resume``).
@@ -44,6 +45,9 @@ class RunRecord:
     approved: list[str] = field(default_factory=list)
     # The digest of the files that define done, as Contexer last wrote or accepted them.
     guard: dict[str, str] = field(default_factory=dict)
+    # The commit the checkout was on before any agent ran, and what git ignored then. '' for a run of 0.11.1 or earlier.
+    start: str = ""
+    ignored: list[str] = field(default_factory=list)
 
 
 def project_key(project: Path) -> str:
@@ -67,15 +71,25 @@ def read_record(project: Path, run_id: str) -> RunRecord | None:
         data = json.loads(path.read_text(encoding="utf-8"))
         approved = data.get("approved") or []
         guard = data.get("guard") or {}
-        if not isinstance(approved, list) or not isinstance(guard, dict):
+        ignored = data.get("ignored") or []
+        if not isinstance(approved, list) or not isinstance(guard, dict) or not isinstance(ignored, list):
             raise ValueError("unexpected shape")
         return RunRecord(
             contract_id=str(data.get("contract_id") or ""),
             approved=[str(h) for h in approved],
             guard={str(k): str(v) for k, v in guard.items()},
+            start=str(data.get("start") or ""),
+            ignored=[str(path) for path in ignored],
         )
     except (OSError, ValueError, AttributeError) as exc:
         raise RecordError(f"{path} cannot be read ({type(exc).__name__})") from exc
+
+
+def keep_start(project: Path, run_id: str, start: str, ignored: list[str]) -> None:
+    """Note where the run began, before any agent runs. Raises OSError when the record cannot be written."""
+    record = _current(project, run_id)
+    record.start, record.ignored = start, ignored
+    _write(project, run_id, record)
 
 
 def keep_guard(project: Path, run_id: str, guard: dict[str, str]) -> None:
@@ -116,7 +130,7 @@ def _write(project: Path, run_id: str, record: RunRecord) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     body = json.dumps(
         {"project": str(Path(project).resolve()), "run_id": run_id, "contract_id": record.contract_id,
-         "approved": record.approved, "guard": record.guard},
+         "approved": record.approved, "guard": record.guard, "start": record.start, "ignored": record.ignored},
         indent=2,
         sort_keys=True,
     )

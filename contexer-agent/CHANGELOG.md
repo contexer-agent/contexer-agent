@@ -129,6 +129,16 @@
   last file Contexer saw in it ("Project: route.ts"). It is the folder's name again, and so is what the Intent
   agent and `contexer test` are told.
 
+- **What git ignored when a run began is not in its pull request**, whatever the ignore files say by the end. Such a file is
+  left out of the commit and of the issue workflow's patch, the note names it, and the pull request is a draft.
+  - When a commit of the coding agent's own holds one, nothing is pushed. The note says which commit and which file, and
+    the work stays on the local branch.
+  - A file that is in git goes as before, and so does one the run makes, unless its whole folder was ignored.
+  - **If a goal asks for something git ignored to be committed, such as a build folder, commit it yourself** or change the
+    ignore rule before the run.
+  - `--resume RUN --pr` goes by what was ignored when the run first began, and reads the commits made since then too. A run
+    that 0.11.1 or earlier began goes by what is ignored when it is resumed.
+
 ## 0.11.1 — 2026-12-25
 
 **If you use the merge gate, replace its workflow file:** move `.github/workflows/contexer.yml` away and run

@@ -2765,7 +2765,9 @@ changed nothing (`go_on_after`), while a repair round is left.
   the run (written at the start of `run`, and in `GraphController._answer`
   when a person says yes to the checks) and the digest of the files that
   define done (written by `RunContext.recapture_guard`, at the start and each
-  time Contexer itself writes those files). The record is removed when the
+  time Contexer itself writes those files), and the commit the run began on with
+  the paths git ignored then (`_keep_start`, for a hand-over planned after a
+  resume). The record is removed when the
   graph reaches its end. Resume refuses a run with no checkpoint (one made
   before 0.5.0, or a verification) and a finished run (its `run.json` is not
   read back and handed off as the run's result: `contexer runs show RUN`
@@ -4196,7 +4198,8 @@ provider's own variable (`OPENROUTER_MODEL`, `OPENAI_MODEL`,
   created with mode 0600 on POSIX, its folder with 0700 when Contexer creates
   it, whichever file is saved first (`home_dir`); on Windows the mode bits do nothing and the folder's access rules apply).
   `runs/<project hash>/<run id>.json` is each unfinished run's record of what a person approved and of the
-  files that define done, which a resume checks the run folder against (`contract/runrecord.py`, §9 Resuming).
+  files that define done, which a resume checks the run folder against (`contract/runrecord.py`, §9 Resuming),
+  and of the commit it began on and the paths git ignored then.
   `unproven/<project hash>/<contract id>.json` marks an approved contract that has never passed (`contract/unproven.py`).
 - Both files are read with a byte-order mark allowed (Windows PowerShell 5.1
   writes one). A file that cannot be read gives no settings and every command
@@ -4347,8 +4350,20 @@ tampered or cancelled, and only when files changed:
    hold, `ShadowRepo.created_paths`). A file that holds secrets by name is
    in no snapshot, so it is not in the commit; one the agent staged itself is
    taken out of the index and named (`_unstage_secret_files`), and one it
-   committed itself stops the push (`crew/reviewer.py: prescan`). The
-   untracked files that remain and that the commit is beside or names
+   committed itself stops the push (`crew/reviewer.py: prescan`). What git
+   ignored before any agent ran is treated the same way, by its path and
+   whatever an ignore file says by now (`HandoffPlan.ignored`, listed by
+   `checkpoint/ignored.py` with `git ls-files --others --ignored --directory`:
+   files, and a folder where a rule names it). It is taken out of the index and
+   named, and the pull request is a draft; a commit that holds such a file, read
+   again after the hand-over's own commit, stays on the local branch.
+   `make_patch` leaves them out too and `issue publish` names them
+   (`Handover.withheld`). A file the starting commit has is never one of them,
+   nor is a file the run made outside those folders. A resumed run is planned
+   after an agent was at work, so there the list and the starting commit come
+   from the run's record: what was committed since the run began is read as
+   well, also what the person committed or pulled in while it was stopped.
+   The untracked files that remain and that the commit is beside or names
    (`left_behind.py`: the folder of a committed file, a quoted path or a
    Python import on an added line) are named in the note and in the pull
    request, which says the checks ran in the working folder. The checks are

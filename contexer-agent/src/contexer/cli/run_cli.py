@@ -279,7 +279,7 @@ def run(
     handoff_plan: HandoffPlan | None = None
     if pr:
         try:
-            handoff_plan = plan_handoff(project)  # before anything is spent
+            handoff_plan = plan_handoff(project, resumed=resume or "")  # before anything is spent
         except HandoffError as exc:
             _fail(
                 console,
