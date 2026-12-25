@@ -434,7 +434,7 @@ async def test_a_run_that_is_stopped_inside_a_look_repair_keeps_its_pass_when_it
     agent = _StopsInTheRepair([SLOP, {"app.js": BROKEN_JS}])
     controller = _graph(project, agent, look="repair")
     task = asyncio.create_task(controller.run(_contract(project)))
-    await wait_in_run(agent.reached, task, timeout=240)
+    await wait_in_run(agent.reached, task, project, timeout=240)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
