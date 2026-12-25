@@ -148,6 +148,12 @@
   that regression first, before the new work. No coding turn is spent on it now, as for a check of the goal itself. It is
   still reported as a regression, and the run ends Needs human, with what to correct in the check. Any other check that
   passed before the change and fails after it is repaired as before.
+- **A snapshot no longer fails on Windows when SQLite deletes its journal at that moment (#431).** Windows still lists a
+  file that is being deleted and answers "Permission denied" to who opens it. SQLite deletes `app.db-journal` after
+  every write, so a run could end with "app.db could not be recorded" though nothing was wrong. The database and its
+  logs are now read again, for up to 5 seconds, as when the app wrote to them meanwhile, and at least once more when a
+  stalled machine took longer than that for the first reading. A file that stays closed gives the error it gave before,
+  with its name, and no snapshot is made without it.
 
 ## 0.11.1 — 2026-12-25
 
