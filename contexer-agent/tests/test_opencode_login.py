@@ -512,8 +512,10 @@ def test_after_a_switch_from_azure_the_next_command_still_knows_its_address(serv
     result = CliRunner().invoke(app, ["setup", "--provider", "opencode", "--model", MODEL, "--yes"])
     assert result.exit_code == 0, result.output
 
-    for name in list(user._APPLIED):  # the next command: a new process, with what is saved and nothing else
-        monkeypatch.delenv(name)
+    # The next command: a new process, with what is saved and nothing else. Not through `monkeypatch`, whose undo
+    # comes after conftest has put the environment back: it left the key there for the next test.
+    for name in list(user._APPLIED):
+        del os.environ[name]
     monkeypatch.setattr(user, "_APPLIED", {})
     user.apply_user_settings()
 
