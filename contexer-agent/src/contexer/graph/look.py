@@ -140,6 +140,7 @@ async def before_first_turn(
         updates["prompt"] = ctx.for_the_coder(prompt)
     except Exception as exc:  # noqa: BLE001 - looking must never cost a run
         updates["look_before"] = {"ran": False, "why": _said(ctx, exc), "new_app": False}
+        ctx.looks[0] = Looks(why=_said(ctx, exc))  # as in `measured`: a file that is there later is not Contexer's
     return updates
 
 
@@ -313,8 +314,8 @@ async def measured(ctx: RunContext, n: int, replay: Awaitable[T]) -> T:
             # One may be proven by a later replay, after a rate limit: that one is of the check alone, and measures nothing.
             looks.why = "no check passed at the first try, so no page was measured"
         _keep(ctx, n, looks)
-    except Exception:  # noqa: BLE001 - as everywhere here
-        ctx.looks.pop(n, None)
+    except Exception as exc:  # noqa: BLE001 - as everywhere here
+        ctx.looks[n] = Looks(why=_said(ctx, exc))  # never nothing: the file would be read, and a coding agent can write that
     return result
 
 
@@ -385,11 +386,17 @@ def _folder(ctx: RunContext, n: int) -> Path:
 
 
 def _keep(ctx: RunContext, n: int, looks: Looks) -> None:
-    """Attempt ``n``'s looks (0: the project as it was found), for this process and, in the run folder, for a resumed one."""
+    """Attempt ``n``'s looks (0: the project as it was found), for this process and, in the run folder, for a resumed one.
+
+    This process goes by what it measured. The coding agent can write to that folder, and can let this write fail.
+    """
     ctx.looks[n] = looks
     folder = _folder(ctx, n)
-    folder.mkdir(parents=True, exist_ok=True)
-    write_whole(folder / LOOK_FILE, looks.model_dump_json(indent=1))
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        write_whole(folder / LOOK_FILE, looks.model_dump_json(indent=1))
+    except OSError as exc:
+        ctx.event("strategy", f"How the pages look could not be written to the run's folder ({type(exc).__name__}).")
 
 
 def _looks(ctx: RunContext, n: int) -> Looks | None:

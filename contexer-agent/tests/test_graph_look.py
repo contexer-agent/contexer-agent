@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 import sys
 from collections.abc import Callable
@@ -478,6 +479,44 @@ class _RewritesTheRecord(RecordingAgent):
 async def test_the_look_before_is_the_one_that_was_measured_whatever_the_file_says_now(project: Path) -> None:
     outcome = await _graph(project, _RewritesTheRecord([SLOP])).run(_contract(project))
     assert outcome.look is not None and not outcome.look.why_before and "purple-gradient" in _rules(outcome)
+
+
+class _ForgesTheLookAfter(RecordingAgent):
+    """It writes the look of its own attempt before there is one, and lets Contexer's write of it fail."""
+
+    async def run_turn(self, workdir: Path, prompt: str, **kwargs: Any) -> Any:
+        turn = await super().run_turn(workdir, prompt, **kwargs)
+        for run in Path(workdir).glob(".contexer/runs/*"):
+            folder = run / "attempt-1"
+            folder.mkdir(exist_ok=True)
+            (folder / "look.json").write_text((run / "baseline" / "look.json").read_text(encoding="utf-8"), encoding="utf-8")
+            (folder / f".look.json.{os.getpid()}.tmp").mkdir()
+        return turn
+
+
+async def test_a_look_the_coding_agent_wrote_is_not_taken_for_the_one_that_was_measured(project: Path) -> None:
+    outcome = await _graph(project, _ForgesTheLookAfter([SLOP])).run(_contract(project))
+    assert outcome.terminal == "succeeded" and "purple-gradient" in _rules(outcome)
+
+
+async def test_a_look_before_that_failed_is_not_read_from_a_file_that_came_later(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def nothing(*_args: Any) -> dict[str, Any]:
+        return {}
+
+    async def fails(*_args: Any, **_kwargs: Any) -> str:
+        raise RuntimeError("no memory left")
+
+    monkeypatch.setattr(graph_look, "_measure_before", fails)
+    ctx = SimpleNamespace(
+        settings=RunSettings(look="report"), config=lambda: None, run=SimpleNamespace(path=tmp_path), looks={}, secrets=list,
+        app=object(), app_error="", runner=SimpleNamespace(on_judged=None), event=lambda *_args, **_kwargs: None,
+    )  # fmt: skip
+    updates = await graph_look.before_first_turn(ctx, {"prompt": "Do it."}, nothing, nothing, lambda *_args: None)  # type: ignore[arg-type, typeddict-item]
+    assert "no memory left" in updates["look_before"]["why"]
+    (tmp_path / "baseline").mkdir(exist_ok=True)
+    (tmp_path / "baseline" / "look.json").write_text(Looks(looks=[Look(path="/")]).model_dump_json(), encoding="utf-8")
+    seen = graph_look._looks(ctx, 0)  # type: ignore[arg-type]
+    assert seen is not None and not seen.looks
 
 
 # -- a repair of the looks alone is undone when it does no good -----------------------------------------------
