@@ -7,21 +7,22 @@ every node. Group: Runs (`docs/decisions/0004-where-code-lives.md`).
 
 | File | What it holds |
 | --- | --- |
-| `engine.py` | `GraphController`: `run`, `run_goal` and `resume`; budget, transcripts, stop file |
+| `engine.py` | `GraphController`: `run`, `run_goal`, `resume`; budget, stop file |
 | `build.py` | `build_graph()`: nodes, edges and the checkpointer; `step_limit` |
-| `nodes.py` | `make_nodes()`: each node does one thing and returns what it changed |
+| `nodes.py` | `make_nodes()`: each returns what it changed |
 | `replays.py` | What is replayed after an attempt's own |
-| `found_code.py` | An earlier check that fails: asks the code as it was found, once |
+| `found_code.py` | An earlier check that fails: asks the code as found, once |
+| `look.py` | How pages look, before and after: notes, never a verdict |
 | `routing.py` | Every edge, a pure function of the state; `settle` |
 | `facts.py` | Questions about the state and results |
-| `endings.py` | A run cut short: `stopped_outcome`, `crashed_outcome` |
+| `endings.py` | A run cut short: stopped, crashed |
 | `state.py` | `LoopState`: plain data in the checkpoint |
-| `context.py` | `RunContext`: the live objects (dev server, agent, models) a checkpoint cannot hold |
+| `context.py` | `RunContext`: the live objects a checkpoint cannot hold |
 | `turn_events.py` | A coding turn as events |
 | `cut_off.py` | A cut-off coding turn: `turn.json`, and continuing it |
 | `kept_secrets.py` | When secret files are copied and put back |
 | `baseline_reuse.py` | What earlier runs say: a baseline's passes, a check not judged |
-| `resume_point.py` | Where a resume continues; a run killed on the found code |
+| `resume_point.py` | Where a resume continues; a run killed on found code |
 | `doubt.py` | A check a rule doubts gets no repair; the coding agent's doubt is shown |
 
 ## Inputs
@@ -52,7 +53,7 @@ every node. Group: Runs (`docs/decisions/0004-where-code-lives.md`).
 ## Tests
 
 `tests/test_graph.py`, `tests/test_graph_preflight.py`, `tests/test_graph_regressions.py`,
-`tests/test_graph_resume.py`, `tests/test_resume_cut_off_turn.py`, `tests/test_resume_record.py`, `tests/test_graph_review.py`,
+`tests/test_graph_resume.py`, `tests/test_resume_cut_off_turn.py`, `tests/test_resume_record.py`, `tests/test_graph_review.py`, `tests/test_graph_look.py`,
 `tests/test_turn_events.py`, `tests/test_run_stop.py`, `tests/test_repair_session.py`,
 `tests/test_diagnose_replay.py`, `tests/test_late_config_change.py`, `tests/test_baseline_reuse.py`,
 `tests/test_commands_before.py`, `tests/test_check_never_seen.py`, `tests/test_kept_attempt.py`, `tests/test_check_doubted.py`,

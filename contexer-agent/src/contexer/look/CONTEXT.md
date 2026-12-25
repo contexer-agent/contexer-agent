@@ -20,12 +20,12 @@ before a change. Group: Proof (`docs/decisions/0004-where-code-lives.md`).
 ## Inputs
 
 - A Playwright page in the state a passed check left it in, or a path of the running app.
-- The look before the change, the change's diff and the goal's words.
+- The look before the change, the change's diff and the goal's words (`graph/look.py` gives them).
 
 ## Outputs
 
-- `verification/runner.py` calls `LookMeter.judged` through `on_judged`; `cli/look_cli.py` opens pages without a run.
-  Pictures go to `look/*.jpg` in the run folder.
+- `verification/runner.py` calls `LookMeter.judged` through `on_judged`; `graph/look.py` and `cli/look_cli.py` do
+  the rest. `look.json` and `look/*.jpg` in a run folder.
 
 ## Rules
 
@@ -45,5 +45,5 @@ before a change. Group: Proof (`docs/decisions/0004-where-code-lives.md`).
 ## Tests
 
 `tests/test_look_measure.py`, `tests/test_look_hook.py`, `tests/test_look_rules.py`, `tests/test_look_compare.py`,
-`tests/test_look_change.py`, `tests/test_look_words.py`, `tests/test_look_seeded.py`, `tests/test_look_cli.py`.
+`tests/test_look_change.py`, `tests/test_look_words.py`, `tests/test_look_seeded.py`, `tests/test_graph_look.py`, `tests/test_look_report.py`, `tests/test_look_cli.py`.
 Reference: `docs/decisions/0006-how-a-page-looks-is-measured-and-never-a-verdict.md`, `docs/usage.md`.

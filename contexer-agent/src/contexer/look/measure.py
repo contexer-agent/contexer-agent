@@ -22,7 +22,7 @@ import json
 import logging
 import re
 from collections import Counter
-from collections.abc import Callable, Coroutine, Sequence
+from collections.abc import Callable, Coroutine, Iterable, Sequence
 from functools import cache
 from importlib.resources import files
 from pathlib import Path
@@ -32,7 +32,7 @@ from weakref import WeakSet
 
 from contexer.browser.launch import chromium, close_browser
 from contexer.look.models import DEFAULT_WIDTHS, Look, Looks, PageFacts
-from contexer.observer.network import site
+from contexer.observer.network import RateLimits, site, watch_rate_limits
 from contexer.verification.checks import Check, mask_here
 
 if TYPE_CHECKING:
@@ -209,7 +209,7 @@ class LookMeter:
 
 async def measure_pages(
     base_url: str,
-    paths: Sequence[str],
+    paths: Iterable[str],
     meter: LookMeter,
     *,
     storage_state: dict[str, Any] | None = None,
@@ -217,10 +217,13 @@ async def measure_pages(
     headless: bool = True,
     navigation_timeout: float = 15.0,
     timeout_scale: float = 1.0,
+    pause: float = 0.0,
 ) -> None:
     """Open each path of the app once, the way a check opens it, and measure it. Each path leaves one look in ``meter``.
 
     Each has a context of its own, as each check has, and it is the context that is closed: see :func:`_hold_requests`.
+    The next path is asked for when the one before it is measured, so ``paths`` can end early. ``pause``: seconds between
+    two pages, as between two checks (``[checks] pause``).
 
     A page that does not open is a look with a ``problem``, and so is one the app answers with an error for: an error page
     is not how the app looks. An address the app says it has no page at is marked ``missing``. Only a browser that does
@@ -228,8 +231,14 @@ async def measure_pages(
     """
     from contexer.verification.routes import install_routes  # it reads config/, which reads checks.py
 
+    asked: set[str] = set()
     async with chromium(headless) as browser:
-        for path in dict.fromkeys(paths):
+        for path in paths:
+            if path in asked:
+                continue
+            asked.add(path)
+            if pause > 0 and meter.looks:
+                await asyncio.sleep(pause)
             context = await browser.new_context(
                 viewport={"width": VIEWPORT[0], "height": VIEWPORT[1]}, ignore_https_errors=True, storage_state=cast(Any, storage_state)
             )
@@ -249,11 +258,13 @@ async def _open_and_measure(context: BrowserContext, base_url: str, path: str, m
     page: Page | None = None
     problem = ""
     status = 0
+    limits = RateLimits()
     try:
         if site(address) != site(base_url):
             problem = "the page is not the app's"
         else:
             page = await context.new_page()
+            watch_rate_limits(page, base_url, limits)
             answer = await page.goto(address, wait_until="load", timeout=seconds * 1000)
             status = answer.status if answer is not None else 0
             try:
@@ -264,6 +275,8 @@ async def _open_and_measure(context: BrowserContext, base_url: str, path: str, m
                 problem = "it led to a page that is not the app's"
             elif status >= 400 and status not in _NO_PAGE:
                 problem = f"the app answered with an error ({status})"
+            elif limits.requests:  # the page is there without its data, or without a style
+                problem = "the app limits how many requests it answers (429)"
     except Exception as exc:  # noqa: BLE001 - one page that does not open is no reason to leave the others out
         logger.debug("A page could not be opened: %s", type(exc).__name__)
         problem = f"the page did not open ({type(exc).__name__})"

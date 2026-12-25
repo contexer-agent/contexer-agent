@@ -63,7 +63,9 @@ for causes, review the diff). They suggest. Code decides.
 - Not a coding agent. It never edits your application code.
 - Not a unit-test framework. It tests the running app the way a user would.
 - Not for mobile or desktop apps: web apps, in Chromium, only.
-- Not a visual-design checker.
+- Not a judge of taste. It measures what is broken at phone, tablet and desktop
+  width and what is new to your app's look (section "How it looks" of a run's
+  report), and that never passes or fails anything.
 
 ---
 
@@ -591,7 +593,9 @@ What makes this more than "run tests in a loop":
 - **Keep the best.** Each attempt is scored (+1 per check of this contract
   proven, -2 per earlier check broken). A worse attempt is undone.
 - **Tamper guard.** If the agent edits the contract to make it pass, the
-  file is put back and the run ends as `tampered`.
+  file is put back and the run ends as `tampered`. If it does so in the one
+  turn that was only about how the pages look, that whole turn is undone, the
+  pass before it stands, and the result names the file.
 - **Repeated failure.** If the same failure survives a repair, the next
   repair starts a fresh agent session focused on it.
 - **The project is never left worse than it was found.**
@@ -1021,7 +1025,7 @@ Issues: https://github.com/contexer-agent/contexer-agent/issues
 
 Said plainly, so nobody finds them the hard way:
 
-- **Web apps in Chromium only.** No mobile, no desktop, no visual checks.
+- **Web apps in Chromium only.** No mobile or desktop apps.
 - **Check quality depends on the model and on you reading them.** A run
   approved with `--yes` once passed while the agent had removed a delete
   confirmation; the review caught it, the checks did not.
