@@ -1157,7 +1157,7 @@ def _staged_entries(root: Path, start: str) -> list[tuple[str, str, str]] | None
 
 
 # `--text`: whether a file is shown is not for a .gitattributes to say, which the change can bring itself, nor for a NUL in it.
-# A real binary file costs the scan a few tenths of a second per MB, like any text.
+# A real binary file costs the scan as much as text of its size: up to 2 s per MB on a busy computer.
 _SCANNED = ("--text", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", _EACH)
 
 

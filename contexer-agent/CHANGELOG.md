@@ -146,12 +146,16 @@
   - What is read before the push is the commits that are pushed, after your hooks ran. **A pre-commit hook that stages more
     than the change, such as `git add -A`, can now stop the push** when that takes in a file that was yours and not in git,
     a file git ignored, a workflow or a secret. The note names it.
-  - `--resume RUN --pr` goes by what was ignored when the run first began, and reads the commits made since then too, but
+  - `--resume RUN --pr` goes by what was ignored, or not in git, when the run first began, and reads the commits made since then too, but
     not those the remote's base branch has: what you pulled in while the run was stopped is not this run's. A run that
-    0.11.1 or earlier began goes by what is ignored when it is resumed, and the note says so.
+    0.11.1 or earlier began goes by what is so when it is resumed, and the note says so.
+- **A note that says "Not pushed" names every reason at once** and the commands that push the branch without what it
+  names. They make one commit of all since the run began, because a commit that takes a file out again still sends it.
+- **The warning before a run about commits that the remote does not have** names the files in them that git is told to
+  ignore, or that hold secrets by their name. They go out with the pull request. Nothing is stopped: they can be yours.
 - **The secret scan before a push reads every file of the change as text**, also one that a `.gitattributes` says not to show
   in a diff, one with a NUL in it and one in UTF-16, and it reads each to its end. A real binary file is read too, which
-  takes a few tenths of a second per MB.
+  can take 2 s per MB on a busy computer.
 - **A change to a submodule stops the push** as before, now also when `.gitmodules` says to ignore changes in it.
 - **Going back deletes and writes over only what a snapshot holds.** That goes for a run that goes back to an earlier
   attempt and for `contexer restore`. Something else that stands where a file is to be put back stays as it is, is named,
@@ -161,6 +165,8 @@
   - A link to another folder (a Windows junction) that was not there when the run began is left out and named, and the
     pull request is a draft. Its files are not in the commit.
   - When a folder of the project cannot be looked at, nothing is put back there, and that is said.
+  - When a program keeps a file open, `contexer restore` says that it restored the rest and how to go on, and no longer that
+    nothing was restored. A file the run made that could not be deleted is named. An undo that was stopped can be run again.
   - A file the run made in a folder that only holds ignored files, and is not ignored itself, is recorded now.
   - For a run that 0.11.1 or earlier began, `contexer restore` goes by what is ignored now. It too deletes and writes over
     only what a snapshot holds.

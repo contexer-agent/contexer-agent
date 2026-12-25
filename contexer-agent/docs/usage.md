@@ -499,7 +499,7 @@ takes all of it, not the lines the run changed. When the run changed such a
 file, Contexer names it and asks once at a terminal whether to push it; with
 `--yes`, `--json` or no terminal it does not push: the work is committed on
 the local branch, and the note says how to go on (push the branch yourself, or
-take the file out of the commit; before the next run, commit the file or add
+take the file out with the commands it gives; before the next run, commit the file or add
 it to `.gitignore`). A file the coding agent created during the run is
 committed as before. The checks are replayed in your working folder, not on a
 clean checkout of the commit. When untracked files remain there that the
@@ -541,7 +541,9 @@ back, unless your `.gitignore` takes it back in (`!seed.db`): when one was writt
 to since then, by a migration for instance, it is named, and undoing that is up to you.
 A restore deletes and writes over only what a snapshot holds. When something else stands
 where a file goes, a folder git ignores for instance, it stays and is named: move it away
-and restore again.
+and restore again. When a program has a file open and keeps it from being replaced, the other
+files are put back and the command says so: close the program, run it with `--undo`, and
+restore again.
 
 Files that hold secrets (`.env`, `.npmrc`, a key) are in no snapshot. A run
 copies them outside the project before its first coding turn. One the agent

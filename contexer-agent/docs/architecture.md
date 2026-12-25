@@ -2767,8 +2767,8 @@ changed nothing (`go_on_after`), while a repair round is left.
   when a person says yes to the checks) and the digest of the files that
   define done (written by `RunContext.recapture_guard`, at the start and each
   time Contexer itself writes those files), and the commit the run began on with
-  the paths git ignored then (`_keep_start`, for a hand-over planned after a
-  resume) and what the first snapshot left out (§10). When the graph reaches
+  the paths git ignored then and the files it did not have (`_keep_start`, for a
+  hand-over planned after a resume) and what the first snapshot left out (§10). When the graph reaches
   its end, only where the run began is kept (`finish`), for `contexer restore`;
   `runs prune` removes it. Resume refuses a run with no checkpoint (one made
   before 0.5.0, or a verification) and a finished run (its `run.json` is not
@@ -2913,6 +2913,11 @@ changed nothing (`go_on_after`), while a repair round is left.
   stands there and, for a folder, at all that is in it. Something no snapshot
   holds, or that the disk does not say anything about, stays; that file is not
   put back, and it is said which.
+- On Windows a program that has a file open can keep git from replacing it.
+  git goes on with the other files and fails at the end (`PartlyRestored`: the
+  command says that it is partly done, with git's words for the file). Of a
+  file made since that it cannot delete it only warns, so `restore` looks
+  whether it is still there and returns it with the databases that stayed.
 - What was there when the run began (`begin`, right after snapshot 0): the
   paths git ignored and that snapshot left out, the repositories inside the
   project (git records their commit only), and the junctions with where they
@@ -2931,11 +2936,13 @@ changed nothing (`go_on_after`), while a repair round is left.
   there when the run began, or led elsewhere, is left out like a path on the
   list and named, and its name is among what the attempt changed outside the
   snapshots, so the pull request is a draft. The hand-over takes nothing from
-  behind it (`HandoffPlan.links`). Those the person had are folders of the
+  behind it (`HandoffPlan.links`), nor from behind one beside the project, in
+  the same repository, which it looks for itself. Those the person had are folders of the
   project, as before. A symbolic link is recorded as a link, never what is
   behind it.
-- The snapshot before a `contexer restore` puts the ignore files back too, so
-  what it left out is noted as well (`<run>.undo`), and `--undo` goes by that.
+- `contexer restore` takes a snapshot first (`<run>/undo`). An undo moves that
+  one only when it went through, so one that was stopped is run again and goes
+  back to the same.
 - `changed_paths` (`diff --name-only --no-renames`), `diff` (stat and patch,
   masked and cut at 200,000 characters; `max_chars=None` is all of it, unmasked,
   for code to read), `resolve(ref)`.
@@ -4374,7 +4381,9 @@ refused with the command that puts it there (`git push -u <remote>
 remote that does not answer (no network, no access) stops nothing and is
 said as a warning (`HandoffPlan.warnings`), and so are commits on the base
 that the remote does not have, which the pull request would show beside
-the run's own commit. A base that is behind the remote is not mentioned.
+the run's own commit; the files they add that git is told to ignore, or that
+hold secrets by their name, are named there (`_not_meant_to_go`). A base that
+is behind the remote is not mentioned.
 
 `hand_off(plan, outcome, contract, issue)` after the run, unless it was
 tampered or cancelled, and only when files changed:
@@ -4391,8 +4400,10 @@ tampered or cancelled, and only when files changed:
    it, `run` asks once at a terminal, and without a yes (`--yes`, `--json`,
    no terminal, the issue flow) the commit stays on the local branch and is
    not pushed (#305). What is compared is everything the push would add, the
-   agent's own commits included, and a yes covers only the files the
-   question named. `make_patch` refuses such a file. A file the agent
+   agent's own commits included (`_persons_own`), and a yes covers only the
+   files the question named. `make_patch` refuses such a file, also one the
+   agent committed. For a resumed run the list is that of now and that of
+   the run's record: git can have the file by then. A file the agent
    created during the run is not in that list and is committed; one that
    an earlier turn of a resumed run made is in it, and is known as the
    run's by `RunOutcome.created_files` (what the first snapshot did not
@@ -4453,7 +4464,9 @@ tampered or cancelled, and only when files changed:
    a hook of the repository's can stage more, or commit, after everything was
    looked at. So it is read after the commit, from the commits themselves
    (`_own_commits`), one by one, and a file that one commit adds and the next
-   removes is read too. They are read as the repository stores them
+   removes is read too. The note gives every reason not to push at once, and
+   one way on (`_without_it`): `git reset --soft` to the starting commit, take
+   out what is named, and commit again. Another commit on top would send it. They are read as the repository stores them
    (`procutil.py: AS_STORED`), which is what a push sends. The note says how
    many commits the agent made. `runs_in_ci.py`
    names the changed files CI runs (dependency manifests, lockfiles, the
