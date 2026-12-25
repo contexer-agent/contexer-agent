@@ -4459,7 +4459,8 @@ tampered or cancelled, and only when files changed:
    package scripts and dependencies a `package.json` adds or changes,
    install settings, build files, test configuration that runs as code,
    local actions, other CI files): they are in the note and near the top of
-   the description. Then push with `--set-upstream`
+   the description. Then the commit that was read is pushed, by its id, and the
+   branch is set to follow the one on the remote
    (`GIT_TERMINAL_PROMPT=0`); in Actions the token is passed as an
    `http.<server>/.extraheader`, so nothing is stored in `.git/config`.
    That push, and every `ls-remote` that carries the token (`_to_remote`),

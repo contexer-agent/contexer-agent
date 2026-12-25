@@ -645,7 +645,12 @@ def hand_off(
         if not _REMOTE_NAME.fullmatch(plan.remote):  # the command is given as it is to be typed, so every name in it is checked
             said, how = f"{said} Push the branch and open the pull request yourself, or run again.", ""
         return Handoff(branch, commit, False, None, False, True, note + said, remote_fix=how)
-    pushed = _to_remote(plan, *quiet, "push", "--quiet", "--set-upstream", plan.remote, branch, timeout=180)
+    # By its id, and no tag with it (`push.followTags`): this commit was read, and the branch can be moved in the meantime. git
+    # then sets no upstream, so that is done here.
+    pushed = _to_remote(plan, *quiet, "push", "--quiet", "--no-follow-tags", plan.remote, f"{commit}:refs/heads/{branch}", timeout=180)
+    if pushed is not None:
+        for name, value in (("remote", plan.remote), ("merge", f"refs/heads/{branch}")):
+            _git(plan.root, "config", f"branch.{branch}.{name}", value)
     if pushed is None:
         return Handoff(
             branch, commit, False, None, False, not succeeded,

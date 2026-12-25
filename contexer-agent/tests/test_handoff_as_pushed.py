@@ -280,3 +280,37 @@ def test_a_hook_that_formats_the_change_is_as_before(checkout: Path) -> None:
     handoff, fake = _hand_over(checkout, plan_handoff(checkout))
     assert _is_ready(checkout, handoff, fake) and "commit" not in handoff.note, handoff.note
     assert git(checkout.parent / "remote.git", "show", f"{handoff.branch}:app.js") == "let count = 2;"
+
+
+# -- the commit that was read is the one that is pushed ---------------------------------------------
+
+
+def test_a_branch_that_is_moved_after_the_reading_is_not_what_goes_out(checkout: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    plan = plan_handoff(checkout)
+    to_remote = handing._to_remote
+
+    def moved_first(plan: handing.HandoffPlan, *args: str, timeout: float = 60) -> str | None:
+        if "push" in args and "--dry-run" not in args:
+            later = git(checkout, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "one more")
+            git(checkout, "update-ref", "HEAD", later)
+        return to_remote(plan, *args, timeout=timeout)
+
+    monkeypatch.setattr(handing, "_to_remote", moved_first)
+    handoff, fake = _hand_over(checkout, plan)
+    assert _is_ready(checkout, handoff, fake)
+    assert git(checkout, "ls-remote", "--heads", "origin", handoff.branch).split()[0] == handoff.commit != git(checkout, "rev-parse", "HEAD")
+
+
+def test_no_tag_goes_out_with_it(checkout: Path) -> None:
+    """Its text was not read."""
+    git(checkout, "config", "push.followTags", "true")
+    plan = plan_handoff(checkout)
+    git(checkout, "tag", "-a", "v1", "-m", KEY_LINE)
+    handoff, fake = _hand_over(checkout, plan)
+    assert _is_ready(checkout, handoff, fake) and git(checkout, "ls-remote", "--tags", "origin") == ""
+
+
+def test_the_branch_follows_the_one_on_the_remote(checkout: Path) -> None:
+    """So that `git push` and `git pull` in it need no more words."""
+    handoff, _fake = _hand_over(checkout, plan_handoff(checkout))
+    assert git(checkout, "rev-parse", "--abbrev-ref", "HEAD@{upstream}") == f"origin/{handoff.branch}"
