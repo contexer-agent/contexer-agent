@@ -969,12 +969,14 @@
     return { el, behind: others.filter((s) => before(el, s) && (isBare(el) || isRow(s, el, place) || isItemLike(el, s))) };
   }
   // The page as headings, their rows, and what is in no row. A row has a name only when `resolve` finds it by that name.
-  function inventory() {
+  // Null when it is not done by `until`.
+  function inventory(until) {
     const partOf = (head) => ({ head, rows: [], loose: [], more: 0, rowOf: rowFinder(head, page(), (row) => sureRow(row, head)) });
     const parts = [partOf(null)];
     const heads = headings(page()).filter((h) => isShown(h) && !closest(h, ITEM));
     const seen = new Set();
     for (const l of leaves(page())) {
+      if (Date.now() > until) return null;
       const last = parts[parts.length - 1], h = heads.find((x) => contains(x, l.el));
       if (h && !seen.has(h) && !isIn(last.rows, h)) {
         seen.add(h);
@@ -987,13 +989,14 @@
       else part.rows.push(row.el, ...row.behind);
     }
     for (const part of parts) part.loose = part.loose.filter((l) => !isIn(part.rows, l.el)); // "08:00" before the name of its row
-    return parts.filter((p) => p.head || p.rows.length || p.loose.length).map(describePart);
+    const described = parts.filter((p) => p.head || p.rows.length || p.loose.length).map((part) => describePart(part, until));
+    return Date.now() > until ? null : described;
   }
-  function describePart({ head, rows, loose }) {
+  function describePart({ head, rows, loose }, until) {
     const heading = head ? clean(attr(head, "aria-label") || textOf(head)) : "", lists = new Map();
     for (const row of rows) lists.set(parentOf(row), [...(lists.get(parentOf(row)) || []), row]);
     const drawn = Array.from(lists.values(), (list) => list.slice(0, MAX_ROWS)).flat();
-    const described = drawn.map((row) => describeRow(row, heading));
+    const described = drawn.map((row) => (Date.now() > until ? null : describeRow(row, heading)));
     return { heading, rows: described, loose: loose.map(describeLeaf), more: rows.length - drawn.length };
   }
   const describeLeaf = (l) => (isText(l) ? `"${l.said}"` : `${l.kind} "${l.said}"`);
@@ -1027,7 +1030,7 @@
     return [el];
   }
   function ask(want, root) {
-    if (want.ask === "inventory") return answer(inventory());
+    if (want.ask === "inventory") return answer(inventory(Date.now() + want.ms));
     const row = resolve(want), isFound = row.state === "one";
     if (want.ask === "row") return isFound ? [row.inner] : [];
     if (want.ask === "holds") return answer({ says: isFound ? holds(row, root) : "untold", why: row.why });

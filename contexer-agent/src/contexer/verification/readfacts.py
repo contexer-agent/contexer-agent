@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from contexer.pagefacts import PageFields, PageRow
@@ -31,6 +32,8 @@ _FEWEST_FIELDS = 2
 # Reading the rows takes 4 s on a page of 5,000 elements and grows faster than the page does.
 _MAX_ELEMENTS = 10_000
 _MAX_SECONDS = 15.0
+# The script itself stops after this long: one that nobody waits for any more still holds the page.
+_ROW_SECONDS = 8.0
 # How much of a row's text, from one of its elements on, is looked through for a secret that goes on in the next.
 _JOINED_CHARS = 400
 
@@ -78,7 +81,7 @@ async def read_facts(page: Page) -> tuple[list[PageRow], list[PageFields]]:
     groups: list[PageFields] = []
     try:
         elements = await asyncio.wait_for(page.evaluate("() => document.getElementsByTagName('*').length"), _MAX_SECONDS)
-        for section in await asyncio.wait_for(row_rule.inventory(page), _MAX_SECONDS) if elements <= _MAX_ELEMENTS else ():
+        for section in await asyncio.wait_for(row_rule.inventory(page, _ROW_SECONDS), _MAX_SECONDS) if elements <= _MAX_ELEMENTS else ():
             rows = [PageRow(heading=_whole(section.heading), name=_whole(r.name), texts=_all(r.texts), controls=_all(r.controls)) for r in section.rows]
             found += [row for row in rows if row.name and not _hides_a_secret(row.texts, mask_here())]
     except Exception as exc:  # noqa: BLE001 - a page that hangs or goes on to another
@@ -128,11 +131,13 @@ async def page_says(page: Page, check: Check) -> dict[str, OtherValue]:
     """For a check that failed: the expectations of a value no step changes, as they are described, each with what the page
     says now in its place. Often empty.
 
-    The page is asked only when the check expects such a text at all.
+    The page is asked only when the check expects such a text at all. What it says is masked here, whole: a name is cut where
+    it is said, and half a secret is one that no mask finds.
     """
     from contexer.contract.untouched import expected_value, values_in  # contract/ is built on this package's checks
 
     if not any(expected_value(expectation) for expectation in check.expect):
         return {}
     rows, _fields = await read_facts(page)
-    return values_in(check, rows)
+    mask = mask_here()
+    return {at: replace(other, shown=mask(other.shown), row=mask(other.row)) for at, other in values_in(check, rows).items()}

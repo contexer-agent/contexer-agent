@@ -1205,13 +1205,13 @@ class CheckRunner:
             await page.wait_for_timeout(int(value))
             return
         if step.action == "goto":
-            address = _plain_address(base_url, step.value or "")
-            if _site(address) != _site(base_url):
-                # A check proves the app it was started on. An address elsewhere proves nothing about it, and
-                # is how a check written by a steered model would send something out.
-                raise ValueError(f"goto would open another site ({_site(address)}); a check stays on the app under test")
-            same = page.url.split("#")[0] == address.split("#")[0]
+            address = app_address(base_url, step.value or "")
+            same, open_already = page.url.split("#")[0] == address.split("#")[0], page.url == address
+            if same:
+                await self._note_still_there(page)
             await page.goto(address, wait_until="load", timeout=self.navigation_timeout * 1000)
+            if open_already and "#" in address:  # a browser loads nothing for the address it is on when that has a fragment
+                await page.reload(wait_until="load", timeout=self.navigation_timeout * 1000)
             for named in self._names.get(page, []) if not same else ():
                 named.before, named.seen = None, False  # another page: what an earlier one had says nothing of it
             return
@@ -1345,6 +1345,18 @@ class CheckRunner:
             named.seen = named.seen or any(shown for _name, shown, _acted in called)
             named.used = named.used or any(acted for _name, _shown, acted in called)
             named.acted |= {name for name, _shown, acted in held if acted}
+
+    async def _note_still_there(self, page: Page) -> None:
+        """Just before the same page is opened again: what is gone now and there afterwards is no older element, it came back."""
+        for named in self._names.get(page, []):
+            if named.before is None:
+                continue  # no step was taken yet
+            try:
+                now = [name for name, shown, _acted in await _locate(page, named.target).evaluate_all(_HOLDERS_JS, None) if shown]
+            except Exception as exc:  # noqa: BLE001 - the page is being replaced: nothing was seen on it
+                logger.debug("Names before the page is opened again not noted: %s", exc)
+                continue
+            named.before = list((Counter(named.before) & Counter(now)).elements())
 
     async def _held_before(self, page: Page, exp: Expectation) -> str:
         """What alone keeps ``exp`` from holding when the check may be about another element, which is gone (#346); '' otherwise.
@@ -2761,6 +2773,18 @@ def _plain_address(base_url: str, value: str) -> str:
     address = urljoin(base_url, value)
     if "@" in (site := urlsplit(address).netloc) and (site != urlsplit(base_url).netloc or "@" in urlsplit(value).netloc):
         raise ValueError("a goto address may not contain a user name")
+    return address
+
+
+def app_address(base_url: str, value: str) -> str:
+    """The address of the app that ``value`` of a ``goto`` opens; ValueError for one elsewhere.
+
+    A check proves the app it was started on. An address elsewhere proves nothing about it, and is how a check written by
+    a steered model would send something out.
+    """
+    address = _plain_address(base_url, value)
+    if _site(address) != _site(base_url):
+        raise ValueError(f"goto would open another site ({_site(address)}); a check stays on the app under test")
     return address
 
 

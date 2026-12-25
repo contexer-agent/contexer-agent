@@ -124,10 +124,13 @@ async def holds(row: RowName, element: Locator) -> Held:
     return Held(**await _answer(element.locator(_question("holds", row))))
 
 
-async def inventory(page: Page) -> list[Section]:
-    """The page as headings and rows: what a model that drafts checks can name, and what `resolve` then finds."""
-    parts = await _answer(page.locator(f'{ENGINE}={{"ask": "inventory"}}'))
-    return [Section(**{**part, "rows": [SeenRow(**row) for row in part["rows"]]}) for part in parts]
+async def inventory(page: Page, seconds: float = 30.0) -> list[Section]:
+    """The page as headings and rows: what a model that drafts checks can name, and what `resolve` then finds.
+
+    Nothing when that takes the page longer than ``seconds``: half of a list would read like all of it.
+    """
+    parts = await _answer(page.locator(f"{ENGINE}={json.dumps({'ask': 'inventory', 'ms': int(seconds * 1000)})}"))
+    return [Section(**{**part, "rows": [SeenRow(**row) for row in part["rows"]]}) for part in parts or []]
 
 
 def _question(ask: str, row: RowName) -> str:

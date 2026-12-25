@@ -11,6 +11,8 @@ in a database no snapshot holds spoils it for the old code too, and the run said
 from __future__ import annotations
 
 import sys
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -85,6 +87,35 @@ async def test_a_row_the_change_broke_is_repaired(tmp_path: Path) -> None:
     outcome = await _run(root, agent, events).run(made)
     assert len(agent.prompts) == 2 and outcome.terminal == "succeeded", outcome.reason
     assert not outcome.doubted_checks
+
+
+@pytest.mark.parametrize("where", ["site", "file"])
+async def test_only_the_app_is_read_before_the_change(tmp_path: Path, where: str) -> None:
+    """A check of a contract may name any address. The replay opens none but the app's, and neither does what reads the page before it."""
+    asked: list[str] = []
+
+    class Other(BaseHTTPRequestHandler):
+        def log_message(self, *args: Any) -> None:
+            pass
+
+        def do_GET(self) -> None:
+            asked.append(self.path)
+            self.send_response(200)
+            self.end_headers()
+
+    private = tmp_path / "private.html"
+    private.write_text("<h2>Accounts</h2><ul><li>Bank <b>PRIVATE 4711</b></li><li>Mail <b>PRIVATE 0815</b></li></ul>", encoding="utf-8")
+    server = HTTPServer(("127.0.0.1", 0), Other)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    address = f"http://127.0.0.1:{server.server_port}/collect" if where == "site" else private.as_uri()
+    root, made = _project(tmp_path, {**OTHERS, "check": {**OTHERS["check"], "steps": [{"action": "goto", "value": address}, *EDIT]}})
+    try:
+        outcome = await _run(root, ScriptedAgent([{"index.html": loan_page.with_edit()}] * 3), []).run(made)
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert asked == [] and outcome.terminal != "succeeded"
+    assert not [f for f in root.rglob("*") if f.is_file() and b"PRIVATE" in f.read_bytes()]
 
 
 # An app whose rows are in a database git ignores. ``SQL`` is what "Save" runs; one without a WHERE sets every rate.

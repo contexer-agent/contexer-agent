@@ -64,6 +64,7 @@ PAGES = {
     "no-dialog": (LIST, ""),
     "delete-all": (ALL, "on('Delete all', () => dialog('Delete'));"),
     "clear": (LIST + "<button>Clear list</button>", "on('Clear list', () => dialog('Delete'));"),
+    "clear-not-saved": (LIST + "<button>Clear list</button>", "on('Clear list', () => dialog('Delete', () => { document.querySelector('ul').innerHTML = ''; }));"),
     "toolbar": (
         "<button>Delete Milk</button><button>Delete Eggs</button><p><button>Delete selected</button></p>",
         "on('Delete selected', () => dialog('Delete', () => { document.querySelector('p').remove(); }));",
@@ -195,6 +196,15 @@ async def test_another_page_forgets_what_was_there_before_and_the_same_one_does_
         again = {"action": "goto", "value": address}
         result = await ran(runner, app_url, "form", [*click("Add loan", "Cancel"), again], hidden("Save"))
         assert not result.passed and result.outcomes[0].held_before is held, result.summary()
+
+
+@pytest.mark.anyio
+async def test_what_was_gone_and_is_back_when_the_page_is_opened_again_is_repaired(runner: CheckRunner, app_url: str) -> None:
+    """The list was cleared in the page and never saved. "Delete Milk" is not the one that was there all the time."""
+    again = {"action": "goto", "value": "/clear-not-saved.html"}
+    result = await ran(runner, app_url, "clear-not-saved", [*click("Clear list", "Delete"), again], hidden("Delete"))
+    assert not result.passed and not result.outcomes[0].held_before, result.summary()
+    assert suspected([], result) is None
 
 
 @pytest.mark.anyio

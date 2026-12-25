@@ -24,7 +24,6 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from typing import Any
-from urllib.parse import urljoin
 
 from contexer.addresses import credential_values
 from contexer.contract.untouched import expected_value, goal_gives, holds_still, rest_stays, values_in
@@ -34,9 +33,11 @@ from contexer.graph.context import RunContext
 from contexer.graph.facts import _contract
 from contexer.graph.replays import _verdicts
 from contexer.graph.state import LoopState
+from contexer.observer.network import site
 from contexer.pagefacts import fact_lines, rows_in
 from contexer.verification.checks import Check, mask_here, masking
 from contexer.verification.models import AcceptanceCriterion
+from contexer.verification.runner import app_address
 
 # How many pages are read before the first turn, and how much of their rows is kept.
 _MAX_PAGES = 3
@@ -65,9 +66,13 @@ async def read_before_the_change(ctx: RunContext, state: LoopState, start: Calla
         if ctx.app.kind == "dev":
             extra["timeout"] = DEV_SERVER_LOAD_TIMEOUT
         for path in list(dict.fromkeys(_opens(check) for check in checks))[:_MAX_PAGES]:
+            try:
+                address = app_address(ctx.app.url, path)
+            except ValueError:
+                continue  # not a page of the app: the replay does not open it either
             with masking(session.verifier.runner.secrets), masking(credential_values(ctx.app.url)):
-                page = (await session.observer.observe(urljoin(ctx.app.url, path), screenshot=False, patient=True, **extra)).masked(mask_here())
-            if page.success:
+                page = (await session.observer.observe(address, screenshot=False, patient=True, **extra)).masked(mask_here())
+            if page.success and site(page.landed_url or address) == site(ctx.app.url):
                 kept += fact_lines(page.rows, [], contract.goal, _MAX_CHARS)
     except Exception as exc:  # noqa: BLE001 - what cannot be read is not known, and the check is repaired as before
         ctx.event("strategy", f"What the page says before this change could not be read ({type(exc).__name__}).")
