@@ -11,6 +11,12 @@
   folder, without your MCP servers, behind a password, and with no conversation kept. Contexer keeps no credential of
   OpenCode's. A provider that refuses, or a model that keeps calling tools it does not have, ends the call with the reason.
   Tried live with OpenCode 1.4.3 and DeepSeek V4.1 on Azure. A login for Codex is not built yet.
+- **`contexer look`: how the pages look, measured.** It opens your app's pages at 375, 768 and 1280 px and reports what
+  is broken there (a page that scrolls sideways, a control cut off or covered, text that is clipped or too pale, click
+  targets under 24 px, images that did not load) and looks that generated pages are known for (purple gradients, glows,
+  gradient text, side stripes, glass, emoji as icons, icon tiles, cards in cards). `--save` and `--against` compare two
+  looks and also name new colours, fonts, sizes, corners and shadows. It is never a gate and calls no model
+  ([decision 0006](docs/decisions/0006-how-a-page-looks-is-measured-and-never-a-verdict.md)).
 
 ### Fixed
 
