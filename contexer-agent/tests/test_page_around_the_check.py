@@ -574,8 +574,8 @@ PAGE = f"""<!doctype html>
 <h2>Today's medicines</h2><ul><li>08:00 Atorvastatin 20 mg <button>Skip</button></li><li>08:00 Bisoprolol 5 mg <button>Skip</button></li></ul>
 <section aria-label="Last 7 days"><h2>Last 7 days</h2><p>0% taken</p></section>
 <h2>Current medicines</h2>
-<ul><li><p>Atorvastatin 20 mg</p><label>Tablets left <input type="number"></label><button>Save</button></li>
-<li><p>Bisoprolol 5 mg</p><label>Tablets left <input type="number"></label><button>Save</button></li></ul>
+<ul><li><p>Atorvastatin 20 mg</p> <label>Tablets left <input type="number"></label> <button>Save</button></li>
+<li><p>Bisoprolol 5 mg</p> <label>Tablets left <input type="number"></label> <button>Save</button></li></ul>
 <h2>Saved loans</h2><p>Car loan</p><p data-testid="edit-key">Your key is {html.escape(WORD)}</p><p>{html.escape(SECRET)}</p><button>Edit</button><button>Delete</button>
 </main></body></html>"""
 
