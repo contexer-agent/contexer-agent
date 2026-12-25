@@ -142,6 +142,9 @@
   - A file that is in git goes as before, and so does one the run makes, unless its whole folder was ignored.
   - **If a goal asks for something git ignored to be committed, such as a build folder, commit it yourself** or change the
     ignore rule before the run.
+  - What is read before the push is the commits that are pushed, after your hooks ran. **A pre-commit hook that stages more
+    than the change, such as `git add -A`, can now stop the push** when that takes in a file that was yours and not in git,
+    a file git ignored, a workflow or a secret. The note names it.
   - `--resume RUN --pr` goes by what was ignored when the run first began, and reads the commits made since then too, but
     not those the remote's base branch has: what you pulled in while the run was stopped is not this run's. A run that
     0.11.1 or earlier began goes by what is ignored when it is resumed.

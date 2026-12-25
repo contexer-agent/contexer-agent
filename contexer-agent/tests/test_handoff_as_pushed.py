@@ -241,3 +241,42 @@ def test_only_the_place_a_push_goes_to_says_what_it_has(checkout: Path, act: Act
     handoff, fake = _hand_over(checkout, plan)
     assert not handoff.pushed and fake.pulls == [] and WORKFLOW in handoff.note
     assert git(checkout, "ls-remote", "--heads", remote, "contexer/*") == ""
+
+
+# -- what a hook puts into the commit ---------------------------------------------------------------
+
+HOOKS: dict[str, tuple[dict[str, str], dict[str, str], str]] = {
+    # what the person has, their hooks, and what the note names
+    "a file with a secret's name": ({"local.env": "A=1\n"}, {"pre-commit": "git add -f local.env"}, "local.env"),
+    "a workflow": ({}, {"pre-commit": f"mkdir -p .github/workflows; echo 'on: push' > {WORKFLOW}; git add {WORKFLOW}"}, WORKFLOW),
+    "a key": ({}, {"pre-commit": f"printf '%s\\n' '{KEY_LINE.strip()}' > conf.js; git add conf.js"}, "conf.js"),
+    "a file of the person's": ({"letter.txt": PRIVATE}, {"pre-commit": "git add -A"}, "letter.txt"),
+    "a file git ignores": ({}, {"pre-commit": "git add -f seed.csv", "post-commit": "git rm --quiet --cached seed.csv"}, "seed.csv"),
+    "a workflow, gone from the index": (
+        {WORKFLOW: "on: push\n"}, {"pre-commit": "git add -f .github", "post-commit": "git rm --quiet -r --cached .github"}, WORKFLOW,
+    ),
+    "a commit of its own": ({}, {"post-commit": '[ -n "$AGAIN" ] && exit 0; export AGAIN=1; git add -f seed.csv && git commit --quiet -m bump'}, "seed.csv"),
+    "two commits of its own": (
+        {}, {"post-commit": f'[ -n "$AGAIN" ] && exit 0; export AGAIN=1; printf "%s\\n" \'{KEY_LINE.strip()}\' > conf.js; git add conf.js && '
+             "git commit --quiet -m one && git rm --quiet -f conf.js && git commit --quiet -m two"}, "conf.js",
+    ),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("what", HOOKS)
+def test_what_a_hook_put_into_the_commit_is_read_too(checkout: Path, what: str) -> None:
+    has, hooks, named = HOOKS[what]
+    _write(checkout, has)
+    for name, script in hooks.items():
+        _hook(checkout, name, script)
+    handoff, fake = _hand_over(checkout, plan_handoff(checkout))
+    assert _stays_here(checkout, handoff, fake) and named in handoff.note
+    if named != "seed.csv":  # who is not known; there the commit is named
+        assert f"A hook of the repository's or the coding agent put {named} into the commit" in handoff.note
+
+
+def test_a_hook_that_formats_the_change_is_as_before(checkout: Path) -> None:
+    _hook(checkout, "pre-commit", "sed 's/count = 1/count = 2/' app.js > new.js && mv new.js app.js && git add app.js")
+    handoff, fake = _hand_over(checkout, plan_handoff(checkout))
+    assert _is_ready(checkout, handoff, fake) and "commit" not in handoff.note, handoff.note
+    assert git(checkout.parent / "remote.git", "show", f"{handoff.branch}:app.js") == "let count = 2;"

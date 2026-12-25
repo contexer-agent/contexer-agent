@@ -483,24 +483,39 @@ def hand_off(
         _unstage(plan.root, private)
     except HandoffError as exc:
         raise HandoffError(f"{exc}\n{_back_to_base(plan, branch, quiet)}") from exc
-    # What is scanned is the whole index against the commit the run started from, all of it: the commit below takes
-    # the whole index. The diff a run keeps is cut to size, and a lockfile alone can fill it.
-    staged = _git(plan.root, "diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-color", plan.start, "--", timeout=120)
-    # Read back from the index, path by path, as publish_patch reads a patch: the same rules for what may be pushed.
-    entries = _staged_entries(plan.root, plan.start)
-    # The commits the agent made are pushed with the branch, so each is read too: one can add what a later one removes.
-    own = _own_commits(plan.root, plan.start)
-    if own is not None and own.count:
-        one = own.count == 1
-        made = f"The agent made {own.count} commit{'' if one else 's'} of its own during the run"
+    head = _git(plan.root, "rev-parse", "HEAD")
+    try:
+        _git_or_fail(plan.root, *quiet, *_identity(plan.root), "commit", "--quiet", "-m", _commit_message(outcome, contract))
+    except HandoffError as exc:  # a pre-commit hook, usually
+        raise HandoffError(f"{exc}\nThe changes are staged on branch {branch}; commit and push them yourself.") from exc
+    # Everything below is read from the commits, and pushed by this id. A hook of the repository's can have put more into the
+    # commit than was staged, or made commits of its own. The diff a run keeps is cut to size, and a lockfile alone can fill it.
+    commit = _git(plan.root, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}") or ""
+    # Each commit since the start is pushed with the branch, so each is read: one can add what a later one removes.
+    own = _own_commits(plan.root, plan.start, commit) if commit else None
+    # Path by path, as publish_patch reads a patch: the same rules for what may be pushed.
+    entries, staged = (own.entries, own.diff) if own is not None else (None, None)
+    if own is not None and (own.count > 1 or head != plan.start):  # and all of it against the start, which HEAD can be behind of
+        whole = _git_raw(plan.root, "diff", *_SCANNED, plan.start, commit, "--")
+        staged = f"{_scanned(whole.stdout)}\n{own.diff}" if whole is not None and whole.returncode == 0 else None
+        entries = _changes(plan.root, plan.start, commit)
+    earlier = 0 if head == plan.start else int(_git(plan.root, "rev-list", "--count", f"{plan.start}..{head}", "--") or 0)
+    if earlier:
+        one = earlier == 1
+        made = f"The agent made {earlier} commit{'' if one else 's'} of its own during the run"
         if plan.resumed:  # it can also be the person's, made while the run was stopped
-            made = f"{own.count} commit{' was' if one else 's were'} made since the run began"
+            made = f"{earlier} commit{' was' if one else 's were'} made since the run began"
         note += (
             f"{made}; {'it is' if one else 'they are'} "
             f"on the branch, and what was read before the push includes {'it' if one else 'them'}. "
         )
-        if staged is not None:
-            staged = f"{staged}\n{own.diff}"
+
+    def put_in(paths: Iterable[str]) -> str:
+        """Who put those of ``paths``, from the project, into the commits that the run did not record. '' when it recorded them all."""
+        others = [path for path in dict.fromkeys(paths) if path not in outcome.changed_files]
+        who = f"{'You, a' if plan.resumed else 'A'} hook of the repository's or the coding agent"
+        return f"{who} put {_listed(others)} into the commit. " if others else ""
+
     in_history = [(mode, path) for mode, _blob, path in own.entries] if own is not None else []
     now_staged = [(mode, path) for mode, _blob, path in entries or []]
     refused = list(dict.fromkeys(patch_problems(now_staged + in_history, contract_file)))
@@ -515,7 +530,7 @@ def hand_off(
             f"{'it belongs' if one else 'they belong'} in the repository, commit {'it' if one else 'them'} yourself). "
         )
     note += _withheld_note([_in_project(p, prefix) for p in private], [_in_project(link, prefix) for link in plan.links])
-    ci_files = runs_in_ci([(path, mode == _DELETED) for mode, path in now_staged], _reader(plan.root, base=plan.start))
+    ci_files = runs_in_ci([(path, mode == _DELETED) for mode, path in now_staged], _reader(plan.root, base=plan.start, now=commit))
     note += _ci_note(ci_files)
     behind = _left_behind(plan, staged or "", [path for mode, path in now_staged if mode != _DELETED])
     needed = _checks_need(plan)
@@ -566,11 +581,6 @@ def hand_off(
             why_draft.append(_NOBODY_SAID_WHICH)
     opened_note = note + "".join(f"Opened as a draft: {why}" for why in why_draft)
     note += "".join(f"Open it as a draft: {why}" for why in why_draft)
-    try:
-        _git_or_fail(plan.root, *quiet, *_identity(plan.root), "commit", "--quiet", "-m", _commit_message(outcome, contract))
-    except HandoffError as exc:  # a pre-commit hook, usually
-        raise HandoffError(f"{exc}\nThe changes are staged on branch {branch}; commit and push them yourself.") from exc
-    commit = _git(plan.root, "rev-parse", "HEAD") or ""
 
     if plan.remote is None:
         return Handoff(branch, commit, False, None, False, not succeeded, note + "The repository has no remote to push to.")
@@ -580,13 +590,12 @@ def hand_off(
         return Handoff(
             branch, commit, False, None, False, True,
             note + f"Not pushed: {names} {was} in the project before the run and not in git, so the commit holds all of {it}, "
-            f"not only the lines the run changed. The work is committed on the local branch {branch}. If all of {it} may be "
+            f"not only the lines the run changed. {put_in(mine)}The work is committed on the local branch {branch}. If all of {it} may be "
             f"published, push the branch yourself. If not, take {it} out of the commit (`git rm --cached`, then "
             f"`git commit --amend`) and push; before the next run, commit {it} yourself or add {it} to .gitignore.",
         )  # fmt: skip
-    after = _staged_entries(plan.root, plan.start)  # again, after the commit: a hook of the repository can have staged more
     # A draft is still a push. Whatever the outcome, a change that adds a secret stays on this machine.
-    if staged is None or entries is None or own is None or after is None:
+    if staged is None or entries is None or own is None:
         return Handoff(
             branch, commit, False, None, False, True,
             note + f"Not pushed: the change could not be read back to scan it for secrets. The work is committed on the local "
@@ -594,21 +603,22 @@ def hand_off(
         )  # fmt: skip
     # So does a workflow or another contract: a pushed workflow runs with the repository's secrets, unread.
     if refused:
+        at_fault = [_in_project(path, prefix) for mode, path in now_staged + in_history if patch_problems([(mode, path)], contract_file)]
         more = f" and {len(refused) - 3} more" if len(refused) > 3 else ""
         return Handoff(
             branch, commit, False, None, False, True,
             note + f"Not pushed: {'; '.join(refused[:3])}{more}. A pushed workflow runs with the repository's secrets, "
-            "and the contracts are what later pull requests are held to. The work is committed on the local branch "
+            f"and the contracts are what later pull requests are held to. {put_in(at_fault)}The work is committed on the local branch "
             f"{branch}; read it, then push it yourself.",
         )  # fmt: skip
     # By its path, from git's own list: the scan below reads lines, and a binary, a UTF-16 or an empty file has none.
     secret = _secret_paths(now_staged + in_history)
-    kept_back = _ignored_before(plan, in_history + [(mode, path) for mode, _blob, path in after])
+    kept_back = _ignored_before(plan, in_history)
     if secret or kept_back:
         one = len(secret or kept_back) == 1
         why = (
             f"a commit on the branch holds {_listed([_in_project(p, prefix) for p in secret])}, and "
-            f"{'its name says it holds' if one else 'their names say they hold'} secrets. The coding agent committed {'it' if one else 'them'} itself."
+            f"{'its name says it holds' if one else 'their names say they hold'} secrets. {put_in([_in_project(p, prefix) for p in secret]).strip()}"
         ) if secret else (
             f"git ignored {_listed([f'{_in_project(p, prefix)} (in commit {own.holding.get(p, commit)[:8]})' for p in kept_back])} when the run began"
             f"{', or the run made a link to where it is' if plan.links else ''}. Nothing left this computer."
@@ -625,7 +635,7 @@ def hand_off(
         where = ", ".join(list(places)[:3])
         return Handoff(
             branch, commit, False, None, False, True,
-            note + f"Not pushed: the change adds what looks like a secret ({where}). The work is committed on the local "
+            note + f"Not pushed: the change adds what looks like a secret ({where}). {put_in(_in_project(n.file, prefix) for n in leaked)}The work is committed on the local "
             f"branch {branch}. Remove the secret (and revoke it if it is real), amend the commit, then push it yourself.",
         )  # fmt: skip
     if nothing_passed(outcome, contract) and not unproven_allowed:
@@ -1091,15 +1101,29 @@ def _raw_entries(raw: bytes) -> list[tuple[str, str, str]]:
     return entries
 
 
+def _changes(root: Path, start: str, commit: str) -> list[tuple[str, str, str]] | None:
+    """What ``commit`` changes against ``start``, as ``_raw_entries``. None if git could not say."""
+    raw = _git_raw(root, "diff-tree", "-r", "--raw", "-z", "--no-renames", "--no-abbrev", start, commit, "--")
+    return _raw_entries(raw.stdout) if raw is not None and raw.returncode == 0 else None
+
+
 def _staged_entries(root: Path, start: str) -> list[tuple[str, str, str]] | None:
     """What the checkout's whole index changes against the commit ``start``, as ``_raw_entries``. None if git could not say."""
     raw = _git_raw(root, "diff-index", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", start, "--")
     return _raw_entries(raw.stdout) if raw is not None and raw.returncode == 0 else None
 
 
+_SCANNED = ("--no-renames", "--no-ext-diff", "--no-textconv", "--no-color")
+
+
+def _scanned(raw: bytes) -> str:
+    """A diff as the secret scan reads it."""
+    return raw.decode("utf-8", errors="replace")
+
+
 @dataclass
 class _OwnCommits:
-    """The commits on the checkout that the run did not start from: a coding agent made them with its shell."""
+    """The commits a push sends that the run did not start from: Contexer's, and what the coding agent or a hook made."""
 
     count: int = 0
     entries: list[tuple[str, str, str]] = field(default_factory=list)  # every path any of them changes, as ``_raw_entries``
@@ -1107,39 +1131,36 @@ class _OwnCommits:
     holding: dict[str, str] = field(default_factory=dict)  # a file any of them has -> the first that has it
 
 
-def _own_commits(root: Path, start: str) -> _OwnCommits | None:
-    """What the commits made since ``start`` change, each against its parents. None if git could not say.
+def _own_commits(root: Path, start: str, commit: str) -> _OwnCommits | None:
+    """What the commits from ``start`` to ``commit`` change, each against its parents. None if git could not say.
 
-    The difference between ``start`` and the index does not show a file that one commit adds and a later one
+    The difference between the two does not show a file that one commit adds and a later one
     removes, and the push sends both commits. A merge is read against each of its parents.
     """
-    listed = _git(root, "rev-list", f"{start}..HEAD", "--", timeout=60)
+    listed = _git(root, "rev-list", f"{start}..{commit}", "--", timeout=60)
     if listed is None:
         return None
     found = _OwnCommits(count=len(listed.split()))
-    for commit in listed.split():
-        raw = _git_raw(
-            root, "diff-tree", "-r", "-m", "--root", "--no-commit-id", "--raw", "-z", "--no-renames", "--no-abbrev", commit, "--"
-        )
+    for one in listed.split():
+        raw = _git_raw(root, "diff-tree", "-r", "-m", "--root", "--no-commit-id", "--raw", "-z", "--no-renames", "--no-abbrev", one, "--")
         if raw is None or raw.returncode != 0:
             return None
         changed = _raw_entries(raw.stdout)
         found.entries += changed
-        found.holding |= {path: commit for mode, _blob, path in changed if mode != _DELETED}  # the newest commit comes first
+        found.holding |= {path: one for mode, _blob, path in changed if mode != _DELETED}  # the newest commit comes first
     if found.count:
-        log = ("log", "-p", "-m", "--format=", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color")
-        diff = _git(root, *log, f"{start}..HEAD", "--", timeout=120)
-        if diff is None:
+        log = _git_raw(root, "log", "-p", "-m", "--root", "--format=", *_SCANNED, f"{start}..{commit}", "--")
+        if log is None or log.returncode != 0:
             return None
-        found.diff = diff
+        found.diff = _scanned(log.stdout)
     return found
 
 
-def _reader(root: Path, index: Path | None = None, base: str = "HEAD") -> Callable[[str, bool], bytes | None]:
-    """Reads a file as ``base`` has it (``after`` False) or as the index has it (True). None when it is not there."""
+def _reader(root: Path, index: Path | None = None, base: str = "HEAD", now: str = ":0") -> Callable[[str, bool], bytes | None]:
+    """Reads a file as ``base`` has it (``after`` False) or as ``now``, the index or a commit, has it (True). None when it is not there."""
 
     def read(path: str, after: bool) -> bytes | None:
-        found = _git_raw(root, "cat-file", "blob", f":0:{path}" if after else f"{base}:{path}", index=index)
+        found = _git_raw(root, "cat-file", "blob", f"{now if after else base}:{path}", index=index)
         return found.stdout if found is not None and found.returncode == 0 else None
 
     return read

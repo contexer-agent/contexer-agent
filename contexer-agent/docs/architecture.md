@@ -4404,8 +4404,8 @@ tampered or cancelled, and only when files changed:
    whatever an ignore file says by now (`HandoffPlan.ignored`, listed by
    `checkpoint/ignored.py` with `git ls-files --others --ignored --directory`:
    files, and a folder where a rule names it). It is taken out of the index and
-   named, and the pull request is a draft; a commit that holds such a file, read
-   again after the hand-over's own commit, stays on the local branch.
+   named, and the pull request is a draft; a commit that holds such a file stays
+   on the local branch.
    `make_patch` leaves them out too and `issue publish` names them
    (`Handover.withheld`). A file the starting commit has is never one of them,
    nor is a file the run made outside those folders. A resumed run is planned
@@ -4441,19 +4441,20 @@ tampered or cancelled, and only when files changed:
    identity `Contexer
    <contexer@users.noreply.github.com>` only when git has none. A failing
    pre-commit hook leaves the changes staged and says so.
-4. Before the push, the change is read back (`git diff-index --raw`) and
+4. Before the push, the commits are read back (`git diff-tree --raw`) and
    given to `patch_problems`, the rules the issue workflow's publish job
    applies to a patch: a path under `.github/`, a contract other than the
    approved one, a symbolic link or a submodule is committed and not pushed,
    and the note says why, as for a secret the scan finds. What is read is
    everything the push adds to the commit the checkout was on when
    `plan_handoff` ran, before the agent's first turn (`HandoffPlan.start`),
-   not what is staged against `HEAD`: the agent has a shell and can commit.
-   That is the whole index (a file the agent staged with `git add -f` is in
-   the commit, recorded by the run or not) and each commit the agent made
-   itself (`_own_commits`), one by one, so a file that one commit adds and
-   the next removes is read too. The note says how many commits the agent
-   made. `runs_in_ci.py`
+   not what is staged against `HEAD`: the agent has a shell and can commit, and
+   a hook of the repository's can stage more, or commit, after everything was
+   looked at. So it is read after the commit, from the commits themselves
+   (`_own_commits`), one by one, and a file that one commit adds and the next
+   removes is read too. They are read as the repository stores them
+   (`procutil.py: AS_STORED`), which is what a push sends. The note says how
+   many commits the agent made. `runs_in_ci.py`
    names the changed files CI runs (dependency manifests, lockfiles, the
    package scripts and dependencies a `package.json` adds or changes,
    install settings, build files, test configuration that runs as code,
@@ -5008,7 +5009,7 @@ alone. What is not taken for these reasons is said on stderr too, with the name 
 | Secrets leak into evidence or prompts | `${NAME}` values and password fields are masked in snapshots, `result.json`, `report.html` and repair prompts; the dev server's log, the task of every agent and what its tools return are masked for the `[auth]` password, the known key variables and key and token shapes, and for nothing else (§ Masking: an app's own secrets under other names are not recognised); a trace keeps typed values, every input's value, cookies and request bodies, so signed-in checks and checks that type a `${NAME}` value keep no trace unless `--trace on`, and the two Actions upload no trace unless `upload-traces` is `"true"`; the browser session lives only in memory |
 | Keys leak | Keys live in `~/.contexer/credentials.toml` (0600 on POSIX), never in a project; masked in output; discovery errors never echo the key |
 | Issue text steers the agent (prompt injection) | A person with write access approves the checks first; the agent gets no GitHub or Actions token in its environment; the issue workflow checks out without stored credentials; only Contexer pushes, with the token passed per command. That does not keep the token from code the agent writes: it runs as the same user and can read Contexer's environment. So the workflow `contexer init --issues` writes builds in a job whose token cannot write, and in Actions a build without `hand-over` refuses a token that can push unless `allow-write-token` is "true" (GHSA-xxrm-f8cp-6hrj). The approval covers the checks, not the code the agent writes: see the next row |
-| The pushed change runs in CI before anyone reads it | A branch Contexer pushes to the repository is not a fork's: pushed with a token that starts workflows (a person's own, a personal or app token), its `push` and `pull_request` workflows run the agent's change with the repository's secrets. The issue workflow pushes with the job's own token, which starts none, and the actions, the workflow `init` writes and `docs/usage.md` say what a personal token starts. `hand_off` and `publish_patch` refuse a change under `.github/` or to another contract (`patch_problems`); `hand_off` reads the whole index and every commit the agent made itself, against the commit the run started from. Package scripts, dependencies, lockfiles, build files, test configuration and local actions are not refused: `runs_in_ci.py` names them in the pull request and on the issue. Not covered: a workflow a person starts on the branch runs whatever it holds |
+| The pushed change runs in CI before anyone reads it | A branch Contexer pushes to the repository is not a fork's: pushed with a token that starts workflows (a person's own, a personal or app token), its `push` and `pull_request` workflows run the agent's change with the repository's secrets. The issue workflow pushes with the job's own token, which starts none, and the actions, the workflow `init` writes and `docs/usage.md` say what a personal token starts. `hand_off` and `publish_patch` refuse a change under `.github/` or to another contract (`patch_problems`); `hand_off` reads every commit the push sends, its own with what a hook added and each the agent made itself, against the commit the run started from. Package scripts, dependencies, lockfiles, build files, test configuration and local actions are not refused: `runs_in_ci.py` names them in the pull request and on the issue. Not covered: a workflow a person starts on the branch runs whatever it holds |
 | Someone forges an approval | The workflow runs only for owners, members and collaborators; Contexer checks the approver's write access through the API; only the bot's own draft comment counts |
 | Something the agent left runs inside Contexer's own git | Snapshot git passes `core.hooksPath`, `core.fsmonitor` and no external diff on the command line, reads no attributes file the agent can write and runs no filter driver, writes `shadow.git/config` again before each call and has no repository token in its environment (§10). `github/handoff.py` notes a digest of `.git/config` and of every hook where git looks for them (`plan_handoff`, before any agent runs): a changed config stops the hand-off, a changed hook is not run, no call has a repository token in its environment but, on a person's machine, the ones to the remote (a credential helper may read it), and in Actions no hook runs. In Actions the token is on the command line of the calls to the repository alone, and those read no global or system git settings and use https only (§14) |
 | A `.env` file steers Contexer | `config/project.py: load_env_file` is the only loader. A file sets in Contexer's environment only the names Contexer reads (`file_may_set`: provider keys and their endpoints, `CONTEXER_*`, `OPENROUTER_*`, the model names in the table above, the GitHub token, and names that only carry a provider's credential for the coding agent: the endings `_API_KEY`, `_AUTH_TOKEN`, `_ORG_ID`, four `AWS_` names, and `<X>_RESOURCE_NAME` only with `<X>_API_KEY` from the same file). Every other name goes to the app's own processes alone (`procutil.child_env`), so a checkout's `.env` cannot set `PLAYWRIGHT_NODEJS_PATH`, `BROWSER`, `EDITOR`, `PAGER`, `HOME` or `CODEX_HOME` for Contexer, the coding agent or Playwright. A name `[auth]` uses is read where the sign-in uses it, never put in that environment. Names that steer git, GitHub, proxies, certificates, interpreters, traces and `CONTEXER_HOME` are refused outright; an endpoint is taken only when every credential sent there comes from the same file, and is not given to the coding agent; an `AWS_REGION` is taken only when it is a region's name (§16). A `${NAME}` in a value gives nothing another name that a rule knows by its own (`config/envfile.py`, §16). Playwright's driver gets the person's environment without Contexer's keys, tokens and settings (`browser/launch.py: driver_env`) |

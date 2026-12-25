@@ -36,8 +36,8 @@ Group: Reporting (`docs/decisions/0004-where-code-lives.md`).
 - `own_work` (changed, untracked before the run) is pushed only when a person at a terminal says so. So is a run
   where none of the goal's own checks passed (`nothing_passed`), or by `--draft-anyway`; the issue flow pushes it.
 - A pushed branch can start the repository's CI with its secrets, unread. Both hand-offs refuse what `patch_problems`
-  refuses (`.github/`, another contract) and name the files CI runs. `hand_off` reads all the push adds to
-  `HandoffPlan.start` (the commit before any agent ran): the whole index and each commit the agent made itself.
+  refuses (`.github/`, another contract) and name the files CI runs. `hand_off` reads each commit the push adds to
+  `HandoffPlan.start` (the one before any agent ran), after its own was made and the hooks ran.
 - What git ignored before any agent ran (`HandoffPlan.ignored`; for a resume, from the run's record) is in no pushed
   commit and no patch. It is named, and the pull request is a draft.
 - `plan_handoff()` checks what it can before the agent starts.
