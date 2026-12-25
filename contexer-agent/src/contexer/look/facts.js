@@ -1,0 +1,1093 @@
+// What a page looks like right now, as numbers and names: the shape of `PageFacts` in models.py.
+//
+// `measure.py` runs this in an isolated world, so a page that replaced the browser's own functions cannot lie to it.
+// It changes nothing in the page but scroll positions, and puts those back. It has no opinion: `rules.py` and
+// `compare.py` decide what is worth a word. A problem is reported only when somebody using the page could notice it,
+// so in doubt this says nothing: a false alarm costs more than a miss.
+//
+// Text of the page is returned whole (up to `options.text` characters), because a secret can only be masked whole;
+// `measure.py` masks it and then cuts it. What somebody typed into a field is never read.
+async (options) => {
+  "use strict";
+  // A form answers `form.id` with its field of that name, in this world too. So one is read through a stand-in that has
+  // only what every form has. `childrenOf`, `up` and `topmost` give it; whatever else comes straight from the browser and
+  // may be a form goes through `plain`.
+  const standIns = new Map(), behind = new Map();
+  const plain = (it) => {
+    if (!(it instanceof HTMLFormElement)) return it;
+    if (!standIns.has(it)) {
+      const get = (_, name) => {
+        const value = Reflect.get(Object.getPrototypeOf(it), name, it);
+        return typeof value === "function" ? value.bind(it) : value;
+      };
+      standIns.set(it, new Proxy({}, { get }));
+      behind.set(standIns.get(it), it);
+    }
+    return standIns.get(it);
+  };
+  const computed = (el, which) => getComputedStyle(behind.get(el) || el, which);
+  const root = document.documentElement;
+  const body = document.body;
+  const facts = { width: options.width, height: options.height, elements: 0, truncated: false, unknown_contrast: 0, problems: [], used: [], decor: [] };
+  if (!root || !body) return facts;
+
+  // Not the app's own: what a dev server or a query devtool lays over the page.
+  const FOREIGN = "nextjs-portal, vite-error-overlay, astro-dev-toolbar, #webpack-dev-server-client-overlay, .tsqd-parent-container, [data-nextjs-toast]";
+  const NOTHING_TO_SEE = new Set(["script", "style", "noscript", "template", "link", "meta", "head", "title", "base", "param", "source", "track", "datalist"]);
+  // What is inside these is not laid out as the page's own elements, or is what somebody typed or chose.
+  const CLOSED = new Set(["svg", "canvas", "video", "audio", "iframe", "object", "embed", "img", "math", "select", "textarea", "input", "br", "hr"]);
+  const PICTURES = new Set(["svg", "canvas", "video", "img", "iframe", "object", "embed"]);
+  const CONTROL =
+    "a[href], button, input:not([type=hidden]), select, textarea, summary, [role=button], [role=link], [role=checkbox], [role=radio], [role=switch], " +
+    "[role=tab], [role=menuitem], [role=menuitemcheckbox], [role=menuitemradio], [role=combobox], [contenteditable]:not([contenteditable=false])";
+  const HEADING = "h1, h2, h3, h4, h5, h6, [role=heading]";
+  const POPUP = "dialog, [popover], [role=dialog], [role=alertdialog], [aria-modal=true], [role=menu], [role=listbox], [role=tooltip]";
+  // Only these keep a person from the page behind them. A cookie bar is often called a dialog and keeps nobody.
+  const MODAL = "dialog:modal, [aria-modal=true]";
+  const TYPED = "input, textarea, select, selectedcontent, [role=textbox], [role=searchbox]"; // holds what somebody typed or chose
+  // A page with more of one thing is made that way, and one more says nothing new. compare.py knows the first number.
+  const MOST_PER_RULE = 100;
+  const MOST_PER_KIND = 200;
+  const MOST_COVERED = 80; // each may be scrolled to, and the page is laid out again for it
+  const MOST_STOPS = 8, MOST_SHADOWS = 4; // a picture can be drawn out of thousands of either; a design has 2 or 3
+  const UNSEEN = 0.05; // an opacity or alpha nobody sees anything at
+  // Boxes are laid out in parts of a pixel, so two that meet can be up to 1 px apart: the 1 in the comparisons below.
+
+  // -- reading one element ----------------------------------------------------------------------------------------
+
+  const memo = (make) => {
+    const known = new Map();
+    return (key) => {
+      if (!known.has(key)) known.set(key, make(key));
+      return known.get(key);
+    };
+  };
+  const styleOf = memo((el) => computed(el));
+  const sides = (r) => ({ l: r.left, t: r.top, r: r.right, b: r.bottom, w: r.width, h: r.height });
+  // Valid until the page is scrolled, which only the last rule does.
+  const boxOf = memo((el) => sides(el.getBoundingClientRect()));
+  // The parent as the page is drawn: a slotted element is in its slot, a shadow root in its host.
+  const up = (el) => plain(el.assignedSlot || el.parentElement || (el.parentNode && el.parentNode.host) || null);
+  const within = (outer, el) => {
+    for (let n = el; n; n = up(n)) if (n === outer) return true;
+    return false;
+  };
+  const closest = (el, selector) => {
+    for (let n = el; n; n = up(n)) if (n.matches(selector)) return n;
+    return null;
+  };
+  const tagOf = (el) => el.localName.toLowerCase();
+  const px = (value) => parseFloat(value) || 0;
+  const short = (n) => String(Math.round(n * 100) / 100);
+  const flat = (text) => (text || "").replace(/\s+/g, " ").trim();
+  const readable = (text) => /[\p{L}\p{N}]/u.test(text);
+
+  // Any CSS colour as [r, g, b, a] in sRGB; null when it is none. What a page wrote in oklch, lab or color() is
+  // painted on one pixel and read back. The alpha is read from the text: a pixel keeps a pale colour only roughly.
+  const paper = document.createElement("canvas");
+  paper.width = paper.height = 1;
+  const brush = paper.getContext("2d", { willReadFrequently: true });
+  const colourOf = memo((css) => {
+    const plain = /^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:[,\s/]+([\d.]+))?\s*\)$/.exec(css);
+    if (plain) return [Math.round(plain[1]), Math.round(plain[2]), Math.round(plain[3]), plain[4] === undefined ? 1 : Math.round(plain[4] * 1000) / 1000];
+    if (!css || !CSS.supports("color", css) || /currentcolor/i.test(css)) return null;
+    if (css === "transparent") return [0, 0, 0, 0];
+    const alpha = /\/\s*([\d.]+)(%?)\s*\)$/.exec(css);
+    brush.clearRect(0, 0, 1, 1);
+    brush.fillStyle = "#000";
+    brush.fillStyle = alpha ? css.replace(/\s*\/\s*[\d.]+%?\s*\)$/, ")") : css;
+    brush.fillRect(0, 0, 1, 1);
+    const [r, g, b, a] = brush.getImageData(0, 0, 1, 1).data;
+    return [r, g, b, Math.round((alpha ? alpha[1] / (alpha[2] ? 100 : 1) : a / 255) * 1000) / 1000];
+  });
+  const clear = [0, 0, 0, 0];
+  const paint = (css) => colourOf(css) || clear;
+  const hex = (c) => "#" + c.slice(0, 3).map((n) => n.toString(16).padStart(2, "0")).join("");
+
+  // `a, b(c, d), e` -> ["a", "b(c, d)", "e"]
+  const listed = (css) => {
+    const parts = [];
+    let depth = 0, from = 0;
+    for (let i = 0; i < css.length; i++) {
+      if (css[i] === "(") depth++;
+      else if (css[i] === ")") depth--;
+      else if (css[i] === "," && !depth) {
+        parts.push(css.slice(from, i).trim());
+        from = i + 1;
+      }
+    }
+    parts.push(css.slice(from).trim());
+    return parts.filter(Boolean);
+  };
+
+  // -- what cuts an element's box ---------------------------------------------------------------------------------
+
+  // The page itself scrolls or cuts by what is written on <html>, or on <body> when <html> says nothing.
+  const rootStyle = styleOf(root);
+  const fromBody = rootStyle.overflowX === "visible" && rootStyle.overflowY === "visible";
+  const cuts = (value) => value === "hidden" || value === "clip";
+  const pageCuts = cuts(fromBody ? styleOf(body).overflowX : rootStyle.overflowX);
+  const scroller = document.scrollingElement || root;
+  const width = document.compatMode === "BackCompat" ? body.clientWidth : root.clientWidth;
+  const height = document.compatMode === "BackCompat" ? body.clientHeight : root.clientHeight;
+  const screen = { l: 0, t: 0, r: width, b: height, w: width, h: height };
+  const PAGE = { el: null, box: screen, x: pageCuts ? "cut" : "scroll", y: "scroll", shut: false, next: null };
+  const GLASS = { el: null, box: screen, x: "cut", y: "cut", shut: false, next: null }; // for what is fixed to the screen
+
+  const anchorsFixed = (s) =>
+    s.transform !== "none" || s.translate !== "none" || s.scale !== "none" || s.rotate !== "none" || s.perspective !== "none" || s.filter !== "none" ||
+    (s.backdropFilter || "none") !== "none" || /transform|perspective|filter/.test(s.willChange) || /paint|layout|strict|content/.test(s.contain);
+
+  // The chain of what cuts or scrolls the content of `el`, from the inside out, the way CSS does it: an absolute box
+  // is cut by the element it is placed in, not by the ones between. `x` and `y`: "cut", "scroll" (there is something
+  // to scroll to) or "". `shut`: one of them is folded to nothing, so nothing in it is seen.
+  const cutInside = memo((el) => {
+    if (el === root || (el === body && fromBody)) return PAGE;
+    const s = styleOf(el);
+    const rest = cutAround(el);
+    if (s.display === "inline" || s.display === "contents") return rest;
+    const how = (value, content, room) => (cuts(value) ? "cut" : value === "visible" || content <= room + 1 ? "" : "scroll");
+    const x = how(s.overflowX, el.scrollWidth, el.clientWidth);
+    const y = how(s.overflowY, el.scrollHeight, el.clientHeight);
+    if (!x && !y) return rest;
+    const outer = boxOf(el);
+    const scale = el.offsetWidth ? outer.w / el.offsetWidth : 1;
+    const l = outer.l + el.clientLeft * scale, t = outer.t + el.clientTop * scale;
+    const box = { l, t, r: l + el.clientWidth * scale, b: t + el.clientHeight * scale, w: el.clientWidth * scale, h: el.clientHeight * scale };
+    return { el, box, x, y, shut: rest.shut || (x === "cut" && box.w <= 1) || (y === "cut" && box.h <= 1), next: rest };
+  });
+  const cutAround = memo((el) => {
+    if (el === root) return PAGE;
+    const { position } = styleOf(el);
+    // An open dialog or popover is drawn over the page, and what its ancestors cut does not cut it.
+    const onTop = (n) => n.matches(":modal, :popover-open");
+    if (onTop(el)) return position === "fixed" ? GLASS : PAGE;
+    for (let n = up(el); n; n = up(n)) {
+      const s = styleOf(n);
+      if (position === "fixed" && onTop(n) && !anchorsFixed(s)) return GLASS;
+      if (position === "fixed" ? anchorsFixed(s) && n !== root : position !== "absolute" || s.position !== "static" || anchorsFixed(s)) return cutInside(n);
+    }
+    return position === "fixed" ? GLASS : PAGE;
+  });
+
+  // Whether anything of `box` can be seen, now or after scrolling to it.
+  const reachable = (box, chain) => {
+    let x = true, y = true;
+    for (let k = chain; k; k = k.next) {
+      if (k.shut) return false;
+      if (k.x === "cut" && x && (box.r <= k.box.l + 1 || box.l >= k.box.r - 1)) return false;
+      if (k.y === "cut" && y && (box.b <= k.box.t + 1 || box.t >= k.box.b - 1)) return false;
+      if (k === PAGE && (y && box.b <= 1)) return false; // above the page: nobody scrolls there
+      if (k.x === "scroll") x = false;
+      if (k.y === "scroll") y = false;
+    }
+    return true;
+  };
+  // The part of `box` that is drawn, with what scrolls taken as a cut too.
+  const drawn = (box, chain) => {
+    let { l, t, r, b } = box;
+    for (let k = chain; k; k = k.next) {
+      if (k.x && k !== PAGE) (l = Math.max(l, k.box.l)), (r = Math.min(r, k.box.r));
+      if (k.y && k !== PAGE) (t = Math.max(t, k.box.t)), (b = Math.min(b, k.box.b));
+    }
+    return { l, t, r, b, w: r - l, h: b - t };
+  };
+
+  // -- the elements that are seen ---------------------------------------------------------------------------------
+
+  // The usual ways to keep something for screen readers only: a box of one pixel, or one that is clipped away.
+  const clippedAway = (el, s) => {
+    if (s.clip !== "auto" && (s.position === "absolute" || s.position === "fixed")) {
+      const [t, r, b, l] = (s.clip.match(/-?[\d.]+/g) || []).map(Number);
+      if (!((r - l) * (b - t) > 1)) return true;
+    }
+    if (/^inset\((?:[5-9]\d|100)(?:\.\d+)?%/.test(s.clipPath) || /^circle\(0(?:px|%)?[ )]/.test(s.clipPath)) return true;
+    const box = boxOf(el);
+    return s.display !== "inline" && s.display !== "contents" && ((cuts(s.overflowX) && box.w <= 1) || (cuts(s.overflowY) && box.h <= 1));
+  };
+
+  const childrenOf = (el) => {
+    if (el.shadowRoot) return [...el.shadowRoot.children].map(plain);
+    const given = el.localName === "slot" ? el.assignedElements() : [];
+    return (given.length ? given : [...el.children]).map(plain);
+  };
+  const textNodesOf = (el) => {
+    if (el.shadowRoot || CLOSED.has(tagOf(el))) return [];
+    const given = el.localName === "slot" ? el.assignedNodes() : [];
+    return [...(given.length ? given : el.childNodes)].filter((n) => n.nodeType === 3 && n.data.trim());
+  };
+  const ranged = document.createRange();
+  const linesOf = (node) => {
+    ranged.setStart(node, node.data.search(/\S/));
+    ranged.setEnd(node, node.data.trimEnd().length);
+    return [...ranged.getClientRects()].map(sides).filter((r) => r.w >= 1 && r.h >= 1);
+  };
+
+  const seen = []; // in the order of the document
+  const entryOf = new Map();
+  {
+    let visited = 0;
+    const waiting = [[root, { opacity: 1, murky: false, hidden: false, off: false, moving: false }]];
+    while (waiting.length) {
+      if (seen.length >= options.elements || ++visited > options.elements * 5) { // hidden ones cost less, and still something
+        facts.truncated = true;
+        break;
+      }
+      const [el, above] = waiting.pop();
+      const tag = tagOf(el);
+      if (NOTHING_TO_SEE.has(tag) || el.matches(FOREIGN)) continue;
+      const s = styleOf(el);
+      // Not laid out at all: `display: none`, or the inside of a closed <details>.
+      if (s.display === "none" || (s.display !== "contents" && !el.checkVisibility())) continue;
+      if (clippedAway(el, s)) continue;
+      const own = {
+        opacity: above.opacity * s.opacity,
+        // Its colours are changed on the way to the screen, so nobody can tell its contrast.
+        murky: above.murky || s.filter !== "none" || s.mixBlendMode !== "normal",
+        hidden: above.hidden || el.getAttribute("aria-hidden") === "true" || el.hasAttribute("inert"),
+        off: above.off || el.matches(":disabled, [aria-disabled=true]") || (tag === "label" && !!el.control && el.control.matches(":disabled")),
+        moving: above.moving || (s.animationName !== "none" && /infinite/.test(s.animationIterationCount)) || tag === "marquee",
+      };
+      const kept = { el, tag, s, ...own, lines: [], text: "" };
+      if (s.visibility === "visible" && own.opacity > UNSEEN && !cutAround(el).shut) {
+        const nodes = textNodesOf(el);
+        for (const node of nodes) kept.lines.push(...linesOf(node));
+        if (kept.lines.length) kept.text = flat(nodes.map((n) => n.data).join(" "));
+        const box = boxOf(el);
+        if ((box.w >= 1 && box.h >= 1) || kept.lines.length) {
+          seen.push(kept);
+          entryOf.set(el, kept);
+        }
+      }
+      if (!CLOSED.has(tag)) {
+        const inside = childrenOf(el);
+        for (let i = inside.length - 1; i >= 0; i--) waiting.push([inside[i], own]);
+      }
+    }
+  }
+  facts.elements = seen.length;
+
+  // -- what an element is called ----------------------------------------------------------------------------------
+
+  const typedInto = (el) => el.isContentEditable || !!closest(el, TYPED);
+  // The words that are shown in `el`, without anything a person typed or chose.
+  const wordsIn = (el) => {
+    if (typedInto(el)) return "";
+    let words = "";
+    const read = (n) => {
+      if (words.length > options.text) return;
+      if (n.nodeType === 3) words += n.data;
+      if (n.nodeType !== 1 || NOTHING_TO_SEE.has(tagOf(n)) || CLOSED.has(tagOf(n)) || n.isContentEditable || n.matches(TYPED)) return;
+      const s = styleOf(n);
+      if (s.display === "none" || s.visibility !== "visible") return;
+      const apart = s.display.startsWith("inline") || s.display === "contents" ? "" : " ";
+      words += apart;
+      const given = n.localName === "slot" ? n.assignedNodes() : [];
+      for (const inside of given.length ? given : (n.shadowRoot || n).childNodes) read(plain(inside));
+      words += apart;
+    };
+    read(el);
+    return flat(words);
+  };
+  const roleOf = (el) => {
+    const given = (el.getAttribute("role") || "").trim().toLowerCase().split(/\s+/)[0];
+    if (/^[a-z]{2,30}$/.test(given)) return given;
+    const tag = tagOf(el);
+    if (tag === "a") return el.hasAttribute("href") ? "link" : "";
+    if (tag === "button" || tag === "summary") return "button";
+    if (tag === "select") return el.multiple || el.size > 1 ? "listbox" : "combobox";
+    if (tag === "textarea") return "textbox";
+    if (/^h[1-6]$/.test(tag)) return "heading";
+    if (tag !== "input") return "";
+    const kinds = { checkbox: "checkbox", radio: "radio", button: "button", submit: "button", reset: "button", image: "button", range: "slider", number: "spinbutton", search: "searchbox" };
+    return kinds[el.type] || "textbox";
+  };
+  const nameOf = (el) => {
+    const label = flat(el.getAttribute("aria-label"));
+    if (label) return label;
+    const ids = (el.getAttribute("aria-labelledby") || "").split(/\s+/).filter(Boolean);
+    const by = flat(ids.map((id) => el.getRootNode().getElementById?.(id)).filter(Boolean).map(wordsIn).join(" "));
+    if (by) return by;
+    const labels = el.labels && el.labels.length ? flat([...el.labels].map(wordsIn).join(" ")) : "";
+    const said = labels || flat(el.getAttribute("alt")) || flat(el.getAttribute("title")) || flat(el.getAttribute("placeholder"));
+    if (said || typedInto(el)) return said;
+    const kept = entryOf.get(el);
+    return (kept && kept.text) || el.matches(CONTROL) || el.matches(HEADING) ? wordsIn(el) : "";
+  };
+  // An id a library made up is another one the next time the page is built.
+  const madeUp = (id) =>
+    /[:«»]|^(?:radix|headlessui|react-aria|mui|mantine|chakra|downshift|floating-ui|ember|ext-gen|yui|cdk|base-ui)\b|^_r_|\d{5}|^\d+$/i.test(id) ||
+    /[0-9a-f]{8}-[0-9a-f]{4}/i.test(id) || /(?:^|[-_])(?=[a-f]*\d)[0-9a-f]{8,}(?:$|[-_])/i.test(id);
+  const describe = memo((given) => {
+    // A <slot> and other boxes that are not drawn are called by the element they stand in.
+    let el = given;
+    while (styleOf(el).display === "contents" && up(el)) el = up(el);
+    const id = [el.getAttribute("data-testid"), el.id].find((one) => one && !madeUp(one)) || "";
+    return {
+      tag: tagOf(el).slice(0, options.text),
+      role: roleOf(el),
+      name: nameOf(el).slice(0, options.text),
+      id: flat(id).slice(0, options.text),
+      classes: [...el.classList].slice(0, 8).map((one) => one.slice(0, options.text)),
+    };
+  });
+
+  const counted = {};
+  const problem = (rule, el, found = "", needed = "") => {
+    counted[rule] = (counted[rule] || 0) + 1;
+    if (counted[rule] <= MOST_PER_RULE) facts.problems.push({ rule, element: describe(el), found, needed });
+  };
+
+  // -- hidden on purpose ------------------------------------------------------------------------------------------
+
+  const moved = (el, s) => {
+    if (s.translate !== "none") return true;
+    if (s.transform !== "none") {
+      const m = new DOMMatrixReadOnly(s.transform);
+      if (Math.abs(m.m41) > 1 || Math.abs(m.m42) > 1) return true;
+    }
+    if (px(s.marginLeft) < 0 || px(s.marginRight) < 0) return true;
+    if (s.position === "static") return false;
+    // What was written, not where it ended: `right: -300px` parks a drawer, `left: 700px` is a mistake.
+    const written = el.computedStyleMap();
+    return ["left", "right"].some((side) => {
+      const value = written.get(side);
+      if (value instanceof CSSUnitValue) return value.value < 0 || (value.unit === "percent" && value.value >= 100);
+      return value !== undefined && !(value instanceof CSSKeywordValue) && /-/.test(String(value));
+    });
+  };
+  // A closed drawer: it, or what it is in, was moved until all of it is outside `edge`.
+  const parked = (el, edge) => {
+    for (let n = el; n && n !== edge.el && n !== body; n = up(n)) {
+      const box = boxOf(n);
+      if ((box.r <= edge.box.l + 1 || box.l >= edge.box.r - 1) && moved(n, styleOf(n))) return true;
+    }
+    return false;
+  };
+  // One of several boxes alike that lie side by side in what `edge` cuts: the slides of a carousel. Rows of buttons
+  // and the cells of a table are not: those are lower than a slide (60 px is more than a button and less than a card),
+  // or belong to the row they are cut from. Alike is at one height, give or take a border or a shadow (4 px), and as
+  // wide to a tenth. Two are a carousel only when each fills it: two boxes beside each other are any two columns.
+  const slide = (el, edge) => {
+    for (let n = el; n && n !== edge.el && n !== body; n = up(n)) {
+      const own = boxOf(n);
+      const track = up(n);
+      if (!track || own.h < 60 || styleOf(n).display === "table-cell") continue;
+      const alike = childrenOf(track).map(boxOf).filter((b) => b.w >= 1 && Math.abs(b.t - own.t) <= 4 && Math.abs(b.w - own.w) <= Math.max(2, own.w * 0.1));
+      alike.sort((a, b) => a.l - b.l);
+      if (alike.some((b, i) => i && b.l < alike[i - 1].r - 1)) continue;
+      if (alike.length >= 3 || (alike.length === 2 && own.w >= edge.box.w * 0.9)) return true;
+    }
+    return false;
+  };
+
+  // Whether a script moves what `edge` cuts at the side, so that the rest of it can be reached: the row is moved by a
+  // transform (tabs, a ticker), or it moves with a box right above or below it that scrolls (the head of a table).
+  const BAR = 20; // a scroll bar is up to 17 px wide, and only one of such two boxes has it
+  const scrollers = seen.filter((e) => /auto|scroll/.test(e.s.overflowX) && e.el.scrollWidth > e.el.clientWidth + 1);
+  const scrolledByScript = (el, edge) => {
+    if (!edge.el) return false;
+    for (let n = el; n && n !== edge.el; n = up(n)) {
+      const s = styleOf(n);
+      const moves = s.transform !== "none" || s.translate !== "none" || /transform/.test(s.willChange);
+      if (moves && Math.max(boxOf(n).w, n.scrollWidth) > edge.box.w + 1) return true;
+    }
+    return scrollers.some(({ el: other }) => {
+      const box = boxOf(other);
+      if (Math.abs(box.l - edge.box.l) > 2 || Math.abs(box.w - edge.box.w) > BAR || Math.abs(other.scrollWidth - edge.el.scrollWidth) > BAR) return false;
+      return Math.min(Math.abs(box.t - edge.box.b), Math.abs(edge.box.t - box.b)) <= 8; // they touch, but for a border or a small gap
+    });
+  };
+
+  // The box whose lines the text of `el` is on: only that box can end them with an ellipsis.
+  const lineBox = (el) => {
+    let n = el;
+    while (n && /^(inline|contents)$/.test(styleOf(n).display)) n = up(n);
+    return n;
+  };
+  const endsWithDots = (el, box) => !!box && lineBox(el) === box && styleOf(box).textOverflow !== "clip" && !/flex|grid/.test(styleOf(box).display);
+
+  const usable = (e) => e.el.matches(CONTROL) && !e.hidden && !e.off && e.s.pointerEvents !== "none" && !(e.el.isContentEditable && up(e.el)?.isContentEditable);
+  const controls = seen.filter(usable);
+
+  // -- sideways-scroll --------------------------------------------------------------------------------------------
+  {
+    const ownScroll = !fromBody && /auto|scroll/.test(styleOf(body).overflowX) ? body.scrollWidth - body.clientWidth : 0;
+    const wider = Math.max(pageCuts ? 0 : scroller.scrollWidth - width, ownScroll);
+    if (wider > 1) {
+      const passes = (box, e) => {
+        const chain = cutAround(e.el);
+        for (let k = chain; k; k = k.next) if (k === GLASS) return false;
+        return drawn(box, chain).r > screen.r + 1;
+      };
+      const inside = seen.filter((e) => e.el !== root && e.el !== body);
+      const outside = inside.filter((e) => passes(boxOf(e.el), e));
+      // One wide thing in a grid or a column stretches its neighbours with it, and the first of those is only a victim.
+      // So what cannot get narrower is named before what was made wide: a least width of its own, then a picture, a
+      // table or a line that may not break (the inner one of each), then what was placed or moved past the edge.
+      const leastWidth = ({ s }) =>
+        !s.minWidth.endsWith("px") ? 0
+        : s.boxSizing === "border-box" ? px(s.minWidth)
+        : px(s.minWidth) + px(s.paddingLeft) + px(s.paddingRight) + px(s.borderLeftWidth) + px(s.borderRightWidth);
+      // A search box that fills its row, a picture of `width: 100%` and a short heading that may not wrap are as wide as
+      // the page was made by something else.
+      const filled = ({ el, s }) => px(s.flexGrow) > 0 || el.computedStyleMap().get("width")?.unit === "percent";
+      const oneLine = ({ s, lines }) => /^(nowrap|pre)$/.test(s.whiteSpace) && (!lines.length || lines.some((line) => line.w > width));
+      const unbreakable = (e) => boxOf(e.el).w > width && (/^(table|pre)$/.test(e.tag) || (/^(img|video|canvas|iframe|svg|input)$/.test(e.tag) ? !filled(e) : oneLine(e)));
+      const inner = (some) => some.find((e) => !some.some((other) => other !== e && within(e.el, other.el)));
+      // Something absolute is as wide as what it is laid over: then that one is wide, not this.
+      const placed = (e) => (e.s.position === "absolute" || moved(e.el, e.s)) && !outside.some((other) => other !== e && within(other.el, e.el));
+      const cause =
+        inner(outside.filter((e) => leastWidth(e) > width)) || inner(outside.filter(unbreakable)) || outside.find(placed) || outside[0] ||
+        inside.find((e) => e.lines.some((line) => passes(line, e)));
+      problem("sideways-scroll", cause ? cause.el : body, `${Math.round(wider)} px wider than the screen`);
+    }
+  }
+
+  // -- cut-off-control --------------------------------------------------------------------------------------------
+
+  const laidOver = (s) => s.position === "absolute" || s.position === "fixed";
+  // What cuts away more than half of a control's width with no way to scroll to it; null when it can be reached.
+  const cutOff = (el) => {
+    const box = boxOf(el);
+    for (let k = cutAround(el); k; k = k.next) {
+      if (k.x === "scroll") {
+        // The page scrolls to what is on its right, and never to what lies before its start.
+        return k === PAGE && rootStyle.direction === "ltr" && (box.l + box.r) / 2 < 0 ? k : null;
+      }
+      if (k.x === "cut" && Math.min(box.r, k.box.r) - Math.max(box.l, k.box.l) < box.w / 2) return k;
+    }
+    return null;
+  };
+  // How many px below the screen a control ends that nobody can scroll to, else 0: the page does not scroll, or a box as
+  // high as the screen cuts there, and nothing on the way scrolls. In a page of that kind scripts often move or show
+  // what is below, so whatever hints at one is left alone: a transform on the way, a part as high as the screen (one of
+  // several pages), something placed there by itself (a sheet), and an open dialog or menu that holds the page still.
+  const heldStill = cuts(fromBody ? styleOf(body).overflowY : rootStyle.overflowY);
+  const lids = seen.filter((e) =>
+    e.el.matches(MODAL) || (e.s.position === "fixed" && !(e.s.zIndex < 0) && boxOf(e.el).w >= width / 2 && boxOf(e.el).h >= height / 2));
+  const belowScreen = (e) => {
+    const box = boxOf(e.el);
+    if (e.moving || box.t < screen.b - 1) return 0;
+    let edge = null;
+    for (let k = cutAround(e.el); k && !edge; k = k.next) {
+      if (k === GLASS || (k === PAGE ? !heldStill : k.y === "scroll")) return 0;
+      if (k === PAGE) edge = k;
+      else if (k.y === "cut" && box.t >= k.box.b - 1) {
+        if (Math.abs(k.box.b - screen.b) > 2) return 0; // a box of its own folds it away
+        if (k.box.h >= height - 2) edge = k;
+      }
+    }
+    if (!edge || lids.some((lid) => !within(lid.el, e.el))) return 0;
+    for (let n = e.el; n && n !== edge.el; n = up(n)) {
+      const s = styleOf(n), own = boxOf(n);
+      if (s.transform !== "none" || s.translate !== "none") return 0;
+      if (own.t >= screen.b - 1 && (own.h >= height * 0.9 || laidOver(s))) return 0;
+    }
+    return box.b - screen.b;
+  };
+  const lost = new Set(); // not judged further: what cannot be seen is not too small as well
+  for (const e of controls) {
+    const edge = cutOff(e.el);
+    if (!edge) {
+      const below = belowScreen(e);
+      if (!below) continue;
+      lost.add(e);
+      problem("cut-off-control", e.el, `${Math.round(below)} px below the screen`);
+      continue;
+    }
+    lost.add(e);
+    if (e.moving || parked(e.el, edge) || slide(e.el, edge) || scrolledByScript(e.el, edge)) continue;
+    // A link that is a piece of a line goes with the line's words, and the ellipsis says so. A button does not.
+    if (e.tag === "a" && e.s.display === "inline" && endsWithDots(e.el, edge.el)) continue;
+    const box = boxOf(e.el);
+    problem("cut-off-control", e.el, `${Math.round(Math.max(box.r - edge.box.r, edge.box.l - box.l))} px past the edge`);
+  }
+
+  // -- clipped-text -----------------------------------------------------------------------------------------------
+
+  const layersBehind = memo((el) =>
+    ["::before", "::after"].map((which) => computed(el, which)).filter((s) => s.content !== "none" && s.content !== "normal" && s.display !== "none" && s.opacity > 0),
+  );
+  // A preview that fades out is cut on purpose.
+  const fades = memo((el) => {
+    const s = styleOf(el);
+    if ((s.maskImage || s.webkitMaskImage || "none") !== "none") return true;
+    if (layersBehind(el).some((l) => laidOver(l) && /gradient/.test(l.backgroundImage))) return true;
+    return childrenOf(el).some((c) => laidOver(styleOf(c)) && /gradient/.test(styleOf(c).backgroundImage));
+  });
+  const clampedIn = (el, edge) => {
+    for (let n = el; n; n = up(n)) {
+      if ((styleOf(n).webkitLineClamp || "none") !== "none") return true;
+      if (n === edge) return false;
+    }
+    return false;
+  };
+  const cutText = (e) => {
+    const spacing = Math.max(0, px(e.s.letterSpacing));
+    let worst = null;
+    for (const line of e.lines) {
+      let { l, r } = line;
+      let x = true, y = true;
+      for (let k = cutInside(e.el); k && (x || y); k = k.next) {
+        if (k.shut || (k.x === "cut" && x && (r <= k.box.l + 1 || l >= k.box.r - 1)) || (k.y === "cut" && y && (line.b <= k.box.t + 1 || line.t >= k.box.b - 1))) break; // all of it is away
+        if (k.x === "cut" && x) {
+          const over = Math.max(r - spacing - k.box.r, k.box.l - l);
+          if (over > 2) { // a letter may reach 1 or 2 px out of its line, as an italic f does
+            if (endsWithDots(e.el, k.el)) (l = Math.max(l, k.box.l)), (r = Math.min(r, k.box.r));
+            else if (!worst || over > worst.over) worst = { over, edge: k, across: true, found: `${Math.round(over)} px of a line cut off` };
+          }
+        }
+        if (k.y === "cut" && y && k.el) {
+          const over = Math.max(line.b - k.box.b, k.box.t - line.t);
+          // A line is higher than its letters: up to a third can go before one is touched. Less than a fifth left is
+          // the blank top of the next line, not a line cut through.
+          if (over > line.h / 3 && line.h - over > line.h / 5 && !clampedIn(e.el, k.el) && (!worst || over > worst.over)) {
+            worst = { over, edge: k, found: `a line ${Math.round(line.h)} px high cut to ${Math.round(line.h - over)} px` };
+          }
+        }
+        if (k.x === "scroll") x = false;
+        if (k.y === "scroll") y = false;
+      }
+    }
+    return worst;
+  };
+  for (const e of seen) {
+    // What is hidden from a screen reader and shown is a drawing, such as a piece of the product on its front page.
+    if (!e.lines.length || e.moving || e.hidden || !readable(e.text)) continue;
+    const cut = cutText(e);
+    if (!cut || (cut.edge.el && fades(cut.edge.el)) || parked(e.el, cut.edge) || slide(e.el, cut.edge)) continue;
+    if (!cut.across || !scrolledByScript(e.el, cut.edge)) problem("clipped-text", e.el, cut.found);
+  }
+
+  // -- low-contrast -----------------------------------------------------------------------------------------------
+
+  const light = ([r, g, b]) => {
+    const part = (n) => (n / 255 <= 0.04045 ? n / 255 / 12.92 : ((n / 255 + 0.055) / 1.055) ** 2.4);
+    return 0.2126 * part(r) + 0.7152 * part(g) + 0.0722 * part(b);
+  };
+  // One see-through colour on another, and an element with everything in it made paler.
+  const over = (top, below) => {
+    const alpha = top[3] + below[3] * (1 - top[3]);
+    return alpha ? [...[0, 1, 2].map((i) => (top[i] * top[3] + below[i] * below[3] * (1 - top[3])) / alpha), alpha] : clear;
+  };
+  const faded = (c, opacity) => [c[0], c[1], c[2], c[3] * opacity];
+  // By 2 px or less is no more than how far a letter reaches out of its line.
+  const meets = (a, b, by = 0) => Math.min(a.r, b.r) - Math.max(a.l, b.l) > by && Math.min(a.b, b.b) - Math.max(a.t, b.t) > by;
+  const holds = (outer, box) => outer.l <= box.l + 2 && outer.r >= box.r - 2 && outer.t <= box.t + 2 && outer.b >= box.b - 2;
+  const fills = (s) => s.backgroundImage !== "none" || paint(s.backgroundColor)[3] > 0;
+  // The colours of one gradient, part by part: null for a part that is none (a direction, or one that cannot be read).
+  const partsOf = memo((layer) => {
+    const found = /^(?:-webkit-)?(?:repeating-)?(?:linear|radial|conic)-gradient\((.*)\)$/s.exec(layer);
+    return (found ? listed(found[1]) : []).map((part) => {
+      const colour = /^(?:[a-z-]+\((?:[^()]|\([^()]*\))*\)|#[0-9a-f]+|[a-z]+)/i.exec(part);
+      return colour && colourOf(colour[0]);
+    });
+  });
+  // The one colour a box is filled with; null when it is a picture, or a gradient that changes. `linear-gradient(#fff,
+  // #fff)` over the whole box is a colour as well: it is how one is laid over a picture or another colour.
+  const fillOf = (s) => {
+    const colour = paint(s.backgroundColor);
+    if (s.backgroundImage === "none") return colour;
+    if (!listed(s.backgroundSize).every((size) => /^(?:auto|cover|100%)(?: (?:auto|100%))?$/.test(size))) return null;
+    const flats = listed(s.backgroundImage).map((layer) => {
+      const [first, ...rest] = partsOf(layer);
+      return rest.length && rest.every((c) => c && String(c) === String(rest[0])) && (!first || String(first) === String(rest[0])) ? rest[0] : null;
+    });
+    return flats.every(Boolean) ? flats.reduceRight((below, layer) => over(layer, below), colour) : null;
+  };
+  // What could lie between a text and the colour behind it: every picture and every filled box that is not around it.
+  // Also one that is not positioned: a header is laid over the box after it, and two boxes can share a cell of a grid.
+  const painters = seen.filter((e) => PICTURES.has(e.tag) || fills(e.s)).map((e) => ({ el: e.el, box: boxOf(e.el) }));
+  const union = (boxes) => {
+    const l = Math.min(...boxes.map((b) => b.l)), t = Math.min(...boxes.map((b) => b.t));
+    const r = Math.max(...boxes.map((b) => b.r)), b = Math.max(...boxes.map((x) => x.b));
+    return { l, t, r, b, w: r - l, h: b - t };
+  };
+  const WHITE = [255, 255, 255, 1];
+  // The colour of the text of `e` and the one behind it, as they are on the screen; null when that is a picture, a
+  // gradient or something nobody can tell. An opacity fades an element and all that is in it, the text and the box it
+  // stands on alike, so both colours are carried outwards together.
+  const onScreen = (e, ink) => {
+    if (e.murky) return null;
+    const text = union(e.lines);
+    let front = ink, back = clear;
+    let around = e.opacity; // of the elements from `n` outwards
+    let ground = null;
+    for (let n = e.el; n; n = up(n)) {
+      const s = styleOf(n);
+      const everywhere = n === root || (n === body && !fills(rootStyle)); // a page's background is the whole screen's
+      if (s.backgroundClip === "text" || s.webkitBackgroundClip === "text") return null;
+      // One that is as thin as an underline or a bar beside the text is not behind it.
+      if (layersBehind(n).some((l) => laidOver(l) && fills(l) && px(l.width) > 4 && px(l.height) > e.lines[0].h * 0.4)) return null;
+      const fade = () => {
+        if (s.opacity < 1) (front = faded(front, +s.opacity)), (back = faded(back, +s.opacity)), (around /= s.opacity);
+      };
+      if (everywhere) fade(); // the page's background is the screen's, and no opacity of the page's reaches it
+      if (fills(s)) {
+        if (everywhere || holds(boxOf(n), text)) {
+          const colour = fillOf(s);
+          if (!colour) return null;
+          (front = over(front, colour)), (back = over(back, colour));
+        } else if (e.lines.some((line) => meets(boxOf(n), line))) return null; // partly on it
+      }
+      if (!everywhere) fade();
+      if (back[3] >= 0.999 && around >= 0.999) { // nothing shines through any more; 0.999 for what rounding leaves
+        ground = n;
+        break;
+      }
+    }
+    // Under everything is the browser's own page: white, but not in a page that asks for its dark colours.
+    if (!ground && /dark/.test(rootStyle.colorScheme)) return null;
+    for (const p of painters) {
+      if (!meets(p.box, text, 2) || p.el === e.el || !e.lines.some((line) => meets(p.box, line, 2))) continue;
+      if (within(p.el, e.el) || within(e.el, p.el) || (ground && !within(ground, p.el))) continue;
+      return null;
+    }
+    return [over(front, WHITE), over(back, WHITE)];
+  };
+  for (const e of seen) {
+    if (!e.lines.length || e.hidden || e.off || !readable(e.text)) continue;
+    if (e.opacity < 1 && e.s.pointerEvents === "none") continue; // disabled, by its looks and in fact, if not by name
+    if (!e.lines.some((line) => reachable(line, cutInside(e.el)))) continue;
+    const ink = paint(e.s.webkitTextFillColor || e.s.color);
+    const colours = onScreen(e, ink);
+    if (!colours) {
+      facts.unknown_contrast++;
+      continue;
+    }
+    if (ink[3] <= UNSEEN) continue; // it is not shown
+    const [a, b] = colours.map(light);
+    const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+    const size = px(e.s.fontSize);
+    // WCAG 1.4.3: large is 18 pt, or 14 pt and bold.
+    const needed = size >= 24 || (size >= 18.66 && e.s.fontWeight >= 700) ? 3 : 4.5;
+    // Rounded down: 4.499 is not 4.5.
+    if (ratio < needed - 1e-9) problem("low-contrast", e.el, `${(Math.floor(ratio * 100 + 1e-9) / 100).toFixed(2)}:1`, `${needed}:1`);
+  }
+
+  // -- small-target -----------------------------------------------------------------------------------------------
+  {
+    const LEAST = 24; // WCAG 2.5.8
+    const hrefOf = memo((el) => el.href); // read each time, it is resolved each time: seconds in a list of a thousand links
+    const tooSmall = (box) => box.w < LEAST - 0.05 || box.h < LEAST - 0.05;
+    // As the browser draws it: nobody chose this size (WCAG 2.5.8, "user agent control"). The numbers are those of
+    // Chromium's own style sheet, half a px either way for what it rounds, and a height that is not the content's (by
+    // more than 3 px, as the box of a line and the text in it are not quite one height) was chosen.
+    const asDrawnByBrowser = (e) => {
+      const { el, s, tag } = e;
+      const near = (value, wanted) => Math.abs(px(value) - wanted) <= 0.5;
+      const pads = (y, x) => near(s.paddingTop, y) && near(s.paddingBottom, y) && near(s.paddingLeft, x) && near(s.paddingRight, x);
+      const edges = (w) => near(s.borderTopWidth, w) && near(s.borderLeftWidth, w);
+      const small = near(s.fontSize, 13.333);
+      const natural = () => {
+        ranged.selectNodeContents(el);
+        return Math.abs(ranged.getBoundingClientRect().height - (el.clientHeight - px(s.paddingTop) - px(s.paddingBottom))) <= 3;
+      };
+      const kind = tag === "input" ? el.type : tag;
+      const box = boxOf(el);
+      if (kind === "checkbox" || kind === "radio") return s.appearance !== "none" && near(box.w, 13) && near(box.h, 13);
+      if (kind === "range") return s.appearance !== "none" && near(box.h, 16);
+      if (tag === "button") return small && pads(1, 6) && edges(2) && natural();
+      if (/^(button|submit|reset)$/.test(kind)) return small && pads(1, 6) && edges(2) && box.h > 18;
+      if (tag === "select") return small && pads(0, 0) && edges(1) && box.h > 17;
+      if (kind === "file") return small && box.h > 18;
+      if (tag === "input") return small && near(s.paddingTop, 1) && edges(2) && box.h > 18;
+      if (tag === "a" || tag === "summary") return pads(0, 0) && edges(0) && near(s.fontSize, 16) && s.lineHeight === "normal" && !/block|flex|grid/.test(tag === "a" ? s.display : "") && natural();
+      return false;
+    };
+    // Where a click counts: the control, its label for a box to tick, and a larger area laid over it.
+    const targetOf = (e) => {
+      const box = boxOf(e.el);
+      const boxes = [box];
+      if (e.el.matches("input[type=checkbox], input[type=radio]")) for (const label of e.el.labels) if (entryOf.has(label)) boxes.push(boxOf(label));
+      const all = union(boxes);
+      if (!tooSmall(all)) return all;
+      for (const l of layersBehind(e.el)) {
+        const w = px(l.width), h = px(l.height);
+        if (laidOver(l) && w > all.w && h > all.h) return { ...all, l: (all.l + all.r - w) / 2, r: (all.l + all.r + w) / 2, t: (all.t + all.b - h) / 2, b: (all.t + all.b + h) / 2, w, h };
+      }
+      return all;
+    };
+    // A link in a sentence is as high as its line.
+    const inSentence = (e) => {
+      if (!/^inline/.test(e.s.display)) return false;
+      const block = lineBox(up(e.el));
+      if (!block) return false;
+      let words = "";
+      const read = (n) => {
+        for (const c of [...n.childNodes].map(plain)) {
+          if (c.nodeType === 3) words += c.data + " ";
+          else if (c.nodeType === 1 && !c.matches(CONTROL) && /^(inline|contents)$/.test(styleOf(c).display)) read(c);
+        }
+      };
+      read(block);
+      return /\p{L}{2}/u.test(words);
+    };
+    // Things in front of each other are not beside each other: a dialog's button and the page under it.
+    const layerOf = (el) => {
+      for (let n = el; n; n = up(n)) if (/fixed|sticky/.test(styleOf(n).position) || n.matches(POPUP)) return n;
+      return null;
+    };
+    // A link with nothing in it to see: a blank, or a layer over a card that has a link of its own.
+    const blank = (e) => {
+      const drawnIn = (el) => PICTURES.has(tagOf(el)) || fills(styleOf(el)) || layersBehind(el).length > 0 || childrenOf(el).some(drawnIn);
+      return e.tag === "a" && !wordsIn(e.el) && !drawnIn(e.el);
+    };
+    const targets = controls.filter((e) => !lost.has(e) && !blank(e) && reachable(boxOf(e.el), cutAround(e.el))).map((e) => ({ e, box: targetOf(e), layer: layerOf(e.el) }));
+    const away = (x, y, box) => Math.hypot(Math.max(box.l - x, 0, x - box.r), Math.max(box.t - y, 0, y - box.b));
+    for (const one of targets) {
+      const { e, box } = one;
+      if (!tooSmall(box) || asDrawnByBrowser(e) || inSentence(e)) continue;
+      // One link in pieces, because another stands in it: only its longest piece is looked at.
+      const line = e.tag === "a" && lineBox(e.el);
+      if (line && targets.some((other) => other !== one && other.e.tag === "a" && hrefOf(other.e.el) === hrefOf(e.el) && other.box.w > box.w && lineBox(other.e.el) === line)) continue;
+      const x = (box.l + box.r) / 2, y = (box.t + box.b) / 2;
+      const crowded = targets.some((other) => {
+        if (other.box.t - y > LEAST * 2 || y - other.box.b > LEAST * 2) return false; // far above or below: most of a long list
+        if (e.tag === "a" && other.e.tag === "a" && hrefOf(other.e.el) === hrefOf(e.el)) return false; // the wrong one does the same
+        if (other === one || other.layer !== one.layer || within(other.e.el, e.el) || within(e.el, other.e.el)) return false;
+        if (away(x, y, other.box) < LEAST / 2 - 0.5) return true;
+        return tooSmall(other.box) && Math.hypot(x - (other.box.l + other.box.r) / 2, y - (other.box.t + other.box.b) / 2) < LEAST - 0.5;
+      });
+      // 0.05 more, so that 23.96 is not called 23 where 24 is asked for.
+      if (crowded) problem("small-target", e.el, `${Math.floor(box.w + 0.05)} x ${Math.floor(box.h + 0.05)} px`, `${LEAST} x ${LEAST} px`);
+    }
+  }
+
+  // -- broken-image -----------------------------------------------------------------------------------------------
+  {
+    const suspects = seen.filter((e) => e.tag === "img" && (e.el.currentSrc || e.el.getAttribute("src")) && e.el.complete && e.el.naturalWidth === 0 && reachable(boxOf(e.el), cutAround(e.el)));
+    // A drawing with no size of its own has no natural width either, and it did load: `decode` tells them apart.
+    // One that neither loads nor fails in a second (it is lazy, or slow) is still under way.
+    const failed = await Promise.all(
+      suspects.map((e) => Promise.race([e.el.decode().then(() => false, () => true), new Promise((done) => setTimeout(done, 1000, false))])),
+    );
+    suspects.forEach((e, i) => failed[i] && problem("broken-image", e.el, "it did not load"));
+  }
+
+  // -- the values the page uses -----------------------------------------------------------------------------------
+
+  // The control being used is drawn in a state (its focus ring), which no page has when it opens.
+  const inUse = new Set();
+  {
+    let active = plain(document.activeElement);
+    while (active && active.shadowRoot && active.shadowRoot.activeElement) active = active.shadowRoot.activeElement;
+    if (active && active !== body && active !== root) {
+      inUse.add(active);
+      const own = boxOf(active);
+      // The ring may be drawn by the box around a field, which is little larger than the field.
+      for (let n = up(active), i = 0; n && i < 2; n = up(n), i++) if (boxOf(n).h <= own.h * 2 && boxOf(n).w <= own.w * 1.5) inUse.add(n);
+    }
+  }
+  const SIDES = ["Top", "Right", "Bottom", "Left"];
+  const borderOf = memo((el) => {
+    const s = styleOf(el);
+    return SIDES.map((side) => {
+      const shown = !/none|hidden/.test(s[`border${side}Style`]) && px(s[`border${side}Width`]) > 0;
+      const colour = paint(s[`border${side}Color`]);
+      return { width: shown && colour[3] > 0 ? px(s[`border${side}Width`]) : 0, colour };
+    });
+  });
+  // One shadow as numbers, from what the browser computed: `rgba(0, 0, 0, 0.1) 0px 1px 2px 0px inset`.
+  const shadowsOf = memo((css) =>
+    css === "none" ? [] : listed(css).flatMap((layer) => {
+      const inset = /\binset\b/.test(layer);
+      const lengths = /((?:-?[\d.]+(?:e-?\d+)?px\s*){2,4})(?:inset)?\s*$/.exec(layer);
+      if (!lengths) return [];
+      const [x, y, blur = 0, spread = 0] = lengths[1].trim().split(/\s+/).map(parseFloat);
+      const colour = paint(layer.replace(/\binset\b/, "").replace(lengths[1].trim(), "").trim());
+      return colour[3] > 0 && (x || y || blur || spread) ? [{ x, y, blur, spread, colour, inset }] : [];
+    }).slice(0, MOST_SHADOWS),
+  );
+  const shadowText = (l) => `${l.inset ? "inset " : ""}${[l.x, l.y, l.blur, l.spread].map((n) => `${short(n)}px`).join(" ")} rgba(${l.colour.join(",")})`;
+  const GENERIC = /^(?:serif|sans-serif|monospace|cursive|fantasy|system-ui|ui-serif|ui-sans-serif|ui-monospace|ui-rounded|math|emoji)$/i;
+  const lengthIn = memo((font) => {
+    brush.font = font;
+    return brush.measureText("mmmmmmmmmmlliWQ@&01").width;
+  });
+  // The font a person sees: the first of the stack that this browser has. `check` answers only for a font the page
+  // loads itself, and "yes" for a name nobody has, so one that is installed is told by its letters: they are wider or
+  // narrower than those of at least one of the two fonts that would stand in for it.
+  const fontOf = memo((stack) => {
+    const named = listed(stack).map((one) => one.replace(/^["']|["']$/g, ""));
+    const has = (one) => {
+      const quoted = `"${one.replace(/["\\]/g, "\\$&")}"`;
+      try {
+        return document.fonts.check(`16px ${quoted}`) && ["serif", "monospace"].some((other) => lengthIn(`72px ${quoted}, ${other}`) !== lengthIn(`72px ${other}`));
+      } catch {
+        return false;
+      }
+    };
+    return named.find((one) => GENERIC.test(one) || has(one)) || named[named.length - 1] || "";
+  });
+  const cornerOf = memo((el) => {
+    const s = styleOf(el);
+    const box = boxOf(el);
+    const all = ["TopLeft", "TopRight", "BottomRight", "BottomLeft"].map((corner) => {
+      const [value] = s[`border${corner}Radius`].split(" ");
+      return value.endsWith("%") ? (px(value) / 100) * Math.min(box.w, box.h) : px(value);
+    });
+    return Math.max(...all);
+  });
+  {
+    const values = new Map();
+    // What Chromium's own style sheet gives a control that nobody styled. An app has it on its pages without having chosen
+    // it: a guide to its style that named it would have the next button look like a forgotten one.
+    const CONTROLS = new Set(["button", "input", "select", "textarea"]);
+    const system = (...names) => new Set(names.map((name) => hex(paint(name))));
+    const FACES = system("buttonface", "field"), INKS = system("buttontext", "fieldtext");
+    const fromBrowser = (prop, value, { el, s, tag }, role) => {
+      if (!CONTROLS.has(tag)) return false;
+      const around = up(el) && styleOf(up(el));
+      const small = short(px(s.fontSize)) === "13.33";
+      if (prop === "size") return small;
+      if (prop === "font") return small && !!around && s.fontFamily !== around.fontFamily;
+      if (role === "surface") return FACES.has(value);
+      if (role === "border") return /inset|outset/.test(s.borderTopStyle) || (tag === "select" && value === "#767676");
+      return role === "text" && INKS.has(value) && !!around && s.color !== around.color;
+    };
+    const note = (prop, value, e, role = "") => {
+      const key = `${prop} ${value}`;
+      if (!values.has(key)) values.set(key, { prop, value, elements: new Set(), roles: {}, el: e.el, by_browser: true });
+      const one = values.get(key);
+      one.by_browser &&= fromBrowser(prop, value, e, role);
+      one.elements.add(e.el);
+      one.roles[role] = (one.roles[role] || 0) + 1;
+    };
+    for (const e of seen) {
+      if (PICTURES.has(e.tag)) continue;
+      const { el, s } = e;
+      const state = inUse.has(el);
+      if (e.lines.length && readable(e.text)) {
+        const ink = paint(s.webkitTextFillColor || s.color);
+        // A colour more than half see-through is a shade of what is behind it, and no colour of the app's own.
+        if (ink[3] >= 0.5 && !state) note("colour", hex(ink), e, "text");
+        note("font", fontOf(s.fontFamily).slice(0, options.text), e);
+        note("size", `${short(px(s.fontSize))}px`, e);
+      }
+      if (s.display === "contents") continue;
+      const fill = paint(s.backgroundColor);
+      const edges = borderOf(el).filter((side) => side.width);
+      const shadows = shadowsOf(s.boxShadow);
+      if (!state) {
+        if (fill[3] >= 0.5) note("colour", hex(fill), e, "surface");
+        for (const colour of new Set(edges.filter((side) => side.colour[3] >= 0.5).map((side) => hex(side.colour)))) note("colour", colour, e, "border");
+        if (shadows.length) note("shadow", shadows.map(shadowText).join(", "), e);
+      }
+      // A square corner is no value of its own: an app without rounded corners has none in this list.
+      const corner = cornerOf(el);
+      const { w, h } = boxOf(el);
+      if (corner > 0 && (fills(s) || edges.length || (shadows.length && !state))) note("radius", corner >= 999 || corner >= Math.min(w, h) / 2 ? "pill" : `${short(corner)}px`, e);
+    }
+    facts.used = [...values.values()]
+      .map(({ prop, value, elements, roles, el, by_browser }) => ({
+        prop,
+        value,
+        by_browser,
+        count: elements.size,
+        role: ["text", "surface", "border", ""].reduce((most, role) => ((roles[role] || 0) > (roles[most] || 0) ? role : most), "text"),
+        el,
+      }))
+      .map((one) => (one.prop === "colour" ? one : { ...one, role: "" }))
+      .sort((a, b) => (a.prop < b.prop ? -1 : a.prop > b.prop ? 1 : b.count - a.count || (a.value < b.value ? -1 : 1)))
+      .slice(0, 400) // ten times what an app has that keeps to its style
+      .map(({ el, ...one }) => ({ ...one, element: describe(el) }));
+  }
+
+  // -- decoration -------------------------------------------------------------------------------------------------
+  {
+    const kinds = {};
+    const add = (kind, el, more) => {
+      kinds[kind] = (kinds[kind] || 0) + 1;
+      if (kinds[kind] > MOST_PER_KIND) return;
+      const { w, h } = boxOf(el);
+      facts.decor.push({ kind, element: describe(el), area: Math.round(w * h), ...more });
+    };
+    // The colours of the first gradient that has more than one, or of the first: `linear-gradient(to right, red 10%, blue)`.
+    // Of many, a few from end to end.
+    const stopsOf = memo((css) => {
+      const all = listed(css).map((layer) => partsOf(layer).filter(Boolean)).filter((stops) => stops.length >= 2);
+      const stops = all.find((some) => new Set(some.map(String)).size > 1) || all[0] || [];
+      if (stops.length <= MOST_STOPS) return stops;
+      return Array.from({ length: MOST_STOPS }, (_, i) => stops[Math.round((i * (stops.length - 1)) / (MOST_STOPS - 1))]);
+    });
+
+    const EMOJI = "(?:\\p{Emoji_Presentation}|\\p{Extended_Pictographic}\\uFE0F)(?:\\p{Emoji_Modifier}|\\uFE0F|\\u200D(?:\\p{Emoji_Presentation}|\\p{Extended_Pictographic}\\uFE0F?))*";
+    const FLAG = /\p{RI}/u; // the flag of a language is what it says
+    const onlyEmoji = new RegExp(`^${EMOJI}(?:\\s*${EMOJI})?$`, "u");
+    const startsWithEmoji = new RegExp(`^${EMOJI}\\s*[^\\s]`, "u");
+    const emojiOnly = (text) => onlyEmoji.test(text) && !FLAG.test(text);
+    const icons = [];
+
+    // A box that is a card: an edge or a shadow of its own, and round or filled. Not a control and not a chip, which is
+    // lower than 40 px or narrower than 80.
+    const isCard = memo((el) => {
+      const s = styleOf(el);
+      const { w, h } = boxOf(el);
+      if (w < 80 || h < 40 || !/block|flex|grid|list-item|flow-root/.test(s.display) || el.matches(CONTROL) || el.matches("html, body, pre, code, hr, fieldset")) return false;
+      const edged = borderOf(el).filter((side) => side.width).length >= 3 || shadowsOf(s.boxShadow).some((l) => !l.inset);
+      return edged && (cornerOf(el) >= 1 || fills(s));
+    });
+    const cardDepth = memo((el) => {
+      let outer = up(el);
+      while (outer && !isCard(outer)) outer = up(outer);
+      return 1 + (outer ? cardDepth(outer) : 0);
+    });
+
+    // An icon in a box of its own, about square, beside or above a heading. Under 32 px it is the icon itself, over
+    // 128 px a picture; a heading more than 64 px away belongs to something else.
+    const isTile = (e) => {
+      const { el, s } = e;
+      const { w, h } = boxOf(el);
+      if (Math.max(w, h) < 32 || Math.max(w, h) > 128 || w / h < 0.7 || w / h > 1.4 || PICTURES.has(e.tag) || closest(el, CONTROL)) return false;
+      if (!cornerOf(el) || !(fills(s) || borderOf(el).some((side) => side.width))) return false;
+      const words = wordsIn(el);
+      if (words ? !emojiOnly(words) : !el.querySelector("svg, img, i, [class*=icon]")) return false;
+      for (let n = el, i = 0; n && i < 3; n = up(n), i++) {
+        const beside = plain(n.nextElementSibling);
+        if (!beside) continue;
+        const heading = beside.matches(HEADING) ? beside : beside.querySelector(HEADING);
+        if (!heading || !entryOf.has(heading)) return false;
+        const own = boxOf(el), its = boxOf(heading);
+        const above = its.t >= own.b - 4 && its.t - own.b <= 64 && Math.min(own.r, its.r) > Math.max(own.l, its.l);
+        const next = its.l >= own.r - 4 && its.l - own.r <= 64 && Math.min(own.b, its.b) > Math.max(own.t, its.t);
+        return above || next;
+      }
+      return false;
+    };
+    const tiles = [];
+    // The mark of where one is in a menu or a list, on the link itself or on the item around it.
+    const isCurrent = (el) => [el, ...childrenOf(el)].some((n) => n.matches("[aria-current]:not([aria-current=false]), [aria-selected=true]"));
+
+    for (const e of seen) {
+      const { el, s } = e;
+      if (e.tag === "svg" || s.display === "contents") continue;
+      const own = stopsOf(s.backgroundImage);
+      if (own.length) add("gradient", el, { stops: own, clips_text: s.backgroundClip === "text" || s.webkitBackgroundClip === "text" });
+      else {
+        const layer = layersBehind(el).find((l) => stopsOf(l.backgroundImage).length);
+        if (layer) add("gradient", el, { stops: stopsOf(layer.backgroundImage), area: Math.round(px(layer.width) * px(layer.height)) });
+      }
+      if (!inUse.has(el)) {
+        for (const css of [s.boxShadow, e.lines.length ? s.textShadow : "none"]) {
+          const [largest] = shadowsOf(css).filter((l) => !l.inset).sort((a, b) => b.blur + b.spread - a.blur - a.spread);
+          if (largest) add("shadow", el, { colour: largest.colour, blur: largest.blur, spread: largest.spread, offset: Math.max(Math.abs(largest.x), Math.abs(largest.y)) });
+        }
+        const edges = [...borderOf(el)].sort((a, b) => b.width - a.width);
+        // One edge that stands out from the others, on a box that is round: a square one is a line between two things.
+        if (edges[0].width >= 2 && edges[1].width <= 1 && edges[1].width <= edges[0].width / 2 && cornerOf(el) >= 4 && !isCurrent(el)) add("stripe", el, { colour: edges[0].colour, size: edges[0].width });
+      }
+      const glass = /blur\(([\d.]+)px\)/.exec(s.backdropFilter || "");
+      if (glass && +glass[1] > 0) add("glass", el, { blur: +glass[1], alpha: paint(s.backgroundColor)[3] });
+      if (isCard(el) && cardDepth(el) > 1) add("nested-card", el, { group: cardDepth(el) });
+      if (isTile(e)) tiles.push(e);
+
+      if (e.text && !FLAG.test(e.text) && !closest(el, "td, th")) { // a mark in a table is what the table says
+        // Alone beside words, as an icon would stand, or in front of the words of a control, a heading or an item.
+        // One in a sentence, or at its end, is a word like any other.
+        const alone = emojiOnly(e.text) && [up(el), up(el) && up(up(el))].some((n) => n && n !== body && n !== root && readable(wordsIn(n)));
+        if (alone || (startsWithEmoji.test(e.text) && !emojiOnly(e.text) && closest(el, `button, a, li, ${HEADING}, [role=button], [role=link], [role=tab], [role=menuitem]`))) icons.push(e);
+      }
+    }
+    const together = (el) => closest(el, "nav, ul, ol, menu, section, table, form, [role=list], [role=navigation], main") || root;
+    const homes = icons.map((e) => together(e.el));
+    icons.forEach((e, i) => add("emoji-icon", e.el, { group: homes.filter((home) => home === homes[i]).length }));
+    for (const e of tiles) {
+      // How many of them stand in a row or a grid: the children of one ancestor that each hold one of about this size.
+      // Five steps up is out of the tile, its card and what wraps each; further up is another part of the page.
+      const size = Math.max(boxOf(e.el).w, boxOf(e.el).h);
+      const alike = tiles.filter((other) => Math.abs(Math.max(boxOf(other.el).w, boxOf(other.el).h) - size) <= 4);
+      let group = 1;
+      for (let n = up(e.el), i = 0; n && i < 5; n = up(n), i++) group = Math.max(group, childrenOf(n).filter((child) => alike.some((other) => within(child, other.el))).length);
+      add("icon-tile", e.el, { size: short(size) * 1, group });
+    }
+  }
+
+  // -- covered-control: last, because it scrolls ------------------------------------------------------------------
+  {
+    const start = [scrollX, scrollY];
+    const shifted = new Map();
+    const topmost = (x, y) => {
+      let hit = plain(document.elementFromPoint(x, y));
+      while (hit && hit.shadowRoot) {
+        const inner = plain(hit.shadowRoot.elementFromPoint(x, y));
+        if (!inner || inner === hit) break;
+        hit = inner;
+      }
+      return hit;
+    };
+    // Something that is meant to lie on top: it is stuck to the screen, or it is an open menu, list or dialog.
+    const onPurpose = (hit, el) => {
+      let shown = 1;
+      for (let n = hit; n && !within(n, el); n = up(n)) {
+        const s = styleOf(n);
+        // The browser's own field, unseen over the one that is drawn, takes the click for it.
+        if ((shown *= s.opacity) <= UNSEEN && hit.matches("input, select")) return true;
+        if (/fixed|sticky/.test(s.position) || n.matches(POPUP) || n.matches(FOREIGN)) return true;
+        if (s.position === "absolute" && s.zIndex >= 1 && n.querySelector(`${CONTROL}, li`)) return true;
+      }
+      return false;
+    };
+    const centre = (el) => {
+      for (let n = up(el); n; n = up(n)) if (!shifted.has(n)) shifted.set(n, [n.scrollLeft, n.scrollTop]);
+      el.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+    };
+    // How much of `el` lies under something else, in percent: 0 unless its middle and half of it do. Asked at 25 points,
+    // which is a step of 4% and of a few px on a button.
+    const coveredPart = (el) => {
+      // Only the part that is drawn: beside what a box cuts off, a point hits whatever lies there.
+      let { l, t, r, b } = sides(el.getBoundingClientRect());
+      for (let k = cutAround(el); k; k = k.next) {
+        if (!k.el) continue;
+        const cut = k.el.getBoundingClientRect();
+        if (k.x) (l = Math.max(l, cut.left)), (r = Math.min(r, cut.right));
+        if (k.y) (t = Math.max(t, cut.top)), (b = Math.min(b, cut.bottom));
+      }
+      (l = Math.max(l, 0)), (t = Math.max(t, 0)), (r = Math.min(r, screen.r)), (b = Math.min(b, screen.b));
+      if (r - l < 2 || b - t < 2) return 0; // too little of it is on the screen to ask about
+      const labels = el.labels ? [...el.labels] : [];
+      const covered = (x, y) => {
+        const hit = topmost(x, y);
+        return !!hit && !within(el, hit) && !within(hit, el) && !labels.some((label) => within(label, hit)) && !onPurpose(hit, el);
+      };
+      if (!covered((l + r) / 2, (t + b) / 2)) return 0;
+      let hits = 0;
+      for (let i = 0; i < 25; i++) if (covered(l + ((r - l) * ((i % 5) + 0.5)) / 5, t + ((b - t) * (Math.floor(i / 5) + 0.5)) / 5)) hits++;
+      return hits * 2 >= 25 ? hits * 4 : 0;
+    };
+    const suspects = [];
+    const modals = seen.filter((e) => e.el.matches(MODAL));
+    let looked = 0;
+    for (const e of controls) {
+      const { el } = e;
+      if (lost.has(e) || (modals.length && !modals.some((m) => within(m.el, el)))) continue;
+      if (++looked > MOST_COVERED) break;
+      const box = sides(el.getBoundingClientRect());
+      if (box.l < 0 || box.t < 0 || box.r > screen.r || box.b > screen.b || cutAround(el).el) centre(el);
+      if (coveredPart(el)) suspects.push(el);
+    }
+    // What moves with the scroll (an animation on a scroll timeline, a header that a script folds) is put in its place
+    // when the next frame is drawn, and none was drawn since the first scroll. So each suspect is asked about again
+    // where a person would see it: scrolled to, and drawn. A page that draws no frame in half a second, fifteen times
+    // what two take, is not waited for twice.
+    let drawing = true;
+    const frames = async () => {
+      if (!drawing) return;
+      drawing = await Promise.race([
+        new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(true)))),
+        new Promise((done) => setTimeout(done, 500, false)),
+      ]);
+    };
+    for (const el of suspects) {
+      centre(el);
+      await frames();
+      centre(el); // it may have moved with the rest
+      const part = coveredPart(el);
+      if (part) problem("covered-control", el, `${part}% of it is under something else`);
+    }
+    for (const [el, [left, top]] of shifted) if (el.scrollLeft !== left || el.scrollTop !== top) el.scrollTo({ left, top, behavior: "instant" });
+    scrollTo({ left: start[0], top: start[1], behavior: "instant" });
+  }
+  return facts;
+}

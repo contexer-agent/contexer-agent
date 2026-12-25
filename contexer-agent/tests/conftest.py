@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from typing import Any, TypeVar
 
 import pytest
@@ -91,6 +91,12 @@ _wanted_a_browser = pytest.StashKey[bool]()
 
 
 @pytest.hookimpl(wrapper=True)
+def pytest_runtest_protocol(item: pytest.Item) -> Any:
+    item.session.stash[_wanted_a_browser] = False
+    return (yield)
+
+
+@pytest.hookimpl(wrapper=True)
 def pytest_runtest_call(item: pytest.Item) -> Any:
     """A browser started in a background task skips that task, and the test then fails waiting for it.
 
@@ -99,31 +105,35 @@ def pytest_runtest_call(item: pytest.Item) -> Any:
     try:
         return (yield)
     except Exception:
-        if item.stash.get(_wanted_a_browser, False):
+        if item.session.stash.get(_wanted_a_browser, False):
             pytest.skip(NO_BROWSER_REASON)
         raise
 
 
-@pytest.fixture(autouse=True)
-def _no_browser(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.fixture(autouse=True, scope="session")
+def _no_browser(request: pytest.FixtureRequest) -> Iterator[None]:
     """With ``--no-browser``, a test that starts a browser is skipped there; every other test runs whole.
 
     Which tests need a browser is decided by what they do, not by a list that can fall behind. A
     skip is not an ``Exception``, so code under test that reports a browser that cannot start does
-    not take it for one.
+    not take it for one. For the whole session, so that a fixture that starts one browser for all
+    tests of a file finds it too: it is set up before the fixtures of its tests.
     """
     if not request.config.getoption("--no-browser"):
+        yield
         return
     from playwright.async_api import BrowserType as AsyncBrowserType
     from playwright.sync_api import BrowserType as SyncBrowserType
 
     def no_launch(*_args: Any, **_kwargs: Any) -> Any:
-        request.node.stash[_wanted_a_browser] = True
+        request.session.stash[_wanted_a_browser] = True
         pytest.skip(NO_BROWSER_REASON)
 
-    for browser_type in (AsyncBrowserType, SyncBrowserType):
-        monkeypatch.setattr(browser_type, "launch", no_launch)
-        monkeypatch.setattr(browser_type, "launch_persistent_context", no_launch)
+    with pytest.MonkeyPatch.context() as patch:
+        for browser_type in (AsyncBrowserType, SyncBrowserType):
+            patch.setattr(browser_type, "launch", no_launch)
+            patch.setattr(browser_type, "launch_persistent_context", no_launch)
+        yield
 
 
 @pytest.fixture(autouse=True)
