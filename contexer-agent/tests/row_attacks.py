@@ -349,6 +349,24 @@ def things(*names: str) -> str:
     return "<ul>" + "".join(f"<li data-t='{name}'><span>{name}</span><button>Open</button></li>" for name in names) + "</ul>"
 
 
+PAY = "<td><button>Pay</button></td>"
+
+
+def titles(*names: str) -> str:
+    return "<tr>" + "".join(f"<th>{name}</th>" for name in names) + "</tr>"
+
+
+def line(name: str, more: str = "") -> str:
+    return f"<tr data-t='{name}'><td>{name}</td><td>$8</td>{more}</tr>"
+
+
+def by_role(table: str) -> str:
+    """The same lines, of <div> elements that say what they are."""
+    for tag, role in (("tr", "row"), ("th", "columnheader"), ("td", "cell")):
+        table = re.sub(rf"<{tag}\b", f"<div role={role}", table).replace(f"</{tag}>", "</div>")
+    return table
+
+
 # A row was told to be under a heading that is another list's.
 OTHER_HEADING: list[Shape] = [
     Shape("a heading whose number has one digit more", f"<h2>Order 1001</h2>{things('Lamp', 'Desk')}", "Order 100", doubted=["Lamp"]),
@@ -364,6 +382,13 @@ OTHER_HEADING: list[Shape] = [
     *(Shape(f"a title drawn like the rows, {what}", "<h2>Open invoices</h2>" + "".join(f"<div class=r data-t='{n}'><span>{n}</span><span>{a}</span>{b}</div>" for n, a, b in (("INV-A", "$10", first), ("Paid invoices", "2 in total", ""), ("INV-C", "$30", then))), "Open invoices", ["INV-A"], doubted=["INV-C"]) for what, first, then in (
         ("and the rows have a button", "<button>Open</button>", "<button>Open</button>"), ("and each part has its own", "<button>Pay</button>", "<button>Refund</button>"), ("and no row has a button", "", ""))),
     Shape("a second row of column titles", "<h2>Open loans</h2><table><tr><th>Open</th><th>Balance</th></tr><tr data-t='Car loan'><td>Car loan</td><td>$8</td></tr><tr><th>Paid back</th><th>Balance</th></tr><tr><td>Boat loan</td><td>$9</td></tr></table>", "Open loans", ["Car loan"], doubted=["Boat loan"]),
+    Shape("the same with a button in each row", f"<h2>Open loans</h2><table>{titles('Open', 'Balance', '')}{line('Car loan', PAY)}{titles('Paid back', 'Balance', '')}{line('Boat loan', PAY)}</table>", "Open loans", ["Car loan"], doubted=["Boat loan"]),
+    Shape("the same below a <thead>", f"<h2>Open loans</h2><table><thead>{titles('Open', 'Balance')}</thead><tbody>{line('Car loan')}{line('Van loan')}{titles('Paid back', 'Balance')}{line('Boat loan')}</tbody></table>", "Open loans", ["Car loan", "Van loan"], doubted=["Boat loan"]),
+    Shape("the same by roles", f"<h2>Open loans</h2><div role=table>{by_role(titles('Open', 'Balance') + line('Car loan') + titles('Paid back', 'Balance') + line('Boat loan'))}</div>", "Open loans", ["Car loan"], doubted=["Boat loan"]),
+    # a long table says its titles again, and that begins no other list
+    Shape("the same column titles once more", f"<h2>Loans</h2><table>{titles('Loan', 'Balance')}{line('Car loan')}{titles('Loan', 'Balance')}{line('Boat loan')}</table>", "Loans", ["Car loan", "Boat loan"], "right"),
+    Shape("the titles of the <thead> once more", f"<h2>Loans</h2><table><thead>{titles('Loan', 'Balance')}</thead><tbody>{line('Car loan')}{titles('Loan', 'Balance')}{line('Boat loan')}</tbody></table>", "Loans", ["Car loan", "Boat loan"], "right"),
+    Shape("the titles once more, by roles", f"<h2>Loans</h2><div role=table>{by_role(titles('Loan', 'Balance') + line('Car loan') + titles('Loan', 'Balance') + line('Boat loan'))}</div>", "Loans", ["Car loan", "Boat loan"], "open"),
     Shape("the next list, titled by a sentence that ends in a colon", "<h2>Open loans</h2><p>You have no open loans. These are paid back:</p><ul><li>Car loan <button>Show</button></li></ul>", "Open loans", doubted=["Car loan"]),
     Shape("a sentence for the empty list, and one over the next", "<h2>Open loans</h2><p>You have no open loans.</p><p>These you have paid back already.</p><ul><li>Car loan <button>Show</button></li></ul>", "Open loans", doubted=["Car loan"]),
     Shape("a sentence for the empty list, and a button over the next", "<h2>Open loans</h2><p>You have no open loans.</p><button>Paid loans</button><ul><li>Car loan <button>Show</button></li></ul>", "Open loans", doubted=["Car loan"]),
@@ -378,7 +403,7 @@ OTHER_HEADING: list[Shape] = [
 
 # Of two rows with one name, one was told as the only one: a word stands before the name of the other.
 TWINS: list[Shape] = [
-    Shape("a badge before the name of the other", "<h2>Money</h2><div><div class=r><i>Pending</i><span>Coffee shop</span><i>$4</i></div><div class=r><span>Coffee shop</span><i>$5</i></div><div class=r><span>Salary</span><i>$9</i></div></div>", "Money", ["Salary"], doubted=["Coffee shop"]),
+    Shape("a badge before the name of the other", "<h2>Money</h2><div><div class=r><i>Pending</i><span>Coffee shop</span><i>$4</i></div><div class=r><span>Coffee shop</span><i>$5</i></div><div class=r data-t=Salary><span>Salary</span><i>$9</i></div></div>", "Money", ["Salary"], doubted=["Coffee shop"]),
     Shape("a draft and its twin", "<h2>Posts</h2><ul><li><a href=#>Hello world</a> <button>Edit</button></li><li><b>Draft</b> <a href=#>Hello world</a> <button>Edit</button></li></ul>", "Posts", doubted=["Hello world"]),
     Shape("the same in one cell of a table", "<h2>Files</h2><table><tr><td><span>report</span></td><td>2 MB</td></tr><tr><td><b>New</b> <span>report</span></td><td>3 MB</td></tr></table>", "Files", doubted=["report"]),
     Shape("a project, and a task in it with its name", "<h2>Projects</h2><ul><li><b>Website</b><ul><li>Website <button>Done</button></li><li>Logo <button>Done</button></li></ul></li><li><b>App</b><ul><li>Icon <button>Done</button></li></ul></li></ul>", "Projects", doubted=["Website"]),
@@ -443,6 +468,9 @@ KNOWN: list[Shape] = [
     # as a description of the list is, and only its meaning tells. A check can reach this one, and it would pass on a row of
     # the wrong list: only the person who approves it reads the sentence.
     Shape("the next list, titled by a sentence", "<h2>Open loans</h2><p>These you have paid back already.</p><ul><li>Car loan <button>Show</button></li></ul>", "Open loans", doubted=["Car loan"]),
+    # A second row of column titles, and only bold type says that it is one: so does a mail that nobody has read. A check
+    # can reach this one too, and only the person who approves it sees which list the row is in.
+    Shape("a second row of column titles that are cells in bold", f"<h2>Open loans</h2><table>{titles('Open', 'Balance')}{line('Car loan')}<tr><td><b>Paid back</b></td><td><b>Balance</b></td></tr>{line('Boat loan')}</table>", "Open loans", doubted=["Boat loan"]),
     # The row is not drawn, and nothing in the page says that rows are missing. A check may say "gone" only of a row it found
     # on this page before, and what was drawn then is drawn again.
     Shape("a list that loads more at its end", f"<h2>Saved loans</h2><div class=list>{CAR}{STU}</div>", "Saved loans", doubted=["Boat loan"]),

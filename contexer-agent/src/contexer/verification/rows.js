@@ -437,6 +437,9 @@
     return !!closest(line, "thead") || (cells.length > 1 && cells.every((c) => is(c, "th,[role=columnheader]")));
   }
   const isHeader = (block) => is(block, "tr") && isHeaderRow(block);
+  // What the row of column titles in `block` says, or '': the row itself, by its tag or its role, or a <thead> around it.
+  const hasTitles = (block) => is(block, "thead") || (is(block, "tr,[role=row]") && isHeaderRow(block));
+  const titlesIn = (block) => (hasTitles(block) ? leaves(block).map((l) => l.text).join(" ") : "");
   // What is said in `block` before the name and is the label of no row. It may be the name of what this is a detail of, or
   // the title of a group that has only this row ("Day 1", then "Squats", then "Start"), and then nothing else there is the
   // row's. A sign without a letter or a digit is neither, and the link of a card has the name in it.
@@ -551,7 +554,7 @@
   // own, and behind a list everything but rows of the same template.
   function beginsAnother(head, el, place) {
     const both = around(head, el), own = childAround(both, head), heading = norm(textOf(head));
-    let found = null, list = null, isBehindLike = false, hasSentence = false;
+    let found = null, list = null, isBehindLike = false, hasSentence = false, titles = "";
     // A title is short or ends in a colon. A sentence is a description, but behind one ("You have no open loans.") another
     // sentence and a button alone in its block may be the title of the next list.
     function titleIn(said) {
@@ -562,7 +565,10 @@
       return title;
     }
     function look(block, isBesideRow) {
-      const said = leaves(block);
+      const said = leaves(block), columns = titlesIn(block);
+      // Other column titles below a row begin another list, and the same ones once more go on with this one.
+      if (columns && list && columns !== titles) found = found || said[0];
+      titles = titles || columns;
       if (is(block, "thead,label") || (isHeader(block) && !list) || isAnnounced(block, head)) return;
       if (!said.length && isShown(block) && isList(block)) found = found || { said: "an empty list" };
       if (!said.length) return;
