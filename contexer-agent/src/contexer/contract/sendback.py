@@ -27,6 +27,9 @@ The model is asked; it is not trusted. What it returns is kept only as far as co
   there, and to nothing else. Taken out, it would leave nothing that watches that row. That is asked only of a check that
   says the other rows stay as they are: a share or a total has to change, and the page's value would then be the wrong one.
 
+- A control that is expected to be gone while the page has another that holds its name (``gone.py``, #346) may be left out
+  when the check then names something of the form that can be gone.
+
 A check whose own data holds the word it looks for (#321) is not sent back. It can only be mended with other steps,
 and code cannot tell another name from a weaker check (a quantity that is 0, a valid address, a name the page has).
 It keeps its flag, which says what a person has to change.
@@ -42,6 +45,7 @@ from dataclasses import dataclass
 
 from contexer.contract.filters import HIDDEN_ASK, contradictions, hidden_item_flags
 from contexer.contract.gaps import coverage_gaps, open_gaps
+from contexer.contract.gone import SAY_WHAT_IS_GONE, held_all_the_time, says_what_is_gone
 from contexer.contract.lint import (
     HELD_BEFORE,
     HELD_ELSEWHERE,
@@ -86,9 +90,9 @@ class Note:
     ask: str
     # The check cannot pass as it is: it may come back with other steps.
     rewrite: bool = False
-    # It says another value than the page: it may come back with the page's.
-    value: bool = False
-    # The flag quotes the page, and the page is data to a model. True of a ``value`` too.
+    # What the page has keeps one expectation from holding: a value it says otherwise, a control that stays. The flag quotes it.
+    against_the_page: bool = False
+    # The flag quotes the page, and the page is data to a model.
     of_the_page: bool = False
 
 
@@ -109,7 +113,8 @@ def notes(goal: str, drafts: Sequence[Drafted], seen: str | None = None) -> list
             text = (expectation.target.text if expectation.target is not None else "") or "Saved"
             found.append(Note(check_id, flag, SAY_WHERE.format(form=scoped_count(text)) if held else SAY_WHAT_THE_APP_DID))
         for _expectation, _other, flag in _to_correct(check, description, seen, goal):
-            found.append(Note(check_id, flag, SAY_WHAT_THE_PAGE_SAYS, value=True))
+            found.append(Note(check_id, flag, SAY_WHAT_THE_PAGE_SAYS, against_the_page=True))
+        found += [Note(check_id, flag, SAY_WHAT_IS_GONE, against_the_page=True) for _e, flag in held_all_the_time(check, seen, goal)]
         found += [Note(check_id, flag, HIDDEN_ASK, rewrite=True) for flag in hidden_item_flags(check, goal)]
         found += [Note(check_id, flag, ORDER_ASK, rewrite=True) for _e, flag in order_flags(check, goal)]
     unused = find_unused([check for _id, _d, check in drafts], seen)
@@ -191,10 +196,12 @@ def settle(goal: str, drafts: Sequence[Drafted], answered: Sequence[Drafted], se
         could_not_fail = [e for e, _flag in cannot_fail(old, description, seen=seen, goal=goal, others=others)]
         same_shape = (old.steps, old.login, old.data) == (check.steps, check.login, check.data)
         as_the_page_says = _with_the_pages_values(old, description, seen, goal).expect
+        # What cannot be gone may be left out when the answer names something that can.
+        stays = [e for e, _flag in held_all_the_time(old, seen, goal)] if says_what_is_gone(goal, check, seen) else []
         nothing_lost = all(
             e in check.expect or right in check.expect
             for e, right in zip(old.expect, as_the_page_says, strict=True)
-            if e not in could_not_fail
+            if e not in could_not_fail and e not in stays
         )
         candidate = [*kept[:position], (check_id, description, check), *kept[position + 1 :]]
         if same_shape and nothing_lost and _flags(goal, candidate, check_id, seen) < _flags(goal, kept, check_id, seen):
@@ -234,16 +241,16 @@ def ask_text(asked: Sequence[Note], drafts: Sequence[Drafted], as_data: Callable
     """
     checks = {check_id: check for check_id, _d, check in drafts}
     parts: list[str] = []
-    of_checks = [note for note in asked if note.check_id and not note.rewrite and not note.value]
+    of_checks = [note for note in asked if note.check_id and not note.rewrite and not note.against_the_page]
     if of_checks:
         parts += ["Expectations that cannot fail. Return each of these checks whole, with the same id, the same steps, and every other expectation as it is:", ""]
         for note in of_checks:
             parts += [f"- {note.check_id}: {note.flag}", f"  {note.ask}.", f"  you wrote: {checks[note.check_id].model_dump_json(exclude_none=True)}"[:1500]]
         parts.append("")
-    values = [note for note in asked if note.value]
-    if values:
-        parts += ["Values the page does not have. Return each of these checks whole, with the same id, the same steps, and every other expectation as it is:", ""]
-        for note in values:
+    against = [note for note in asked if note.against_the_page]
+    if against:
+        parts += ["Expectations that what the page has keeps from holding. Return each of these checks whole, with the same id, the same steps, and every other expectation as it is:", ""]
+        for note in against:
             parts += [f"- {note.check_id}:", as_data(note.flag), f"  {note.ask}.", f"  you wrote: {checks[note.check_id].model_dump_json(exclude_none=True)}"[:1500]]
         parts.append("")
     rewrites = [note for note in asked if note.rewrite]

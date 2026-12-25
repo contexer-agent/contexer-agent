@@ -12,7 +12,7 @@ every node. Group: Runs (`docs/decisions/0004-where-code-lives.md`).
 | `nodes.py` | `make_nodes()`: each node does one thing and returns what it changed |
 | `replays.py` | What is replayed after an attempt's own replay |
 | `found_code.py` | An earlier check that fails: asks the code as it was found, once |
-| `untouched_rows.py` | A value of an untouched row the page never said: doubted |
+| `untouched_rows.py` | The page before turn one: a value it never said is doubted |
 | `routing.py` | Every edge, a pure function of the state; `settle` |
 | `facts.py` | Every question about the state and results |
 | `endings.py` | A run cut short: `stopped_outcome`, `crashed_outcome` |

@@ -2,24 +2,35 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
+from contexer.contract.gone import without_what_stays
 from contexer.contract.models import Contract
 from contexer.contract.openform import apart_from_the_form
+from contexer.contract.sendback import Drafted
 from contexer.contract.unused import find_unused
 from contexer.verification.models import AcceptanceCriterion
 
 
+def mended(goal: str, drafts: Sequence[Drafted], seen: str | None) -> list[list[Drafted]]:
+    """What each of ``drafts`` becomes, so that a right app can pass it: a control that is always there is not expected to be
+    gone (``gone.py``, #346), and a row is not asked for beside its open form (``openform.py``, #405).
+
+    ``seen`` is the page the draft was made from. The first of each is the draft itself, under its own id.
+    """
+    return apart_from_the_form(goal, [(i, d, without_what_stays(goal, check, seen)) for i, d, check in drafts], seen)
+
+
 def as_drafted(contract: Contract, seen: str | None) -> Contract:
-    """``contract`` with each check that asks for a row beside its open form taken apart (``openform.py``, #405), and with the
-    fields of the page's forms that no check uses (``unused.py``, #409). ``seen`` is the page the draft was made from."""
-    apart = _apart(contract, seen)
-    checks = [c.check for c in apart.criteria if c.check is not None]
-    return apart.model_copy(update={"unused_fields": find_unused(checks, seen)})
+    """``contract`` with its checks mended, and with the fields of the page's forms that none of them uses (``unused.py``, #409)."""
+    made = _with_mended_checks(contract, seen)
+    checks = [c.check for c in made.criteria if c.check is not None]
+    return made.model_copy(update={"unused_fields": find_unused(checks, seen)})
 
 
-def _apart(contract: Contract, seen: str | None) -> Contract:
+def _with_mended_checks(contract: Contract, seen: str | None) -> Contract:
     """What a criterion is made into stands where it stood."""
-    drafts = [(c.id, c.description, c.check) for c in contract.criteria if c.check is not None]
-    parts = iter(apart_from_the_form(contract.goal, drafts, seen))
+    parts = iter(mended(contract.goal, [(c.id, c.description, c.check) for c in contract.criteria if c.check is not None], seen))
     made: list[AcceptanceCriterion] = []
     for criterion in contract.criteria:
         if criterion.check is None:

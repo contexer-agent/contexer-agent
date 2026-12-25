@@ -247,7 +247,8 @@ is gone; what holds the name now was in sight before the first step, called
 the same, though the page may have drawn it anew; and no step acted on one of
 them, in it or around it. For a `count` no step may have acted on the one
 called exactly that either: after "Clear list" and "Delete", a "Delete Milk"
-is a row that was not deleted. The evidence then says "button "Save profile and
+is a row that was not deleted. A `goto` to another address starts over; one to
+the same address does not. The evidence then says "button "Save profile and
 spending" holds that name, and it was there before the check's steps", and
 the check is one in doubt (section 9). Without the first condition a search
 that hides nothing would be doubted: an item's text is always longer than the
@@ -1911,16 +1912,17 @@ are not given by the goal in a sentence with the same word, are not a count
 that goes on by one, and are not the number of another row in that place. A
 value in words ("Paused") is not compared.
 
-- In a draft it is a flag, and goes back once. `settle` takes the page's own
-  text there and nothing else.
+- In a draft it is a flag. It goes back once when the check says that the other
+  rows stay as they are, and `settle` takes the page's own text there and nothing
+  else. A share or a total has to change, so for such a check nothing is asked.
 - A replay that fails keeps what the page says instead
   (`CheckResult.page_says`), and says it beside the expectation. That alone
   is no doubt: the change may have broken the row. `score` compares it with
   the page before the change (`graph/untouched_rows.py`): the rows the checks
-  were drafted from in this run, or else the code as it was found, asked once
-  for a check (`found_code.py: on_the_found_code`). Its first step may fail
-  there, and the row is read all the same. The same text on both, for all that
-  failed, is a doubt. No answer is none, and the check is repaired.
+  were drafted from in this run, or else what was read in `baseline`, before the
+  first turn, of at most three pages the approved checks open. That reads and
+  presses nothing. The same text on both, for all that failed, is a doubt. What
+  was not read is no doubt, and the check is repaired.
 
 **What code reads of a page** (`verification/readfacts.py`). The rows of its
 lists are those of `rows.js` (decision 0006), and its fields are grouped by form
@@ -1928,9 +1930,12 @@ and by the heading above them, without a sign-in, a search box or a single
 field. They are read for a draft and for a failed check, and are never a reason
 for a check to pass. A draft gets them as lines after the outline of the page,
 at most 4,000 characters, the lists the goal names first
-(`pagefacts.py: fact_lines`): masked, each text as JSON on one line, so a page
-cannot write a line of its own. Whoever has that text has the facts (`rows_in`,
-`fields_in`).
+(`pagefacts.py: fact_lines`): masked, each text as JSON on one line. Whoever has
+that text has the facts (`rows_in`, `fields_in`). They are read back only from
+right under the heading Contexer writes, so a line like them anywhere else is
+the page's text and no fact. What is not sure is left out: a page of more than
+10,000 elements has no rows here, no more than 400 fields are read, each reading
+has 15 seconds, and a row that has a secret in two of its texts is dropped.
 
 **The coding agent's own doubt** (`doubt.py: doubt_sentences`). What the
 coding agent says while it works and in its last message is searched for a
@@ -2351,13 +2356,29 @@ changed nothing (`go_on_after`), while a repair round is left.
   row in its steps, expects something of the open form (a field or a "Save" the
   page did not have, or the message of a refusal the goal quotes), and also
   expects a text the list had before, code takes the check apart, whatever the
-  model is told: the texts are expected in a second check, `ID-kept`, with the
-  same steps and the page opened again. Not when the goal says where the form
-  opens or that the row stays in sight. Both drafters do it, before the draft is
-  tried or flagged.
+  model is told. The texts are expected after the same steps and the form's own
+  "Cancel" (`ID-kept`), where an app that changed the row in the page fails, and,
+  when something was typed, after the same steps and the page opened again
+  (`ID-reopened`), where an app that stored the refused value fails. The second
+  only when the check itself opens the page the list is on. With no control that
+  closes the form the check is left as it is and flagged. Not when the goal says
+  where the form opens or that the row stays in sight. Both drafters do it,
+  before the draft is tried or flagged (`contract/drafted.py: mended`).
+- **A control that is always there is not expected to be gone** (#346,
+  `contract/gone.py`). `button "Save" is hidden` cannot hold on a page with a
+  button "Save profile and spending", because the longer name is used where
+  nothing is called exactly "Save". When the check also expects something to be
+  gone that nothing on the page holds ("Cancel"), the first is taken out of the
+  draft. Otherwise it is flagged and goes back once. Not when a step acts on the
+  longer name or the goal says it: a "Delete Milk" that is still there is what
+  the check is about.
 - **A field no check uses is named** (#409, `contract/unused.py`). The fields
   of a form on the pages the draft read are compared with the names the checks
-  use. When the checks use at least two fields of a form and more than half,
+  use. A check uses a field when a step puts something into it or an expectation
+  reads its value, by the closest of its names (label, placeholder, test id):
+  "Email address" is not "Address", and a label that is there is no use. Nothing
+  is said when a step types by a CSS selector or an unknown test id.
+  When the checks use at least two fields of a form and more than half,
   each other one goes back to the model once, and is then kept in the contract
   (`unused_fields`, under its hash, only when there is one) and said beside the
   checks, in the result (`run.json`, `result.json`, the last `--json` event,

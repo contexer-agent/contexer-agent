@@ -189,10 +189,12 @@ async def test_an_older_control_no_step_acted_on_puts_the_check_in_doubt(
 
 
 @pytest.mark.anyio
-async def test_a_page_opened_again_forgets_what_was_there_before(runner: CheckRunner, app_url: str) -> None:
-    again = {"action": "goto", "value": "/form.html"}
-    result = await ran(runner, app_url, "form", [*click("Add loan", "Cancel"), again], hidden("Save"))
-    assert not result.passed and not result.outcomes[0].held_before, result.summary()
+async def test_another_page_forgets_what_was_there_before_and_the_same_one_does_not(runner: CheckRunner, app_url: str) -> None:
+    """Seen live: "Save", then the page opened again to see that the value is kept. The other button was there all the time."""
+    for address, held in (("/form.html", True), ("/form-stays.html", False)):
+        again = {"action": "goto", "value": address}
+        result = await ran(runner, app_url, "form", [*click("Add loan", "Cancel"), again], hidden("Save"))
+        assert not result.passed and result.outcomes[0].held_before is held, result.summary()
 
 
 @pytest.mark.anyio

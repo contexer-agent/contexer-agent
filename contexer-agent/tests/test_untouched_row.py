@@ -242,7 +242,7 @@ def test_a_value_the_goal_may_change_is_flagged_and_never_replaced(goal: str, de
     seen = "- main\n" + "\n".join(fact_lines(rows, [], goal))
     draft = ("one", description, _check(shows("q1 atlas"), shows(wrong)))
     assert any("no step of this check changes it" in flag for flag in check_flags(draft[2], description, seen=seen, goal=goal))
-    assert not [note for note in notes(goal, [draft], seen) if note.value]
+    assert not [note for note in notes(goal, [draft], seen) if note.against_the_page]
     answered = ("one", description, _check(shows("q1 atlas"), shows(row[1])))
     assert settle(goal, [draft], [answered], seen) == [draft]
 

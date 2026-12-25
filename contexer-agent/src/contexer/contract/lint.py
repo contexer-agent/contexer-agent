@@ -67,6 +67,7 @@ from collections.abc import Sequence
 from contexer.contract.coverage import about_loading_or_errors, smoke_check
 from contexer.contract.filters import hidden_item_flags
 from contexer.contract.gaps import gap_flags, opened_after_a_save
+from contexer.contract.gone import held_all_the_time
 from contexer.contract.models import Contract
 from contexer.contract.openform import form_flags
 from contexer.contract.owndata import held_by_own_name, order_already_flags, order_flags, own_name_flags
@@ -148,6 +149,7 @@ def check_flags(
     flags += [flag for flag in (_option_not_seen(check.steps, e, seen, goal) for e in reads) if flag]
     flags += [flag for flag in (_order_over_one(e, seen) for e in reads) if flag]
     flags += [flag for _e, _other, flag in values_nobody_changes(check, seen, goal)] + form_flags(goal, check, seen)
+    flags += [flag for _e, flag in held_all_the_time(check, seen, goal)]
     flags += [flag for flag in (_held_before(check, e) or _held_elsewhere(check, e, seen, goal, others) for e in reads) if flag]
     return list(dict.fromkeys(flags + absent))
 

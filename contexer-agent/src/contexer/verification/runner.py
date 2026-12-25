@@ -1210,8 +1210,9 @@ class CheckRunner:
                 # A check proves the app it was started on. An address elsewhere proves nothing about it, and
                 # is how a check written by a steered model would send something out.
                 raise ValueError(f"goto would open another site ({_site(address)}); a check stays on the app under test")
+            same = page.url.split("#")[0] == address.split("#")[0]
             await page.goto(address, wait_until="load", timeout=self.navigation_timeout * 1000)
-            for named in self._names.get(page, []):
+            for named in self._names.get(page, []) if not same else ():
                 named.before, named.seen = None, False  # another page: what an earlier one had says nothing of it
             return
         if step.action == "request":
