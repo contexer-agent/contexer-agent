@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Added
+
+- **Contexer can run on the model your OpenCode already uses, with no second key (#139).** `contexer setup --provider
+  opencode` offers the models OpenCode is signed in to and tests one with a real answer and a real tool call. Contexer
+  then drafts the checks and runs its own agents on it, and OpenCode codes with the same model unless you name
+  another. Every call goes to an OpenCode server that Contexer starts for itself: every tool refused, in an empty
+  folder, without your MCP servers, behind a password, and with no conversation kept. Contexer keeps no credential of
+  OpenCode's. A provider that refuses, or a model that keeps calling tools it does not have, ends the call with the reason.
+  Tried live with OpenCode 1.4.3 and DeepSeek V4.1 on Azure. A login for Codex is not built yet.
+
 ### Fixed
 
 - **A coding turn whose answer was cut off at the model's output limit no longer counts as a finished turn (#425).**

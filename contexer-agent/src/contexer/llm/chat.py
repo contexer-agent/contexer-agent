@@ -152,12 +152,13 @@ def chat_model_from(
     """
     config = config or load_config()
     if choice.spec.cli:
-        # The coding agent's own CLI and login answer (`llm/agent_cli.py`). It takes no effort and no cache key.
+        # The coding agent's own CLI and login answer (`agent_cli.login_of`). It takes no effort and no cache key.
         from contexer.config.project import tell_not_given
-        from contexer.llm.agent_cli import ClaudeCodeChatModel
+        from contexer.llm.agent_cli import login_of
 
-        tell_not_given("ANTHROPIC_")
-        return ClaudeCodeChatModel(model_name=choice.model)
+        login = login_of(choice.spec.cli)
+        tell_not_given(login.reads)
+        return login.chat_model(choice.model)
     if choice.spec.protocol == "anthropic":
         # `output_config` and not the class's `effort`: that one also switches adaptive thinking on.
         asked: dict[str, Any] = {"output_config": {"effort": effort}} if effort else {}
