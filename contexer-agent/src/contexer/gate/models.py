@@ -324,6 +324,9 @@ class LookRow(BaseModel):
     before: dict[int, str] = Field(default_factory=dict)
     after: dict[int, str] = Field(default_factory=dict)
     no_before: str = ""  # why there is no picture before, in Contexer's words
+    rest: bool = False  # no check ended on it: it was opened by its address, and is here for what was found on it
+    dark_before: str = ""  # the picture for who prefers dark, where the page answers to it
+    dark_after: str = ""
 
 
 class LookSummary(BaseModel):
@@ -342,6 +345,13 @@ class LookSummary(BaseModel):
     allowed: int = 0  # new, and left out because `[look] allow` names them
     unknown_contrast: int = 0  # texts over an image, a gradient or a see-through layer: contrast not judged
     rows: list[LookRow] = Field(default_factory=list)
+    # Not in a run.json of a version that did not look at them: nothing is said of them then.
+    rest: int = 0  # of `pages`, those no check ended on: opened by their address once every check had passed
+    not_opened: int = 0  # pages that others link to and that were not opened
+    why_not_opened: str = ""  # why no more of them were, in Contexer's words; '' when as many were as the settings allow
+    dark: bool = False  # a page has a look of its own for who prefers dark, and it was measured too
+    frames_left_out: int = 0  # frames of another site on these pages: not the app's, and not looked at
+    before_from: str = ""  # the run whose look at the same files is the one before this change; '' when this run took it
 
 
 class AgentRow(BaseModel):

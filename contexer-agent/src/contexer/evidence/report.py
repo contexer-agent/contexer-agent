@@ -573,6 +573,7 @@ def _loop_details(run: AgentRunSummary) -> str:
 _LOOK_KINDS = {"broken": "Broken", "slop": "Looks generated", "drift": "New to this app"}
 # A report is one file that is mailed and uploaded: pictures of this many pages, at the narrowest and the widest width.
 _LOOK_PAGES = 6
+_REST_PAGES = 3  # and of this many that no check ends on
 
 
 def _look_section(result: RunResult) -> str:
@@ -582,10 +583,9 @@ def _look_section(result: RunResult) -> str:
         return ""
     if look.why:
         return f"<section class='card'><h2>How it looks</h2><p class='muted'>Not measured: {_e(look.why.rstrip('.'))}. This changes no verdict.</p></section>"
-    pages = f"{look.pages} page{'' if look.pages == 1 else 's'}"
     parts = [
-        f"<p class='muted'>Measured in the browser on {pages}, as the passed checks left {'it' if look.pages == 1 else 'them'}, at {_e(_widths(look.widths))}. It never "
-        "changes the verdict: only an approved check does. What the app had before the change is not listed.</p>"
+        f"<p class='muted'>{_look_pages(look)} It never changes the verdict: only an approved check does. What the app had before the "
+        "change is not listed.</p>"
     ]
     if look.found:
         rows = "".join(
@@ -609,10 +609,23 @@ def _look_section(result: RunResult) -> str:
     notes = _look_notes(look)
     if notes:
         parts.append("<ul class='muted'>" + "".join(f"<li>{_e(note)}</li>" for note in notes) + "</ul>")
-    pictures = "".join(_look_pictures(row, result.run_dir) for row in look.rows[:_LOOK_PAGES])
+    rows_shown = [*[row for row in look.rows if not row.rest][:_LOOK_PAGES], *[row for row in look.rows if row.rest][:_REST_PAGES]]
+    pictures = "".join(_look_pictures(row, result.run_dir) for row in rows_shown)
     if pictures:
         parts.append(f"<details><summary>Before and after</summary>{pictures}</details>")
     return f"<section class='card'><h2>How it looks</h2>{''.join(parts)}</section>"
+
+
+def _look_pages(look: LookSummary) -> str:
+    """Which pages were measured, how they were found, and in what: Contexer's own words and numbers."""
+    pages, ended_on = f"{look.pages} page{'' if look.pages == 1 else 's'}", look.pages - look.rest
+    left = f"as the passed checks left {'it' if ended_on == 1 else 'them'}"
+    if look.rest:
+        said = f"{pages} at {_e(_widths(look.widths))}: {ended_on} {left}, and {look.rest} that no check ends on, as {'it opens' if look.rest == 1 else 'they open'}"
+    else:
+        said = f"{pages}, {left}, at {_e(_widths(look.widths))}"
+    dark = " A page that has a dark mode was measured in it too." if look.dark else ""
+    return f"Measured in the browser on {said}.{dark}"
 
 
 def _look_notes(look: LookSummary) -> list[str]:
@@ -622,6 +635,8 @@ def _look_notes(look: LookSummary) -> list[str]:
         notes.append("The project held no page before the run, so everything on these pages came with the change.")
     elif look.why_before:
         notes.append(f"How it looked before the change was not measured, or not all of it: {look.why_before.rstrip('.')}.")
+    if look.before_from:
+        notes.append(f"How it looked before the change was measured in run {look.before_from}, on the same files.")
     if look.partly:
         notes.append(f"Not all of it was measured after the change: {look.partly.rstrip('.')}.")
     if look.unclear:
@@ -635,6 +650,16 @@ def _look_notes(look: LookSummary) -> list[str]:
     if look.unknown_contrast:
         one = look.unknown_contrast == 1
         notes.append(f"{look.unknown_contrast} text{' lies' if one else 's lie'} over an image, a gradient or a see-through layer: contrast not judged.")
+    if look.frames_left_out:
+        one = look.frames_left_out == 1
+        notes.append(f"{look.frames_left_out} frame{' shows' if one else 's show'} a page of another site, and {'was' if one else 'were'} not looked at.")
+    why = look.why_not_opened.rstrip(".")
+    if look.not_opened:
+        one = look.not_opened == 1
+        more = f"{look.not_opened} more page{' is' if one else 's are'} linked to and {'was' if one else 'were'} not opened"
+        notes.append(f"{more}: {why}." if why else f"{more}; [look] linked_pages in contexer.toml says how many are.")
+    elif why:
+        notes.append(f"Not every page that no check ends on was opened: {why}.")
     return notes
 
 
@@ -648,21 +673,27 @@ def _look_pictures(row: LookRow, run_dir: str) -> str:
     """One page before and after, side by side, at the narrowest and the widest width there is a picture of. '' without one."""
     if not run_dir or not row.after:
         return ""
-    pairs: list[str] = []
-    for width in sorted({min(row.after), max(row.after)}):
-        cells: list[str] = []
-        for when, shots in (("Before", row.before), ("After", row.after)):
-            uri = _data_uri(str(Path(run_dir) / shots[width]), run_dir) if shots.get(width) else ""
-            if uri:
-                cells.append(f"<figure><figcaption class='muted'>{when}</figcaption><img src=\"{uri}\" alt=\"{when} the change, at {width} px\"></figure>")
-            elif when == "Before":
-                cells.append(f"<figure><figcaption class='muted'>{when}</figcaption><p class='muted'>{_e(row.no_before or 'no picture')}</p></figure>")
-        if len(cells) == 2:
-            pairs.append(f"<p class='muted'>at {width} px</p><div class='pair'>{''.join(cells)}</div>")
-    if not pairs:
+    pairs = [_look_pair(f"at {width} px", row.before.get(width, ""), row.after[width], row.no_before, run_dir) for width in sorted({min(row.after), max(row.after)})]
+    if row.dark_after:
+        # Without one from before, all that is known is that the page showed no dark mode, or that nobody looked for one.
+        pairs.append(_look_pair("in dark mode", row.dark_before, row.dark_after, row.no_before, run_dir))
+    if not any(pairs):
         return ""
-    left = f" <span class='muted'>after, as the check {_e(row.check)} left it</span>" if row.check else ""
-    return f"<h3><code>{_e(row.path)}</code>{left}</h3>{''.join(pairs)}"
+    how = f"after, as the check {_e(row.check)} left it" if row.check else "no check ends on this page" if row.rest else ""
+    how = f" <span class='muted'>{how}</span>" if how else ""
+    return f"<h3><code>{_e(row.path)}</code>{how}</h3>{''.join(pairs)}"
+
+
+def _look_pair(what: str, before: str, after: str, no_before: str, run_dir: str) -> str:
+    """The two pictures of one page side by side, ``what`` over them. '' when there is none from after the change."""
+    cells: list[str] = []
+    for when, shot in (("Before", before), ("After", after)):
+        uri = _data_uri(str(Path(run_dir) / shot), run_dir) if shot else ""
+        if uri:
+            cells.append(f"<figure><figcaption class='muted'>{when}</figcaption><img src=\"{uri}\" alt=\"{when} the change, {what}\"></figure>")
+        elif when == "Before":
+            cells.append(f"<figure><figcaption class='muted'>{when}</figcaption><p class='muted'>{_e(no_before or 'no picture')}</p></figure>")
+    return f"<p class='muted'>{what}</p><div class='pair'>{''.join(cells)}</div>" if len(cells) == 2 else ""
 
 
 _OUTCOME_CLASS = {"pass": "ok", "fail": "bad", "needs_action": "warn", "error": "bad"}
