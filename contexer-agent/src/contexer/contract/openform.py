@@ -66,7 +66,7 @@ def apart_from_the_form(goal: str, drafts: Sequence[_Drafted], seen: str | None)
             (check_id, description, check.model_copy(update={"expect": rest})),
             (
                 name,
-                f"After the steps of {check_id}, the page opened again still has {', '.join(said[:_MAX_SAID])}{more}.",
+                f"{description.strip().rstrip('.')}: when the page is opened again, it still has {', '.join(said[:_MAX_SAID])}{more}.",
                 check.model_copy(update={"steps": [*check.steps, again], "expect": [*old, *clean]}),
             ),
         ]

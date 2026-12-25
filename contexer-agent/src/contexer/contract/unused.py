@@ -85,7 +85,10 @@ def _words(name: str) -> set[str]:
 
 
 def _is_used(field: str, checks: Sequence[Check]) -> bool:
-    """Whether a step or an expectation of ``checks`` names ``field``: one of the two names has all words of the other."""
+    """Whether a step or an expectation of ``checks`` names ``field``: one of the two names has all words of the other.
+
+    A text of a row is no use of it: "First payment 2027-01-15" stands there when nobody can change that date.
+    """
     nameless = _NAMELESS.match(field)
     kind = nameless["kind"].casefold() if nameless else ""
     mine = {kind} if kind else _words(field)
@@ -94,9 +97,6 @@ def _is_used(field: str, checks: Sequence[Check]) -> bool:
         named = [name for t in targets if t is not None for name in (t.label, t.placeholder, t.name if t.role else None) if name]
         if any((words := _words(name)) and (mine <= words or (not kind and words <= mine)) for name in named):
             return True
-        shown = [e.target.text for e in check.expect if e.target is not None and e.target.text]
-        if kind == "date" and any(_ISO_DATE.search(text) for text in [*(step.value or "" for step in check.steps), *shown]):
-            return True
-        if not kind and len(mine) > 1 and any(mine <= _words(text) for text in shown):
+        if kind == "date" and any(_ISO_DATE.search(step.value or "") for step in check.steps):
             return True
     return False

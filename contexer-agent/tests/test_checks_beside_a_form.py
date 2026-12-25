@@ -57,7 +57,7 @@ def test_the_rows_old_texts_are_expected_after_the_page_was_opened_again() -> No
     assert first[2].expect == [LIVE[2].expect[0], LIVE[2].expect[1], LIVE[2].expect[4]]
     assert second[0] == "crit-7-kept" and second[2].steps == [*LIVE[2].steps, Check.model_validate({"steps": [GO], "expect": [CLEAN]}).steps[0]]
     assert second[2].expect == LIVE[2].expect[2:]
-    assert "crit-7" in second[1] and "opened again" in second[1] and CAR[1] in second[1]
+    assert second[1].startswith("Zero is refused: ") and "opened again" in second[1] and CAR[1] in second[1]
     assert apart_from_the_form(GOAL, [first, second], SEEN) == [first, second]  # and once is enough
 
 

@@ -76,6 +76,14 @@ def test_a_typed_date_or_a_date_that_is_read_uses_the_date_field() -> None:
         assert _lines([EDITS, more]) == []
 
 
+def test_a_text_of_the_row_is_no_use_of_the_field_behind_it() -> None:
+    """Seen live on the first draft with this rule: the checks expected the row's old date, so nothing was said of the field."""
+    old = check("kept", "The rest is kept", FOUR, [shows("Monthly payment $165 | First payment 2027-01-15")])
+    assert _lines([old]) == [LINE]
+    three = check("three", "Three change", [s for s in FOUR if s["target"].get("label") != "Monthly payment"], [shows("Monthly payment $150")])
+    assert _lines([three]) == ['The form "Quick add loan" on the page also has "Monthly payment (0 if deferred)" and a date field without a name. No check uses them.']
+
+
 def test_a_field_without_a_name_and_a_kind_is_not_reported() -> None:
     assert _lines([EDITS], PageFields(heading="Quick add loan", names=[*FORM.names[:4], "(a field without a name)"])) == []
 
