@@ -140,7 +140,7 @@
   - When a commit of the coding agent's own holds one, nothing is pushed. The note says which commit and which file, and
     the work stays on the local branch.
   - The files of another repository inside the project, a submodule or one of its own, are held back in the same way.
-  - A file that is in git goes as before, and so does one the run makes, unless its whole folder was ignored.
+  - A file that is in git goes as before. So does one the run makes, unless git ignored its whole folder and had no file there.
   - **If a goal asks for something git ignored to be committed, such as a build folder, commit it yourself** or change the
     ignore rule before the run.
   - What is read before the push is the commits that are pushed, after your hooks ran. **A pre-commit hook that stages more

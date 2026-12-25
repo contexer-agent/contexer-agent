@@ -6,6 +6,7 @@ A real checkout with a local bare remote, real hooks, and a fake GitHub API. No 
 from __future__ import annotations
 
 import os
+import sys
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
@@ -420,3 +421,39 @@ def test_a_resumed_run_says_when_its_beginning_is_not_known(checkout: Path, note
 def test_a_run_that_was_not_resumed_says_nothing_of_it(checkout: Path) -> None:
     handoff, _fake = _hand_over(checkout, plan_handoff(checkout))
     assert "not on record" not in handoff.note
+
+
+# -- what git ignored when the run began --------------------------------------------------------------
+
+
+def test_what_one_commit_adds_and_the_next_removes_is_named_with_its_commit(checkout: Path) -> None:
+    plan = plan_handoff(checkout)
+    git(checkout, "add", "-f", "seed.csv")
+    git(checkout, "commit", "--quiet", "-m", "one")
+    holds_it = git(checkout, "rev-parse", "HEAD")
+    git(checkout, "rm", "--quiet", "--cached", "seed.csv")
+    git(checkout, "commit", "--quiet", "-m", "two")
+    handoff, fake = _hand_over(checkout, plan)
+    assert _stays_here(checkout, handoff, fake) and f"seed.csv (in commit {holds_it[:8]})" in handoff.note
+
+
+@pytest.mark.skipif(sys.platform not in ("win32", "darwin"), reason="two files elsewhere")
+def test_the_same_file_under_other_capitals_is_the_same_file(checkout: Path) -> None:
+    plan = plan_handoff(checkout)
+    blob = git(checkout, "hash-object", "-w", "seed.csv")
+    git(checkout, "update-index", "--add", "--cacheinfo", f"100644,{blob},SEED.CSV")
+    handoff, fake = _hand_over(checkout, plan)
+    assert handoff.pushed and fake.pulls[0]["draft"] and "SEED.CSV" in handoff.note
+    assert "SEED.CSV" not in _ever_on_the_remote(checkout)
+
+
+def test_no_patch_is_made_when_such_a_file_could_not_be_left_out(checkout: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    plan = plan_handoff(checkout)
+    git(checkout, "add", "-f", "seed.csv")
+    git(checkout, "commit", "--quiet", "-m", "chore")
+    outcome, contract = _ran(checkout)
+    patch = make_patch(plan, outcome, contract)
+    assert patch and b"seed.csv" not in patch and plan.withheld == ["seed.csv"]
+    monkeypatch.setattr(handing, "_unstage", lambda *_args, **_kwargs: None)
+    with pytest.raises(HandoffError, match=r"seed\.csv.*could not be left out"):
+        make_patch(plan, outcome, contract)
