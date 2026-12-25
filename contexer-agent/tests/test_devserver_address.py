@@ -24,7 +24,7 @@ import pytest
 from contexer.appserver import devserver
 from contexer.appserver.detect import StartPlan, free_port
 from contexer.appserver.devserver import DevServer, DevServerError
-from contexer.appserver.listener import listener_in_tree, listening_inodes
+from contexer.appserver.listener import _OURS, _listening, listener_in_tree, listening_inodes, listens_here
 from contexer.procutil import spawn_tree
 
 # Where the operating system can be asked which process listens on a port (appserver/listener.py).
@@ -197,7 +197,7 @@ def test_a_restart_finds_the_app_at_once_where_the_first_start_found_it(tmp_path
         assert time.monotonic() - began < 15, said
         # What an earlier start left on that port has the old code: it is not taken for the app.
         server.stop()
-        monkeypatch.setattr(devserver, "port_in_use", lambda port: port == moved)
+        monkeypatch.setattr(devserver, "port_taken", lambda port: port == moved)
         monkeypatch.setattr(devserver, "_FREED_WITHIN", 0.1)
         with pytest.raises(DevServerError, match=f"port {moved} is already in use"):
             server.start()
@@ -374,3 +374,56 @@ def test_the_sockets_listening_on_a_port_are_read_from_the_kernel_table() -> Non
     assert listening_inodes(table, 22) == {"2212"}
     assert listening_inodes(table, 3000) == set()
     assert listening_inodes("garbage\nmore garbage here that is not a table at all\n", 8080) == set()
+
+
+@pytest.mark.skipif(not CAN_ASK, reason="this system is not asked who listens on a port")
+@pytest.mark.parametrize(("family", "address"), [(socket.AF_INET, "127.0.0.1"), (socket.AF_INET, "0.0.0.0"), (socket.AF_INET6, "::1"), (socket.AF_INET6, "::")])
+def test_whether_anybody_listens_on_a_port_is_asked_of_the_system(family: int, address: str) -> None:
+    """For a port that did not answer in time: a program has it that is too busy, or nobody (#432)."""
+    with socket.socket(family) as busy:
+        try:
+            busy.bind((address, 0))
+        except OSError:
+            pytest.skip("this computer has no IPv6")
+        port = busy.getsockname()[1]
+        assert listens_here(port) is False  # it does not listen yet
+        busy.listen(0)
+        assert listens_here(port) is True
+    assert listens_here(port) is False
+
+
+@pytest.mark.skipif(not CAN_ASK, reason="this system is not asked who listens on a port")
+def test_a_program_too_busy_to_take_a_connection_still_has_its_port(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A real one, whose queue is full. The system is asked, and no longer look is needed, also not at a free port."""
+    looks: list[float] = []
+    accepts = devserver._accepts
+    monkeypatch.setattr(devserver, "_accepts", lambda port, seconds=0.5: looks.append(seconds) or accepts(port, seconds))
+    with socket.socket() as busy:
+        busy.bind(("127.0.0.1", 0))
+        busy.listen(0)
+        port = busy.getsockname()[1]
+        for _ in range(5):  # each look that is taken stays in the queue, which nobody empties
+            if not devserver.port_in_use(port):
+                break
+        assert not devserver.port_in_use(port)
+        assert devserver.port_taken(port)
+    assert not devserver.port_taken(free_port())
+    assert set(looks) == {0.5}
+
+
+@pytest.mark.skipif(sys.platform == "darwin", reason="macOS has 127.0.0.1 and no other address of that kind")
+def test_a_tunnel_on_another_loopback_address_leaves_the_port_to_the_app() -> None:
+    with socket.socket() as tunnel:
+        tunnel.bind(("127.0.0.2", 0))
+        tunnel.listen()
+        assert not devserver.port_taken(tunnel.getsockname()[1])
+
+
+@pytest.mark.skipif(sys.byteorder != "little", reason="the table is written as this machine writes a number")
+def test_a_program_on_another_address_of_this_computer_has_not_taken_the_port() -> None:
+    """A database that listens on the address of a container network only: the app can have that port on 127.0.0.1."""
+    row = "   0: {}:0BB8 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 77 1 0000000000000000 100 0 0 10 0\n"
+    mapped = "0" * 16 + "FFFF0000"  # how an IPv6 socket has an IPv4 address: a JVM on 127.0.0.1
+    ours = {"0100007F", "00000000", "0" * 32, "0" * 24 + "01000000", mapped + "0100007F", mapped + "00000000"}
+    others = {"010011AC", "0200007F", "000080FE" + "0" * 16 + "01000000", mapped + "010011AC"}
+    assert {address for address in ours | others for at, _ in _listening(row.format(address), 3000) if at in _OURS} == ours

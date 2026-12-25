@@ -11,7 +11,7 @@ Gets the target app running for a verification, and puts its data back. Group: P
 | `detect.py` | `plan_start`, `StartPlan`: how to start the project (`[app].start`, then `package.json`), `node_install`, `free_port` |
 | `workspaces.py` | `lists_folder`: whether a pnpm, npm, yarn or bun workspace above a folder lists it |
 | `devserver.py` | `DevServer`: starts it, waits until ready, masks its log, stops its tree |
-| `listener.py` | `listener_in_tree`: whether a process the dev server started owns a port |
+| `listener.py` | `listener_in_tree`, `listens_here`: whose a port is, and if it is taken |
 | `installs.py` | `made`, `unfinished`: an install that did not finish is made again, noted outside the project |
 | `services.py` | `[[app.services]]`: `services_of`, `Services`: starts, masks and stops the other processes an app needs |
 | `reset.py` | `[app] reset` and `[app.data]`: `run_reset`, `starting_data` put server data back before a check |

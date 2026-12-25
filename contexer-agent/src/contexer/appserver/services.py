@@ -34,7 +34,7 @@ import httpx
 
 from contexer.addresses import without_credentials
 from contexer.appserver.detect import shell_argv
-from contexer.appserver.devserver import port_in_use, still_held
+from contexer.appserver.devserver import port_in_use, port_taken, still_held
 from contexer.config.project import ServiceSettings
 from contexer.crew.transcript import Masker
 from contexer.procutil import ProcessTree, child_env, leave_if_stopping, spawn_tree
@@ -77,7 +77,7 @@ class StartedServices:
             "as a container does. Contexer ends no program by its port. Stop it yourself, or the next run is refused the port."
             for name, port in ready.items()
             # Asked while the run ends: Ctrl+C must not cut it short, and what was kept has nothing left to wait for.
-            if (port_in_use(port) if name in self.kept else still_held(port, while_waiting=lambda: None))
+            if (port_taken(port) if name in self.kept else still_held(port, while_waiting=lambda: None))
         ]
 
 
@@ -202,7 +202,7 @@ class Service:
     def is_kept(self) -> bool:
         """Whether it outlived its command, is used as it is, and still answers."""
         port = self._port()
-        return self.name in self.started.kept and port is not None and port_in_use(port)
+        return self.name in self.started.kept and port is not None and port_taken(port)
 
     def log_tail(self, lines: int = 40) -> str:
         with self._lock:

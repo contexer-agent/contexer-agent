@@ -1123,6 +1123,14 @@ MCP server, the stop hook, the benchmark).
   status line names each service that still answers, with its port. Nothing is
   ended by its port. A resumed run is a new process and knows no earlier
   service: it refuses the port, as at any first start.
+- A port is held (`port_taken`, the app's own port too) when a connection is
+  taken, and free when it is refused. Windows refuses only after two seconds,
+  and a program that is busy is late as well (#432). So when 127.0.0.1 and
+  ::1 did not answer within half a second each, the system is asked whether
+  somebody listens at one of them (`listener.py: listens_here`). macOS cannot
+  say: there each gets three seconds more, and one that stays silent is held.
+  An app in a container that was busy at the restart was taken for stopped
+  before, and its old code was judged.
 - A service that exits, or is not ready in time, raises `ServiceStartError`
   (an `AppStartError`) with its name and its last log lines. Nothing is
   started after it and the ones before it are stopped. `contexer run` asks

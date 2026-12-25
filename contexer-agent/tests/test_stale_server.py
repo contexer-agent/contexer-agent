@@ -593,7 +593,27 @@ async def test_an_app_that_does_not_answer_in_time_is_not_waited_for_twice(tmp_p
 # Never answers on its third start, and says at every request that one failed: the log a restart is asked for by.
 STALLS_ON_ITS_THIRD_START = SERVER.replace(
     'SAID = {', 'if (root.parent / "starts.log").read_text().count("start") == 3:\n    time.sleep(120)\nSAID = {'
-).replace("    def do_GET(self):\n", "    def do_GET(self):\n        print('GET /api 500', flush=True)\n")
+).replace("    def do_GET(self):\n", "    def do_GET(self):\n        print(f'GET /api{self.path} 500', flush=True)\n")
+
+
+def _fails_after_the_log(monkeypatch: pytest.MonkeyPatch, project: Path) -> None:
+    """A check that fails by script fails once the log says what was asked for the others so far.
+
+    A thread writes that log. A real check waits for its expectation before it fails, and by then the thread is
+    done; one that fails at once was at times looked at first, and no restart was asked for (#424).
+    """
+    ask = _HttpRunner._ask
+
+    def later(self: _HttpRunner, url: str, cid: str) -> CheckResult:
+        result, until = ask(self, url, cid), time.monotonic() + 30
+        while not result.passed and time.monotonic() < until:
+            logs = [log.read_text(encoding="utf-8") for log in project.glob(".contexer/runs/*/server.log")]
+            if sum(log.count("GET /api/greets 500") for log in logs) >= type(self).asked.count("greets"):
+                break
+            time.sleep(0.01)
+        return result
+
+    monkeypatch.setattr(_HttpRunner, "_ask", later)
 
 
 @pytest.mark.parametrize(
@@ -606,12 +626,13 @@ STALLS_ON_ITS_THIRD_START = SERVER.replace(
     ],
 )
 async def test_the_attempt_after_a_restart_that_timed_out_starts_the_app_again_though_its_turn_changed_nothing(
-    tmp_path: Path, also: dict[str, str | None], starts: int
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, also: dict[str, str | None], starts: int
 ) -> None:
     """The server of that restart runs and answers nothing. Taken for running, it was what the next attempt was judged on."""
     project, *contracts = _project(tmp_path)
     (project / "server.py").write_text(STALLS_ON_ITS_THIRD_START, encoding="utf-8")
     _waits(project, 8)
+    _fails_after_the_log(monkeypatch, project)
     # The earlier check fails in attempt 1, twice and again alone, so the server is restarted for it: its third start.
     ran = await _run(project, tuple(contracts), [{"greets.txt": "new", **also}, {}], rounds=1, failing={"keeps:2", "keeps:3", "keeps:4"})
 
