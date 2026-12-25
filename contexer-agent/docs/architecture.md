@@ -270,12 +270,18 @@ taken and several are refused, never chosen among.
   and `near` are about the scope. An expectation fails with `<no matching
   element>: no article ...`; `hidden` holds, because what is inside nothing
   is absent, and its evidence says so.
-- Several: the step, or the expectation (`hidden` too), fails with `region
-  "Twin" matched 2 elements on the page; "within" has to name one`.
+- Several: the step, or the expectation (`hidden` too), fails with
+  `listitem "Atorvastatin 20 mg" matched 2 elements on the page; "within" has
+  to name one`. `CheckResult.several` says where at most three of them are:
+  `the first under "Today's medicines", the second under "Current medicines"`
+  (`near.py: places`, #376): the heading a person reads each under, and the
+  name of the list or section it is in when that is another text. A heading
+  inside another card or section than the element's own is not taken.
 - One: a target that matches several elements inside it uses the first, and
   the evidence says `matched 2 elements in article "Card 5"; the first was
-  used`. A target missing from it is compared with what that element holds
-  (`near.py`): `no button "Archive" in article "Card 2"; closest in it: ...`.
+  used`, with where they are as above. A target missing from it is compared
+  with what that element holds (`near.py`): `no button "Archive" in article
+  "Card 2"; closest in it: ...`.
 
 Where `within` is written: for a `count` it stays beside the target, where it
 means every element it matches (below); one written in a count's target is
@@ -473,9 +479,49 @@ before it navigates (`MissingSecretError`). Expanded values are redacted to
 snapshot, page and console errors and each outcome.
 
 **Failure report** (`CheckResult.failure_report`): `[id] executable check
-BLOCKED|FAILED`, what could not be performed, up to 20 lines of what the page
-offered instead, expected/actual for each failed expectation, and the first 3
-uncaught exceptions. This text goes to the person and to the repair prompt.
+BLOCKED|FAILED`, what could not be performed, expected/actual for each failed
+expectation, the first 3 uncaught exceptions, and up to 20 lines of what the
+page offered instead. This text goes to the person and to the Diagnoser.
+
+**The page is cut around what the check names** (`verification/pagecut.py`,
+#376). The first lines of a real page are its menu and header. `cut_page` finds
+the names of the step's target (the heading an item is `under`, what it is
+`within`, then its own) as whole
+words, also when neighbouring elements say a name together, and keeps up to
+three places of each: the line itself, the heading above it, the row or card
+it is in, then what is beside it, the nearest first. An element that is called
+exactly so, with the target's role, comes before one that only holds the name;
+a test id is shown where the element that reads as its text is, and always with
+its own line. A line like `- ... (34 lines left out)` stands wherever lines are
+missing and counts towards the limit. The words before the page say what it was
+cut around and which name is "not in this outline of the page"; only when none
+is there is the page shown from its start. The outline does not have what a
+frame holds or an open dialog hides, so nothing is said of the page itself. And
+nothing is said of a name when the tree could not be read, when `near` says that
+the page has it unseen, or, for a test id or a placeholder, when the list of
+them was cut. The runner asks for all of them, up to 100,000 characters.
+
+The browser gives whole texts, up to 2,000 characters each. The result is
+masked, and then the page is cut to 4,000 characters, the text beside a test id
+to 40 and the name of a place in `several` and `ambiguous` to 60, so none of
+these cuts goes through a secret. At most 200,000 characters of a page are
+looked through, up to the end of a line and with its test ids, and of a longer
+page the words say how far: "not in its first 187,000 characters".
+`CheckResult.looked_for` holds the names with their roles, and `absent` those
+that are not in the outline, for the shorter cuts of the repair prompt, Triage
+and the Diagnoser.
+
+**Several elements a check could mean.** A `within` that matches several
+elements fails its step or expectation. `CheckResult.several` says where they
+are, in a field of its own: `failed_step` tells one failure from another, and
+a heading can hold a count or a time. For an element in a shadow root no heading
+is named. The repair prompt, the fix request, and what the MCP server and the
+stop hook say (`integrations/replay.py: verdict`) add, outside the page's text,
+that each of them may be right and none is to be removed, renamed or hidden to
+leave one (`near.py: LEAVE_THEM`). Of an item named `under` a heading nothing is
+said there: `near` has why it is not one item, and the others of its name are
+not meant. A page that may be right (`CheckResult.in_doubt`) is not shown in
+`verdict`; of such a check a repair prompt has only the name (`graph/doubt.py`).
 
 An actual value is shown on one line, up to 120 characters. A `text`
 expectation that failed shows up to 320 (`MAX_TEXT_SHOWN`), cut at a word,
@@ -813,7 +859,8 @@ made for 500 ms, 6 s at most), and records where the browser ended
 (`landed_url`), the status, title, text, up to 40 interactive elements,
 h1–h3 headings, errors and a screenshot. `capture_ui_snapshot` takes
 `body.aria_snapshot()` plus `data-testid` and placeholder extras (up to 60),
-cut at 4,000 characters. Password input values in the snapshot are replaced
+cut at 4,000 characters (a check that failed reads more and cuts it around
+what it looked for, above). Password input values in the snapshot are replaced
 with `••••••` before the snapshot goes anywhere.
 
 A page that checks are drafted from (`patient`) is waited for longer, 30 s at
@@ -1520,7 +1567,8 @@ Per attempt *n*:
    error or reasons, a failure bundle per failing proven check (failed step,
    expected vs actual, up to 3 exceptions, 3 counted requests (`GET
    /api/boom 500`) and 3 console errors, and when
-   blocked up to 25 lines of what the page offered), the checks already
+   blocked up to 25 lines of what the page offered, cut around what the
+   step names), the checks already
    passing by name (keep them passing), a revert notice, and the repeated
    failures. Each thing is said once: an error line or a page that a later
    check saw too is a pointer to the first check that showed it, and one

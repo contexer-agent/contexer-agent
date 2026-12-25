@@ -20,6 +20,7 @@ from contexer.gate import GateDecision, RunResult
 from contexer.gate.models import BrowserUsed
 from contexer.gate.session import VerificationSession
 from contexer.verification.access import AccessReport, pages_of, probe_signed_out
+from contexer.verification.near import leave_them
 from contexer.verification.runner import CheckRunner, ReplayProgress
 from contexer.verification.verifier import Verifier
 
@@ -187,6 +188,7 @@ def verdict(result: RunResult, *, then: str) -> str:
     if result.browser is not None:  # none: no check was replayed, and nothing here says one was
         lines.append(f"Replayed in a real browser: {result.browser.describe()}.")
     failures: list[str] = []
+    unclear: list[str] = []  # its `within` matched several elements: "fix what is below" is not to leave one of them
     for held in result.contracts:
         for item in held.verification.criteria_results if held.verification is not None else []:
             line = f"- [{item.criterion_id}] {item.verdict}: {item.description}"
@@ -196,7 +198,12 @@ def verdict(result: RunResult, *, then: str) -> str:
                 line += f" (stubbed, not the live service: {', '.join(item.check_result.stubbed)})"
             lines.append(line)
             if not item.passed:
-                failures.append(item.check_result.failure_report() if item.check_result is not None else f"[{item.criterion_id}] {item.evidence}")
+                seen = item.check_result
+                if seen is not None and seen.several:
+                    unclear.append(item.criterion_id)
+                if seen is not None and seen.in_doubt():  # the page may be right: it is not shown as what to change
+                    seen = seen.model_copy(update={"ui_at_failure": ""})
+                failures.append(seen.failure_report() if seen is not None else f"[{item.criterion_id}] {item.evidence}")
         if held.error:
             failures.append(f"[{held.contract.id}] {held.error}")
     if decision.outcome == "pass":
@@ -207,6 +214,8 @@ def verdict(result: RunResult, *, then: str) -> str:
         lines.append(result.install_problem)
     if decision.outcome != "pass":
         lines.extend(reason for reason in decision.reasons if reason not in lines)
+        if unclear:
+            lines.append(leave_them(unclear))
         if failures:
             lines.append("\nWhat the browser saw:")
             lines.extend(failures)

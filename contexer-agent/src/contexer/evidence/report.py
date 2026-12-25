@@ -301,6 +301,8 @@ def _criterion_row(
                 f"<tr><td>{_e(o.description)}</td><td class='bad'>{_e(o.actual)}</td></tr>" for o in failed
             )
             details.append(f"<table class='diff'><tr><th>Expected</th><th>Actual</th></tr>{table}</table>")
+        if check.several:  # its `within` matched several elements (#376)
+            details.append(f"<p class='warn'>Where they are: {_e(check.several)}</p>")
         if check.other_line():  # its two replays failed for different reasons (#353)
             details.append(f"<p class='warn'>{_e(check.other_line())}</p>")
         if verdict != "verified" and check.request_lines():
