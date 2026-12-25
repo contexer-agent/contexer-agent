@@ -154,6 +154,19 @@
   logs are now read again, for up to 5 seconds, as when the app wrote to them meanwhile, and at least once more when a
   stalled machine took longer than that for the first reading. A file that stays closed gives the error it gave before,
   with its name, and no snapshot is made without it.
+- **A browser that does not start costs no coding turn and is not called an app that cannot be reached (#429).** When
+  Chromium did not start, on a machine short of memory for example, the attempt said "Application unreachable" and the
+  coding agent was asked to repair an app that had nothing wrong with it.
+  - A start that fails is made once more, in every command that opens a browser for checks. It has up to 90 seconds
+    each time.
+  - When that fails too, the run ends **Needs human** with the browser named as the reason. No repair turn is sent and
+    the attempt's files stay, also those of a repair. When it happens before the first turn, nothing is spent on the
+    coding agent.
+  - The same holds when the browser does not start for the sign-in or for the checks themselves. A sign-in is then not
+    said to have failed.
+  - `contexer verify` and the MCP replay name the browser too, and end as an error (exit code 3). A browser that started
+    for the page and not for the checks was "needs action" (exit code 2) before.
+  - An app that does not answer is handled as before.
 
 ## 0.11.1 — 2026-12-25
 

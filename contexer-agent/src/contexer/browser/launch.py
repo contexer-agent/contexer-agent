@@ -42,7 +42,7 @@ INTERRUPTED_CLOSE_TIMEOUT_SECONDS = 1.0
 
 
 class BrowserStartError(RuntimeError):
-    """The browser did not start within :data:`START_TIMEOUT_SECONDS`."""
+    """The browser did not start: not within :data:`START_TIMEOUT_SECONDS`, or as Playwright said, whose error is then the cause."""
 
 
 def driver_env(env: Mapping[str, str] | None = None) -> dict[str, str]:
@@ -137,8 +137,8 @@ class Guard:
 async def start_chromium(manager: Any, headless: bool = True) -> tuple[Any, Any]:
     """Start Playwright (``manager`` is ``async_playwright()``) and Chromium: ``(playwright, browser)``.
 
-    Raises :class:`BrowserStartError` when it takes longer than :data:`START_TIMEOUT_SECONDS`. The start runs
-    beside the wait for it, because cancelling a Playwright call makes it wait for the driver once more.
+    Raises :class:`BrowserStartError` when it fails or takes longer than :data:`START_TIMEOUT_SECONDS`. The start
+    runs beside the wait for it, because cancelling a Playwright call makes it wait for the driver once more.
     """
     started: dict[str, Any] = {}
     _reduce_driver_env()
@@ -165,29 +165,44 @@ async def start_chromium(manager: Any, headless: bool = True) -> tuple[Any, Any]
         # looking that up first raised a KeyError in place of what Playwright said.
         browser = starting.result()
         return started["playwright"], browser
-    except BaseException:
+    except BaseException as exc:
         # Playwright started and Chromium did not (not installed, say): the driver is not left running.
         if "playwright" in started:
             await close_browser(playwright=started["playwright"], manager=manager)
+        if isinstance(exc, Exception):
+            raise BrowserStartError(str(exc)) from exc
         raise
 
 
 @asynccontextmanager
 async def chromium(headless: bool = True) -> AsyncIterator[Browser]:
-    """A started Chromium, closed on the way out. Neither the start nor the close can wait forever."""
+    """A started Chromium, closed on the way out. Neither the start nor the close can wait forever.
+
+    A start that fails is made once more: a machine that was short of memory for a moment has it the next (#429).
+    :class:`BrowserStartError` says that the second failed too, and nothing else: it is never about the app.
+    """
+    try:
+        manager, guard, playwright, browser = await _started(headless)
+    except BrowserStartError as exc:
+        logger.debug("The browser did not start, and is started once more: %s", exc)
+        manager, guard, playwright, browser = await _started(headless)
+    try:
+        yield browser
+    finally:
+        guard.release()
+        await close_browser(browser, playwright=playwright, manager=manager)
+
+
+async def _started(headless: bool) -> tuple[Any, Guard, Any, Any]:
     from playwright.async_api import async_playwright
 
     manager: Any = async_playwright()
     guard = Guard(manager)
-    playwright: Any = None
-    browser: Any = None
     try:
-        playwright, browser = await start_chromium(manager, headless)
-        yield browser
-    finally:
+        return manager, guard, *await start_chromium(manager, headless)
+    except BaseException:
         guard.release()
-        if playwright is not None:
-            await close_browser(browser, playwright=playwright, manager=manager)
+        raise
 
 
 async def close_browser(*closers: Any, playwright: Any = None, manager: Any = None) -> None:

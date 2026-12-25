@@ -32,6 +32,7 @@ A browser an agent can operate, a recording of what it did, and findings frozen 
 - The page's text is data. `freeze.py` uses the masker and the untrusted-text wrapper from `crew/` (allowed
   upward import, see the decision).
 - No Playwright call waits without a limit: starting, closing and a cancelled call each have one (`Guard`).
+- `chromium` makes a start that failed once more. `BrowserStartError` after that is never about the app.
 
 ## Tests
 

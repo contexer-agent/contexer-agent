@@ -570,7 +570,7 @@ _OUTCOME_CLASS = {"pass": "ok", "fail": "bad", "needs_action": "warn", "error": 
 
 def _load_section(result: RunResult) -> str:
     load = result.load
-    if load is None:
+    if load is None or load.no_browser:  # no page was opened: the verdict says why
         return ""
     parts: list[str] = []
     title = f"“{_e(load.page_title)}”" if load.page_title else "untitled page"

@@ -925,6 +925,17 @@ that keeps answering is taken for a poll and not waited for (never a `POST`: a
 GraphQL server has one address for every question). When the app goes on to
 another page while this one is read, that page is read instead.
 
+A Chromium that does not start says nothing about the app (#429). `browser/launch.py:
+chromium` makes the start once more, with a new driver, and raises
+`BrowserStartError` when that fails too. Whichever step needed the browser (the
+sign-in, the page load, the checks of a contract), the session then stops, keeps
+no verdict, and the result is an error that names the browser
+(`RunResult.no_browser`, `observer/browser.py: did_not_start`). A run makes
+"needs action" of it and ends as "needs human", as on a port that is taken
+(`graph/facts.py: no_browser_line`): before the first turn when the earlier
+checks or the sign-in met it, else after the attempt, with no repair turn. That
+attempt is compared with none before it, and its files stay.
+
 ### Verifier and session
 
 `verification/verifier.py`: criteria with a check run as assertions; without
@@ -1619,8 +1630,8 @@ Per attempt *n*:
    it in the other attempt does not count for that one. A worse
    attempt is reverted to the kept one (`shadow.restore`), reinstalling if
    the revert changes dependencies. An app that did not run is never kept,
-   but for a port that was taken: that says nothing of the change, and the run
-   ends with its files in place. When an attempt proved more of the goal than
+   but for a port that was taken or a browser that did not start: that says
+   nothing of the change, and the run ends with its files in place. When an attempt proved more of the goal than
    the one that is kept, the note on it and the run's last line say so, with
    what was held against it and the `contexer restore` that brings it back
    (`facts.py: proved_more_line`).

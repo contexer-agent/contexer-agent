@@ -405,6 +405,8 @@ class RunResult(BaseModel):
     # what its last try said when it is why no check ran ('' otherwise; what the steps typed is not in it).
     sign_in_tries: int = 0
     sign_in_failed: str = ""
+    # Why no browser could be started, when that is why no check ran ('' otherwise). It says nothing about the app (#429).
+    no_browser: str = ""
     # For a run's attempt whose sign-in failed: the files of the change that name the sign-in (#286,
     # graph/facts.py: sign_in_files). Empty: the change touched none, so the failure is not held against it.
     sign_in_touched: list[str] = Field(default_factory=list)

@@ -937,7 +937,8 @@ restart that fails at once (the process ended, the port is still held) is
 tried once more; if that fails too, or the app does not answer within
 `[app] ready_timeout`, the attempt ends as "App did not start". When the
 reason is a port that is taken, the run ends there as "needs human" and leaves
-the files in place, since no coding turn can free a port. An app that
+the files in place, since no coding turn can free a port. It ends in the same
+way when Chromium does not start, after a second try: no coding turn is spent on that. An app that
 answered before and gives only server errors for 15 seconds after a restart
 counts as running, so that the checks say what is wrong. 502, 503 and 504 mean
 that it is still starting, and it is waited for. An app at `--url` is yours to

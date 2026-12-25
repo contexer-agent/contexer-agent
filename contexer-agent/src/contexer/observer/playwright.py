@@ -12,7 +12,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from contexer.addresses import with_credentials_of, without_credentials, without_credentials_in
-from contexer.browser.launch import chromium
+from contexer.browser.launch import BrowserStartError, chromium
+from contexer.observer.browser import did_not_start
 from contexer.observer.models import BrowserObservation
 from contexer.observer.network import DEFAULT_NETWORK_ERRORS, NetworkErrors, _own, page_address, site, watch_requests
 
@@ -406,8 +407,10 @@ class PlaywrightObserver:
             where = with_credentials_of(str(left), url) if site(str(left)) == site(url) else str(left)
             seen = await self.observe(where, timeout, screenshot, screenshot_dir, storage_state)
             # Why that failed would name the address with its query.
-            failed = seen.error and "The page the app went on to could not be read."
+            failed = seen.error if seen.no_browser else seen.error and "The page the app went on to could not be read."
             return seen.model_copy(update={"url": without_credentials(url), "address": url, "error": failed})
+        except BrowserStartError as exc:
+            return BrowserObservation(url=url, success=False, error=did_not_start(exc), no_browser=True)
         except PlaywrightError as exc:
             return BrowserObservation(
                 url=url,

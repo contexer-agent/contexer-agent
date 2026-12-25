@@ -148,6 +148,7 @@ from contexer.graph.facts import (
     left_unjudged,
     never_seen,
     no_baseline_line,
+    no_browser_line,
     no_check_ran,
     only_a_database_line,
     only_not_checked,
@@ -574,6 +575,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 session.sign_in_scale = _sign_in_scale(ctx.app)
             result = await session.verify(ctx.app, to_replay, judged_policy=ctx.settings.judged_policy, on_check=_replay_watcher(ctx))
             write_whole(path / "run-result.json", result.model_dump_json())  # what the baseline is read from, kept
+            if result.no_browser:  # nor could what a coding turn makes be checked (#429)
+                return {"terminal": "needs_human", "reason": _nothing_spent(result.no_browser), "elapsed": ctx.elapsed()}
             ran = bool(result.contracts)  # none when the page did not load or the sign-in failed
             if result.sign_in_tries > 1 and not result.sign_in_failed:
                 ctx.event(
@@ -922,6 +925,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 )
             if result.sign_in_failed and signed_in_before and session.auth is not None:
                 _judge_sign_in(ctx, state, result, session.auth)
+            if no_browser := no_browser_line(result, _contract(ctx).id):
+                result.decision = result.told(GateDecision(outcome="needs_action", reasons=[no_browser]))  # `score` ends the run
             if result.contracts:
                 _put_back(result, contracts, carried)
             if (stale or _unjudged(ctx, state) or state.get("asked_as_found")) and result.contracts:
@@ -1023,7 +1028,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             # fails since that nobody can judge, so it is undone: a review can ask for more, it cannot take a pass away.
             _go_back(ctx, snapshots[str(accepted)])
             attempt.reverted_to = accepted
-            broke = f"left {', '.join(to_judge)} failing, on the code as it was found too" if to_judge and result.decision.outcome == "pass" else "broke a check"
+            broke = "could not be checked" if result.no_browser else f"left {', '.join(to_judge)} failing, on the code as it was found too" if to_judge and result.decision.outcome == "pass" else "broke a check"
             attempt.note = f"The repair the review asked for {broke}; went back to attempt {accepted}, which passed."
             ctx.event("revert", attempt.note)
             _restart_if_dependencies_changed(ctx, snapshots[str(n)], snapshots[str(accepted)])
@@ -1037,6 +1042,11 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 terminal="succeeded",
                 reason=f"Every check proven in the browser (attempt {accepted}). A repair the review asked for was undone.",
             )
+            return updates
+        if no_browser := no_browser_line(result, contract.id):
+            # Nothing was seen of this attempt, so it is compared with none before it, and its files stay (#429).
+            ctx.event("strategy", no_browser)
+            updates.update(attempts=_dump(attempts), best=n, terminal="needs_human", reason=no_browser)
             return updates
         # An attempt the Diagnoser had replayed is scored a second time: again from what stood before it was scored
         # first, so nothing is counted twice and it is not compared with itself (#353).
@@ -1941,7 +1951,11 @@ def _port_problem(ctx: RunContext) -> str | None:
     """
     if ctx.app is not None or not port_held(ctx.app_error):
         return None
-    return f"The app did not start: {ctx.app_error.rstrip('.')}. Nothing was built and nothing was spent on the coding agent."
+    return _nothing_spent(f"The app did not start: {ctx.app_error}")
+
+
+def _nothing_spent(why: str) -> str:
+    return f"{why.rstrip('.')}. Nothing was built and nothing was spent on the coding agent."
 
 
 async def _reset_problem(ctx: RunContext) -> str | None:
@@ -1985,6 +1999,8 @@ async def _sign_in_problem(ctx: RunContext) -> str | None:
     if session.sign_in_error is None:
         ctx.signed_in_before = True
         return None
+    if session.no_browser:
+        return _nothing_spent(session.no_browser)
     said = (
         f"Could not sign in with the [auth] flow in contexer.toml: {session.sign_in_error}. Nothing was built and "
         f"nothing was spent on the coding agent. {session.sign_in_advice}"

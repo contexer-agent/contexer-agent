@@ -10,10 +10,10 @@ every node. Group: Runs (`docs/decisions/0004-where-code-lives.md`).
 | `engine.py` | `GraphController`: `run`, `run_goal` and `resume`; budget, transcripts, stop file |
 | `build.py` | `build_graph()`: nodes, edges and the checkpointer; `step_limit` |
 | `nodes.py` | `make_nodes()`: each node does one thing and returns what it changed |
-| `replays.py` | What is replayed after an attempt's own replay |
+| `replays.py` | What is replayed after an attempt's own |
 | `found_code.py` | An earlier check that fails: asks the code as it was found, once |
 | `routing.py` | Every edge, a pure function of the state; `settle` |
-| `facts.py` | Every question about the state and results |
+| `facts.py` | Questions about the state and results |
 | `endings.py` | A run cut short: `stopped_outcome`, `crashed_outcome` |
 | `state.py` | `LoopState`: plain data in the checkpoint |
 | `context.py` | `RunContext`: the live objects (dev server, agent, models) a checkpoint cannot hold |
@@ -45,7 +45,7 @@ every node. Group: Runs (`docs/decisions/0004-where-code-lives.md`).
 - Every replay reads `contexer.toml` as the guard keeps it (`RunContext.config`), never from the disk; a change
   found at the end is `tampered`.
 - A check the app stopped (429, signed out) is no regression, gets no repair (`facts.py: only_not_checked`), and
-  is replayed once before a run ends on it. A taken port ends a run too.
+  is replayed once before a run ends on it. A taken port or no browser ends a run too.
 - Failing checks are replayed once before a repair; a pass there counts only on data that was put back.
 - Of a never passed contract, `ctx.others` has what works.
 
