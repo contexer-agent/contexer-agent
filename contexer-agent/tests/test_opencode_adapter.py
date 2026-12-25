@@ -314,6 +314,21 @@ def test_opencode_is_given_the_azure_deployment_it_is_asked_to_code_on(monkeypat
     assert _azure_block(monkeypatch, "azure/gpt-5.4", **saved) == expected
 
 
+@pytest.mark.parametrize("deployment", ["DeepSeek-V4.1-Flash-1017", "deepseek-v4"])
+def test_a_deepseek_deployment_is_called_through_the_api_that_does_not_cut_its_answers(monkeypatch: pytest.MonkeyPatch, deployment: str) -> None:
+    """#425: through Azure's Responses API, which OpenCode's azure provider calls, such a deployment stopped at 4,096
+    output tokens whatever limit was asked for. Through the chat API it did not. Tried live on OpenCode 1.4.3."""
+    keys = {"AZURE_OPENAI_API_KEY": "az-secret-key", "AZURE_OPENAI_ENDPOINT": AZURE_ROOT}
+    assert _azure_block(monkeypatch, f"azure/{deployment}", **keys) == {
+        "options": {"baseURL": AZURE_ROOT, "apiKey": "{env:AZURE_OPENAI_API_KEY}"},
+        "models": {deployment: {"provider": {"npm": "@ai-sdk/openai-compatible"}}},
+    }
+    # Nothing else is moved: OpenAI's own models are built for the Responses API, and no other was measured.
+    for other in ("gpt-5.4", "my-deepseek", "Llama-4", "a-deployment"):
+        block = _azure_block(monkeypatch, f"azure/{other}", **keys)
+        assert block is not None and block["models"] == {other: {}} and not block["options"]["baseURL"].endswith("/v1")
+
+
 def test_opencode_gets_no_azure_provider_it_was_not_asked_for_or_cannot_be_given(monkeypatch: pytest.MonkeyPatch) -> None:
     import json
 
