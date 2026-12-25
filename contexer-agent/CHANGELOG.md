@@ -2,6 +2,60 @@
 
 ## Unreleased
 
+### Fixed
+
+- **An earlier check that also fails on the code as it was found no longer costs the attempt that proved the goal
+  (#370).** Seen live: attempt 3 proved the whole goal and was put back to attempt 2, because two checks of another
+  page failed on rows that Contexer's own checks had stored and `[app] reset` does not clear. To make them pass, the
+  coding agent had deleted every row of two tables. An earlier check that passed before the first turn and fails now
+  is replayed once on the code as it was found, with the data as it is now:
+  - When it fails there in the same way it is **not judged**: not counted, not sent to a repair, never called proven,
+    and named with what it saw on both codes. The attempt is kept. That it fails on both codes does not say why, so
+    the run **always ends Needs human**, with a draft pull request and the check at the top. Nothing excuses such a
+    check, a count that grows on both codes neither: a form that now stores two rows for one submit does that too.
+  - **The run of #370 itself would end Needs human, not succeeded.** What the change gives that run is the attempt that
+    proved the whole goal, kept, in a draft pull request, and no turn spent on the two checks.
+  - To avoid the question, set `[app] reset` to a command that puts the data back before each check: rows of an earlier
+    check are then never why one fails.
+  - When it passes there it is a regression as before, for the rest of the run, and the repair prompt says that the
+    data is not why. When it fails there for another reason, when the app's server fails there (a 5xx is no answer),
+    or when it could not be asked, it stays a regression too. For a `count` the same way means too many on both, or too
+    few on both, whatever the number is and whatever the elements are called. In any other text a number may be larger
+    there, where the check is asked later, and not smaller.
+  - It is asked once for a check in a run, and a later attempt is compared with what was seen then: one that repaired
+    what the attempt before it broke is not charged for the rows that are left. It costs one start of the app and one
+    replay of those checks. An app at `--url` cannot be asked, nor can a run whose coding turn changed an `.env` or a
+    package. Nor is an answer taken from an app that may not be that code: its install failed, a service outlived its
+    command (a container goes on without its client), or a program kept a database open that git tracks.
+  - The app and its services are stopped before the files are changed and before they are put back, on Ctrl+C too. A
+    run that is killed in between leaves `asking.json` in its folder. `contexer runs show` then says that the project
+    holds the code as it was found and names the `contexer restore` command, and `--resume` puts the files back. While
+    the files are as that kill left them, a new `contexer run` or the `--resume` of an older run does not start: it would
+    take that code for the project's own. That is said before a draft is paid for, with the ways on; one keeps the files
+    as they are now (delete that `asking.json`). Once one of the files that attempt changed was edited, or all were put
+    back by hand, the next run says so in one line and starts.
+  - With an app that does not end when it is stopped the code as it was found could not be asked: the attempt's files
+    stay, and the run goes on.
+  - A failure that a rule doubts (the page may be right) and one that nothing excuses are never the same failure. A
+    check that stays a regression is repaired, doubted or not: a page did pass it.
+  - A repair that a review asked for is undone when an earlier check then fails on both codes. The run ends on the
+    attempt that passed before it, as it does when such a repair breaks a check.
+  - The next run names such a check as not judged since the run that could not judge it, and not only as already
+    failing before the change. It can succeed beside it, and **its pull request is a draft too**, with the run that left
+    the check to a person, until a later run sees the check pass before its first turn, or the check is removed. Running
+    again is no way around the person. That goes for a check of a contract that never passed whole as well.
+  - A run that is left to a person for such a check also says what a run that succeeds says beside its result: a coding
+    turn that was cut off, a flaky check, a check that passed with stubbed responses.
+  - **How a real regression is set aside by this, the likeliest way first:** a migration in the change that renames or
+    drops what an earlier page reads. The page then fails on the old code too, as the database is already migrated. A
+    table made again without its rows, a row the new form stores that an old page cannot show, a delete that no longer
+    deletes, and rows a coding turn deleted do the same. Read the checks under "Not judged" before you merge.
+  - A check that was set aside and passes in a later attempt is named in the result of a run that succeeds, because
+    that pass may rest on data that has changed since.
+  - A run that ends on an attempt which proved less of the goal than another says so, with what was held against the
+    other one and the `contexer restore` command that brings it back.
+  - New fields: `fails_as_found` (what each check saw on both codes), `fails_as_found_why` and `stale_since` in
+    `decision` of `result.json`, and `not_judged_since` in `run.json`.
 - **A repair is shown the part of the page its check is about, not the menu (#376).** Seen in two live runs: the
   coding agent, Triage and the Diagnoser got the first lines of the page, and in one Triage said that there was no
   Edit button on a page that had two. The page is now cut around what the step names: that element, its heading,

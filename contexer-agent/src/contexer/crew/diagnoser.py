@@ -296,8 +296,9 @@ async def diagnose(
     the check passed before the change, and the checks that pass now (``passing``, as a run names them).
     It also says what is known of the change (#304): whether the earlier checks were replayed before the
     first turn (``baseline_ran``; None when there were none), the earlier checks that fail and are not judged
-    for want of that replay (``not_judged``), the files the change touched
-    (``changed_files``), and those of them no snapshot holds (``outside_changes``): their names, never what is in them.
+    (``not_judged``: for want of that replay, or, when it ran, because they fail on the code as it was found too),
+    the files the change touched (``changed_files``), and those of them no snapshot holds (``outside_changes``): their
+    names, never what is in them.
     And what code read from the checks themselves (#250, #312): the checks that begin with the same steps as
     a failing one, a sentence where their steps contradict, and the failures a rule set aside for that
     (``set_aside``), which the Diagnoser is told of and not asked to explain.
@@ -403,7 +404,10 @@ def known_of_the_change(baseline_ran: bool | None, not_judged: Sequence[str], ch
     """
     lines: list[str] = []
     if baseline_ran:
-        lines.append("The earlier checks were replayed before the first turn: one that passed then and fails now says so above.")
+        lines.append(
+            "The earlier checks were replayed before the first turn: one that passed then and fails now says so above."
+            + (f" These fail on the code as it was found too, on the data there is now; they are not yours to explain: {_named(not_judged)}." if not_judged else "")
+        )
     elif baseline_ran is not None:
         lines.append(
             "The earlier checks could not be replayed before the first turn, so nothing says which of them the change broke."

@@ -36,11 +36,21 @@ from contexer.crew.budget import Budget
 from contexer.crew.transcript import Masker, Trace, repaired_calls
 from contexer.evidence.rundir import RUNS_DIR, RunDir, write_whole
 from contexer.graph.build import CHECKPOINT_FILE, build_graph, step_limit
-from contexer.graph.context import STOPPED_FILE, AskFn, DetailFn, EventFn, RunContext, RunEvent, guard_digest
+from contexer.graph.context import (
+    ASKING_FILE,
+    STOPPED_FILE,
+    AskFn,
+    DetailFn,
+    EventFn,
+    RunContext,
+    RunEvent,
+    guard_digest,
+)
 from contexer.graph.cut_off import cut_off_turn, take_turn
 from contexer.graph.endings import crashed_outcome, stopped_outcome
 from contexer.graph.facts import take_up
 from contexer.graph.kept_secrets import put_back_missing
+from contexer.graph.resume_point import asking_attempt, settle_left_asking
 from contexer.graph.state import UNSCORED, LoopState
 from contexer.intent.store import IntentStore
 from contexer.verification.checks import masking
@@ -100,7 +110,10 @@ class GraphController:
         """Drive the agent to an approved contract."""
         if contract.status != "approved":
             raise ValueError(f"contract '{contract.id}' must be approved before a run ({contract.status})")
+        said = settle_left_asking(self.project)  # `initial_state` snapshots what is there as the project's own
         ctx = self._context(RunDir.create(self.project))
+        if said:
+            ctx.event("strategy", said)
         ctx.contract = contract
         self._set_others(ctx, contract.id, others)
         for line in left_beside(ctx.store, contract) if ctx.unbuilt else []:
@@ -122,11 +135,14 @@ class GraphController:
         """Start from a goal: draft the checks (or take ``draft``), wait for approval, then build."""
         if draft is None and self.model is None:
             raise ValueError("a goal needs a model to draft its checks, or a draft contract")
+        said = settle_left_asking(self.project)
         store = ContractStore(self.project)
         if draft is not None:
             store.save(draft)
             contract_id = draft.id
         ctx = self._context(RunDir.create(self.project))
+        if said:
+            ctx.event("strategy", said)
         self._set_others(ctx, contract_id or "", others if others is not None else store.list())
         state = self.initial_state(ctx, goal=goal, contract_id=contract_id or "", origin=origin)
         return await self._drive(ctx, state)
@@ -188,7 +204,10 @@ class GraphController:
             raise ResumeError(f"There is no run '{run_id}' in this project (looked in {path.parent}).")
         if not (path / CHECKPOINT_FILE).is_file():
             raise ResumeError(f"Run '{run_id}' has no checkpoint. Only runs on the graph engine can be resumed.")
+        said = settle_left_asking(self.project, run_id)  # another run's, killed since this one
         ctx = self._context(RunDir(run_id=run_id, path=path))
+        if said:
+            ctx.event("strategy", said)
         ctx.pending_correction = (correction or "").strip() or None
         return await self._drive(ctx, None, reapprove=reapprove)
 
@@ -288,7 +307,15 @@ class GraphController:
             return
         # Whatever a cut-off turn left behind was kept above; the files go back to the state the next node expects.
         put_back = ctx.shadow.changed_paths(found, current)
-        ctx.shadow.restore(current)
+        left = ctx.shadow.restore(current)
+        asking = asking_attempt(ctx.run.path)
+        (ctx.run.path / ASKING_FILE).unlink(missing_ok=True)
+        if asking is not None:
+            but = f", except {', '.join(left)}, which a program has open: it is as that replay left it" if left else ""
+            ctx.event(
+                "revert",
+                f"This run was ended while the project held the code as it was found, to replay an earlier check on it. The files of attempt {asking} are back{but}.",
+            )
         said = ""
         if put_back:
             # It may be what a cut-off turn left, or what the person changed since. Code cannot tell which, so it

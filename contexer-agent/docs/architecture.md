@@ -1270,6 +1270,146 @@ repair turns changed nine unrelated files until they passed. Limit: with no
 baseline, an earlier check the first attempt really broke is listed as not
 judged and not repaired; the person reads its name in the pull request.
 
+A check that passed there and fails now may fail without the change as well
+(`graph/found_code.py`, #370). Contexer's own checks store rows, and
+`[app] reset` may not clear them. Seen on a live run: two checks of another
+page failed on such rows, the attempt that proved the whole goal was undone
+for them, and the coding agent deleted every row of two tables. So the
+`score` node asks the code as it was found, before anything is held against
+the attempt (`ask_the_found_code`):
+
+- **Which checks**: those of other contracts that passed before the first
+  turn, failed in this attempt and were not asked about in this run.
+- **How**: the app and its services are stopped (`RunningApp.stop`: on Windows
+  a file one of them holds open cannot be replaced), the attempt's files are
+  kept as `refs/contexer/<run>/asked`, with what the app wrote before it
+  ended, the files of `<run>/0` are put into the project (not the secret
+  files, which no snapshot holds), the app is started (with an install when a dependency file
+  differs), and the checks are replayed alone, with a second try. An attempt
+  with no changed file is that code already: what it showed is the answer,
+  and nothing is started.
+- **Afterwards** the app is stopped again and the attempt's files are put
+  back in a `finally`, so also on an error and on Ctrl+C. The next replay
+  starts the app, as after any change of files; an install, and an
+  `[app] reset` that does not ask the running app, are run again on the
+  attempt's files at once (the reset after the services were started again,
+  as it may need one; when one does not start, the run says that the reset was
+  not run). When the app does not end, no file is changed and the code could
+  not be asked; nor could it when the files of `<run>/0` cannot be put in, or
+  one of them is a database that a program has open. An app that does not end
+  afterwards does not keep the attempt's files from being put back. When they
+  cannot be, the run ends on that and names `contexer restore RUN --attempt N`.
+  A database that a program opened in the meantime is named with that command,
+  and the run goes on.
+- **A kill in between** leaves the project on the code as it was found, and
+  `asking.json` in the run's folder, which is written before the files are
+  changed and removed when they are back. `runs show` reads it and names the
+  command (`resume_point.py: asking_line`), and a resume puts the files back
+  and says so. No other run starts, and no older one is resumed, while the
+  files are as that kill left them (`resume_point.py: settle_left_asking`): its
+  first snapshot would be the old code, and what the attempt made would be in
+  no diff and in no file. The message names the ways out: put the files back,
+  resume that run, `contexer restore RUN --attempt 0` to go on without its
+  work, or delete `asking.json` to go on from the files as they are. A restore
+  also removes files made since, and `--undo` brings them back.
+  "As the kill left them" is read from the files the attempt changed,
+  each as in `<run>/0`, or some as in `<run>/asked` when the kill came while
+  they were being replaced. What the app wrote while the checks ran is not
+  asked: it writes that on either code. Nor is a lock file beside other files:
+  the install made for the question may have written it. A new file says
+  nothing either. When one of those files is neither, or
+  all are the attempt's, somebody went on from there: the run removes
+  `asking.json`, says so in one line and starts. `contexer run` asks this once
+  before it drafts, under the run lock, because a run that is working has the
+  same file for the seconds it asks (`run_cli.py: _left_by_a_kill`). The file
+  of a run whose `run.json` holds an end of its own is ignored; "cancelled" and
+  "internal_error" are none, as a run that was resumed after them and killed
+  still has that `run.json`.
+- **The answer**: only a check that fails there in the same way is not
+  judged. The same way is the same step, failed expectations with what they
+  saw, closest elements, first exception and failed requests
+  (`facts.py: same_failure`). Of a `count` that failed only "too few" or "too
+  many" is compared (`facts.py: _too_few_or_many`): one more row is another
+  number and another name, and the same failure, while a button the change took
+  away is not the row the checks stored. In any other text a number may be
+  larger there, where the check is asked later, and none may be smaller. So "0
+  rows" here and "13 rows" there are one failure, and a person reads both. The
+  status of a request always counts. One that passes there stays a
+  regression for the rest of the run, whatever the data becomes, and the
+  repair prompt says that the data is not why (not when files the app wrote
+  in the project went back with the code: then that is not known; and not of a
+  check a rule doubts). So does
+  one that fails there for another reason, one under which the app's server
+  failed there, and one that could not be asked: an app at `--url`, an app
+  that does not start on that code, a check the app stopped, and a run whose
+  coding turn changed an `.env` or a package, which no snapshot holds. A secret
+  file that a turn deleted and Contexer put back is no such change. And an
+  app that may not be that code is no answer either (`_not_that_code`): its
+  install failed (`install_problem`), or a service outlived its command and
+  went on (`kept_services`), so it may run the changed code.
+- **A doubted check** (`CheckResult.in_doubt`: the page may be right) is asked
+  about as any other. The doubt is a part of what two failures are compared
+  by (`facts.py: failure_words`): a failure in doubt here and a plain one
+  there, or the other way round, are two. One in doubt on both codes is not
+  judged, with the doubt beside what it saw. One that stays a regression is
+  repaired as any other: a check that passed before the change is never
+  doubted (`facts.py: _failures`), for a page did pass it.
+- **A later attempt** is compared with what the check showed then, on the
+  attempt and on the code as it was found (`facts.py: _fails_as_found`): one
+  that repaired what the attempt before it broke, and fails now only as that
+  code did, is not charged for it.
+
+**What the run makes of it.** That a check fails on both codes does not say
+why. A migration that renames a column and forgets a page does that, and so
+do a table made again without its rows, a row the new form stores that the
+old page cannot show, a delete that no longer deletes, and rows a coding turn
+deleted. So the gate leaves the check out (`GateDecision.fails_as_found`), the
+attempt that proved the goal is kept, and `finalize` always ends the run as
+`needs_human`, with the check, what it saw on both codes, what to look at and
+how to avoid the question (`GateDecision.to_judge_line`). The pull request is a
+draft with the check at the top. A count that grows from replay to replay on
+both codes looks like proof that the replays store what is counted. It is not:
+a form that now stores two rows for one submit gives 3 and 5 on the change and
+6 and 7 on the code as it was found. What a run that succeeds says beside its
+result (a coding turn that was cut off, a flaky or a stubbed check:
+`facts.py: _caveats`) such a run says too, for the person who decides.
+
+One such run ends on another attempt. When the repair a review asked for leaves
+an earlier check failing on both codes, and the attempt it was asked on did
+not, the repair is undone as one that broke a check is (`score`): the run
+succeeds on the attempt that passed, with a caveat that names the check.
+
+**The next run** finds the check failing before its first turn, so it is
+stale there. `RunOutcome.not_judged_since` says which run could not judge it,
+the baseline reads that from the earlier runs' `run.json`
+(`baseline_reuse.py: not_judged_since`), and every place that lists the check
+as already failing says since when it is not judged. That run can succeed
+beside it, and its pull request is a draft all the same, with the run that
+left the check to a person (`handoff.py: left_open_checks`): otherwise running
+again would be the way around the person. A run whose own work makes the check
+pass opens an ordinary pull request, and its record still names the first run:
+that work may never land. What ends it is a later run that replays the check
+before its first turn and sees it pass, or a check that is removed. The same
+goes for a check of a contract that never passed whole (#319), when it passed
+before the run that left it: the next run leaves it out as never built and
+does not replay it after a turn, so its pull request stays a draft. A baseline
+with passes reused from an earlier run ends nothing: nobody saw those in that
+run, and its record does not say which they are. Without that folder (a new
+checkout, CI) nothing is known of it.
+
+A check that was set aside and passes in a later attempt counts as any that
+ran, and a run that succeeds names it in a caveat: its pass may rest on data
+that has changed since. One that passes after a turn that changed no file is
+flaky, as before (`_flaky_on_the_same_files`), and one that fails and then
+passes on the code as it was found counts as passing there, so it stays a
+regression.
+
+The cost is one start of the app and one replay of those checks, once for a
+check in a run. Limits: a check the change broke that also fails in the same
+way on the code as it was found is not repaired but left to a person. Data
+in a file git tracks goes back with the code, so such a check passes there
+and stays a regression.
+
 Triage and the Diagnoser are told what code knows of the change
 (`crew/triage.py: _known`, `crew/diagnoser.py: known_of_the_change`): the
 goal's contract (a failing check of any other is an earlier one), whether
@@ -1407,11 +1547,16 @@ Per attempt *n*:
    could not act). A check the app stopped (a 429, signed out:
    `RunResult.not_checked`) is not, and neither is one that was failing
    before the run: a repair that fixes the failing check and has another
-   check rate limited is kept over the attempt it repaired (#292). A worse
+   check rate limited is kept over the attempt it repaired (#292). Neither is one
+   that fails on the code as it was found too (#370), and on a tie a pass of
+   it in the other attempt does not count for that one. A worse
    attempt is reverted to the kept one (`shadow.restore`), reinstalling if
    the revert changes dependencies. An app that did not run is never kept,
    but for a port that was taken: that says nothing of the change, and the run
-   ends with its files in place.
+   ends with its files in place. When an attempt proved more of the goal than
+   the one that is kept, the note on it and the run's last line say so, with
+   what was held against it and the `contexer restore` that brings it back
+   (`facts.py: proved_more_line`).
 8. **Signatures** (`_signatures`): for each proven, not-verified check,
    SHA-1 (10 hex) of the verdict, the failed expectations with their actual
    values, the failed step and the first page error. If a signature survives
@@ -2618,7 +2763,8 @@ changed nothing (`go_on_after`), while a repair round is left.
   (`procutil.REPOSITORY_TOKENS`) and `GIT_NO_REPLACE_OBJECTS=1`, so a planted
   replacement ref does not change what a restore writes back.
 
-Refs per run: `<run>/0` (baseline), `<run>/<n>` (attempts), `<run>/stopped`,
+Refs per run: `<run>/0` (baseline), `<run>/<n>` (attempts), `<run>/asked` (the
+attempt's files while the code as it was found is asked), `<run>/stopped`,
 `<run>/undo` (before a `contexer restore`), `<run>/before-resume`.
 
 ### Pruning (`contexer runs prune`, `cli/runs_cli.py: prune`)
@@ -3929,6 +4075,9 @@ turn.json              contexer run: the coding turn under way (attempt, adapter
                        stop or a kill, and then a resume reads it once and removes it
 stopped.ref            contexer run: the snapshot of the unfinished work of a run stopped in order;
                        a resume reads it once and removes it
+asking.json            contexer run: only while the project holds the code as it was found, the attempt whose
+                       files belong there; left by a kill, and removed by a resume, by `contexer restore`, or by
+                       the next run when the files are no longer as the kill left them
 agents/<name>.jsonl    one transcript per Contexer agent (crew/), secrets masked
 trace.jsonl            every run event, model call and tool call in order; no prompts or page content,
                        but one line of each thing the coding agent said (secrets masked)
@@ -4112,7 +4261,8 @@ tampered or cancelled, and only when files changed:
    failing] <goal>`, inside the same 100 characters, or `[not done]` when
    the goal's own checks all passed; `_pull_title`. The commit's subject
    stays the goal), and also a draft when the run succeeded but the review holds
-   a high-severity note of any kind (from the scan or from the model); where drafts are not supported, a normal one titled
+   a high-severity note of any kind (from the scan or from the model), or an earlier run left a check to a person that
+   still fails (`left_open_checks`); where drafts are not supported, a normal one titled
    `[Draft] ...`; an existing one for the branch is reused. Without a token,
    the result is the compare link. The request and the compare link use the
    name the repository has now (`GitHubClient.resolve`); when the remote has
@@ -4757,7 +4907,7 @@ Results and method: [bench/RESULTS.md](../bench/RESULTS.md).
 
 | Workflow | Triggers | Does |
 | --- | --- | --- |
-| `ci.yml` | push to main and `feat/**`, pull requests | Python 3.12 + Node 22, `pip install -e ".[dev]"`, Chromium (apt only if it will not start). Two jobs in parallel, each with its own time limit: `Tests` (ruff, pyright, the test suite without the live OpenCode test) and `Seeded-bug benchmark` (`contexer bench --repeats 2`, then the recorded drafts of `contexer bench --suite draft`). They were one job until the tests alone took 18 minutes and the job was cancelled at its 30-minute limit with nothing failing. The tests run on one worker process per core (`pytest -n auto`, pytest-xdist): 12 minutes for the Ubuntu job on 2026-11-26, where one process took 33 |
+| `ci.yml` | push to main and `feat/**`, pull requests | Python 3.12 + Node 22, `pip install -e ".[dev]"`, Chromium (apt only if it will not start). Two jobs in parallel, each with its own time limit: `Tests` (ruff, pyright, the test suite without the live OpenCode test) and `Seeded-bug benchmark` (`contexer bench --repeats 2`, then the recorded drafts of `contexer bench --suite draft`). They were one job until the tests alone took 18 minutes and the job was cancelled at its 30-minute limit with nothing failing. The tests run on one worker process per core (`pytest -n auto`, pytest-xdist): 12 minutes for the Ubuntu job on 2026-11-26, where one process took 33. The suite reached the job's limit of 45 minutes on 2026-12-25, with every test passed, so Ubuntu runs it in two halves on two machines (`Tests` and `Tests (second half)`, `pytest --part 1/2`) |
 | `acceptance-gate.yml` | the same | Runs the root action on `contexer-agent/bench/fixtures/todo/app`: Contexer gating its own fixture. A second job posts the status with `./status`, from the pull request's own copy of it |
 | `release.yml` | push to main and `v*` tags (path-filtered), manual | Build: tag matches version, `python -m build`, `twine check --strict`, install the wheel in a fresh venv and run it. Release gates (tags, and manual runs): `contexer bench --repeats 2` on the commit, then `python -m contexer.bench.gates`, which fails unless every seeded bug was caught, no clean run failed and the latest CI run a push started on the commit passed. Publish (tags only, needs the gates): PyPI trusted publishing in the `pypi` environment. Release (tags only, after publish): a GitHub release with the benchmark report and the gate summary attached. The gates that need a model key are a person's step (`bench/README.md`) |
 
