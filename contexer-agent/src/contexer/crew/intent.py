@@ -422,12 +422,15 @@ async def run_intent(
 
 
 def _apart_from_the_form(goal: str, checks: Sequence[SavedCheck], ui_snapshot: str) -> list[SavedCheck]:
-    """``checks`` with each drafted one that asks for a row beside its open form as two (``contract/openform.py``, #405)."""
-    was = {c.id: c for c in checks}
-    drafts = [(c.id, c.description, c.check) for c in checks if c.source != "confirmed"]
-    made = {check_id: (description, check) for check_id, description, check in apart_from_the_form(goal, drafts, ui_snapshot or None)}
-    found = [was[i].model_copy(update={"check": c}) if i in was else SavedCheck(id=i, description=d, check=c) for i, (d, c) in made.items()]
-    return [*(c for c in checks if c.source == "confirmed"), *found] if found != [c for c in checks if c.source != "confirmed"] else list(checks)
+    """``checks`` with each drafted one that asks for a row beside its open form taken apart (``contract/openform.py``, #405)."""
+    drafts = [(c.id, c.description, c.check) for c in checks]
+    made: list[SavedCheck] = []
+    for check, parts in zip(checks, apart_from_the_form(goal, drafts, ui_snapshot or None), strict=True):
+        if check.source == "confirmed" or len(parts) == 1:
+            made.append(check)
+        else:
+            made += [check.model_copy(update={"id": i, "description": d, "check": c}) for i, d, c in parts]
+    return made
 
 
 def _add_usage(result: IntentResult, again: AgentResult) -> None:

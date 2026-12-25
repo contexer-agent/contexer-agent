@@ -5,14 +5,22 @@ and expected the message, and the old row beside the form. An app that shows the
 it failed. It was repaired for that, and the repair broke what the form saves.
 
 So code takes such a check apart, whatever the model is told. The check keeps what it expects of the form. The texts the
-list had before are expected in a second check: the same steps, the page opened again, the texts. What was not saved is seen
-there in every layout, and an app that saved it fails. Nothing the draft expected is lost.
+list had before are expected where every layout shows them:
+
+- after the same steps and the form's own "Cancel" (``-kept``). An app that has changed the row in the page fails there;
+- when something was typed, after the same steps and the page opened again (``-reopened``). An app that sent the refused
+  value to its server fails there. Only when the check itself opened the page the list is on: a list behind a click or a tab
+  is not there after the page is opened again, and that would fail a right app.
+
+Nothing the draft expected is lost, and an app that was wrong for the draft is wrong for one of these. With no control that
+closes the form, in the checks or quoted in the goal, there is no such place. The check is then left as it is and flagged
+(``beside_the_form``), and a person decides.
 
 Only when it is clear, from the rows a program read of the page (``verification/readfacts.py``):
 
 - a step names a row, and the text is one of the list that row is in, which no step types;
-- the form is open when the steps end: the check expects a field or a button of it that the page did not have before, or
-  the message of a refusal the goal quotes;
+- a form is open when the steps end: the check expects a field the page did not have before, the message of a refusal the
+  goal quotes, or a button the goal quotes in a sentence about a form. A button alone says nothing: "Done" may stand in the row;
 - the goal does not say where the form opens or that the row stays in sight.
 """
 
@@ -23,13 +31,18 @@ from collections.abc import Sequence
 
 from contexer.contract.untouched import names_row
 from contexer.pagefacts import PageRow, rows_in
-from contexer.verification.checks import Check, Expectation, Step, whole_words
+from contexer.verification.checks import Check, Expectation, Locator, Step, whole_words
 
 # A drafted check: its id, what it is said to prove, and the check (``sendback.py: Drafted``).
 _Drafted = tuple[str, str, Check]
 
+BESIDE_THE_FORM = (
+    "a form is open when these steps end, and the goal does not say that the list is seen beside it: an app that shows the form in its "
+    "place would fail"
+)
 _FIELD_ROLES = {"textbox", "combobox", "spinbutton", "searchbox", "listbox", "slider", "switch", "checkbox", "radio"}
-_CLOSES = re.compile(r"\b(save|update|apply|submit|confirm|done|ok|cancel|close|discard)\b", re.IGNORECASE)
+_SHUTS = re.compile(r"cancel|close|discard|dismiss|never ?mind", re.IGNORECASE)
+_A_FORM = re.compile(r"\b(?:forms?|fields?|dialog|edit(?:s|ed|ing|or)?)\b", re.IGNORECASE)
 # The goal says where the form is, or that the row is still seen.
 _SAYS_WHERE = re.compile(
     r"\b(beside|next to|alongside|side by side|below|under(?:neath)?|above|inline|modal|dialog|pop-?up|drawer)\b"
@@ -38,45 +51,47 @@ _SAYS_WHERE = re.compile(
 )
 _REFUSAL = re.compile(r"\bnot (?:be )?(?:\w+ )?(?:saved|added|sent|stored|accepted|changed|allowed)\b|\b(?:refus|reject|invalid|error)", re.IGNORECASE)
 _SENTENCE = re.compile(r"(?<=[.!?])[\"'”’]*\s+(?=[A-Z\"“])|\n+")
+_QUOTED = re.compile(r"[\"“]([^\"“”]{2,40})[\"”]")
 _ON_PAGE = re.compile(r'^\s*- \w+ "((?:[^"\\]|\\.)*)"', re.MULTILINE)
 _MAX_SAID = 2
 
 
-def apart_from_the_form(goal: str, drafts: Sequence[_Drafted], seen: str | None) -> list[_Drafted]:
-    """``drafts``, each check that asks for a row beside its open form as two. ``seen`` is the page the draft was made from."""
-    rows = rows_in(seen or "")
-    if not rows or _SAYS_WHERE.search(goal):
-        return list(drafts)
-    before = {_folded(name) for name in _ON_PAGE.findall(seen or "")}
+def apart_from_the_form(goal: str, drafts: Sequence[_Drafted], seen: str | None) -> list[list[_Drafted]]:
+    """For each of ``drafts``, in order, what it becomes: itself, or the checks it is taken apart into, its own id first.
+
+    ``seen`` is the page the draft was made from.
+    """
+    found = [[draft] for draft in drafts]
     taken = {check_id for check_id, _d, _c in drafts}
-    found: list[_Drafted] = []
-    for check_id, description, check in drafts:
-        old = _old_texts(check, rows, before, goal)
-        rest = [expectation for expectation in check.expect if expectation not in old]
-        if not old or not any(expectation.target is not None for expectation in rest):
-            found.append((check_id, description, check))
+    for at, (check_id, description, check) in enumerate(drafts):
+        old = beside_the_form(goal, check, seen)
+        shut = _what_shuts(goal, check, drafts, _on_page(seen)) if old else None
+        if shut is None:
             continue
-        name = next(name for n in range(1, len(taken) + 2) if (name := f"{check_id}-kept" if n == 1 else f"{check_id}-kept-{n}") not in taken)
-        taken.add(name)
-        again = next((step for step in reversed(check.steps) if step.action == "goto"), Step(action="goto", value="/"))
-        clean = [expectation for expectation in rest if expectation.kind == "no_errors"]
+        rest = [expectation for expectation in check.expect if expectation not in old]
+        old += [expectation for expectation in rest if expectation.kind == "no_errors"]
         said = [f'"{e.target.text}"' for e in old if e.target is not None]
-        more = f" and {len(said) - _MAX_SAID} more" if len(said) > _MAX_SAID else ""
-        found += [
-            (check_id, description, check.model_copy(update={"expect": rest})),
-            (
-                name,
-                f"{description.strip().rstrip('.')}: when the page is opened again, it still has {', '.join(said[:_MAX_SAID])}{more}.",
-                check.model_copy(update={"steps": [*check.steps, again], "expect": [*old, *clean]}),
-            ),
-        ]
+        still = f"it still has {', '.join(said[:_MAX_SAID])}{f' and {len(said) - _MAX_SAID} more' if len(said) > _MAX_SAID else ''}."
+        what = description.strip().rstrip(".")
+        found[at] = [(check_id, description, check.model_copy(update={"expect": rest}))]
+        ends = [("kept", f"after {shut.describe()}, {still}", Step(action="click", target=shut))]
+        if again := _opens_the_list_again(check, rows_in(seen or "")):
+            ends.append(("reopened", f"when the page is opened again, {still}", again))
+        for ending, where, step in ends:
+            name = _free(f"{check_id}-{ending}", taken)
+            taken.add(name)
+            found[at].append((name, f"{what}: {where}", check.model_copy(update={"steps": [*check.steps, step], "expect": old})))
     return found
 
 
-def _old_texts(check: Check, rows: Sequence[PageRow], before: set[str], goal: str) -> list[Expectation]:
+def beside_the_form(goal: str, check: Check, seen: str | None) -> list[Expectation]:
     """What ``check`` expects of the list it opened a form from, while that form is open. Empty when it is not clear."""
+    rows = rows_in(seen or "")
     lists = {row.heading for row in rows if names_row(check, row)}
-    if not lists or not any(_of_an_open_form(check, expectation, rows, before, goal) for expectation in check.expect):
+    if not lists or _SAYS_WHERE.search(goal):
+        return []
+    before = _on_page(seen)
+    if not any(_of_an_open_form(check, expectation, rows, before, goal) for expectation in check.expect):
         return []
     typed = [step.value for step in check.steps if step.value and step.action != "goto"]
     found: list[Expectation] = []
@@ -86,7 +101,51 @@ def _old_texts(check: Check, rows: Sequence[PageRow], before: set[str], goal: st
             continue
         if any(whole_words(text).search(said) for row in rows if row.heading in lists for said in row.texts):
             found.append(expectation)
-    return found
+    return found if any(expectation.target is not None for expectation in check.expect if expectation not in found) else []
+
+
+def form_flags(goal: str, check: Check, seen: str | None) -> list[str]:
+    """One flag for the texts ``check`` expects beside its open form."""
+    said = [f'"{expectation.describe()}"' for expectation in beside_the_form(goal, check, seen)]
+    more = f" and {len(said) - _MAX_SAID} more" if len(said) > _MAX_SAID else ""
+    return [f"{', '.join(said[:_MAX_SAID])}{more}: {BESIDE_THE_FORM}"] if said else []
+
+
+def _on_page(seen: str | None) -> set[str]:
+    """The names the page had when the draft read it."""
+    return {_folded(name) for name in _ON_PAGE.findall(seen or "")}
+
+
+def _what_shuts(goal: str, check: Check, drafts: Sequence[_Drafted], before: set[str]) -> Locator | None:
+    """The control that closes the form: one this check expects, one another check of the draft names, one the goal quotes.
+
+    One the page had before the form was open may close something else.
+    """
+    others = [other for _id, _d, other in drafts if other is not check]
+    for named in (check, *others):
+        for target in [*(e.target for e in named.expect), *(step.target for step in named.steps)]:
+            if target is not None and target.role == "button" and target.name and target.within is None and _SHUTS.search(target.name) and _folded(target.name) not in before:
+                return target
+    quoted = next((said.strip() for said in _QUOTED.findall(goal) if _SHUTS.search(said) and _folded(said) not in before), "")
+    return Locator(role="button", name=quoted) if quoted else None
+
+
+def _opens_the_list_again(check: Check, rows: Sequence[PageRow]) -> Step | None:
+    """The step that opens the page ``check`` found its list on, when opening it is all it took to get there."""
+    if not any(step.value for step in check.steps if step.action != "goto" and step.action != "wait"):
+        return None  # nothing was typed or chosen: there is nothing that could have been saved
+    opened: Step | None = None
+    for step in check.steps:
+        if step.action == "goto":
+            opened = step
+        elif step.action != "wait":
+            first = check.model_copy(update={"steps": [step]})
+            return opened if any(names_row(first, row) for row in rows) else None
+    return None
+
+
+def _free(name: str, taken: set[str]) -> str:
+    return next(free for n in range(1, len(taken) + 2) if (free := name if n == 1 else f"{name}-{n}") not in taken)
 
 
 def _of_an_open_form(check: Check, expectation: Expectation, rows: Sequence[PageRow], before: set[str], goal: str) -> bool:
@@ -95,22 +154,24 @@ def _of_an_open_form(check: Check, expectation: Expectation, rows: Sequence[Page
     if target is None or expectation.kind not in ("visible", "value", "checked", "unchecked", "attribute"):
         return False
     if target.text:
-        return expectation.kind == "visible" and _folded(target.text) not in before and _refused(target.text, goal)
+        return expectation.kind == "visible" and _folded(target.text) not in before and _quotes(goal, target.text, _REFUSAL)
     name = target.label or target.placeholder or target.name or ""
     if not name or _folded(name) in before or any(whole_words(row.name).search(name) for row in rows):
         return False
     pressed = [step.target for step in check.steps if step.target is not None]
     if not pressed or target == pressed[0]:  # what opened it is no part of it
         return False
-    return bool(target.label or target.placeholder) or target.role in _FIELD_ROLES or bool(_CLOSES.search(name))
+    return bool(target.label or target.placeholder) or target.role in _FIELD_ROLES or _quotes(goal, f'"{name}"', _A_FORM)
 
 
-def _refused(text: str, goal: str) -> bool:
-    """Whether ``goal`` quotes ``text`` where it says that something is not taken."""
-    return any(_folded(text) in _folded(sentence) and _REFUSAL.search(sentence) for sentence in _SENTENCE.split(goal))
+def _quotes(goal: str, text: str, beside: re.Pattern[str]) -> bool:
+    """Whether a sentence of ``goal`` has ``text`` and what ``beside`` finds, other than in ``text``."""
+    for sentence in _SENTENCE.split(goal.replace("“", '"').replace("”", '"')):
+        said = _folded(sentence)
+        if _folded(text) in said and beside.search(said.replace(_folded(text), " ")):
+            return True
+    return False
 
 
 def _folded(text: str) -> str:
     return " ".join(text.lower().split())
-
-

@@ -68,6 +68,7 @@ from contexer.contract.coverage import about_loading_or_errors, smoke_check
 from contexer.contract.filters import hidden_item_flags
 from contexer.contract.gaps import gap_flags, opened_after_a_save
 from contexer.contract.models import Contract
+from contexer.contract.openform import form_flags
 from contexer.contract.owndata import held_by_own_name, order_already_flags, order_flags, own_name_flags
 from contexer.contract.untouched import OtherValue, value_nobody_changes
 from contexer.pagefacts import rows_in
@@ -146,7 +147,7 @@ def check_flags(
     flags += [flag for flag in (_states_its_verdict(e, seen, goal) for e in reads) if flag]
     flags += [flag for flag in (_option_not_seen(check.steps, e, seen, goal) for e in reads) if flag]
     flags += [flag for flag in (_order_over_one(e, seen) for e in reads) if flag]
-    flags += [flag for _e, _other, flag in values_nobody_changes(check, seen, goal)]
+    flags += [flag for _e, _other, flag in values_nobody_changes(check, seen, goal)] + form_flags(goal, check, seen)
     flags += [flag for flag in (_held_before(check, e) or _held_elsewhere(check, e, seen, goal, others) for e in reads) if flag]
     return list(dict.fromkeys(flags + absent))
 
@@ -181,7 +182,7 @@ def values_nobody_changes(check: Check, seen: str | None, goal: str = "") -> lis
     for expectation in check.expect if rows else ():
         other = value_nobody_changes(check, expectation, rows, goal)
         if other is not None:
-            flag = f'"{expectation.describe()}": the page says "{other.shown}" now, in the row "{other.row}", {NOBODY_CHANGES}'
+            flag = f'"{expectation.describe()}": the page says "{other.shown}" now, in the row "{other.name}", {NOBODY_CHANGES}'
             found.append((expectation, other, flag))
     return found
 

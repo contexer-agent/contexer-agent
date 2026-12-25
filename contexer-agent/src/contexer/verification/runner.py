@@ -1038,7 +1038,8 @@ class CheckRunner:
             async def answer(dialog: Any) -> None:
                 # A confirm, alert or prompt. A step of the check may have said how to answer the next one;
                 # otherwise it is dismissed, which is what a browser left alone does, and the result says so.
-                how = armed.pop(0) if armed else None
+                # "Leave this page?" is the browser's own question about a `goto` the check asked for: it leaves.
+                how = armed.pop(0) if armed else "accept" if dialog.type == "beforeunload" else None
                 shown = f'{dialog.type} "{hidden(dialog.message)[:200]}"'
                 try:
                     if how == "accept":

@@ -3,19 +3,23 @@
 Seen live: three checks pressed "Save" with a wrong amount and expected the error, and the old row beside the form. The app
 showed the form in place of the row, as many do. It was repaired for that, and the repair broke the balance of the loan.
 
-Code takes the row's own texts out of such a check and expects them in a second one, after the page was opened again:
-that a refused amount is not saved is seen there, in every layout.
+Code takes the row's own texts out of such a check and expects them where every layout shows them: after the form's own
+"Cancel", and after the page was opened again. That a refused amount is not taken is seen there.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from contexer.contract.openform import apart_from_the_form
+from contexer.contract import Contract
+from contexer.contract.drafted import as_drafted
+from contexer.contract.lint import check_flags
+from contexer.contract.openform import apart_from_the_form, beside_the_form
 from contexer.crew.intent import run_intent
 from contexer.pagefacts import PageRow, fact_lines
 from contexer.verification.checks import Check
@@ -28,6 +32,7 @@ from tests.loan_page import CAR, GOAL, OPEN, SAVE, STUDENT, check, fill, shows
 ROWS = [PageRow(heading="Saved loans", name=name, texts=[name, *lines], controls=[f'button "Delete {name}"']) for name, *lines in (CAR, STUDENT)]
 SEEN = "\n".join(["- main", '  - heading "Saved loans"', '  - button "Save profile"', *fact_lines(ROWS, [], GOAL)])
 GO = {"action": "goto", "value": "index.html"}
+CANCEL = {"action": "click", "target": {"role": "button", "name": "Cancel"}}
 MESSAGE = shows("Enter an amount greater than 0.")
 STILL_OPEN = {"kind": "visible", "target": {"role": "button", "name": "Save"}}
 CLEAN = {"kind": "no_errors"}
@@ -51,25 +56,68 @@ def _drafted(steps: list[dict[str, Any]], *expect: dict[str, Any]) -> tuple[str,
 # -- the rule ----------------------------------------------------------------------------------------
 
 
-def test_the_rows_old_texts_are_expected_after_the_page_was_opened_again() -> None:
-    [first, second] = apart_from_the_form(GOAL, [LIVE], SEEN)
+def _steps(*steps: dict[str, Any]) -> list[Any]:
+    return Check.model_validate({"steps": list(steps), "expect": [CLEAN]}).steps
+
+
+def test_the_rows_old_texts_are_expected_where_every_layout_shows_them() -> None:
+    [[first, kept, reopened]] = apart_from_the_form(GOAL, [LIVE], SEEN)
     assert first[0] == "crit-7" and first[2].steps == LIVE[2].steps
     assert first[2].expect == [LIVE[2].expect[0], LIVE[2].expect[1], LIVE[2].expect[4]]
-    assert second[0] == "crit-7-kept" and second[2].steps == [*LIVE[2].steps, Check.model_validate({"steps": [GO], "expect": [CLEAN]}).steps[0]]
-    assert second[2].expect == LIVE[2].expect[2:]
-    assert second[1].startswith("Zero is refused: ") and "opened again" in second[1] and CAR[1] in second[1]
-    assert apart_from_the_form(GOAL, [first, second], SEEN) == [first, second]  # and once is enough
+    assert kept[0] == "crit-7-kept" and kept[2].steps == [*LIVE[2].steps, *_steps(CANCEL)]
+    assert reopened[0] == "crit-7-reopened" and reopened[2].steps == [*LIVE[2].steps, *_steps(GO)]
+    assert kept[2].expect == reopened[2].expect == LIVE[2].expect[2:]
+    assert kept[1].startswith('Zero is refused: after button "Cancel"') and CAR[1] in kept[1]
+    assert reopened[1].startswith("Zero is refused: when the page is opened again") and CAR[1] in reopened[1]
+    made = [first, kept, reopened]
+    assert apart_from_the_form(GOAL, made, SEEN) == [[one] for one in made]  # and once is enough
+    for _id, description, part in made:  # and none is flagged for more than the draft was
+        assert not any("a form is open" in flag for flag in check_flags(part, description, seen=SEEN, goal=GOAL))
 
 
 def test_the_message_of_a_refusal_says_that_the_form_is_open() -> None:
-    [first, second] = apart_from_the_form(GOAL, [_drafted(REFUSED, MESSAGE, shows(CAR[1]))], SEEN)
-    assert len(first[2].expect) == 1 and [e.describe() for e in second[2].expect] == [f'text "{CAR[1]}" is visible']
+    [[first, kept, _reopened]] = apart_from_the_form(GOAL, [_drafted(REFUSED, MESSAGE, shows(CAR[1]))], SEEN)
+    assert len(first[2].expect) == 1 and [e.describe() for e in kept[2].expect] == [f'text "{CAR[1]}" is visible']
 
 
 def test_the_other_rows_of_that_list_move_too() -> None:
     """The form may be a page of its own, and then none of the list is there."""
-    [first, second] = apart_from_the_form(GOAL, [_drafted(REFUSED, MESSAGE, STILL_OPEN, shows(CAR[0]), shows(STUDENT[1]))], SEEN)
-    assert len(first[2].expect) == 2 and len(second[2].expect) == 2
+    [[first, kept, _reopened]] = apart_from_the_form(GOAL, [_drafted(REFUSED, MESSAGE, STILL_OPEN, shows(CAR[0]), shows(STUDENT[1]))], SEEN)
+    assert len(first[2].expect) == 2 and len(kept[2].expect) == 2
+
+
+def test_the_page_is_opened_again_only_when_that_leads_to_the_list() -> None:
+    """A list behind a tab is not there after the page is opened, and nothing was saved when nothing was typed."""
+    tab = {"action": "click", "target": {"role": "tab", "name": "Loans"}}
+    for steps in ([GO, tab, *REFUSED[1:]], REFUSED[1:], [GO, OPEN]):
+        [made] = apart_from_the_form(GOAL, [_drafted(steps, MESSAGE, STILL_OPEN, shows(CAR[1]))], SEEN)
+        assert [name for name, _d, _c in made] == ["one", "one-kept"]
+
+
+def test_with_nothing_that_closes_the_form_the_check_is_flagged_and_left() -> None:
+    goal = GOAL.replace(' and "Cancel"', "").replace("Cancel closes the form and changes nothing. ", "")
+    assert apart_from_the_form(goal, [LIVE], SEEN) == [[LIVE]]
+    [flag] = [flag for flag in check_flags(LIVE[2], LIVE[1], seen=SEEN, goal=goal) if "a form is open when these steps end" in flag]
+    assert CAR[1] in flag
+    # Another check of the draft names it.
+    cancels = ("cancel", "Cancel closes the form", Check.model_validate({"steps": [GO, OPEN, CANCEL], "expect": [shows(CAR[1])]}))
+    assert [len(made) for made in apart_from_the_form(goal, [LIVE, cancels], SEEN)] == [3, 1]
+    # A "Cancel" the page had before may cancel something else.
+    assert apart_from_the_form(GOAL, [LIVE], f'- button "Cancel"\n{SEEN}') == [[LIVE]]
+
+
+def test_a_button_alone_is_no_sign_of_a_form() -> None:
+    """No form anywhere: "Start" puts a "Done" on the row, and the other rows have to stay in sight."""
+    goal = 'Each loan has an "Edit Car loan" button. Pressing it shows a "Done" button on it and changes no other loan. "Close" ends the page.'
+    draft = _drafted([GO, OPEN], {"kind": "visible", "target": {"role": "button", "name": "Done"}}, shows(STUDENT[1]))
+    assert apart_from_the_form(goal, [draft], SEEN) == [[draft]] and not beside_the_form(goal, draft[2], SEEN)
+
+
+def test_two_checks_of_one_id_stay_two() -> None:
+    plain = Check.model_validate({"steps": REFUSED, "expect": [MESSAGE]})
+    criteria = [{"id": i, "description": "d", "verification_method": "interactive_test", "check": c} for i, c in (("a", LIVE[2]), ("a", plain), ("b", plain))]
+    made = as_drafted(Contract.model_validate({"id": "x", "goal": GOAL, "criteria": criteria}), SEEN)
+    assert [c.id for c in made.criteria] == ["a", "a-kept", "a-reopened", "a", "b"]
 
 
 @pytest.mark.parametrize(
@@ -89,22 +137,25 @@ def test_the_other_rows_of_that_list_move_too() -> None:
     ],
 )
 def test_a_check_that_asks_for_no_layout_is_left_alone(steps: list[dict[str, Any]], expect: list[dict[str, Any]]) -> None:
-    draft = [_drafted(steps, *expect)]
-    assert apart_from_the_form(GOAL, draft, SEEN) == draft
+    draft = _drafted(steps, *expect)
+    assert apart_from_the_form(GOAL, [draft], SEEN) == [[draft]] and not beside_the_form(GOAL, draft[2], SEEN)
 
 
 def test_a_goal_that_says_where_the_row_stays_is_obeyed() -> None:
     for said in ("The form opens below the loan.", "The saved values stay visible while the form is open.", "Show the form next to the row it is for."):
-        assert apart_from_the_form(f"{GOAL} {said}", [LIVE], SEEN) == [LIVE]
-    assert apart_from_the_form(GOAL, [LIVE], None) == [LIVE]  # no page was read: nothing is known
+        assert apart_from_the_form(f"{GOAL} {said}", [LIVE], SEEN) == [[LIVE]]
+    assert apart_from_the_form(GOAL, [LIVE], None) == [[LIVE]]  # no page was read: nothing is known
 
 
 def test_the_new_id_is_free() -> None:
     other = ("crit-7-kept", "Mine", Check.model_validate({"steps": [GO], "expect": [shows("Overview")]}))
-    assert [name for name, _d, _c in apart_from_the_form(GOAL, [LIVE, other], SEEN)] == ["crit-7", "crit-7-kept-2", "crit-7-kept"]
+    assert [[name for name, _d, _c in made] for made in apart_from_the_form(GOAL, [LIVE, other], SEEN)] == [
+        ["crit-7", "crit-7-kept-2", "crit-7-reopened"],
+        ["crit-7-kept"],
+    ]
 
 
-# -- both layouts pass, and an app that saves the refused amount fails in both -------------------------
+# -- both layouts pass, and an app that takes the refused amount fails in both -------------------------
 
 
 _FORM = (
@@ -114,23 +165,34 @@ _FORM = (
     "b.onclick=()=>{const f=document.createElement('div');f.innerHTML='<label>Loan amount <input id=a value=8000></label><p id=m></p><button id=s>Save</button><button id=c>Cancel</button>';"
     "car.after(f);if(IN_PLACE)car.style.display='none';const shut=()=>{f.remove();car.style.display=''};f.querySelector('#c').onclick=shut;"
     "f.querySelector('#s').onclick=()=>{const v=f.querySelector('#a').value;if(!(Number(v)>0)){f.querySelector('#m').textContent='Enter an amount greater than 0.';"
-    "if(SAVES)localStorage.setItem('amount',v);return}localStorage.setItem('amount',v);say(v);shut()}}"
+    "if(WRONG==='saved')localStorage.setItem('amount',v);if(WRONG==='shown')say(v);return}localStorage.setItem('amount',v);say(v);shut()}}"
 )
 
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("in_place", [True, False])
-async def test_both_layouts_pass_and_a_refused_amount_that_is_saved_fails(tmp_path: Path, in_place: bool) -> None:
-    drafts = [(name, made) for name, _d, made in apart_from_the_form(GOAL, [LIVE], SEEN)]
+async def test_both_layouts_pass_and_a_refused_amount_that_is_taken_fails(tmp_path: Path, in_place: bool) -> None:
+    drafts = [(name, made) for name, _d, made in apart_from_the_form(GOAL, [LIVE], SEEN)[0]]
 
-    async def came(saves: bool) -> list[bool]:
-        script = f"const IN_PLACE={json.dumps(in_place)},SAVES={json.dumps(saves)};{_FORM}"
-        root = loan_page.project(tmp_path / f"{in_place}-{saves}", loan_page.page(script=script))
+    async def came(wrong: str) -> list[bool]:
+        script = f"const IN_PLACE={json.dumps(in_place)},WRONG={json.dumps(wrong)};{_FORM}"
+        root = loan_page.project(tmp_path / f"{in_place}-{wrong}", loan_page.page(script=script))
         found = await CheckRunner(expect_timeout=1.0, action_timeout=1.0).run((root / "index.html").as_uri(), drafts)
         return [r.passed for r in found]
 
-    assert await came(saves=False) == [True, True]
-    assert await came(saves=True) == [True, False]
+    right, saved, shown = await asyncio.gather(came(""), came("saved"), came("shown"))
+    assert right == [True, True, True]
+    assert saved == [True, True, False]  # as an app that sends it to its server
+    assert shown == [True, False, True]  # as one that has it in the page only
+
+
+@pytest.mark.anyio
+async def test_a_page_that_asks_before_it_is_left_can_be_opened_again(tmp_path: Path) -> None:
+    script = f"const IN_PLACE=true,WRONG='';{_FORM};addEventListener('beforeunload',e=>{{if(document.querySelector('#a'))e.preventDefault()}})"
+    root = loan_page.project(tmp_path / "asks", loan_page.page(script=script))
+    reopened = apart_from_the_form(GOAL, [LIVE], SEEN)[0][2]
+    [result] = await CheckRunner(expect_timeout=1.0, action_timeout=1.0, navigation_timeout=5.0).run((root / "index.html").as_uri(), [(reopened[0], reopened[2])])
+    assert result.passed, result.failed_step
 
 
 # -- both drafters -----------------------------------------------------------------------------------
@@ -144,7 +206,7 @@ async def test_the_intent_agents_draft_is_taken_apart() -> None:
     model = AgentScript(intent=[submit(behaviours=["Zero is refused"], checks=[WIRE])] * 3)
     result = await run_intent(GOAL, model, ui_snapshot=SEEN, assume=True)
     drafted = {c.id: c.check for c in result.checks}
-    assert {"crit-7", "crit-7-kept"} <= drafted.keys()
+    assert {"crit-7", "crit-7-kept", "crit-7-reopened"} <= drafted.keys()
     assert f'expect: text "{CAR[1]}" is visible' not in _said(drafted["crit-7"])
 
 
@@ -164,4 +226,4 @@ async def test_the_other_drafter_too(tmp_path: Path, monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(GoalAnalyzer, "analyze", analyze)
     session = VerificationSession(tmp_path, RunDir.create(tmp_path))
     contract = await session.compile(GOAL, GoalAnalyzer(), "loans", ui_snapshot=SEEN)
-    assert [c.id for c in contract.criteria] == ["crit-7", "crit-7-kept", "look"]
+    assert [c.id for c in contract.criteria] == ["crit-7", "crit-7-kept", "crit-7-reopened", "look"]
