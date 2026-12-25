@@ -161,7 +161,7 @@ def _page(asked: str) -> str:
 
 
 def _known_pages(project: Path) -> list[str]:
-    """The first page, and the pages the approved checks open."""
+    """The first page, and the pages the approved checks open, but for those of a check that runs signed out."""
     checks = [c.check for contract in ContractStore(project).list() if contract.status == "approved" for c in contract.criteria]
     return list(dict.fromkeys(["/", *pages_of(checks)]))[:MAX_PAGES]
 

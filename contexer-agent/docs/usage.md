@@ -1182,6 +1182,7 @@ contexer look --against before.json        # after it: what is new, and apart fr
 | New to this app (with `--against`) | A colour, font, text size, corner or shadow the app did not use before |
 
 It opens the pages, signed in when `[auth]` says how, and clicks nothing else.
+The pages of a check with `login: false` are left out: name one to measure it.
 It runs no `[app] reset`, calls no model and exits 0 whatever it finds, or 3
 when nothing could be measured. `--json` prints the findings: `origin` is `new`
 or `unclear`, `said` is Contexer's sentence and `seen` is text of the page.
