@@ -60,6 +60,15 @@
   kind is now in doubt too when it opens the same page again: it was not, and got repair turns.
 - **"Edit Car loan" is no wrong name when the goal asks for an "Edit" button (#404).** It was sent back as a step the page
   does not have, and that used up the one redraft of a draft.
+- **A coding turn whose answer was cut off at the model's output limit no longer counts as a finished turn (#425).**
+  OpenCode reports no error then, and what the model had not finished writing is not saved. The same session is now
+  asked to go on in smaller pieces, up to three times in a turn while it gets something done in between. The same when
+  the model is cut in call after call, which OpenCode would go on with until the turn's time limit. When that does not
+  help the turn ends and says why. Files it did change are checked as they are; in a turn that a review asked for, the
+  run goes back to the attempt that had passed, as it does for any such turn that did not end by itself.
+- **A DeepSeek deployment on Azure is called through the chat API (#425).** Through the Responses API it stopped at
+  4,096 output tokens whatever limit was asked for. For another deployment with the same trouble, `docs/usage.md`
+  ("When an answer is cut off") has a provider entry to copy.
 - **An earlier check that also fails on the code as it was found no longer costs the attempt that proved the goal
   (#370).** Seen live: attempt 3 proved the whole goal and was put back to attempt 2, because two checks of another
   page failed on rows that Contexer's own checks had stored and `[app] reset` does not clear. To make them pass, the
