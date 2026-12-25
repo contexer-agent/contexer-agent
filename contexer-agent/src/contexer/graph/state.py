@@ -52,6 +52,9 @@ class LoopState(_Always, total=False):
     drafted_from: list[str]
     # What was read of those pages, for the flags on the draft (contract/lint.py). "" when no page was read.
     drafted_seen: str
+    # Questions about the reading of the goal that `reading` does not ask again (contract/reading.py): no answer came
+    # for it in this run. The reading is shown with the checks. Absent: none.
+    readings_left: list[str]
     # Set when a page the goal names was answered with another one (gate/grounding.py: Grounding.warning, .held).
     drafted_warning: str
     drafted_held: bool

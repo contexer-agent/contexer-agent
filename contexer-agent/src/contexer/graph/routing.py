@@ -17,6 +17,7 @@ from contexer.graph.state import LoopState
 
 NODES: tuple[str, ...] = (
     "intent",
+    "reading",
     "approve",
     "plan",
     "baseline",
@@ -43,7 +44,14 @@ def _corrected(state: LoopState) -> bool:
 
 
 def after_intent(state: LoopState) -> str:
-    return "finalize" if _ended(state) else "approve"
+    return "finalize" if _ended(state) else "reading"
+
+
+def after_reading(state: LoopState) -> str:
+    if _ended(state):
+        return "finalize"
+    # An answer that changes what is meant is a correction: the checks are drafted again before they are shown.
+    return "intent" if _corrected(state) else "approve"
 
 
 def after_approve(state: LoopState) -> str:
@@ -131,6 +139,7 @@ def after_diagnose(state: LoopState) -> str:
 
 EDGES: dict[str, Callable[[LoopState], str]] = {
     "intent": after_intent,
+    "reading": after_reading,
     "approve": after_approve,
     "plan": after_plan,
     "baseline": after_baseline,
@@ -147,7 +156,8 @@ EDGES: dict[str, Callable[[LoopState], str]] = {
 
 # Where each node can lead; the graph is compiled with exactly these.
 TARGETS: dict[str, tuple[str, ...]] = {
-    "intent": ("approve", "finalize"),
+    "intent": ("reading", "finalize"),
+    "reading": ("approve", "intent", "finalize"),
     "approve": ("plan", "coder_turn", "intent", "finalize"),
     "plan": ("baseline", "coder_turn", "finalize"),
     "baseline": ("coder_turn", "finalize"),

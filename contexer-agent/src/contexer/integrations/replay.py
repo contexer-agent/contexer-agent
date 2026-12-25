@@ -14,6 +14,7 @@ from typing import Literal
 
 from contexer.appserver import AppStartError, RunningApp, open_app
 from contexer.contract import Contract
+from contexer.contract.store import unread_readings
 from contexer.contract.unproven import note_passed
 from contexer.evidence import RunDir, write_evidence
 from contexer.gate import GateDecision, RunResult
@@ -129,6 +130,9 @@ async def replay(project: Path, contracts: list[Contract], runner: CheckRunner, 
     unrecorded = note_passed(project, result.all_passed())  # a later run holds what passed here as earlier behaviour (#319)
     if unrecorded:
         result.decision.caveats.append(unrecorded)
+    unread = unread_readings(contracts) if result.decision.outcome == "pass" else ""  # true of the result without deciding it (#371)
+    if unread:
+        result.decision.caveats.insert(0, unread)
     write_evidence(result, run)
     return result
 
@@ -208,6 +212,9 @@ def verdict(result: RunResult, *, then: str) -> str:
             failures.append(f"[{held.contract.id}] {held.error}")
     if decision.outcome == "pass":
         lines.append("Every approved check passed in the browser.")
+        unread = unread_readings(held.contract for held in result.contracts)
+        if unread:
+            lines.append(f"{unread} You cannot approve it.")
     else:
         lines.append(f"Not done: fix what is below. {then} Do not edit the checks.")
     if result.install_problem:  # on a pass too: it is what the browser saw, on packages that may not be the project's

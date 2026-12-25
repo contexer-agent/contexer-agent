@@ -47,7 +47,7 @@ from contexer.config.user import contexer_home, home_dir
 from contexer.contract import Contract, ContractError, ContractStore
 from contexer.contract.history import contracts_at
 from contexer.contract.runrecord import project_key
-from contexer.contract.store import CONTEXER_DIR
+from contexer.contract.store import CONTEXER_DIR, unread_readings
 from contexer.evidence.rundir import write_whole
 from contexer.gate import RunResult
 from contexer.integrations.replay import ReplayNote, checks_said, replay, verdict
@@ -340,9 +340,12 @@ def _decide(
     if result.decision.outcome == "pass":
         _write_state(project, session, 0, seen, "pass")
         # Who read that a replay began reads that it passed. A harness that is told nothing while the hook
-        # works (Claude Code, Codex) is told nothing now either, unless the app ran on an install that failed.
+        # works (Claude Code, Codex) is told nothing now either, unless the app ran on an install that failed or no
+        # person approved the reading of the goal the checks are for.
         checks = told or sum(criterion.check is not None for contract in approved for criterion in contract.criteria)
-        return StopAnswer(block=False, message=_passed(checks, result)) if told or result.install_problem else _ALLOW
+        passed = _passed(checks, result) if told or result.install_problem else ""
+        said = " ".join(part for part in (passed, unread_readings(approved)) if part)
+        return StopAnswer(block=False, message=said) if said else _ALLOW
     evidence = f" Evidence: {Path(result.run_dir) / 'report.html'}" if result.run_dir else ""
     if blocks >= max_blocks:
         _write_state(project, session, 0, seen, "gave_up")

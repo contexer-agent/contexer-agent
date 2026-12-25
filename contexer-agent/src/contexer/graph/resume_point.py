@@ -28,6 +28,7 @@ from contexer.graph.cut_off import read_turn
 # The step a resume begins with, by the node that is next. ``{n}`` is the attempt the state has reached.
 _STEPS = {
     "intent": "drafting the checks from the goal",
+    "reading": "its question about which reading of the goal is meant",
     "approve": "the approval of the checks",
     "plan": "planning the first turn",
     "baseline": "replaying the earlier checks and running the project's own commands, before the first turn",

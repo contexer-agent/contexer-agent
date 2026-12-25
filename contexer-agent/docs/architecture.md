@@ -178,7 +178,8 @@ there only because `langchain-anthropic` needs it.
 - **Hash** (`content_hash`): SHA-256 of canonical JSON (`sort_keys`, compact
   separators, `ensure_ascii=False`) over `goal` and each criterion's `id`,
   `description`, `verification_method` and `check` (by alias, nulls
-  excluded). `summary`, `source` and dates are not hashed.
+  excluded), and over what the checks leave out (`unchecked`,
+  `unobservable`, `narrowed`) when there is any. `summary`, `source` and dates are not hashed.
 - **Status**: `draft` (no approval), `approved` (hash matches), `modified`
   (approved, but the content changed since). A modified contract never runs
   as approved.
@@ -1894,16 +1895,17 @@ prompts; `tests/test_controller.py` pins what those produce.
   It is a ceiling, not a prediction.
 
 ```text
-intent → approve → coder_turn → guard_snapshot → ensure_app → test → score ─ pass ─► review ─► finalize
-   ▲        │           ▲  ▲                                            │               │
-   │        │           │  └──────────── one repair, when code saw something ───────────┘
-   │        │           │                                               │
-   │   correction       │                                            triage ── stop ──► finalize
-   └────────┴───────────┼──── correction ◄──────────────────────────────┤
-                        │                                            ask_user
-                        └────────────── diagnose ◄──────────────────────┘
+intent → reading → approve → coder_turn → guard_snapshot → ensure_app → test → score ─ pass ─► review ─► finalize
+   ▲        │         │           ▲  ▲                                            │               │
+   │        │         │           │  └──────────── one repair, when code saw something ───────────┘
+   │        │         │           │                                               │
+   │        │    correction       │                                            triage ── stop ──► finalize
+   └────────┴─────────┴───────────┼──── correction ◄──────────────────────────────┤
+                                  │                                            ask_user
+                                  └────────────── diagnose ◄──────────────────────┘
 ```
 
+`reading` leads back to `intent` when the person's answer changes what is meant.
 Before the first turn, `approve` leads to `plan` and `plan` to `baseline`,
 once: while the earlier contracts have not been replayed, or the project's
 own commands have not been run (`baseline_commands` is not in the state).
@@ -1916,6 +1918,7 @@ changed nothing (`go_on_after`), while a repair round is left.
 | Node | Does | Asks a model |
 | --- | --- | --- |
 | `intent` | Starts the app and reads what the page shows, then drafts checks from the goal, or redrafts them for a correction; saves the intent and an unapproved contract | The Intent agent, when a model is configured |
+| `reading` | When a person is at the terminal and the contract is not approved: asks (`interrupt`) which reading of the goal is meant, for each one the draft marked as narrowing it. `1` or Enter marks the reading in the contract as `chosen`; any other answer is a correction, which takes the reading out, and the checks are drafted again. A question no answer came for stays open and is not asked again in the run | No |
 | `approve` | Waits for a person (`interrupt`) unless the contract is approved at the hash the state holds | No |
 | `plan` | Before the first turn only: reads the project and adds a brief after the first instruction. Does nothing with no model, a spent budget or `--no-plan` | The Planner, when a model is configured |
 | `baseline` | Once, before the first turn. When there are other approved contracts: replays their checks on the project as found and keeps which passed and which failed. Unless the review is off: runs the project's own commands and keeps how each ended (`baseline_commands`). A run resumed after it does neither again | No |
@@ -2003,6 +2006,65 @@ changed nothing (`go_on_after`), while a repair round is left.
   (`Contract.nothing_tests_the_goal`). `contexer test`, `contexer
   contract draft` and a run with no model for its own agents apply the
   same rule in their own words.
+- **For which reading of the goal the checks are** (#371,
+  `contract/reading.py`). A goal such as "correct the values of a saved
+  loan" can mean all five values or only the amount. Every question and
+  every assumption of the Intent agent has a field, `narrows`: whether
+  the reading it took asks for less than the goal's words can mean. That
+  is the model's word, and no code reads it out of the text. A draft that
+  leaves the field out, or hands such a choice in as an assumption, goes
+  back once; after that it is used as it is, so a weaker model does not
+  lose its checks. Each marked reading is kept in the contract as
+  `narrowed` (`question`, `taken`, `left_out`, one masked line each),
+  under its content hash.
+  **What closes one** is a person. `contexer run` asks at a terminal,
+  before it shows the checks: `1` or Enter is their choice (`chosen`).
+  Wherever checks are approved, the reading stands beside them ("covers",
+  "does not cover"), and an approval by a person settles it
+  (`contract/store.py: open_readings`, asked of the approval each time
+  and not written down). A redraft is told of every reading and every
+  answer as a numbered list. It says in `repeats` which one a question
+  asks again, so an answered question is not put twice; the words that
+  code reads come before that number. The number decides only that. A
+  question that takes a reading in other words replaces nothing: it is
+  shown beside the checks, open, and not asked, and one that leaves
+  nothing out is an assumption line. So a wrong number loses nothing, and
+  a true rewording stands there twice. The model can say with `settled`,
+  after a correction only, that the correction settled one: that is a
+  model's word too, so it is shown beside the checks, told to the next
+  draft, and open until a person approves, also when they had chosen it
+  before. A later draft that takes the smaller reading again takes that
+  word away. A draft that asks about a reading they chose and takes the
+  other one counts as `settled` too; a `settled` that contradicts nothing
+  they chose changes nothing. One it does not mention stays. An answer
+  that only the intent file holds (from `contexer test`, or an earlier
+  run) is their choice when a draft asks the same and takes the same: the
+  reading is then in the contract as `chosen`. Not when the file has a
+  correction too: the answer has no date, so a person decides. In the
+  prompts of the Intent agent and the Reviewer the readings and the
+  assumptions are quoted as untrusted, and in the first the behaviours: a
+  model wrote them, from a goal that can be an issue. Who decided is said outside.
+  **What stays open** is what no person settled: `--yes`, CI. A run that
+  succeeds with one open says "Checks passed for a model's reading of the
+  goal: ..." where it says "Succeeded" otherwise, in the summary,
+  `report.html`, the issue comment, the MCP status and the first line of
+  the pull request, which is a draft for that reason. `contexer runs`
+  and `runs show` say that line again (`reading.py: said_of_run`; the
+  list's `--json` has it as `first_line` beside an unchanged `outcome`,
+  empty for a `verify`). One function has the order of what comes first
+  (`reading.py: first_line`): what the review disputes (#314), then the
+  reading, then what to read before merging (#355).
+  A later replay that passes says in one caveat that no person approved
+  the reading (`store.py: unread_readings`): `contexer verify` and
+  `replay` with the job summary, `contexer_verify`, and the stop hook. A
+  replay that fails says what is broken and not this. `run.json`,
+  `result.json` and the `--json` end event hold the open ones as
+  `narrowed`, the ones a person settled as `approved_readings` (one calm
+  `Covers` row), and the draft's other assumptions as `assumed`; of those
+  a choice between two readings that was not marked is written out. The
+  outcome and the exit code are the checks', and unchanged. The key
+  `narrowed` is written only when there is a reading, because an older
+  version refuses a contract with a key it does not know.
 - **A draft that names what the page does not have is drafted once
   more** (#287, `gate/redraft.py`). `contexer contract draft`, and
   `contexer run` when it has no model for its own agents, try a draft on
@@ -2534,7 +2596,40 @@ changed nothing (`go_on_after`), while a repair round is left.
   `succeeded` on that attempt, and the notes stay in the report. So a
   review can ask for more, and no note can take a pass away: `finalize`
   still recomputes the gate's decision on the attempt that stands.
-  Two things are said at the end beside that decision (#314). A
+  The Reviewer is also given what was assumed when the checks were
+  drafted, and hands in, under `not_done`, which part of the goal the
+  change does not do (#371). Code that is missing has no line to quote,
+  so what code looks for is the words of the goal it names: found, it is
+  a medium note for a person (`for_person`: no repair, and no test is
+  asked for it); not found, it is low. At most 3 (`MAX_NOT_DONE`).
+  Before that, code looks for a text of the app that a repair took out
+  so that a check passes (#355, `crew/to_read.py: taken_out`). A text
+  that the failure a repair turn was sent for names as an element's
+  (`button "Save profile"`), that stood whole in a source file before the
+  run, that the turn's diff and the run's diff remove, that is nowhere in
+  the source at the end, and that neither the goal nor a correction
+  names, is a medium note for a person (`for_person`), and the Reviewer
+  is given it. A text that a check a person approved expects to be hidden
+  or absent was asked for in that way too, and gives no note
+  (`RunContext.wanted_gone`; no other name of a check counts, and none of
+  checks that `--yes` approved). The source is compared with its white space collapsed and
+  by whole words. Code says nothing where it is not sure: the text in
+  another case or as an entity, a value put in its place that can bring
+  it back (`{t("save")}`), a new text the goal names, one word that stood
+  in quotes and not between tags. A name the failure cut is completed
+  from the source and masked after that. A test file does not count.
+  Three things are said at the end beside that decision (#314, #355).
+  What the first line names is what code saw, a high note, and a part of
+  the goal a model quotes as not done, while they are open: `to_read`
+  makes one short line of each, facts first, a model's marked "a model's
+  reading". A model's other medium notes are in the Review rows and in
+  the report, and change nothing of the first line: the three good runs
+  on record each had one. The first line of a run that succeeded is
+  then "Checks passed · read 2 things before merging: ..." and names at
+  most two, where an open reading of the goal is one of them; all of
+  them are `read_first` in `run.json`, `result.json` and the `--json` end
+  event. A note that its own test or browser check answered, and a
+  project command that did not finish, are not among them. A
   `high` note of the model's that quotes a sentence of the goal, with
   nothing that ran against it, makes the run a **disputed success**
   (`crew/reviewer.py: disputing_note`): still `succeeded`, exit code
@@ -2627,10 +2722,22 @@ changed nothing (`go_on_after`), while a repair round is left.
   digest in the checkpoint or in the record: those files are not in the
   snapshots, so a change made while the run was down was approved by nobody,
   and a checkpoint rewritten to agree with the changed files still disagrees
-  with the record. And it refuses when the checkpoint's approved hash is not
-  one the record holds. With `--pr` the approved checks are shown and must be
-  approved again before anything is put back (`reapprove`); a no, a
-  correction typed there, or nobody to ask refuses the resume. Otherwise the
+  with the record. One difference is let through (`_only_who_approved`): the
+  files match the record, and all the checkpoint has not seen is who approved
+  the run's own contract, with the content it was approved at. And it refuses
+  when the checkpoint's approved hash is not one the record holds. With
+  `--pr` the approved checks are shown and must be approved again before
+  anything is put back (`reapprove`); anything but a yes, an edit made to the
+  checks meanwhile (put back), or nobody to ask refuses the resume. When only `--yes` had approved
+  them, that yes is written into the contract as the person's approval (#371):
+  last before the graph goes on, with the new digest in the record and, as an
+  update of the graph's state, in the checkpoint. A Ctrl+C that came with the
+  yes is taken before that, and nothing is written; a process that dies between
+  the record and the checkpoint leaves the one difference above. What a kill
+  still costs: a run that refuses to resume, when the process dies between the
+  contract and the record, or after another step wrote those files and before
+  its state was stored. That is the safe side: going on would drop the rest of
+  the step, such as an answer about the reading, without a word. Otherwise the
   files as they are are kept as `refs/contexer/<run>/before-resume`, the work
   tree is reset to the snapshot the next node expects, and the graph
   continues; a pending question is asked again. The record is defence in
@@ -2929,7 +3036,8 @@ passed, giving up, why nothing was replayed, or Contexer failing) goes with `noR
 without a model turn. A pass has a message only for a listener that was told
 the replay began (`stop_hook._passed`: "all 7 approved checks passed in
 Chromium 151.0 (headless)", and the report), so Claude Code and Codex are
-still told nothing on a pass. Seen in OpenCode 1.4.3: a `noReply` message
+still told nothing on a pass, but for one line when no person approved the
+reading of the goal the checks are for (#371). Seen in OpenCode 1.4.3: a `noReply` message
 is stored as a user message that no assistant message answers, and it
 raises no `session.idle`, so it starts no second check. One check runs per session at
 a time, the child is killed with its tree after 11 minutes, and nothing
@@ -3629,8 +3737,8 @@ flowchart LR
   project summary and the page, and takes back behaviours, draft checks and
   questions. Code keeps these rules: a correction is written into the intent
   before the model is called; a question without two different readings is
-  dropped and at most 3 are kept; with `assume` the first reading is
-  recorded as an assumption instead of asked; each draft check is validated
+  dropped and at most 3 are kept, the ones that narrow the goal first; with
+  `assume` the first reading is recorded as an assumption instead of asked; each draft check is validated
   by `workflow/criteria.py: _parse_check`, sent back once when invalid, then
   dropped and reported; after a correction only the checks the agent names
   are replaced or removed, and a check a replay confirmed cannot be removed.
@@ -4610,7 +4718,8 @@ has another id or has no executable check is put back as it was; a valid
 one is shown and asked about again, and is put back as drafted when the
 answer is no. Where no model is configured for Contexer's own agents the
 contract is approved before the run and a sentence cannot redraft it, so
-the keys there are `y`, `n` and `e`.
+the keys there are `y`, `n` and `e`. A resume that asks about approved
+checks again (`--pr`) takes `y` or `n`: the run was built against them.
 
 **Ctrl+C** (`cli/run_cli.py: _CtrlC`). The first press cancels the run's
 task and says so; the engine then stops in order ("Stopping" in the run loop). From then

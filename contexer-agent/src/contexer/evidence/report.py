@@ -13,6 +13,7 @@ import html
 import json
 from pathlib import Path
 
+from contexer.contract.reading import first_line, first_of
 from contexer.evidence.rundir import PROMPT_FILE, RunDir, write_whole
 from contexer.evidence.screenshots import image_in_run
 from contexer.gate.models import (
@@ -368,9 +369,9 @@ def _agent_run_section(result: RunResult) -> str:
         label = f"{d.proven_count()} proven"
     if run.terminal == "succeeded" and run.caveats:
         cls = "warn"  # proven, and the reason under it says what was not finished: not the colour of "all is well"
-    if run.terminal == "succeeded" and run.disputed:
-        # The run's own review says a sentence of the goal is not met: a model's word, said before the count (#314).
-        label, cls = f"Checks passed; the review disputes: «{run.disputed}»", "warn"
+    first = first_line(run.narrowed, run.read_first, run.disputed) if run.terminal == "succeeded" else ""
+    if first:  # what the review disputes, for which reading of the goal, what to read: before the count (#314, #371, #355)
+        label, cls = first, "warn"
     rows: list[str] = []
     for a in run.attempts:
         best = " <span class='pill pill-ok'>kept</span>" if a.n == run.best_attempt else ""
@@ -402,6 +403,10 @@ def _agent_run_section(result: RunResult) -> str:
     # Said when the coding agent's calls named Contexer's own records: it changes no verdict (#301).
     read = records_read_line(run.records_read)
     records = f"<p class='warn'>{_e(read)}</p>" if read else ""
+    readings = "".join(f"<p class='warn'>{_e(reading.line())} {reading.nobody()}</p>" for reading in run.narrowed)
+    readings += "".join(f"<p class='muted'>Covers: {_e(reading.without())}</p>" for reading in run.approved_readings)
+    if run.disputed and run.read_first:  # the first line is the dispute's
+        readings += f"<p class='warn'>Read before merging: {_e(first_of(run.read_first))}</p>"
     diff = (
         f"<details><summary>Final diff</summary><pre class='log'>{_e(run.diff)}</pre></details>"
         if run.diff.strip()
@@ -411,6 +416,7 @@ def _agent_run_section(result: RunResult) -> str:
   <h2>Agent run</h2>
   <p><span class="{cls}"><strong>{_e(label)}</strong></span> · {_e(run.agent)}{_e(cost)}</p>
   <p class="muted">{_e(run.reason)}</p>
+  {readings}
   {records}
   {_limit_waits(run)}
   {table}
@@ -501,6 +507,11 @@ def _loop_details(run: AgentRunSummary) -> str:
         parts.append(
             f"<h3>Intent</h3><p class='muted'>{intent}</p>"
             + (f"<p>Corrections given during the run:</p><ul>{corrections}</ul>" if corrections else "")
+        )
+    if run.assumed:
+        parts.append(
+            "<h3>Assumed without asking</h3><p class='muted'>Choices the goal does not settle, taken when the checks were drafted, in a model's words.</p>"
+            f"<ul>{''.join(f'<li>{_e(line)}</li>' for line in run.assumed)}</ul>"
         )
     if run.triage:
         rows = "".join(

@@ -195,6 +195,29 @@ Each run also writes a self-contained `report.html`. It contains:
 - Playwright traces for failures;
 - for `contexer run`, every attempt the agent made and the final diff.
 
+The first line of a run whose checks passed says what to do with it:
+
+| First line | What it means |
+| --- | --- |
+| `Succeeded · Every check proven in the browser.` | Nothing was found that you have to read first |
+| `Checks passed for a model's reading of the goal: ...` | Your goal can also mean more than was built and checked, and nobody was asked; what, is under it. The pull request is a draft |
+| `Checks passed · read 2 things before merging: ...` | A high note of the review, a part of your goal that is not done, or a text of your app that is gone; the first two are named, all are under it |
+| `Checks passed; the review disputes: «...»` | A model read the change and says it does not do that sentence of your goal |
+
+In all four the run succeeded, and the exit code is 0. "A model's reading" in
+front of a note means that the sentence is a model's; the report says whether a
+program ran a test for it. A note without it is what a program saw: a project
+command that fails, for example, or a text of your app that a repair turn removed
+after a failure that named it, when it is nowhere in the source any more, your
+goal does not name it and no check you approved expects it to be gone (a button
+renamed so that a check passes). A model's medium note stays in the `Review` row
+and does not change the first line. `--no-review` turns the review off, and with it
+these notes. `contexer runs` and `contexer runs show <run>` say the same first line.
+
+A `Covers` row says for which reading of your goal the checks are, when you chose
+it or approved the checks with it. An `Assumed` row writes out what was taken
+without asking when it was a choice between two readings, and counts the rest.
+
 ## A lean coding turn
 
 A coding agent sends the descriptions of all its tools with every model
@@ -356,6 +379,28 @@ Contexer shows the checklist and asks you to approve it before any code
 changes: `y` approves, `n` does not, `e` opens the checks in your editor, and a
 sentence says what to change. Without a terminal (a pipe, CI) nothing is
 approved; `--yes` approves without a reading and records that.
+
+When your goal can be read two ways and the checks would cover only the
+smaller one, Contexer asks before it shows them: "Which values can be edited:
+all five, or only the amount?" Type `1`, `2` or your own words. `1` or Enter takes
+the smaller reading as your choice; any other answer has the checks drafted
+again. The checks then show it beside them ("covers: ...", "does not cover:
+..."), and approving them approves that. So do `contexer contract approve` and
+the comment on an issue. When a draft says that your correction settled it, that is
+a model's word, and it stands beside the checks in the same way until you approve. A
+later draft that puts a reading in other words does not replace it: you then see both.
+
+With `--yes` or without a terminal nobody is asked. When every check passes, the
+first line is then "Checks passed for a model's reading of the goal: ..." and not
+"Succeeded", with what the goal can also mean under it, and a pull request is
+opened as a draft. That holds for every later run of the contract until a person
+approves it with `contexer contract approve <id>`, or says yes to the checks at
+`contexer run --resume <run> --pr`. Until then `contexer verify`, `contexer_verify`
+and the stop hook say it in one line when the checks pass. The report, the pull request
+and the last `--json` event (`narrowed`; `approved_readings` once approved) say
+the same; the exit code stays 0. A contract with such a reading has the key
+`narrowed`: a merge gate pinned to a version before it refuses that contract, so
+move the pin first.
 
 A contract is a JSON file you can also write or copy by hand
 (`.contexer/contracts/<id>.json`). Three rules keep a slip of the hand from
@@ -530,8 +575,11 @@ agent's code can write, so Contexer also notes what you approved in
 `~/.contexer/runs/` and compares the two. A run started by a Contexer older
 than this check has no such note and is not resumed; start it again.
 `--resume <run> --pr` shows the checks and asks you to approve them again
-before anything runs. A run that has finished is not resumed: there is
-nothing to continue, and its `run.json` is not handed off as a pull request.
+before anything runs; when only `--yes` had approved them, your yes is recorded
+as your approval. That question takes only `y` or `n`, because the run was built
+against these checks: to change them, use `--correct`. A run that has finished is
+not resumed: there is nothing to continue, and its `run.json` is not handed off
+as a pull request.
 
 Starting the goal again instead of resuming it uses the checks that were
 approved: with `--yes` at once, at a terminal after showing them and asking

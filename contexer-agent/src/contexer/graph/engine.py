@@ -27,7 +27,7 @@ from contexer.contract import Contract, ContractError, ContractStore
 from contexer.contract.lint import contract_flags, flagged_lines
 from contexer.contract.models import utc_now
 from contexer.contract.runrecord import RecordError, RunRecord, forget, keep_approval, read_record, record_path
-from contexer.contract.store import CONTEXER_DIR
+from contexer.contract.store import CONTEXER_DIR, CONTRACTS_DIR, approved_automatically
 from contexer.contract.unproven import left_beside, never_passed, note_approval, note_passed
 from contexer.controller.models import RunOutcome, RunSettings
 from contexer.controller.prompts import implement_prompt
@@ -229,7 +229,7 @@ class GraphController:
         named = f"contract '{contract_name}'" if contract_name else "its contract"
         now, then, kept = guard_digest(ctx.guard), dict(values.get("guard") or {}), record.guard
         touched = sorted(name for name in set(now) | set(then) | set(kept) if not now.get(name) == then.get(name) == kept.get(name))
-        if touched:
+        if touched and not (now == kept and self._only_who_approved(values, touched)):
             rewritten = (
                 " The run's checkpoint agrees with the files but not with what Contexer noted outside the project, "
                 "so both were rewritten."
@@ -268,7 +268,7 @@ class GraphController:
             raise ResumeError(f"Run '{ctx.run.run_id}' cannot be continued: {named} is no longer approved.")
         if reapprove and ctx.contract is not None:
             # Before anything is put back. A run with no approved checks yet asks for them in its approve node.
-            self._approve_again(ctx, ctx.contract)
+            ctx.now_theirs = self._approve_again(ctx, ctx.contract)
         ctx.base_elapsed = float(values.get("elapsed") or 0.0)
         ctx.mirror = dict(values)
         if ctx.budget is not None:
@@ -334,6 +334,23 @@ class GraphController:
         elif said:
             ctx.event("revert", said)
 
+    def _only_who_approved(self, values: dict[str, Any], behind: list[str]) -> bool:
+        """Whether the checkpoint is behind the record in nothing but who approved the checks this run was built against.
+
+        A run that was stopped between the two in :meth:`_approve_in_their_name` leaves that, and goes on: the record is
+        outside the project, where the coding agent's turn does not write (what that is worth: ``contract/runrecord.py``).
+        ``behind`` are the files the checkpoint has another digest of. Any more, and a step that was not stored had written
+        them: going on would drop the rest of that step without a word, such as an answer about the reading of the goal.
+        """
+        contract_id = str(values.get("contract_id") or "")
+        if behind != [f"{CONTEXER_DIR}/{CONTRACTS_DIR}/{contract_id}.json"]:
+            return False
+        try:
+            contract = ContractStore(self.project).load(contract_id)
+        except ContractError:
+            return False
+        return contract.status == "approved" and contract.content_hash() == values.get("approved_hash")
+
     # -- the loop ----------------------------------------------------------------------------------
 
     async def _drive(self, ctx: RunContext, state: LoopState | None, *, reapprove: bool = False) -> RunOutcome:
@@ -373,6 +390,9 @@ class GraphController:
                 try:
                     if first_question is not None:
                         send = Command(resume=self._answer(ctx, first_question))
+                    if ctx.now_theirs:  # last: whoever leaves the question above has a run that resumes as before
+                        await asyncio.sleep(0)  # a Ctrl+C that came with the yes is taken here, before anything is written
+                        send = Command(resume=send.resume if send is not None else None, update=self._approve_in_their_name(ctx))
                     while True:
                         # "sync": the checkpoint is on disk before the next node starts, so a killed process loses
                         # at most the node it was in.
@@ -417,7 +437,7 @@ class GraphController:
     def _answer(self, ctx: RunContext, request: Any) -> dict[str, Any]:
         """Put a question to the person. With nobody there, the answer is the one that changes nothing."""
         request = request if isinstance(request, dict) else {}
-        if request.get("kind") == "approve" and ctx.pending_correction:
+        if request.get("kind") in ("approve", "reading") and ctx.pending_correction:
             correction, ctx.pending_correction = ctx.pending_correction, None
             if self.model is not None:
                 return {"correction": correction}
@@ -479,16 +499,22 @@ class GraphController:
             )
         return record
 
-    def _approve_again(self, ctx: RunContext, contract: Contract) -> None:
-        """Show the approved checks and go on only on a yes: a resume that ends in a pull request asks again."""
+    def _approve_again(self, ctx: RunContext, contract: Contract) -> bool:
+        """Show the approved checks and go on only on a yes: a resume that ends in a pull request asks again.
+
+        True when that yes is the first a person gives: only `--yes` had approved these checks (#371).
+        """
+        by = contract.approval.by if contract.approval is not None else ""
         request = {
             "kind": "approve",
             "again": True,
+            "approved_by": by,
             "contract_id": contract.id,
             "goal": contract.goal,
             "checks": flagged_lines(contract),
             "flagged": len(contract_flags(contract)),
             "assumptions": [],
+            "narrowed": [r.model_dump() for r in contract.narrowed],
             "unchecked": contract.unchecked_lines(),
             "not_checked": contract.unobservable_lines(),
             "no_app": "",
@@ -502,6 +528,31 @@ class GraphController:
                 "continued and nothing was handed off. To change what done means, resume with --correct \"...\": "
                 "the new checks are asked for too."
             )
+        assert ctx.guard is not None
+        if ctx.guard.restore_if_changed():
+            # The yes was to other checks than the ones this run was built against.
+            raise ResumeError(
+                f"What defines done was edited while the checks of contract '{contract.id}' were asked about again. A resume "
+                f"goes on with the checks run '{ctx.run.run_id}' was built against, so the files were put back and it was not "
+                "continued. To change what done means, resume with --correct \"...\"."
+            )
+        return approved_automatically(by) and not answer.get("by")
+
+    def _approve_in_their_name(self, ctx: RunContext) -> dict[str, Any]:
+        """Write the approval the person just gave into the contract; returns what the state has to know of it.
+
+        The contract is a file that defines done. Its new digest goes into the record outside the project here and into
+        the checkpoint with the step that follows. A resume that finds the record behind says that somebody changed the
+        file, and one that finds only the checkpoint behind goes on (:meth:`_only_who_approved`).
+        """
+        assert ctx.guard is not None and ctx.contract is not None
+        ctx.guard.restore_if_changed()  # what was shown is what is approved, whatever was written since
+        ctx.contract = ctx.store.approve(ctx.contract.id)
+        ctx.now_theirs = False
+        ctx.event("approved", f"Approved {ctx.contract.id}")
+        known = {"guard": ctx.recapture_guard()}
+        ctx.mirror.update(known)
+        return known
 
     # -- pieces ----------------------------------------------------------------------------------------
 
