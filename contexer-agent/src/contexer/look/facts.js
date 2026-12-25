@@ -324,7 +324,7 @@ async (options) => {
     while (styleOf(el).display === "contents" && up(el)) el = up(el);
     const id = [el.getAttribute("data-testid"), el.id].find((one) => one && !madeUp(one)) || "";
     return {
-      tag: tagOf(el),
+      tag: tagOf(el).slice(0, options.text),
       role: roleOf(el),
       name: nameOf(el).slice(0, options.text),
       id: flat(id).slice(0, options.text),
@@ -863,7 +863,7 @@ async (options) => {
         const ink = paint(s.webkitTextFillColor || s.color);
         // A colour more than half see-through is a shade of what is behind it, and no colour of the app's own.
         if (ink[3] >= 0.5 && !state) note("colour", hex(ink), e, "text");
-        note("font", fontOf(s.fontFamily), e);
+        note("font", fontOf(s.fontFamily).slice(0, options.text), e);
         note("size", `${short(px(s.fontSize))}px`, e);
       }
       if (s.display === "contents") continue;
@@ -957,6 +957,8 @@ async (options) => {
       return false;
     };
     const tiles = [];
+    // The mark of where one is in a menu or a list, on the link itself or on the item around it.
+    const isCurrent = (el) => [el, ...childrenOf(el)].some((n) => n.matches("[aria-current]:not([aria-current=false]), [aria-selected=true]"));
 
     for (const e of seen) {
       const { el, s } = e;
@@ -974,7 +976,7 @@ async (options) => {
         }
         const edges = [...borderOf(el)].sort((a, b) => b.width - a.width);
         // One edge that stands out from the others, on a box that is round: a square one is a line between two things.
-        if (edges[0].width >= 2 && edges[1].width <= 1 && edges[1].width <= edges[0].width / 2 && cornerOf(el) >= 4) add("stripe", el, { colour: edges[0].colour, size: edges[0].width });
+        if (edges[0].width >= 2 && edges[1].width <= 1 && edges[1].width <= edges[0].width / 2 && cornerOf(el) >= 4 && !isCurrent(el)) add("stripe", el, { colour: edges[0].colour, size: edges[0].width });
       }
       const glass = /blur\(([\d.]+)px\)/.exec(s.backdropFilter || "");
       if (glass && +glass[1] > 0) add("glass", el, { blur: +glass[1], alpha: paint(s.backgroundColor)[3] });

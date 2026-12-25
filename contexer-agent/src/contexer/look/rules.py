@@ -47,7 +47,7 @@ MIN_NESTED = 3
 # A stripe with a job: a quotation, a message, or the mark of where one is in a menu.
 _STRIPED_TAGS = frozenset({"blockquote", "nav"})
 _STRIPED_ROLES = frozenset({"alert", "status", "tab", "tablist", "navigation", "menuitem", "note", "blockquote"})
-_STRIPED_CLASSES = frozenset({"nav", "navbar", "navigation", "tab", "tabs", "menu", "sidebar", "blockquote"})
+_STRIPED_CLASSES = frozenset({"nav", "navbar", "navigation", "tab", "tabs", "menu", "sidebar", "blockquote", "active", "current", "selected"})
 _CLASS_WORDS = re.compile(r"[A-Z]?[a-z]+")
 
 

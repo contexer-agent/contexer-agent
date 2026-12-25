@@ -62,6 +62,7 @@ _DATA = frozenset({"fetch", "xhr", "eventsource", "websocket", "ping"})
 _HOLDING: WeakSet[Page] = WeakSet()  # the pages whose requests are held: they stay held until the page closes
 
 # Playwright holds the sockets only of a page that is not open yet. This one never opens, as with a server that is slow.
+# A window the page opens would ask for its address, and for all that is in it: it gets none, as from a popup blocker.
 _NO_SOCKETS_JS = """() => {
   const Held = class WebSocket extends EventTarget {
     constructor(url) { super(); this.url = String(new URL(url, location.href)); }
@@ -72,6 +73,7 @@ _NO_SOCKETS_JS = """() => {
   };
   ["CONNECTING", "OPEN", "CLOSING", "CLOSED"].forEach((name, n) => { Held[name] = Held.prototype[name] = n; });
   window.WebSocket = Held;
+  window.open = () => null;
 }"""
 
 # Wait until the page stands still, and make it: an animation that ends is ended, one that never does is taken off,
@@ -280,8 +282,8 @@ async def _hold_requests(page: Page) -> None:
     A page that loads its data again when its layout changes would use up the app's limit on requests with every look, so
     that a check after it is answered 429, and it could change something on the server. Its requests are not refused
     either: an error is not how the page looks. Documents, styles, scripts, pictures and fonts go to the routes there are
-    (``[checks.routes]``) and out. Not held: a socket opened in a frame or a worker, and what a worker of a page with a
-    service worker fetches.
+    (``[checks.routes]``) and out. Not held: a socket or a window opened in a frame, a socket opened in a worker, a window
+    that a link or a form opens, and what a worker of a page with a service worker fetches.
 
     Whoever opened the page has to close its context. When only the page is closed, the browser lets out what was held.
     """

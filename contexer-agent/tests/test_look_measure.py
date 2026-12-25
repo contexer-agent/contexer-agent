@@ -607,6 +607,16 @@ async def test_shadows_stripes_and_glass_are_reported_as_numbers(shared: Any) ->
     assert (glass.blur, glass.alpha) == (12, 0.3)
 
 
+async def test_the_stripe_of_where_one_is_in_a_menu_is_no_decoration(shared: Any) -> None:
+    menu = (
+        "<nav><a class=s href=/ aria-current=page>Home</a><ul><li class=s><a href=/b aria-current=true>Orders</a></li></ul>"
+        "<button class=s role=option aria-selected=true>One</button></nav>"
+    )
+    others = "<a class=s id=other href=/c aria-current=false>Other</a><div class=s id=card><p>Words</p><nav><a href=/d aria-current=page>Here</a></nav></div>"
+    seen = await facts(shared, menu + others, ".s{display:block;padding:12px;border:0;border-left:4px solid #0d9488;border-radius:8px;background:#fff}")
+    assert [d.element.id for d in decor(seen, "stripe")] == ["other", "card"]
+
+
 async def test_a_drawing_made_of_stops_and_shadows_is_cut_to_a_few(shared: Any) -> None:
     stops = ",".join(f"rgb({n} 0 {200 - n})" for n in range(200))
     layers = ",".join(f"{n}px {n}px 0 #{n:02x}2040" for n in range(1, 60))
@@ -726,6 +736,14 @@ async def test_a_secret_longer_than_what_the_script_returns_is_left_out(shared: 
         seen = await facts(shared, f"<p>Key {secret}</p><p>{secret}</p>", "p{color:#ddd;overflow-wrap:anywhere}")
     assert "Zq7Zq7" not in seen.model_dump_json()
     assert [p.element.name for p in seen.problems] == ["Key", ""]
+
+
+async def test_what_the_script_returns_is_short_whatever_the_page_calls_its_elements_and_fonts(shared: Any) -> None:
+    """300 elements with names of 100,000 letters were 40 MB, and took ten seconds."""
+    long = "a" * 50_000
+    await shared.set_content(document(f"<x-{long}>Pale</x-{long}>", f"x-{long}{{display:block;color:#ccc;font-family:'{long}'}}"))
+    raw = await measure._in_isolation(shared, measure._facts_js(), {"width": 375, "height": 812, "elements": 100, "text": 400})
+    assert raw["problems"] and len(json.dumps(raw)) < 20_000
 
 
 async def test_what_somebody_typed_is_never_read(shared: Any) -> None:

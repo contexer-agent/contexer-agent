@@ -233,6 +233,7 @@ matchMedia('(min-width: 800px)').addEventListener('change', () => {
   navigator.sendBeacon('/api/beacon', 'x');
   const live = new WebSocket(location.origin.replace('http', 'ws') + '/api/live'); live.onerror = live.onclose = failed;
   f.submit();
+  window.open('/api/window');
   const sheet = document.createElement('link'); sheet.rel = 'stylesheet'; sheet.href = '/narrow.css'; document.head.append(sheet);
   const more = document.createElement('script'); more.src = '/more.js'; document.head.append(more);
   const photo = new Image(); photo.src = '/photo.svg'; photo.width = photo.height = 40; photo.alt = 'Photo'; document.body.append(photo);

@@ -199,6 +199,9 @@ def test_a_coloured_stripe_on_a_card_is_said() -> None:
         _decor("stripe", tag="nav", colour=BLUE, size=2.0),
         _decor("stripe", tag="a", classes=("nav-link",), colour=BLUE, size=3.0),
         _decor("stripe", tag="li", classes=("tab", "is-active"), colour=BLUE, size=3.0),
+        _decor("stripe", tag="a", role="link", classes=("active",), colour=BLUE, size=3.0),
+        _decor("stripe", tag="li", classes=("item", "is-current"), colour=BLUE, size=3.0),
+        _decor("stripe", tag="button", role="button", classes=("rowSelected",), colour=BLUE, size=3.0),
         _decor("stripe", colour=None, size=4.0),
     ],
 )
@@ -208,6 +211,7 @@ def test_a_stripe_with_a_job_is_left_alone(decor: Decor) -> None:
 
 def test_a_class_that_only_contains_the_word_tab_is_no_tab() -> None:
     assert _rules(_decor("stripe", classes=("table-card",), colour=BLUE, size=4.0)) == ["accent-stripe"]
+    assert _rules(_decor("stripe", classes=("interactive-card", "selection"), colour=BLUE, size=4.0)) == ["accent-stripe"]
 
 
 # glass, emoji, tiles, cards
