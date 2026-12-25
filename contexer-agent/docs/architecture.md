@@ -2345,6 +2345,16 @@ changed nothing (`go_on_after`), while a repair round is left.
   said what the checks cannot see. The redraft is kept: no flag is
   left.` What is still flagged is printed as before, and nothing is
   refused: `--yes` approves a flagged contract as it did.
+- **A check does not ask for a row beside its own open form** (#405,
+  `contract/openform.py`). "Not saved" is not seen next to the form: an app
+  that shows the form in place of the row is right too. When a check names a
+  row in its steps, expects something of the open form (a field or a "Save" the
+  page did not have, or the message of a refusal the goal quotes), and also
+  expects a text the list had before, code takes the check apart, whatever the
+  model is told: the texts are expected in a second check, `ID-kept`, with the
+  same steps and the page opened again. Not when the goal says where the form
+  opens or that the row stays in sight. Both drafters do it, before the draft is
+  tried or flagged.
 - **What the checks leave out together is flagged**
   (`contract/gaps.py: coverage_gaps`). Four shapes that two measurements
   of drafted checks missed, read from the names the checks press and

@@ -24,6 +24,7 @@ from contexer.config.project import (
     load_project_env,
     with_app_values,
 )
+from contexer.contract.drafted import as_drafted
 from contexer.contract.models import Contract, utc_now
 from contexer.evidence.rundir import RunDir
 from contexer.gate.decision import decide
@@ -435,12 +436,13 @@ class VerificationSession:
 
         ``origin`` is where a goal nobody typed came from (a GitHub issue); the drafting prompt quotes it as data.
         ``ui_snapshot`` is what was read of the app when more than the first page was (``gate/grounding.py``).
-        The model is also given what the project's reset command puts in the app's data (#351).
+        The model is also given what the project's reset command puts in the app's data (#351). What code
+        makes of its answer is in ``contract/drafted.py``.
         """
         ui = ui_snapshot if ui_snapshot is not None else (self.load.ui_snapshot if self.load and self.load.success else "")
         rows = starting_data(self.project_dir, self.reset, self.data)
         analysis = await analyzer.analyze(goal, repo_context, ui, secrets=sign_in_secrets(self.auth), origin=origin, start_data=rows)
-        return Contract.from_analysis(analysis, contract_id)
+        return as_drafted(Contract.from_analysis(analysis, contract_id), ui)
 
     async def verify(
         self,

@@ -34,6 +34,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 
 from contexer.contract import Contract
+from contexer.contract.drafted import as_drafted
 from contexer.contract.sendback import Drafted, ask_text, notes, settle
 from contexer.gate.models import RunResult
 from contexer.pagefacts import rows_in
@@ -195,7 +196,7 @@ async def redraft_once(
     if not usable:
         return _not_kept(contract, preview, said, "the model gave no correction that only renames targets")
     criteria = [c.model_copy(update={"check": usable[c.id]}) if c.id in usable else c for c in contract.criteria]
-    redrafted = contract.model_copy(update={"criteria": criteria})
+    redrafted = as_drafted(contract.model_copy(update={"criteria": criteria}), ui_snapshot or None)
     try:
         again = await trial(redrafted)
     except Exception:  # noqa: BLE001 - a replay that broke proves nothing about the redraft
@@ -247,7 +248,7 @@ async def _flags_once(
         for check_id, description, check in settled
         if check_id not in known
     ]
-    redrafted = contract.model_copy(update={"criteria": criteria})
+    redrafted = as_drafted(contract.model_copy(update={"criteria": criteria}), seen)  # the new ones too
     again: RunResult | None = None
     if preview is not None:  # the first draft was tried: the one that is shown must be the one that was tried
         try:

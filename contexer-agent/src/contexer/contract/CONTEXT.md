@@ -19,6 +19,8 @@ The acceptance contract: a goal, its criteria and their checks, approved at a co
 | `filters.py` | Checks no correct app passes; a filter never read while on |
 | `owndata.py` | A check that finds its own test data, or an order against the goal: flagged |
 | `untouched.py` | A value of an untouched row the page does not say |
+| `openform.py` | A row expected beside its own open form: two checks |
+| `drafted.py` | What code does with every draft |
 | `sendback.py` | `notes`, `settle`: what goes back to the drafter once; what code keeps of it |
 | `runrecord.py` | A run's record in `~/.contexer/runs/`, for a resume |
 | `unproven.py` | Approved contracts that never passed: a later run keeps only what works |
@@ -52,5 +54,5 @@ The acceptance contract: a goal, its criteria and their checks, approved at a co
 `tests/test_contract_store.py`, `tests/test_contract_files.py`, `tests/test_never_passed.py`, `tests/test_hollow_checks.py`,
 `tests/test_intent_goal_coverage.py`, `tests/test_check_lint.py`, `tests/test_coverage_gaps.py`,
 `tests/test_contradictory_checks.py`, `tests/test_own_data_in_checks.py`, `tests/test_goal_reading.py`,
-`tests/test_untouched_row.py`.
+`tests/test_untouched_row.py`, `tests/test_checks_beside_a_form.py`.
 Reference: `docs/architecture.md` (Contract).

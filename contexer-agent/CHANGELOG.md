@@ -16,6 +16,9 @@
   only the page's own text is taken for it. In a run, such a check is compared with the page as it was before the change.
   When that said the same, no coding turn is spent on the check, and a person is told both texts. A row that the change
   broke is repaired as before.
+- **"Not saved" is checked in a way every layout can pass (#405).** Checks expected the old row beside its own open form,
+  and an app that shows the form in place of the row was repaired for it. Code now moves those texts to a second check
+  that opens the page again, where a refused value that was saved is seen all the same.
 - **"Edit Car loan" is no wrong name when the goal asks for an "Edit" button (#404).** It was sent back as a step the page
   does not have, and that used up the one redraft of a draft.
 - **An earlier check that also fails on the code as it was found no longer costs the attempt that proved the goal

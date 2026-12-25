@@ -57,6 +57,7 @@ from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from contexer.contract.coverage import hollow_checks, normalised, repeated_smoke_checks, unchecked_sentences
 from contexer.contract.models import Unchecked, Unobservable, slugify
+from contexer.contract.openform import apart_from_the_form
 from contexer.contract.reading import Narrowed, is_answered, same_words, without_marks, without_unanswered
 from contexer.contract.sendback import Drafted, Note, ask_text, notes, settle
 from contexer.crew.base import AgentResult, AgentSpec, AgentStatus, run_agent
@@ -379,6 +380,8 @@ async def run_intent(
             result.checks = _without_hollow(_merge(result.checks, added, set(), updating=True), aside)
             result.unobservable = [Unobservable(description=line) for line in _merged(list(aside.values()), said)]
             reasons = {normalised(u.sentence).strip('"'): _capped(" ".join(u.reason.split())) for u in again.output.uncheckable}
+    # A check that asks for a row beside its own open form is two checks: the row is read when the page was opened again (#405).
+    result.checks = _apart_from_the_form(result.spec.goal, result.checks, ui_snapshot)
     # What code reads in the draft goes back once, last: an expectation that cannot fail, and what no check does.
     # The answer is a proposal. ``settle`` takes what is no worse, and what is still flagged is printed as before.
     confirmed = {c.id for c in result.checks if c.source == "confirmed"}  # evidence of what the app did: not redrafted
@@ -407,10 +410,20 @@ async def run_intent(
             ]
             hollow_now = _hollow(settled)
             result.checks = [c for c in settled if c.id in was or c.id not in hollow_now]  # a new check that observes nothing is no check
+            result.checks = _apart_from_the_form(result.spec.goal, result.checks, ui_snapshot)  # the new ones too
     result.unchecked = [
         Unchecked(sentence=sentence, reason=reasons.get(sentence, "")) for sentence in _unexpected(result.spec, result.checks)
     ]
     return result
+
+
+def _apart_from_the_form(goal: str, checks: Sequence[SavedCheck], ui_snapshot: str) -> list[SavedCheck]:
+    """``checks`` with each drafted one that asks for a row beside its open form as two (``contract/openform.py``, #405)."""
+    was = {c.id: c for c in checks}
+    drafts = [(c.id, c.description, c.check) for c in checks if c.source != "confirmed"]
+    made = {check_id: (description, check) for check_id, description, check in apart_from_the_form(goal, drafts, ui_snapshot or None)}
+    found = [was[i].model_copy(update={"check": c}) if i in was else SavedCheck(id=i, description=d, check=c) for i, (d, c) in made.items()]
+    return [*(c for c in checks if c.source == "confirmed"), *found] if found != [c for c in checks if c.source != "confirmed"] else list(checks)
 
 
 def _add_usage(result: IntentResult, again: AgentResult) -> None:
