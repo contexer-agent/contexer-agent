@@ -18,7 +18,9 @@ import typer
 from pydantic import ValidationError
 from rich.console import Console
 
+from contexer.addresses import credential_values
 from contexer.appserver import AppStartError, open_app
+from contexer.browser.tools import sign_in_secrets
 from contexer.cli import term
 from contexer.cli.gate_cli import DirOption, UrlOption
 from contexer.cli.live_site import refuse_two_hosts
@@ -32,7 +34,7 @@ from contexer.look.measure import LookMeter, measure_pages
 from contexer.look.models import Finding, Looks
 from contexer.look.words import explain, headline, most_used, seen, widths_said
 from contexer.verification.access import pages_of
-from contexer.verification.checks import DEV_SERVER_TIMEOUT_SCALE
+from contexer.verification.checks import DEV_SERVER_TIMEOUT_SCALE, masking
 
 NARROWEST, WIDEST = 240, 3840
 # With no page named: the first page and the ones the approved checks open, and no more than this many.
@@ -115,7 +117,9 @@ async def _measure(project: Path, url: str | None, pages: Sequence[str], widths:
             state = await session.signed_in_state(app)
             if session.sign_in_error is not None:  # the signed-out site is another site than the one asked about
                 return run, meter.result(session.sign_in_failure(app)), address
-            with console.status("[dim]Measuring the pages in Chromium...[/dim]"):
+            # A page may show the account it is signed in with.
+            secrets = [*sign_in_secrets(session.auth), *credential_values(app.url)]
+            with masking(secrets), console.status("[dim]Measuring the pages in Chromium...[/dim]"):
                 await measure_pages(
                     app.url,
                     pages,
