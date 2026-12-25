@@ -1032,8 +1032,8 @@ def publish_patch(
         if problems:
             more = f" and {len(problems) - 3} more" if len(problems) > 3 else ""
             raise HandoffError(f"the change was not pushed: {'; '.join(problems[:3])}{more}")
-        staged = _raw_or_fail(plan.root, "diff-index", "--cached", "-p", "--no-ext-diff", "--no-textconv", "--no-color", "HEAD", index=index)
-        leaked = [n for n in prescan(staged.decode("utf-8", errors="replace")) if n.category == "security" and n.severity == "high"]
+        staged = _raw_or_fail(plan.root, "diff-index", "--cached", "-p", *_SCANNED, "HEAD", index=index)
+        leaked = [n for n in prescan(_scanned(staged)) if n.category == "security" and n.severity == "high"]
         if leaked:
             where = ", ".join(f"{_in_project(n.file, prefix)}:{n.line}" if n.line else _in_project(n.file, prefix) for n in leaked[:3])
             raise HandoffError(
@@ -1118,12 +1118,14 @@ def _staged_entries(root: Path, start: str) -> list[tuple[str, str, str]] | None
     return _raw_entries(raw.stdout) if raw is not None and raw.returncode == 0 else None
 
 
-_SCANNED = ("--no-renames", "--no-ext-diff", "--no-textconv", "--no-color")
+# `--text`: whether a file is shown is not for a .gitattributes to say, which the change can bring itself, nor for a NUL in it.
+# A real binary file costs the scan about 0.1 s per MB.
+_SCANNED = ("--text", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color")
 
 
 def _scanned(raw: bytes) -> str:
-    """A diff as the secret scan reads it."""
-    return raw.decode("utf-8", errors="replace")
+    """A diff as the secret scan reads it. Without the NULs, UTF-16 reads like any other text."""
+    return raw.decode("utf-8", errors="replace").replace("\0", "")
 
 
 @dataclass

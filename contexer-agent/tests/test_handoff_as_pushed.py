@@ -15,10 +15,11 @@ from contexer.checkpoint.ignored import before_a_run
 from contexer.contract import Contract, runrecord
 from contexer.controller import RunOutcome
 from contexer.github import handoff as handing
-from contexer.github.handoff import Handoff, hand_off, make_patch, plan_handoff
+from contexer.github.handoff import Handoff, HandoffError, hand_off, make_patch, plan_handoff, publish_patch
 from tests.test_handoff import FakeGitHub
 from tests.test_handoff_inert import changed, git
 from tests.test_handoff_patch import Repos, _contract, _outcome, _staged, repos  # noqa: F401  (repos is a fixture)
+from tests.test_issue_flow import FakeGitHub as IssueGitHub
 
 RUN = "20261225-101010-aaaa"
 RULES = "uploads/\n*.csv\n.env\n"
@@ -314,3 +315,44 @@ def test_the_branch_follows_the_one_on_the_remote(checkout: Path) -> None:
     """So that `git push` and `git pull` in it need no more words."""
     handoff, _fake = _hand_over(checkout, plan_handoff(checkout))
     assert git(checkout, "rev-parse", "--abbrev-ref", "HEAD@{upstream}") == f"origin/{handoff.branch}"
+
+
+# -- no file is hidden from the secret scan ----------------------------------------------------------
+
+BLIND: dict[str, dict[str, bytes]] = {
+    "an attribute": {"conf.js": KEY_LINE.encode(), ".gitattributes": b"conf.js -diff\n"},
+    "a binary attribute": {"conf.js": KEY_LINE.encode(), ".gitattributes": b"*.js binary\n"},
+    "a NUL": {"conf.js": b"// \0\n" + KEY_LINE.encode()},
+    "UTF-16": {"conf.js": KEY_LINE.encode("utf-16")},
+    "a carriage return": {"conf.js": b"let x = 1;\r" + KEY_LINE.encode()},
+    "a form feed": {"conf.js": b"let x = 1;\x0c" + KEY_LINE.encode()},
+    "a line like a file's header": {"conf.js": b"/*\n++ /dev/null\n*/\n" + KEY_LINE.encode()},
+}
+
+
+@pytest.mark.parametrize("how", BLIND)
+def test_the_scan_reads_every_file_whatever_it_looks_like(checkout: Path, how: str) -> None:
+    plan = plan_handoff(checkout)
+    handoff, fake = _hand_over(checkout, plan, {**CHANGE, **BLIND[how]})
+    assert _stays_here(checkout, handoff, fake)
+    assert "looks like a secret (conf.js" in handoff.note and AWS_KEY not in handoff.note
+
+
+@pytest.mark.parametrize("how", BLIND)
+def test_nor_is_one_hidden_in_a_patch(repos: Repos, how: str) -> None:  # noqa: F811
+    built = repos.clone("built")
+    _write(built, BLIND[how])
+    git(built, "add", "-A")
+    fake = IssueGitHub()
+    with pytest.raises(HandoffError, match="secret"):
+        publish_patch(
+            plan_handoff(repos.clone("fresh")), _staged(built), _outcome(*BLIND[how]), _contract(), approved_by="alice", client_factory=fake.client
+        )
+    assert repos.heads() == ["main"]
+
+
+def test_a_real_binary_file_goes_through(checkout: Path) -> None:
+    plan = plan_handoff(checkout)
+    handoff, fake = _hand_over(checkout, plan, {**CHANGE, "logo.png": b"\x89PNG\r\n\x1a\n\0\0\0" + bytes(range(256)) * 64})
+    assert _is_ready(checkout, handoff, fake), handoff
+    assert "logo.png" in _ever_on_the_remote(checkout)
