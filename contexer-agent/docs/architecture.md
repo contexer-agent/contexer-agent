@@ -247,8 +247,9 @@ is gone; what holds the name now was in sight before the first step, called
 the same, though the page may have drawn it anew; and no step acted on one of
 them, in it or around it. For a `count` no step may have acted on the one
 called exactly that either: after "Clear list" and "Delete", a "Delete Milk"
-is a row that was not deleted. A `goto` to another address starts over; one to
-the same address does not. The evidence then says "button "Save profile and
+is a row that was not deleted. A `goto` to another address starts over. One to
+the same address does not, but what was gone just before it and is back after
+it is no older element: that list was never saved. The evidence then says "button "Save profile and
 spending" holds that name, and it was there before the check's steps", and
 the check is one in doubt (section 9). Without the first condition a search
 that hides nothing would be doubted: an item's text is always longer than the
@@ -1053,10 +1054,20 @@ that keeps answering is taken for a poll and not waited for (never a `POST`: a
 GraphQL server has one address for every question). When the app goes on to
 another page while this one is read, that page is read instead.
 No open request does not say that a page is there: it may run its own script
-first (#419). So it is looked at once the browser is idle, twice in a row, and
-one that shows little more than that it loads ("Loading...", `aria-busy`, a
-progress mark without a value) is waited for until the 30 s are up. If that is
-still all it shows, `BrowserObservation.loading` says so to the draft.
+first (#419). So it is looked at once the browser is idle, twice in a row
+(`_LOADING_JS`). What stands around the page is left out: menus, headers and
+buttons come first.
+
+- It says that it loads and little else ("Loading...", "Analyzing your data..."
+  or any one word with three dots, or nothing but an `aria-busy` part or a
+  progress mark without a value): it is waited for until the 30 s are up. If that
+  is still all it shows, `BrowserObservation.loading` says so to the draft.
+- It may be loading: one part says so, a wheel turns beside other texts, nothing
+  at all is shown, or "Analyzing your data" stands there without dots. It is
+  waited for as long as a page that asks for things, and nothing is said of it.
+
+Not recognised is a sentence without dots in another language, and a script that
+holds the page for longer than that.
 
 ### Verifier and session
 
@@ -1929,15 +1940,20 @@ are not given by the goal in a sentence with the same word, are not a count
 that goes on by one, and are not the number of another row in that place. A
 value in words ("Paused") is not compared.
 
-- In a draft it is a flag. It goes back once when the check says that the other
-  rows stay as they are, and `settle` takes the page's own text there and nothing
-  else. A share or a total has to change, so for such a check nothing is asked.
+- In a draft it is a flag. It goes back once when the check says in so many words
+  that the other rows stay as they are (`rest_stays`: "the other loans stay",
+  "changes only that loan", "is not saved"), and `settle` takes the page's own
+  text there and nothing else. "Nothing is owed on it" and "raises only the
+  payment of the next loan" say no such thing. A share or a total has to change,
+  and so has a row that gets something from another: when the goal or the check
+  says that, nothing is asked and no check is doubted.
 - A replay that fails keeps what the page says instead
   (`CheckResult.page_says`), and says it beside the expectation. That alone
   is no doubt: the change may have broken the row. `score` compares it with
   the page before the change (`graph/untouched_rows.py`): the rows the checks
   were drafted from in this run, or else what was read in `baseline`, before the
-  first turn, of at most three pages the approved checks open. That reads and
+  first turn, of at most three pages of the app that the approved checks open
+  (`runner.py: app_address`, as for a `goto`). That reads and
   presses nothing. The same text on both, for all that failed, is a doubt. What
   was not read is no doubt, and the check is repaired.
 
@@ -1945,7 +1961,8 @@ value in words ("Paused") is not compared.
 lists are those of `rows.js` (decision 0006), and its fields are grouped by form
 and by the heading above them, without a sign-in, a search box or a single
 field. They are read for a draft and for a failed check, and are never a reason
-for a check to pass. A draft gets them as lines after the outline of the page,
+for a check to pass. The script stops after 8 s and gives no rows then: half a
+list would read like all of it. A draft gets them as lines after the outline of the page,
 at most 4,000 characters, the lists the goal names first
 (`pagefacts.py: fact_lines`): masked, each text as JSON on one line. Whoever has
 that text has the facts (`rows_in`, `fields_in`). They are read back only from
@@ -2375,20 +2392,25 @@ changed nothing (`go_on_after`), while a repair round is left.
   expects a text the list had before, code takes the check apart, whatever the
   model is told. The texts are expected after the same steps and the form's own
   "Cancel" (`ID-kept`), where an app that changed the row in the page fails, and,
-  when something was typed, after the same steps and the page opened again
-  (`ID-reopened`), where an app that stored the refused value fails. The second
-  only when the check itself opens the page the list is on. With no control that
-  closes the form the check is left as it is and flagged. Not when the goal says
+  when something was typed or emptied, after the same steps and the page opened
+  again (`ID-reopened`), where an app that stored the refused value fails. The
+  second only when the check itself opens the page the list is on. What the list
+  shows while the form is open is then not looked at, and `ID-kept` says so. The
+  control has to be called "Cancel", "Close", "Discard" or the like and nothing
+  more ("Cancel subscription" ends something else), and to be in this check, in
+  one that opens the same form, or quoted in the goal. With none
+  the check is left as it is and flagged. Not when the goal says
   where the form opens or that the row stays in sight. Both drafters do it,
   before the draft is tried or flagged (`contract/drafted.py: mended`).
-- **A control that is always there is not expected to be gone** (#346,
+- **A control that is always there and is expected to be gone is flagged** (#346,
   `contract/gone.py`). `button "Save" is hidden` cannot hold on a page with a
   button "Save profile and spending", because the longer name is used where
-  nothing is called exactly "Save". When the check also expects something to be
-  gone that nothing on the page holds ("Cancel"), the first is taken out of the
-  draft. Otherwise it is flagged and goes back once. Not when a step acts on the
-  longer name or the goal says it: a "Delete Milk" that is still there is what
-  the check is about.
+  nothing is called exactly "Save". Code does not take the expectation out and
+  no model is asked for another: with "Archive" and "Archive all" the page looks
+  the same, and there it is all that catches an app that archives nothing. In a
+  run the check is doubted (section 5). Not when a step acts on the longer name
+  or the goal says it: a "Delete Milk" that is still there is what the check is
+  about. Nor for a count of none, which means the rows' buttons too.
 - **A field no check uses is named** (#409, `contract/unused.py`). The fields
   of a form on the pages the draft read are compared with the names the checks
   use. A check uses a field when a step puts something into it or an expectation

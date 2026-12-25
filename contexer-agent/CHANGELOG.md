@@ -24,23 +24,26 @@
   beside the draft. For a goal from an issue it is not run on an app at `--url`.
 - **A wrong value for something nobody changes does not cost a repair (#404).** Seen live: a check edited one loan and
   expected "Rate 0%" of the other, which has always said 6%. A program now reads the rows of the page's lists and gives
-  them to the draft. A value that differs from the page, in a row no step touches, is flagged and sent back once, and
-  only the page's own text is taken for it. In a run, such a check is compared with the page as it was before the change.
+  them to the draft. A value that differs from the page, in a row no step touches, is flagged. When the check says that the
+  other rows stay as they are it is sent back once, and only the page's own text is taken for it. In a run, such a check is compared with the page as it was before the change.
   When that said the same, no coding turn is spent on the check, and a person is told both texts. A row that the change
   broke is repaired as before, also when an earlier run had broken it in the same way: the data is put back first.
 - **"Not saved" is checked in a way every layout can pass (#405).** Checks expected the old row beside its own open form,
   and an app that shows the form in place of the row was repaired for it. Code now moves those texts to checks of their
   own: one after the form's "Cancel", and one after the page is opened again, where a refused value that was saved is seen
-  all the same.
+  all the same. What the list shows while the form is open is not looked at any more, and the check says so.
+- **A `goto` to the address a check is on loads the page also when the address has a "#".** A browser does nothing for
+  such an address, so a check that opened `/#/loans` again to see what was saved read the page it already had.
 - **A draft is not made from a loading screen (#419).** Seen live on a busy computer: a page ran its own script for some
   seconds before it asked for its data, and the checks were drafted from "Analyzing your financial data...". A page is now
   looked at again once the browser is idle, and one that shows only that it loads is waited for, up to the 30 seconds there
-  were before. When it still loads then, the model is told and "Drafted from" says so.
-- **A draft no longer expects a control to be gone that is always there (#346).** Seen live: two checks expected "Save" to
-  be gone after a form closed, and the page has always had "Save profile and spending", which holds that name. No app could
-  pass them, and the last repair was spent on it. Such an expectation is taken out when the check also says in another way
-  that the form is closed ("Cancel" is gone). Otherwise it is flagged and sent back once. An approved check of this kind is
-  now in doubt too when it opens the same page again: it was not, and got repair turns.
+  were before. When it still loads then, the model is told and "Drafted from" says so. A page that may be loading (a
+  turning wheel, nothing shown at all) is waited for up to 10 seconds.
+- **A draft says when a check expects a control to be gone that is always there (#346).** Seen live: two checks expected
+  "Save" to be gone after a form closed, and the page has always had "Save profile and spending", which holds that name. No
+  app could pass them, and the last repair was spent on it. The person who approves the check is now told, with what can be
+  expected instead. The expectation itself stays: elsewhere it can be all that catches a wrong app. An approved check of this
+  kind is now in doubt too when it opens the same page again: it was not, and got repair turns.
 - **"Edit Car loan" is no wrong name when the goal asks for an "Edit" button (#404).** It was sent back as a step the page
   does not have, and that used up the one redraft of a draft.
 - **An earlier check that also fails on the code as it was found no longer costs the attempt that proved the goal
