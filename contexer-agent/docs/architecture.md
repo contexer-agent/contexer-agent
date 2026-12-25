@@ -589,6 +589,132 @@ before and after at 120 characters each.
 
 ## 6. Proving checks in a browser
 
+### The row a check means (`verification/rows.js`, `rows.py`)
+
+"The row named Car loan, under Saved loans" is how a person says which of
+several buttons is meant. One script finds it (#350, #351, decision
+[0006](decisions/0006-one-rule-finds-the-row-a-check-means.md)). The check
+language and `CheckRunner` do not ask it yet.
+
+| Python (`rows.py`) | Answer |
+| --- | --- |
+| `resolve(page, RowName("Car loan", "Saved loans"))` | `one`, `missing`, `several` or `untold`, with a reason |
+| `holds(row, element)` | `yes`, `no` or `untold`: whether a Playwright locator's one element is in the row |
+| `row.selector()` | For `page.locator`: the block that surely is the row's, or nothing when the row is not told. Clicks, waiting and names stay Playwright's |
+| `row.after(resolved)` | The same row for the next question, with the names its list had when it was found |
+| `inventory(page)` | The page as headings, their rows and what is in no row. A row has a name only when `resolve` finds it again by that name; at most 30 rows of a list, and how many more there are |
+
+`untold` means that the page can be read in two ways. It is no "no": a
+caller must not pass a check on it, nor start a repair.
+
+1. **Heading.** Exactly one heading in sight says Y (a count behind it is
+   allowed, and in brackets only when Y ends in a number: "Order 100" is not
+   "Order 1001"), and it is the last one before the row, headings inside other
+   rows aside. A list that is empty is often not drawn, so nothing between them
+   may begin another list: a short text or one that ends in a colon, an empty
+   list, a label on a block around the row, a list of another template. A
+   sentence is a description, but no second one may follow it. A row above X
+   is none of this when it has a button of X's row, or says a text in the same
+   cells of the table; a row in another state is refused, because a title with
+   a count and a button looks like one. A heading that has a list or boxes to
+   tick in its own block, as in a sidebar, is not the heading of what stands
+   beside that block.
+2. **Name.** A whole line of the page says X: one text, or neighbouring texts
+   in one line read together. "Car loan B" does not say "Car loan", and "Anna"
+   with "Maria" below it does not say "Anna Maria". Signs that look alike are
+   one: an accent of its own, any dash, a space or a hyphen that does not break
+   the line, marks that nobody sees.
+
+   X has to be the first thing the row says: a manager in the third column
+   names no row, and behind "Day 1" the block is a group that has only this
+   row, with a button of its own. So a text, a button or the value of a field
+   before X refuses the row, unless each row beside it says exactly the same
+   there ("Name:"), or its own initials. A list that begins with a time or a
+   number is refused for that, and is found by both together ("08:00 Aspirin")
+   when they stand in one line.
+
+   A second row that says X behind a badge ("New") makes X two rows, and so
+   does a row in a row: neither is told. In a table another column is no second
+   row. A button, a link or a tab that says X and nothing else is a row in a
+   list of its own ("<li><a>X</a></li>"), and never beside other buttons or
+   when a text follows that list: over a list it is a filter, and it stays when
+   the row goes. What a toast, a menu or an option says does not count, nor
+   what is folded, also by `max-height: 0` alone.
+
+   When no heading is asked for, every other place that says X counts against
+   the row, and the reason names them: `"Monstera 40 cm Water" under "Plants",
+   "Monstera 40 cm 08:00" under "Due today"`.
+3. **Row.** The blocks around the name that have another beside them: an item
+   (`<li>`, `<tr>`, `<article>`, an item's role) or a block with a twin, the
+   same class, the same fixed words and controls, names and numbers left out.
+   The smallest one bounds what is the row's. The list ends at the next
+   heading, and the title of a card with another such card beside it is none.
+4. **A second name** in that block (a text that looks like the name, or one in
+   a block with a control of its own) may begin another thing, such as a reply.
+   Then only the part without it is told. The label of a field to type in is
+   no name, and a block with a button that says the row's name is the row's. Two
+   names drawn alike in a plain block without a button may be two people.
+5. **"Not in the row"** is told only of what stands in another row, when the
+   list holds nothing but rows. A plain block is one only when it shares a
+   button with X's row: a panel that opened below the row may be drawn like one.
+6. **"No such row"** needs a heading, a list with a row like the others in it
+   and nothing else, no group of rows among them (nobody looked into those),
+   no line and no label of a picture that says the name, alone or with more, and
+   nothing empty in the list or beside it (a wheel, a row that is not filled
+   yet). Nothing may be folded, cut or drawn only while in view, and no control
+   may bring more rows: in the line of the heading, over the list or behind it,
+   or a tab that is not open. An empty field to type in and the footer of the
+   page itself are none. An "Add" button looks like "Next", so most pages are
+   refused here until the row was found once (rule 8). One row alone is not
+   enough: it may be the one asked for, in another state.
+7. **One row only.** It has to come right below the heading. Its texts are
+   told. A button beside them may be the row's ("Edit") or the list's ("Add
+   one"), in the same markup, so it is told only when it says the name.
+
+8. **After a step.** A row that was found before (`row.after`) is `missing`
+   when all the other names of its list are there, in their order, and nothing
+   else is. The controls beside the list have to be set as they were: after
+   "Show less", in another filter or with fewer rows on a page the others are
+   there too. It is `one`, and a form, when fields stand between the same rows
+   and one shows the whole name of the row, or a number of two digits or more
+   that the row said while no field is empty. A form to add a row stands there
+   too, and begins with "Member" or 1.
+   A name is compared with all its pieces ("Report" and "2"). Another name,
+   several rows gone at once, a wheel, a question or an error in its place:
+   untold. So is a list whose only row was deleted.
+
+9. **The outline** (`inventory`) offers less than the other rules would tell,
+   because a check is drafted from it. A row in it has another like it beside
+   it, or is an item that stands alone. A block that holds rows itself, a title
+   ("To do:", "Day 1" over an exercise, a ribbon over the heading of a card), a
+   header line that the table does not mark, a menu and a filter are none. The
+   columns of a board are headings and not rows. A row has a name only when
+   rules 1 and 2 find it by that name.
+
+What is told falsely all the same is listed as `KNOWN` in
+`tests/row_attacks.py`: two pages with the same markup and another meaning. Each
+says what a check that is drafted on such a page would do.
+
+The script keeps nothing between two questions. What was told before is in the
+question, so it outlives a reload, and a Playwright error that quotes the
+selector quotes those names and what stood in the fields beside the list, a
+search for example. What is in a password field is not read.
+
+The script is a selector engine that `browser/launch.py` registers with each
+Playwright it starts, as a content script: it runs in Playwright's own world
+of the page. What the page did to `Array.prototype` or
+`document.querySelector` does not reach it, it leaves no trace the page can
+see, and an answer in words comes back as the text of an element that is in no
+document. A form field named `children` or an image named `body` would reach
+it (they replace `form.children` and `document.body` in every world), so
+elements are read through their prototypes. What a page can still do is show a
+person something false, and then the rule reads the same.
+
+Limits: a component's own tree (shadow DOM) and a frame are not read. When
+the name is in an open one or in a frame of the same origin, "no such row"
+becomes `untold`; a closed one and a frame of another site cannot be looked
+into.
+
 ### CheckRunner (`verification/runner.py`)
 
 | Setting | Default |

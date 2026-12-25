@@ -11,6 +11,7 @@ Replays checks in a real browser and holds the check language. Group: Proof
 | `models.py` | `AcceptanceCriterion`, `CriterionResult`, `VerificationResult`, `format_contract` |
 | `runner.py` | `CheckRunner`: runs a check in a fresh Chromium context |
 | `under.py` | The item under a heading |
+| `rows.js`, `rows.py` | One rule for the rows of a page: yes, no or "not told" (decision 0006) |
 | `verifier.py` | `Verifier`: runs one goal's criteria, judges those with no check |
 | `near.py` | The closest elements to a target not found; `why_not_visible` |
 | `pagecut.py` | The masked page around what a failed step names |
@@ -57,5 +58,5 @@ Replays checks in a real browser and holds the check language. Group: Proof
 `tests/test_check_evidence_masked.py`, `tests/test_check_routes.py`, `tests/test_near_target.py`,
 `tests/test_same_missing_target.py`, `tests/test_not_visible_reason.py`, `tests/test_shown_name.py`,
 `tests/test_two_failures.py`, `tests/test_item_under_a_heading.py`, `tests/test_scope_drawn_anew.py`,
-`tests/test_page_around_the_check.py`.
+`tests/test_page_around_the_check.py`, `tests/test_rows.py`.
 Reference: `docs/architecture.md`.

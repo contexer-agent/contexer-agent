@@ -10,6 +10,9 @@ One file per behaviour, named after what it proves (`test_flaky_in_gate.py`), no
 | `conftest.py` | Fixtures for every test: user settings in a temporary folder, coding agents seen as installed, not in GitHub Actions, `--no-browser`, `--part 1/2` |
 | `fakes.py` | `ScriptedChatModel` and `AgentScript`: a chat model that replays a script. `calls()`, `submit()`, `says()` build its replies |
 | `loop_helpers.py` | A copy of the demo todo app, a fast check runner, a contract, and a `RecordingAgent` for run-loop tests |
+| `row_pages.py` | Pages whose rows are known, by hand and from a seed, for `verification/rows.js` |
+| `row_attacks.py` | Pages that once made that rule say something false, and `KNOWN`, those that still do |
+| `row_steps.py` | What a step does to a list that was asked before: a delete, a form, another page of it |
 | `js/` | Node tests for the OpenCode plugin |
 | `snapshots/` | Expected terminal output of the live run view at 80 and 120 columns |
 

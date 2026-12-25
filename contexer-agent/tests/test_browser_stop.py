@@ -52,6 +52,10 @@ class _Playwright:
         self.browser = _Browser(close_answers)
         self.stopped = False
         self.chromium = self
+        self.selectors = self
+
+    async def register(self, name: str, *, script: str, content_script: bool) -> None:
+        """The engine that finds a row (`verification/rows.py`)."""
 
     async def start(self) -> _Playwright:
         if not self.starts:
