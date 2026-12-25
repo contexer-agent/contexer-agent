@@ -21,10 +21,10 @@ def mended(goal: str, drafts: Sequence[Drafted], seen: str | None) -> list[list[
 
 
 def as_drafted(contract: Contract, seen: str | None) -> Contract:
-    """``contract`` with its checks mended, and with the fields of the page's forms that none of them uses (``unused.py``, #409)."""
+    """``contract`` with its checks mended, and with the fields of the page's forms that none of them changes (``unused.py``, #409)."""
     made = _with_mended_checks(contract, seen)
     checks = [c.check for c in made.criteria if c.check is not None]
-    return made.model_copy(update={"unused_fields": find_unused(checks, seen)})
+    return made.model_copy(update={"unused_fields": find_unused(checks, seen, contract.goal)})
 
 
 def _with_mended_checks(contract: Contract, seen: str | None) -> Contract:

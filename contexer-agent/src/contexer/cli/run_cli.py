@@ -533,7 +533,7 @@ def _finish(
                 "narrowed": [reading.model_dump() for reading in outcome.narrowed],
                 "approved_readings": [reading.model_dump() for reading in outcome.approved_readings],
                 "assumed": outcome.assumed,
-                # Fields of a form on the page that no check uses, one sentence for a form; empty for none (#409).
+                # Fields of a form on the page that no check changes, one sentence for a form; empty for none (#409).
                 "unused_fields": outcome.unused_fields,
                 # What a person has to read before merging, one short line each; empty for nothing (#355).
                 "read_first": outcome.read_first,

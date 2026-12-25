@@ -37,7 +37,7 @@ _PARTS: dict[type[BaseModel], str] = {
     Unchecked: "an unchecked sentence",
     Unobservable: "an unobservable part",
     Narrowed: "a reading of the goal",
-    UnusedField: "a field no check uses",
+    UnusedField: "a field no check changes",
 }
 
 

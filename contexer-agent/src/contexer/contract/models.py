@@ -94,7 +94,7 @@ class Contract(BaseModel):
         what they leave out, and taking a sentence off the list afterwards is a change. A contract with
         none hashes as it did before the list existed, so every earlier approval still verifies. The same
         holds for the parts that are not checked because nothing in the app shows them, for the
-        smaller readings of the goal, and for the fields of the page no check uses.
+        smaller readings of the goal, and for the fields of the page no check changes.
         """
         payload: dict[str, Any] = {
             "goal": self.goal,
@@ -160,7 +160,7 @@ class Contract(BaseModel):
         return data
 
     def unused_lines(self) -> list[str]:
-        """A sentence for each form of the page that has a field no check uses now."""
+        """A sentence for each form of the page that has a field no check changes now."""
         return unused_lines(still_unused(self.unused_fields, [c.check for c in self.criteria if c.check is not None]))
 
     def still_unchecked(self) -> list[Unchecked]:

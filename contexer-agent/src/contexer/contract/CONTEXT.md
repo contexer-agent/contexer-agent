@@ -20,9 +20,9 @@ The acceptance contract: a goal, its criteria and their checks, approved at a co
 | `owndata.py` | A check that finds its own test data, or an order against the goal |
 | `untouched.py` | A value of an untouched row the page does not say |
 | `stays.py` | Whether a check says so: other rows stay |
-| `openform.py` | A row expected beside its own open form: checks of its own |
+| `openform.py` | An open form: its row, its values |
 | `gone.py` | A control expected gone that always stays |
-| `unused.py` | A field of the page's form no check uses: a note |
+| `unused.py` | A form field no check changes: a note |
 | `drafted.py` | `mended`: what code does with every draft |
 | `sendback.py` | `notes`, `settle`: what goes back once, what is kept |
 | `runrecord.py` | A run's record in `~/.contexer/runs/`, for a resume |
@@ -57,6 +57,6 @@ The acceptance contract: a goal, its criteria and their checks, approved at a co
 `tests/test_contract_store.py`, `tests/test_contract_files.py`, `tests/test_never_passed.py`, `tests/test_hollow_checks.py`,
 `tests/test_intent_goal_coverage.py`, `tests/test_check_lint.py`, `tests/test_coverage_gaps.py`,
 `tests/test_contradictory_checks.py`, `tests/test_own_data_in_checks.py`, `tests/test_goal_reading.py`,
-`tests/test_untouched_row.py`, `tests/test_checks_beside_a_form.py`, `tests/test_unused_form_field.py`,
+`tests/test_untouched_row.py`, `tests/test_checks_beside_a_form.py`, `tests/test_unused_form_field.py`, `tests/test_values_of_an_open_form.py`,
 `tests/test_gone_from_a_draft.py`, `tests/test_said_to_stay.py`.
 Reference: `docs/architecture.md` (Contract).

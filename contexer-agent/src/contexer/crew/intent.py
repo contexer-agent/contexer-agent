@@ -196,7 +196,7 @@ class IntentResult:
     unchecked: list[Unchecked] = field(default_factory=list)
     # Parts of the goal that are not checked: a check drafted for each observed nothing of it, or the agent said none can.
     unobservable: list[Unobservable] = field(default_factory=list)
-    # Fields of a form on the pages it was shown that no check uses, after the agent was told of them once (#409).
+    # Fields of a form on the pages it was shown that no check changes, after the agent was told of them once (#409).
     unused_fields: list[UnusedField] = field(default_factory=list)
     status: AgentStatus = "ok"
     steps: int = 0
@@ -414,7 +414,7 @@ async def run_intent(
             hollow_now = _hollow(settled)
             result.checks = [c for c in settled if c.id in was or c.id not in hollow_now]  # a new check that observes nothing is no check
             result.checks = _mended(result.spec.goal, result.checks, ui_snapshot)  # the new ones too
-    result.unused_fields = find_unused([c.check for c in result.checks], ui_snapshot or None)
+    result.unused_fields = find_unused([c.check for c in result.checks], ui_snapshot or None, result.spec.goal)
     result.unchecked = [
         Unchecked(sentence=sentence, reason=reasons.get(sentence, "")) for sentence in _unexpected(result.spec, result.checks)
     ]

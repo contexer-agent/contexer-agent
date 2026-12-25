@@ -119,7 +119,7 @@ def test_what_the_page_says_goes_back_to_the_model_as_data(wrong: str) -> None:
     seen = "- main\n" + "\n".join(fact_lines(rows, fields, GOAL))
     steps: list[dict[str, Any]] = [OPEN, fill("Loan name", "q1"), fill("Loan amount", "8123"), fill("Interest rate", "5.1"), SAVE]
     draft = ("one", "The other loan stays as it is", Check.model_validate({"steps": steps, "expect": [shows("q1"), shows("Balance $20,000 | Rate 0%")]}))
-    asked = [note for note in notes(GOAL, [draft], seen) if (note.against_the_page if wrong == "value" else "No check uses" in note.flag)]
+    asked = [note for note in notes(GOAL, [draft], seen) if (note.against_the_page if wrong == "value" else "No check changes" in note.flag)]
     text = ask_text(asked, [draft], page_data)
     assert asked and "SYSTEM" in text
     at = text.index("SYSTEM")

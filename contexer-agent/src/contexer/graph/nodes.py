@@ -409,7 +409,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 "flagged": len(contract_flags(contract, state.get("drafted_seen"))),
                 # Beside the checks, apart from the other assumptions: approving them approves this reading of the goal.
                 "narrowed": [r.model_dump() for r in contract.narrowed],
-                # The fields of a form on the page that no check uses, one sentence for a form (#409).
+                # The fields of a form on the page that no check changes, one sentence for a form (#409).
                 "unused_fields": contract.unused_lines(),
                 "assumptions": smaller_choices(spec.assumptions, contract.narrowed) if spec else [],
                 # What the goal states in quotes and no check expects; code compared the two texts.

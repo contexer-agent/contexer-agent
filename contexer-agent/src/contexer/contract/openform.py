@@ -23,11 +23,18 @@ Only when it is clear, from the rows a program read of the page (``verification/
 - a form is open when the steps end: the check expects a field the page did not have before, the message of a refusal the
   goal quotes, or a button the goal quotes in a sentence about a form. A button alone says nothing: "Done" may stand in the row;
 - the goal does not say where the form opens or that the row stays in sight.
+
+The same check may expect what the form's own fields hold, as if that were text. Seen live: "Edit" was to open the values of a
+loan in a form, and the draft expected the texts "8000", "4.5" and "150". A field holds no text, so no right app passes; the
+coding agent wrote a line into the app for it. The list writes "$8,000", "4.5%" and "$150": a bare number is what one types.
+Such values are no texts of the row and are not moved (``values_of_the_open_form``). The model is asked once to read the fields
+(``sendback.py``), and what it leaves is flagged. Said only of a form that has just been opened and that nothing was typed in.
 """
 
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Sequence
 
 from contexer.contract.untouched import names_row
@@ -41,7 +48,17 @@ BESIDE_THE_FORM = (
     "a form is open when these steps end, and the goal does not say that the list is seen beside it: an app that shows the form in its "
     "place would fail"
 )
+HELD_IN_FIELDS = (
+    "a field of the open form holds that, and what a field holds is no text on the page: no app that shows it in a form can pass. "
+    "Expect the `value` of the field"
+)
 _GIVES = {"fill", "select", "check", "uncheck", "upload"}
+# A control that opens a form in which a row is changed.
+_EDITS = re.compile(r"\b(?:edit|change|update|modify|correct)\b", re.IGNORECASE)
+# A number as a page writes it, with the sign beside it, and one as it is typed.
+_MONEY = "$€£¥₹"
+_SHOWN = re.compile(rf"(?P<before>[{_MONEY}]\s?)?(?P<number>\d[\d,]*(?:\.\d+)?)(?P<after>\s?[%{_MONEY}])?")
+_TYPED = re.compile(r"\d+(?:\.\d+)?")
 _FIELD_ROLES = {"textbox", "combobox", "spinbutton", "searchbox", "listbox", "slider", "switch", "checkbox", "radio"}
 # All that a control which closes a form is called: "Cancel subscription" ends something else.
 # Not "Dismiss": that takes a message away.
@@ -58,6 +75,7 @@ _SENTENCE = re.compile(r"(?<=[.!?])[\"'”’]*\s+(?=[A-Z\"“])|\n+")
 _QUOTED = re.compile(r"[\"“]([^\"“”]{2,40})[\"”]")
 _ON_PAGE = re.compile(r'^\s*- \w+ "((?:[^"\\]|\\.)*)"', re.MULTILINE)
 _MAX_SAID = 2
+_MAX_VALUES = 4
 _NOT_LOOKED_AT = "While the form is open the list is not looked at."
 
 
@@ -99,21 +117,96 @@ def beside_the_form(goal: str, check: Check, seen: str | None) -> list[Expectati
     if not any(_of_an_open_form(check, expectation, rows, before, goal) for expectation in check.expect):
         return []
     typed = [step.value for step in check.steps if step.value and step.action != "goto"]
+    of_the_form = values_of_the_open_form(goal, check, seen)
     found: list[Expectation] = []
     for expectation in check.expect:
         text = expectation.target.text if expectation.kind == "visible" and expectation.target is not None else None
-        if not text or any(whole_words(text).search(value) for value in typed):
+        if not text or expectation in of_the_form or any(whole_words(text).search(value) for value in typed):
             continue
         if any(whole_words(text).search(said) for row in rows if row.heading in lists for said in row.texts):
             found.append(expectation)
     return found if any(expectation.target is not None for expectation in check.expect if expectation not in found) else []
 
 
+def values_of_the_open_form(goal: str, check: Check, seen: str | None) -> list[Expectation]:
+    """The texts ``check`` expects that are values in the fields of the form it has just opened. Empty when that is not clear.
+
+    Clear is it by a number the row writes otherwise. Beside one, the name of the row and any bare part of what it says are
+    values too: whoever wrote "8000" was not reading the list.
+    """
+    rows = rows_in(seen or "")
+    acts = [step for step in check.steps if step.action != "wait"]
+    own = [row for row in rows if acts and acts[-1].action == "click" and _names(check, acts[-1], row)]
+    if not own:
+        return []
+    before = _on_page(seen)
+    if not opens_to_edit(check, acts[-1], own) and not any(_of_an_open_form(check, e, rows, before, goal) for e in check.expect):
+        return []
+    texts = [(e, " ".join(e.target.text.split())) for e in check.expect if e.kind == "visible" and e.target is not None and e.target.text]
+    if not any(_is_typed_otherwise(text, own) for _e, text in texts):
+        return []
+    return [expectation for expectation, text in texts if _is_typed_otherwise(text, own) or _is_a_value(text, own)]
+
+
+def opens_to_edit(check: Check, step: Step, rows: Sequence[PageRow]) -> list[PageRow]:
+    """The rows of ``rows`` that ``step`` of ``check`` opens to be changed: it presses a control of theirs that says so."""
+    target = step.target
+    if step.action != "click" or target is None:
+        return []
+    said = " ".join(one for one in (target.name, target.text, target.label, target.test_id) if one)
+    # Without the name of the row, which may have such a word itself.
+    return [row for row in rows if _names(check, step, row) and _EDITS.search(whole_words(row.name).sub(" ", said))]
+
+
+def _names(check: Check, step: Step, row: PageRow) -> bool:
+    return names_row(check.model_copy(update={"steps": [step]}), row)
+
+
+def _is_typed_otherwise(text: str, rows: Sequence[PageRow]) -> bool:
+    """Whether ``text`` is a number of ``rows`` as it is typed, where the page writes it with a sign or with commas."""
+    if not _TYPED.fullmatch(text):
+        return False
+    shown = [number for row in rows for said in row.texts for number in _SHOWN.finditer(said) if number["number"].replace(",", "") == text]
+    return any(number["before"] or number["after"] or number["number"] != text for number in shown)
+
+
+def _is_a_value(text: str, rows: Sequence[PageRow]) -> bool:
+    """Whether ``text`` is the name of one of ``rows``, or a part of what it says that has no sign of the page's own."""
+    if any(_folded(text) == _folded(row.name) for row in rows):
+        return True
+    if "%" in text or any(sign in text for sign in _MONEY):
+        return False
+    return any(_folded(text) != _folded(said) and whole_words(text).search(said) for row in rows for said in row.texts)
+
+
+def read_from_fields(values: Sequence[Expectation], check: Check) -> bool:
+    """Whether ``check`` reads each of ``values`` from a field of its own, or still expects it as the text it was."""
+    if not values:
+        return True
+    left = Counter(_as_typed(e.target.text or "") for e in values if e not in check.expect and e.target is not None)
+    reads = [(e.target.model_dump_json(), _as_typed(e.equals)) for e in check.expect if e.kind == "value" and e.target is not None and e.equals]
+    if len({field for field, _value in reads}) != len(reads):
+        return False  # one field cannot hold two values
+    return not left - Counter(value for _field, value in reads)
+
+
+def _as_typed(text: str) -> str:
+    return re.sub(r"(?<=\d),(?=\d{3})", "", _folded(text))
+
+
 def form_flags(goal: str, check: Check, seen: str | None) -> list[str]:
-    """One flag for the texts ``check`` expects beside its open form."""
+    """One flag for the texts ``check`` expects beside its open form, and one for those a field of that form holds."""
     said = [f'"{expectation.describe()}"' for expectation in beside_the_form(goal, check, seen)]
     more = f" and {len(said) - _MAX_SAID} more" if len(said) > _MAX_SAID else ""
-    return [f"{', '.join(said[:_MAX_SAID])}{more}: {BESIDE_THE_FORM}"] if said else []
+    return ([f"{', '.join(said[:_MAX_SAID])}{more}: {BESIDE_THE_FORM}"] if said else []) + field_flags(goal, check, seen)
+
+
+def field_flags(goal: str, check: Check, seen: str | None) -> list[str]:
+    """One flag for the numbers ``check`` expects as text that a field of the open form holds."""
+    held = [e.target.text or "" for e in values_of_the_open_form(goal, check, seen) if e.target is not None]
+    said = [f'text "{text}"' for text in held if _TYPED.fullmatch(" ".join(text.split()))]
+    more = f" and {len(said) - _MAX_VALUES} more" if len(said) > _MAX_VALUES else ""
+    return [f"{', '.join(said[:_MAX_VALUES])}{more}: {HELD_IN_FIELDS}"] if said else []
 
 
 def _on_page(seen: str | None) -> set[str]:
@@ -141,7 +234,7 @@ def _what_shuts(goal: str, check: Check, drafts: Sequence[_Drafted], seen: str |
 def _pressed_in_a_row(check: Check, rows: Sequence[PageRow]) -> Locator | None:
     """The first control ``check`` presses that names a row of the page: what opens the form of that row."""
     for step in check.steps:
-        if step.action == "click" and any(names_row(check.model_copy(update={"steps": [step]}), row) for row in rows):
+        if step.action == "click" and any(_names(check, step, row) for row in rows):
             return step.target
     return None
 
@@ -159,8 +252,7 @@ def _opens_the_list_again(check: Check, rows: Sequence[PageRow]) -> list[Step]:
         if step.action == "goto":
             opened = step
         elif step.action != "wait":
-            first = check.model_copy(update={"steps": [step]})
-            if opened is None or not any(names_row(first, row) for row in rows):
+            if opened is None or not any(_names(check, step, row) for row in rows):
                 return []
             whole, fragment, _rest = (opened.value or "").partition("#")
             return [opened.model_copy(update={"value": whole}) if whole else opened, opened] if fragment else [opened]

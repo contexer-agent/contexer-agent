@@ -834,7 +834,7 @@ def print_readings(console: Console, readings: Sequence[Narrowed]) -> None:
 
 
 def print_unused(console: Console, lines: Sequence[str]) -> None:
-    """Under the checks: a field of a form on the page that no check uses. A note, and calm: the goal may not mean it (#409)."""
+    """Under the checks: a field of a form on the page that no check changes. A note, and calm: the goal may not mean it (#409)."""
     if lines:
         console.print()
         console.print("  [dim]On the page, and in no check:[/]")

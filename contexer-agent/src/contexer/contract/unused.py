@@ -1,4 +1,4 @@
-"""A field that a form on the goal's page has, and that no check uses (#409).
+"""A field that a form on the goal's page has, and that no check changes (#409).
 
 Seen live: a goal asked to edit a saved loan. The page's form for a loan has a name, an amount, a rate, a payment and a
 date, and the drafted checks used all but the date. No check, no question and no note was about it. What was built cannot
@@ -9,22 +9,31 @@ model is told of such a field once and may add a check (``sendback.py``). What i
 said beside the checks, in the result and in the pull request. It is a note: it fails nothing, adds no check, and does not
 say that something is missing, because the goal may not mean that field.
 
-A check uses a field when it types or chooses something in it, or reads what it holds. That its label is there is no use. A
-name in a check means the field with the closest name: "Email address" is not "Address" where the form has both.
+A check changes a field when it types or chooses something in it. That its label is there is no change, and neither is what it
+holds: an app may show a field and not save it. A name in a check means the field with the closest name: "Email address" is
+not "Address" where the form has both.
 
-It is said only of a form the checks are about: they use at least two of its fields, and more than half. A sign-in, a search
-and a single field are no such form. A field without a name counts when its type says what it is ("a date field"). Nothing is
-said when a check types into a field by a CSS selector, or by a test id no form has: nobody knows which field that is.
+It is said only of a form the checks are about: they change one of its fields, and use (change or read) at least two and more
+than half. A sign-in, a search and a single field are no such form.
+
+Or they press "Edit" of a row and then type into one field, called as in the page's form for such a row. Seen live: every check
+typed the amount of a loan and none anything else, so nothing was said, and the form that was built had the amount only. When
+the goal says which field is changed ("change the rate of a loan"), only those it names there are meant.
+
+A field without a name counts when its type says what it is ("a date field"). Nothing is said when a check types into a field
+by a CSS selector, or by a test id no form has: nobody knows which field that is.
 """
 
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 
 from pydantic import BaseModel, Field
 
-from contexer.pagefacts import fields_in, rows_in
+from contexer.contract.openform import opens_to_edit
+from contexer.pagefacts import PageRow, fields_in, rows_in
 from contexer.verification.checks import Check, Expectation, Locator, Step
 
 _FEWEST_USED = 2
@@ -36,6 +45,12 @@ _NUMBER = re.compile(r"\d+")
 _NAMELESS = re.compile(r"^\((?P<what>an? (?P<kind>\w+) field without a name)\)$")
 _ISO_DATE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
 _SMALL = frozenset("a an the of in to for and or your optional required".split())
+# What a goal says is changed: up to five words after such a verb. No verb is a button called "Edit", which is quoted, nor
+# "the correct amount" and "a fixed rate".
+_CHANGES = re.compile(
+    r"(?<!\bthe )(?<!\ba )(?<!\ban )\b(?:chang|edit|updat|correct|fix|adjust|modif|set)(?:e|es|s|y|ies|ing|ting)?\b(?P<what>(?:\s+[^\W_]+(?:['’]s)?){1,5})(?P<rest>[^.!?;\n]*)",
+    re.IGNORECASE,
+)
 _GIVES = ("fill", "select", "upload")  # the steps that put something into a field
 _READS = ("value", "checked", "unchecked")
 _FIELD_ROLES = frozenset({"textbox", "combobox", "spinbutton", "searchbox", "listbox", "slider"})
@@ -45,7 +60,7 @@ _Names = Mapping[str, Sequence[str]]
 
 
 class UnusedField(BaseModel):
-    """One field no check uses: the heading its form is under, and its name. All of it is text from the page."""
+    """One field no check changes: the heading its form is under, and its name. All of it is text from the page."""
 
     form: str
     field: str
@@ -58,30 +73,68 @@ class UnusedField(BaseModel):
         return {self.field: self.also, **{name: () for name in self.beside}}
 
 
-def find_unused(checks: Sequence[Check], seen: str | None) -> list[UnusedField]:
-    """The fields of the forms on the pages the draft read (``seen``) that none of ``checks`` uses."""
+def find_unused(checks: Sequence[Check], seen: str | None, goal: str = "") -> list[UnusedField]:
+    """The fields of the forms on the pages the draft read (``seen``) that none of ``checks`` changes."""
     forms = [(group.heading, {name: group.also.get(name, []) for name in group.names if _says_what(name)}) for group in fields_in(seen or "")]
     known = {one for _heading, names in forms for also in names.values() for one in also}
     if any(_not_told(step, known) for check in checks for step in check.steps):
         return []
     found: list[UnusedField] = []
     for heading, names in forms:
-        used = _used(names, checks)
+        changed, used = _changed(names, checks), _used(names, checks)
+        meant = set(names)
         if len(used) < _FEWEST_USED or len(used) * 2 <= len(names):
+            if not goal or not _edits_a_row(heading, names, checks, rows_in(seen or "")):
+                continue
+            meant = _named_to_change(goal, heading, names) or meant
+        if not changed:
             continue
         for name in names:
             beside = [_cut(other) for other in names if other != name and _shares(_words(other), _words(name))]
             field = UnusedField(form=_cut(heading), field=_cut(name), also=[_cut(one) for one in names[name]], beside=beside)
-            if name not in used and field not in found:
+            if name in meant and name not in changed and field not in found:
                 found.append(field)
     return found
 
 
+def _edits_a_row(heading: str, names: _Names, checks: Sequence[Check], rows: Sequence[PageRow]) -> bool:
+    """Whether one of ``checks`` opens a row to change it and types into a field called as one of ``names``.
+
+    The form has to be about what the list is about: "Name" may be a field of a loan and of the person who has it.
+    """
+    of_the_form = _stems(" ".join([heading, *names]))
+    called = [_words(one) for name, also in names.items() for one in (name, *also)]
+    for check in checks:
+        for at, step in enumerate(check.steps):
+            if any(_stems(row.heading) & of_the_form for row in opens_to_edit(check, step, rows)):
+                typed = [_words(said) for later in check.steps[at + 1 :] if later.action in _GIVES for said in _said(later.target)]
+                if any(_shares(words, one) for words in typed for one in called):
+                    return True
+    return False
+
+
+def _named_to_change(goal: str, heading: str, names: _Names) -> set[str]:
+    """The fields that ``goal`` says are changed. Empty when it speaks of the whole: "correct a loan" names no field of it."""
+    counted = Counter(word for name in names for word in _stems(name))
+    # What tells one field from the others: "loan" is in the heading, or in two names.
+    telling = {name: {word for word in _stems(name) if counted[word] == 1} - _stems(heading) for name in names}
+    found: set[str] = set()
+    for change in _CHANGES.finditer(goal):
+        if any(words & _stems(change["what"]) for words in telling.values()):
+            said = _stems(change["what"] + change["rest"])
+            found |= {name for name, words in telling.items() if words & said}
+    return found
+
+
+def _stems(text: str) -> set[str]:
+    return {word.rstrip("s") for word in _words(re.sub(r"['’]s\b", "", text))}
+
+
 def still_unused(fields: Sequence[UnusedField], checks: Sequence[Check]) -> list[UnusedField]:
-    """Those of ``fields`` that none of ``checks`` uses: a check added by hand takes its field off."""
+    """Those of ``fields`` that none of ``checks`` changes: a check added by hand takes its field off."""
     if any(_by_selector(step) for check in checks for step in check.steps):
         return []
-    return [field for field in fields if field.field not in _used(field._names(), checks)]
+    return [field for field in fields if field.field not in _changed(field._names(), checks)]
 
 
 def tries(check: Check, field: UnusedField, seen: str | None = None) -> bool:
@@ -121,7 +174,7 @@ def unused_lines(fields: Sequence[UnusedField]) -> list[str]:
         named = [*names[:_MAX_NAMED], *([f"{len(names) - _MAX_NAMED} more"] if len(names) > _MAX_NAMED else [])]
         said = named[0] if len(named) == 1 else f"{', '.join(named[:-1])} and {named[-1]}"
         which = f'The form "{form}"' if form else "A form"
-        lines.append(f"{which} on the page also has {said}. No check uses {'it' if len(names) == 1 else 'them'}.")
+        lines.append(f"{which} on the page also has {said}. No check changes {'it' if len(names) == 1 else 'them'}.")
     return lines
 
 
@@ -156,14 +209,17 @@ def _not_told(step: Step, known: set[str]) -> bool:
 
 def _used(names: _Names, checks: Sequence[Check]) -> set[str]:
     """Which of ``names`` the ``checks`` type into, choose in or read."""
-    found: set[str] = set()
+    found = _changed(names, checks)
     for check in checks:
-        for step in check.steps:
-            found |= _meant_by(step, names)
         for expectation in check.expect:
             if expectation.kind in _READS:
                 found |= _meant(expectation.target, names)
     return found
+
+
+def _changed(names: _Names, checks: Sequence[Check]) -> set[str]:
+    """Which of ``names`` the ``checks`` type into or choose in."""
+    return {name for check in checks for step in check.steps for name in _meant_by(step, names)}
 
 
 def _meant_by(step: Step, names: _Names) -> set[str]:
