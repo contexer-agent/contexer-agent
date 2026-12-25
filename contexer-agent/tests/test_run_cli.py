@@ -229,7 +229,7 @@ def _stopped_run(project: Path) -> str:
         agent.started = asyncio.Event()
         controller = GraphController(project, agent, RunSettings(), runner=fast_runner())
         task = asyncio.create_task(controller.run(contract(project)))
-        await wait_in_run(agent.started, task)
+        await wait_in_run(agent.started, task, project)
         task.cancel()
         try:
             await task
