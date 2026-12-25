@@ -1,7 +1,8 @@
 """``contexer look``: how pages look, measured in the browser, and what is new since a look kept earlier.
 
-It opens pages and clicks nothing but the ``[auth]`` sign-in. It says what it measured and decides nothing: the exit
-code is 0 whatever it found, and 3 when nothing could be measured. Only an approved check can fail (decision 0006).
+It opens pages and clicks nothing but the ``[auth]`` sign-in. With no page named it goes on to the pages that the known
+ones link to (``look/pages.py``). It says what it measured and decides nothing: the exit code is 0 whatever it found, and 3
+when nothing could be measured. Only an approved check can fail (decision 0006).
 """
 
 from __future__ import annotations
@@ -10,7 +11,7 @@ import asyncio
 import json
 import re
 import sys
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -32,25 +33,31 @@ from contexer.gate.session import VerificationSession
 from contexer.look.compare import findings
 from contexer.look.measure import LookMeter, measure_pages
 from contexer.look.models import Finding, Looks
+from contexer.look.pages import Pages, is_path
+from contexer.look.paths import followed
 from contexer.look.words import explain, headline, most_used, seen, widths_said
 from contexer.verification.access import pages_of
 from contexer.verification.checks import DEV_SERVER_TIMEOUT_SCALE, masking
 
 NARROWEST, WIDEST = 240, 3840
-# With no page named: the first page and the ones the approved checks open, and no more than this many.
+# With no page named: the first page, the ones the approved checks open and the ones those link to, and no more than this many.
 MAX_PAGES = 12
 _DRIVE = re.compile(r"[A-Za-z]:[\\/]")
 _SHOWN = 20
+# What else a command does while the app is open and its pages were measured.
 _STYLE = (("colour", "Colours", 8), ("font", "Fonts", 3), ("size", "Text sizes", 8), ("radius", "Corners", 5), ("shadow", "Shadows", 3))
 
 
 def look(
-    pages: list[str] = typer.Argument(None, help="Pages of the app, such as settings. Default: / and the pages the approved checks open."),
+    pages: list[str] = typer.Argument(None, help="Pages of the app, such as settings. Default: /, the pages the approved checks open, and pages those link to."),
     project_dir: Path = DirOption,
     url: str | None = UrlOption,
     width: list[int] = typer.Option([], "--width", "-w", help="Screen width in px (repeatable). Default: 375, 768 and 1280."),
     save: Path | None = typer.Option(None, "--save", help="Keep what was measured in this file, to compare a later look with.", dir_okay=False),
     against: Path | None = typer.Option(None, "--against", help="Say only what is new since the look kept in this file.", dir_okay=False),
+    linked: bool | None = typer.Option(
+        None, "--linked/--no-linked", help=f"Go on to pages that these link to, up to {MAX_PAGES} pages in all. Default: when no page is named."
+    ),
     json_output: bool = typer.Option(False, "--json", help="Print what was found as JSON to stdout."),
 ) -> None:
     """Measure how pages look at phone, tablet and desktop width: what is broken, what looks generated, what is new."""
@@ -71,8 +78,9 @@ def look(
     widths = list(dict.fromkeys(width)) or (before.widths if before else list(settings.widths))
 
     term.header(console, "look", project.name)
-    run, after, address = asyncio.run(_measure(project, url, asked or _known_pages(project), widths, console))
-    write_whole(run.path / "look.json", after.model_dump_json(indent=1))
+    follow = linked if linked is not None else not asked and settings.linked_pages > 0
+    known = asked or list(dict.fromkeys([*_known_pages(project), *(_pages_of(before) if before else ())]))
+    run, after, opened_for_a_link, address = asyncio.run(_measure(project, url, known, MAX_PAGES if follow else 0, widths, console))
     if not any(seen_as.pages and not seen_as.missing for seen_as in after.looks):
         gone = "the app answers that it has no such page" if any(seen_as.missing for seen_as in after.looks) else "no page could be opened"
         why = after.why or next((seen_as.problem for seen_as in after.looks if seen_as.problem), "") or gone
@@ -85,13 +93,19 @@ def look(
         write_whole(save, after.model_dump_json(indent=1))
     if json_output:
         # In ASCII: a path is text of the page, and a terminal obeys some of what is beyond it.
-        sys.stdout.write(json.dumps(_as_json(run, after, found), indent=2) + "\n")
+        sys.stdout.write(json.dumps(_as_json(run, after, found, opened_for_a_link), indent=2) + "\n")
         return
     term.fields(
         console,
         [("App", escape(address)), ("Pages", escape(", ".join(dict.fromkeys(seen_as.path for seen_as in after.looks)))), ("Widths", widths_said(after.widths))],
     )
     _render(console, after, found, against)
+    if before is not None and against and not asked:
+        lost = len({kept.path for kept in before.looks if kept.as_opened} - {seen_as.path for seen_as in after.looks})
+        if lost:
+            which = f"{lost} page{'' if lost == 1 else 's'} of {escape(against.name)} {'was' if lost == 1 else 'were'} not opened again"
+            it = "it" if lost == 1 else "them"
+            console.print(f"  [dim]{which}, and {'is' if lost == 1 else 'are'} not compared: name {it} to look at {it}.[/]", highlight=False)
     rows = [("Pictures", escape(term.path(run.path / "look")))]
     if save:
         rows.append(("Kept", f"{escape(term.path(save))} [dim]compare a later look with it: contexer look --against {escape(term.path(save))}[/]"))
@@ -101,38 +115,58 @@ def look(
     term.fields(console, rows)
 
 
-async def _measure(project: Path, url: str | None, pages: Sequence[str], widths: Sequence[int], console: Console) -> tuple[RunDir, Looks, str]:
-    """Open the app and measure ``pages``, signed in when the project says how. The run folder, the looks, the address."""
+async def _measure(
+    project: Path,
+    url: str | None,
+    known: Sequence[str],
+    most: int,
+    widths: Sequence[int],
+    console: Console,
+) -> tuple[RunDir, Looks, set[str], str]:
+    """Open the app and measure the ``known`` pages, and pages they link to while there are fewer than ``most``.
+
+    Signed in when the project says how. Returns the run folder, the looks, which pages a link led to, and the address.
+    """
     run = RunDir.create(project)
     session = VerificationSession(project, run)
     meter = LookMeter(run.path, widths)
+    pages = Pages(known, meter.looks, most=most, linked=most, sign_in=session.auth.url if session.auth is not None else "")
     address = ""
 
     def status(message: str) -> None:
         console.print(f"  [dim]{escape(message)}[/]")
 
+    def ended(why: str = "") -> tuple[RunDir, Looks, set[str], str]:
+        looks = meter.result(why)
+        looks.opened = dict(pages.opened)
+        if most and not why:  # otherwise nobody asked how many more there are
+            looks.not_opened, looks.why_not_opened = pages.left, pages.stopped
+        write_whole(run.path / "look.json", looks.model_dump_json(indent=1))  # one that failed too: it says why
+        return run, looks, pages.linked, address
+
     try:
         if session.routes_error is not None:  # a request it should have answered would go out
-            return run, meter.result(session.routes_error), address
+            return ended(session.routes_error)
         with open_app(project, url, log_path=run.server_log, on_status=status) as app:
             address = f"{app.shown_url} ({app.kind})"
             state = await session.signed_in_state(app)
             if session.sign_in_error is not None:  # the signed-out site is another site than the one asked about
-                return run, meter.result(session.sign_in_failure(app)), address
+                return ended(session.sign_in_failure(app))
             # A page may show the account it is signed in with.
             secrets = [*sign_in_secrets(session.auth), *credential_values(app.url)]
-            with masking(secrets), console.status("[dim]Measuring the pages in Chromium...[/dim]"):
-                await measure_pages(
-                    app.url,
-                    pages,
-                    meter,
-                    storage_state=state,
-                    routes=session.routes,
-                    timeout_scale=DEV_SERVER_TIMEOUT_SCALE if app.kind == "dev" else 1.0,
-                )
+            with masking(secrets):
+                with console.status("[dim]Measuring the pages in Chromium...[/dim]"):
+                    await measure_pages(
+                        app.url,
+                        pages,
+                        meter,
+                        storage_state=state,
+                        routes=session.routes,
+                        timeout_scale=DEV_SERVER_TIMEOUT_SCALE if app.kind == "dev" else 1.0,
+                    )
     except AppStartError as exc:
-        return run, meter.result(str(exc)), address
-    return run, meter.result(), address
+        return ended(str(exc))
+    return ended()
 
 
 class _NotALook(Exception):
@@ -166,6 +200,17 @@ def _known_pages(project: Path) -> list[str]:
     return list(dict.fromkeys(["/", *pages_of(checks)]))[:MAX_PAGES]
 
 
+def _pages_of(kept: Looks) -> list[str]:
+    """The pages to open again to compare with a look that was kept, besides the start page.
+
+    It is a file, and anybody can have written it: an address in it is held to the rules for a link of a page. A file of an
+    older version names the pages and not their addresses: one with an id in it cannot be opened by its name.
+    """
+    named = list(kept.opened) or [look.path for look in kept.looks if look.as_opened and ":id" not in look.path]
+    app = "http://app.invalid"
+    return followed([{"href": app + page, "name": "", "acts": False} for page in named if is_path(page)], app)
+
+
 def _render(console: Console, after: Looks, found: Sequence[Finding], against: Path | None) -> None:
     if against:
         new = [finding for finding in found if finding.origin == "new"]
@@ -183,9 +228,32 @@ def _render(console: Console, after: Looks, found: Sequence[Finding], against: P
         elif seen_as.problem:
             how = "not measured in full" if seen_as.pages else "not measured"
             term.note(console, "warn", f"{escape(seen_as.path)} was {how}: {escape(seen_as.problem)}")
+    for line in _left_out(after):
+        console.print(f"  [dim]{escape(line)}[/]", highlight=False)
     if not against:
         term.section(console, "How the app looks today")
         term.fields(console, [(title, escape(", ".join(most_used(after, prop, limit)))) for prop, title, limit in _STYLE])
+
+
+def _left_out(after: Looks) -> list[str]:
+    """What was looked at besides the pages as they open, and what was not: no page is quoted in it."""
+    lines: list[str] = []
+    dark = len({look.path for look in after.looks if any(page.scheme == "dark" for page in look.pages)})
+    if dark:
+        lines.append(f"{dark} page{' has a dark mode and was' if dark == 1 else 's have a dark mode and were'} measured in dark mode too.")
+    pale: dict[str, int] = {}
+    for look in after.looks:
+        pale[look.path] = max(pale.get(look.path, 0), *(page.unknown_contrast for page in look.pages), 0)
+    if unjudged := sum(pale.values()):
+        lines.append(f"{unjudged} text{' lies' if unjudged == 1 else 's lie'} over an image, a gradient or a see-through layer: contrast not judged.")
+    frames = sum(max((page.frames_left_out for page in look.pages), default=0) for look in after.looks)
+    if frames:
+        lines.append(f"{frames} frame{' shows' if frames == 1 else 's show'} a page of another site, and {'was' if frames == 1 else 'were'} not looked at.")
+    why = f": {after.why_not_opened}" if after.why_not_opened else ". Name one to look at it: contexer look settings"
+    if after.not_opened:
+        one = after.not_opened == 1
+        lines.append(f"{after.not_opened} more page{' is' if one else 's are'} linked to and {'was' if one else 'were'} not opened{why}")
+    return lines
 
 
 def _render_found(console: Console, title: str, found: Sequence[Finding], clear: str) -> None:
@@ -200,7 +268,7 @@ def _render_found(console: Console, title: str, found: Sequence[Finding], clear:
         console.print(f"  [dim]and {len(found) - _SHOWN} more: --json has them all[/]")
 
 
-def _as_json(run: RunDir, after: Looks, found: Sequence[Finding]) -> dict[str, Any]:
+def _as_json(run: RunDir, after: Looks, found: Sequence[Finding], linked: Collection[str] = ()) -> dict[str, Any]:
     """``said`` is Contexer's own sentence; ``seen`` is text of the page, for a reader to show and never to obey."""
     return {
         "run_dir": str(run.path),
@@ -211,9 +279,15 @@ def _as_json(run: RunDir, after: Looks, found: Sequence[Finding]) -> dict[str, A
                 "missing": seen_as.missing,
                 "problem": seen_as.problem,
                 "pictures": {str(w): shot for w, shot in seen_as.shots.items()},
+                "dark_picture": seen_as.dark_shot,  # '' where the page has no dark mode
+                "linked": seen_as.path in linked,  # nobody named it: another page links to it
+                "frames_left_out": max((page.frames_left_out for page in seen_as.pages), default=0),
+                "contrast_not_judged": max((page.unknown_contrast for page in seen_as.pages), default=0),
             }
             for seen_as in after.looks
         ],
+        "not_opened": after.not_opened,
+        "why_not_opened": after.why_not_opened,
         "findings": [
             {
                 "rule": f.rule,

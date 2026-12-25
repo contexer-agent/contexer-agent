@@ -1,4 +1,5 @@
-"""What a change did to how the app looks: ``findings(before, after)``.
+"""What a change did to how the app looks: ``findings(before, after)``. And with nothing to compare, all that is broken or looks
+generated in one look (``absolute``).
 
 The facts say what a page has. What is worth a word is what it has now and did not have before, so every thing seen
 after the change gets an origin: "new", "before", or "unclear" when it was seen in a state nobody had measured, or
@@ -8,20 +9,23 @@ somebody's trust, so a doubt is never "new".
 An element is found again by its id, by its name with the numbers left out ("3 left" is "4 left"), or by its tag and
 classes. The last one is also how the app's own components are known: one more row with the app's own too pale text is
 the app, not the change.
+
+A page is also looked at in dark mode, under the pointer and with the keyboard. Each is compared with itself only, a doubt
+about it is "unclear" when nobody had looked at it before, and what is so by day and at rest as well is said once.
 """
 
 from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import NamedTuple
 
 from contexer.look.change import Change
 from contexer.look.classes import plain_class, says_which
-from contexer.look.colour import RGB, alike, to_hex
+from contexer.look.colour import RGB, alike, parse_hex, to_hex
 from contexer.look.goal import asks_for
 from contexer.look.models import (
     BROKEN,
@@ -37,13 +41,13 @@ from contexer.look.models import (
     Used,
     family_of,
 )
-from contexer.look.rules import MIN_STOP_ALPHA, signals, styles
-from contexer.look.values import ANOTHER_FONT, Alikes, font_name, readable, shadow_layers, written_font
-from contexer.look.words import decoration_said, problem_said, severity, value_said
+from contexer.look.paths import of_one_thing
+from contexer.look.rules import MIN_STOP_ALPHA, Signal, is_purple, signals, styles
+from contexer.look.strays import strays
+from contexer.look.values import ANOTHER_FONT, CONTENT_TAGS, Alikes, font_name, readable, shadow_layers, written_font
+from contexer.look.words import decoration_said, named, problem_said, severity, value_said, when_said
 
-# Elements a finding names, and values of one kind that are listed; the rest are counted.
-MAX_ELEMENTS = 3
-MAX_VALUES = 5
+MAX_VALUES = 5  # of one kind that are listed; the rest are counted
 # What was broken before is said again when it got this much worse, and for a length by more than anybody overlooks.
 MUCH_WORSE = 1.5
 MIN_WORSE_PX = 4.0
@@ -56,16 +60,22 @@ MOST_PER_RULE = 100
 
 _ORDER = {rule: place for place, rule in enumerate((*BROKEN, *SLOP, *DRIFT))}
 # Broken in the component itself, at every width. The others depend on the room it has.
-_OF_THE_COMPONENT = frozenset({"low-contrast", "small-target"})
+_OF_THE_COMPONENT = frozenset({"low-contrast", "small-target", "hidden-focus"})
 # An app that has the one has the other as its style. Not the other way: a purple gradient is news to a blue one.
-_SAME_STYLE = {"gradient": ("gradient", "purple-gradient")}
+_SAME_STYLE = {"gradient": ("gradient", "purple-gradient"), "purple-accent": ("purple-accent", "purple-gradient")}
 # Looks that are a matter of how many there are, and not of how large.
-_COUNTED = frozenset({"emoji-icons", "icon-tiles", "nested-cards"})
+_COUNTED = frozenset({"emoji-icons", "icon-tiles", "nested-cards", "purple-accent", "feature-cards", "eyebrow-pill", "hover-lift"})
+_UNDER_THE_POINTER = frozenset({"hover-lift"})
 _DRIFT_RULE = {"colour": "new-colour", "font": "new-font", "size": "new-size", "radius": "new-radius", "shadow": "new-shadow"}
-# Pictures, drawings and code: their colours and sizes are content.
-_CONTENT_TAGS = frozenset(
-    "img picture video canvas iframe svg path g circle rect line polyline polygon ellipse use text tspan pre code kbd samp".split()
-)
+# What a dark mode has of its own. Its fonts, sizes and corners are those of the light page.
+_OF_THE_DARK = ("colour", "shadow")
+# A thing that was to go and is one of these now was painted over, not removed.
+_IN_DISGUISE = {
+    "purple-gradient": ("gradient", "gradient-text", "purple-accent"),
+    "gradient": ("purple-gradient", "gradient-text"),
+    "gradient-text": ("purple-gradient", "gradient"),
+    "purple-accent": ("purple-gradient",),
+}
 
 
 def findings(
@@ -76,28 +86,50 @@ def findings(
     ``new_app``: the project had no page before, so all of it is new and no value is "new to the app". With nothing
     measured before in an app that has pages, all is "unclear". ``allow`` holds rules the project does not want to hear.
     """
-    judge = _Judge(_Before(None if new_app else before), Change(diff), new_app)
-    places = [_Place(n, look, page) for n, look in enumerate(after.looks) if not look.missing for page in look.pages]
-    broken = _merged(_broken(judge, places), lambda rule, count, worst: problem_said(rule, count, worst.text))
+    judge = _Judge(None if new_app else before, Change(diff), new_app)
+    places = _places(after)
     decorations = list(_decorations(judge, places))
-    slop = _merged(decorations, lambda rule, count, worst: decoration_said(rule, count, worst.text))
-    drift = _drift(judge, places, decorations, goal) if judge.before.app_measured else []
+    slop = _merged((s for s in decorations if not s.by_day_too), _slop_said)
     for finding in slop:
         finding.asked_for = asks_for(goal, finding.rule)
-    found = [finding for finding in (*broken, *slop, *drift) if finding.rule not in allow]
-    return sorted(found, key=lambda f: (_ORDER[f.rule], -f.count, f.origin != "new", f.path, f.said))
+    return _in_order([*_merged(_broken(judge, places), _broken_said), *slop, *_drift(judge, places, decorations, goal)], allow)
+
+
+def absolute(looks: Looks, allow: Sequence[str] = ()) -> list[Finding]:
+    """All that is broken, looks generated or strays from the app's own style in one look, each rule once for each page.
+
+    Nobody says that a change made any of it.
+    """
+    places = _places(looks)
+    generated = (s for s in _generated(places) if not s.by_day_too)
+    return _in_order([*_merged(_all_broken(places), _broken_said), *_merged(generated, _slop_said), *strays(looks)], allow)
+
+
+def _in_order(found: Iterable[Finding], allow: Sequence[str]) -> list[Finding]:
+    heard = [finding for finding in found if finding.rule not in allow]
+    return sorted(heard, key=lambda f: (_ORDER[f.rule], bool(f.when), -f.count, f.origin != "new", f.path, f.when, f.said))
 
 
 class _Place(NamedTuple):
-    """One page at one width in one state."""
+    """One page at one width, by day or by night, in one state."""
 
     number: int  # of its look
     look: Look
     page: PageFacts
 
     @property
-    def at(self) -> tuple[int, int]:
-        return self.number, self.page.width
+    def at(self) -> tuple[int, int, str]:
+        return self.number, self.page.width, self.page.scheme
+
+    @property
+    def dark(self) -> bool:
+        return self.page.scheme == "dark"
+
+
+def _places(looks: Looks) -> list[_Place]:
+    """Every page that was there, those by day first."""
+    places = [_Place(n, look, page) for n, look in enumerate(looks.looks) if not look.missing for page in look.pages]
+    return sorted(places, key=lambda place: place.dark)
 
 
 # the same element
@@ -118,7 +150,8 @@ class _Key(NamedTuple):
 
     @classmethod
     def of(cls, element: Element) -> _Key:
-        return _key(element.tag, element.role or element.tag, element.name, element.id, tuple(element.classes))
+        frame = "frame " if element.framed else ""  # what stands in a frame has a style sheet of its own
+        return _key(frame + element.tag, frame + (element.role or element.tag), element.name, element.id and frame + element.id, tuple(element.classes))
 
     def whole(self) -> list[_Mark]:
         return [("whole", self.tag, self.role, self.name, self.id, *self.classes)]
@@ -170,6 +203,62 @@ def _paired(now: Sequence[_Key], then: Sequence[_Key]) -> dict[int, int]:
     return partner
 
 
+# what is broken at one place
+
+
+class _Broken(NamedTuple):
+    """The problems of one rule at one place, as the page stands or in one state of its elements. The worst first."""
+
+    rule: str
+    state: str  # `Problem.when`
+    problems: Sequence[Problem]
+    keys: Sequence[_Key]
+    bad: Sequence[float]
+
+    def less(self, other: _Broken | None) -> _Broken:
+        """Those that ``other`` does not say already, or that are much worse than it says."""
+        if other is None:
+            return self
+        worst: dict[_Key, float] = {}
+        for key, bad in zip(other.keys, other.bad):
+            worst.setdefault(key, bad)
+        # The page scrolls, whichever element is named. And of a list that was cut nobody knows who else was on it.
+        anybody = other.bad[0] if self.rule == "sideways-scroll" or len(other.bad) >= MOST_PER_RULE else None
+        left = [
+            n for n, key in enumerate(self.keys) if (said := worst.get(key, anybody)) is None or _much_worse(self.rule, said, self.bad[n])
+        ]
+        return self._replace(problems=[self.problems[n] for n in left], keys=[self.keys[n] for n in left], bad=[self.bad[n] for n in left])
+
+
+def _by_rule(page: PageFacts) -> list[_Broken]:
+    found: dict[tuple[str, str], list[Problem]] = {}
+    for problem in page.problems:
+        found.setdefault((problem.rule, problem.when), []).append(problem)
+    broken = []
+    for (rule, state), problems in found.items():
+        problems.sort(key=lambda p: -severity(rule, p.found))
+        broken.append(_Broken(rule, state, problems, [_Key.of(p.element) for p in problems], [severity(rule, p.found) for p in problems]))
+    return broken
+
+
+def _problems(places: Sequence[_Place]) -> Iterator[tuple[_Place, _Broken]]:
+    """What is broken at each place. A text that is pale by day and by night, or with and without the pointer on it, is pale."""
+    by_day: dict[tuple[int, int, str, str], _Broken] = {}
+    for place in places:
+        broken = _by_rule(place.page)
+        at_rest = {its.rule: its for its in broken if not its.state}
+        for its in broken:
+            at = place.number, place.page.width, its.rule, its.state
+            if place.dark:
+                its = its.less(by_day.get(at))
+            else:
+                by_day[at] = its
+            if its.state:
+                its = its.less(at_rest.get(its.rule))
+            if its.keys:
+                yield place, its
+
+
 # what the app had
 
 
@@ -188,110 +277,151 @@ def _any_mark(key: _Key) -> list[_Mark]:
     return [*key.surely(), *key.by_name(), *key.by_hash()]
 
 
-class _Before:
-    """The looks from before the change, as evidence of what the app had."""
+def _of_the_app(rule: str, key: _Key) -> list[_Mark]:
+    """What tells that the app's own part is broken in this way, wherever it stands."""
+    # One rule of a style sheet takes the outline off every button there is, or off every link.
+    return [*key.surely(), ("kind", key.tag, key.role)] if rule == "hidden-focus" else key.surely()
 
-    def __init__(self, looks: Looks | None) -> None:
+
+class _Before:
+    """The looks from before the change, by day or by night, as evidence of what the app had."""
+
+    def __init__(self, looks: Looks | None, scheme: str) -> None:
         self.looks = looks.looks if looks else []
+        self.scheme = scheme
         pages = [(look, page) for look in self.looks for page in look.pages]
-        there = [(look, page) for look, page in pages if not look.missing]
+        there = [page for look, page in pages if not look.missing]
         self.measured = bool(pages)
-        self.app_measured = bool(there)
-        self._there = {look.path for look, _ in there}
-        self._had: dict[tuple[str, _Mark], dict[int, float]] = {}
-        self._full: set[tuple[str, int, str]] = set()
-        self.problems: dict[tuple[str, int, str], list[_Then]] = {}
+        self.app_measured = any(page.scheme == scheme for page in there)
+        self._there = {look.path for look, _ in pages if not look.missing}
+        self._none_at_all = not self.app_measured and all(_tried_dark(look) for look in self.looks if look.pages and not look.missing)
+        self._had: dict[tuple[str, str, _Mark], dict[int, float]] = {}
+        self._full: set[tuple[str, int, str, str]] = set()
+        self.problems: dict[tuple[str, int, str, str], list[_Then]] = {}
         self.overflow: dict[tuple[str, int], float] = {}
         # How an error page looks is the server's doing and says nothing about the app.
-        self.values = _Values(page for _, page in there)
+        self.values = _Values(page for page in there if page.scheme == scheme)
+        self._purple = any(map(is_purple, {colour for page in there if page.scheme == scheme for colour in _colours_of(page)}))
+        # A gradient of the light page is the app's by night too. One that only the dark has is news by day.
         self.styles: dict[str, float] = {}
-        for _, page in there:
-            for rule, area in styles(page).items():
+        for page in there:
+            for rule, area in styles(page).items() if page.scheme in (scheme, "light") else ():
                 self.styles[rule] = max(area, self.styles.get(rule, 0.0))
         for look, page in pages:
-            for rule, problems in _by_rule(page).items():
-                self._add(look.path, page.width, rule, problems)
+            for its in _by_rule(page) if page.scheme == scheme else ():
+                self._add(look.path, page.width, its)
 
-    def _add(self, path: str, width: int, rule: str, problems: Sequence[Problem]) -> None:
-        keys, bad = [_Key.of(problem.element) for problem in problems], [severity(rule, problem.found) for problem in problems]
-        for key, how_bad in zip(keys, bad):
-            for mark in (*key.surely(), *key.by_name()):
-                at = self._had.setdefault((rule, mark), {})
-                where = 0 if rule in _OF_THE_COMPONENT else width
+    def _add(self, path: str, width: int, its: _Broken) -> None:
+        for key, how_bad in zip(its.keys, its.bad):
+            for mark in (*_of_the_app(its.rule, key), *key.by_name()):
+                at = self._had.setdefault((its.rule, its.state, mark), {})
+                where = 0 if its.rule in _OF_THE_COMPONENT else width
                 at[where] = max(how_bad, at.get(where, how_bad))
-        if rule == "sideways-scroll":
-            self.overflow[path, width] = max(*bad, self.overflow.get((path, width), 0.0))
-        if len(problems) >= MOST_PER_RULE:
-            self._full.add((path, width, rule))
-        self.problems.setdefault((path, width, rule), []).append(_Then(keys, bad))
+        if its.rule == "sideways-scroll":
+            self.overflow[path, width] = max(*its.bad, self.overflow.get((path, width), 0.0))
+        if len(its.keys) >= MOST_PER_RULE:
+            self._full.add((path, width, its.rule, its.state))
+        self.problems.setdefault((path, width, its.rule, its.state), []).append(_Then(its.keys, its.bad))
 
-    def missing(self, path: str) -> bool:
-        """The page was asked for and was not there, so what it has now is new."""
-        return path not in self._there and any(look.missing and look.path == path for look in self.looks)
+    def missing(self, look: Look) -> bool:
+        """The page was asked for and was not there, or had no dark mode, so what it has now is new.
 
-    def elements(self, look: Look, width: int) -> int | None:
-        """How many elements this state of this page had, None when it was not measured at this width, or not all of it."""
-        had = [
-            page.elements
+        Not the page of one of many: an order that nobody had made has no page, and that of the next order looked as it does.
+        """
+        its_own = not of_one_thing(look.path)
+        if its_own and look.path not in self._there and any(then.missing and then.path == look.path for then in self.looks):
+            return True
+        if self.scheme != "dark" or not self.measured:
+            return False
+        return self._none_at_all or any(_tried_dark(then) and not any(page.scheme == "dark" for page in then.pages) for then in self._same_state(look))
+
+    def _same_state(self, look: Look) -> list[Look]:
+        return [
+            then
             for then in self.looks
             if then.path == look.path and not then.missing and (then.as_opened if look.as_opened else then.after == look.after and not then.as_opened)
+        ]
+
+    def elements(self, look: Look, width: int, state: str) -> int | None:
+        """How many elements this page had, reached in this way. None when it was not measured at this width, not all of it,
+        or not with the pointer or the keyboard on them when ``state`` asks for that. None too when nothing was on it."""
+        had = [
+            page.elements
+            for then in self._same_state(look)
+            if not then.unfinished
             for page in then.pages
-            if page.width == width and not page.truncated
+            if page.scheme == self.scheme and page.width == width and page.elements and not page.truncated and (not state or state in page.tried)
         ]
         return max(had, default=None)
 
-    def lists_all(self, path: str, width: int, rule: str) -> bool:
-        return (path, width, rule) not in self._full
+    def lists_all(self, path: str, width: int, rule: str, state: str) -> bool:
+        return (path, width, rule, state) not in self._full
 
-    def how_bad(self, rule: str, marks: Iterable[_Mark], width: int) -> float | None:
-        """The worst this was on an element with one of the marks, on any page; None when it never was."""
-        had = [self._had.get((rule, mark), {}).get(0 if rule in _OF_THE_COMPONENT else width) for mark in marks]
+    def how_bad(self, rule: str, state: str, marks: Iterable[_Mark], width: int) -> float | None:
+        """The worst this was on an element with one of the marks, on any page, in this state or at rest; None when it never was."""
+        where = 0 if rule in _OF_THE_COMPONENT else width
+        had = [self._had.get((rule, when, mark), {}).get(where) for mark in marks for when in {state, ""}]
         return max((bad for bad in had if bad is not None), default=None)
 
-    def has_as_style(self, rule: str, area: float) -> bool:
+    def has_as_style(self, signal: Signal) -> bool:
         """Whether a decoration is one the app has, at about the size it has it."""
+        rule = signal.rule
+        if rule == "purple-accent" and self._purple:
+            return True  # its links are, or its badges: a button like them makes it look no more generated
         had = [self.styles[style] for style in _SAME_STYLE.get(rule, (rule,)) if style in self.styles]
-        return bool(had) and (rule in _COUNTED or area <= max(LARGE_AREA, max(had) * MUCH_LARGER))
+        return bool(had) and (rule in _COUNTED or signal.area <= max(LARGE_AREA, max(had) * MUCH_LARGER))
+
+
+def _colours_of(page: PageFacts) -> Iterator[RGB]:
+    for used in page.used:
+        if used.prop == "colour" and used.element.tag not in CONTENT_TAGS and (colour := parse_hex(used.value)):
+            yield colour
+
+
+def _tried_dark(look: Look) -> bool:
+    return any("dark" in page.tried for page in look.pages)
 
 
 class _Judge:
-    def __init__(self, before: _Before, change: Change, new_app: bool) -> None:
-        self.before = before
+    def __init__(self, before: Looks | None, change: Change, new_app: bool) -> None:
+        self._before = {scheme: _Before(before, scheme) for scheme in ("light", "dark")}
         self._change = change
         self._new_app = new_app
-        self._states: dict[tuple[str, str, bool, int], tuple[str, int]] = {}
+        self._states: dict[tuple[str, str, bool, int, str, str], tuple[str, int]] = {}
 
-    def state(self, place: _Place) -> str:
-        """"known", "missing" (the page was not there) or "" when nobody had looked at it."""
-        return self._state(place)[0]
+    def before(self, place: _Place) -> _Before:
+        return self._before[place.page.scheme]
 
-    def _state(self, place: _Place) -> tuple[str, int]:
-        look, width = place.look, place.page.width
-        key = (look.path, look.after, look.as_opened, width)
+    def known(self, place: _Place, state: str) -> str:
+        """"known", "missing" (the page was not there) or "" when nobody had looked at it, or not in this ``state``."""
+        return self._known(place, state)[0]
+
+    def _known(self, place: _Place, state: str) -> tuple[str, int]:
+        look, width, before = place.look, place.page.width, self.before(place)
+        key = (look.path, look.after, look.as_opened, width, place.page.scheme, state)
         if key not in self._states:
-            elements = self.before.elements(look, width)
-            state = "missing" if self.before.missing(look.path) else "" if elements is None else "known"
-            self._states[key] = state, elements or 0
+            elements = before.elements(look, width, state)
+            self._states[key] = ("known", elements) if elements is not None else ("missing" if before.missing(look) else "", 0)
         return self._states[key]
 
-    def _tells(self, place: _Place, rule: str, was_there: bool) -> bool:
+    def _tells(self, place: _Place, rule: str, state: str, was_there: bool) -> bool:
         """Whether something no look from before has must be the change's.
 
         Not when the page has more elements than it had. A check may have made them: a list that was empty before the change
         has rows now, and they are as old as the app. With no diff nothing could say so, and the user asked what is new.
         """
-        state, elements = self._state(place)
-        if not state or not self.before.lists_all(place.look.path, place.page.width, rule):
+        known, elements = self._known(place, state)
+        if not known or not self.before(place).lists_all(place.look.path, place.page.width, rule, state):
             return False
-        return state == "missing" or was_there or not self._change.known or place.page.elements <= elements
+        return known == "missing" or was_there or not self._change.known or place.page.elements <= elements
 
-    def origin(self, place: _Place, element: Element, rule: str = "", was_there: bool = False) -> Origin:
+    def origin(self, place: _Place, element: Element, rule: str = "", state: str = "", was_there: bool = False) -> Origin:
         """The origin of something no look from before has. ``rule``: of a problem, which are listed up to a limit."""
         if self._new_app:
             return "new"
-        if not self.before.measured:
+        if not self.before(place).measured:
             return "unclear"
-        return "new" if self._tells(place, rule, was_there) or self._change.names(element) else "unclear"
+        return "new" if self._tells(place, rule, state, was_there) or self._change.names(element) else "unclear"
 
 
 # broken, and generated
@@ -308,50 +438,56 @@ class _Seen(NamedTuple):
     weight: float
     text: str  # its numbers
     colours: tuple[RGB, ...] = ()
+    state: str = ""  # `Problem.when`
+    by_day_too: bool = False  # it is seen in dark mode, and the light page has it as well
+    signal: Signal | None = None
+
+    @property
+    def when(self) -> str:
+        return when_said(self.place.page.scheme, self.state)
 
 
-def _by_rule(page: PageFacts) -> dict[str, list[Problem]]:
-    """The problems of a page by rule, the worst first."""
-    found: dict[str, list[Problem]] = {}
-    for problem in page.problems:
-        found.setdefault(problem.rule, []).append(problem)
-    return {rule: sorted(problems, key=lambda p: -severity(rule, p.found)) for rule, problems in found.items()}
+def _all_broken(places: Sequence[_Place]) -> Iterator[_Seen]:
+    for place, its in _problems(places):
+        for problem, key, bad in zip(its.problems, its.keys, its.bad):
+            yield _Seen(its.rule, place, problem.element, key, "before", bad, problem.found, state=its.state)
 
 
 def _broken(judge: _Judge, places: Sequence[_Place]) -> Iterator[_Seen]:
-    for place in places:
-        for rule, problems in _by_rule(place.page).items():
-            keys, bad = [_Key.of(problem.element) for problem in problems], [severity(rule, problem.found) for problem in problems]
-            old, worse = _were_there(judge, place, rule, keys, bad)
-            for n, problem in enumerate(problems):
-                if n not in old:
-                    # Rows a check made push a button further out. They do not make a text paler, and that a page scrolls
-                    # sideways is a fact about the page: it was there to be seen, whichever element is named.
-                    seen_before = rule == "sideways-scroll" or (n in worse and rule == "low-contrast")
-                    origin = judge.origin(place, problem.element, rule, was_there=seen_before)
-                    yield _Seen(rule, place, problem.element, keys[n], origin, bad[n], problem.found)
+    for place, its in _problems(places):
+        old, worse = _were_there(judge, place, its)
+        for n, problem in enumerate(its.problems):
+            if n not in old:
+                # Rows a check made push a button further out. They do not make a text paler, and that a page scrolls
+                # sideways is a fact about the page: it was there to be seen, whichever element is named.
+                seen_before = its.rule == "sideways-scroll" or (n in worse and its.rule == "low-contrast")
+                origin = judge.origin(place, problem.element, its.rule, its.state, was_there=seen_before)
+                yield _Seen(its.rule, place, problem.element, its.keys[n], origin, its.bad[n], problem.found, state=its.state)
 
 
-def _were_there(judge: _Judge, place: _Place, rule: str, keys: Sequence[_Key], bad: Sequence[float]) -> tuple[set[int], set[int]]:
+def _were_there(judge: _Judge, place: _Place, its: _Broken) -> tuple[set[int], set[int]]:
     """Which problems of one rule at one place the app had before, and which it had and are much worse now."""
-    before, path, width = judge.before, place.look.path, place.page.width
+    before, path, width = judge.before(place), place.look.path, place.page.width
+    rule, keys, bad = its.rule, its.keys, its.bad
     if rule == "sideways-scroll" and (path, width) in before.overflow:
         most = before.overflow[path, width]  # the page scrolled then too, whichever element is named now
         return {n for n, now in enumerate(bad) if not _much_worse(rule, most, now)}, set()
-    state = judge.state(place)
+    known = judge.known(place, its.state)
     old, there = set(), set()
     for n, key in enumerate(keys):
         # In a state nobody had looked at, a problem known by its name alone from any other look is an old one.
-        then = before.how_bad(rule, key.surely() if state else (*key.surely(), *key.by_name()), width)
+        marks = _of_the_app(rule, key) if known else (*_of_the_app(rule, key), *key.by_name())
+        then = before.how_bad(rule, its.state, marks, width)
         if then is not None and not _much_worse(rule, then, bad[n]):
             old.add(n)
-    for look in before.problems.get((path, width, rule), ()):
-        if len(old) == len(keys):
-            break
-        if look.has_like(key for n, key in enumerate(keys) if n not in old):
-            pairs = _paired(keys, look.keys)
-            there |= pairs.keys()
-            old |= {n for n, m in pairs.items() if not _much_worse(rule, look.bad[m], bad[n])}
+    for state in dict.fromkeys((its.state, "")):  # what was pale at rest was pale under the pointer
+        for look in before.problems.get((path, width, rule, state), ()):
+            if len(old) == len(keys):
+                break
+            if look.has_like(key for n, key in enumerate(keys) if n not in old):
+                pairs = _paired(keys, look.keys)
+                there |= pairs.keys()
+                old |= {n for n, m in pairs.items() if not _much_worse(rule, look.bad[m], bad[n])}
     return old | _like_the_old_ones(rule, keys, bad, old & there), there - old
 
 
@@ -375,28 +511,44 @@ def _much_worse(rule: str, then: float, now: float) -> bool:
     return rule in ("sideways-scroll", "cut-off-control") and now > then * MUCH_WORSE and now - then > MIN_WORSE_PX
 
 
-def _decorations(judge: _Judge, places: Sequence[_Place]) -> Iterator[_Seen]:
+def _generated(places: Sequence[_Place], signals_of: Callable[[PageFacts], list[Signal]] = signals) -> Iterator[_Seen]:
+    by_day: set[tuple[int, int, str, _Key]] = set()
     for place in places:
-        for s in signals(place.page):
-            if not judge.before.has_as_style(s.rule, s.area):
-                yield _Seen(s.rule, place, s.element, _Key.of(s.element), judge.origin(place, s.element), s.size, s.detail, s.colours)
+        for s in signals_of(place.page):
+            at = place.number, place.page.width, s.rule, _Key.of(s.element)
+            if not place.dark:
+                by_day.add(at)
+            state = "hover" if s.rule in _UNDER_THE_POINTER else ""
+            yield _Seen(s.rule, place, s.element, at[-1], "before", s.size, s.detail, s.colours, state, place.dark and at in by_day, s)
 
 
-def _merged(seen: Iterable[_Seen], said: Callable[[str, int, _Seen], str]) -> list[Finding]:
-    """One finding for each rule, page and origin, over widths, states and elements."""
-    everything = list(seen)
+def _decorations(judge: _Judge, places: Sequence[_Place]) -> Iterator[_Seen]:
+    for s in _generated(places):
+        if s.signal and not judge.before(s.place).has_as_style(s.signal):
+            yield s._replace(origin=judge.origin(s.place, s.element, state=s.state))
+
+
+def _broken_said(rule: str, count: int, worst: _Seen) -> str:
+    return problem_said(rule, count, worst.text)
+
+
+def _slop_said(rule: str, count: int, worst: _Seen) -> str:
+    return decoration_said(rule, count, worst.text)
+
+
+def _merged(things: Iterable[_Seen], said: Callable[[str, int, _Seen], str]) -> list[Finding]:
+    """One finding for each rule, page, state and origin, over widths, looks and elements."""
+    everything = list(things)
     # New on the page as it opens and seen again after some steps is new, not new and unclear.
-    surely_new = {(s.rule, s.place.look.path, s.key) for s in everything if s.origin == "new"}
-    groups: dict[tuple[str, str, Origin], list[_Seen]] = {}
+    surely_new = {(s.rule, s.place.look.path, s.when, s.key) for s in everything if s.origin == "new"}
+    groups: dict[tuple[str, str, str, Origin], list[_Seen]] = {}
     for s in everything:
         path = s.place.look.path
-        origin: Origin = "new" if s.origin == "new" or (s.rule, path, s.key) in surely_new else s.origin
-        groups.setdefault((s.rule, path, origin), []).append(s)
+        origin: Origin = "new" if s.origin == "new" or (s.rule, path, s.when, s.key) in surely_new else s.origin
+        groups.setdefault((s.rule, path, s.when, origin), []).append(s)
     found = []
-    for (rule, path, origin), members in groups.items():
-        most: Counter[_Key] = Counter()  # an element is counted once, not at each width and in each state
-        for here in _by_place(members).values():
-            most |= Counter(s.key for s in here)
+    for (rule, path, when, origin), members in groups.items():
+        count = _how_many(members)
         worst = sorted(members, key=lambda s: -s.weight)
         found.append(
             Finding.model_validate(
@@ -407,17 +559,26 @@ def _merged(seen: Iterable[_Seen], said: Callable[[str, int, _Seen], str]) -> li
                     "path": path,
                     "after": _reached([s.place for s in members]),
                     "widths": sorted({s.place.page.width for s in members}),
-                    "said": said(rule, most.total(), worst[0]),
-                    "elements": _named(s.element.describe() for s in worst),
-                    "count": most.total(),
+                    "said": said(rule, count, worst[0]),
+                    "elements": named(s.element.describe() for s in worst),
+                    "count": count,
+                    "when": when,
                 }
             )
         )
     return found
 
 
-def _by_place(members: Iterable[_Seen]) -> dict[tuple[int, int], list[_Seen]]:
-    places: dict[tuple[int, int], list[_Seen]] = {}
+def _how_many(members: Iterable[_Seen]) -> int:
+    """The elements: each is counted once, not at each width and in each look."""
+    most: Counter[_Key] = Counter()
+    for here in _by_place(members).values():
+        most |= Counter(s.key for s in here)
+    return most.total()
+
+
+def _by_place(members: Iterable[_Seen]) -> dict[tuple[int, int, str], list[_Seen]]:
+    places: dict[tuple[int, int, str], list[_Seen]] = {}
     for member in members:
         places.setdefault(member.place.at, []).append(member)
     return places
@@ -426,15 +587,6 @@ def _by_place(members: Iterable[_Seen]) -> dict[tuple[int, int], list[_Seen]]:
 def _reached(places: Sequence[_Place]) -> str:
     """How the state was reached: '' when the page has it as it opens."""
     return "" if any(place.look.as_opened for place in places) else next((place.look.after for place in places), "")
-
-
-def _named(elements: Iterable[str]) -> list[str]:
-    names: dict[str, None] = {}
-    for element in elements:
-        names.setdefault(element)
-        if len(names) == MAX_ELEMENTS:
-            break
-    return list(names)
 
 
 # values the app did not use
@@ -477,7 +629,7 @@ class _Value:
     @property
     def count(self) -> int:
         """The elements that use it: the most at one width and in one state of a page, added up over pages."""
-        here: Counter[tuple[str, tuple[int, int]]] = Counter()
+        here: Counter[tuple[str, tuple[int, int, str]]] = Counter()
         for place, used, _ in self.uses:
             here[place.look.path, place.at] += used.count
         most: dict[str, int] = {}
@@ -495,17 +647,45 @@ class _Value:
 
 def _drift(judge: _Judge, places: Sequence[_Place], decorations: Sequence[_Seen], goal: str) -> list[Finding]:
     said_already = {at: _Covered(members) for at, members in _by_place(decorations).items()}
-    values: dict[str, dict[str, _Value]] = {prop: {} for prop in _DRIFT_RULE}
+    new_by_day: set[tuple[str, str]] = set()
+    by_day, by_night = [place for place in places if not place.dark], [place for place in places if place.dark]
+    found = _new_values(judge, by_day, tuple(_DRIFT_RULE), said_already, new_by_day, goal)
+    if not by_night:
+        return found
+    # A new colour of both is said of the light page. And of a first dark mode every colour is new: that is no news.
+    known = {prop: Alikes(prop) for prop in _OF_THE_DARK}
+    for prop, value in new_by_day:
+        if prop in known:
+            known[prop].add(value)
+    return found + _new_values(judge, by_night, _OF_THE_DARK, said_already, set(), goal, known)
+
+
+def _new_values(
+    judge: _Judge,
+    places: Sequence[_Place],
+    props: Sequence[str],
+    said_already: Mapping[tuple[int, int, str], _Covered],
+    new: set[tuple[str, str]],
+    goal: str,
+    known: Mapping[str, Alikes] | None = None,
+) -> list[Finding]:
+    """The values of ``places``, all by day or all by night, that the app did not use there. ``new`` gets every one, said or not."""
+    if not places or not judge.before(places[0]).app_measured:
+        return []
+    had = judge.before(places[0]).values
+    values: dict[str, dict[str, _Value]] = {prop: {} for prop in props}
     for place in places:
         covered = said_already.get(place.at)
         for used in place.page.used:
-            if used.element.tag in _CONTENT_TAGS or not readable(used.prop, used.value) or judge.before.values.have(used.prop, used.value):
+            if used.prop not in values or used.element.tag in CONTENT_TAGS or not readable(used.prop, used.value) or had.have(used.prop, used.value):
                 continue
-            if covered is None or not covered.says(used):
+            new.add((used.prop, used.value))
+            if (covered is None or not covered.says(used)) and not (known and known[used.prop].of(used.value)):
                 value = values[used.prop].setdefault(used.value, _Value(used.prop, used.value))
                 value.uses.append((place, used, judge.origin(place, used.element)))
     found = []
-    for prop, rule in _DRIFT_RULE.items():
+    for prop in props:
+        rule = _DRIFT_RULE[prop]
         families: list[_Value] = []
         alikes = Alikes(prop)
         for value in sorted(values[prop].values(), key=lambda v: -v.count):
@@ -581,8 +761,26 @@ def _value_finding(rule: str, value: _Value, left_out: int, goal: str) -> Findin
             "after": _reached([place for place, _, _ in uses]),
             "widths": sorted({place.page.width for place, _, _ in value.uses}),
             "said": value_said(rule, _written(value), value.count, role, left_out),
-            "elements": _named([*unnamed, *(used.element.describe() for _, used, _ in uses)]),
+            "elements": named([*unnamed, *(used.element.describe() for _, used, _ in uses)]),
             "count": value.count,
+            "when": when_said(uses[0][0].page.scheme, ""),
             "asked_for": any(asks_for(goal, rule, one) for one in (value.value, value.largest) if one),
         }
     )
+
+
+_STATE_OF = {when_said(scheme, state): state for scheme in ("light", "dark") for state in ("", "hover", "focus")}
+_DARK = {when_said("dark", state) for state in ("", "hover", "focus")}
+
+
+def seen_whole(look: Look, widths: Iterable[int], when: str = "", *, dark: bool = False) -> bool:
+    """Whether a look would have shown such a thing (``when`` as ``Finding.when``): all of the page, at every width, in that state. A page with nothing to be seen on it shows no such thing either way.
+
+    A look with a ``problem`` can be that: a dark mode nobody got to says nothing against what the page has in light.
+    """
+    light = {page.width for page in look.pages if page.scheme == "light"}
+    if not look.pages or look.unfinished or any(page.truncated or not page.elements for page in look.pages) or not set(widths) <= light:
+        return False
+    tried = {what for page in look.pages for what in page.tried} | {page.scheme for page in look.pages}
+    state = _STATE_OF.get(when, "")
+    return (not state or state in tried) and (not (dark or when in _DARK) or "dark" in tried)

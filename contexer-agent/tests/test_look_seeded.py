@@ -7,12 +7,13 @@ own todo app, so "new to this app" is what is tested: the page, a change, and wh
 from __future__ import annotations
 
 import difflib
+import re
 import shutil
 from pathlib import Path
 
 import pytest
 
-from contexer.look.compare import findings
+from contexer.look.compare import absolute, findings
 from contexer.look.measure import LookMeter, measure_pages
 from contexer.look.models import Finding, Looks
 from contexer.workflow.app_server import StaticAppServer
@@ -22,7 +23,7 @@ pytestmark = pytest.mark.anyio
 FIXTURES = Path(__file__).resolve().parents[1] / "bench" / "fixtures"
 STATIC = ("bookings", "notes", "shop", "signup", "todo")  # apps that need no build and no sign-in
 
-# name: (css, html put at the end of <main>, the rule that has to be reported)
+# name: (css, html put at the end of <main>, or in place of its heading when it has one, the rule that has to be reported)
 BAD: dict[str, tuple[str, str, str]] = {
     "a table wider than a phone": (
         ".t{width:900px}",
@@ -106,6 +107,50 @@ BAD: dict[str, tuple[str, str, str]] = {
         "<div class='c'><div class='c'><div class='c'>Deep</div></div></div>",
         "nested-cards",
     ),
+    "the indigo button": (".save{background:#4f46e5;color:#fff;border:0;padding:12px 24px;min-height:44px}", "<button class='save' type='button'>Save the list</button>", "purple-accent"),
+    "three cards, each an icon, a heading and a sentence": (
+        ".f{display:flex;flex-wrap:wrap;gap:16px}.promise{flex:1 1 160px;border:1px solid #ddd;border-radius:12px;padding:20px;background:#fff}",
+        "<section class='f'>"
+        + "".join(
+            f"<div class='promise'><svg width='24' height='24'><circle cx='12' cy='12' r='8'/></svg><h3>{t}</h3><p>{s}</p></div>"
+            for t, s in (("Fast", "Your tasks load in no time."), ("Safe", "Your tasks stay with you."), ("Smart", "Your tasks sort themselves."))
+        )
+        + "</section>",
+        "feature-cards",
+    ),
+    "a pill over the headline": (
+        ".hero{text-align:center;padding:40px 0}.pill{display:inline-block;padding:4px 12px;border-radius:999px;background:#eef;font-size:12px}.hero h1{font-size:44px}",
+        "<section class='hero'><span class='pill'>✨ Now with smart lists</span><h1>Plan your week</h1></section>",
+        "eyebrow-pill",
+    ),
+    "cards that lift under the pointer": (
+        ".row{display:flex;flex-wrap:wrap;gap:16px}.lift{width:200px;height:110px;border:1px solid #ddd;background:#fff;transition:transform .2s}"
+        ".lift:hover{transform:translateY(-4px)}",
+        "<div class='row'><div class='lift'>Home</div><div class='lift'>Work</div><div class='lift'>Garden</div></div>",
+        "hover-lift",
+    ),
+    "a button that hides the focus": (
+        ".quiet{min-height:44px;border:1px solid #333;background:#fff}.quiet:focus,.quiet:focus-visible{outline:none}",
+        "<button class='quiet' type='button'>Export the list</button>",
+        "hidden-focus",
+    ),
+    "a button whose words fade under the pointer": (
+        ".ghost{min-height:44px;border:1px solid #333;background:#fff;color:#111}.ghost:hover{color:#ccc}",
+        "<button class='ghost' type='button'>Share the list</button>",
+        "low-contrast",
+    ),
+    "dark words on a page that went dark": (
+        ".dim{color:#111}@media (prefers-color-scheme:dark){body,main{background:#111}main *{color:#eee;background:#111}main .dim{color:#222}}",
+        "<p class='dim'>Tasks are kept for thirty days.</p>",
+        "low-contrast",
+    ),
+}
+# What of these is not so on the page as it stands.
+WHEN = {
+    "cards that lift under the pointer": "under the pointer",
+    "a button that hides the focus": "with the keyboard on it",
+    "a button whose words fade under the pointer": "under the pointer",
+    "dark words on a page that went dark": "in dark mode",
 }
 
 HARMLESS: dict[str, tuple[str, str]] = {
@@ -135,6 +180,37 @@ HARMLESS: dict[str, tuple[str, str]] = {
     ),
     "a panel that is folded": (".fold{height:0;overflow:hidden}", "<div class='fold'><p>More about this task</p><button type='button'>Edit</button></div>"),
     "one emoji in a sentence": ("", "<p>Well done \U0001f389 you finished the list.</p>"),
+    "a calendar with a violet entry": (
+        ".day{color:#fff;border:0;min-height:44px;padding:8px 16px;margin:4px}",
+        "".join(f"<button class='day' type='button' style='background:{c}'>{n}</button>" for n, c in (
+            ("Dentist", "#b91c1c"), ("School", "#166534"), ("Choir", "#1e40af"), ("Chess", "#6d28d9"), ("Swimming", "#115e59")
+        )),
+    ),
+    "the state of a task over its title": (
+        ".state{display:inline-block;padding:4px 12px;border-radius:999px;background:#eee;color:#111;font-size:12px}",
+        "<section><span class='state'>In progress</span><h1>Paint the fence</h1></section>",
+    ),
+    "three recipes to open": (
+        ".r{display:flex;flex-wrap:wrap;gap:16px}.r a{flex:1 1 160px;border:1px solid #ddd;padding:20px;color:#111;background:#fff}",
+        "<section class='r'>"
+        + "".join(
+            f"<a href='#{t}'><svg width='24' height='24'><circle cx='12' cy='12' r='8'/></svg><h3>{t}</h3><p>Ready in half an hour.</p></a>"
+            for t in ("Soup", "Bread", "Stew")
+        )
+        + "</section>",
+    ),
+    "cards that change their border under the pointer": (
+        ".row{display:flex;flex-wrap:wrap;gap:16px}.card{width:200px;height:110px;border:1px solid #ddd;background:#fff}.card:hover{border-color:#333}",
+        "<div class='row'><div class='card'>Home</div><div class='card'>Work</div><div class='card'>Garden</div></div>",
+    ),
+    "a focus drawn as a shadow": (
+        ".ring{min-height:44px;border:1px solid #333;background:#fff;color:#111}.ring:focus-visible{outline:none;box-shadow:0 0 0 3px #1d4ed8}",
+        "<button class='ring' type='button'>Export the list</button>",
+    ),
+    "a dark mode that was thought through": (
+        "@media (prefers-color-scheme:dark){body,main{background:#111}main *{color:#eee;background:#111;border-color:#555}main ::placeholder{color:#bbb}}",
+        "<p>Tasks are kept for thirty days.</p>",
+    ),
 }
 
 
@@ -143,6 +219,9 @@ def _changed(app: str, to: Path, css: str = "", html: str = "") -> Path:
     index = to / "index.html"
     text = index.read_text(encoding="utf-8")
     assert "</head>" in text and "</main>" in text
+    if "<h1" in html:  # a page has one heading: this one comes in place of the app's
+        text = re.sub(r"<h1.*?</h1>", lambda _: html, text, count=1, flags=re.DOTALL)
+        html = ""
     text = text.replace("</head>", f"<style>{css}</style></head>").replace("</main>", f"{html}</main>")
     index.write_text(text, encoding="utf-8")
     return to
@@ -186,6 +265,7 @@ async def test_a_bad_look_is_found_and_said_once(name: str, before: Looks, tmp_p
         found = findings(before, after, diff=diff)
         said = [f.rule for f in _worth_a_word(found) if f.origin == "new"]
         assert said.count(rule) == 1, f"{rule} is not in {[(f.rule, f.origin, f.elements) for f in found]}"  # type: ignore[arg-type]
+        assert next(f.when for f in found if f.rule == rule) == WHEN.get(name, "")
 
 
 @pytest.mark.parametrize("name", HARMLESS)
@@ -214,3 +294,10 @@ async def test_a_benign_variant_of_the_benchmark_is_not_called_broken_or_generat
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(file, target)
     assert _worth_a_word(findings(good, await _measured(other))) == []
+
+
+@pytest.mark.parametrize("app", STATIC)
+async def test_an_app_nobody_generated_has_little_to_remove(app: str, tmp_path: Path) -> None:
+    """The benchmark's own apps, written plainly: nothing in them looks generated, and no value strays."""
+    found = absolute(await _measured(_changed(app, tmp_path / "app")))
+    assert [(f.rule, f.said) for f in found if f.family != "broken"] == []

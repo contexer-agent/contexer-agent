@@ -1,15 +1,20 @@
 """Measure how a page looks, at each width. The page is of no use to anybody afterwards: whoever opened it closes it.
 
 The page is one a check already has open (:meth:`LookMeter.judged`, the runner's ``on_judged``) or one opened by
-its path (:func:`measure_pages`). Each width is a resize, a wait until the page stands still, and ``facts.js``.
+its path (:func:`measure_pages`). Each width is a resize, a wait until the page stands still, and ``facts.js``. At the
+widest one the page is also looked at under the pointer and the keyboard (``states.py``), and in the dark if it has a dark
+mode; the frames of the app that stand in the page are part of it at every width.
 
-Four things keep it honest and cheap:
+What keeps it honest and cheap:
 
 - It costs the app nothing: from the start of a look the page gets no answer to what it asks its server for by itself
   (:func:`_hold_requests`).
-- The script runs in an isolated world through CDP: it sees the page's elements and not the page's JavaScript, so a page
-  that replaces ``getComputedStyle`` cannot fool it, and a content policy does not stop it.
-- A problem counts only when a second look, a moment later, sees it too. A page that is still moving is no finding.
+- The script runs in an isolated world through CDP (``world.py``): it sees the page's elements and not the page's
+  JavaScript, so a page that replaces ``getComputedStyle`` cannot fool it, and a content policy does not stop it.
+- What a page shows only when it is scrolled to is scrolled to first (``page.js``: ``reveal``).
+- A page that is still moving is no finding. A page in which nothing happened since it was resized is measured once, and
+  is asked afterwards whether it is still the same. Any other gets time to settle, and a problem of it counts only when a
+  second look, a moment later, sees it too. A page in the same state as one measured before is not measured again.
 - Everything has a time limit and nothing here raises for a page: what went wrong is the look's ``problem``.
 
 Every name, id, class and font comes from the page. It is masked here, whole, and then cut.
@@ -20,18 +25,21 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import re
+import time
 from collections import Counter
-from collections.abc import Callable, Coroutine, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Coroutine, Iterable, Sequence
+from dataclasses import dataclass, field
 from functools import cache
-from importlib.resources import files
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
-from urllib.parse import unquote, urljoin, urlsplit
+from urllib.parse import urljoin
 from weakref import WeakSet
 
 from contexer.browser.launch import chromium, close_browser
-from contexer.look.models import DEFAULT_WIDTHS, Look, Looks, PageFacts
+from contexer.look.models import DEFAULT_WIDTHS, Decor, Look, Looks, PageFacts, Problem
+from contexer.look.paths import followed, page_of
+from contexer.look.states import STATES_SECONDS, States, look_at_states, release
+from contexer.look.world import World
 from contexer.observer.network import RateLimits, site, watch_rate_limits
 from contexer.verification.checks import Check, mask_here
 
@@ -41,11 +49,15 @@ if TYPE_CHECKING:
 
     from contexer.verification.routes import Route
 
+__all__ = ["LookMeter", "links_of", "measure_pages", "page_of"]
+
 logger = logging.getLogger(__name__)
 
 FOLDER = "look"
 MAX_ELEMENTS = 6000  # over twice what the largest page tried had (Wikipedia, 2,500), and read in half a second
-PAGE_SECONDS = 12.0  # for one page, all widths together: a usual one takes under 1 s and the slowest tried took 7 s
+MOST_FRAMES = 6  # of the app's own in one page, those in frames too: each is measured like a page
+PAGE_SECONDS = 12.0  # for one page, all of it together: a usual one takes 0.4 s and the slowest tried took 7 s
+DARK_SECONDS = 5.0  # of those, for the page in the dark: one width of a page with very many elements
 VIEWPORT = (1280, 800)  # what a check runs at (verification/runner.py), so a page is opened as a check opens it
 _HEIGHTS = {375: 812, 768: 1024}  # of a usual phone and tablet; for any other width that of VIEWPORT
 # How much of a text the script returns: five times what is kept of a name, so that a secret which starts in that part is
@@ -54,8 +66,11 @@ _TEXT = 400
 _LONGEST = {"tag": 40, "role": 40, "name": 80, "id": 60}  # enough for a person to find the element by
 _CLASSES, _CLASS = 8, 40  # enough for the class of a component beside those of a utility library, which come in dozens
 _AGAIN_SECONDS = 0.15  # between the two looks a problem has to be in: nine frames, so a page caught in a move has moved on
+_LATE_MS = 170  # since a page was given its size: a script that waits until the size stays has answered by then
+_WRONG_MS = 320  # as long as the two looks of a page that moved take
 _SETTLE_MS = 1500  # as verification/access.py waits for a page that never goes quiet
 _SHOT_QUALITY, _SHOT_MS = 70, 5000  # to recognise the page by, not to judge it; one takes about 50 ms, and a look can do without
+_SOCKET_SECONDS = 1.0  # for the frames to hear that they open no sockets: one that is still loading does not answer
 
 # What a page asks its server for by itself, in Playwright's words for it. All else it loads is how it looks.
 _DATA = frozenset({"fetch", "xhr", "eventsource", "websocket", "ping"})
@@ -76,36 +91,24 @@ _NO_SOCKETS_JS = """() => {
   window.open = () => null;
 }"""
 
-# Wait until the page stands still, and make it: an animation that ends is ended, one that never does is taken off,
-# as Playwright does for a screenshot. Each wait ends by itself, because a page may never draw a frame: two frames take
-# 33 ms, a font may take as long as a page has to settle (_SETTLE_MS), and in 100 ms a script has answered the resize.
-_STILL_JS = """async () => {
-  const wait = (ms) => new Promise((done) => setTimeout(done, ms));
-  const frames = () => Promise.race([new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))), wait(500)]);
-  const roots = (from) => [from, ...[...from.querySelectorAll("*")].flatMap((el) => (el.shadowRoot ? roots(el.shadowRoot) : []))];
-  const still = () => {
-    for (const root of roots(document)) for (const moving of root.getAnimations()) {
-      if (!(moving.timeline instanceof DocumentTimeline)) continue; // it follows the scroll, not the clock: it stands still
-      try {
-        if (Number.isFinite(moving.effect.getComputedTiming().endTime)) moving.finish();
-        else moving.cancel();
-      } catch { /* its element is gone, or it cannot be ended: it is measured as it is */ }
-    }
-  };
-  scrollTo({ left: 0, top: 0, behavior: "instant" });
-  await Promise.race([document.fonts.ready, wait(1500)]);
-  await frames();
-  still();
-  await wait(100);
-  still();
-  await frames();
-  still();
-}"""
+# Whether a script waits for a new size, in the page's own world: only there are its listeners. It may answer late.
+_LISTENS_JS = """(() => { try { const all = getEventListeners(window); return !!(all.resize || all.orientationchange); } catch { return true; } })()"""
 
 
-@cache
-def _facts_js() -> str:
-    return files("contexer.look").joinpath("facts.js").read_text(encoding="utf-8")
+@dataclass
+class _Seen:
+    """What a look has so far, kept when time runs out."""
+
+    state: str = ""  # the page as it was found, in one short text (page.js: state)
+    like: Look | None = None  # one that was measured already in the same state
+    pages: dict[int, PageFacts] = field(default_factory=dict)
+    shots: dict[int, str] = field(default_factory=dict)
+    links: list[str] = field(default_factory=list)
+    plan: dict[str, Any] = field(default_factory=dict)  # what to try at the widest width (facts.js: states)
+    states: States = field(default_factory=States)  # what came of it
+    unfinished: bool = False  # some parts show only when they are scrolled to, and were not (page.js: reveal)
+    dark: PageFacts | None = None
+    dark_shot: str = ""
 
 
 class LookMeter:
@@ -116,8 +119,9 @@ class LookMeter:
         self.folder = folder
         self.widths = list(widths)
         self.shots = shots
-        self.limit = limit  # seconds for one page, all widths together
+        self.limit = limit  # seconds for one page, all of it together
         self._pictures = 0
+        self._states: dict[str, str] = {}  # the state each look with a name was found in, by its `after`
 
     async def judged(self, criterion_id: str, check: Check, page: Page, artifacts_dir: Path | None) -> None:
         """The runner's hook: the page of a check that passed, before its context closes.
@@ -127,16 +131,19 @@ class LookMeter:
         # The folder of a check's evidence is named after its contract (evidence/rundir.py: RunDir.checks_dir).
         after = f"{artifacts_dir.name}/{criterion_id}" if artifacts_dir is not None else criterion_id
         as_opened = all(step.action == "goto" for step in check.steps)
+        state = self._states.get(after)
         look = await self._look(page, after=after, as_opened=as_opened, missing=False)
         for place, earlier in enumerate(self.looks):
             if earlier.after == after:
-                self._forget_pictures(earlier)
                 self.looks[place] = look
+                if self._states.get(after) != state:
+                    self._hand_on(after)
+                self._forget_pictures(earlier)
                 return
         self.looks.append(look)
 
     async def measure(self, page: Page, *, after: str = "", as_opened: bool = True, missing: bool = False) -> Look:
-        """Measure ``page`` as it is now, at every width, and keep the look. It is left at the last width, with its requests held."""
+        """Measure ``page`` as it is now, at every width, and keep the look. It is left at the widest one, with its requests held."""
         look = await self._look(page, after=after, as_opened=as_opened, missing=missing)
         self.looks.append(look)
         return look
@@ -145,66 +152,256 @@ class LookMeter:
         return Looks(looks=list(self.looks), widths=list(self.widths), why=why)
 
     async def _look(self, page: Page, *, after: str, as_opened: bool, missing: bool) -> Look:
-        look = Look(path=page_of(page.url), after=after, as_opened=as_opened, missing=missing)
-        done: list[tuple[PageFacts, str]] = []
-        stopped = await _bounded(self._measure(page, done), self.limit)
-        for seen, shot in list(done):  # when time ran out, the widths that were done are kept
-            look.pages.append(seen)
-            if shot:
-                look.shots[seen.width] = shot
-        look.problem = self._left_out(look.pages, stopped)
-        return look
+        path = page_of(page.url)
+        seen = _Seen()
+        began = time.monotonic()
+        worlds: list[World] = []
 
-    def _left_out(self, pages: Sequence[PageFacts], stopped: str) -> str:
+        async def widths() -> None:
+            worlds.append(await World.of(page))
+            await self._widths(worlds[0], seen, path)
+
+        def left() -> float:
+            return max(0.0, self.limit - (time.monotonic() - began))
+
+        stopped = await _bounded(widths(), self.limit)
+        missed: list[str] = []
+        if not stopped and seen.like is None:
+            for work, seconds, what in (
+                (self._states_of, STATES_SECONDS, "what the pointer and the keyboard change was not looked at"),
+                (self._in_the_dark, DARK_SECONDS, "it was not looked at as somebody sees it who prefers dark"),
+            ):
+                if why := await _bounded(work(worlds[0], seen), min(seconds, round(left(), 1))):
+                    missed.append(f"{what}: {why}")
+                    await _bounded(_all_of([release(worlds[0]), page.emulate_media(color_scheme="light")]), 1.0)
+        if worlds:
+            await _bounded(worlds[0].close(), 1.0)
+        if after:
+            self._states[after] = seen.state
+        if seen.like is not None:
+            return self._same(seen.like, after=after, as_opened=as_opened, missing=missing)
+        if seen.pages:
+            _add_states(seen.pages[max(seen.pages)], seen.states)
+        light = [seen.pages[width] for width in dict.fromkeys(self.widths) if width in seen.pages]
+        return Look(
+            path=path,
+            after=after,
+            as_opened=as_opened,
+            missing=missing,
+            pages=[*light, *([seen.dark] if seen.dark is not None else [])],
+            shots={page.width: seen.shots[page.width] for page in light if page.width in seen.shots},
+            dark_shot=seen.dark_shot,
+            links=seen.links,
+            problem=self._left_out(light, stopped, missed, unfinished=seen.unfinished),
+            unfinished=seen.unfinished,
+        )
+
+    def _left_out(self, pages: Sequence[PageFacts], stopped: str, missed: Sequence[str], *, unfinished: bool) -> str:
         """Why a look is not all it should be, in our own words; '' when it is. What was done counts all the same."""
         if not pages:
             return stopped or "nothing could be measured"
         said = [f"only {len(pages)} of {len(self.widths)} widths {'was' if len(pages) == 1 else 'were'} measured: {stopped}"] if stopped else []
         if any(seen.truncated for seen in pages):
             said.append("it has too many elements, so only a part of it was looked at")
+        if unfinished:
+            said.append("not every part that shows only when it is scrolled to was looked at")
         if empty := [str(seen.width) for seen in pages if not seen.elements]:
             said.append(f"nothing was to be seen at {' and '.join(empty)} px")
-        return "; ".join(said)
+        return "; ".join([*said, *missed])
 
-    async def _measure(self, page: Page, done: list[tuple[PageFacts, str]]) -> None:
-        clean = _cleaner()
-        await _hold_requests(page)
-        # A pointer left on the button the check clicked shows its hover colour, which no page has when it opens.
-        await page.mouse.move(-10, -10)
-        for width in self.widths:
-            height = _HEIGHTS.get(width, VIEWPORT[1])
-            await page.set_viewport_size({"width": width, "height": height})
-            await _in_isolation(page, _STILL_JS)
-            options = {"width": width, "height": height, "elements": MAX_ELEMENTS, "text": _TEXT}
-            seen = await _in_isolation(page, _facts_js(), options)
-            if seen["problems"]:
-                await asyncio.sleep(_AGAIN_SECONDS)
-                before = Counter(_which(problem) for problem in seen["problems"])
-                seen = await _in_isolation(page, _facts_js(), options)
-                seen["problems"] = [problem for problem in seen["problems"] if _take(before, _which(problem))]
-            facts = PageFacts.model_validate(clean(seen))
-            done.append((facts, await self._picture(page, width)))
+    # -- the same page twice
 
-    async def _picture(self, page: Page, width: int) -> str:
-        """A picture of the screen as it was measured: its path in the run folder, '' when there is none."""
-        if self.folder is None or not self.shots:
-            return ""
-        self._pictures += 1
-        name = f"{FOLDER}/{self._pictures:03d}-{width}.jpg"
-        try:
-            (self.folder / FOLDER).mkdir(parents=True, exist_ok=True)
-            await page.screenshot(path=str(self.folder / name), type="jpeg", quality=_SHOT_QUALITY, timeout=_SHOT_MS)
-        except Exception as exc:  # noqa: BLE001 - the numbers count without it
-            logger.debug("A picture at %s px was skipped: %s", width, type(exc).__name__)
-            return ""
-        return name
+    def _known(self, path: str, state: str) -> Look | None:
+        """A look at the same page in the same state, whole and with a name to call it by."""
+        if not state:
+            return None
+        return next((look for look in self.looks if look.after and look.path == path and not look.problem and self._states.get(look.after) == state), None)
+
+    def _same(self, like: Look, *, after: str, as_opened: bool, missing: bool) -> Look:
+        first = like.same_as if like.after == after else like.same_as or like.after
+        own = {"pages": list(like.pages), "shots": dict(like.shots), "links": list(like.links)}
+        return like.model_copy(update={**own, "after": after, "as_opened": as_opened, "missing": missing, "same_as": first})
+
+    def _hand_on(self, after: str) -> None:
+        """The look ``after`` is of another state now. Those that shared its numbers keep them, under the name of the first of them."""
+        first = ""
+        for look in self.looks:
+            if look.same_as == after:
+                look.same_as = first
+                first = first or look.after
 
     def _forget_pictures(self, look: Look) -> None:
-        for name in look.shots.values():
+        shown = {name for other in self.looks for name in _pictures_of(other)}
+        for name in _pictures_of(look):
+            if name in shown:
+                continue  # another look is of the same state
             try:
                 (cast(Path, self.folder) / name).unlink(missing_ok=True)
             except OSError as exc:
                 logger.debug("An older picture stayed: %s", type(exc).__name__)
+
+    # -- one page
+
+    async def _widths(self, world: World, seen: _Seen, path: str) -> None:
+        page = world.page
+        await _hold_requests(page)
+        # A pointer left on the button the check clicked shows its hover colour, which no page has when it opens.
+        await page.mouse.move(-10, -10)
+        seen.state = await world.call("found")
+        seen.like = self._known(path, seen.state)
+        if seen.like is not None:
+            return
+        clean = _cleaner()
+        listens, links = await asyncio.gather(
+            world.send("Runtime.evaluate", expression=_LISTENS_JS, includeCommandLineAPI=True, returnByValue=True), world.call("links")
+        )
+        seen.links = followed(links, page.url)
+        widths = sorted(set(self.widths))
+        for width in widths:
+            await page.set_viewport_size({"width": width, "height": _height(width)})
+            facts, shot = await self._settled(world, _options(width, states=width == widths[-1]), str(width), late=listens["result"].get("value") is not False)
+            seen.unfinished |= facts.pop("unfinished", False)
+            seen.plan = facts.pop("states", {})
+            seen.pages[width] = PageFacts.model_validate(clean(facts))
+            if shot:
+                seen.shots[width] = shot
+
+    async def _settled(self, world: World, options: dict[str, Any], name: str, *, late: bool, whole: bool = False) -> tuple[dict[str, Any], str]:
+        """The facts of the page as it is now, and its picture, once it stands still."""
+        name = self._name(name)
+        told = await world.call("look", {**options, "whole": whole})
+        if not told["slow"]:
+            # Nothing happened in it. Its picture takes the time that shows whether anything still does.
+            shot = await self._picture(world.page, name)
+            # A page may be on its way when nothing happens in it: it waits for a clock. So what is wrong with it is said
+            # only when it is still so a third of a second later.
+            if not await world.call("moved", _WRONG_MS if told["seen"]["problems"] else _LATE_MS if late else 0):
+                return await self._with_frames(world, {**told["seen"], "unfinished": told["unfinished"]}, options), shot
+            told = await world.call("look", {**options, "whole": True})
+        facts = {**await _twice(lambda: world.call("facts", options), told["seen"]), "unfinished": told["unfinished"]}
+        return await self._with_frames(world, facts, options), await self._picture(world.page, name)
+
+    async def _with_frames(self, world: World, facts: dict[str, Any], options: dict[str, Any]) -> dict[str, Any]:
+        """``facts`` with those of the app's own frames in the page. One that cannot be read leaves the page's as they are."""
+        if not facts["own_frames"]:
+            return facts
+        await world.call("keepPlaces")
+        frames = await world.frames()
+        facts["truncated"] |= len(frames) > MOST_FRAMES
+        for frame in frames[:MOST_FRAMES]:
+            own = {**options, "framed": True, "states": False, "elements": max(1, options["elements"] - facts["elements"])}
+            try:
+                await world.call("still", frame=frame)
+                inside = await world.call("facts", own, frame=frame)
+                if inside is not None:  # one that nobody sees
+                    _add(facts, await _twice(lambda own=own, frame=frame: world.call("facts", own, frame=frame), inside))
+            except Exception as exc:  # noqa: BLE001 - it went away, or went elsewhere
+                logger.debug("A frame was not measured: %s", type(exc).__name__)
+                facts["truncated"] = True
+        await world.call("putBack")
+        return facts
+
+    async def _states_of(self, world: World, seen: _Seen) -> None:
+        """The widest page under the pointer and with the keyboard on it. What was found counts, also when time runs out."""
+        if seen.plan:
+            await look_at_states(world, seen.plan, _options(max(seen.pages)), seen.states)
+
+    async def _in_the_dark(self, world: World, seen: _Seen) -> None:
+        """The widest page as somebody sees it whose screen is dark, if it has a look for them."""
+        page, width = world.page, max(seen.pages)
+        await world.call("asLight")
+        await page.emulate_media(color_scheme="dark")
+        try:
+            if await world.call("answersDark"):
+                facts, seen.dark_shot = await self._settled(world, _options(width), f"{width}-dark", late=False, whole=True)
+                seen.dark = PageFacts.model_validate({**_cleaner()(facts), "scheme": "dark"})
+            seen.states.tried.append("dark")
+        finally:
+            await page.emulate_media(color_scheme="light")
+            await world.call("calm", False)
+
+    # -- pictures
+
+    def _name(self, what: str) -> str:
+        if self.folder is None or not self.shots:
+            return ""
+        self._pictures += 1
+        return f"{FOLDER}/{self._pictures:03d}-{what}.jpg"
+
+    async def _picture(self, page: Page, name: str) -> str:
+        """A picture of the screen as it was measured, kept as ``name`` in the run folder: the name, '' when there is none."""
+        if not name:
+            return ""
+        file = cast(Path, self.folder) / name
+        try:
+            file.parent.mkdir(parents=True, exist_ok=True)
+            # With the caret as it is: to hide it, Playwright writes a style into the page.
+            await page.screenshot(path=str(file), type="jpeg", quality=_SHOT_QUALITY, timeout=_SHOT_MS, caret="initial")
+        except Exception as exc:  # noqa: BLE001 - the numbers count without it
+            logger.debug("The picture %s was skipped: %s", name, type(exc).__name__)
+            return ""
+        return name
+
+
+def _pictures_of(look: Look) -> list[str]:
+    return [*look.shots.values(), *([look.dark_shot] if look.dark_shot else [])]
+
+
+def _height(width: int) -> int:
+    return _HEIGHTS.get(width, VIEWPORT[1])
+
+
+def _options(width: int, *, states: bool = False) -> dict[str, Any]:
+    return {"width": width, "height": _height(width), "elements": MAX_ELEMENTS, "text": _TEXT, "states": states}
+
+
+async def _twice(look: Callable[[], Awaitable[dict[str, Any]]], first: dict[str, Any]) -> dict[str, Any]:
+    """The facts with only the problems that a second look, a moment later, sees too."""
+    if not first["problems"]:
+        return first
+    await asyncio.sleep(_AGAIN_SECONDS)
+    before = Counter(_which(problem) for problem in first["problems"])
+    seen = await look() or first
+    seen["problems"] = [problem for problem in seen["problems"] if _take(before, _which(problem))]
+    return {**first, **seen}
+
+
+def _add(facts: dict[str, Any], inside: dict[str, Any]) -> None:
+    """What a frame shows is part of what the page shows."""
+    known = {(one["prop"], one["value"]): one for one in facts["used"]}
+    for one in inside["used"]:
+        same = known.get((one["prop"], one["value"]))
+        if same is None:
+            facts["used"].append(one)
+        else:
+            same.update(count=same["count"] + one["count"], by_browser=same["by_browser"] and one["by_browser"])
+    facts["problems"] += inside["problems"]
+    facts["decor"] += inside["decor"]
+    facts["truncated"] |= inside["truncated"]
+    for number in ("elements", "unknown_contrast", "frames_left_out"):
+        facts[number] += inside[number]
+
+
+def _add_states(facts: PageFacts, found: States) -> None:
+    clean = _cleaner()({"problems": list(found.problems), "used": [], "decor": list(found.decor)})
+    facts.problems += [Problem.model_validate(one) for one in clean["problems"]]
+    facts.decor += [Decor.model_validate(one) for one in clean["decor"]]
+    facts.tried = cast(Any, list(found.tried))
+
+
+async def links_of(page: Page) -> list[str]:
+    """Where ``page`` leads: paths of its app that a person could follow, each to be opened as it is (``paths.py``: ``followed``)."""
+    found: list[str] = []
+
+    async def read() -> None:
+        world = await World.of(page)
+        try:
+            found.extend(followed(await world.call("links"), page.url))
+        finally:
+            await world.close()
+
+    await _bounded(read(), 5.0)
+    return found
 
 
 async def measure_pages(
@@ -222,12 +419,12 @@ async def measure_pages(
     """Open each path of the app once, the way a check opens it, and measure it. Each path leaves one look in ``meter``.
 
     Each has a context of its own, as each check has, and it is the context that is closed: see :func:`_hold_requests`.
-    The next path is asked for when the one before it is measured, so ``paths`` can end early. ``pause``: seconds between
-    two pages, as between two checks (``[checks] pause``).
+    The next path is asked for when the one before it is measured, so ``paths`` can end early, or follow what a page links to
+    (``pages.py``). ``pause``: seconds between two pages, as between two checks (``[checks] pause``).
 
     A page that does not open is a look with a ``problem``, and so is one the app answers with an error for: an error page
-    is not how the app looks. An address the app says it has no page at is marked ``missing``. Only a browser that does
-    not start raises.
+    is not how the app looks. An address the app says it has no page at is marked ``missing``. A page that took cookies of
+    ``storage_state`` away says which: the session may have ended with them. Only a browser that does not start raises.
     """
     from contexer.verification.routes import install_routes  # it reads config/, which reads checks.py
 
@@ -245,9 +442,21 @@ async def measure_pages(
             try:
                 if routes:
                     await install_routes(context, routes, base_url, [])
+                had = await _cookies(context) if storage_state else set()  # without those of the state that had run out
                 await _open_and_measure(context, base_url, path, meter, navigation_timeout * timeout_scale)
+                if had:
+                    meter.looks[-1].lost_cookies = sorted(had - await _cookies(context, otherwise=had))
             finally:
                 await close_browser(context)
+
+
+async def _cookies(context: BrowserContext, otherwise: set[str] | None = None) -> set[str]:
+    """The cookies there are that hold something, by name and place; ``otherwise`` when the browser does not say."""
+    try:
+        return {f"{one.get('name')} {one.get('domain')}{one.get('path')}" for one in await context.cookies() if str(one.get("value") or "").strip('" ')}
+    except Exception as exc:  # noqa: BLE001 - a browser that went away: the next page says so
+        logger.debug("The cookies could not be read: %s", type(exc).__name__)
+        return otherwise or set()
 
 
 _NO_PAGE = (404, 410)  # what a server answers where it has no page; any other error is of a page that is there
@@ -295,8 +504,9 @@ async def _hold_requests(page: Page) -> None:
     A page that loads its data again when its layout changes would use up the app's limit on requests with every look, so
     that a check after it is answered 429, and it could change something on the server. Its requests are not refused
     either: an error is not how the page looks. Documents, styles, scripts, pictures and fonts go to the routes there are
-    (``[checks.routes]``) and out. Not held: a socket or a window opened in a frame, a socket opened in a worker, a window
-    that a link or a form opens, and what a worker of a page with a service worker fetches.
+    (``[checks.routes]``) and out. All of it holds for the frames of the page too. Not held: a socket opened in a frame of
+    another site, in a frame that comes later or in a worker, a window that a link or a form opens, and what a worker of a
+    page with a service worker fetches.
 
     Whoever opened the page has to close its context. When only the page is closed, the browser lets out what was held.
     """
@@ -318,37 +528,17 @@ async def _hold_requests(page: Page) -> None:
     await session.send("Network.enable")
     await session.send("Network.setBypassServiceWorker", {"bypass": True})
     await page.evaluate(_NO_SOCKETS_JS)
+    own = [frame for frame in page.frames[1:] if frame.url.startswith(("about:", "blob:")) or site(frame.url) == site(page.url)]
+    if own:
+        await _bounded(_all_of(frame.evaluate(_NO_SOCKETS_JS) for frame in own), _SOCKET_SECONDS)
     _HOLDING.add(page)
 
 
-# -- running a script ----------------------------------------------------------------------------------------------
+# -- a time limit -------------------------------------------------------------------------------------------------
 
 
-async def _in_isolation(page: Page, script: str, argument: Any = None) -> Any:
-    """What ``script`` returns, run in a JavaScript world of its own that shares only the page's elements."""
-    session = await page.context.new_cdp_session(page)
-    try:
-        frame = (await session.send("Page.getFrameTree"))["frameTree"]["frame"]["id"]
-        world = await session.send("Page.createIsolatedWorld", {"frameId": frame, "worldName": "contexer-look"})
-        answer = await session.send(
-            "Runtime.evaluate",
-            {
-                "expression": f"({script})({json.dumps(argument)})",
-                "contextId": world["executionContextId"],
-                "returnByValue": True,
-                "awaitPromise": True,
-            },
-        )
-    finally:
-        try:
-            await session.detach()
-        except Exception:  # noqa: BLE001 - the page went away, and the session with it
-            pass
-    if "exceptionDetails" in answer:
-        # Where in our own script, never what the error says: it can quote the page.
-        details = answer["exceptionDetails"]
-        raise RuntimeError(f"the script stopped at line {details.get('lineNumber', 0) + 1}, column {details.get('columnNumber', 0) + 1}")
-    return answer["result"].get("value")
+async def _all_of(work: Iterable[Awaitable[Any]]) -> None:
+    await asyncio.gather(*work, return_exceptions=True)
 
 
 async def _bounded(work: Coroutine[Any, Any, Any], seconds: float) -> str:
@@ -396,7 +586,7 @@ def _cleaner() -> Callable[[dict[str, Any]], dict[str, Any]]:
 
     def element(given: dict[str, Any]) -> dict[str, Any]:
         named = {key: text(given[key], most) for key, most in _LONGEST.items()}
-        return {**named, "classes": [cut for one in given["classes"][:_CLASSES] if (cut := text(one, _CLASS))]}
+        return {**named, "classes": [cut for one in given["classes"][:_CLASSES] if (cut := text(one, _CLASS))], "framed": given["framed"]}
 
     def clean(facts: dict[str, Any]) -> dict[str, Any]:
         for part in ("problems", "used", "decor"):
@@ -407,50 +597,3 @@ def _cleaner() -> Callable[[dict[str, Any]], dict[str, Any]]:
         return facts
 
     return clean
-
-
-# -- the path of a page --------------------------------------------------------------------------------------------
-
-_UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
-_HEX = re.compile(r"(?=[a-f]*\d)[0-9a-f]{8,}", re.IGNORECASE)
-_WORD_AND_NUMBER = re.compile(r"[a-z]+\d{1,4}", re.IGNORECASE)
-MAX_PATH = 200  # it is a title in the report and a key to find the same page by, and longer ones are made up
-
-
-def page_of(url: str) -> str:
-    """The page an address is of: its path with each id as ``:id``, no query and no fragment but a route (``#/settings``).
-
-    Two addresses of one page must read alike, because a look after a change is compared with the look of the same page
-    before it. What an address can carry besides the page (a token, a mail address) is left out or masked.
-    """
-    parts = urlsplit(url)
-    if parts.scheme and parts.scheme not in ("http", "https"):
-        return url[:MAX_PATH] if parts.scheme == "about" else f"{parts.scheme}:"
-    path = _without_ids(parts.path)
-    route = re.match(r"!?/", parts.fragment)
-    if route:
-        path += f"#{route.group().rstrip('/')}{_without_ids(re.split('[?&#]', parts.fragment[route.end() - 1:])[0])}"
-    return path[:MAX_PATH]
-
-
-def _without_ids(path: str) -> str:
-    # Masked first, and whole: an id of a secret is no secret, and a piece of one still is.
-    written = re.sub(r"[\x00-\x20\x7f]+", " ", mask_here()(unquote(path)))
-    # `app;jsessionid=...` and `access_token=...`: what stands behind the name says who asked, not which page it is.
-    segments = [_segment(re.split("[;=]", one)[0]) for one in written.strip("/").split("/")]
-    return "/" + "/".join(segments)
-
-
-def _segment(segment: str) -> str:
-    if "@" in segment or _is_id(segment) or _UUID.fullmatch(segment):
-        return ":id"
-    if len(segment) >= 16 and re.fullmatch(r"[\w-]+", segment) and re.search("[a-z]", segment) and re.search("[A-Z]", segment) and re.search(r"\d", segment):
-        return ":id"  # one that has dashes of its own, such as a nanoid
-    segment = _UUID.sub(":id", segment)
-    return "".join(":id" if _is_id(part) and len(part) > 2 else part for part in re.split(r"([-_.~])", segment))
-
-
-def _is_id(part: str) -> bool:
-    if part.isdigit() or _HEX.fullmatch(part):
-        return True
-    return len(part) >= 10 and part.isalnum() and len(re.findall(r"\d", part)) >= 2 and bool(re.search("[A-Za-z]", part)) and not _WORD_AND_NUMBER.fullmatch(part)
