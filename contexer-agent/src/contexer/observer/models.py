@@ -32,6 +32,9 @@ class BrowserObservation(BaseModel):
     headings: list[str] = Field(default_factory=list)
     # ARIA tree + data-testids + placeholders; grounds locators in checks.
     ui_snapshot: str = ""
+    # All of it, for a draft: what the goal is about may stand after the part above (gate/grounding.py: page_for_goal, #351).
+    # Only when the page was read to draft checks from, and never written to a run's folder.
+    outline: str = Field(default="", exclude=True, repr=False)
     status_code: int | None = None
     screenshot_path: str | None = None
     screenshot_base64: str | None = None
@@ -46,7 +49,7 @@ class BrowserObservation(BaseModel):
 
     def masked(self, mask: Callable[[str], str]) -> BrowserObservation:
         """A copy with ``mask`` applied to every text the page could have put something in (not the screenshot)."""
-        texts = ("url", "page_title", "visible_text", "html", "ui_snapshot")
+        texts = ("url", "page_title", "visible_text", "html", "ui_snapshot", "outline")
         lists = ("console_errors", "console_warnings", "page_errors", "network_errors", "interactive_elements", "headings")
         update: dict[str, object] = {name: mask(getattr(self, name)) for name in texts}
         landed = urlsplit(mask(self.landed_url))

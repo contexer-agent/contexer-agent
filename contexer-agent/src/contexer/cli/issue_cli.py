@@ -686,11 +686,12 @@ async def _draft_with_intent(
 
     try:
         with open_app(project, url) as app:
-            seen = await session.observe_to_draft(app)
+            await session.observe_to_draft(app)
+            grounding = await read_goal_pages(session, app, goal, first_only=True)
             if read is not None:
-                read.append(await read_goal_pages(session, app, goal, first_only=True))
+                read.append(grounding)
             summary = app.repo_context.format_summary() if app.repo_context is not None else ""
-            contract, result = await drafted(seen.ui_snapshot, summary)
+            contract, result = await drafted(grounding.ui_snapshot, summary)
             preview = await preview_draft(session, app, contract)
     except AppStartError:  # nothing runs yet: the checks are drafted from the issue alone
         contract, result = await drafted("", "")

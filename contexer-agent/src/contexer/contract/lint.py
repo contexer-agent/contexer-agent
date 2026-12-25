@@ -94,8 +94,8 @@ OPTION_MAY_NOT_PASS = "if this is an option of a select it is not visible until 
 _VERDICTS = frozenset("true false valid invalid sorted unsorted ascending descending asc desc ok yes no pass passed correct".split())
 _VALUE_WORD = re.compile(r"[a-z0-9]+")
 _TEST_ID_IN_CSS = re.compile(r"""data-testid\s*=\s*["']?([^"'\]\s]+)""")
-# Where a page's text was cut at its size limit (observer/playwright.py): what is not in it may be on the page.
-_CUT_SHORT = "(truncated)"
+# Where a page's text was cut at its size limit (observer/playwright.py, gate/grounding.py): what is not in it may be on the page.
+_CUT_SHORT = re.compile(r"\(truncated\)|- \.\.\. \(\d+ lines? left out\)")
 # One line of the ARIA tree a page is read as (observer/playwright.py): its indent, its role and its name.
 _TREE_LINE = re.compile(r'^(\s*)- (\w+)(?: "((?:[^"\\]|\\.)*)")?')
 _QUOTE = r"""["'`“”‘’]?"""
@@ -278,7 +278,7 @@ def _order_over_one(expectation: Expectation, seen: str | None) -> str:
     if target.text:
         return f'"{expectation.describe()}": {ORDER_OVER_ONE_TEXT}'
     pages = (seen or "").strip().lower()
-    if not target.test_id or not pages or _CUT_SHORT in pages:
+    if not target.test_id or not pages or _CUT_SHORT.search(pages):
         return ""
     once = pages.count(f'data-testid="{target.test_id}"'.lower()) == 1
     return f'"{expectation.describe()}": {ORDER_OVER_ONE_SEEN}' if once else ""
@@ -298,7 +298,7 @@ def _steps_not_seen(steps: list[Step], seen: str | None, goal: str) -> list[str]
     Each target once: three steps on one missing field are one flag.
     """
     pages = _folded((seen or "").strip())
-    if not pages or _CUT_SHORT in pages:
+    if not pages or _CUT_SHORT.search(pages):
         return []
     said = _folded(goal)
     flags: list[str] = []
@@ -374,7 +374,7 @@ def _option_not_seen(steps: list[Step], expectation: Expectation, seen: str | No
     certain = f'"{expectation.describe()}": {OPTION_CANNOT_PASS}: {count_option(" ".join(said.split()))}'
     if listed:
         return "" if (drawn if by_role else shown) else certain
-    if drawn or shown or (pages and _CUT_SHORT not in pages and not of_select):
+    if drawn or shown or (pages and not _CUT_SHORT.search(pages) and not of_select):
         return ""
     likely = certain.replace(OPTION_CANNOT_PASS, OPTION_MAY_NOT_PASS, 1)
     if by_role:
@@ -409,7 +409,7 @@ def _states_its_verdict(expectation: Expectation, seen: str | None, goal: str) -
         return ""
     subject = f'attribute "{expectation.attribute}" expected to say "{said}"'
     pages = (seen or "").strip()
-    if not pages or _CUT_SHORT in pages:
+    if not pages or _CUT_SHORT.search(pages):
         return "" if _named(attribute, pages) else f"{subject}: {MAY_BE_WRITTEN}"
     test_id = _test_id(expectation)
     missing = [] if _named(attribute, pages) else ["the attribute"]

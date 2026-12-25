@@ -1288,7 +1288,7 @@ any check runs (`VerificationSession.undefined_data`; `verify`, `replay` and
 the MCP replay say it before the app is started). The approval hash covers the
 field when it is set and is unchanged for a check without it.
 `starting_data` lists each name, its command and the files it names for the
-Intent agent, with at most 12,000 characters of file text over all of them,
+agent that drafts, with at most 12,000 characters of file text over all of them,
 and a drafted check that names data the project lacks is sent back once.
 
 ### Process trees (`procutil.py`)
@@ -2135,6 +2135,22 @@ changed nothing (`go_on_after`), while a repair round is left.
   run`: "Drafted from: /dashboard (after sign-in),
   /dashboard/opportunities", or that the checks were drafted from the
   goal alone. `contexer verify "GOAL"` reads and says them the same way.
+- **What a draft is given of a page** (#351, `grounding.py: page_for_goal`).
+  The whole outline when it has at most 12,000 characters. Of a longer page
+  first a menu or header that a page before it has in the same words is one
+  line, then an option list of more than 12 is its first six options, the chosen
+  one and those the goal names, and then the page is cut around the names the
+  goal uses, as for a failed check (section 5, `pagecut.py`): headings whose
+  words stand in the goal in one piece ("saved loan" is "Saved loans"), what the
+  goal quotes, then other names. A line says how many lines are left out, and
+  the flags that say "on no page the draft read" are not given for a page that
+  was cut. The outline is masked first and is never written to a run's folder;
+  `result.json` keeps the first 4,000 characters, as before.
+- **The app's starting data goes to both drafters** (#351): the reset command
+  and the files it names (`appserver/reset.py: starting_data`), as untrusted
+  data. `VerificationSession.compile` gives it to the drafter of `contract
+  draft`, `verify "GOAL"` and of `run` without a crew model; the Intent agent had
+  it before.
 - **A redirect is said** (#342): "/dashboard/profile (the app sent the
   browser to /onboarding)". `gate/landing.py` decides from the two addresses
   and the goal's words. `Grounding.held`: it is a step somebody has to finish

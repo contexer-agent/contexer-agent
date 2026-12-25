@@ -4,6 +4,12 @@
 
 ### Fixed
 
+- **A draft is made from the part of the page the goal is about, and from the app's own data (#351).** Seen live: a page
+  was cut after its first 4,000 characters, and the two loans the goal was about came after that. A draft now gets up to
+  12,000 characters of a page. Of a longer one it gets what is nearest to the headings and names the goal uses, and a
+  line says how much is left out. And the rows that `[app] reset` puts in are given to the drafter of
+  `contexer contract draft`, `contexer verify "GOAL"` and of `contexer run` without a crew model too: only the Intent
+  agent had them, and the others invented names. Both are masked and marked as data.
 - **An earlier check that also fails on the code as it was found no longer costs the attempt that proved the goal
   (#370).** Seen live: attempt 3 proved the whole goal and was put back to attempt 2, because two checks of another
   page failed on rows that Contexer's own checks had stored and `[app] reset` does not clear. To make them pass, the

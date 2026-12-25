@@ -14,6 +14,10 @@ read beyond the first.
 An app may answer a page with another one (#342). The list then names both, and the page is given to the model
 as the one it is. ``landing.py`` tells a step somebody has to finish first from every other redirect.
 
+A page is given whole when there is room for it, and otherwise the part of it the goal is about: what is nearest to
+the headings and the names on it that the goal uses (``page_for_goal``, #351). The first 4,000 characters of a page
+are its menu and its header, and the list a goal was about came after them. A line says how much is left out.
+
 What is not done here: reading a page again after an action the goal describes (a search, opening a
 dialog). Which control to press and what to type would have to be chosen from the goal's words; done in
 code that is a guess that submits forms on a person's app, and done by a model it is an agent acting before
@@ -33,10 +37,17 @@ from contexer.addresses import credential_values, with_credentials_of
 from contexer.appserver import RunningApp
 from contexer.gate.landing import SIGN_IN, about, below, place, same_page, same_site, step
 from contexer.gate.session import DEV_SERVER_LOAD_TIMEOUT, VerificationSession
+from contexer.observer.models import BrowserObservation
 from contexer.observer.network import site
-from contexer.verification.checks import mask_here, masking
+from contexer.verification.checks import mask_here, masking, whole_words
+from contexer.verification.pagecut import cut_page
 
 MAX_GOAL_PAGES = 3
+# How much of one page's outline a draft is given. The page a goal is about is often a long one, and its test ids are listed last.
+DRAFT_PAGE_CHARS = 12_000
+# How many names of a page a goal can be cut around, and how long one is.
+_MAX_NAMES = 10
+_MAX_NAME_WORDS = 8
 GOAL_ALONE = "Drafted from the goal alone: no page of the app was read, so the names in these checks are guesses."
 
 # Not the end of a tag (</form>), an import (@/components), a home folder (~/x) or a route's pattern (/users/[id]/edit).
@@ -52,6 +63,13 @@ _SMALL_WORDS = frozenset(
 # A link that ends a session or removes something is not read to learn what a page shows.
 _NEVER_FOLLOWED = re.compile(r"log[\s_-]*(out|off)|sign[\s_-]*(out|off)|delete|remove|destroy|unsubscribe|deactivate", re.IGNORECASE)
 _MAX_LINK_WORDS = 4
+_QUOTED = re.compile(r"""["'`“‘]([^"'`“”‘’]{2,60})["'`”’]""")
+# A line of a page's outline: how deep it is, its role, its name, and the text after it.
+_LINE = re.compile(r"""^(\s*)- '?([a-z]+)(?: "((?:[^"\\]|\\.)*)")?(?: \[[^\]]*\])*(?::(?: (.*))?)?$""")
+# The parts of a page that are the same on every page of an app.
+_FRAME = ("banner", "navigation", "contentinfo", "complementary")
+# An option list longer than this is shown by its first options, the chosen one and those the goal names.
+_MAX_OPTIONS = 12
 
 
 def pages_in_goal(goal: str) -> list[str]:
@@ -171,6 +189,116 @@ def links_the_goal_names(goal: str, links: Sequence[PageLink], page_url: str, *,
     return sorted(found, key=lambda path: found[path])[: max(limit, 0)]
 
 
+def names_the_goal_uses(goal: str, outline: str) -> list[str]:
+    """What the page has by a name that is in ``goal``: its headings in the goal's order, what the goal quotes, then other names.
+
+    A name counts when all its words stand in the goal next to each other, one or many ("saved loan", "Saved loans"),
+    and one of them says something: "Page" and "Show" are in most goals.
+    """
+    goal_words = _words(goal)
+    headings: dict[str, int] = {}
+    others: dict[str, int] = {}
+    for line in outline.splitlines():
+        found = _LINE.match(line)
+        if found is None:
+            continue
+        name = " ".join((found[3] or found[4] or "").replace('\\"', '"').strip("'").split())
+        words = _words(name)
+        if not words or len(words) > _MAX_NAME_WORDS or not any(len(word) >= 3 and word not in _SMALL_WORDS for word in words):
+            continue
+        position = _position(goal_words, words)
+        if position is not None:
+            (headings if found[2] == "heading" else others).setdefault(name, position)
+    quoted = [" ".join(said.split()) for said in _QUOTED.findall(goal)]
+    seen = " ".join(outline.split())
+    quoted = [said for said in quoted if whole_words(said).search(seen)]
+    longest_first = sorted(others, key=lambda name: (-len(name.split()), others[name]))
+    names = [*sorted(headings, key=lambda name: headings[name]), *quoted, *longest_first]
+    return list({name.casefold(): name for name in reversed(names)}.values())[::-1][:_MAX_NAMES]
+
+
+def page_for_goal(outline: str, goal: str, *, shown: Sequence[str] = (), limit: int = DRAFT_PAGE_CHARS) -> str:
+    """What a draft for ``goal`` is given of a page: all of its masked ``outline``, or the part that is about the goal.
+
+    ``shown``: what the model is given of the pages before it. A menu that is there already is not repeated. When the
+    page is still too long, a long list of options is shortened, and what is left is cut around the names the goal uses.
+    """
+    page = _without_the_frame(outline, shown)
+    if len(page) <= limit:
+        return page
+    page = _with_few_options(page, goal)
+    return "\n".join(cut_page(page, names_the_goal_uses(goal, page), max_chars=limit).lines)
+
+
+def _whole(page: BrowserObservation, goal: str, shown: Sequence[str]) -> str:
+    """One masked page for a draft."""
+    return page_for_goal(page.outline, goal, shown=shown)
+
+
+def _without_the_frame(outline: str, shown: Sequence[str]) -> str:
+    """``outline`` with each menu, header and footer that a page before it has in the same words as one line that says so."""
+    if not shown:
+        return outline
+    lines = outline.splitlines()
+    before = [f"{page}\n" for page in shown]
+    out: list[str] = []
+    at = 0
+    while at < len(lines):
+        found = _LINE.match(lines[at])
+        end = at + 1
+        if found is not None and found[2] in _FRAME:
+            depth = len(found[1])
+            while end < len(lines) and len(lines[end]) - len(lines[end].lstrip()) > depth:
+                end += 1
+            block = "\n".join(lines[at:end])
+            if end - at > 2 and any(f"{block}\n" in page for page in before):
+                out.append(f"{found[1]}- {found[2]}: as on a page above")
+                at = end
+                continue
+        out += lines[at:end]
+        at = end
+    return "\n".join(out)
+
+
+def _with_few_options(outline: str, goal: str) -> str:
+    """``outline`` with every long run of options shortened; each stretch that is left out says how long it was."""
+    said = " ".join(goal.split())
+    lines = outline.splitlines()
+    out: list[str] = []
+    run: list[str] = []
+
+    def close() -> None:
+        left = 0
+        for n, line in enumerate(run):
+            name = (_LINE.match(line) or [""] * 5)[3] or ""
+            if len(run) <= _MAX_OPTIONS or n < _MAX_OPTIONS // 2 or "[selected]" in line or (name and whole_words(name).search(said)):
+                if left:
+                    out.append(_left_out(line, left))
+                out.append(line)
+                left = 0
+            else:
+                left += 1
+        if left:
+            out.append(_left_out(run[-1], left))
+        run.clear()
+
+    for line in lines:
+        found = _LINE.match(line)
+        is_option = found is not None and found[2] == "option"
+        if run and (not is_option or line[: len(line) - len(line.lstrip())] != run[0][: len(run[0]) - len(run[0].lstrip())]):
+            close()
+        if is_option:
+            run.append(line)
+        else:
+            out.append(line)
+    close()
+    return "\n".join(out)
+
+
+def _left_out(beside: str, count: int) -> str:
+    return f"{' ' * (len(beside) - len(beside.lstrip()))}- ... ({count} line{'' if count == 1 else 's'} left out)"
+
+
 @dataclass(frozen=True)
 class Grounding:
     """What a draft is given of the app, and the pages it came from, each as it is said to a person."""
@@ -245,7 +373,7 @@ async def read_goal_pages(session: VerificationSession, app: RunningApp, goal: s
     extra: dict[str, Any] = {"storage_state": state} if state is not None else {}
     if app.kind == "dev":
         extra["timeout"] = DEV_SERVER_LOAD_TIMEOUT  # a dev server compiles a page the first time it is asked for
-    parts = [load.ui_snapshot]
+    parts = [session.page_said + _whole(load, goal, []) if load.outline else load.ui_snapshot]
     read = [(place(began, app.url, mask), began, home)]
     for path, url in [] if first_only else opening[:MAX_GOAL_PAGES]:
         try:
@@ -261,7 +389,9 @@ async def read_goal_pages(session: VerificationSession, app: RunningApp, goal: s
         if not same_page(url, landed):
             said = f"The app answered {name} with the page at {place(landed, app.url, mask)}"
         above = any(same_page(before, landed) for _, _, before in read)
-        parts.append(f"{said}, which is shown above." if above else f"{said}:\n{mask(page.ui_snapshot)}")
+        seen = page.masked(mask)  # it is cut after that
+        shown = _whole(seen, goal, parts) if seen.outline else seen.ui_snapshot
+        parts.append(f"{said}, which is shown above." if above else f"{said}:\n{shown}")
         read.append((name, url, landed))
 
     pages: list[str] = []

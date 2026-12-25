@@ -257,8 +257,12 @@ class PlaywrightObserver:
         screenshot_dir: str | Path | None = None,
         storage_state: dict[str, Any] | None = None,
         patient: bool = False,
+        whole: bool = False,
     ) -> BrowserObservation:
-        """Navigate to URL and capture runtime page state, errors, and DOM. ``patient``: checks are drafted from it."""
+        """Navigate to URL and capture runtime page state, errors, and DOM. ``patient``: checks are drafted from it.
+
+        ``whole``: keep all of the page's outline too, as a ``patient`` look does.
+        """
         from playwright.async_api import Error as PlaywrightError
 
         console_errors: list[str] = []
@@ -346,6 +350,7 @@ class PlaywrightObserver:
                     logger.debug("Failed to extract interactive elements: %s", e)
 
                 ui_snapshot = await capture_ui_snapshot(page)
+                outline = await capture_ui_snapshot(page, None) if patient or whole else ""
 
                 # Extract headings
                 headings: list[str] = []
@@ -395,6 +400,7 @@ class PlaywrightObserver:
                     network_errors=network_errors,
                     interactive_elements=interactive_elements,
                     ui_snapshot=ui_snapshot,
+                    outline=outline,
                     headings=headings,
                     status_code=status_code,
                     screenshot_path=shot_path_str,
@@ -404,7 +410,7 @@ class PlaywrightObserver:
 
         except _WentOn as left:  # read where it ended, once
             where = with_credentials_of(str(left), url) if site(str(left)) == site(url) else str(left)
-            seen = await self.observe(where, timeout, screenshot, screenshot_dir, storage_state)
+            seen = await self.observe(where, timeout, screenshot, screenshot_dir, storage_state, whole=True)
             # Why that failed would name the address with its query.
             failed = seen.error and "The page the app went on to could not be read."
             return seen.model_copy(update={"url": without_credentials(url), "address": url, "error": failed})

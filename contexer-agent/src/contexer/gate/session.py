@@ -14,7 +14,7 @@ from urllib.parse import urljoin, urlsplit
 from contexer import __version__
 from contexer.addresses import credential_values, without_credentials
 from contexer.appserver import RunningApp
-from contexer.appserver.reset import reset_command, run_reset, unknown_data
+from contexer.appserver.reset import reset_command, run_reset, starting_data, unknown_data
 from contexer.browser.tools import sign_in_secrets
 from contexer.config.project import (
     AuthSettings,
@@ -169,6 +169,8 @@ class VerificationSession:
         self.load: BrowserObservation | None = None
         # The address `load` was asked for and the one it ended on, as they are: compared, and never said or stored.
         self.opened: tuple[str, str] = ("", "")
+        # The line that comes before what `load` read when that is not the page a check starts at; '' when it is.
+        self.page_said = ""
         self.sign_in_error: str | None = None
         # How often the sign-in may be tried (1, or SIGN_IN_TRIES where the caller knows the steps worked
         # before), and how often it was.
@@ -327,19 +329,21 @@ class VerificationSession:
             loaded = await self.observer.observe(asked, **kwargs)
         self.opened = asked, loaded.landed_url or without_credentials(asked)  # as a browser says where it is
         self.load = loaded.masked(mask)  # it is kept in result.json, as a check's result is
+        self.page_said = ""
         if self.load.ui_snapshot and not same_page(*self.opened):
-            self.load.ui_snapshot = (
+            self.page_said = (
                 f"Page address: {place(self.opened[1], app.url, mask)} (where the app sent the browser when it opened "
-                f"{place(asked, app.url, mask)}; a check starts at /)\n" + self.load.ui_snapshot
+                f"{place(asked, app.url, mask)}; a check starts at /)\n"
             )
         elif home and self.load.ui_snapshot:
             # Seen on a real app: "/" was a public landing page even signed in, checks were drafted from
             # it, and the model never saw the app's own menu. The page shown is where sign-in lands, and
             # the drafting model is told its address, because a check still starts at "/".
-            self.load.ui_snapshot = (
+            self.page_said = (
                 f"Page address: {home} (where the app puts a person who has signed in; a check starts at /, so a "
-                f"check about this page begins with a goto to {home})\n" + self.load.ui_snapshot
+                f"check about this page begins with a goto to {home})\n"
             )
+        self.load.ui_snapshot = self.page_said + self.load.ui_snapshot
         return self.load
 
     def _signed_in_home(self, app: RunningApp) -> str:
@@ -431,9 +435,11 @@ class VerificationSession:
 
         ``origin`` is where a goal nobody typed came from (a GitHub issue); the drafting prompt quotes it as data.
         ``ui_snapshot`` is what was read of the app when more than the first page was (``gate/grounding.py``).
+        The model is also given what the project's reset command puts in the app's data (#351).
         """
         ui = ui_snapshot if ui_snapshot is not None else (self.load.ui_snapshot if self.load and self.load.success else "")
-        analysis = await analyzer.analyze(goal, repo_context, ui, secrets=sign_in_secrets(self.auth), origin=origin)
+        rows = starting_data(self.project_dir, self.reset, self.data)
+        analysis = await analyzer.analyze(goal, repo_context, ui, secrets=sign_in_secrets(self.auth), origin=origin, start_data=rows)
         return Contract.from_analysis(analysis, contract_id)
 
     async def verify(

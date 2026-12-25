@@ -169,6 +169,7 @@ class GoalAnalyzer:
         ui_snapshot: str = "",
         secrets: Sequence[str] = (),
         origin: str = "",
+        start_data: str = "",
     ) -> GoalAnalysis:
         """Derive acceptance criteria with executable checks.
 
@@ -178,6 +179,7 @@ class GoalAnalyzer:
         password, say) are masked in what the model is sent, with every key in
         the environment and anything shaped like one. ``origin`` says where a
         goal nobody typed came from (a GitHub issue); such a goal is quoted as data.
+        ``start_data`` is what the project puts in the app's data before every check (``appserver/reset.py: starting_data``).
         """
         best: GoalAnalysis | None = None
         self.last_error = None if self.llm_provider else NO_DRAFTING_MODEL
@@ -185,7 +187,7 @@ class GoalAnalyzer:
             try:
                 # First ask for JSON mode (routers drop it for models without support);
                 # the retry goes without it in case a provider rejects the parameter.
-                candidate = await self._analyze_with_llm(goal, repo_context, ui_snapshot, attempt == 1, secrets, origin)
+                candidate = await self._analyze_with_llm(goal, repo_context, ui_snapshot, attempt == 1, secrets, origin, start_data)
             except Exception as exc:
                 err_msg = str(exc)
                 self.last_error = (err_msg.splitlines()[0] if err_msg else type(exc).__name__)[:300]
@@ -223,6 +225,7 @@ class GoalAnalyzer:
         json_mode: bool = False,
         secrets: Sequence[str] = (),
         origin: str = "",
+        start_data: str = "",
     ) -> GoalAnalysis:
         assert self.llm_provider is not None
         # What the project and the running app say is data: marked like in every agent's task, so text
@@ -237,6 +240,12 @@ class GoalAnalyzer:
             "those names become part of the contract.\n\n"
             if ui_snapshot
             else "The application has no rendered UI yet; every locator you choose becomes part of the contract.\n\n"
+        )
+        data_section = (
+            "The data every check starts from. Use the names and the values that are in it, and invent no others:\n"
+            f"{untrusted('data', start_data)}\n\n"
+            if start_data.strip()
+            else ""
         )
         source = untrusted("source", repo_context.source_excerpt) if repo_context else ""
         source_section = (
@@ -255,6 +264,7 @@ class GoalAnalyzer:
             f"User Goal: {quoted_goal(goal, origin)}\n\n"
             f"Project Context:\n{context_str}\n\n"
             f"{ui_section}"
+            f"{data_section}"
             f"{source_section}"
             f"{CHECK_DSL_GUIDE}\n"
             "Criteria must be tailored to what the user asked for; do not add generic criteria they did not request.\n\n"
