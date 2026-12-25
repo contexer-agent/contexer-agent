@@ -12,7 +12,8 @@ list had before are expected where every layout shows them:
   value to its server fails there. Only when the check itself opened the page the list is on: a list behind a click or a tab
   is not there after the page is opened again, and that would fail a right app.
 
-Nothing the draft expected is lost, and an app that was wrong for the draft is wrong for one of these. With no control that
+Nothing that could fail is lost, and an app that was wrong for the draft is wrong for one of these. Left out is a text that
+the name of a control the steps use holds: "Car loan" is there as long as "Edit Car loan" is. With no control that
 closes the form, in the checks or quoted in the goal, there is no such place. The check is then left as it is and flagged
 (``beside_the_form``), and a person decides.
 
@@ -69,6 +70,10 @@ def apart_from_the_form(goal: str, drafts: Sequence[_Drafted], seen: str | None)
         if shut is None:
             continue
         rest = [expectation for expectation in check.expect if expectation not in old]
+        old = [expectation for expectation in old if not _shown_by_a_step(check, expectation)]
+        if not old:
+            found[at] = [(check_id, description, check.model_copy(update={"expect": rest}))]
+            continue
         old += [expectation for expectation in rest if expectation.kind == "no_errors"]
         said = [f'"{e.target.text}"' for e in old if e.target is not None]
         still = f"it still has {', '.join(said[:_MAX_SAID])}{f' and {len(said) - _MAX_SAID} more' if len(said) > _MAX_SAID else ''}."
@@ -82,6 +87,12 @@ def apart_from_the_form(goal: str, drafts: Sequence[_Drafted], seen: str | None)
             taken.add(name)
             found[at].append((name, f"{what}: {where}", check.model_copy(update={"steps": [*check.steps, step], "expect": old})))
     return found
+
+
+def _shown_by_a_step(check: Check, expectation: Expectation) -> bool:
+    """Whether the name of a control that a step uses holds the text: "Car loan" is there as long as "Edit Car loan" is."""
+    text = _folded(expectation.target.text or "") if expectation.target is not None else ""
+    return bool(text) and any(step.target is not None and text in _folded(step.target.name or "") for step in check.steps)
 
 
 def beside_the_form(goal: str, check: Check, seen: str | None) -> list[Expectation]:

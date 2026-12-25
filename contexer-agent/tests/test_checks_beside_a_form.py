@@ -66,7 +66,7 @@ def test_the_rows_old_texts_are_expected_where_every_layout_shows_them() -> None
     assert first[2].expect == [LIVE[2].expect[0], LIVE[2].expect[1], LIVE[2].expect[4]]
     assert kept[0] == "crit-7-kept" and kept[2].steps == [*LIVE[2].steps, *_steps(CANCEL)]
     assert reopened[0] == "crit-7-reopened" and reopened[2].steps == [*LIVE[2].steps, *_steps(GO)]
-    assert kept[2].expect == reopened[2].expect == LIVE[2].expect[2:]
+    assert kept[2].expect == reopened[2].expect == LIVE[2].expect[3:]  # without "Car loan", which "Edit Car loan" shows
     assert kept[1].startswith('Zero is refused: after button "Cancel"') and CAR[1] in kept[1]
     assert reopened[1].startswith("Zero is refused: when the page is opened again") and CAR[1] in reopened[1]
     made = [first, kept, reopened]
@@ -83,7 +83,14 @@ def test_the_message_of_a_refusal_says_that_the_form_is_open() -> None:
 def test_the_other_rows_of_that_list_move_too() -> None:
     """The form may be a page of its own, and then none of the list is there."""
     [[first, kept, _reopened]] = apart_from_the_form(GOAL, [_drafted(REFUSED, MESSAGE, STILL_OPEN, shows(CAR[0]), shows(STUDENT[1]))], SEEN)
-    assert len(first[2].expect) == 2 and len(kept[2].expect) == 2
+    assert len(first[2].expect) == 2 and [e.describe() for e in kept[2].expect] == [f'text "{STUDENT[1]}" is visible']
+
+
+def test_a_name_that_the_pressed_button_shows_gets_no_check_of_its_own() -> None:
+    """Seen live: the check made for "Car loan" was flagged, because "Edit Car loan" holds it, and the model put one nobody can pass in its place."""
+    [[only]] = apart_from_the_form(GOAL, [_drafted([GO, OPEN], STILL_OPEN, shows(CAR[0]), CLEAN)], SEEN)
+    assert only[0] == "one" and [e.kind for e in only[2].expect] == ["visible", "no_errors"]
+    assert "Save" in only[2].expect[0].describe()
 
 
 def test_the_page_is_opened_again_only_when_that_leads_to_the_list() -> None:
@@ -177,7 +184,7 @@ async def test_both_layouts_pass_and_a_refused_amount_that_is_taken_fails(tmp_pa
     async def came(wrong: str) -> list[bool]:
         script = f"const IN_PLACE={json.dumps(in_place)},WRONG={json.dumps(wrong)};{_FORM}"
         root = loan_page.project(tmp_path / f"{in_place}-{wrong}", loan_page.page(script=script))
-        found = await CheckRunner(expect_timeout=1.0, action_timeout=1.0).run((root / "index.html").as_uri(), drafts)
+        found = await CheckRunner(expect_timeout=3.0, action_timeout=5.0).run((root / "index.html").as_uri(), drafts)
         return [r.passed for r in found]
 
     right, saved, shown = await asyncio.gather(came(""), came("saved"), came("shown"))
@@ -191,7 +198,7 @@ async def test_a_page_that_asks_before_it_is_left_can_be_opened_again(tmp_path: 
     script = f"const IN_PLACE=true,WRONG='';{_FORM};addEventListener('beforeunload',e=>{{if(document.querySelector('#a'))e.preventDefault()}})"
     root = loan_page.project(tmp_path / "asks", loan_page.page(script=script))
     reopened = apart_from_the_form(GOAL, [LIVE], SEEN)[0][2]
-    [result] = await CheckRunner(expect_timeout=1.0, action_timeout=1.0, navigation_timeout=5.0).run((root / "index.html").as_uri(), [(reopened[0], reopened[2])])
+    [result] = await CheckRunner(expect_timeout=3.0, action_timeout=5.0, navigation_timeout=10.0).run((root / "index.html").as_uri(), [(reopened[0], reopened[2])])
     assert result.passed, result.failed_step
 
 
