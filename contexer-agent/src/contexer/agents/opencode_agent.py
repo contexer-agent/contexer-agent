@@ -31,7 +31,7 @@ from contexer.agents.opencode_lean import LEAN_TOOLS, asked_for, lean_config, mc
 from contexer.agents.records import RECORD_PATHS, names_records
 from contexer.checkpoint.shadow import SECRET_FILES
 from contexer.opencode.adapter import OpenCodeAdapter
-from contexer.opencode.models import ExecutionStatus, OpenCodeExecutionResult, OpenCodePermission
+from contexer.opencode.models import ExecutionStatus, OpenCodeExecutionResult, OpenCodePart, OpenCodePermission
 from contexer.procutil import ProcessTree, spawn_tree
 
 if TYPE_CHECKING:
@@ -114,7 +114,7 @@ class OpenCodeAgent(CodingAgentAdapter):
         tools.off = frozenset(self.lean.tools) if self.lean is not None else frozenset()
         tools.call_limit = call_timeout
         result: OpenCodeExecutionResult | None = None
-        quiet = 0.0
+        quiet, left = 0.0, timeout
         try:
             adapter = self._ensure_server(Path(workdir))
             if session_id is None:
@@ -125,24 +125,21 @@ class OpenCodeAgent(CodingAgentAdapter):
             # The session exists on the server before the prompt is sent, and outlives this process (issue 238).
             tell(on_progress, Progress("session", session_id=session_id))
             tell(on_progress, Progress("note", f"OpenCode session {session_id} working"))
-            # The message endpoint answers only when the turn ends; report what the session gains as it happens.
-            # The watcher ends on its own only when the session has gained nothing for `silence_timeout`, or
-            # when a command runs well past its own limit (`tools.overrun`).
-            tools.heard = time.monotonic()
-            send = asyncio.ensure_future(adapter.send_prompt(session_id=session_id, prompt=prompt, wait=True, timeout=timeout))
-            watcher = asyncio.create_task(tools.follow(adapter, session_id, on_progress, silence_timeout))
-            try:
-                await asyncio.wait({send, watcher}, return_when=asyncio.FIRST_COMPLETED)
-                if send.done() or watcher.exception() is not None:
-                    result = await send  # the answer is what counts, also when it came with the silence
-                else:
-                    quiet = watcher.result()
-            finally:
-                watcher.cancel()
-                send.cancel()
+            ask, asked, written = prompt, 0, 0
+            while True:
+                result, quiet = await self._answer(adapter, tools, session_id, ask, left, on_progress, silence_timeout)
+                if result is None:
+                    break
+                await tools.poll(adapter, session_id, on_progress)  # the calls made since the last poll
+                left = timeout - (time.monotonic() - started)
+                if tools.cut_off is None or result.status is not ExecutionStatus.COMPLETED or left <= 0:
+                    break
+                if asked >= _MOST_CUTS or (asked and len(tools.written) == written):
+                    break  # asked before, and nothing was written since: asking again gives the same
+                ask, asked, written = _GO_ON_SMALLER, asked + 1, len(tools.written)
+                tell(on_progress, Progress("notice", f"{_at_the_limit('The model', tools.cut_off)}: asked to go on in smaller pieces"))
             if result is None:
                 # The model never answered, or stopped answering. Waiting out `timeout` would say no more.
-                await asyncio.wait({send}, timeout=5)  # the request is given up before the server is told
                 if tools.overrun is not None:
                     await self._note_command()
                 await _stop(adapter, session_id)
@@ -174,7 +171,6 @@ class OpenCodeAgent(CodingAgentAdapter):
                     largest_call=tools.largest,
                     files_touched=sorted(tools.edited),
                 )
-            await tools.poll(adapter, session_id, on_progress)  # the calls made since the last poll
         except asyncio.CancelledError:
             # Ctrl+C: the server would carry on with the turn, editing files after Contexer stopped.
             if session_id is not None and self._adapter is not None:
@@ -197,9 +193,25 @@ class OpenCodeAgent(CodingAgentAdapter):
             ExecutionStatus.COMPLETED: "completed",
             ExecutionStatus.ABORTED: "cancelled",
         }.get(result.status, "failed")
+        if status == "completed" and tools.cut_off is not None:
+            # OpenCode ends the turn there and calls it done. What the model was writing was not saved (#425).
+            again = " again after it was asked for smaller pieces" if asked else ""
+            return AgentTurn(
+                status="failed",
+                session_id=session_id,
+                error=f"{_at_the_limit(f'{self.provider}/{self.model_id}', tools.cut_off)}{again}, so what it was writing was not saved. {_RAISE_IT}",
+                stopped_early=f"its model's answer was cut off at the output limit{again}",
+                duration_seconds=time.monotonic() - started,
+                tool_calls=tools.count,
+                usage=tools.usage,
+                largest_call=tools.largest,
+                files_touched=sorted(tools.edited),
+            )
         timed_out = bool(result.error and "timed out" in result.error)
         error = result.error
         if timed_out:
+            if asked:  # the limit of the whole turn, not of what was left of it
+                error = f"Execution timed out after {timeout:.1f} seconds."
             if tools.in_call:
                 await self._note_command()
             await _stop(adapter, session_id)
@@ -220,6 +232,37 @@ class OpenCodeAgent(CodingAgentAdapter):
             largest_call=tools.largest,
             files_touched=[d.file for d in result.diff],
         )
+
+    async def _answer(
+        self,
+        adapter: OpenCodeAdapter,
+        tools: _ToolWatch,
+        session_id: str,
+        prompt: str,
+        timeout: float,
+        on_progress: ProgressFn | None,
+        silence: float,
+    ) -> tuple[OpenCodeExecutionResult | None, float]:
+        """Send ``prompt`` and wait for the answer: (the result, 0), or (None, the seconds of silence) when the watcher
+        ended it.
+
+        The message endpoint answers only when the turn ends; what the session gains is reported as it happens. The
+        watcher ends on its own only when the session has gained nothing for ``silence`` seconds, or when a command
+        runs well past its own limit (``tools.overrun``).
+        """
+        tools.heard = time.monotonic()
+        send = asyncio.ensure_future(adapter.send_prompt(session_id=session_id, prompt=prompt, wait=True, timeout=timeout))
+        watcher = asyncio.create_task(tools.follow(adapter, session_id, on_progress, silence))
+        try:
+            await asyncio.wait({send, watcher}, return_when=asyncio.FIRST_COMPLETED)
+            if send.done() or watcher.exception() is not None:
+                return await send, 0.0  # the answer is what counts, also when it came with the silence
+            quiet = watcher.result()
+        finally:
+            watcher.cancel()
+            send.cancel()
+        await asyncio.wait({send}, timeout=5)  # the request is given up before the server is told
+        return None, quiet
 
     def close(self) -> None:
         if self._server is not None:
@@ -467,6 +510,22 @@ CALL_GRACE = 60.0
 # The most one look at the session may add to the time a command has run. Looks are two seconds apart and a slow
 # one takes a few more; a longer gap is a machine that slept, or a server that did not answer, and is not counted.
 _LOOK_CAP = 10.0
+# How often a session is asked to go on after an answer that was cut off at the model's output limit (#425). After the
+# first time only when a file was written, or a command run, since the last cut.
+_MOST_CUTS = 3
+_GO_ON_SMALLER = (
+    "Your last answer was cut off at your output limit, so the file or call you were writing was not saved. "
+    "Go on with the work in smaller pieces: no more than about 100 lines in one call. Write the first part of a long file, "
+    "then add the rest with further edits, or split it into several files. Do not repeat what is already written."
+)
+_RAISE_IT = "Raise the model's output limit in OpenCode (docs/usage.md says where), or try another model with --model."
+
+
+def _at_the_limit(who: str, tokens: int) -> str:
+    """``tokens`` is what the answer held when it was cut, 0 when the server did not say."""
+    return f"{who} was cut off at its output limit" + (f" ({tokens:,} tokens)" if tokens else "")
+
+
 # Said when the command was not ended with the turn: the server is not Contexer's to end.
 _MAY_GO_ON = "; the OpenCode server was not started by Contexer, so the command may still be running"
 
@@ -522,6 +581,11 @@ class _ToolWatch:
         self._earlier: set[str] = set()
         # The files this turn's edit tools were given, as paths in the project.
         self.edited: set[str] = set()
+        # The edits and commands of this turn that completed: whether anything was done since an answer was cut off.
+        self.written: set[str] = set()
+        # The output tokens of the turn's last answer when that answer ended at the model's output limit (0: not said).
+        # None: it ended otherwise. OpenCode ends the turn there, with no error (`finish: "length"`, 1.4.3).
+        self.cut_off: int | None = None
         # What the agent has begun and not finished, as it was last passed on; "" when nothing is.
         self._begun = ""
         # When the session last gained anything from the agent (time.monotonic), and what it held then.
@@ -636,11 +700,14 @@ class _ToolWatch:
         # The counts after each model call that ended since the last look: each is said, so a call can be told apart.
         after_each: list[TokenCounts] = []
         held: list[Any] = []
+        cut_off: int | None = None
         for message in await adapter.get_messages(session_id):
             if not count:
                 self._earlier.add(message.info.id)
-            elif message.info.id not in self._earlier and message.info.role == "assistant" and message.info.error:
-                self._failed = _error_text(message.info.error) or self._failed
+            elif message.info.id not in self._earlier and message.info.role == "assistant":
+                if message.info.error:
+                    self._failed = _error_text(message.info.error) or self._failed
+                cut_off = _last_output(message.parts) if message.info.finish == "length" else None
             for index, part in enumerate(message.parts):
                 key = part.id or part.callID or f"{message.info.id}:{index}"
                 if not count:
@@ -659,6 +726,8 @@ class _ToolWatch:
                     else:
                         self.running.pop(key, None)
                     writing_call = writing_call or status == "pending"
+                    if status == "completed" and part.tool in (*_EDIT_TOOLS, _COMMAND_TOOL):
+                        self.written.add(key)
                     if status in ("running", "completed", "error") and key not in self._seen:
                         self._seen.add(key)
                         self.count += 1
@@ -680,6 +749,7 @@ class _ToolWatch:
                     self.largest = max(self.largest or 0, step.sent)
                     after_each.append(self.usage)
         self.in_call = running
+        self.cut_off = cut_off
         if tuple(held) != self._held:  # a new part, a call that went on, text that grew, a part that ended
             self._held = tuple(held)
             self.heard = time.monotonic()
@@ -783,6 +853,11 @@ def _step_tokens(tokens: dict[str, Any]) -> TokenCounts:
     counts = [tokens.get("input"), tokens.get("output"), tokens.get("reasoning"), cache.get("read"), cache.get("write")]
     fresh, out, thought, read, written = (int(c) if isinstance(c, (int, float)) else 0 for c in counts)
     return TokenCounts(input=fresh, cache_read=read, cache_write=written, output=out + thought, calls=1)
+
+
+def _last_output(parts: Sequence[OpenCodePart]) -> int:
+    """The output tokens of the last model call these parts hold; 0 when they do not say."""
+    return next((_step_tokens(part.tokens).output for part in reversed(parts) if part.type == "step-finish" and part.tokens), 0)
 
 
 def _free_port() -> int:

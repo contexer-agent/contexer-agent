@@ -415,6 +415,18 @@ becoming a check that tests nothing:
 A file that cannot be read (cut off, in UTF-16, an unknown `action`) is one
 sentence with the place in the file, in every command, and exit code 3.
 
+### When an answer is cut off
+
+A model writes at most so many tokens in one answer, and a deployment can set
+that limit lower than the model's own. A file the model was writing when it
+was cut off is not saved. With OpenCode, Contexer then asks the same session
+to go on in smaller pieces, up to three times in a turn as long as something
+was written in between. When that does not help, the turn ends with the reason
+(`was cut off at its output limit (4,096 tokens)`).
+
+- Give the model a higher limit in OpenCode's own configuration
+  (`limit.output` of the model), or choose another model with `--model`.
+
 ## Hand it over as a pull request
 
 ```bash
