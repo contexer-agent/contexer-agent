@@ -473,6 +473,10 @@ def _azure_provider(model: str | None, env: Mapping[str, str]) -> dict[str, Any]
     (tried on OpenCode 1.4.3). The key is named, not copied: OpenCode reads `AZURE_OPENAI_API_KEY` from
     its own environment. The name has to be there: the address can be one from a project's .env, and
     without a name OpenCode chooses the credential itself.
+
+    OpenCode calls an azure model through the Responses API. A DeepSeek deployment stops at 4,096 output tokens there,
+    whatever limit is asked for, and the file it was writing is lost (#425): it is called through the chat API, whose
+    address ends in `/v1`. The provider's own switch for that (`useCompletionUrls`) does nothing in 1.4.3.
     """
     from contexer.llm.catalog import normalize_endpoint
 
@@ -483,9 +487,10 @@ def _azure_provider(model: str | None, env: Mapping[str, str]) -> dict[str, Any]
     endpoint = normalize_endpoint(saved.strip() or env.get("AZURE_OPENAI_ENDPOINT", "").strip())
     if not endpoint.lower().endswith("/openai/v1"):
         return None
+    chat = deployment.lower().startswith("deepseek")
     return {
-        "options": {"baseURL": endpoint[: -len("/v1")], "apiKey": "{env:AZURE_OPENAI_API_KEY}"},
-        "models": {deployment: {}},
+        "options": {"baseURL": endpoint if chat else endpoint[: -len("/v1")], "apiKey": "{env:AZURE_OPENAI_API_KEY}"},
+        "models": {deployment: {"provider": {"npm": "@ai-sdk/openai-compatible"}} if chat else {}},
     }
 
 

@@ -8,6 +8,9 @@
   OpenCode ends the turn there without an error, and the file the model was writing is not saved. The same session is
   now asked to go on in smaller pieces, up to three times in a turn while it gets something written. When that does not
   help and no file was changed, the run ends and says why; files it did change are checked as they are.
+- **A DeepSeek deployment on Azure is called through the chat API (#425).** Through the Responses API it stopped at
+  4,096 output tokens whatever limit was asked for. A provider you configured in OpenCode yourself is left as it is;
+  `docs/usage.md` ("When an answer is cut off") has the entry to copy.
 - **An earlier check that also fails on the code as it was found no longer costs the attempt that proved the goal
   (#370).** Seen live: attempt 3 proved the whole goal and was put back to attempt 2, because two checks of another
   page failed on rows that Contexer's own checks had stored and `[app] reset` does not clear. To make them pass, the

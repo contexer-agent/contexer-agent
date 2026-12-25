@@ -426,6 +426,23 @@ was written in between. When that does not help, the turn ends with the reason
 
 - Give the model a higher limit in OpenCode's own configuration
   (`limit.output` of the model), or choose another model with `--model`.
+- On Azure, a DeepSeek deployment stopped at 4,096 tokens through the
+  Responses API, whatever limit was asked for (seen 2026-12-25), and did not
+  through the chat API. Contexer tells OpenCode to use the chat API for a
+  deployment whose name begins with `deepseek`. For another deployment with
+  the same trouble, or when you configured the `azure` provider yourself, do
+  it in your `opencode.json`:
+
+  ```json
+  {
+    "provider": {
+      "azure": {
+        "options": { "baseURL": "https://<resource>.services.ai.azure.com/openai/v1", "apiKey": "{env:AZURE_OPENAI_API_KEY}" },
+        "models": { "<deployment>": { "provider": { "npm": "@ai-sdk/openai-compatible" } } }
+      }
+    }
+  }
+  ```
 
 ## Hand it over as a pull request
 
