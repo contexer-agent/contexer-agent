@@ -63,6 +63,7 @@ from contexer.verification.checks import (
 )
 from contexer.verification.near import NOT_VISIBLE, describe_missing, places, why_not_visible, with_places_cut
 from contexer.verification.pagecut import names_in, with_page_cut
+from contexer.verification.readfacts import page_says
 from contexer.verification.shown_name import MAX_CONTROLS, cut_names, names_of_all, names_of_one
 from contexer.verification.under import INNER_ITEMS, LAST_HEADING, OTHER_ABOVE, heading_xpath, item_xpath
 from contexer.verification.uploads import Upload, UploadRefused, read_upload, upload_file
@@ -902,7 +903,11 @@ class CheckRunner:
         """One replay. What cuts a text of the page inside it masks it first, and nothing of that outlives it."""
         typed: list[str] = []  # expanded ${NAME} values, each from when it is typed
         with masking(self.secrets), masking(credential_values(url)), masking(typed):
-            return await self._steps_and_expectations(context, url, criterion_id, check, stay_on_app, signed_in, quiet_first, first_load, typed)
+            result, page = await self._steps_and_expectations(context, url, criterion_id, check, stay_on_app, signed_in, quiet_first, first_load, typed)
+            if not result.passed and page is not None and (says := await page_says(page, check)):
+                outcomes = [o.model_copy(update={"actual": o.actual + says[o.description].line()}) if not o.passed and o.description in says else o for o in result.outcomes]
+                result = result.model_copy(update={"page_says": {at: other.shown for at, other in says.items()}, "outcomes": outcomes}).masked(mask_here())
+            return result, page
 
     async def _steps_and_expectations(
         self,

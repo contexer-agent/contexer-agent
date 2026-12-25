@@ -1877,7 +1877,9 @@ A further fact is what the replay saw: all that failed is a name expected to
 be gone that only an older element with a longer name still holds
 (`held_before`, #346, section 5). Another is that the page has the heading an
 item is `under` and does not tell where the item is (`not_told`, #350,
-section 5); it counts whatever else of the check failed. A fact is the failure
+section 5); it counts whatever else of the check failed. And a third is a
+value of a row that no step of the check touches, where the page has always
+said another one (`never_said`, #404, below). A fact is the failure
 (`checkfacts.suspected`) only when the replay stopped at that very step
 because the page did not have the item, and for `hidden_by_only` the
 item's name is nowhere in what the page offered; a check that passed
@@ -1897,6 +1899,38 @@ doubted it and that the change is to be read. Limits: a filter named
 hides it stops the run for a person instead of a repair; a lead that says
 the same in other words is not caught; nothing compares a diff with the
 goal's sentences.
+
+**A value nobody changes** (#404, `contract/untouched.py`). Seen live: a
+check edited one loan and expected "Balance $20,000 | Rate 0%" of the other,
+which has always said 6%; the app was right and was repaired for it. The rule
+compares an expected text with the rows of the page (below). It speaks only
+when one row has the same text with other numbers, shares at least one of them
+and more than any other row does; no step names that row, and a step names
+another row of the same list; and the numbers that differ are typed by no step,
+are not given by the goal in a sentence with the same word, are not a count
+that goes on by one, and are not the number of another row in that place. A
+value in words ("Paused") is not compared.
+
+- In a draft it is a flag, and goes back once. `settle` takes the page's own
+  text there and nothing else.
+- A replay that fails keeps what the page says instead
+  (`CheckResult.page_says`), and says it beside the expectation. That alone
+  is no doubt: the change may have broken the row. `score` compares it with
+  the page before the change (`graph/untouched_rows.py`): the rows the checks
+  were drafted from in this run, or else the code as it was found, asked once
+  for a check (`found_code.py: on_the_found_code`). Its first step may fail
+  there, and the row is read all the same. The same text on both, for all that
+  failed, is a doubt. No answer is none, and the check is repaired.
+
+**What code reads of a page** (`verification/readfacts.py`). The rows of its
+lists are those of `rows.js` (decision 0006), and its fields are grouped by form
+and by the heading above them, without a sign-in, a search box or a single
+field. They are read for a draft and for a failed check, and are never a reason
+for a check to pass. A draft gets them as lines after the outline of the page,
+at most 4,000 characters, the lists the goal names first
+(`pagefacts.py: fact_lines`): masked, each text as JSON on one line, so a page
+cannot write a line of its own. Whoever has that text has the facts (`rows_in`,
+`fields_in`).
 
 **The coding agent's own doubt** (`doubt.py: doubt_sentences`). What the
 coding agent says while it works and in its last message is searched for a

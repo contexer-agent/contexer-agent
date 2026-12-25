@@ -963,6 +963,11 @@ class CheckResult(BaseModel):
     near: str = ""
     # As `ExpectationOutcome.not_told`, for the step that could not act.
     not_told: bool = False
+    # A failed check only: an expectation of a value in a row no step touches, as it is described -> what the page says in
+    # its place when the check ended (contract/untouched.py, #404). `page_said_as_found`: it said the same before the
+    # change, for every expectation that failed. Such a check is doubted (crew/checkfacts.py).
+    page_says: dict[str, str] = Field(default_factory=dict)
+    page_said_as_found: bool = False
     # The item, named with the heading it is ``under``, that a step was refused for; `near` then says why (#350). Not
     # `missing_target`: a step with that goes back to the drafting model (gate/redraft.py), which would guess again.
     refused_item: str = ""
@@ -1057,6 +1062,8 @@ class CheckResult(BaseModel):
             return "the page does not tell which item the check means"
         if failed and not self.failed_step and all(o.held_before for o in failed):
             return "what still holds a name it expects to be gone was there before its steps"
+        if failed and not self.failed_step and self.page_said_as_found:
+            return "the page said the same before the change, in a row none of its steps touches"
         return ""
 
     def quote(self, said: str) -> None:
@@ -1279,6 +1286,7 @@ class CheckResult(BaseModel):
                 "unanswered": [mask(r) for r in self.unanswered],
                 "other_replay": mask(self.other_replay),
                 "near": mask(self.near),
+                "page_says": {mask(expectation): mask(shown) for expectation, shown in self.page_says.items()},
                 "two_names": [TwoNames(label=mask(t.label), shown=mask(t.shown), spaced=mask(t.spaced)) for t in self.two_names],
                 "outcomes": [
                     o.model_copy(update={"actual": mask(o.actual), "description": mask(o.description)}) for o in self.outcomes

@@ -10,6 +10,14 @@
   line says how much is left out. And the rows that `[app] reset` puts in are given to the drafter of
   `contexer contract draft`, `contexer verify "GOAL"` and of `contexer run` without a crew model too: only the Intent
   agent had them, and the others invented names. Both are masked and marked as data.
+- **A wrong value for something nobody changes does not cost a repair (#404).** Seen live: a check edited one loan and
+  expected "Rate 0%" of the other, which has always said 6%. A program now reads the rows of the page's lists and gives
+  them to the draft. A value that differs from the page, in a row no step touches, is flagged and sent back once, and
+  only the page's own text is taken for it. In a run, such a check is compared with the page as it was before the change.
+  When that said the same, no coding turn is spent on the check, and a person is told both texts. A row that the change
+  broke is repaired as before.
+- **"Edit Car loan" is no wrong name when the goal asks for an "Edit" button (#404).** It was sent back as a step the page
+  does not have, and that used up the one redraft of a draft.
 - **An earlier check that also fails on the code as it was found no longer costs the attempt that proved the goal
   (#370).** Seen live: attempt 3 proved the whole goal and was put back to attempt 2, because two checks of another
   page failed on rows that Contexer's own checks had stored and `[app] reset` does not clear. To make them pass, the

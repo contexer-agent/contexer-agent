@@ -11,12 +11,13 @@ Replays checks in a real browser and holds the check language. Group: Proof
 | `models.py` | `AcceptanceCriterion`, `CriterionResult`, `VerificationResult`, `format_contract` |
 | `runner.py` | `CheckRunner`: runs a check in a fresh Chromium context |
 | `under.py` | The item under a heading |
-| `rows.js`, `rows.py` | One rule for the rows of a page: yes, no or "not told" (decision 0006) |
+| `rows.js`, `rows.py` | The rows of a page: yes, no or "not told" (decision 0006) |
+| `readfacts.py` | Reads the rows and form fields of a page |
 | `verifier.py` | `Verifier`: runs one goal's criteria, judges those with no check |
 | `near.py` | The closest elements to a target not found; `why_not_visible` |
 | `pagecut.py` | The masked page around what a failed step names |
 | `shown_name.py` | A control the goal quotes, under other words |
-| `access.py` | The access probe: signed-in `GET`s asked again with no session |
+| `access.py` | Signed-in `GET`s asked again with no session |
 | `routes.py` | `[checks.routes]`: requests answered from files |
 | `uploads.py` | The file an `upload` step may set |
 
@@ -49,14 +50,12 @@ Replays checks in a real browser and holds the check language. Group: Proof
 - A route's fixture is in the project and never a secret file; an unusable route refuses the replay; a check
   a route answered says so (`CheckResult.stubbed`).
 - The access probe sends `GET` only, to the app, keeps no answer body, changes no verdict.
-- Every browser start and close is timed.
 
 ## Tests
 
 `tests/test_checks.py`, `tests/test_check_runner.py`, `tests/test_verifier.py`, `tests/test_access_probe.py`,
 `tests/test_auth.py`, `tests/test_dialogs.py`, `tests/test_upload_step.py`, `tests/test_runner_evidence.py`,
-`tests/test_check_evidence_masked.py`, `tests/test_check_routes.py`, `tests/test_near_target.py`,
-`tests/test_same_missing_target.py`, `tests/test_not_visible_reason.py`, `tests/test_shown_name.py`,
-`tests/test_two_failures.py`, `tests/test_item_under_a_heading.py`, `tests/test_scope_drawn_anew.py`,
-`tests/test_page_around_the_check.py`, `tests/test_rows.py`.
+`tests/test_check_routes.py`, `tests/test_near_target.py`, `tests/test_shown_name.py`,
+`tests/test_two_failures.py`, `tests/test_item_under_a_heading.py`, `tests/test_page_around_the_check.py`,
+`tests/test_rows.py`, `tests/test_untouched_row.py`.
 Reference: `docs/architecture.md`.

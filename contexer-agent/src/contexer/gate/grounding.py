@@ -39,6 +39,7 @@ from contexer.gate.landing import SIGN_IN, about, below, place, same_page, same_
 from contexer.gate.session import DEV_SERVER_LOAD_TIMEOUT, VerificationSession
 from contexer.observer.models import BrowserObservation
 from contexer.observer.network import site
+from contexer.pagefacts import fact_lines
 from contexer.verification.checks import mask_here, masking, whole_words
 from contexer.verification.pagecut import cut_page
 
@@ -231,8 +232,8 @@ def page_for_goal(outline: str, goal: str, *, shown: Sequence[str] = (), limit: 
 
 
 def _whole(page: BrowserObservation, goal: str, shown: Sequence[str]) -> str:
-    """One masked page for a draft."""
-    return page_for_goal(page.outline, goal, shown=shown)
+    """One masked page for a draft: its outline, and what a program read of its lists and forms."""
+    return "\n".join([page_for_goal(page.outline, goal, shown=shown), *fact_lines(page.rows, page.fields, goal)])
 
 
 def _without_the_frame(outline: str, shown: Sequence[str]) -> str:

@@ -154,6 +154,9 @@ class LoopState(_Always, total=False):
     # its evidence ("saw"). An attempt that fails the check as that code did is not charged for it (facts.py:
     # _fails_as_found).
     asked_as_found: dict[str, dict[str, Any]]
+    # What the page said before the change in a row that no step of a check touches, where the check expects another value
+    # (graph/untouched_rows.py, #404): "contract/check" -> expectation -> that text. {}: asked, and it said nothing like it.
+    said_before: dict[str, dict[str, str]]
     # The earlier checks that were failing before the first turn and that an earlier run could not judge -> that run
     # (graph/baseline_reuse.py: not_judged_since). "Already failing before this change" is not all that is known of them.
     not_judged_since: dict[str, str]

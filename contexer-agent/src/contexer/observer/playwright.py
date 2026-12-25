@@ -350,7 +350,12 @@ class PlaywrightObserver:
                     logger.debug("Failed to extract interactive elements: %s", e)
 
                 ui_snapshot = await capture_ui_snapshot(page)
-                outline = await capture_ui_snapshot(page, None) if patient or whole else ""
+                outline, rows, fields = "", [], []
+                if patient or whole:
+                    from contexer.verification.readfacts import read_facts  # verification/ imports this module
+
+                    outline = await capture_ui_snapshot(page, None)
+                    rows, fields = await read_facts(page)
 
                 # Extract headings
                 headings: list[str] = []
@@ -401,6 +406,8 @@ class PlaywrightObserver:
                     interactive_elements=interactive_elements,
                     ui_snapshot=ui_snapshot,
                     outline=outline,
+                    rows=rows,
+                    fields=fields,
                     headings=headings,
                     status_code=status_code,
                     screenshot_path=shot_path_str,

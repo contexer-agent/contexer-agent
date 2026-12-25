@@ -7,19 +7,20 @@ The acceptance contract: a goal, its criteria and their checks, approved at a co
 
 | File | What it holds |
 | --- | --- |
-| `models.py` | `Contract`, `Approval`, `Unchecked`, `Unobservable`: the hash, the approved or modified state, `slugify` |
-| `store.py` | `ContractStore` under `.contexer/contracts`: `save`, `load`, `approve`, `remove`; `ensure_contexer_dir` |
-| `reading.py` | `Narrowed`: the smaller reading of a goal the checks are for; `first_line` |
-| `history.py` | `contracts_at`, `file_at`: what a commit holds; `remote_branch` fetches a base |
+| `models.py` | `Contract`, `Approval`: the hash, the approved or modified state, `slugify` |
+| `store.py` | `ContractStore` under `.contexer/contracts`; `ensure_contexer_dir` |
+| `reading.py` | `Narrowed`: the smaller reading of a goal the checks are for |
+| `history.py` | `contracts_at`, `file_at`: what a commit holds |
 | `keys.py` | `unknown_keys`: the keys a contract file may hold |
-| `coverage.py` | `unchecked_sentences`, `hollow_checks`, `repeated_smoke_checks`: whether checks expect what the goal quotes |
-| `claims.py` | `unshown_claims`: a part of the goal no check shows ("private"); worked out, never stored |
-| `lint.py` | `check_flags`, `contract_flags`, `flagged_lines`: what passes whatever the code does, or cannot pass or run. Never a refusal |
+| `coverage.py` | `unchecked_sentences`, `hollow_checks`: whether checks expect what the goal quotes |
+| `claims.py` | `unshown_claims`: a part of the goal no check shows ("private"); never stored |
+| `lint.py` | `check_flags`, `contract_flags`: what passes whatever the code does, or cannot pass. Never a refusal |
 | `gaps.py` | `coverage_gaps`: what the checks leave out: undo, toggle off, two items, empty state, Cancel, edit |
 | `filters.py` | Checks no correct app passes; a filter never read while on |
-| `owndata.py` | A check that finds its own test data, or an order against the goal: flagged, never changed |
+| `owndata.py` | A check that finds its own test data, or an order against the goal: flagged |
+| `untouched.py` | A value of an untouched row the page does not say |
 | `sendback.py` | `notes`, `settle`: what goes back to the drafter once; what code keeps of it |
-| `runrecord.py` | A run's record in `~/.contexer/runs/`: the approved hashes and the guard's digest, for a resume |
+| `runrecord.py` | A run's record in `~/.contexer/runs/`, for a resume |
 | `unproven.py` | Approved contracts that never passed: a later run keeps only what works |
 
 ## Inputs
@@ -48,8 +49,8 @@ The acceptance contract: a goal, its criteria and their checks, approved at a co
 
 ## Tests
 
-`tests/test_contract_store.py`, `tests/test_contract_files.py`, `tests/test_resume_record.py`, `tests/test_never_passed.py`, `tests/test_hollow_checks.py`,
-`tests/test_hollow_false_positives.py`, `tests/test_intent_goal_coverage.py`, `tests/test_check_lint.py`,
-`tests/test_coverage_gaps.py`, `tests/test_edit_and_item_gaps.py`, `tests/test_unshown_claims.py`, `tests/test_contradictory_checks.py`,
-`tests/test_own_data_in_checks.py`, `tests/test_goal_reading.py`.
+`tests/test_contract_store.py`, `tests/test_contract_files.py`, `tests/test_never_passed.py`, `tests/test_hollow_checks.py`,
+`tests/test_intent_goal_coverage.py`, `tests/test_check_lint.py`, `tests/test_coverage_gaps.py`,
+`tests/test_contradictory_checks.py`, `tests/test_own_data_in_checks.py`, `tests/test_goal_reading.py`,
+`tests/test_untouched_row.py`.
 Reference: `docs/architecture.md` (Contract).

@@ -9,7 +9,7 @@ After that replay, the steps that could not find their target go back to the dra
 is code:
 
 - Which steps go back: a step, never an expectation (what a check expects and the page does not have may be
-  what the goal adds), and never a step on something the goal itself names.
+  what the goal adds), and never a step on something the goal itself names, alone or with the name of a row.
 - What may come back: the same check with other targets (``renames_only``). The same steps with the same
   values, the same expectations, and an expectation's target changed only where a step's was, the same way.
   A model that answers with fewer steps, weaker expectations or another check changes nothing.
@@ -36,6 +36,7 @@ from dataclasses import dataclass
 from contexer.contract import Contract
 from contexer.contract.sendback import Drafted, ask_text, notes, settle
 from contexer.gate.models import RunResult
+from contexer.pagefacts import rows_in
 from contexer.verification.checks import Check, CheckResult, Locator
 from contexer.verification.models import AcceptanceCriterion
 from contexer.workflow.criteria import GoalAnalyzer
@@ -45,6 +46,7 @@ from contexer.workflow.criteria import GoalAnalyzer
 MAX_REDRAFTS = 1
 
 _STEP = re.compile(r"^step (\d+) '")
+_QUOTED = re.compile(r"[\"“'‘`]([^\"”'’`\n]{2,40})[\"”'’`]")
 
 Trial = Callable[[Contract], Awaitable[RunResult | None]]
 
@@ -103,15 +105,22 @@ def _folded(text: str) -> str:
     return " ".join(text.lower().split())
 
 
-def _goal_names(target: Locator, goal: str) -> bool:
-    """Whether the goal itself says the name ``target`` is found by: then it is what the goal adds."""
+def _goal_names(target: Locator, goal: str, rows: Sequence[str] = ()) -> bool:
+    """Whether the goal itself says the name ``target`` is found by: then it is what the goal adds.
+
+    So is a control the goal puts on every item, with the name of one of ``rows`` in it: "Edit Car loan" for an "Edit" (#404).
+    """
     name = _folded(target.name or target.text or target.label or target.placeholder or target.test_id or "")
-    return len(name) >= 2 and name in _folded(goal)
+    if len(name) >= 2 and name in _folded(goal):
+        return True
+    quoted = {_folded(said) for said in _QUOTED.findall(goal)}
+    return any(_folded(name.replace(row, " ")).strip(" :-–—,") in quoted for row in map(_folded, rows) if row and row in name)
 
 
-def missed_steps(contract: Contract, preview: RunResult | None) -> list[MissedStep]:
-    """The steps of ``contract`` that go back to the model: not found on the page, and not named by the goal."""
-    return [step for step, target in _not_found(contract, preview) if not _goal_names(target, contract.goal)]
+def missed_steps(contract: Contract, preview: RunResult | None, seen: str = "") -> list[MissedStep]:
+    """The steps of ``contract`` that go back to the model: not found on the page (``seen``), and not named by the goal."""
+    rows = list(dict.fromkeys(row.name for row in rows_in(seen)))
+    return [step for step, target in _not_found(contract, preview) if not _goal_names(target, contract.goal, rows)]
 
 
 def _key(target: Locator | None) -> str:
@@ -170,7 +179,7 @@ async def redraft_once(
     a goal nobody typed came from. Nothing here raises: a redraft must never cost
     a person their draft.
     """
-    missed = missed_steps(contract, preview)
+    missed = missed_steps(contract, preview, ui_snapshot)
     if analyzer.llm_provider is None or contract.source == "rules" or origin.strip() or contract.origin.strip():
         return Tried(contract, preview)
     if not missed:

@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from contexer.addresses import without_credentials
 from contexer.observer.network import without_tokens
+from contexer.pagefacts import PageFields, PageRow
 
 
 class BrowserObservation(BaseModel):
@@ -35,6 +36,9 @@ class BrowserObservation(BaseModel):
     # All of it, for a draft: what the goal is about may stand after the part above (gate/grounding.py: page_for_goal, #351).
     # Only when the page was read to draft checks from, and never written to a run's folder.
     outline: str = Field(default="", exclude=True, repr=False)
+    # What code read of its lists and forms (verification/readfacts.py), for a draft too.
+    rows: list[PageRow] = Field(default_factory=list, exclude=True, repr=False)
+    fields: list[PageFields] = Field(default_factory=list, exclude=True, repr=False)
     status_code: int | None = None
     screenshot_path: str | None = None
     screenshot_base64: str | None = None
@@ -55,6 +59,11 @@ class BrowserObservation(BaseModel):
         landed = urlsplit(mask(self.landed_url))
         update["landed_url"] = landed._replace(path=without_tokens(landed.path)).geturl()
         update.update({name: [mask(item) for item in getattr(self, name)] for name in lists})
+        update["rows"] = [
+            PageRow(heading=mask(r.heading), name=mask(r.name), texts=[mask(t) for t in r.texts], controls=[mask(c) for c in r.controls])
+            for r in self.rows
+        ]
+        update["fields"] = [PageFields(heading=mask(f.heading), names=[mask(name) for name in f.names]) for f in self.fields]
         update["error"] = mask(self.error) if self.error else self.error
         return self.model_copy(update=update)
 

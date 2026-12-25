@@ -191,6 +191,7 @@ from contexer.graph.replays import (
 from contexer.graph.routing import settle
 from contexer.graph.state import CARRIED_SCORE, UNSCORED, LoopState
 from contexer.graph.turn_events import TurnEvents
+from contexer.graph.untouched_rows import ask_what_the_page_said
 from contexer.intent.store import IntentError, IntentSpec
 from contexer.llm.chat import model_failed
 from contexer.verification.checks import Check, CheckResult
@@ -973,6 +974,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         # Whether an earlier check that failed does so on the code as it was found too, with the same data: asked before
         # anything is held against the attempt, once for a check in a run (#370).
         asked = await ask_the_found_code(ctx, state, result, lambda: _start_app(ctx, [])) if result.contracts else {}
+        # And whether a value the goal's own checks expect in a row they do not touch was ever on the page (#404).
+        asked |= await ask_what_the_page_said(ctx, state, result, lambda: _start_app(ctx, [])) if result.contracts else {}
         attempt.outcome = result.decision.outcome
         attempt.verified, attempt.refuted, attempt.unverified = (
             result.decision.verified,
