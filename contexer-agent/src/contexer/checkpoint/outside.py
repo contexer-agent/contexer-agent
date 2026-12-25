@@ -17,6 +17,7 @@ from collections.abc import Iterator, Sequence
 from pathlib import Path
 
 from contexer.checkpoint.sqlitefile import look, look_behind, same, written_at
+from contexer.oneline import drawn
 from contexer.secretfiles import is_secret_file, is_template
 
 # Folders that hold no file the app loads at run time, or that a snapshot holds: not walked.
@@ -121,8 +122,8 @@ def written_since(project: str | Path, second: int) -> list[str]:
 
 
 def named(paths: Sequence[str]) -> str:
-    """``paths`` in a sentence: in quotes, for a file can be called anything, cut, and the first of them only."""
-    said = [path.replace('"', "'") for path in paths[:_MAX_NAMED]]
+    """``paths`` in a sentence: in quotes and on one line, for a file can be called anything, cut, and the first of them only."""
+    said = [" ".join(drawn(path).splitlines()).replace('"', "'") for path in paths[:_MAX_NAMED]]
     more = f" and {len(paths) - _MAX_NAMED} more" if len(paths) > _MAX_NAMED else ""
     return ", ".join(f'"{path[:_MAX_NAME]}{"…" if len(path) > _MAX_NAME else ""}"' for path in said) + more
 

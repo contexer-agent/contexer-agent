@@ -544,6 +544,11 @@ def test_a_name_is_shown_in_quotes_cut_and_without_its_control_characters(shop: 
     assert outside_module.named([f"{n}.db" for n in range(8)]).endswith('"5.db" and 2 more')
 
 
+def test_a_name_with_a_line_break_makes_no_line_of_its_own() -> None:
+    """Linux and macOS let a file be called so, and the second line would read as Contexer's own."""
+    assert outside_module.named(["x\n✓ Files restored.db", "y\r\n\x1b[2Jz.db"]) == '"x ✓ Files restored.db", "y [2Jz.db"'
+
+
 # -- a database behind a link -----------------------------------------------------------------------------------
 
 
@@ -615,6 +620,45 @@ def test_a_database_in_a_folder_that_leads_out_of_the_project_is_not_read(tmp_pa
     app_connection.close()
 
 
+# -- where a digest would say too much ---------------------------------------------------------------------------
+
+
+def test_a_copy_whose_log_stays_is_compared_by_size_and_time(
+    tmp_path: Path, held: tuple[Path, sqlite3.Connection], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The digest is of the main file alone: with rows still in the log beside the copy it would not hold them."""
+    path, _app = held
+    _add(path)
+    others: list[sqlite3.Connection] = []
+    connect = sqlite3.connect
+
+    def beside_another(copy: Path) -> sqlite3.Connection:
+        others.append(connect(copy))  # the last one to close it copies the log, and this one stays
+        others[-1].execute("select * from notes").fetchall()
+        return connect(copy)
+
+    (tmp_path / "scratch").mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "scratch"))  # Windows cannot remove a copy that is still open
+    monkeypatch.setattr(sqlitefile.sqlite3, "connect", beside_another)
+    try:
+        assert " holds " not in sqlitefile.look(path, [10**9])
+    finally:
+        for other in others:
+            other.close()
+    assert others
+
+
+def test_a_journal_that_only_got_another_time_is_not_a_change(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`journal_mode=persist` leaves the journal there, and the time of it says nothing of the rows."""
+    monkeypatch.setattr(outside_module, "_MAX_READ", 0)  # by size and time, as a database too large to read
+    path = _create(tmp_path, mode="persist")
+    journal = Path(f"{path}-journal")
+    assert journal.stat().st_size > 0
+    before = fingerprint(tmp_path)
+    os.utime(journal, ns=(1_700_000_000 * 10**9,) * 2)
+    assert changed(before, fingerprint(tmp_path)) == []
+
+
 # -- files that hold secrets --------------------------------------------------------------------------------------
 
 
@@ -660,11 +704,38 @@ def test_a_row_the_app_wrote_to_its_log_does_not_turn_a_lucky_pass_into_a_fix(tm
     ]
     turns[1]["outside_changes"] = moved
     state: Any = {"n": 2, "attempts": turns, "changed": [], "outside_changes": moved}
-    run: Any = SimpleNamespace(settings=RunSettings(), contract=None, others=[], result={1: failed}.get, event=lambda *_said, **_data: None)
+    run: Any = SimpleNamespace(settings=RunSettings(), contract=None, others=[], app=None, result={1: failed}.get, event=lambda *_said, **_data: None)
 
     _flaky_on_the_same_files(run, state, passed)
 
     assert found.check_result is not None and found.check_result.flaky
+
+
+class _AppWrites(ScriptedAgent):
+    """While each turn runs, the app writes one row, as a dev server with a session table does."""
+
+    app_connection: Any = None
+
+    async def run_turn(self, workdir: Path, prompt: str, **kwargs: Any) -> Any:
+        self.app_connection.execute("insert into notes values('a session')")
+        self.app_connection.commit()
+        return await super().run_turn(workdir, prompt, **kwargs)
+
+
+@pytest.mark.anyio
+async def test_the_rows_an_app_writes_are_no_second_try_of_a_repair(tmp_path: Path) -> None:
+    """Two turns changed no file. The app wrote its own rows meanwhile, and the run ended before the turn that had the fix."""
+    project = copy_todo(tmp_path)
+    (project / ".gitignore").write_text("data/\n", encoding="utf-8")
+    contract = ContractStore(project).load("todo-basics")
+    agent = _AppWrites([{"app.js": COUNT_BUG_JS}, {}, {}, {"app.js": GOOD_JS}])
+    agent.app_connection = _read(_create(project))
+
+    outcome = await GraphController(project, agent, RunSettings(max_repair_rounds=4, review=False), runner=fast_runner()).run(contract)
+    agent.app_connection.close()
+
+    assert [attempt.outside_changes for attempt in outcome.attempts[1:3]] == [[NAME], [NAME]]
+    assert (outcome.terminal, len(outcome.attempts)) == ("succeeded", 4), outcome.reason
 
 
 # -- a whole run -----------------------------------------------------------------------------------------------
