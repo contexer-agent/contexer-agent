@@ -62,7 +62,7 @@ from contexer.github.left_behind import checks_need_note, config_files, left_beh
 from contexer.github.left_behind import listed as _listed
 from contexer.github.runs_in_ci import CiFile, runs_in_ci
 from contexer.oneline import drawn, shorten
-from contexer.procutil import REPOSITORY_TOKENS, run_to_the_end
+from contexer.procutil import AS_STORED, REPOSITORY_TOKENS, run_to_the_end
 from contexer.secretfiles import is_secret_file
 from contexer.verification.checks import masked_first, masking
 
@@ -1872,7 +1872,7 @@ def _to_remote(plan: HandoffPlan, *args: str, timeout: float = 60) -> str | None
     settings = (*_SEALED_PUSH, *allowed, f"http.proxy={_proxy_of_the_environment(scheme)}", f"safe.directory={plan.root.as_posix()}")
     sealed = [arg for setting in settings for arg in ("-c", setting)]
     with tempfile.TemporaryDirectory(prefix="contexer-git-home-") as home:
-        env = {k: v for k, v in os.environ.items() if k not in REPOSITORY_TOKENS}
+        env = {k: v for k, v in os.environ.items() if k not in REPOSITORY_TOKENS} | AS_STORED
         env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", HOME=home, XDG_CONFIG_HOME=home, GIT_TERMINAL_PROMPT="0")
         try:
             out = subprocess.run(
@@ -1889,6 +1889,7 @@ def _to_remote(plan: HandoffPlan, *args: str, timeout: float = 60) -> str | None
 _SEALED_PUSH = (
     f"core.hooksPath={os.devnull}",
     "core.fsmonitor=false",
+    "core.useReplaceRefs=false",
     "credential.helper=",
     "http.sslVerify=true",
     "protocol.allow=never",
@@ -1928,7 +1929,7 @@ def _git_in(cwd: Path, data: bytes, *args: str) -> str | None:
     """Run git with ``data`` on its standard input. What it printed, or None if it failed."""
     try:
         out = run_to_the_end(
-            ["git", "-c", "core.fsmonitor=false", *args], cwd=str(cwd), env=_git_env(False), input=data, capture_output=True, timeout=60
+            ["git", *_AS_IT_IS, *args], cwd=str(cwd), env=_git_env(False), input=data, capture_output=True, timeout=60
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -1947,7 +1948,7 @@ def _git_raw(
         env["GIT_INDEX_FILE"] = str(index)
     try:
         return run_to_the_end(
-            ["git", "-c", "core.fsmonitor=false", *args], cwd=str(cwd), env=env, input=data, capture_output=True, timeout=timeout
+            ["git", *_AS_IT_IS, *args], cwd=str(cwd), env=env, input=data, capture_output=True, timeout=timeout
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -2008,6 +2009,10 @@ def _git_state(root: Path) -> dict[str, str]:
     return state
 
 
+# The second beside `AS_STORED`: before git 2.41 a setting of the repository's wins over the environment.
+_AS_IT_IS = ("-c", "core.fsmonitor=false", "-c", "core.useReplaceRefs=false")
+
+
 def _run_git(cwd: Path, args: tuple[str, ...], timeout: float, *, tokens: bool = False) -> subprocess.CompletedProcess[str]:
     """Run git in the person's checkout.
 
@@ -2022,7 +2027,7 @@ def _run_git(cwd: Path, args: tuple[str, ...], timeout: float, *, tokens: bool =
     """
     run = subprocess.run if tokens else run_to_the_end
     return run(
-        ["git", "-c", "core.fsmonitor=false", *args],
+        ["git", *_AS_IT_IS, *args],
         cwd=str(cwd), env=_git_env(tokens), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
     )  # fmt: skip
 
@@ -2038,4 +2043,4 @@ def _git_env(tokens: bool) -> dict[str, str]:
     keep = tokens and os.environ.get("GITHUB_ACTIONS") != "true"
     env = {k: v for k, v in os.environ.items() if keep or k not in REPOSITORY_TOKENS}
     env["GIT_TERMINAL_PROMPT"] = "0"  # never wait on a password prompt nobody sees
-    return env
+    return env | AS_STORED  # what is read here is what a push sends

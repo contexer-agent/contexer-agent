@@ -40,7 +40,7 @@ from contexer.checkpoint import databases
 from contexer.checkpoint.ignored import among, fold, ignored_now
 from contexer.checkpoint.outside import inside, named
 from contexer.checkpoint.there import REPOSITORY, in_the_way, junction
-from contexer.procutil import REPOSITORY_TOKENS, run_to_the_end, to_the_end
+from contexer.procutil import AS_STORED, REPOSITORY_TOKENS, run_to_the_end, to_the_end
 from contexer.secretfiles import is_secret_file, is_template
 
 SHADOW_DIR = Path(".contexer") / "shadow.git"
@@ -627,7 +627,7 @@ class ShadowRepo:
         The coding agent can write to that repository's settings, so no program they name is started
         (``_NO_PROGRAMS``), and the repository's tokens are not in the environment.
         """
-        env = {name: value for name, value in os.environ.items() if name not in REPOSITORY_TOKENS}
+        env = {name: value for name, value in os.environ.items() if name not in REPOSITORY_TOKENS} | AS_STORED
         try:
             proc = run_to_the_end(
                 ["git", *_NO_PROGRAMS, *args],
@@ -824,8 +824,7 @@ class ShadowRepo:
         env.pop("GIT_INDEX_FILE", None)
         env.pop("GIT_ATTR_SOURCE", None)  # where attributes come from is given on the command line (`_no_filters`)
         env["GIT_ATTR_NOSYSTEM"] = "1"  # the system's attributes file: hosted runners give the agent sudo
-        env["GIT_NO_REPLACE_OBJECTS"] = "1"  # a ref under refs/replace/ would make git read other objects than a snapshot's
-        return env
+        return env | AS_STORED
 
     def _no_filters(self, env: dict[str, str]) -> list[str]:
         """What keeps git from running a filter driver: no attribute, from any file, names one.

@@ -56,6 +56,10 @@ AGENT_SESSION_VARS = frozenset({"CLAUDECODE", "CLAUDE_PID", "CLAUDE_EFFORT", "CL
 TRACING_PREFIX = "LANGFUSE_"
 
 
+# For a git whose answer decides what is published or put back: it shows the objects the repository has, not what a ref
+# under refs/replace/ or a line in .git/info/grafts puts in their place. A push sends the first. (No file is at that path.)
+AS_STORED = {"GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": os.path.join(os.devnull, "none")}
+
 # Contexer pushes and opens the pull request itself. Nothing it starts needs a way into the repository: not
 # the coding agent, and not the code that agent wrote (install scripts, the dev server, the reset command).
 # Text from an issue reaches the agent's prompt, and in Actions these tokens can push and comment.

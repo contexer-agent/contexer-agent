@@ -16,7 +16,7 @@ from collections.abc import Callable, Iterable
 from itertools import pairwise
 from pathlib import Path
 
-from contexer.procutil import REPOSITORY_TOKENS, run_to_the_end
+from contexer.procutil import AS_STORED, REPOSITORY_TOKENS, run_to_the_end
 
 # `Seed.csv` and `seed.csv` are one file there, and `git add -f SEED.CSV` stages it by that name.
 _ONE_CASE = sys.platform in ("win32", "darwin")
@@ -68,7 +68,7 @@ def fold(path: str) -> str:
 
 
 def _git(folder: Path, *args: str) -> str | None:
-    env = {name: value for name, value in os.environ.items() if name not in REPOSITORY_TOKENS}
+    env = {name: value for name, value in os.environ.items() if name not in REPOSITORY_TOKENS} | AS_STORED
     try:
         out = run_to_the_end(["git", "-c", "core.fsmonitor=false", *args], cwd=folder, env=env, capture_output=True, timeout=120)
     except (OSError, subprocess.SubprocessError):
