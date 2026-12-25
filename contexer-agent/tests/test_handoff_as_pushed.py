@@ -623,6 +623,16 @@ def test_what_git_ignores_in_a_commit_the_remote_does_not_have_is_named_before_t
     _commits(checkout, ".env.local")
     [said] = plan_handoff(checkout).warnings
     assert "main has 2 commits that origin does not have" in said and ".env.local and seed.csv" in said.replace(", ", " and ")
+
+
+def test_nor_is_a_person_told_to_push_what_was_not_in_git_when_the_run_began(checkout: Path) -> None:
+    """The agent committed it before the run was stopped, and took the rule away that named it."""
+    _write(checkout, {"letter.txt": PRIVATE})
+    _begun(checkout)
+    _write(checkout, {".gitignore": "*.log\n"})
+    _commits(checkout, ".gitignore", "letter.txt", "seed.csv")
+    [said] = plan_handoff(checkout, resumed=RUN).warnings
+    assert "letter.txt and seed.csv" in said.replace(", ", " and ") and "git push" not in said, said
     assert "list.js" not in said and "git push" not in said  # that would publish them
 
 

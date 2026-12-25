@@ -152,7 +152,8 @@
 - **A note that says "Not pushed" names every reason at once** and the commands that push the branch without what it
   names. They make one commit of all since the run began, because a commit that takes a file out again still sends it.
 - **The warning before a run about commits that the remote does not have** names the files in them that git is told to
-  ignore, or that hold secrets by their name. They go out with the pull request. Nothing is stopped: they can be yours.
+  ignore, or that hold secrets by their name, and with `--resume` those that git did not have when the run began. They
+  go out with the pull request. Nothing is stopped: they can be yours.
 - **The secret scan before a push reads every file of the change as text**, also one that a `.gitattributes` says not to show
   in a diff, one with a NUL in it and one in UTF-16, and it reads each to its end. A real binary file is read too, which
   can take 2 s per MB on a busy computer.

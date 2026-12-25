@@ -299,7 +299,8 @@ def _base_on_remote(plan: HandoffPlan, remote: str) -> tuple[list[str], str]:
         kept = _not_meant_to_go(plan, f"{known}..HEAD")
         if kept:  # they can be the person's own, so nothing is stopped
             it, its, holds = ("it", "its name", "says it holds") if len(kept) == 1 else ("them", "their names", "say they hold")
-            first = f"Look at {drawn(_listed(kept))} there first: git is told to ignore {it}, or {its} {holds} secrets, and any push of this branch publishes {it}."
+            began = f"git did not have {it} when the run began, " if plan.resumed else ""
+            first = f"Look at {drawn(_listed(kept))} there first: {began}git is told to ignore {it}, or {its} {holds} secrets, and any push of this branch publishes {it}."
         return [
             f"{base} has {ahead} commit{'' if one else 's'} that {remote} does not have, so the pull request will show "
             f"{'it' if one else 'them'} beside this run's work. {first}"
@@ -308,10 +309,12 @@ def _base_on_remote(plan: HandoffPlan, remote: str) -> tuple[list[str], str]:
 
 
 def _not_meant_to_go(plan: HandoffPlan, commits: str) -> list[str]:
-    """The files that ``commits`` add and that git is told to ignore, or that hold secrets by their name. Named from the project."""
+    """The files that ``commits`` add and that git is told to ignore, or did not have when the run began, or that hold secrets by
+    their name. Named from the project."""
     log = _git_raw(plan.root, "log", "-m", "--root", "--format=", "--name-only", "-z", "--no-renames", "--diff-filter=A", commits, "--")
     added = sorted({*log.stdout.decode("utf-8", errors="replace").split("\0")} - {""}) if log is not None and log.returncode == 0 else []
-    ignored = {*_ignored(plan.root, added, "--no-index")}  # git has them, so without that it says of none that it is ignored
+    # git has them, so without `--no-index` it says of none that it is ignored
+    ignored = {*_ignored(plan.root, added, "--no-index"), *among([*plan.ignored, *plan.untracked], added)}
     return [_in_project(path, plan.project.relative_to(plan.root)) for path in added if path in ignored or is_secret_file(path)]
 
 

@@ -4382,8 +4382,9 @@ remote that does not answer (no network, no access) stops nothing and is
 said as a warning (`HandoffPlan.warnings`), and so are commits on the base
 that the remote does not have, which the pull request would show beside
 the run's own commit; the files they add that git is told to ignore, or that
-hold secrets by their name, are named there (`_not_meant_to_go`). A base that
-is behind the remote is not mentioned.
+hold secrets by their name, are named there (`_not_meant_to_go`), and before a
+resumed run those that git did not have when it began. A base that is behind
+the remote is not mentioned.
 
 `hand_off(plan, outcome, contract, issue)` after the run, unless it was
 tampered or cancelled, and only when files changed:
