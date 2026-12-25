@@ -42,6 +42,7 @@ from contexer.contract.filters import (
     is_filter,
     unread_filters,
 )
+from contexer.pagefacts import rows_in
 from contexer.verification.checks import Check, Expectation, Locator, Step, whole_words
 
 NOT_AFTER_RELOAD = "nothing checks the undone state after a reload"
@@ -324,7 +325,7 @@ def coverage_gaps(goal: str, checks: Sequence[tuple[str, Check]], seen: str | No
                     "and expects exactly what the page shows then: the empty message, or that no item is listed.",
                 )
             )
-    return gaps + unread_filters(goal, checks) + _never_cancelled(goal, checks) + _edits(goal, checks) + _own_values(goal, checks, seen)
+    return gaps + unread_filters(goal, checks) + _never_cancelled(goal, checks, seen) + _edits(goal, checks) + _own_values(goal, checks, seen)
 
 
 def _gives_a_match(check: Check, press: _Press, toggle: _Press, goal: str) -> bool:
@@ -332,7 +333,7 @@ def _gives_a_match(check: Check, press: _Press, toggle: _Press, goal: str) -> bo
     return _made_by_a_press(check.model_copy(update={"steps": [check.steps[press.at]]}), toggle.target, goal)
 
 
-def _never_cancelled(goal: str, checks: Sequence[tuple[str, Check]]) -> list[Gap]:
+def _never_cancelled(goal: str, checks: Sequence[tuple[str, Check]], seen: str | None) -> list[Gap]:
     """A gap for each control the goal names that cancels, when no check types, presses it and expects the text gone (#312).
 
     Seen live: the goal named "Cancel", one check pressed it right after opening the text box, and the seeded
@@ -352,30 +353,37 @@ def _never_cancelled(goal: str, checks: Sequence[tuple[str, Check]]) -> list[Gap
         if name and _folded(name).split()[0] in _CANCELS:
             said.setdefault(_folded(name), f'"{name}"')
     gaps: list[Gap] = []
+    commas = any(_THOUSANDS.search(text) for row in rows_in(seen or "") for text in row.texts)
     for name, control in said.items():
-        if any(_cancels_typed(check, name) for _id, check in checks):
+        if any(_cancels_typed(check, name, commas) for _id, check in checks):
             continue
         gaps.append(
             Gap(
                 f"{ACROSS}{NOT_CANCELLED} {control}: no check types into a field, presses it and expects the typed text to be hidden",
                 f"Add a check that opens what {control} belongs to, types a text no other check uses, presses {control}, and "
-                "expects that text to be hidden (a `hidden` expectation on the text). Where something was there before "
+                "expects that text to be hidden (a `hidden` expectation on the text"
+                f"{', a number with its commas as the page writes it' if commas else ''}). Where something was there before "
                 "(a saved note being edited), expect it to be visible still.",
             )
         )
     return gaps
 
 
-def _cancels_typed(check: Check, name: str) -> bool:
-    """Whether ``check`` types a text, then presses the control called ``name``, and expects that text gone."""
+def _cancels_typed(check: Check, name: str, commas: bool) -> bool:
+    """Whether ``check`` types a text, then presses the control called ``name``, and expects that text gone.
+
+    ``commas``: the rows of the page have numbers with commas. "9999" is then never there, saved or not: it reads "9,999".
+    """
     pressed = next((p.at for p in _presses(check) if p.name == name), None)
     if pressed is None:
         return False
-    typed = [_folded(s.value or "") for s in check.steps[:pressed] if s.action == "fill" and (s.value or "").strip()]
+    typed = [_as_typed(s.value or "") for s in check.steps[:pressed] if s.action == "fill" and (s.value or "").strip()]
+    typed = [_with_commas(text) if commas else text for text in typed]
     for expectation in check.expect:
         target = expectation.target
         gone = expectation.kind == "hidden" or (expectation.kind == "count" and expectation.max == 0)
-        if target is not None and gone and any(text in _folded(target.text or target.name or "") for text in typed):
+        said = _folded(((target.text or target.name) if target is not None else None) or "")
+        if gone and any(_has(said, text) or (not commas and _has(_as_typed(said), text)) for text in typed):
             return True
     return False
 
@@ -507,8 +515,24 @@ def _is_gone(expectation: Expectation) -> bool:
 _THOUSANDS = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
 
 
+_A_NUMBER = re.compile(r"\d[\d,]*(?:\.\d+)?")
+
+
 def _as_typed(text: str) -> str:
     return _THOUSANDS.sub("", _folded(text))
+
+
+def _with_commas(text: str) -> str:
+    """``text`` as a page with commas writes it, when it is a number: "9999.50" is "9,999.50"."""
+    number = re.fullmatch(r"(\d{4,15})(\.\d+)?", text)
+    return f"{int(number[1]):,}{number[2] or ''}" if number else text
+
+
+def _has(text: str, value: str) -> bool:
+    """Whether ``text`` has ``value``, and all of a number: "9102" is in "$9102.00", and not in "$19102" or "9102.5"."""
+    if not _A_NUMBER.fullmatch(value):
+        return value in text
+    return re.search(rf"(?<![\d])(?<!\d[.,]){re.escape(value)}(?!\d|,\d{{3}}|\.\d*[1-9])", text) is not None
 
 
 def _said_by(expectation: Expectation) -> list[str]:
@@ -520,7 +544,7 @@ def _said_by(expectation: Expectation) -> list[str]:
 
 def _names_value(expectation: Expectation, value: str, others: Sequence[str] = ()) -> bool:
     """Whether ``expectation`` names ``value``, whole or a part of it that is in none of ``others``."""
-    return any(value in text or (len(text) > 2 and text in value and not any(text in other for other in others)) for text in _said_by(expectation))
+    return any(_has(text, value) or (len(text) > 2 and text in value and not any(text in other for other in others)) for text in _said_by(expectation))
 
 
 def _shows_value(check: Check, value: str, others: Sequence[str] = ()) -> bool:
@@ -796,7 +820,7 @@ def _two_own(check: Check) -> bool:
         scope = step.target.within if step.target is not None else None
         if step.action != "fill" or scope is None or not (step.value or "").strip():
             continue
-        value = _folded(step.value or "")
+        value = _as_typed(step.value or "")
         inside = [e for e in check.expect if not _is_gone(e) and scope in (e.within, e.target.within if e.target is not None else None)]
         if any(_names_value(e, value) for e in inside):
             kept.append((scope, value))
