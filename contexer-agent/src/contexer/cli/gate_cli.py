@@ -831,6 +831,14 @@ def print_readings(console: Console, readings: Sequence[Narrowed]) -> None:
             term.bullets(console, [escape(line) for line in lines], indent=4)
 
 
+def print_unused(console: Console, lines: Sequence[str]) -> None:
+    """Under the checks: a field of a form on the page that no check uses. A note, and calm: the goal may not mean it (#409)."""
+    if lines:
+        console.print()
+        console.print("  [dim]On the page, and in no check:[/]")
+        term.bullets(console, [escape(line) for line in lines], indent=4)
+
+
 def print_checklist(console: Console, contract: Contract, *, steps: bool = True, seen: str | None = None) -> None:
     """A contract as a numbered checklist, each check's steps beneath it.
 
@@ -851,6 +859,7 @@ def print_checklist(console: Console, contract: Contract, *, steps: bool = True,
         for gap in contract_gaps(contract, seen):
             console.print(f"      [yellow]{FLAG_LABEL}{escape(gap)}[/]", highlight=False)
     print_readings(console, contract.narrowed)
+    print_unused(console, contract.unused_lines())
     left_out = contract.unchecked_lines()
     if left_out:  # wherever the checks are read, what they leave out of the goal is read with them
         console.print()
@@ -959,6 +968,9 @@ def contract_approve(
     before = _load_or_exit(store, contract_id)
     if before.narrowed:  # said before the approval that settles it
         print_readings(console, before.narrowed)
+        console.print()
+    if before.unused_lines():
+        print_unused(console, before.unused_lines())
         console.print()
     if before.approval is None and before.source != "user" and not approved_in_last_commit(store.project_dir, before.id):
         # The first approval of checks Contexer drafted: nothing was built against them yet (#319).

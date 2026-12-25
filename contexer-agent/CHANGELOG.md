@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Added
+
+- **A field of the page's form that no check uses is named (#409).** Seen live: a goal asked to edit a loan, the form for a
+  loan has five fields, the checks used four, and nobody was told that the date cannot be edited. The drafting model is
+  now told of such a field once. What no check uses then is said beside the checks at the approval, in the result, the
+  report and the pull request. It is a note and changes no result. The contract keeps it as `unused_fields`; a version
+  before this one refuses a contract that has the key.
+
 ### Fixed
 
 - **A draft is made from the part of the page the goal is about, and from the app's own data (#351).** Seen live: a page

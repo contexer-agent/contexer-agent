@@ -4,13 +4,16 @@ from __future__ import annotations
 
 from contexer.contract.models import Contract
 from contexer.contract.openform import apart_from_the_form
+from contexer.contract.unused import find_unused
 from contexer.verification.models import AcceptanceCriterion
 
 
 def as_drafted(contract: Contract, seen: str | None) -> Contract:
-    """``contract`` with each check that asks for a row beside its open form as two (``openform.py``, #405). ``seen`` is the
-    page the draft was made from."""
-    return _apart(contract, seen)
+    """``contract`` with each check that asks for a row beside its open form as two (``openform.py``, #405), and with the
+    fields of the page's forms that no check uses (``unused.py``, #409). ``seen`` is the page the draft was made from."""
+    apart = _apart(contract, seen)
+    checks = [c.check for c in apart.criteria if c.check is not None]
+    return apart.model_copy(update={"unused_fields": find_unused(checks, seen)})
 
 
 def _apart(contract: Contract, seen: str | None) -> Contract:

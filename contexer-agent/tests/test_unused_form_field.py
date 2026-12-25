@@ -1,0 +1,167 @@
+"""A field of the page's form that no drafted check uses is named, once to the model and then to the person (#409).
+
+Seen live: a goal asked to edit a saved loan. The page's own form for a loan has five fields and the drafted checks used
+four. Nobody was told of the fifth, a date; it cannot be edited in what was built, and all 8 checks passed.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from rich.console import Console
+
+from contexer.agents import ScriptedAgent
+from contexer.browser.launch import chromium
+from contexer.cli.gate_cli import print_checklist
+from contexer.contract import Contract, ContractStore
+from contexer.contract.sendback import ask_text, notes, settle
+from contexer.contract.unused import UnusedField, find_unused, still_unused, unused_lines
+from contexer.controller import RunSettings
+from contexer.crew.intent import run_intent
+from contexer.github.handoff import pull_request_body
+from contexer.graph import GraphController
+from contexer.pagefacts import PageFields, fact_lines
+from contexer.verification.checks import Check
+from contexer.verification.readfacts import read_facts
+from tests import loan_page
+from tests.fakes import AgentScript, submit
+from tests.loan_page import GOAL, OPEN, SAVE, check, fill, shows
+from tests.loop_helpers import fast_runner
+
+DATE = "(a date field without a name)"
+FORM = PageFields(heading="Quick add loan", names=["Loan name", "Loan amount", "Interest rate (%)", "Monthly payment (0 if deferred)", DATE])
+SEEN = "\n".join(["- main", '  - textbox "Loan name"', *fact_lines([], [FORM], GOAL)])
+FOUR = [OPEN, fill("Loan name (e.g. Student Loan)", "q1 atlas"), fill("Loan amount", "8123"), fill("Interest rate (%)", "5.1"), fill("Monthly payment", "165"), SAVE]
+EDITS = check("edit", "An edit is saved", FOUR, [shows("Balance $8,123 | Rate 5.1%")])
+DATED = check("date", "The payment date can be changed", [OPEN, fill("Payment date", "2027-03-01"), SAVE], [shows("First payment 2027-03-01")])
+LINE = 'The form "Quick add loan" on the page also has a date field without a name. No check uses it.'
+
+
+@pytest.fixture
+def anyio_backend() -> str:
+    return "asyncio"
+
+
+def _of(*drafts: dict[str, Any]) -> list[Check]:
+    return [Check.model_validate(d["check"]) for d in drafts]
+
+
+def _lines(drafts: list[dict[str, Any]], *groups: PageFields) -> list[str]:
+    return unused_lines(find_unused(_of(*drafts), "\n".join(fact_lines([], groups or [FORM], GOAL))))
+
+
+# -- the rule ----------------------------------------------------------------------------------------
+
+
+def test_the_field_no_check_uses_is_named() -> None:
+    assert _lines([EDITS]) == [LINE]
+    assert _lines([EDITS, DATED]) == []
+    named = PageFields(heading="", names=["Loan name", "Loan amount", "Interest rate (%)", "Monthly payment", "Payment date", "Lender"])
+    assert _lines([EDITS], named) == ['A form on the page also has "Payment date" and "Lender". No check uses them.']
+
+
+def test_checks_that_use_one_field_say_nothing_of_the_others() -> None:
+    """"The rate of a loan can be changed" is about one field, and nothing is missing from its checks."""
+    assert _lines([check("rate", "The rate changes", [OPEN, fill("Interest rate (%)", "5.1"), SAVE], [shows("Rate 5.1%")])]) == []
+    search = PageFields(heading="Find", names=["Country", "City"])
+    assert _lines([EDITS], search) == []
+
+
+def test_a_typed_date_or_a_date_that_is_read_uses_the_date_field() -> None:
+    for more in (check("d", "d", [OPEN, fill("When", "2027-03-01"), SAVE], [shows("ok")]), check("d", "d", [OPEN], [{"kind": "value", "target": {"label": "First payment date"}, "equals": "x"}])):
+        assert _lines([EDITS, more]) == []
+
+
+def test_a_field_without_a_name_and_a_kind_is_not_reported() -> None:
+    assert _lines([EDITS], PageFields(heading="Quick add loan", names=[*FORM.names[:4], "(a field without a name)"])) == []
+
+
+def test_a_check_added_later_takes_the_line_away() -> None:
+    left = [UnusedField(form="Quick add loan", field=DATE)]
+    assert still_unused(left, _of(EDITS)) == left and still_unused(left, _of(EDITS, DATED)) == []
+
+
+@pytest.mark.anyio
+async def test_a_sign_in_and_a_search_are_no_forms_to_ask_about() -> None:
+    html = (
+        "<h2>Sign in</h2><form><label>Email <input type=email></label><label>Password <input type=password></label></form>"
+        "<h2>Find</h2><form role=search><input placeholder=Word><input placeholder=Place></form>"
+        "<h2>One</h2><form><input placeholder=Only></form><h2>Loan</h2><div><input placeholder=Name><input type=date><input type=hidden name=t></div>"
+    )
+    async with chromium() as browser:
+        page = await browser.new_page()
+        await page.set_content(html)
+        _rows, fields = await read_facts(page)
+    assert fields == [PageFields(heading="Loan", names=["Name", DATE])]
+
+
+# -- once to the model, and code decides what comes back ------------------------------------------------
+
+
+def _drafts(*made: dict[str, Any]) -> list[tuple[str, str, Check]]:
+    return [(d["id"], d["description"], Check.model_validate(d["check"])) for d in made]
+
+
+def test_the_model_is_asked_once_and_a_check_that_uses_the_field_is_taken() -> None:
+    asked = notes(GOAL, _drafts(EDITS), SEEN)
+    mine = [note for note in asked if "date field without a name" in note.flag]
+    assert len(mine) == 1 and not mine[0].check_id and "return nothing" in ask_text(asked, _drafts(EDITS))
+    assert {name for name, _d, _c in settle(GOAL, _drafts(EDITS), _drafts(DATED), SEEN)} == {"edit", "date"}
+    other = check("more", "Another edit", [OPEN, fill("Loan amount", "9000"), SAVE], [shows("Balance $9,000")])
+    assert {name for name, _d, _c in settle(GOAL, _drafts(EDITS), _drafts(other), SEEN)} == {"edit"}
+
+
+# -- what a person reads -----------------------------------------------------------------------------
+
+
+def _printed(contract: Contract) -> str:
+    out = io.StringIO()
+    print_checklist(Console(file=out, width=200, force_terminal=False), contract)
+    return out.getvalue()
+
+
+def _contract(**more: Any) -> Contract:
+    return Contract.model_validate({"id": "loans", "goal": GOAL, "criteria": [{**EDITS, "verification_method": "interactive_test"}], **more})
+
+
+def test_the_contract_keeps_it_and_says_it_at_the_approval(tmp_path: Path) -> None:
+    plain, noted = _contract(), _contract(unused_fields=[{"form": "Quick add loan", "field": DATE}])
+    assert "unused_fields" not in plain.to_file_dict() and plain.content_hash() != noted.content_hash()
+    store = ContractStore(tmp_path)
+    store.save(noted)
+    again = store.approve("loans", by="test")
+    assert again.status == "approved" and again.unused_lines() == [LINE]
+    assert LINE in _printed(again) and "No check uses" not in _printed(plain)
+
+
+@pytest.mark.anyio
+async def test_the_intent_agents_draft_carries_it() -> None:
+    model = AgentScript(intent=[submit(behaviours=["A loan can be corrected"], checks=[EDITS])] * 3)
+    result = await run_intent(GOAL, model, ui_snapshot=SEEN, assume=True)
+    assert unused_lines(result.unused_fields) == [LINE]
+
+
+@pytest.mark.anyio
+async def test_a_run_says_it_in_its_result_its_report_and_its_pull_request(tmp_path: Path) -> None:
+    root = loan_page.project(tmp_path / "loans")
+    one = check("saves", "Save updates the loan", [OPEN, fill("Loan name", "q1 atlas"), fill("Loan amount", "8123"), fill("Interest rate", "5.1"), SAVE], [shows("Balance $8,123 | Rate 5.1%")])
+    model = AgentScript(intent=[submit(behaviours=["A loan can be corrected"], checks=[one])] * 3)
+    shown: list[dict[str, Any]] = []
+    controller = GraphController(
+        root, ScriptedAgent([{"index.html": loan_page.with_edit()}]), RunSettings(review=False), runner=fast_runner(), model=model,
+        ask=lambda request: shown.append(request) or {"approve": True},
+    )  # fmt: skip
+    outcome = await controller.run_goal(GOAL)
+    assert outcome.terminal == "succeeded", outcome.reason  # a note, and no verdict
+    said = 'The form "Quick add loan" on the page also has "Monthly payment (0 if deferred)" and a date field without a name. No check uses them.'
+    assert shown[0]["unused_fields"] == [said] and outcome.unused_fields == [said]
+    contract = ContractStore(root).load(outcome.contract_id)
+    assert contract.unused_lines() == [said]
+    assert "a date field without a name" in (Path(outcome.run_dir) / "report.html").read_text(encoding="utf-8")
+    assert "a date field without a name" in pull_request_body(outcome, contract)
+    saved = json.loads((Path(outcome.run_dir) / "run.json").read_text(encoding="utf-8"))
+    assert saved["unused_fields"] == [said]

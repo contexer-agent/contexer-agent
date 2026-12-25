@@ -179,7 +179,7 @@ there only because `langchain-anthropic` needs it.
   separators, `ensure_ascii=False`) over `goal` and each criterion's `id`,
   `description`, `verification_method` and `check` (by alias, nulls
   excluded), and over what the checks leave out (`unchecked`,
-  `unobservable`, `narrowed`) when there is any. `summary`, `source` and dates are not hashed.
+  `unobservable`, `narrowed`, `unused_fields`) when there is any. `summary`, `source` and dates are not hashed.
 - **Status**: `draft` (no approval), `approved` (hash matches), `modified`
   (approved, but the content changed since). A modified contract never runs
   as approved.
@@ -2355,6 +2355,15 @@ changed nothing (`go_on_after`), while a repair round is left.
   same steps and the page opened again. Not when the goal says where the form
   opens or that the row stays in sight. Both drafters do it, before the draft is
   tried or flagged.
+- **A field no check uses is named** (#409, `contract/unused.py`). The fields
+  of a form on the pages the draft read are compared with the names the checks
+  use. When the checks use at least two fields of a form and more than half,
+  each other one goes back to the model once, and is then kept in the contract
+  (`unused_fields`, under its hash, only when there is one) and said beside the
+  checks, in the result (`run.json`, `result.json`, the last `--json` event,
+  the report) and in the pull request: `The form "Quick add loan" on the page
+  also has a date field without a name. No check uses it.` It changes no
+  verdict and adds no check: the goal may not mean that field.
 - **What the checks leave out together is flagged**
   (`contract/gaps.py: coverage_gaps`). Four shapes that two measurements
   of drafted checks missed, read from the names the checks press and

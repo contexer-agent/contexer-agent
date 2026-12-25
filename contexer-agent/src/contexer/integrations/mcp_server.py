@@ -317,11 +317,14 @@ def _left_open(run: dict[str, object]) -> list[str]:
     except (TypeError, ValueError):
         narrowed, approved, between = [], [], []  # run.json is a file in the project
     first = said_of_run(run)
+    fields = run.get("unused_fields")
+    unused = [str(line) for line in cast(list[Any], fields)] if isinstance(fields, list) else []
     return [
         *([sentence(first)] if first else []),
         *(f"{said} {reading.nobody()}" for reading, said in zip(narrowed, left_open_lines(narrowed, first), strict=True)),
         *(f"Covers: {reading.without()}" for reading in approved),
         *(f"Taken without asking, in a model's words: {line}" for line in between),
+        *unused,
     ]
 
 

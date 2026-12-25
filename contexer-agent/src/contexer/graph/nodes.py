@@ -312,10 +312,17 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 unchecked=result.unchecked,
                 unobservable=unobservable,
                 narrowed=result.narrowed,
+                unused_fields=result.unused_fields,
             )
         else:
             contract = existing.model_copy(
-                update={"criteria": criteria, "unchecked": result.unchecked, "unobservable": unobservable, "narrowed": result.narrowed}
+                update={
+                    "criteria": criteria,
+                    "unchecked": result.unchecked,
+                    "unobservable": unobservable,
+                    "narrowed": result.narrowed,
+                    "unused_fields": result.unused_fields,
+                }
             )
             # Compared with every reading as the contract holds it: an approved one is told as chosen, and one that a
             # draft closed before a person approved is told no more. Neither is a change.
@@ -401,6 +408,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 "flagged": len(contract_flags(contract, state.get("drafted_seen"))),
                 # Beside the checks, apart from the other assumptions: approving them approves this reading of the goal.
                 "narrowed": [r.model_dump() for r in contract.narrowed],
+                # The fields of a form on the page that no check uses, one sentence for a form (#409).
+                "unused_fields": contract.unused_lines(),
                 "assumptions": smaller_choices(spec.assumptions, contract.narrowed) if spec else [],
                 # What the goal states in quotes and no check expects; code compared the two texts.
                 "unchecked": contract.unchecked_lines(),
@@ -1164,7 +1173,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             checks=[c.description for c in contract.criteria],
             uncovered=[*contract.unchecked_lines(), *contract.unobservable_lines()],
             behaviours=ctx.behaviours(state),  # what a note may quote as the goal's, beside the goal and the checks (#314)
-            assumed=[*(reading.line() for reading in contract.narrowed), *ctx.assumed(state)],
+            assumed=[*(reading.line() for reading in contract.narrowed), *contract.unused_lines(), *ctx.assumed(state)],
             # A text of the app that a repair took out after a failure that named it: by code, for a person (#355).
             known=taken_out(
                 _repair_turns(ctx, state),
@@ -1650,6 +1659,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         outcome.narrowed = open_readings(ctx.contract) if ctx.contract is not None else []
         outcome.approved_readings = settled_readings(ctx.contract) if ctx.contract is not None else []
         outcome.assumed = ctx.assumed(state)
+        outcome.unused_fields = ctx.contract.unused_lines() if ctx.contract is not None else []
         outcome.read_first = to_read(outcome.review) if terminal == "succeeded" else []
         # What was flagged in the checks the run was built against, as the approval showed it (#312).
         outcome.approved_flags = approval_flags(ctx.contract, state.get("drafted_seen")) if ctx.contract is not None else []

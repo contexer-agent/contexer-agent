@@ -402,6 +402,13 @@ the same; the exit code stays 0. A contract with such a reading has the key
 `narrowed`: a merge gate pinned to a version before it refuses that contract, so
 move the pin first.
 
+Under the checks you may also read "On the page, and in no check", for example
+`The form "Quick add loan" on the page also has a date field without a name. No
+check uses it.` The checks use most fields of that form and not this one. If the
+goal means it, add a check or say so in the goal. If not, approve: it is a note,
+it changes no result, and the pull request says it too. The contract then has the
+key `unused_fields`, and the line above about a pinned merge gate holds for it.
+
 A contract is a JSON file you can also write or copy by hand
 (`.contexer/contracts/<id>.json`). Three rules keep a slip of the hand from
 becoming a check that tests nothing:

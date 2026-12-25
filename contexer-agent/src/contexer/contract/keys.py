@@ -21,6 +21,7 @@ from pydantic import BaseModel
 
 from contexer.contract.models import Approval, Contract, Unchecked, Unobservable
 from contexer.contract.reading import Narrowed
+from contexer.contract.unused import UnusedField
 from contexer.verification.checks import _LOCATOR_KEY_ALIASES, NOTE_KEYS, Check, Expectation, Locator, Step
 from contexer.verification.models import AcceptanceCriterion
 
@@ -36,6 +37,7 @@ _PARTS: dict[type[BaseModel], str] = {
     Unchecked: "an unchecked sentence",
     Unobservable: "an unobservable part",
     Narrowed: "a reading of the goal",
+    UnusedField: "a field no check uses",
 }
 
 

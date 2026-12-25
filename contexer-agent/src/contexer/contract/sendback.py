@@ -45,16 +45,20 @@ from contexer.contract.gaps import coverage_gaps, open_gaps
 from contexer.contract.lint import (
     HELD_BEFORE,
     HELD_ELSEWHERE,
+    STEP_MAY_NOT_BE_THERE,
     cannot_fail,
     check_flags,
     scoped_count,
     values_nobody_changes,
 )
 from contexer.contract.owndata import ORDER_ASK, keeps_the_order, order_flags
+from contexer.contract.unused import find_unused, unused_lines
 from contexer.verification.checks import Check, Locator
 
 # A drafted check as both drafters hold it: its id, what it is said to prove, and the check.
 Drafted = tuple[str, str, Check]
+
+_UNUSED = "no check uses "  # how such a field is counted among the gaps
 
 SAY_WHERE = (
     "this expectation holds before the steps run, or for another element of the page. Say where on the page the mark "
@@ -64,6 +68,10 @@ SAY_WHERE = (
 SAY_WHAT_THE_PAGE_SAYS = (
     "When the check means that this row stays as it is, expect the text the page has there: {shown}. When the goal changes that row, "
     "return nothing for this line"
+)
+USE_THE_FIELD = (
+    "When the goal means this field too, add a check that changes it and expects what the page then shows. When it does not, return "
+    "nothing for this line: the person is told which field no check uses"
 )
 SAY_WHAT_THE_APP_DID = "this reads back what the check itself typed or selected. Expect what the app did with the value: a text, a count, a list that changed"
 
@@ -101,6 +109,8 @@ def notes(goal: str, drafts: Sequence[Drafted], seen: str | None = None) -> list
             found.append(Note(check_id, flag, SAY_WHAT_THE_PAGE_SAYS.format(shown=json.dumps(other.shown, ensure_ascii=False)), value=True))
         found += [Note(check_id, flag, HIDDEN_ASK, rewrite=True) for flag in hidden_item_flags(check, goal)]
         found += [Note(check_id, flag, ORDER_ASK, rewrite=True) for _e, flag in order_flags(check, goal)]
+    unused = find_unused([check for _id, _d, check in drafts], seen)
+    found += [Note("", unused_lines([field])[0], USE_THE_FIELD) for field in unused]
     gaps = coverage_gaps(goal, [(check_id, check) for check_id, _d, check in drafts], seen)
     return found + [Note(gap.check_id, gap.flag, gap.ask, rewrite=bool(gap.check_id)) for gap in gaps]
 
@@ -110,6 +120,13 @@ def _cannot_pass(goal: str, drafts: Sequence[Drafted]) -> int:
     pairs = contradictions([(check_id, check) for check_id, _d, check in drafts])
     alone = [len(hidden_item_flags(check, goal)) + len(order_flags(check, goal)) for _id, _d, check in drafts]
     return len(pairs) + sum(alone)
+
+
+def _is_clean(goal: str, drafts: Sequence[Drafted], check_id: str, seen: str | None, closes: Counter[str]) -> bool:
+    """Whether a new check has no flag. One for a field no check uses may name what the goal's own form will call it."""
+    others = _others(drafts)
+    flags = [flag for name, said, check in drafts if name == check_id for flag in check_flags(check, said, seen=seen, goal=goal, others=others)]
+    return all(STEP_MAY_NOT_BE_THERE in flag and any(gap.startswith(_UNUSED) for gap in closes) for flag in flags)
 
 
 def _read(check: Check) -> int:
@@ -123,7 +140,8 @@ def _flags(goal: str, drafts: Sequence[Drafted], check_id: str, seen: str | None
 
 
 def _gaps(goal: str, drafts: Sequence[Drafted], seen: str | None) -> Counter[str]:
-    return open_gaps(goal, [(check_id, check) for check_id, _d, check in drafts], seen)
+    unused = find_unused([check for _id, _d, check in drafts], seen)
+    return open_gaps(goal, [(check_id, check) for check_id, _d, check in drafts], seen) + Counter(f"{_UNUSED}{u.form}: {u.field}" for u in unused)
 
 
 def _with_the_pages_values(check: Check, seen: str | None, goal: str) -> Check:
@@ -181,7 +199,7 @@ def settle(goal: str, drafts: Sequence[Drafted], answered: Sequence[Drafted], se
                     continue
                 candidate = [*kept, (check_id, description, check)]
                 closes = (_gaps(goal, kept, seen) - _gaps(goal, candidate, seen)) & wanted
-                if closes and _cannot_pass(goal, candidate) <= _cannot_pass(goal, kept) and not _flags(goal, candidate, check_id, seen):
+                if closes and _cannot_pass(goal, candidate) <= _cannot_pass(goal, kept) and _is_clean(goal, candidate, check_id, seen, closes):
                     kept, wanted = candidate, wanted - closes
     return kept
 
