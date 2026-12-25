@@ -238,13 +238,16 @@ def test_a_kept_service_does_not_hide_that_the_others_were_stopped_for_an_instal
 
 
 def test_a_kept_service_with_a_ready_url_has_to_answer_there(tmp_path: Path, docker: _Docker) -> None:
-    project, port, _ = _with_db(tmp_path, docker, more='ready_url = "http://127.0.0.1:PORT/health"\nready_timeout = 3\n')
+    project, port, _ = _with_db(tmp_path, docker, more='ready_url = "http://127.0.0.1:PORT/health"\nready_timeout = 60\n')
     with open_app(project) as app:
         docker.health = [503, 503]
         app.restart()
         assert docker.health == [] and app.kept_services == ["db"]
 
         docker.health = [503] * 100
+        assert app.services is not None
+        [db] = app.services.services
+        db.settings = db.settings.model_copy(update={"ready_timeout": 1.0})  # only now: a busy computer needs seconds for one answer (#424)
         with pytest.raises(ServiceStartError, match="did not get ready") as info:
             app.restart()
         # A wait that ran out, and not a port nobody can free: it is not tried twice, and a repair may help.
