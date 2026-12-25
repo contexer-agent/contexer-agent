@@ -15,7 +15,15 @@ from pathlib import Path
 
 from contexer.evidence.rundir import PROMPT_FILE, RunDir, write_whole
 from contexer.evidence.screenshots import image_in_run
-from contexer.gate.models import AgentRunSummary, CommandRow, ContractOutcome, RunResult, records_read_line
+from contexer.gate.models import (
+    AS_FOUND,
+    WHOSE_DATA,
+    AgentRunSummary,
+    CommandRow,
+    ContractOutcome,
+    RunResult,
+    records_read_line,
+)
 from contexer.verification.checks import PAUSE_ADVICE
 from contexer.verification.models import CriterionResult
 
@@ -163,17 +171,25 @@ def _earlier_section(result: RunResult) -> str:
         items = "".join(item(label, f", broken in attempt {n}") for label, n in d.regressions.items())
         parts.append(f"<p><strong>Regressions.</strong> These passed before this change and fail now:</p><ul>{items}</ul>")
     if d.stale:
-        items = "".join(item(label) for label in d.stale)
+        items = "".join(item(label, f": {since}" if (since := d.since(label)) else "") for label in d.stale)
         parts.append(
             "<p><strong>Not proven.</strong> These were already failing before this change. They did not count "
             f"toward the verdict, and nobody was asked to repair them:</p><ul>{items}</ul>"
         )
-    if d.not_judged:
-        items = "".join(item(label) for label in d.not_judged)
+    if d.no_baseline:
+        items = "".join(item(label) for label in d.no_baseline)
         parts.append(
             "<p><strong>Not judged.</strong> These fail, and the earlier checks were not replayed before the first turn, "
             "so nothing says whether they passed before this change. They did not count toward the verdict, nobody "
             f"was asked to repair them, and they are not proven:</p><ul>{items}</ul>"
+        )
+    if d.fails_as_found:
+        items = "".join(item(label, f": on the code as it was found, {seen.there}") for label, seen in d.fails_as_found.items())
+        why = f" ({_e(d.fails_as_found_why)})" if d.fails_as_found_why else ""
+        parts.append(
+            f"<p><strong>Not judged.</strong> These passed before this change, and {AS_FOUND.format(verb='fail')}{why}. {_e(WHOSE_DATA)} "
+            f"They did not count toward the verdict, nobody was asked to repair them, and they are not proven:</p><ul>{items}</ul>"
+            f"<p>{_e(d.to_judge_line())}</p>"
         )
     if result.agent_run is not None and result.agent_run.baseline_ran is False:
         why = result.agent_run.baseline_why.rstrip(".")

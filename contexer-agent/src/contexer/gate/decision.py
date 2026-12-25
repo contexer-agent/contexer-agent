@@ -25,6 +25,10 @@ The rules are deliberately fail-safe:
   judged. A run passes it every earlier check when that replay before its first
   turn did not run (#304): nothing says whether the check passed before, so it is
   neither charged to the change nor proven. One that passes ran, and counts;
+* so is a check named in ``as_found`` that fails: a run replayed it on the code as it was found, on the data as
+  it is now, and it failed there in the same way (#370). Not judged either, with a reason of its own. The outcome is
+  the attempt's, which such a check does not take away; the run that ends on it ends for a person
+  (``graph/nodes.py: finalize``);
 * a check that failed once and then passed on the same code (flaky) counts as
   verified and changes no outcome or exit code, but it is listed and given a
   caveat (never a reason: what reads the reasons takes them for what to fix): a
@@ -45,7 +49,7 @@ from __future__ import annotations
 import os
 from collections.abc import Collection, Mapping
 
-from contexer.gate.models import ContractOutcome, FlakyPolicy, GateDecision, GateOutcome, JudgedPolicy
+from contexer.gate.models import AsFound, ContractOutcome, FlakyPolicy, GateDecision, GateOutcome, JudgedPolicy
 from contexer.verification.shown_name import renamed_lines
 
 _SEVERITY: dict[GateOutcome, int] = {"pass": 0, "needs_action": 1, "fail": 2, "error": 3}
@@ -61,6 +65,9 @@ def decide(
     flaky: FlakyPolicy = "pass",
     unjudged: Collection[str] = (),
     unjudged_why: str = "",
+    as_found: Mapping[str, AsFound] | None = None,
+    as_found_why: str = "",
+    stale_since: Mapping[str, str] | None = None,
 ) -> GateDecision:
     if app_error:
         return GateDecision(outcome="error", reasons=[app_error])
@@ -72,6 +79,7 @@ def decide(
     counts = {"verified": 0, "refuted": 0, "unverified": 0, "advisory": 0}
     left_out: list[str] = []
     not_judged: list[str] = []
+    fails_as_found: dict[str, AsFound] = {}
     flaky_checks: list[str] = []
     stubbed: list[str] = []
     caveats: list[str] = []
@@ -129,6 +137,10 @@ def decide(
             if verdict != "verified" and f"{cid}/{result.criterion_id}" in unjudged:
                 not_judged.append(f"{cid}/{result.criterion_id}")
                 continue
+            if verdict != "verified" and (seen := (as_found or {}).get(f"{cid}/{result.criterion_id}")) is not None:
+                not_judged.append(f"{cid}/{result.criterion_id}")
+                fails_as_found[f"{cid}/{result.criterion_id}"] = seen
+                continue
             check = result.check_result
             if verdict == "verified" and check is not None and check.flaky and flaky == "fail":
                 # It passed, on its second replay. Here that is not a pass: it is why, so it is a reason.
@@ -173,8 +185,11 @@ def decide(
         unverified=counts["unverified"],
         advisory=counts["advisory"],
         stale=left_out,
+        stale_since={label: run for label, run in (stale_since or {}).items() if run and label in left_out},
         not_judged=not_judged,
-        not_judged_why=unjudged_why if not_judged else "",
+        not_judged_why=unjudged_why if len(not_judged) > len(fails_as_found) else "",
+        fails_as_found=fails_as_found,
+        fails_as_found_why=as_found_why if fails_as_found else "",
         flaky=flaky_checks,
         flaky_fails=flaky == "fail" and bool(flaky_checks),
         stubbed=stubbed,
