@@ -418,31 +418,35 @@ sentence with the place in the file, in every command, and exit code 3.
 ### When an answer is cut off
 
 A model writes at most so many tokens in one answer, and a deployment can set
-that limit lower than the model's own. A file the model was writing when it
-was cut off is not saved. With OpenCode, Contexer then asks the same session
-to go on in smaller pieces, up to three times in a turn as long as something
-was written in between. When that does not help, the turn ends with the reason
+that limit lower than the model's own. What the model had not finished
+writing when it was cut off is not saved. With OpenCode, Contexer then asks
+the same session to go on in smaller pieces, up to three times in a turn, as
+long as a file was written or a command was run in between. When that does
+not help, the turn ends and says so
 (`was cut off at its output limit (4,096 tokens)`).
 
-- Give the model a higher limit in OpenCode's own configuration
-  (`limit.output` of the model), or choose another model with `--model`.
-- On Azure, a DeepSeek deployment stopped at 4,096 tokens through the
-  Responses API, whatever limit was asked for (seen 2026-12-25), and did not
-  through the chat API. Contexer tells OpenCode to use the chat API for a
-  deployment whose name begins with `deepseek`. For another deployment with
-  the same trouble, or when you configured the `azure` provider yourself, do
-  it in your `opencode.json`:
+Choose another model with `--model`, or give this one a higher limit in your
+`opencode.json`. OpenCode asks for at most 32,000 tokens an answer unless
+told otherwise, and wants both numbers of a model's `limit`.
 
-  ```json
-  {
-    "provider": {
-      "azure": {
-        "options": { "baseURL": "https://<resource>.services.ai.azure.com/openai/v1", "apiKey": "{env:AZURE_OPENAI_API_KEY}" },
-        "models": { "<deployment>": { "provider": { "npm": "@ai-sdk/openai-compatible" } } }
-      }
+On Azure, a DeepSeek deployment stopped at 4,096 tokens through the Responses
+API, whatever limit was asked for (seen 2026-12-25), and did not through the
+chat API. Contexer tells OpenCode to use the chat API for a deployment whose
+name begins with `deepseek`. For another deployment with the same trouble,
+give it a provider of its own in `opencode.json` and name that:
+`--model azurechat/<deployment>`.
+
+```json
+{
+  "provider": {
+    "azurechat": {
+      "npm": "@ai-sdk/openai-compatible",
+      "options": { "baseURL": "https://<resource>.services.ai.azure.com/openai/v1", "apiKey": "{env:AZURE_OPENAI_API_KEY}" },
+      "models": { "<deployment>": { "limit": { "context": 128000, "output": 32000 } } }
     }
   }
-  ```
+}
+```
 
 ## Hand it over as a pull request
 

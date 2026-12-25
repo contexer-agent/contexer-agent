@@ -128,16 +128,33 @@ class OpenCodeAgent(CodingAgentAdapter):
             ask, asked, written = prompt, 0, 0
             while True:
                 result, quiet = await self._answer(adapter, tools, session_id, ask, left, on_progress, silence_timeout)
-                if result is None:
+                going_round = result is None and tools.going_round
+                if result is None and not going_round:
                     break
+                if going_round:  # OpenCode calls the model again by itself, and would until the turn's limit
+                    await _stop(adapter, session_id)
                 await tools.poll(adapter, session_id, on_progress)  # the calls made since the last poll
-                left = timeout - (time.monotonic() - started)
-                if tools.cut_off is None or result.status is not ExecutionStatus.COMPLETED or left <= 0:
+                if result is not None and not (tools.cut_off and result.status is ExecutionStatus.COMPLETED):
                     break
-                if asked >= _MOST_CUTS or (asked and len(tools.written) == written):
-                    break  # asked before, and nothing was written since: asking again gives the same
+                # An answer was cut off, and what it had not finished writing is not saved (#425).
+                left = timeout - (time.monotonic() - started)
+                if left <= 0 or asked >= _MOST_CUTS or (asked and len(tools.written) == written):
+                    # No time, or asked before with nothing written since: asking again gives the same.
+                    again = " again after it was asked for smaller pieces" if asked else ""
+                    return AgentTurn(
+                        status="failed",
+                        session_id=session_id,
+                        error=f"{_at_the_limit(f'{self.provider}/{self.model_id}', tools.cut_at)}{again}. {_NOT_SAVED} {_RAISE_IT}",
+                        stopped_early=f"its model's answer was cut off at the output limit{again}",
+                        duration_seconds=time.monotonic() - started,
+                        tool_calls=tools.count,
+                        usage=tools.usage,
+                        largest_call=tools.largest,
+                        files_touched=sorted(tools.edited),
+                    )
+                tools.cuts_were_answered()
                 ask, asked, written = _GO_ON_SMALLER, asked + 1, len(tools.written)
-                tell(on_progress, Progress("notice", f"{_at_the_limit('The model', tools.cut_off)}: asked to go on in smaller pieces"))
+                tell(on_progress, Progress("notice", f"{_at_the_limit('The model', tools.cut_at)}: asked to go on in smaller pieces"))
             if result is None:
                 # The model never answered, or stopped answering. Waiting out `timeout` would say no more.
                 if tools.overrun is not None:
@@ -193,20 +210,6 @@ class OpenCodeAgent(CodingAgentAdapter):
             ExecutionStatus.COMPLETED: "completed",
             ExecutionStatus.ABORTED: "cancelled",
         }.get(result.status, "failed")
-        if status == "completed" and tools.cut_off is not None:
-            # OpenCode ends the turn there and calls it done. What the model was writing was not saved (#425).
-            again = " again after it was asked for smaller pieces" if asked else ""
-            return AgentTurn(
-                status="failed",
-                session_id=session_id,
-                error=f"{_at_the_limit(f'{self.provider}/{self.model_id}', tools.cut_off)}{again}, so what it was writing was not saved. {_RAISE_IT}",
-                stopped_early=f"its model's answer was cut off at the output limit{again}",
-                duration_seconds=time.monotonic() - started,
-                tool_calls=tools.count,
-                usage=tools.usage,
-                largest_call=tools.largest,
-                files_touched=sorted(tools.edited),
-            )
         timed_out = bool(result.error and "timed out" in result.error)
         error = result.error
         if timed_out:
@@ -221,6 +224,8 @@ class OpenCodeAgent(CodingAgentAdapter):
                 error = f"{error} {_WAITED}: {tools.waiting}."
             elif tools.error:
                 error = f"{error} OpenCode reported: {tools.error}."
+            if tools.cuts:
+                error = f"{error} {_at_the_limit('The model', tools.cut_at)} in {len(tools.cuts)} of its answers."
         return AgentTurn(
             status="timeout" if timed_out else status,  # type: ignore[arg-type]
             session_id=session_id,
@@ -247,8 +252,9 @@ class OpenCodeAgent(CodingAgentAdapter):
         ended it.
 
         The message endpoint answers only when the turn ends; what the session gains is reported as it happens. The
-        watcher ends on its own only when the session has gained nothing for ``silence`` seconds, or when a command
-        runs well past its own limit (``tools.overrun``).
+        watcher ends on its own only when the session has gained nothing for ``silence`` seconds, when a command
+        runs well past its own limit (``tools.overrun``), or when the model is cut off in call after call
+        (``tools.going_round``).
         """
         tools.heard = time.monotonic()
         send = asyncio.ensure_future(adapter.send_prompt(session_id=session_id, prompt=prompt, wait=True, timeout=timeout))
@@ -518,8 +524,13 @@ _LOOK_CAP = 10.0
 # How often a session is asked to go on after an answer that was cut off at the model's output limit (#425). After the
 # first time only when a file was written, or a command run, since the last cut.
 _MOST_CUTS = 3
+# So many cut answers in a row, with nothing written or run in between, and the session is stopped and asked. OpenCode
+# ends the turn on a cut answer only when the provider sent no part of the call it was cut in; otherwise the call
+# counts as failed and it calls the model again by itself, for as long as that goes on (1.4.3).
+_CUTS_IN_A_ROW = 2
+_NOT_SAVED = "What it had not finished writing is not saved."
 _GO_ON_SMALLER = (
-    "Your last answer was cut off at your output limit, so the file or call you were writing was not saved. "
+    "Your last answer was cut off at your output limit. What it had not finished writing is not saved. "
     "Go on with the work in smaller pieces: no more than about 100 lines in one call. Write the first part of a long file, "
     "then add the rest with further edits, or split it into several files. Do not repeat what is already written."
 )
@@ -588,9 +599,15 @@ class _ToolWatch:
         self.edited: set[str] = set()
         # The edits and commands of this turn that completed: whether anything was done since an answer was cut off.
         self.written: set[str] = set()
-        # The output tokens of the turn's last answer when that answer ended at the model's output limit (0: not said).
-        # None: it ended otherwise. OpenCode ends the turn there, with no error (`finish: "length"`, 1.4.3).
-        self.cut_off: int | None = None
+        # The turn's answers that ended at the model's output limit (`finish: "length"`, with no error, 1.4.3), by the
+        # id of their message; whether the last answer is one; the output tokens the newest one held (0: not said);
+        # and how many came one after the other since the session was last asked for smaller pieces, with nothing
+        # written or run in between.
+        self.cuts: set[str] = set()
+        self.cut_off = False
+        self.cut_at = 0
+        self._in_a_row = 0
+        self._answered: set[str] = set()
         # What the agent has begun and not finished, as it was last passed on; "" when nothing is.
         self._begun = ""
         # When the session last gained anything from the agent (time.monotonic), and what it held then.
@@ -621,13 +638,23 @@ class _ToolWatch:
         """What the server last said went wrong, for the error of a turn that ends at a limit; "" when nothing."""
         return self._failed or self._retrying
 
+    @property
+    def going_round(self) -> bool:
+        """Whether the model is cut off again and again and gets nothing written."""
+        return self.overrun is None and self._in_a_row >= _CUTS_IN_A_ROW
+
+    def cuts_were_answered(self) -> None:
+        """The session is asked for smaller pieces: the answers cut off until now no longer count towards the next time."""
+        self._answered |= self.cuts
+        self._in_a_row = 0
+
     async def follow(
         self, adapter: OpenCodeAdapter, session_id: str, on_progress: ProgressFn | None, silence: float = 0.0
     ) -> float:
         """Look at the session every ``interval`` seconds, until cancelled.
 
-        Returns on its own for a command that runs well past its limit (``overrun`` then holds it, #324), and
-        for a silence, with its length: ``silence`` is set, the session has gained
+        Returns on its own for a command that runs well past its limit (``overrun`` then holds it, #324), for a
+        model that is cut off in call after call (``going_round``, #425), and for a silence, with its length: ``silence`` is set, the session has gained
         nothing from the agent for that long, and nothing the agent began is unfinished. A command that
         runs for ten minutes is a running tool call, and a model that is writing a long file is a tool
         call whose input has begun: neither is silent. A call that waits for a permission nobody can
@@ -643,7 +670,7 @@ class _ToolWatch:
             await self._refuse_what_is_asked(adapter, session_id, on_progress)
             quiet = time.monotonic() - self.heard
             self.overrun = self._past_its_limit()
-            if self.overrun is not None:
+            if self.overrun is not None or self.going_round:
                 return quiet
             if silence > 0 and quiet >= silence and (not self._begun or self.waiting):
                 return quiet
@@ -705,14 +732,20 @@ class _ToolWatch:
         # The counts after each model call that ended since the last look: each is said, so a call can be told apart.
         after_each: list[TokenCounts] = []
         held: list[Any] = []
-        cut_off: int | None = None
+        in_a_row = 0
         for message in await adapter.get_messages(session_id):
             if not count:
                 self._earlier.add(message.info.id)
             elif message.info.id not in self._earlier and message.info.role == "assistant":
                 if message.info.error:
                     self._failed = _error_text(message.info.error) or self._failed
-                cut_off = _last_output(message.parts) if message.info.finish == "length" else None
+                if any(_did_something(part) for part in message.parts):
+                    in_a_row = 0
+                self.cut_off = message.info.finish == "length"
+                if self.cut_off:
+                    self.cuts.add(message.info.id)
+                    self.cut_at = _last_output(message.parts)
+                    in_a_row += message.info.id not in self._answered
             for index, part in enumerate(message.parts):
                 key = part.id or part.callID or f"{message.info.id}:{index}"
                 if not count:
@@ -731,7 +764,7 @@ class _ToolWatch:
                     else:
                         self.running.pop(key, None)
                     writing_call = writing_call or status == "pending"
-                    if status == "completed" and part.tool in (*_EDIT_TOOLS, _COMMAND_TOOL):
+                    if _did_something(part):
                         self.written.add(key)
                     if status in ("running", "completed", "error") and key not in self._seen:
                         self._seen.add(key)
@@ -754,7 +787,7 @@ class _ToolWatch:
                     self.largest = max(self.largest or 0, step.sent)
                     after_each.append(self.usage)
         self.in_call = running
-        self.cut_off = cut_off
+        self._in_a_row = in_a_row
         if tuple(held) != self._held:  # a new part, a call that went on, text that grew, a part that ended
             self._held = tuple(held)
             self.heard = time.monotonic()
@@ -858,6 +891,11 @@ def _step_tokens(tokens: dict[str, Any]) -> TokenCounts:
     counts = [tokens.get("input"), tokens.get("output"), tokens.get("reasoning"), cache.get("read"), cache.get("write")]
     fresh, out, thought, read, written = (int(c) if isinstance(c, (int, float)) else 0 for c in counts)
     return TokenCounts(input=fresh, cache_read=read, cache_write=written, output=out + thought, calls=1)
+
+
+def _did_something(part: OpenCodePart) -> bool:
+    """Whether this is an edit or a command that completed."""
+    return part.type == "tool" and part.tool in (*_EDIT_TOOLS, _COMMAND_TOOL) and (part.state or {}).get("status") == "completed"
 
 
 def _last_output(parts: Sequence[OpenCodePart]) -> int:
