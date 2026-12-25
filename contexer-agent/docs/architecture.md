@@ -613,7 +613,8 @@ caller must not pass a check on it, nor start a repair.
    "Order 1001"), and it is the last one before the row, headings inside other
    rows aside. A list that is empty is often not drawn, so nothing between them
    may begin another list: a short text or one that ends in a colon, an empty
-   list, a label on a block around the row, a list of another template. A
+   list, a label on a block around the row, a list of another template, a row
+   of column titles that says other ones than the first. A
    sentence is a description, but no second one may follow it. A row above X
    is none of this when it has a button of X's row, or says a text in the same
    cells of the table; a row in another state is refused, because a title with
