@@ -627,6 +627,7 @@ class _Plan:
     unfinished: list[str] = field(default_factory=list)
     left: list[tuple[str, str]] = field(default_factory=list)
     runs: int = 0
+    looks: int = 0  # folders of `contexer look`, counted apart: `contexer runs` does not list them
 
 
 @runs_app.command("prune")
@@ -668,7 +669,8 @@ def prune(
 def _prune(console: Console, project: Path, root: Path, keep: int, include_unfinished: bool, *, dry_run: bool, yes: bool) -> int:
     shadow = ShadowRepo(project)
     plan = _plan(root, keep, include_unfinished) if root.is_dir() else _Plan()
-    term.header(console, "runs prune", f"keeping the newest {keep} of {plan.runs}")
+    looks = f" runs and {keep} of {plan.looks} looks" if plan.looks else ""
+    term.header(console, "runs prune", f"keeping the newest {keep} of {plan.runs}{looks}")
     rows: list[tuple[str, str]] = []
     sizes = {path: _size(path) for path in plan.remove}
     for path in plan.remove:
@@ -822,13 +824,20 @@ def _plan(root: Path, keep: int, include_unfinished: bool) -> _Plan:
             plan.left.append((name, "it is not a run folder"))
         else:
             found.append(path)
-    plan.runs = len(found)
-    for path in found[keep:]:
+    looks = [path for path in found if _is_look(path)]
+    runs = [path for path in found if path not in looks]
+    plan.runs, plan.looks = len(runs), len(looks)
+    for path in [*runs[keep:], *looks[keep:]]:
         if not include_unfinished and _unfinished(path):
             plan.unfinished.append(path.name)
         else:
             plan.remove.append(path)
     return plan
+
+
+def _is_look(run_dir: Path) -> bool:
+    """Whether `contexer look` made the folder: a run keeps a look too, beside what it writes of itself."""
+    return (run_dir / "look.json").is_file() and _summarise(run_dir) is None and not _unfinished(run_dir)
 
 
 def _unfinished(run_dir: Path) -> bool:
