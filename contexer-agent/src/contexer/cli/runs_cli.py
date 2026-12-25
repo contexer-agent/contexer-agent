@@ -29,6 +29,7 @@ from rich.text import Text
 from contexer.checkpoint import ShadowRepo, SnapshotError
 from contexer.checkpoint.kept import KeptSecrets, every_copy
 from contexer.checkpoint.lock import RunLocked, run_lock
+from contexer.checkpoint.outside import named, written_since
 from contexer.cli import measure_cli as _measure
 from contexer.cli import term
 from contexer.cli.term import escape
@@ -923,7 +924,8 @@ def restore(
     """Put the files back to a snapshot a run took.
 
     Files that hold secrets are in no snapshot and are touched only with --secrets: the run copied them before its
-    first turn. What is there is kept first. Other ignored files, such as node_modules, are not touched.
+    first turn. What is there is kept first. Other ignored files, such as node_modules, are not touched, nor is a local
+    database (*.db, *.sqlite) the snapshot does not hold: one that was written to since is named.
     """
     chosen = sum((attempt is not None, stopped, undo, before_resume, kept_as is not None))
     if chosen > 1 or not (chosen or secrets) or (kept_as is not None and not secrets):
@@ -981,6 +983,12 @@ def _restore(console: Console, project: Path, run_id: str, name: str, secrets: b
     if left:  # opened after the question above
         what = f"Not restored: {escape(_names(left))}. A program opened it in the meantime. Stop that program, undo, and restore again."
         term.note(console, "warn", what)
+    known = {*shadow.paths(commit), *left}  # put back, or named above
+    written = [path for path in written_since(project, shadow.taken_at(commit)) if path not in known]
+    if written:
+        what, them = ("It was", "it") if len(written) == 1 else ("They were", "them")
+        said = f"{what} written to after this snapshot was taken, and the snapshot does not hold {them}."
+        term.note(console, "warn", f"Not put back: {escape(named(written))}. {said}")
     differs = [path for path, (how, _why) in kept.compare().items() if how in ("missing", "changed")]
     if differs:
         what = f"Not touched, and not as before the run: {escape(_names(differs))}. To put back what was there: `contexer restore {run} --secrets`"

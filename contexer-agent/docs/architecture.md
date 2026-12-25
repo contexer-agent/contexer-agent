@@ -1707,7 +1707,8 @@ in exactly the same way twice or more (`repeated_line`); what it ends as
 does not change. The reason says "the same
 failure three times: the check may be one no page can pass, or the cause
 is outside the code", and names the check, what it expected and what it
-got. A repair turn that changed no file ends the count. With the default
+got. A repair turn that changed no file ends the count, also when a local
+database is another one after it: the app writes to that by itself. With the default
 of 2 repair rounds the rounds end at the third attempt first, so the rule
 changes nothing there; it stops a larger budget from being spent on a
 failure no turn moves. Seen on a live run: attempts 2 and 3 failed with
@@ -2929,6 +2930,22 @@ changed nothing (`go_on_after`), while a repair round is left.
 Refs per run: `<run>/0` (baseline), `<run>/<n>` (attempts), `<run>/asked` (the
 attempt's files while the code as it was found is asked), `<run>/stopped`,
 `<run>/undo` (before a `contexer restore`), `<run>/before-resume`.
+
+A snapshot holds a local database only when the project's `.gitignore` takes it
+back in (`!seed.db`), and then with its log, as both were at one moment
+(`checkpoint/databases.py`). `checkpoint/outside.py` compares a database by
+what it holds (`checkpoint/sqlitefile.py`, #373): in WAL mode a commit changes
+only the `-wal` while the app has the database open, and a reader that closes
+last changes the main file. A database with a log beside it is copied to a
+temporary folder, SQLite opens and closes the copy, and the digest is of the
+main file that leaves, without the header fields that opening changes. What
+cannot be read so is compared by size and time, and so is a database behind a
+link, which can lie outside the project: the link, the file it leads to and the
+logs beside that. Who asks for the files that hold secrets alone (the stop hook,
+`checkpoint/kept.py`) has no database read. `contexer restore` names each
+database the snapshot does not hold whose file or log has a time later than the
+snapshot (`written_since`). A snapshot's time is in whole seconds, so a write in
+that same second is not named.
 
 ### Pruning (`contexer runs prune`, `cli/runs_cli.py: prune`)
 

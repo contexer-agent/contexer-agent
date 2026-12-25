@@ -128,7 +128,13 @@
 - **The coding agent is told the project's own name (#377).** The first instruction named the project after the
   last file Contexer saw in it ("Project: route.ts"). It is the folder's name again, and so is what the Intent
   agent and `contexer test` are told.
-
+- **A change to a local SQLite database is named while the app has it open (#373).** In WAL mode a commit goes to
+  the `-wal` beside the database and the database itself stays as it was, so a migration the coding agent ran under
+  a running dev server was named nowhere. A run now compares what SQLite finds in the database. One that was only
+  opened and read is not named any more either, when that made SQLite copy the `-wal` into it.
+  **A run that said nothing before can now name a database, and its pull request then opens as a draft.**
+- **`contexer restore` says which local databases it did not put back (#373)**: those that the snapshot does not hold
+  and that were written to after it was taken, by the coding agent, the app or a check.
 - **What git ignored when a run began is not in its pull request**, whatever the ignore files say by the end. Such a file is
   left out of the commit and of the issue workflow's patch, the note names it, and the pull request is a draft.
   - When a commit of the coding agent's own holds one, nothing is pushed. The note says which commit and which file, and

@@ -8,41 +8,46 @@ Group: Records (`docs/decisions/0004-where-code-lives.md`).
 | File | What it holds |
 | --- | --- |
 | `shadow.py` | `ShadowRepo`: snapshots in a private git repository at `.contexer/shadow.git`; `left_out`, `ignored_by_git`, `cut_diff` |
-| `databases.py` | `read`, `put`, `in_use`: a SQLite database that the project keeps in git and its log as one thing, for `shadow.py` |
-| `ignored.py` | `ignored_now`, `among`: the paths git ignored before any agent ran, for the hand-over |
-| `lock.py` | `run_lock`, `RunLocked`: one run at a time in a project; `this_process`, `still_running`: who holds a file |
-| `outside.py` | `fingerprint`, `changed`, `is_database`, `outside_line`: what the app loads that no snapshot holds, around each turn |
-| `kept.py` | `KeptSecrets`: the secret files' bytes from before a run, in the per-user folder; `keep`, `put`, `compare`, `versions`, `every_copy` |
+| `databases.py` | `read`, `put`, `in_use`: a SQLite database that the project keeps in git, with its log |
+| `ignored.py` | `ignored_now`, `among`: what git ignored before any agent ran, for the hand-over |
+| `lock.py` | `run_lock`, `RunLocked`: one run at a time; `this_process`, `still_running`: who holds a file |
+| `outside.py` | `fingerprint`, `changed`, `is_database`, `outside_line`: what the app loads that no snapshot holds; `written_since` |
+| `sqlitefile.py` | `look`, `same`: whether a local database holds the same rows |
+| `kept.py` | `KeptSecrets`: the secret files' bytes from before a run, in the per-user folder |
 
 ## Inputs
 
-- The project folder as the work tree; `procutil.py` for running git; `secretfiles.py` for which files hold
-  secrets (each snapshot, `left_out` and `outside.py` ask it); `contract/store.py: ensure_contexer_dir`.
+- The project folder as the work tree; `procutil.py` for git; `secretfiles.py` for which files hold secrets
+  (`shadow.py`, `outside.py`); `contract/store.py: ensure_contexer_dir`.
 
 ## Outputs
 
 - `graph/`, `cli/`, `crew/`, `agents/`, `github/` and `integrations/` snapshot, diff and restore through it.
 - `appserver/reset.py`, `verification/uploads.py` and `workflow/` import `left_out`, `ignored_by_git` and `TOOL_LEFTOVERS`.
-- The cut diff is what the hand-over, the reviewer and the changed-files list read; the agent's own log is not.
-- `graph/nodes.py` fingerprints with `outside.py` before and after each coding turn (#227).
+- The hand-over, the reviewer and the changed-files list read the cut diff, not the agent's own log.
+- `graph/nodes.py` fingerprints with `outside.py` around each coding turn (#227). `contexer restore`
+  names each database written to since that the snapshot does not hold.
 
 ## Rules
 
 - Never leave a project worse than found: snapshot first, restore exactly. Files created after a snapshot that
   are not ignored are removed on restore; ignored ones (`.env`, `node_modules`) are never deleted.
 - Never touch the user's own `.git`, branches, index or stash. Git runs with hooks, fsmonitor and external diff
-  switched off, because what an agent left in a repository must not run inside Contexer's git.
+  switched off: what an agent left in a repository must not run inside Contexer's git.
 - The agent can write to `shadow.git`, so before each call its config is written again and `info/attributes`
   removed. No filter driver runs, whatever an attributes file says, and git gets no repository token.
 - Secret files (`secretfiles.py`: ignored by git or not), databases and the agent tools' leftover folders never
-  reach a snapshot, a diff, a prompt or a pull request. A change to one is
-  named by `outside.py`, and a missing one comes back from `kept.py`, which writes over none unless a person asks: never from a git store, never kept under `.contexer/`. An older snapshot that holds one is read through `_without_secrets`.
+  reach a snapshot, a diff, a prompt or a pull request. A change to one is named by `outside.py`. A missing one
+  comes back from `kept.py`, which writes over none unless a person asks: never from a git store, never kept
+  under `.contexer/`. An older snapshot that holds one is read through `_without_secrets`.
 - A database with another state of its log is a damaged one: git never reads or writes either (`databases.py`).
-- A home folder or a drive root is refused as a work tree.
-- The lock names the holder by process id and start time. A dead holder's lock is taken over; of two runs that
-  start together exactly one gets it. Do not weaken it: a second run's revert would wipe the first one's work.
+- SQLite opens only copies: opening a database changes its files. One behind a link is not read (#373).
+- A home folder or a drive root is no work tree.
+- The lock names the holder by process id and start time; a dead holder's is taken over. Do not weaken it: a
+  second run's revert would wipe the first one's work.
 
 ## Tests
 
-`tests/test_checkpoint.py`, `tests/test_snapshot_secrets.py`, `tests/test_kept_secrets.py`, `tests/test_ignored_above.py`, `tests/test_diff_order.py`,
-`tests/test_agent_leftovers.py`, `tests/test_runs_prune.py`. Reference: `docs/architecture.md` (snapshots).
+`tests/test_checkpoint.py`, `tests/test_snapshot_secrets.py`, `tests/test_kept_secrets.py`, `tests/test_ignored_above.py`,
+`tests/test_diff_order.py`, `tests/test_local_databases.py`, `tests/test_agent_leftovers.py`, `tests/test_runs_prune.py`.
+Reference: `docs/architecture.md` (snapshots).

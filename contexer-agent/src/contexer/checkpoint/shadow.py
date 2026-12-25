@@ -366,6 +366,14 @@ class ShadowRepo:
         except SnapshotError:
             return None
 
+    def taken_at(self, commit: str) -> int:
+        """When a snapshot was taken, in whole seconds since 1970."""
+        return int(self._git("show", "--no-patch", "--format=%ct", commit).strip())
+
+    def paths(self, commit: str) -> set[str]:
+        """The files a snapshot holds."""
+        return self._names(commit)
+
     def changed_paths(self, a: str, b: str) -> list[str]:
         """The files that differ. A log is named as its database: that is what a program changed."""
         a, b = self._without_secrets(a), self._without_secrets(b)
