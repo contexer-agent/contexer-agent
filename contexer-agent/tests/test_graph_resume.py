@@ -25,6 +25,7 @@ from tests.loop_helpers import (
     GOOD_JS,
     HANGS_AFTER,
     RecordingAgent,
+    Replays,
     contract,
     contract_checks,
     copy_todo,
@@ -567,11 +568,15 @@ class _RunningTotal(ScriptedAgent):
         return turn.model_copy(update={"cost_usd": cost})
 
 
-async def test_a_resumed_run_is_charged_the_sessions_last_total_not_that_total_again(tmp_path: Path) -> None:
+async def test_a_resumed_run_is_charged_the_sessions_last_total_not_that_total_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Issue 209: turn 1 ($1.06) and a turn stopped by Ctrl+C ($0.15) before `--resume`, whose new process had
     nothing kept: its turn ($0.11 more) was charged the session's whole $1.32, a run of $2.38, and --budget
-    stopped early."""
+    stopped early. No browser: what is charged does not depend on how a check was replayed."""
     project = copy_todo(tmp_path)
+    replays = Replays(monkeypatch)
+    replays.failing = {f"{CONTRACT_ID}/complete-decrements"}
     spent: dict[str, float] = {}
     agent = _RunningTotal([{"app.js": COUNT_BUG_JS}], spent, [1.06, 0.15], stuck=2)
     controller = _graph(project, agent)
@@ -582,6 +587,7 @@ async def test_a_resumed_run_is_charged_the_sessions_last_total_not_that_total_a
         await task
     assert controller.last_outcome is not None
 
+    replays.failing = set()
     resumed = await _graph(project, _RunningTotal([{"app.js": GOOD_JS}], spent, [0.11])).resume(controller.last_outcome.run_id)
 
     assert resumed.terminal == "succeeded"

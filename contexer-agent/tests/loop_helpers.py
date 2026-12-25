@@ -8,11 +8,17 @@ import shutil
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from contexer.agents import ScriptedAgent
 from contexer.contract import Contract, ContractStore
 from contexer.contract.store import CONTEXER_DIR
 from contexer.controller import RunOutcome
 from contexer.evidence.rundir import RUNS_DIR, TRACE_FILE
+from contexer.gate import ContractOutcome, decide
+from contexer.gate.session import VerificationSession
+from contexer.verification.checks import CheckResult
+from contexer.verification.models import CriterionResult, VerificationResult
 from contexer.verification.runner import CheckRunner
 
 FIXTURE = Path(__file__).resolve().parents[1] / "bench" / "fixtures" / "todo"
@@ -89,6 +95,35 @@ def what_a_run_did(project: Path, last: int = 15) -> str:
     if not said:
         return f"It wrote no event in {project}."
     return f"Its last events, in seconds since it began ({traces[-1]}):\n  " + "\n  ".join(said[-last:])
+
+
+class Replays:
+    """Every replay of a run, answered from ``failing`` with no browser. ``asked``: the checks each one was given."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.asked: list[list[str]] = []
+        self.failing: set[str] = set()
+        self.nothing_works = False
+        self.unreachable = 0  # how many replays, from the first, find no app
+
+        async def verify(session: VerificationSession, app: Any, contracts: list[Contract], **kwargs: Any) -> Any:
+            undefined = session.undefined_data(contracts)
+            self.asked.append([f"{c.id}/{k.id}" for c in contracts for k in c.criteria])
+            if undefined or len(self.asked) <= self.unreachable:
+                return session.result(app, [], decide([], app_error=undefined or "the page did not load"))
+            outcomes = [ContractOutcome(contract=c, verification=VerificationResult(passed=True, criteria_results=self._rows(c))) for c in contracts]
+            return session.result(app, outcomes, decide(outcomes, require_approval=kwargs.get("require_approval", True)))
+
+        monkeypatch.setattr(VerificationSession, "verify", verify)
+
+    def _rows(self, contract: Contract) -> list[CriterionResult]:
+        rows: list[CriterionResult] = []
+        for c in contract.criteria:
+            held = f"{contract.id}/{c.id}" not in self.failing and not self.nothing_works
+            seen = CheckResult(criterion_id=c.id, passed=held)
+            evidence = "seen" if held else "expected '0 left', got '1 left'"
+            rows.append(CriterionResult(criterion_id=c.id, description=c.description, passed=held, evidence=evidence, method="assertion", check_result=seen))
+        return rows
 
 
 class RecordingAgent(ScriptedAgent):
