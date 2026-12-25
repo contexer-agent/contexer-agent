@@ -32,6 +32,7 @@ from contexer.observer.playwright import UI_SNAPSHOT_MAX_CHARS, capture_ui_snaps
 from contexer.verification.checks import (
     DIALOG_ACTIONS,
     EXPECT_TIMEOUT,
+    NOTHING_BEFORE,
     RATE_LIMIT_WAIT,
     RATE_LIMIT_WAIT_LIMIT,
     RESPONSE_KINDS,
@@ -439,6 +440,9 @@ class CheckRunner:
         self.navigation_timeout = navigation_timeout
         self.action_timeout = action_timeout
         self.expect_timeout = expect_timeout
+        # How long a page may take to say what a `changed` compares with (#420). Not longer in a sign-in, which has
+        # more patience for what its steps lead to.
+        self.first_text_timeout = expect_timeout
         self.settle_ms = settle_ms
         # Set for the first sign-in on a dev server. A click otherwise waits, within its own time, for a page it leads
         # to, which such a server may still have to compile; that page is waited for after the step (`_opened`).
@@ -478,6 +482,7 @@ class CheckRunner:
             scaled.navigation_timeout *= timeout_scale
             scaled.action_timeout *= timeout_scale
             scaled.expect_timeout *= timeout_scale
+            scaled.first_text_timeout *= timeout_scale
             return await scaled.run(url, checks, artifacts_dir, storage_state, before_each, on_progress=on_progress)
 
         if artifacts_dir is not None:
@@ -792,6 +797,7 @@ class CheckRunner:
                 patient.navigation_timeout = max(patient.navigation_timeout * timeout_scale, first_load)
                 patient.action_timeout *= timeout_scale
                 patient.expect_timeout *= timeout_scale
+                patient.first_text_timeout *= timeout_scale
                 patient.cold = first_load > 0
                 result, page = await patient._exercise(
                     context, urljoin(base_url, path), "sign-in", flow, stay_on_app=False, quiet_first=quiet_first, first_load=first_load
@@ -1051,15 +1057,16 @@ class CheckRunner:
             except Exception as exc:
                 return finish(False, failed_step=f"navigation to {without_credentials(url)} ({_short(exc)})"), page
             if quiet_first:
-                try:
-                    await page.wait_for_load_state("networkidle", timeout=SIGN_IN_QUIET_SECONDS * 1000)
-                except Exception:  # noqa: BLE001 - a page that never goes quiet (a poller) is not an error: the wait ends
-                    pass
+                await _quiet(page, SIGN_IN_QUIET_SECONDS)
 
-            baselines: dict[int, str | None] = {}
-            for i, exp in enumerate(check.expect):
-                if exp.changed is not None and exp.kind in _COMPARATOR_KINDS:
-                    baselines[i] = await self._read_or_none(page, exp)
+            # What a `changed` compares with is read right before the first step that does something. When none does, what
+            # changes does so by itself, and it is read once the last `goto` has opened its page.
+            firsts: dict[int, _First] = {}
+            acting = [n for n, step in enumerate(check.steps, 1) if step.action not in ("goto", "wait", *DIALOG_ACTIONS)]
+            first_at = acting[0] if acting else 1 + max((n for n, step in enumerate(check.steps, 1) if step.action == "goto"), default=0)
+
+            def asked_for() -> str:
+                return urljoin(url, opened)
 
             self._names[page] = [_Named(exp.target) for exp in check.expect if exp.target is not None and _expects_gone(exp)]
             for n, step in enumerate(check.steps, 1):
@@ -1078,6 +1085,8 @@ class CheckRunner:
                     self.cold = False  # nothing waits for a page after the step any more, so the step does
                 elif under_way is not None and step.target is not None:
                     await _first_page(page, step.target, left, under_way)
+                if n >= first_at and not firsts:
+                    firsts = await self._first_texts(page, check, step.target, asked_for)
                 try:
                     await self._perform(page, step, url)
                     opened, acted = (step.value or "", False) if step.action == "goto" else (opened, True)
@@ -1123,6 +1132,7 @@ class CheckRunner:
                         return finish(False, failed_step=late), page
 
             got_to = len(check.steps) + 1
+            firsts = firsts or await self._first_texts(page, check, None, asked_for)
             await page.wait_for_timeout(self.settle_ms)
             if armed:
                 # The check said a dialog would open and none did: the app never asked.
@@ -1140,9 +1150,11 @@ class CheckRunner:
                 # Seen on a Next.js app: its sign-in route and the page after it are compiled once the form is sent.
                 return under_way is not None and time.monotonic() - started < first_load and under_way.compiling(_STEADY)
 
+            if firsts:
+                await _quiet(page, self.first_text_timeout)  # a page the steps opened has its data to fetch too
             for i, exp in enumerate(check.expect):
                 if exp.kind != "no_errors":
-                    outcomes[i] = await self._evaluate(page, exp, baselines.get(i), typed, coming)
+                    outcomes[i] = await self._evaluate(page, exp, firsts.get(i, _First()), typed, coming)
                     if outcomes[i].passed and exp.target is not None and exp.kind != "hidden":
                         await self._note_names(page, names_of_all(_found(page, exp.target)))
             if any(exp.kind == "no_errors" for exp in check.expect):
@@ -1188,7 +1200,7 @@ class CheckRunner:
     async def evaluate(self, page: Page, exp: Expectation, before: str | None = None) -> ExpectationOutcome:
         """Evaluate one expectation on ``page``, retrying until it holds or the expectation timeout passes."""
         with masking(self.secrets):
-            return await self._evaluate(page, exp, before)
+            return await self._evaluate(page, exp, _First(before))
 
     async def _perform(self, page: Page, step: Step, base_url: str) -> None:
         timeout = self.action_timeout * 1000
@@ -1376,14 +1388,18 @@ class CheckRunner:
         self,
         page: Page,
         exp: Expectation,
-        before: str | None,
+        before: _First,
         typed: Sequence[str] = (),
         coming: Callable[[], bool] = lambda: False,
     ) -> ExpectationOutcome:
         """``coming`` says whether what the expectation is about is still on its way when its own time is over (#337)."""
         deadline = time.monotonic() + self.expect_timeout
+        gone_at = min(deadline, time.monotonic() + self.first_text_timeout)
         while True:
             passed, actual = await self._probe(page, exp, before)
+            if passed and actual.startswith(_MISSING) and time.monotonic() < gone_at:
+                await asyncio.sleep(0.1)  # `changed`, because it is gone: it may only not be drawn again yet (#420)
+                continue
             if passed or (time.monotonic() >= deadline and not coming()):
                 if not passed and actual == NOT_VISIBLE and exp.target is not None:  # what the element is says why (#284)
                     why = await why_not_visible(await _found(page, exp.target), exp.target)
@@ -1393,14 +1409,14 @@ class CheckRunner:
                 if held:
                     actual = f"{actual.partition(':')[0]}: {held}"
                 scoped = exp.target.model_copy(update={"within": exp.within}) if exp.target is not None and exp.within is not None else exp.target
-                compares = exp.changed is not None and before is None
-                not_told = not passed and scoped is not None and await _not_told(page, scoped, compares=compares)
+                compares = exp.changed is not None and before.text is None
+                not_told = not passed and (actual.endswith(NOTHING_BEFORE) or (scoped is not None and await _not_told(page, scoped, compares=compares)))
                 return ExpectationOutcome(
                     description=exp.describe(), passed=passed, actual=actual, by_own_name=by_name, held_before=bool(held), not_told=not_told
                 )
             await asyncio.sleep(0.1)
 
-    async def _probe(self, page: Page, exp: Expectation, before: str | None) -> tuple[bool, str]:
+    async def _probe(self, page: Page, exp: Expectation, before: _First) -> tuple[bool, str]:
         try:
             if exp.kind == "count" and exp.within is not None:
                 return await _count_within(page, exp)
@@ -1410,13 +1426,14 @@ class CheckRunner:
             scope: Page | PWLocator = page
             if exp.target is not None and exp.target.within is not None:
                 inside, problem, missing = await _within(page, exp.target)
-                if exp.target.within.under and (inside is None or (exp.changed is not None and before is None)):
+                if exp.target.within.under and (inside is None or (exp.changed is not None and before.text is None)):
                     # An item that is not there proves nothing, not even that a text is gone from it (#350).
-                    return False, f"{_MISSING}: {problem or 'nothing to compare with was read before the steps'}"
+                    return False, f"{_MISSING}: {problem or NOTHING_BEFORE}"
                 if inside is None and missing and exp.kind == "hidden":
                     return True, f"hidden: {problem}"  # what is inside nothing is absent
                 if inside is None and missing:
-                    return exp.kind not in ("visible", "checked", "unchecked", "order") and exp.compare(None, before), f"{_MISSING}: {problem}"
+                    holds_so, untold = _compare(exp, None, before)
+                    return exp.kind not in ("visible", "checked", "unchecked", "order") and holds_so, f"{_MISSING}: {problem}{untold}"
                 if inside is None:
                     return False, problem  # several: nothing says which of them the expectation is about
                 scope = inside
@@ -1446,10 +1463,11 @@ class CheckRunner:
                 value = str(answered[0]) if exp.kind == "status" else answered[1]
                 return exp.compare(value), _show(value, None, exp)
             if exp.target is not None and await _locate(scope, exp.target).count() == 0:
-                return exp.compare(None, before), _MISSING
+                passed, untold = _compare(exp, None, before)
+                return passed, _MISSING + untold
             value = await self._read(page, exp, scope)
-            passed = exp.compare(value, before)
-            return passed, _show(value, before, exp, whole=exp.kind == "text" and not passed)
+            passed, untold = _compare(exp, value, before)
+            return passed, _show(value, before.text, exp, whole=exp.kind == "text" and not passed) + untold
         except Exception as exc:
             return False, f"error: {_short(exc)}"
 
@@ -1474,32 +1492,61 @@ class CheckRunner:
             )
         raise ValueError(f"'{exp.kind}' has no readable value")
 
-    async def _read_or_none(self, page: Page, exp: Expectation) -> str | None:
-        try:
-            if exp.target is None:
-                return await self._read(page, exp)
-            came, ends = False, time.monotonic() + self.expect_timeout
-            while True:
-                scope, _problem, gone = await _within(page, exp.target)
-                if scope is not None:
-                    came = True
-                    try:
-                        if await _locate(scope, exp.target).count():
-                            return await self._read(page, exp, scope)
-                    except Exception:
-                        if exp.target.within is None:
-                            raise
-                    if exp.target.within is None or await cast("PWLocator", scope).count():
-                        return None  # it is there, and what the check names is not in it
-                # The element that was there is not any more: it is being drawn anew (#372). Beside nothing, `changed`
-                # would hold whatever the app did.
-                # An item under a heading is waited for in any case: with no first value the check proves nothing (#350).
-                late = came or (gone and exp.target.within is not None and bool(exp.target.within.under))
-                if not late or time.monotonic() >= ends:
-                    return None
-                await asyncio.sleep(0.05)
-        except Exception:
-            return None
+    async def _first_texts(self, page: Page, check: Check, target: Locator | None, asked_for: Callable[[], str]) -> dict[int, _First]:
+        """What each expectation with ``changed`` says before the steps, on the page they begin on (#420).
+
+        Read as soon as the first page had loaded it was nothing, or the "0" of an app that still fetched its data, and
+        every text differs from that: `changed` held for a button that did nothing. ``target`` is what the first step
+        acts on, and ``asked_for`` the address of the page the check opened last.
+        """
+        compared = [(i, exp) for i, exp in enumerate(check.expect) if exp.changed is not None and exp.kind in _COMPARATOR_KINDS]
+        if not compared:
+            return {}
+        ends = time.monotonic() + self.first_text_timeout
+        await _quiet(page, self.first_text_timeout)
+        read: dict[int, tuple[str | None, bool]] = {}
+        for i, exp in compared:
+            try:
+                text, drawn = await self._read_or_none(page, exp, ends), True
+                if text is None and target is not None:
+                    # A page without what the first step acts on is not drawn yet: that this is not there either says
+                    # nothing. What is drawn together with that is there at a second look.
+                    drawn = await (await _found(page, target)).count() > 0
+                    text = await self._read_or_none(page, exp, ends)
+            except Exception as exc:  # noqa: BLE001 - it was there and could not be read: that is not "it was not there"
+                logger.debug("Nothing read before the steps for %s: %s", exp.describe(), _short(exc))
+                text, drawn = None, False
+            read[i] = text, drawn or text is not None
+        asked, at = _page_of(asked_for()), _page_of(page.url)
+
+        def moved() -> bool:  # what was not there was never looked for here
+            return _page_of(page.url) != at
+
+        def opened_another() -> bool:  # by a `goto`, which is the check's doing: a page a click leads to is the app's answer
+            return moved() and _page_of(asked_for()) != asked
+
+        return {i: _First(text, (moved if text is None else opened_another) if known else lambda: True) for i, (text, known) in read.items()}
+
+    async def _read_or_none(self, page: Page, exp: Expectation, ends: float | None = None) -> str | None:
+        """What ``exp`` reads now, looked up as ``_probe`` does; None when it is not there until ``ends``. Raises why it cannot be told."""
+        ends = time.monotonic() + self.first_text_timeout if ends is None else ends
+        while True:
+            try:
+                if exp.target is None:
+                    return await self._read(page, exp)
+                scope, problem, missing = await _within(page, exp.target)
+                if scope is None and not missing:
+                    raise ScopeNotOne(problem, missing=False)
+                named = exp if exp.target.within is not None else exp.model_copy(update={"target": await _as_read(page, exp.target)})
+                assert named.target is not None
+                if scope is not None and await _locate(scope, named.target).count():
+                    return await self._read(page, named, scope)
+            except Exception:
+                if time.monotonic() >= ends:
+                    raise
+            if time.monotonic() >= ends:
+                return None
+            await asyncio.sleep(0.05)
 
 
 async def _order(page: Page | PWLocator, exp: Expectation) -> tuple[bool, str]:
@@ -1692,6 +1739,41 @@ async def _count_within(page: Page, exp: Expectation) -> tuple[bool, str]:
         said.append(f"item {i + 1} of {total} has {counts[i]}{await _named_elements(items.nth(i), exp.target, counts[i])} ({text})")
     more = len(wrong) - len(said)
     return False, "; ".join(said) + (f"; and {more} more" if more else "")
+
+
+@dataclass(frozen=True)
+class _First:
+    """What a ``changed`` compares with (#420): the text from before the steps, or None for an element that was not there."""
+
+    text: str | None = None
+    # Whether that says nothing of the page that is open now.
+    untold: Callable[[], bool] = lambda: False
+
+
+def _compare(exp: Expectation, value: str | None, before: _First) -> tuple[bool, str]:
+    """Whether ``exp`` holds for ``value``, and what to add when only the first text is missing to tell: the check is in doubt then.
+
+    The same text on two pages is as good as on one. When the rest of the expectation does not hold, the app is wrong
+    whatever it said before.
+    """
+    if exp.changed is None or value == before.text or not before.untold():
+        return exp.compare(value, before.text), ""
+    rest = exp.compare(None, before.text) if value is None else exp.model_copy(update={"changed": None}).compare(value)
+    return False, f": {NOTHING_BEFORE}" if rest else ""
+
+
+def _page_of(address: str) -> str:
+    """The page an address opens. An anchor is a place on it, and what begins with a slash a page of its own ("#/stock")."""
+    page, _, place = address.partition("#")
+    return address if place.startswith(("/", "!")) else page.rstrip("/")
+
+
+async def _quiet(page: Page, seconds: float) -> None:
+    """Wait until a page that was just opened has asked for its data and shown it: no request for half a second. Once per page."""
+    try:
+        await page.wait_for_load_state("networkidle", timeout=max(1.0, seconds * 1000))
+    except Exception:  # noqa: BLE001 - a page that never goes quiet (a poller) is not an error: the wait ends
+        pass
 
 
 class ScopeNotOne(Exception):
