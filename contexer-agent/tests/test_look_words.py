@@ -436,18 +436,18 @@ GOALS = {
 @pytest.mark.parametrize("part", GOALS.values(), ids=GOALS)
 def test_a_long_goal_is_read_in_a_moment(part: str) -> None:
     goal = f"{part * (20_000 // len(part))}x"
-    begun = time.perf_counter()
+    begun = time.process_time()
     for rule in (*SLOP, *DRIFT):
         asks_for(goal, rule, "#dc2626")
-    assert time.perf_counter() - begun < 0.1 * 14 * SLOWER
+    assert time.process_time() - begun < 0.1 * 14 * SLOWER
 
 
 @pytest.mark.parametrize("value", ["(" * 20_000, ",(" * 9_000, "rgb(" * 5_000, "," * 20_000, "__" + "a_" * 10_000, "a" + " -_" * 7_000 + "b", "9" * 20_000 + "px"])
 def test_a_long_value_is_read_in_a_moment(value: str) -> None:
-    begun = time.perf_counter()
+    begun = time.process_time()
     for prop in ("colour", "font", "size", "radius", "shadow"):
         most_used(_looks([_used(prop, value)]), prop, 3)
-    assert time.perf_counter() - begun < SLOWER
+    assert time.process_time() - begun < SLOWER
 
 
 def test_the_brief_leaves_out_what_the_browser_gave_a_control_nobody_styled() -> None:

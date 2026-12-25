@@ -734,9 +734,9 @@ def test_hundreds_of_looks_with_all_the_problems_that_are_listed_take_seconds() 
 
     before = _looks(*(_look(problems=many(n * 99), used=values(n * 60), after=f"a/{n}", widths=(1280,)) for n in range(10)))
     after = _looks(*(_look(f"/{n % 60}", many(5_000 + n * 99), values(5_000 + n * 60), after=f"b/{n}", widths=(1280,)) for n in range(300)))
-    begun = time.perf_counter()
+    begun = time.process_time()
     found = findings(before, after, diff=_added("<b>Export notes</b>"))
-    assert len(found) > 60 and time.perf_counter() - begun < SECONDS
+    assert len(found) > 60 and time.process_time() - begun < SECONDS
 
 
 def test_many_states_of_one_page_are_paired_in_seconds() -> None:
@@ -745,6 +745,6 @@ def test_many_states_of_one_page_are_paired_in_seconds() -> None:
 
     before = _looks(*(_look(problems=many(n), after=f"a/{n}") for n in range(20)))
     after = _looks(*(_look(problems=many(n + 3), after=f"b/{n}") for n in range(60)))
-    begun = time.perf_counter()
+    begun = time.process_time()
     findings(before, after)
-    assert time.perf_counter() - begun < SECONDS
+    assert time.process_time() - begun < SECONDS

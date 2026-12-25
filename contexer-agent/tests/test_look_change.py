@@ -162,9 +162,9 @@ HOSTILE_LINES = {
 @pytest.mark.parametrize("path", ["src/App.jsx", "src/app.css"])
 def test_no_line_of_a_diff_costs_more_than_its_length(line: str, path: str) -> None:
     diff = _added(*(f"{line}{n}" for n in range(500)), path=path)  # 1 MB
-    begun = time.perf_counter()
+    begun = time.process_time()
     assert not Change(diff).names(_el("Zebra crossing", id="zebra-panel", classes="zebra-x"))
-    assert time.perf_counter() - begun < SECONDS
+    assert time.process_time() - begun < SECONDS
 
 
 @pytest.mark.parametrize(
@@ -177,10 +177,10 @@ def test_no_line_of_a_diff_costs_more_than_its_length(line: str, path: str) -> N
 def test_five_megabytes_of_ordinary_code_are_read_in_seconds(line: str) -> None:
     lines = [line.format(n=n) for n in range(5_000_000 // len(line))]
     names = [_el(f"Hello there number z{chr(97 + n % 26)}{chr(97 + n // 26 % 26)}", classes=f"zebra-{n}") for n in range(3_000)]
-    begun = time.perf_counter()
+    begun = time.process_time()
     change = Change(_added(*lines))
     assert not any(map(change.names, names))
-    assert time.perf_counter() - begun < SECONDS
+    assert time.process_time() - begun < SECONDS
 
 
 def test_only_the_first_three_megabytes_of_what_is_added_are_read() -> None:
