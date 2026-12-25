@@ -20,7 +20,7 @@ drafting model, coding agents, OpenRouter's free requests left today and the
 project in `--dir`, and prints the fix for anything missing.
 
 **Models:** `contexer setup` saves a provider, key and models for every
-project in `~/.contexer/` (any of 16 providers: `contexer models --providers`; with Claude Code signed in, `--provider claude-code` needs no key).
+project in `~/.contexer/` (any of 17 providers: `contexer models --providers`; with OpenCode or Claude Code signed in, `--provider opencode` or `--provider claude-code` needs no second key).
 Exported variables, a project's `.env` and its `contexer.toml` take precedence.
 Without setup, set one of `ANTHROPIC_API_KEY`,
 `OPENAI_API_KEY` or `OPENROUTER_API_KEY` in the environment or `.env` (see

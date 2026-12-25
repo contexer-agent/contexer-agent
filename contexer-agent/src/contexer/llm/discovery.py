@@ -13,6 +13,7 @@ from typing import Any
 import httpx
 
 from contexer.addresses import without_credentials, without_credentials_in
+from contexer.llm.base import LLMError
 from contexer.llm.catalog import ProviderSpec, is_azure, normalize_endpoint
 
 ANTHROPIC_VERSION = "2023-06-01"
@@ -85,9 +86,12 @@ def list_models(
     and a request needs the name of a deployment.
     """
     if spec.cli:
-        from contexer.llm import agent_cli
+        from contexer.llm.agent_cli import login_of
 
-        return [ModelInfo(id=name) for name in agent_cli.MODELS]  # the CLI's own names; it has no list to ask for
+        try:
+            return [ModelInfo(id=name) for name in login_of(spec.cli).models()]
+        except LLMError as exc:
+            raise DiscoveryError(str(exc)) from exc
     root = (base_url or spec.endpoint()).rstrip("/")
     if not root:
         raise DiscoveryError(f"{spec.label} needs a base URL")
@@ -126,6 +130,18 @@ def _newest_first(payload: Any) -> list[ModelInfo]:
     return sorted(models, key=lambda m: -(m.created or 0))
 
 
+def suggested_model(spec: ProviderSpec) -> str:
+    """The model to offer first: the catalog's, or the one a coding agent is set to. '' when nobody chose one."""
+    if not spec.cli:
+        return spec.default_model
+    from contexer.llm.agent_cli import login_of
+
+    try:
+        return login_of(spec.cli).model_set()
+    except LLMError as exc:
+        raise DiscoveryError(str(exc)) from exc
+
+
 def check_key(
     spec: ProviderSpec,
     api_key: str | None,
@@ -134,10 +150,11 @@ def check_key(
 ) -> None:
     """Raise :class:`DiscoveryError` unless the provider accepts ``api_key`` (local servers need none)."""
     if spec.cli:
-        from contexer.llm import agent_cli
+        from contexer.llm.agent_cli import login_of
 
-        if not agent_cli.installed():
-            raise DiscoveryError(agent_cli.INSTALL_HINT)
+        login = login_of(spec.cli)
+        if not login.installed():
+            raise DiscoveryError(login.hint)
         return  # whether it is signed in shows at the first real call
     if spec.id == "openrouter":
         # OpenRouter's model list is public, so it cannot tell a good key from a bad one.

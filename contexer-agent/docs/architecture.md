@@ -3382,6 +3382,7 @@ default_model, opencode_id, native_agent, local, note)`:
 | `nvidia` | `NVIDIA_API_KEY` | integrate.api.nvidia.com/v1 | — | — |
 | `ollama` | `OLLAMA_API_KEY` | localhost:11434/v1 (local, no key needed) | — | — |
 | `claude-code` | none: the `claude` CLI's own login | none: one `claude -p` per call, tools off (`llm/agent_cli.py`) | `default` (the model Claude Code is set to) | Claude Code |
+| `opencode` | none: OpenCode's own logins and keys | none: one message per call to an `opencode serve` of Contexer's own, tools off (`llm/opencode_cli.py`) | the model OpenCode is set to, else you name one | OpenCode |
 | `custom` | `CONTEXER_CUSTOM_API_KEY` | `--base-url` | — | — |
 
 Providers without a native agent build through OpenCode as
@@ -3389,6 +3390,51 @@ Providers without a native agent build through OpenCode as
 saves that id for OpenCode, and a run with no coding model saved or named
 works it out by the same rule from Contexer's own provider and model
 (`agents/opencode_model.py`), so the two cannot disagree.
+
+### A coding agent's login as the model
+
+With `claude-code` and `opencode` Contexer has no key of its own: the coding
+agent a person already uses answers Contexer's calls too (drafting checks,
+every step of its agents). `agent_cli.login_of` says which one answers.
+
+MCP is not the way to this. Contexer's MCP server lets a coding agent call
+Contexer; the part of MCP that goes the other way (sampling: a server borrows
+the client's model) is not offered by Claude Code. So Contexer starts the
+agent itself, as it does for a coding turn.
+
+- **No tools.** The model answers in text. An agent's tools are described in
+  the message, the model replies with one JSON object naming its calls, and
+  `crew/base.py` runs those as it does for any model. For OpenCode every
+  tool is off and every permission denied for the agent the message is sent
+  to, and again with each message; what the person allowed their own agents
+  does not apply to it. A `tool` part in a reply is ignored.
+- **At most three requests for one answer.** OpenCode refuses a model that
+  calls a tool all the same, and asks it again, with no limit of its own (98
+  requests in 15 seconds were seen). The call is then stopped. The tokens of
+  every request it became are counted.
+- **Nothing of the project.** The server starts in an empty folder with the
+  project's settings off. OpenCode has no switch for the `AGENTS.md` in its
+  own settings folder, so that one still reaches the model, and so do the
+  files their `instructions` name.
+- **No MCP servers of the person's.** They are turned off by name. OpenCode is
+  asked for the names, and started a second time when there are any. Their
+  plugins do run, because a login can come from one: a plugin sees what
+  Contexer asks and can start servers of its own. Their tools stay off.
+- **One server per process,** on this machine only and behind a password made
+  for it, ended with the process. Only the first call waits for a start (13 to 40 seconds on the
+  Windows machine this was tried on); a call then took 1 to 3 seconds. Two Azure
+  deployments that Contexer describes to OpenCode need a server each.
+- **A refusal ends.** OpenCode tries a refused request again without end, and
+  waits for as long as the provider asks. After the third refusal, or when the
+  next try would come after the call's own time limit, the call is stopped and
+  says what the provider said.
+- **A stop ends it at every point.** Ctrl+C or an agent's time limit can come
+  while the server is still starting: nothing is sent to a model after that.
+- **What OpenCode prints is not repeated.** With a mistake in its settings it
+  prints them whole, with the keys filled in. Contexer says to run `opencode
+  serve` to see why it did not start.
+- **Cost.** A login reports no price Contexer can hold a run to: set
+  `input_usd_per_mtok` and `output_usd_per_mtok` under `[agents]`.
 
 ### Clients
 
