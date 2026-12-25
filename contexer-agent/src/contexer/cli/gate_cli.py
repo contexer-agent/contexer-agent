@@ -103,6 +103,7 @@ def register(app: typer.Typer, only: str | None = None) -> None:
     from contexer.cli.hook_cli import hook_app
     from contexer.cli.init_cli import init
     from contexer.cli.issue_cli import issue_app
+    from contexer.cli.look_cli import look
     from contexer.cli.mcp_cli import mcp
     from contexer.cli.run_cli import run
     from contexer.cli.runs_cli import restore, runs_app
@@ -119,6 +120,7 @@ def register(app: typer.Typer, only: str | None = None) -> None:
     app.command("test", rich_help_panel=build)(test)
     app.command("run", rich_help_panel=build)(run)
     app.command("verify", rich_help_panel=build)(verify)
+    app.command("look", rich_help_panel=build)(look)
     app.add_typer(contract_app, name="contract", rich_help_panel=build)
     app.add_typer(runs_app, name="runs", rich_help_panel=build)
     app.command("restore", rich_help_panel=build)(restore)
