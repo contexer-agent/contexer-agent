@@ -114,6 +114,17 @@
   are taken out where such text is made harmless for GitHub and for MCP, but for a pair of isolates around a word,
   which changes nothing outside it; the terminal shows a direction character as its code, as it does for control
   characters. A long text is cut between two drawn characters, and at a word when that keeps most of it.
+- **A step finds its row again when the page draws the row anew while the step waits (#372).** A step with a target
+  `within` an element looked that element up once. After a save the page replaced the row, and the step waited in
+  the old one until its time was over: the check said that a button was not there which a person saw. Every step
+  that takes a target (`click`, `fill`, `press`, `select`, `check`, `uncheck`, `hover`, `upload`) now looks the
+  element up again for as long as it waits, in the time it had before. No action is made twice: a `check` in a row
+  that its own click draws anew was clicked again before, and is now clicked once, and read for as long as the
+  step waits. When a row called just the name goes away, one with a longer name that stood beside it is not taken for
+  it ("Milk shake" for a "Milk" the app dropped again). When the name fits several rows of one list and one is left,
+  that one is refused too, and the reason says to write the whole name. An element that is there twice is refused
+  with the same words, after a third of the step's time instead of at once (1 s, 2.5 s on a dev server), because a
+  dialog or a message that names the row may stand beside it for a moment.
 
 ## 0.11.1 — 2026-12-25
 

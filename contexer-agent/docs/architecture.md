@@ -284,6 +284,60 @@ taken and several are refused, never chosen among.
   with what that element holds (`near.py`): `no button "Archive" in article
   "Card 2"; closest in it: ...`.
 
+A step names that element afresh at every look, for as long as it waits
+(#372, `runner.py: _Looks`). A page draws a row anew after a save or a
+refetch. A step that had looked the row up a moment earlier waited in the
+one that was gone until its time was over, and a correct page failed.
+
+- The time is what it was: the action timeout for the element to come, and
+  from then on one action timeout for all the rest, however often the
+  element is drawn anew. A cold dev server is slow at both, the row and the
+  page its link opens, so the second does not get only what the first left.
+- Nothing is done twice. A step acts on one very element, taken after
+  everything it reads first, and looks again only when the driver says that
+  this element had left the page before anything was done to it. A time that
+  ran out says no such thing: the click may have gone through and its page be
+  slow to open. A box is clicked once, and is then read in the row as it is
+  drawn now until it is as wanted or the time is over; the driver's own
+  `check` clicks a second time when the first click drew the row anew with
+  the box not ticked yet. A box that is as wanted already is not clicked, so
+  it may be locked.
+- A look may fall between two states of the page. Several elements are waited
+  on for a third of the action timeout, then refused as above; one of several
+  is acted in once it has been alone for 0.3 s, unless it is one of the two
+  kinds below.
+- An element that goes away while the step waits is not replaced by a longer
+  name that stood beside it: not "Milk" by "Milk shake" when the app drops
+  the item it had just added. This holds when the one that went was called
+  just the name, exactly or as a text of its own beside a button or a price.
+  A target seen under its exact name is not replaced by a longer one either.
+- Of several rows of one list that the name fits, the one that is left is
+  refused, whatever took the others away: `listitem "Milk" matched 2 rows of
+  one list, and one is left; write the whole name of the one that is meant`.
+  A wrong app that drops "Milk (1)" beside "Milk shake (3)" would otherwise
+  have the step go on in the wrong row. So is "Loan B" for a check that says
+  "Loan", when a filter leaves it, and one of two rows with the same words.
+  Rows of one list have the same parent, or are in list items or table rows
+  that have. Rows are told apart by what they say: one that says something
+  else after it was drawn anew counts as new.
+- For an item `under` a heading (#350) only the items under that heading are
+  looked at for this. The same words twice in another list say nothing of it.
+  When the one that is left there is refused, the check is in doubt, as with
+  two of them.
+- What is no row of that list may come and go: under a dialog titled "Edit
+  Car loan", or beside a message that names it, the row "Car loan $8000" is
+  the one meant once the other is gone.
+- A right row can still be refused for its longer name: over a row whose text
+  says more ("Car loan, due on the 5th"), a form titled just "Car loan" is
+  what the step sees first, and when the form closes the row is taken for
+  another item. A row with "Car loan" as a text of its own is not.
+- What covers an element is left to the driver, which waits on that element.
+  A page that hides the covered row and shows another in its place, or uses
+  its element for another item, is still read wrongly in that wait.
+- An expectation looks its element up at every read (every 0.1 s). The value
+  `changed` compares with is read once, before the steps; when the element is
+  replaced during that read, it is read again.
+
 Where `within` is written: for a `count` it stays beside the target, where it
 means every element it matches (below); one written in a count's target is
 moved there. For every other kind, and for a step, one written beside the
