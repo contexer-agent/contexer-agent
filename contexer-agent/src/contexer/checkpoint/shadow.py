@@ -118,6 +118,10 @@ class SnapshotError(Exception):
     """A git operation on the snapshot repository failed."""
 
 
+class PartlyRestored(SnapshotError):
+    """git could not replace a file, which its words name, and went on with the others."""
+
+
 def left_out(name: str) -> bool:
     """True when ``name`` holds secrets (``secretfiles.is_secret_file``) or ``DEFAULT_EXCLUDES`` covers it.
 
@@ -230,8 +234,11 @@ class ShadowRepo:
         self._forget(list(logs))  # `tree` does not count them
         commit = self._git("commit-tree", tree, "-m", message).strip()
         if ref:
-            self._git("update-ref", f"refs/contexer/{ref}", commit)
+            self.keep(ref, commit)
         return commit
+
+    def keep(self, ref: str, commit: str) -> None:
+        self._git("update-ref", f"refs/contexer/{ref}", commit)
 
     def _read(self, run: str) -> None:
         """Take up what the record of ``run`` says was there when it began. Without one, nothing is known."""
@@ -248,19 +255,12 @@ class ShadowRepo:
     def begin(self) -> None:
         """Right after a run's first snapshot, before any agent runs: what that left out is the person's.
 
-        It stays out of every later snapshot, so no diff shows it and going back does not delete it. The junctions there now
-        are folders of the project, as git has them; one made later is left out (``_left_apart``).
+        It stays out of every later snapshot, so no diff shows it and going back does not delete it. No path that the snapshot
+        holds is on that list. The junctions there now are folders of the project, as git has them; one made later is left out
+        (``_left_apart``).
         """
-        self.left_out, self.links = self.beside_snapshot()
-
-    def beside_snapshot(self) -> tuple[list[str], dict[str, str]]:
-        """What the snapshot that was just taken left out, and the junctions in it -> where they lead (``left_out``, ``links``).
-
-        A path that the snapshot holds is never one of the first.
-        """
-        ignored = left_out_now(self.work_tree, lambda *args: self._git(*args, errors="surrogateescape")) or []
-        links = {fold(folder): target for folder, target in self._junctions(self._entries()).items()}
-        return sorted({*ignored, *(self.left_out or ())}), links
+        self.left_out = left_out_now(self.work_tree, lambda *args: self._git(*args, errors="surrogateescape")) or []
+        self.links = {fold(folder): target for folder, target in self._junctions(self._entries()).items()}
 
     def tree(self) -> str:
         """The id of the current files as a tree: the same files give the same id. Records no snapshot."""
@@ -272,8 +272,8 @@ class ShadowRepo:
         """Make the work tree match ``commit`` (ignored files and secret files are left alone).
 
         A database that differs, in its file or its log, is replaced or removed together with its log
-        (``databases.put``); one that does not is not touched, because an app may be using it. Returns the databases
-        left as they are because a program has them open, where that keeps a file from being replaced (Windows).
+        (``databases.put``); one that does not is not touched, because an app may be using it. Returns what is left as it is
+        because a program has it open, where that keeps a file from being replaced (Windows): a database, or a file made since.
         A file is not put back where something stands that the index does not hold as it is now; that is said.
         """
         self._ensure()
@@ -293,18 +293,17 @@ class ShadowRepo:
         if stays:
             wanted = self._without(wanted, sorted(stays))
             then = {path: entry for path, entry in then.items() if path not in stays}
-            kept -= stays
         kept |= self._own_databases(now) - links
-        if not kept:
-            self._git("read-tree", "-u", "--reset", wanted)
-            return []
         theirs = [name + end for name in kept for end in ("", *_LOGS)]
+        there = {fold(path) for path in (*then, *theirs)}
+        gone = [path for path in now if fold(path) not in there]
+        if not kept:
+            return self._check_out(wanted, gone)
         self._forget(theirs)  # known to neither side, so git touches none of these files
-        left: list[str] = []
         with tempfile.TemporaryDirectory(prefix="contexer-") as scratch:
             written = self._write_out(wanted, [path for path in theirs if path in then], Path(scratch))
             try:
-                self._git("read-tree", "-u", "--reset", self._without(wanted, theirs))
+                left = self._check_out(self._without(wanted, theirs), gone)
                 for name in sorted(kept):
                     if all(now.get(name + end) == then.get(name + end) for end in ("", *databases.LOGS)):
                         continue
@@ -316,10 +315,18 @@ class ShadowRepo:
                     now.pop(name, None)
                     now |= {name: then[name]} if name in then else {}
             except OSError as exc:
-                raise SnapshotError(f"a database could not be put back: {exc}") from exc
+                raise PartlyRestored(f"a database could not be put back: {exc}") from exc
             finally:  # in the index whatever an ignore file says by now, or no later snapshot would hold them
                 self._index({name: now[name] for name in kept if name in now})
         return left
+
+    def _check_out(self, tree: str, gone: Iterable[str]) -> list[str]:
+        """Write the files of ``tree`` and delete those of ``gone``. Which of them could not be deleted: git only warns of that."""
+        try:
+            self._git("read-tree", "-u", "--reset", tree)
+        except SnapshotError as exc:
+            raise PartlyRestored(str(exc)) from exc
+        return [path for path in gone if (self.work_tree / path).is_file()]
 
     def open_databases(self, commit: str) -> list[str]:
         """The databases that differ from ``commit`` and that a program has open where that keeps a file from being

@@ -8,6 +8,7 @@ never touches what is behind it.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import sqlite3
@@ -22,6 +23,7 @@ from typer.testing import CliRunner
 
 from contexer.agents import ScriptedAgent
 from contexer.checkpoint import ShadowRepo, SnapshotError
+from contexer.checkpoint.there import is_junction
 from contexer.cli import app as cli
 from contexer.contract.runrecord import read_record
 from contexer.controller import RunOutcome, RunSettings
@@ -403,8 +405,78 @@ def test_nothing_is_deleted_when_git_cannot_say_what_is_there(tmp_path: Path, mo
     with monkeypatch.context() as patch:
         patch.setattr(ShadowRepo, "_git", fails)
         done = CliRunner().invoke(cli, ["restore", run, "--attempt", "0", "--dir", str(tmp_path)])
-    assert done.exit_code != 0 and "it was refused" in done.output and "Files restored" not in done.output
+    assert done.exit_code == 1 and "Not restored: git ls-files failed: it was refused" in re.sub(r"\s+", " ", done.output)
     assert _files(tmp_path) == {"app.js": "two\n", "new.js": "made\n"}
+
+
+def test_a_folder_that_holds_a_database_with_its_logs_makes_room(tmp_path: Path) -> None:
+    """The snapshot before the restore has the database and no `-shm`: SQLite makes that one anew."""
+    root = tmp_path / "app"
+    run = _replaced(root, {"data": "a file\n"}, "data", {"data/a.txt": "a\n", ".gitignore": "!*.db\n"})
+    _add(root / "data" / "app.db", "a row")
+    _write(root, {"data/app.db-shm": "left by a program that was ended"})
+    _restored(root, run)
+    assert _files(root) == {"app.js": "one\n", "data": "a file\n"}
+
+
+# -- what a program has open -------------------------------------------------------------------------------------------
+
+
+@contextlib.contextmanager
+def _held(path: Path) -> Iterator[None]:
+    """A program has ``path`` open, so nothing can replace or delete it. Only Windows does that: elsewhere its folder says no."""
+    if os.name == "nt":
+        with open(path, "rb"):
+            yield
+        return
+    if os.geteuid() == 0:  # type: ignore[attr-defined]
+        pytest.skip("nothing is refused to this user")
+    os.chmod(path.parent, 0o555)
+    try:
+        yield
+    finally:
+        os.chmod(path.parent, 0o755)
+
+
+def _in_part(root: Path, run: str, *which: str) -> str:
+    done = CliRunner().invoke(cli, ["restore", run, *which, "--dir", str(root)])
+    said = re.sub(r"\s+", " ", done.output)
+    assert done.exit_code == 1 and "Partly restored" in said and "in/open.js" in said and "Files restored" not in said
+    assert "Close the program" in said and f"`contexer restore {run} --undo`" in said
+    return said
+
+
+def test_a_restore_that_git_could_not_finish_says_so_and_can_be_undone(tmp_path: Path) -> None:
+    """git goes on with the other files, so it is not true that nothing was restored."""
+    before = {"a.js": "one\n", "in/open.js": "one\n", "z.js": "one\n"}
+    work = {"a.js": "two\n", "in/open.js": "two\n", "z.js": "two\n", "new.js": "made\n"}
+    _write(tmp_path, before)
+    _shadow, run = _began(tmp_path)
+    _write(tmp_path, work)
+    with _held(tmp_path / "in" / "open.js"):
+        _in_part(tmp_path, run, "--attempt", "0")
+    assert _files(tmp_path)["a.js"] == "one\n" and _files(tmp_path)["in/open.js"] == "two\n"
+    _restored(tmp_path, run, "--undo")
+    assert _files(tmp_path) == work
+    _restored(tmp_path, run)
+    assert _files(tmp_path) == before
+
+    with _held(tmp_path / "in" / "open.js"):  # and the way back is not lost when it is the undo that stops
+        _in_part(tmp_path, run, "--undo")
+    _restored(tmp_path, run, "--undo")
+    assert _files(tmp_path) == work
+
+
+def test_a_file_the_run_made_that_cannot_be_deleted_is_named(tmp_path: Path) -> None:
+    _write(tmp_path, {"app.js": "one\n"})
+    _shadow, run = _began(tmp_path)
+    _write(tmp_path, {"app.js": "two\n", "in/new.js": "made\n"})
+    with _held(tmp_path / "in" / "new.js"):
+        said = _restored(tmp_path, run)
+    assert _files(tmp_path) == {"app.js": "one\n", "in/new.js": "made\n"}
+    assert f"Files restored to {run} 0, except in/new.js." in said and "Not restored: in/new.js. A program has it open" in said
+    _restored(tmp_path, run)
+    assert _files(tmp_path) == {"app.js": "one\n"}
 
 
 # -- junctions ---------------------------------------------------------------------------------------------------------
@@ -456,6 +528,17 @@ def test_a_folder_that_leads_out_of_the_project_is_in_no_snapshot_and_is_not_tou
         assert _files(outside) == there and _is_link(root / at) and _files(root)["app.js"] == text
     said = _restored(root, run, "--attempt", "1")
     assert _files(outside) == there and "a link to another folder" in said and at[:60] in said
+
+
+def test_a_folder_the_disk_says_nothing_of_is_taken_for_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _write(tmp_path, {"src/a.ts": "a\n"})
+    assert not is_junction(tmp_path / "src") and not is_junction(tmp_path / "src" / "a.ts") and not is_junction(tmp_path / "gone")
+
+    def refuses(path: object, **_kwargs: object) -> os.stat_result:
+        raise PermissionError(13, "refused", str(path))
+
+    monkeypatch.setattr(os, "lstat", refuses)
+    assert is_junction(tmp_path / "src")
 
 
 @windows
@@ -598,6 +681,25 @@ def test_a_junction_beside_what_was_ignored_stays_with_it(shop: tuple[Path, Path
     assert _files(outside) == there and all(_is_link(root / at) for at in ("uploads/in", "node_modules/ui", "dist/ui"))
 
 
+@pytest.mark.parametrize("linked", [False, pytest.param(True, marks=windows)])
+def test_an_undo_gives_back_what_was_there_with_the_rules_and_links_of_then(shop: tuple[Path, Path], link: Link, linked: bool) -> None:
+    """The restore put the ignore file back, so what the undo finds is not ignored any more."""
+    root, outside = shop
+    (_shadow, run), there = _began(root), _files(outside)
+    _write(root, {".gitignore": "*.log\nmade/\n", "made/a.txt": "the run's\n", "app.js": "two\n"})
+    if linked:
+        link(root / "made" / "in", outside)
+        link(root / "shared", outside)
+    work = _files(root)
+    _restored(root, run)
+    restored = _files(root)
+    assert restored["app.js"] == "one\n"
+    for then in (work, restored, work):
+        _restored(root, run, "--undo")
+        assert _files(root) == then and _files(outside) == there
+    assert _is_link(root / "shared") is linked and _is_link(root / "made" / "in") is linked
+
+
 def test_a_symlink_the_run_made_goes_back_and_nothing_behind_it(tmp_path: Path) -> None:
     """git records where such a link points and never what is behind it, so a snapshot holds all that going back removes."""
     root, outside = tmp_path / "shop", tmp_path / "elsewhere"
@@ -653,9 +755,9 @@ def no_page(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(PlaywrightObserver, "observe", loads)
 
 
-async def _run(project: Path, act: Callable[[Path], None], passed: bool = True) -> tuple[RunOutcome, AgentScript, list[str]]:
+async def _run(project: Path, act: Callable[[Path], None], passed: bool = True, repairs: int = 0) -> tuple[RunOutcome, AgentScript, list[str]]:
     model, said = AgentScript(), list[str]()
-    settings = RunSettings(max_repair_rounds=0, plan=False)
+    settings = RunSettings(max_repair_rounds=repairs, plan=False)
     controller = GraphController(project, _Does(act), settings, runner=_Says(passed), model=model, on_detail=lambda event: said.append(event.message))
     return await controller.run(contract(project)), model, said
 
@@ -713,6 +815,15 @@ async def test_a_run_names_the_junction_its_agent_made(tmp_path: Path, link: Lin
     assert not [1 for calls in model.seen.values() for messages in calls for m in messages if PRIVATE.strip() in str(m.content)]
     _restored(project, outcome.run_id)
     assert _files(outside) == {"a.txt": PRIVATE}
+
+
+@windows
+@pytest.mark.anyio
+async def test_a_junction_is_a_change_of_the_turn_that_made_it_and_of_no_other(tmp_path: Path, link: Link, no_page: None) -> None:
+    project, outside = copy_todo(tmp_path), tmp_path / "elsewhere"
+    _write(outside, {"a.txt": PRIVATE})
+    outcome, _model, _said = await _run(project, lambda root: link(root / "shared", outside), passed=False, repairs=1)
+    assert [attempt.outside_changes for attempt in outcome.attempts] == [["shared"], []] and outcome.outside_changes == ["shared"]
 
 
 @pytest.mark.anyio
