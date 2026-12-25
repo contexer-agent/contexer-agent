@@ -1408,8 +1408,12 @@ the attempt (`ask_the_found_code`):
   by (`facts.py: failure_words`): a failure in doubt here and a plain one
   there, or the other way round, are two. One in doubt on both codes is not
   judged, with the doubt beside what it saw. One that stays a regression is
-  repaired as any other: a check that passed before the change is never
-  doubted (`facts.py: _failures`), for a page did pass it.
+  repaired as any other (`facts.py: _failures`), for a page did pass it, but
+  for one: the page does not tell the item it is about any more (`not_told`,
+  section 5). A line of explanation between a heading and its list does that,
+  and a coding agent asked for a repair would take the line away again. No turn
+  is spent on it. It is still a regression, so the run does not succeed, and a
+  person decides.
 - **A later attempt** is compared with what the check showed then, on the
   attempt and on the code as it was found (`facts.py: _fails_as_found`): one
   that repaired what the attempt before it broke, and fails now only as that
@@ -1756,9 +1760,9 @@ section 5); it counts whatever else of the check failed. A fact is the failure
 (`checkfacts.suspected`) only when the replay stopped at that very step
 because the page did not have the item, and for `hidden_by_only` the
 item's name is nowhere in what the page offered; a check that passed
-before the change is never doubted. Such a failure is set aside: the
-repair prompt names it and does not show it, the Diagnoser is told of it
-and not asked to explain it, and a lead that names the check, its item or
+before the change is doubted for `not_told` only. Such a failure is set
+aside: the repair prompt names it and does not show it, the Diagnoser is told
+of it and not asked to explain it, and a lead that names the check, its item or
 its filter is not passed to the coding agent (`diagnoser.py: lead_names`).
 The other failures get their repair turns as before. When every failure
 that is left is a doubted one, `score` ends the run as `needs_human` with
