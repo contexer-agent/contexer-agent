@@ -636,7 +636,8 @@ def _failures(result: RunResult, goal: str = "") -> list[Failure]:
     ``goal`` is the id of the contract being built: a check of any other is marked as an earlier one (#304).
     Each also carries what code read from the checks themselves (``crew/checkfacts.py``): its siblings, the
     sentences their steps give, and the one that is this failure, if any. A check that passed before the
-    change is never that: a page did pass it.
+    change is never that, because a page did pass it, but for one: the page does not tell its item any more
+    (``not_told``). A right change does that too, and a repair would undo it or lay the page out for the check.
     """
     failures: list[Failure] = []
     stale = set(result.decision.set_aside)  # failing before the run, or not judged: not this change's to repair
@@ -652,7 +653,9 @@ def _failures(result: RunResult, goal: str = "") -> list[Failure]:
             if label in stale or r.check_result.limited:  # the app's rate limit, or signed out: no cause in the code to look for
                 continue
             read = check_facts(r.criterion_id, criterion.check, others, goal=outcome.contract.goal)
-            hit = suspected(read, r.check_result) if label not in regressions else None
+            hit = suspected(read, r.check_result)
+            if hit is not None and label in regressions and hit.kind != "not_told":
+                hit = None
             failures.append(
                 Failure(
                     title=criterion.description,

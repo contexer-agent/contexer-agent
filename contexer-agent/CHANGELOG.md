@@ -79,7 +79,7 @@
   - With an app that does not end when it is stopped the code as it was found could not be asked: the attempt's files
     stay, and the run goes on.
   - A failure that a rule doubts (the page may be right) and one that nothing excuses are never the same failure. A
-    check that stays a regression is repaired, doubted or not: a page did pass it.
+    check that stays a regression is repaired, doubted or not: a page did pass it. The one exception is below.
   - A repair that a review asked for is undone when an earlier check then fails on both codes. The run ends on the
     attempt that passed before it, as it does when such a repair breaks a check.
   - The next run names such a check as not judged since the run that could not judge it, and not only as already
@@ -170,6 +170,12 @@
 - **The coding agent is told the project's own name (#377).** The first instruction named the project after the
   last file Contexer saw in it ("Project: route.ts"). It is the folder's name again, and so is what the Intent
   agent and `contexer test` are told.
+- **A right change is no longer undone for an earlier check whose item the page does not tell any more (#421).** An approved
+  check of "Groceries" `under` "Categories" passed, and a change put a line of explanation between that heading and its
+  list. The check is then refused, because the line may be the title of another list. The coding agent was told to repair
+  that regression first, before the new work. No coding turn is spent on it now, as for a check of the goal itself. It is
+  still reported as a regression, and the run ends Needs human, with what to correct in the check. Any other check that
+  passed before the change and fails after it is repaired as before.
 
 ## 0.11.1 — 2026-12-25
 

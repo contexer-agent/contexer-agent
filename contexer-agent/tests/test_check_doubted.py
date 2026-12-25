@@ -571,3 +571,71 @@ async def test_a_diagnoser_that_answers_check_for_everything_cannot_pass_a_run_o
     assert outcome.final.decision.verified < outcome.final.decision.total
     assert "The Diagnoser says the check may be wrong" in outcome.reason and "a model's reading" in outcome.reason
     assert [c.id for c in ContractStore(project).load(STAR).criteria] == [c["id"] for c in STAR_CHECKS]  # no check was dropped
+
+
+# -- a check that passed before the change, on a page that does not tell its item any more -------------------------
+
+NOTE, TOTAL = "Delete a category you no longer use.", "2 categories"
+DELETE_ONE = "delete-category/gone"
+
+
+def _ledger(note: str = "", total: str = "", button: str = "<button>Delete</button>") -> dict[str, str]:
+    """A right app: two categories, each with a working Delete. ``note`` stands between the heading and the list."""
+    rows = "".join(f"<li>{name} {button}</li>" for name in ("Groceries", "Rent"))
+    script = "document.querySelectorAll('li button').forEach((b) => { b.onclick = () => b.closest('li').remove(); });"
+    body = f"<h1>Money</h1><h2>Categories</h2>{note and f'<p>{note}</p>'}<ul>{rows}</ul>{total and f'<p>{total}</p>'}<script>{script}</script>"
+    return {"index.html": f'<!doctype html><html><head><title>Money</title><link rel="icon" href="data:,"></head><body>{body}</body></html>'}
+
+
+def _ledger_contracts(project: Path) -> tuple[Contract, Contract]:
+    """The goal, and an earlier approved check that passes on the page as it was found: Groceries, under its heading, can be deleted."""
+    (project / "index.html").write_text(_ledger()["index.html"], encoding="utf-8")
+    item = {"role": "listitem", "name": "Groceries"}
+    press = {"action": "click", "target": {"role": "button", "name": "Delete", "within": {**item, "under": "Categories"}}}
+    says = {f"says-{n}": {"steps": [], "expect": [{"kind": "visible", "target": {"text": text}}]} for n, text in enumerate((NOTE, TOTAL))}
+    store, made = ContractStore(project), []
+    for cid, goal, checks in (
+        ("explain-categories", "The page says what Delete is for, and how many categories there are", says),
+        ("delete-category", "A category can be deleted", {"gone": {"steps": [press], "expect": [{"kind": "hidden", "target": item}]}}),
+    ):
+        criteria = [{"id": name, "description": name, "verification_method": "interactive_test", "check": check} for name, check in checks.items()]
+        store.save(Contract.model_validate({"version": 1, "id": cid, "goal": goal, "criteria": criteria}))
+        made.append(store.approve(cid, by="test"))
+    return made[0], made[1]
+
+
+async def test_no_coding_turn_is_spent_on_an_earlier_check_whose_item_the_page_does_not_tell_any_more(project: Path) -> None:
+    """The change is right, and so is the page. The line it adds may be the title of another list, as far as code can tell.
+
+    Asked for a repair, a coding agent would take the line away again or rearrange the page until the check passes."""
+    goal, earlier = _ledger_contracts(project)
+    agent = RecordingAgent([_ledger(NOTE, TOTAL), _ledger(NOTE, TOTAL, "<button>Remove</button>")])
+    outcome = await _run(project, agent).run(goal, [earlier])
+
+    assert len(agent.prompts) == 1, agent.prompts[1][:900]
+    # It is a check that passed before and fails now, and is said to be: a person decides, and the run did not succeed.
+    assert outcome.terminal == "needs_human" and outcome.exit_code == 2 and outcome.regressions == {DELETE_ONE: 1}, outcome.reason
+    assert "Stopped after attempt 1, with no further coding turn" in outcome.reason and f"[{DELETE_ONE}]" in outcome.reason
+    assert outcome.doubted_checks.keys() == {DELETE_ONE}
+    assert NOTE in (project / "index.html").read_text(encoding="utf-8")
+
+
+async def test_the_goal_is_still_repaired_beside_such_an_earlier_check(project: Path) -> None:
+    goal, earlier = _ledger_contracts(project)
+    agent = RecordingAgent([_ledger(NOTE), _ledger(NOTE, TOTAL), _ledger(NOTE, TOTAL, "<button>Remove</button>")])
+    outcome = await _run(project, agent, rounds=3).run(goal, [earlier])
+
+    assert len(agent.prompts) == 2, outcome.reason
+    repair = agent.prompts[1]
+    assert "[explain-categories/says-1]" in repair and "These are regressions" not in repair
+    assert f"1 more check(s) did not pass and are not shown: {DELETE_ONE}" in repair
+    assert outcome.terminal == "needs_human" and outcome.regressions == {DELETE_ONE: 1}, outcome.reason
+
+
+async def test_an_earlier_check_that_the_change_broke_for_all_to_see_is_repaired_as_before(project: Path) -> None:
+    goal, earlier = _ledger_contracts(project)
+    agent = RecordingAgent([_ledger("", TOTAL + NOTE, ""), _ledger("", TOTAL + NOTE)])
+    outcome = await _run(project, agent).run(goal, [earlier])
+
+    assert len(agent.prompts) == 2 and "These are regressions" in agent.prompts[1] and DELETE_ONE in agent.prompts[1]
+    assert outcome.terminal == "succeeded", outcome.reason
