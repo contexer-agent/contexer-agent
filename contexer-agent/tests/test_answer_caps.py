@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
-from contexer.crew import AgentSpec, challenger, intent, planner, run_agent, tester, triage
+from contexer.crew import AgentSpec, challenger, intent, planner, reviewer, run_agent, tester, triage
 from contexer.skills import store as skills
 from tests.fakes import ScriptedChatModel
 
@@ -37,6 +37,7 @@ CAPS: list[tuple[type[BaseModel], str, list[tuple[ModuleType, str]]]] = [
     (intent._Covering, "reason", [(intent, "MAX_BEHAVIOUR_CHARS")]),
     (triage._Choice, "reason", [(triage, "_MAX_REASON_CHARS")]),
     (challenger.Verdicts, "reason", [(challenger, "_MAX_REASON_CHARS")]),
+    (reviewer.Review, "not_done", [(reviewer, "MAX_NOT_DONE")]),
     (tester.TesterSummary, "skills", [(skills, "MAX_PROPOSED")]),
     (tester.TesterSummary, "description", [(skills, "MAX_DESCRIPTION_CHARS")]),
     (tester.TesterSummary, "body", [(skills, "MAX_BODY_CHARS")]),

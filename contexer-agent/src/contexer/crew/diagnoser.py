@@ -35,6 +35,7 @@ from contexer.crew.proofs import quoted_in
 from contexer.crew.readtools import existing_files, project_tools
 from contexer.crew.untrusted import untrusted
 from contexer.verification.checks import Check, CheckResult, knows_secrets, masked_first
+from contexer.verification.near import LEAVE_THEM
 
 if TYPE_CHECKING:
     from contexer.browser.freeze import Confirmed
@@ -295,8 +296,9 @@ async def diagnose(
     the check passed before the change, and the checks that pass now (``passing``, as a run names them).
     It also says what is known of the change (#304): whether the earlier checks were replayed before the
     first turn (``baseline_ran``; None when there were none), the earlier checks that fail and are not judged
-    for want of that replay (``not_judged``), the files the change touched
-    (``changed_files``), and those of them no snapshot holds (``outside_changes``): their names, never what is in them.
+    (``not_judged``: for want of that replay, or, when it ran, because they fail on the code as it was found too),
+    the files the change touched (``changed_files``), and those of them no snapshot holds (``outside_changes``): their
+    names, never what is in them.
     And what code read from the checks themselves (#250, #312): the checks that begin with the same steps as
     a failing one, a sentence where their steps contradict, and the failures a rule set aside for that
     (``set_aside``), which the Diagnoser is told of and not asked to explain.
@@ -402,7 +404,10 @@ def known_of_the_change(baseline_ran: bool | None, not_judged: Sequence[str], ch
     """
     lines: list[str] = []
     if baseline_ran:
-        lines.append("The earlier checks were replayed before the first turn: one that passed then and fails now says so above.")
+        lines.append(
+            "The earlier checks were replayed before the first turn: one that passed then and fails now says so above."
+            + (f" These fail on the code as it was found too, on the data there is now; they are not yours to explain: {_named(not_judged)}." if not_judged else "")
+        )
     elif baseline_ran is not None:
         lines.append(
             "The earlier checks could not be replayed before the first turn, so nothing says which of them the change broke."
@@ -674,6 +679,8 @@ def fix_prompt(
         for outcome in result.outcomes:
             if not outcome.passed:
                 seen += [f"- Expected: {outcome.description}", f"- Actual: {outcome.actual}"]
+        if result.several:
+            seen += [f"- Where they are: {result.several}"]
         if result.other_line():
             seen += [f"- {result.other_line()}"]
         for error in result.page_errors[:3]:
@@ -684,6 +691,8 @@ def fix_prompt(
             seen += [f"- Console: {error}"]
         # What the page showed is the app's own text: quoted, so it cannot pass for part of this request.
         lines += [untrusted("browser", "\n".join(seen)), ""]
+        if result.several:
+            lines += [f"This check does not say which of several elements it means. {LEAVE_THEM}", ""]
 
     in_code = brief is not None and brief.found == "code"
     cause = brief.cause.strip() if brief and in_code else ""

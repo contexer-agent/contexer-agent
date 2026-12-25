@@ -21,6 +21,8 @@ from contexer.contract import Contract, ContractError, ContractStore
 from contexer.contract.lint import FLAG_LABEL, flag_summary
 
 APPROVE_QUESTION = "Approve these checks as the definition of done?"
+# Said before the question about checks that only `--yes` had approved: a run of the same goal, a resume with --pr.
+NOBODY_READ_THEM = "They were approved by --yes, so nobody read them. With yes you approve them, in your name."
 # Asked after a yes to the first, when no page of the app was read before the checks were drafted.
 UNSEEN_QUESTION = "These checks were drafted without seeing the app, so what they name is a guess. Approve them anyway?"
 
@@ -47,14 +49,19 @@ def read_decision(typed: str) -> tuple[str, str]:
     return "correction", text
 
 
-def _ask_approval(console: Console, *, can_correct: bool = True) -> tuple[str, str]:
-    """Show the keys and ask until the answer is one of them, or a sentence where a sentence can be used."""
-    keys = "y approve · n do not approve · e edit the checks in your editor"
-    console.print(f"  [dim]{keys}{' · or type what to change' if can_correct else ''}[/]")
+def _ask_approval(console: Console, *, can_correct: bool = True, again: bool = False) -> tuple[str, str]:
+    """Show the keys and ask until the answer is one of them, or a sentence where a sentence can be used.
+
+    ``again``: a run that was built against these checks asks about them again, so only y and n are answers.
+    """
+    keys = f"y approve · n do not approve{'' if again else ' · e edit the checks in your editor'}"
+    console.print(f"  [dim]{keys}{' · or type what to change' if can_correct and not again else ''}[/]")
     while True:
         kind, text = read_decision(typer.prompt(APPROVE_QUESTION, default="", show_default=False))
         if kind == "unclear":
             console.print(f"  '{escape(text)}' is not one of the keys. Nothing was approved.")
+        elif again and kind in ("edit", "correction"):
+            console.print("  This run was built against these checks, so they are not changed here. `--resume` with --correct \"...\" changes them.")
         elif kind == "correction" and not can_correct:
             console.print("  No model is set up to redraft the checks from a sentence. `e` opens them in your editor.")
         else:

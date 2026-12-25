@@ -18,8 +18,8 @@ from contexer.crew.transcript import Masker
 from contexer.crew.triage import TriageDecision
 from contexer.evidence.rundir import write_whole
 from contexer.evidence.test_report import AgentUsage
-from contexer.graph.context import STOPPED_FILE, RunContext
-from contexer.graph.facts import _attempts, _crew_cost, left_by_a_stop
+from contexer.graph.context import ASKING_FILE, STOPPED_FILE, RunContext
+from contexer.graph.facts import _attempts, _crew_cost, left_by_a_stop, left_unjudged
 from contexer.graph.kept_secrets import named, put_back_at_the_end
 from contexer.graph.state import LoopState
 from contexer.llm.chat import clean_error
@@ -132,6 +132,7 @@ def _cut_short(ctx: RunContext, terminal: Any, reason: Callable[[str, str], str]
     if ctx.shadow.changed_paths(target, unfinished):
         ctx.shadow.restore(target)
         kept = f" The unfinished work is kept: `contexer restore {ctx.run.run_id} --stopped` brings it back."
+    (ctx.run.path / ASKING_FILE).unlink(missing_ok=True)  # what the project holds now is what the outcome says it does
     # The files that hold secrets are in no snapshot; their own copy is from before the first turn (kept_secrets.py).
     said, remains = put_back_at_the_end(ctx, state.get("outside_changes", []), state.get("put_back", []))
     if remains and best is None:
@@ -145,6 +146,7 @@ def _cut_short(ctx: RunContext, terminal: Any, reason: Callable[[str, str], str]
     if outcome.final is not None:
         outcome.stale, outcome.regressions = list(outcome.final.decision.stale), dict(outcome.final.decision.regressions)
         outcome.not_judged = list(outcome.final.decision.not_judged)
+    outcome.not_judged_since = left_unjudged(state, ctx.run.run_id, outcome.final)
     outcome.diff = ctx.shadow.diff(snapshots["0"], target)
     outcome.changed_files = ctx.shadow.changed_paths(snapshots["0"], target)
     outcome.created_files = ctx.shadow.created_paths(snapshots["0"], target)

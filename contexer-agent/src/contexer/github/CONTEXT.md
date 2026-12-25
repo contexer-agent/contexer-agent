@@ -32,7 +32,7 @@ Group: Reporting (`docs/decisions/0004-where-code-lives.md`).
   or `_code` in `handoff.py`, and an issue's text is quoted when it reaches a prompt.
 - Only `/contexer approve` from a person with write access, checked through the API, approves a contract.
 - A run whose checks all passed opens a ready pull request; any other with changes opens a draft. A passing run
-  with a high-severity security note, or with `outside_changes` (files no commit holds), is a draft too.
+  with a high-severity note, `outside_changes`, or a check an earlier run left to a person, is a draft too.
 - The commit stages only the files the run changed and the approved contract. Screenshots are pushed only when asked.
 - `own_work` (changed, untracked before the run) is pushed only when a person at a terminal says so. So is a run
   where none of the goal's own checks passed (`nothing_passed`), or by `--draft-anyway`; the issue flow pushes it.

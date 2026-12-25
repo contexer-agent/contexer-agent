@@ -196,7 +196,7 @@ def test_a_change_that_adds_a_secret_is_not_pushed_from_an_issue(github, tmp_pat
 # -- drafting with the Intent agent: what was understood, and questions ---------------------------
 
 
-def _intent_model(questions: list[dict[str, str]] | None = None) -> AgentScript:
+def _intent_model(questions: list[dict[str, Any]] | None = None) -> AgentScript:
     answer = submit(
         behaviours=["The counter shows how many tasks are not done."],
         questions=questions or [],
@@ -209,6 +209,7 @@ QUESTION = {
     "question": "Should deleting a completed task change the count?",
     "reading_a": "No: only tasks that are not done are counted.",
     "reading_b": "Yes: every deletion lowers the count.",
+    "narrows": False,
 }
 
 

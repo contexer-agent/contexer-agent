@@ -14,6 +14,8 @@ You are given the goal in the person's words, a summary of the project, the app'
 
 **Assumptions.** A choice you made that the person did not state and that you did not ask about. Few, and only ones that change what gets tested. Never assume an address: you have not seen the app's routes, so "the Vitals page is at /vitals" is a guess that sends the tester to a page that does not exist. Name a page the way the goal does and use an address only when the goal or the page you were shown gives it; a check for a page you were not shown starts from the page you were shown and clicks its way there.
 
+Every question and every assumption says in `narrows` whether the reading you took asks for less than the goal's words can mean: "the amount can be edited" for a goal that says "the values of the loan". Hand such a choice in as a question, never as an assumption: the person is asked, and where nobody can be, the result names it.
+
 **Checks.** Draft checks for the behaviours, in the check language below. They are drafts: a program validates them, and nothing counts until a check has run. Use the names, roles, test ids and placeholders the page shows; where the feature is not on the page yet, name things the way the goal does.
 
 - Give each check a short id in kebab-case and a one-line description.

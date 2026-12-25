@@ -53,7 +53,8 @@ def _encodable(char: str) -> bool:
 
 # Every control character but tab and newline: C0, DEL and C1. A terminal obeys them: ESC sequences move
 # the cursor, erase lines and, where OSC 52 is allowed, write the clipboard. Rich passes ESC and C1 through.
-_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+# And the characters that turn or isolate the direction of a text: the rest of the line is then read backwards.
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
 
 
 def inert(text: str) -> str:
@@ -61,7 +62,7 @@ def inert(text: str) -> str:
 
     A C0 control is shown as its Unicode control picture (``␛`` for ESC) and DEL as ``␡``. A C1 control has
     no picture, so it is shown as its code (``\\x9b``), and so is every control where the terminal cannot
-    encode the pictures. Newline and tab stay, and a Windows line end is a newline.
+    encode the pictures, and a direction override (``\\u202e``). Newline and tab stay, and a Windows line end is a newline.
     """
     if not _CONTROL.search(text):
         return text
@@ -73,7 +74,7 @@ def inert(text: str) -> str:
             return chr(0x2400 + code)
         if pictures and code == 0x7F:
             return "␡"
-        return f"\\x{code:02x}"
+        return f"\\x{code:02x}" if code <= 0xFF else f"\\u{code:04x}"
 
     return _CONTROL.sub(shown, text.replace("\r\n", "\n"))
 

@@ -191,12 +191,12 @@ def test_the_body_links_the_workflow_run_in_actions(monkeypatch) -> None:
 
 
 def test_long_goals_are_cut_at_a_word_boundary() -> None:
-    from contexer.github.handoff import _shorten
+    from contexer.oneline import shorten
 
     goal = "Users can add, complete and delete tasks, and the remaining count stays correct"
-    subject = _shorten(goal, 72)
+    subject = shorten(goal, 72)
     assert len(subject) <= 72 and subject.endswith("count…")
-    assert _shorten("short goal", 72) == "short goal"
+    assert shorten("short goal", 72) == "short goal"
 
 
 async def test_a_contexer_toml_that_is_not_in_git_is_said_at_the_hand_off(repo: Path) -> None:

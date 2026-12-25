@@ -14,7 +14,7 @@ import asyncio
 import copy
 import re
 import subprocess
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -25,7 +25,7 @@ from contexer.contract import Contract
 from contexer.controller.shared import sig_label, signatures
 from contexer.evidence.rundir import RunDir
 from contexer.gate.decision import decide
-from contexer.gate.models import ContractOutcome, RunResult
+from contexer.gate.models import ContractOutcome, FlakyPolicy, GateDecision, RunResult
 from contexer.gate.session import VerificationSession
 from contexer.graph.context import RunContext
 from contexer.graph.doubt import doubted_labels
@@ -34,9 +34,11 @@ from contexer.graph.facts import (
     _attempts,
     _contract,
     _contracts,
+    _fails_as_found,
     _regressions,
     _stale,
     _unjudged,
+    as_found_why,
     no_baseline_why,
     retry_after,
 )
@@ -135,10 +137,17 @@ def _decide_again(ctx: RunContext, state: LoopState, result: RunResult, n: int |
     """Decide ``result`` (attempt ``n``; the latest unless given) again from its verdicts, with what the baseline says.
 
     The checks that were failing before the first turn are left out; with no baseline, an earlier check that
-    fails is left out as not judged (``facts.py: _unjudged``). A restart since may have tried an install that failed.
+    fails is left out as not judged (``facts.py: _unjudged``). So is one that fails on the code as it was found too
+    (``_fails_as_found``). A restart since may have tried an install that failed.
     """
     result.install_problem = result.install_problem or (ctx.app.install_problem if ctx.app is not None else "")
-    result.decision = result.told(
+    result.decision = _decided(ctx, state, result, n)
+
+
+def _decided(ctx: RunContext, state: LoopState, result: RunResult, n: int | None, *, flaky: FlakyPolicy = "pass") -> GateDecision:
+    """What the gate makes of the verdicts in ``result``, with what the baseline and the code as it was found say."""
+    as_found = _fails_as_found(state, result)
+    return result.told(
         decide(
             result.contracts,
             require_approval=result.require_approval,
@@ -146,6 +155,10 @@ def _decide_again(ctx: RunContext, state: LoopState, result: RunResult, n: int |
             stale=_stale(ctx, state),
             unjudged=_unjudged(ctx, state, n),
             unjudged_why=no_baseline_why(state),
+            as_found=as_found,
+            as_found_why=as_found_why(ctx, state) if as_found else "",
+            stale_since=state.get("not_judged_since"),
+            flaky=flaky,
         )
     )
 
@@ -170,9 +183,10 @@ def _flaky(found: CriterionResult, first_failure: str, how: str = "") -> None:
     found.evidence = found.check_result.summary()
 
 
-async def _replay_only(ctx: RunContext, n: int, labels: set[str]) -> dict[str, CriterionResult]:
+async def _replay_only(ctx: RunContext, n: int, labels: set[str], *, twice: bool = False) -> dict[str, CriterionResult]:
     """Replay only the checks named in ``labels`` (``contract/check``), each once, on the app as it runs now.
 
+    ``twice``: one that fails gets a second try, as it does in an attempt.
     Their verdicts, by label; none when the app does not run. The evidence goes to a new folder in attempt ``n``'s.
     """
     if ctx.app is None or not _app_answers(ctx):
@@ -189,7 +203,7 @@ async def _replay_only(ctx: RunContext, n: int, labels: set[str]) -> dict[str, C
     folder = RunDir(run_id=f"{attempt.run_id}/{name}", path=attempt.path / name)
     folder.path.mkdir(exist_ok=True)
     runner = copy.copy(ctx.runner) if ctx.runner is not None else CheckRunner()
-    runner.replay_failed = False
+    runner.replay_failed = twice
     session = VerificationSession(ctx.project, folder, verifier=Verifier(llm_provider=None, runner=runner), config=ctx.config())
     session.sign_in_scale = _sign_in_scale(ctx.app)
     replayed = await session.verify(ctx.app, picked, require_approval=False, judged_policy=ctx.settings.judged_policy)
@@ -270,6 +284,22 @@ def _said(came: dict[str, str]) -> str:
     return "; ".join(f"{', '.join(labels)} {how if len(labels) == 1 else how.replace('fails', 'fail')}" for how, labels in alike.items())
 
 
+def _told(replay: Mapping[str, Any], without: Collection[str] = ()) -> str:
+    """One replay of failing checks (``_replay_failing``) as the coding agent is told of it, or ''.
+
+    ``without`` leaves out checks that turned out not to be the change's (``found_code.py``): told of one, the coding
+    agent repairs it (#370).
+    """
+    if "text" in replay:
+        return str(replay["text"])
+    came = {label: how for label, how in replay["came"].items() if label not in without}
+    if not came:
+        return ""
+    count = len(set(replay["failed"]) - set(without))
+    what = f"{count} failing check{'' if count == 1 else 's'}" if count else "the checks"
+    return f"Contexer {'restarted the app and replayed' if replay['restart'] else 'replayed'} {what} once: {_said(came)}."
+
+
 def _say_beside(r: CriterionResult, other: str) -> None:
     """Say on a check that failed what another replay of it came to: ``passed when ...``."""
     if r.check_result is not None:
@@ -310,7 +340,8 @@ def _replays_so_far(state: LoopState, result: RunResult) -> dict[str, Any]:
     held = state.get("replayed") or {}
     mine = held.get("n") == state["n"]
     again = sorted(_failure_keys(result) & set(held.get("again", [])))
-    return {"n": state["n"], "said": held["said"] if mine else "", "checks": held["checks"] if mine else [], "again": again, "left": held.get("left", [])}
+    told = held.get("told", []) if mine else []
+    return {"n": state["n"], "said": held["said"] if mine else "", "told": told, "checks": held["checks"] if mine else [], "again": again, "left": held.get("left", [])}
 
 
 def _left_as_corrected(state: LoopState, before: Contract, after: Contract) -> dict[str, Any]:
@@ -458,12 +489,13 @@ async def _replay_failing(
     # The coding agent is not shown a check a rule doubts, so nothing of it is "above".
     unseen = doubted_labels(result)
     to_agent = {label: _SAME if label in unseen and how in (_OTHER, _OTHERWISE) else how for label, how in came.items()}
-    told = f"Contexer {'restarted the app and replayed' if restart else 'replayed'} {count} once: {_said(to_agent)}."
+    told = {"restart": restart, "failed": sorted(failed), "came": to_agent}
     # One that passed on the data that was left would only do so again: the same failure in the next attempt is known.
     known = {label for label, how in came.items() if how in (_SAME, _OTHER, _OTHERWISE, _MIXED, _BROKE, _LEFT)}
     return {
         "n": n,
-        "said": f"{so_far['said']} {told}".strip(),
+        "said": f"{so_far['said']} {_told(told)}".strip(),
+        "told": [*so_far.get("told", []), told],
         "checks": sorted({*so_far["checks"], *came}),
         "again": sorted({*so_far["again"], *(key for key in _failure_keys(result) if sig_label(key) in known)}),
         "left": sorted({*so_far["left"], *on_left, *(label for label, how in came.items() if how == _LEFT)}),

@@ -88,6 +88,20 @@ class RunningApp:
         """Whether Contexer started a process for this app. An app at ``--url`` and a static site alone have none."""
         return self.server is not None or self.services is not None
 
+    def stop(self) -> None:
+        """End all that Contexer started, the app before its services; the next use starts it again (``files_changed``).
+
+        For files that are about to be replaced: on Windows one that a running process holds open cannot be. Raises when
+        the app's process does not end (``subprocess.TimeoutExpired``); its services are stopped even then.
+        """
+        self.files_changed = True
+        try:
+            if self.server is not None:
+                self.server.stop()
+        finally:
+            if self.services is not None:
+                self.services.stop()
+
     def start(self) -> str:
         """Start all that Contexer starts, for the first time: the services, an install when one is due, then the app.
 

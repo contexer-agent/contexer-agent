@@ -472,7 +472,7 @@ def test_correct_with_no_intent_yet_explains_itself(demo: Path, scripted: Any) -
     assert result.exit_code == 2 and "contexer test" in _plain(result.output)
 
 
-QUESTION = {"question": "Should deleting ask first?", "reading_a": "Delete at once", "reading_b": "Ask before deleting"}
+QUESTION = {"question": "Should deleting ask first?", "reading_a": "Delete at once", "reading_b": "Ask before deleting", "narrows": False}
 
 
 def test_a_question_is_asked_once_and_the_answer_becomes_part_of_the_intent(

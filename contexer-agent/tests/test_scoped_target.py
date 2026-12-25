@@ -223,7 +223,9 @@ async def test_a_click_within_a_card_presses_that_card_s_button(runner: CheckRun
 async def test_the_same_click_with_no_scope_still_presses_the_first_and_says_so(runner: CheckRunner, app_url: str) -> None:
     result = await ran(runner, app_url, [{"action": "click", "target": {"role": "button", "name": "Mark applied"}}], status("Card 1", "Applied"))
     assert result.passed, result.summary()
-    assert len(result.ambiguous) == 1 and "on the page; the first was used" in result.ambiguous[0]
+    assert len(result.ambiguous) == 1 and result.ambiguous[0].endswith("more); the first was used")
+    where = 'on the page (the first in "Card 1" under "Frontend Developer 1", the second in "Card 2" under "Frontend Developer 2", the third in "Card 3"'
+    assert where in result.ambiguous[0]  # each with its own card's name and heading (#376)
 
 
 @pytest.mark.anyio

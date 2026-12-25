@@ -21,7 +21,7 @@ from collections.abc import Mapping, Sequence
 from difflib import SequenceMatcher
 from typing import TYPE_CHECKING, Any
 
-from contexer.verification.checks import Locator, count_option, masked_first
+from contexer.verification.checks import CheckResult, Locator, count_option, masked_first
 
 if TYPE_CHECKING:
     from playwright.async_api import Locator as PWLocator
@@ -275,5 +275,102 @@ def _one_line(text: str, limit: int) -> str:
     return flat if len(flat) <= limit else f"{flat[: limit - 1].rstrip()}…"
 
 
+def shorter(text: str, limit: int) -> str:
+    """``text`` in at most ``limit`` characters, cut between two words when it has any there. For text that was masked:
+    no masker knows a part of a secret."""
+    return text if len(text) <= limit else f"{text[:limit].rpartition(' ')[0].rstrip() or text[: limit - 1]}…"
+
+
+def names_unseen(near: str, name: str) -> bool:
+    """Whether ``near`` (:func:`describe_missing`) says that the page has an element called so which nobody sees."""
+    called = _one_line(name, MAX_NAME_CHARS).casefold()
+    return any(called in unseen.casefold() for unseen in re.findall(r'"([^"]*)" \(not visible\)', near))
+
+
 def _article(word: str) -> str:
     return "an" if word[:1].lower() in "aeiou" else "a"
+
+
+# -- where the elements are that a check could not tell apart (#376) -----------------------------------------------
+
+# How many of them are placed; the rest are counted by the sentence this is put in.
+_PLACED = ("first", "second", "third")
+# The heading an element is read under, and the name of the list, table or section it is in. A heading of another
+# card or section than the element's own says nothing of it.
+_PLACE_JS = """(el) => {
+  const flat = (text) => (text || "").replace(/\\s+/g, " ").trim().slice(0, 2000);
+  const root = el.getRootNode();
+  const named = (box) => flat(box.getAttribute("aria-label")) || flat((box.getAttribute("aria-labelledby") || "")
+    .split(/\\s+/).filter(Boolean).map((id) => (root.getElementById(id) || {}).textContent || "").join(" "));
+  const boxes = "article, section, aside, nav, dialog, form, li, tr, [role=region], [role=dialog], [role=listitem], [role=row]";
+  // In a shadow root the document's headings have no place before or after the element: none is named.
+  const headings = root === document ? document.querySelectorAll("h1, h2, h3, h4, h5, h6, [role=heading]") : [];
+  const above = Array.from(headings).filter((heading) => {
+    const box = heading.closest(boxes);
+    return heading.getClientRects().length && (!box || box.contains(el)) && heading !== el
+      && (heading.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING);
+  });
+  let inside = "";
+  for (let at = el.parentElement; at && !inside; at = at.parentElement) inside = named(at);
+  return [above.length ? flat(above[above.length - 1].textContent) : "", inside];
+}"""
+
+
+# What a coding agent is told of a check that matched several elements, beside the page's text and not in it: told
+# only to fix the cause, it changed the page until one element was left.
+LEAVE_THEM = (
+    "Each of them may be right. Do not remove, rename or hide one, or change its role, to leave one; say so instead."
+)
+# A place in the sentence of ``placed``: its text holds no double quote.
+_NAMED_PLACE = re.compile(r'\b(in|under) "([^"]*)"')
+
+
+def leave_them(checks: Sequence[str]) -> str:
+    """What is said, outside the page's text, of ``checks`` that matched several elements; '' when there are none."""
+    return f"{', '.join(checks)}: the check does not say which of several elements it means. {LEAVE_THEM}" if checks else ""
+
+
+async def places(found: Sequence[PWLocator], within: str = "") -> str:
+    """``the first under "Today's medicines", the second under "Current medicines"``; '' when nothing says where.
+
+    Told only that a name "matched 2 elements", a coding agent took the list role away from a correct list until
+    one was left. ``within`` is the name of the element they were looked for in, which the sentence says already.
+    Page text, like the rest of this module's, and whole: it is masked with the result, and then shortened
+    (:func:`with_places_cut`).
+    """
+    where: list[tuple[str, str]] = []
+    for one in found[: len(_PLACED)]:
+        try:
+            under, inside = await one.evaluate(_PLACE_JS, timeout=300)
+            where.append((str(under), str(inside)))
+        except Exception as exc:  # noqa: BLE001 - it went away: how many there were is still said
+            logger.debug("Could not place an element: %s", exc)
+            where.append(("", ""))
+    return placed([(under, "" if inside == within else inside) for under, inside in where], len(found))
+
+
+def placed(where: Sequence[tuple[str, str]], total: int) -> str:
+    """The words of :func:`places`, from the heading each element is under and what it is inside; '' when neither is known."""
+
+    def whole(text: str) -> str:
+        return _one_line(text, 2 * len(text))  # a mask can be longer than what it hides
+
+    def said(under: str, inside: str) -> str:
+        parts = [f'in "{whole(inside)}"'] if inside and inside != under else []
+        return " ".join([*parts, *([f'under "{whole(under)}"'] if under else [])]) or "under no heading"
+
+    if not any(under or inside for under, inside in where):
+        return ""
+    if total == len(where) and len(set(where)) == 1:
+        return f"all {said(*where[0])}"
+    each = [f"the {which} {said(*place)}" for which, place in zip(_PLACED, where, strict=False)]
+    return f"{', '.join(each)}{f', and {total - len(where)} more' if total > len(where) else ''}"
+
+
+def with_places_cut(result: CheckResult) -> CheckResult:
+    """``result`` with each place in what it says of several elements at ``MAX_NAME_CHARS``. For a result that was masked."""
+
+    def cut(said: str) -> str:
+        return _NAMED_PLACE.sub(lambda place: f'{place[1]} "{shorter(place[2], MAX_NAME_CHARS)}"', said)
+
+    return result.model_copy(update={"several": cut(result.several), "ambiguous": [cut(said) for said in result.ambiguous]})

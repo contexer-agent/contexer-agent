@@ -97,7 +97,8 @@ class Situation(BaseModel):
     baseline_ran: bool | None = None
     # Of the latest failing checks: the earlier ones that passed in that replay, and so were broken by the change.
     regressions: list[str] = Field(default_factory=list)
-    # Earlier checks that fail and are not judged, because that replay did not run: not counted, not to be repaired.
+    # Earlier checks that fail and are not judged: that replay did not run, or it did and they fail on the code as it
+    # was found too (#370). Not counted, not to be repaired.
     not_judged: list[str] = Field(default_factory=list)
     # The files the change touched so far.
     changed_files: list[str] = Field(default_factory=list)
@@ -241,8 +242,13 @@ def _known(situation: Situation) -> list[str]:
         lines.append(f"The goal's contract is `{situation.goal_contract}`; a failing check of any other contract is an earlier one.")
     if situation.baseline_ran:
         broke = f" The change broke: {_named(situation.regressions)}." if situation.regressions else ""
+        aside = (
+            f" Failing on the code as it was found too, on the data there is now, so not counted and not to be repaired: {_named(situation.not_judged)}."
+            if situation.not_judged
+            else ""
+        )
         lines.append(
-            "The earlier checks were replayed before the first turn: only one that passed then is known to be broken by the change." + broke
+            "The earlier checks were replayed before the first turn: only one that passed then is known to be broken by the change." + broke + aside
         )
     elif situation.baseline_ran is not None:
         aside = f" Failing and not judged: {_named(situation.not_judged)}." if situation.not_judged else ""

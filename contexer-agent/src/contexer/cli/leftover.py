@@ -9,7 +9,7 @@ from rich.console import Console
 
 from contexer.cli import term
 from contexer.cli.gate_cli import print_checklist
-from contexer.cli.run_approval import approve_unseen
+from contexer.cli.run_approval import NOBODY_READ_THEM, approve_unseen
 from contexer.cli.term import escape
 from contexer.contract import Contract, ContractStore
 from contexer.contract.store import AUTOMATIC_APPROVAL_UNSEEN, approved_automatically
@@ -52,7 +52,7 @@ def use_leftover(console: Console, store: ContractStore, goal: str, *, yes: bool
     by = found.approval.by if found.approval is not None else ""
     unread = approved_automatically(by)
     if unread:
-        console.print("  They were approved by --yes, so nobody read them. With yes you approve them, in your name.")
+        console.print(f"  {NOBODY_READ_THEM}")
     if not typer.confirm("Build against these checks? With no, new ones are drafted", default=False):
         return None
     if by == AUTOMATIC_APPROVAL_UNSEEN and not approve_unseen(console):

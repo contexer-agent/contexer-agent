@@ -767,10 +767,13 @@ def test_the_drafting_models_are_told_to_check_the_way_back_the_neighbour_and_no
 
 
 def test_naming_the_four_shapes_added_less_than_900_characters_to_each_prompt() -> None:
-    """The rules were sharpened in place: 6,995 and 8,970 characters at a719a7d, before the four shapes were named."""
+    """The rules were sharpened in place: 6,995 and 8,970 characters at a719a7d, before the four shapes were named.
+
+    The paragraph on ``narrows`` came later, for a goal that can ask for more than one thing (#371): 332 more.
+    """
     from contexer.crew.intent import _PROMPT
     from contexer.workflow.criteria import CHECK_DSL_GUIDE
 
     # And 550 for the heading an item is under and the name of a control in a plain row (#350).
-    assert len(_PROMPT.read_text(encoding="utf-8")) <= 6995 + 900 + 550
+    assert len(_PROMPT.read_text(encoding="utf-8")) <= 6995 + 900 + 332 + 550
     assert len(CHECK_DSL_GUIDE) <= 8970 + 900 + 550

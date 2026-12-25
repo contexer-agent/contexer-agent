@@ -18,6 +18,7 @@ import pytest
 from contexer.checkpoint.outside import changed, fingerprint, outside_line
 from contexer.checkpoint.shadow import ShadowRepo
 from contexer.contract.models import Contract
+from contexer.contract.reading import Narrowed
 from contexer.controller.models import RunOutcome
 from contexer.crew.reviewer import prescan
 from contexer.github.handoff import hand_off, make_patch, plan_handoff
@@ -234,6 +235,8 @@ def test_an_old_snapshot_that_holds_one_gives_it_to_no_diff_and_no_reader(tmp_pa
         assert shadow.changed_paths(a, b) == ["app.js"]
         assert shadow.created_paths(a, b) == []
         assert MARK not in shadow.diff(a, b)
+    read = dict(shadow.texts(old))  # what is searched for a text that is gone (#355), as it is on the disk
+    assert read["app.js"] == "two\n" and MARK not in "".join(read.values())
     assert shadow.read_file(old, ".env.production") is None
     assert shadow.resolve("run/0") == old  # the snapshot itself is still there, for the rest of what it holds
     assert MARK in (tmp_path / ".env.production").read_text(encoding="utf-8")  # forgotten, not deleted
@@ -491,6 +494,28 @@ def test_a_deletion_that_is_pushed_is_not_said_to_be_left_out(repo: Path, remote
     assert "the branch deletes .env.production" in handoff.note
     branch = git(remote, "for-each-ref", "--format=%(refname:short)", "refs/heads/contexer")
     assert "D\t.env.production" in git(remote, "diff", "--name-status", "main", branch)
+
+
+@pytest.mark.parametrize("read", [True, False], ids=["the reading was approved", "the reading is open"])
+def test_a_draft_names_each_of_its_reasons(repo: Path, remote: Path, read: bool) -> None:
+    """A secret file goes, and nobody said which reading of the goal is meant (#371): either one makes a draft."""
+    _write(repo, ".env.production", MARK)
+    git(repo, "add", "--force", "--", ".env.production")
+    git(repo, "commit", "--quiet", "-m", "a secret in git")
+    git(repo, "push", "--quiet", "origin", "main")
+    plan = plan_handoff(repo)
+    shadow = ShadowRepo(repo)
+    before = shadow.snapshot("r1/0")
+    _write(repo, "app.js", "two\n")
+    git(repo, "rm", "--quiet", "--", ".env.production")
+    git(repo, "commit", "--quiet", "-m", "the agent removes it")
+    outcome = _outcome(shadow, before, shadow.snapshot("r1/1"))
+    outcome.terminal = "succeeded"
+    outcome.narrowed = [] if read else [Narrowed(taken="The amount can be edited", left_out="All values can be edited")]
+    handoff = hand_off(plan, outcome, CONTRACT)
+    assert handoff is not None and handoff.pushed and handoff.draft
+    assert "the branch deletes .env.production" in handoff.note
+    assert ("nobody said which reading of the goal is meant" in handoff.note) is not read
 
 
 @pytest.mark.parametrize("name", [".npmrc", "certs/deploy.pfx", "prod.env"])

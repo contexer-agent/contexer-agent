@@ -34,6 +34,7 @@ from contexer.cli.gate_cli import (
     print_draft_preview,
     print_drafted_by,
     print_drafted_from,
+    print_readings,
     sign_in_remedy,
     try_draft,
     warn_if_weak_draft,
@@ -42,6 +43,7 @@ from contexer.cli.gate_cli import (
 from contexer.cli.leftover import contract_left, left_line, use_leftover
 from contexer.cli.run_approval import (
     ELSEWHERE_QUESTION,
+    NOBODY_READ_THEM,
     _ask_approval,
     _edit_contract,
     _from_another_page,
@@ -78,7 +80,7 @@ from contexer.cli.run_resources import (
 )
 from contexer.cli.runview import RunView
 from contexer.cli.term import escape
-from contexer.cli.test_cli import GET_A_MODEL, is_interactive
+from contexer.cli.test_cli import GET_A_MODEL, ask_reading, is_interactive
 from contexer.cli.usage import limit_hint, phase_words
 from contexer.config.project import (
     CREW_AGENTS,
@@ -90,10 +92,12 @@ from contexer.contract import Contract, ContractError, ContractStore
 from contexer.contract.history import approved_in_last_commit
 from contexer.contract.lint import contract_flags, flagged_lines
 from contexer.contract.models import INSTEAD_OF_A_RUN, UNCHECKED_HEADING, UNOBSERVABLE_HEADING, unobservable_parts
-from contexer.contract.store import AUTOMATIC_APPROVAL, AUTOMATIC_APPROVAL_UNSEEN
+from contexer.contract.reading import Narrowed, between_two, left_open_lines
+from contexer.contract.store import AUTOMATIC_APPROVAL, AUTOMATIC_APPROVAL_UNSEEN, approved_automatically
 from contexer.contract.unproven import drop_replaced, note_approval
 from contexer.controller import RunOutcome, RunSettings
 from contexer.crew.budget import Budget, unenforceable
+from contexer.crew.to_read import A_MODELS
 from contexer.evidence import RunDir
 from contexer.evidence.otel import export_trace
 from contexer.evidence.rundir import TRACE_FILE
@@ -119,9 +123,12 @@ from contexer.github.issues import issue_goal as shown_issue_goal
 from contexer.github.status import summarize_stop
 from contexer.graph import GraphController, ResumeError
 from contexer.graph.context import RunEvent
+from contexer.graph.resume_point import FilesNotPutBack, left_asking, settle_left_asking
 from contexer.intent.store import IntentStore
 from contexer.llm import discovery
+from contexer.oneline import one_line
 from contexer.riskscan import scan_project
+from contexer.verification.checks import masked_first
 from contexer.verification.runner import CheckRunner
 from contexer.workflow.criteria import GoalAnalyzer
 
@@ -296,6 +303,9 @@ def run(
         config = load_project_config(project)
     except ProjectConfigError as exc:
         refuse(str(exc), "correct contexer.toml, then run again.")
+    left = _left_by_a_kill(project, resume or "")  # before a draft is paid for; the run asks once more when it starts
+    if left:
+        refuse(left, "do one of these first.")
     store = ContractStore(project)
     chosen_agent, chosen_model = choose_agent(config.agent, agent_name, model)
     try:
@@ -517,6 +527,13 @@ def _finish(
                 "caveats": outcome.caveats,
                 # The sentence of the goal the run's review disputes, '' for none: it changes no exit code (#314).
                 "disputed": outcome.disputed,
+                # Where the checks are for the smaller of two readings of the goal: the ones nobody was asked about, the
+                # ones a person approved, and the other choices of the draft. Empty for none; none changes the exit code (#371).
+                "narrowed": [reading.model_dump() for reading in outcome.narrowed],
+                "approved_readings": [reading.model_dump() for reading in outcome.approved_readings],
+                "assumed": outcome.assumed,
+                # What a person has to read before merging, one short line each; empty for nothing (#355).
+                "read_first": outcome.read_first,
                 # The coding agent's tool calls that named a path under Contexer's own records (#301).
                 "records_read": outcome.records_read,
                 # The approved contract a run that did not succeed leaves in the project; null otherwise (#319).
@@ -564,6 +581,24 @@ def _take_lock(console: Console, activity: Any, agent: CodingAgentAdapter, proje
     return stack
 
 
+def _left_by_a_kill(project: Path, resumed: str) -> str:
+    """Why nothing may start while a killed run's files are not back (#370), or ''. Changes nothing.
+
+    Asked under the run lock: a run that is working has the same marker for the seconds it asks the code as it was found,
+    and that one is refused as a run that is working (``_take_lock``).
+    """
+    if left_asking(project, resumed) is None:
+        return ""
+    try:
+        with run_lock(project):
+            settle_left_asking(project, resumed, look_only=True)
+    except FilesNotPutBack as exc:
+        return str(exc)
+    except (RunLocked, SnapshotError):  # said when the run takes the lock and its first snapshot
+        return ""
+    return ""
+
+
 def _snapshot_failed(console: Console, activity: Any, exc: Exception) -> NoReturn:
     """Contexer snapshots the project with git. When that fails there is nothing safe to go on with."""
     activity.stop()
@@ -601,8 +636,9 @@ def _asker(
             title = "Approve these checks again"
         term.section(console, title, "what will count as done")
         pages = request.get("drafted_from")
+        approved_by = str(request.get("approved_by") or "")  # of a resume: who said yes to these checks before
         # No page of the app was read: said first, with why, and a yes is asked about a second time.
-        unseen = isinstance(pages, list) and not pages
+        unseen = (isinstance(pages, list) and not pages) or approved_by == AUTOMATIC_APPROVAL_UNSEEN
         no_app = str(request.get("no_app") or "")
         # A page the goal names was answered with another one; held: a yes is asked about again, and --yes is none.
         elsewhere = str(request.get("drafted_warning") or "")
@@ -613,6 +649,7 @@ def _asker(
             term.note(console, "warn", escape(no_app))
             console.print()
         _numbered(console, [str(line) for line in request.get("checks", [])])
+        print_readings(console, [Narrowed.model_validate(reading) for reading in request.get("narrowed", [])])
         assumptions = [str(a) for a in request.get("assumptions", [])]
         if assumptions:
             console.print()
@@ -646,10 +683,12 @@ def _asker(
             why, next_step = _not_at_a_terminal(contract_id)
             term.note(console, "warn", escape(f"Not approved: {why}. Next: {next_step}"))
             return {"approve": False}
+        if approved_automatically(approved_by):
+            console.print(f"  {NOBODY_READ_THEM}")
         path = store.path_for(contract_id) if store is not None else None
         drafted: bytes | None = None
         while True:
-            kind, text = _ask_approval(console)
+            kind, text = _ask_approval(console, again=bool(request.get("again")))
             if kind == "correction":
                 return {"correction": text}
             if kind == "reject" and path is not None and drafted is not None and path.read_bytes() != drafted:
@@ -670,6 +709,7 @@ def _asker(
             if edited is not None:
                 term.section(console, "The checks as you edited them", "what will count as done")
                 _numbered(console, flagged_lines(edited))
+                print_readings(console, edited.narrowed)
                 if edited.unchecked_lines():  # compared again with the checks as they are now
                     console.print()
                     console.print(f"  [yellow]{UNCHECKED_HEADING}[/]")
@@ -685,6 +725,10 @@ def _asker(
         activity.stop()
         if request.get("kind") == "approve":
             return approve(request)
+        if request.get("kind") == "reading":
+            # Before the checks are shown: the answer decides what they are.
+            term.section(console, "Before the checks", "the goal can be read two ways")
+            return {"answers": [ask_reading(Narrowed.model_validate(reading)) for reading in request.get("readings", [])]}
         attempt = request.get("attempt")
         term.section(console, f"A question after attempt {attempt}", "the run is waiting for you")
         console.print(f"  {escape(str(request.get('question') or 'How should this continue?'))}")
@@ -912,6 +956,9 @@ def execute_graph(
             )
     except SnapshotError as exc:
         _snapshot_failed(console, activity, exc)
+    except FilesNotPutBack as exc:
+        activity.stop()
+        _fail(console, "Not started", str(exc), "do one of these first.", code=2)
     except ResumeError as exc:
         activity.stop()
         _fail(console, "Cannot resume", str(exc), "`contexer runs` lists the runs of this project and how each ended.", code=2)
@@ -1225,6 +1272,40 @@ def attempts_line(outcome: RunOutcome) -> str:
     return line
 
 
+def _what_settles(reading: Narrowed, contract_id: str) -> str:
+    """What a person does about a reading no person settled, whether it is what they meant or not."""
+    return (
+        f"{reading.nobody()} If you meant {'something else' if reading.settled else 'that'}, say so in the goal and run it again; if not, "
+        f"`contexer contract approve {contract_id}` settles it."
+    )
+
+
+def _assumed_rows(assumed: list[str]) -> list[tuple[str, str]]:
+    """What the draft took without asking. A choice between two readings is written out: only a person sees that it leaves something out."""
+    named, others = between_two(assumed)
+    rows = [f"{escape(line)} [dim](a model's words, taken without asking)[/]" for line in named]
+    if others:
+        count = f"{others} smaller choice{'' if others == 1 else 's'}"
+        rows.append(f"[dim]{f'and {count} more' if named else f'{count} the goal does not settle'}, listed in the report[/]")
+    return [("Assumed" if index == 0 else " ", row) for index, row in enumerate(rows)]
+
+
+def _review_rows(outcome: RunOutcome) -> list[tuple[str, str]]:
+    """What reading the diff found: the notes themselves, the ones that need a person first."""
+    order = {"high": 0, "medium": 1, "low": 2}
+    rows: list[tuple[str, str]] = []
+    for index, note in enumerate(sorted(outcome.review, key=lambda n: order.get(n.severity, 3))[:4]):
+        where = f"{note.file}:{note.line}" if note.file and note.line else note.file
+        style = "red" if note.severity == "high" else "yellow" if note.severity == "medium" else "dim"
+        # A model's sentence is one line here and marked as its own, whatever a program did with it: all of it is in the report.
+        said = f"{A_MODELS}: {one_line(masked_first(note.explanation))}" if note.source == "reviewer" else note.explanation
+        text = f"[{style}]{note.severity}[/] " + (f"{escape(where)} [dim]·[/] " if where else "") + escape(said)
+        rows.append(("Review" if index == 0 else " ", text))
+    if len(outcome.review) > 4:
+        rows.append((" ", f"[dim]and {len(outcome.review) - 4} more in the report[/]"))
+    return rows
+
+
 def _render(
     console: Console,
     outcome: RunOutcome,
@@ -1241,14 +1322,27 @@ def _render(
         # coding turn). That is not a green tick: a person who reads only the mark must not read "all is well".
         style, mark = "yellow", "warn"
     title = outcome.terminal.replace("_", " ").capitalize()
-    if outcome.dispute_line:
-        # The checks passed, and Contexer's own review says a sentence of the goal is not met. A model's word:
-        # the exit code is the checks'. The first words are not "Succeeded" (#314).
-        style, mark, title = "yellow", "warn", outcome.dispute_line
+    if outcome.first_line:
+        # The checks passed, and Contexer's own review says a sentence of the goal is not met: a model's word, the exit
+        # code is the checks' (#314). Or they passed for one reading of the goal and nobody was asked which is meant
+        # (#371), or something has to be read before merging (#355). The first words are not "Succeeded".
+        style, mark, title = "yellow", "warn", outcome.first_line
+    # The last two are a line of their own; what was proven comes under it, so that neither is read past.
+    alone = not outcome.dispute_line and outcome.passed_line
     console.print()
-    console.print(f"{term.mark(mark)} [bold {style}]{escape(title)}[/] [dim]·[/] {escape(outcome.reason)}")
+    console.print(f"{term.mark(mark)} [bold {style}]{escape(title)}[/]" + ("" if alone else f" [dim]·[/] {escape(outcome.reason)}"))
 
-    rows: list[tuple[str, str]] = []
+    rows: list[tuple[str, str]] = [("Checks", escape(outcome.reason))] if alone else []
+    left_open = zip(outcome.narrowed, left_open_lines(outcome.narrowed, outcome.first_line), strict=True)
+    for index, (reading, said) in enumerate(left_open):
+        rows.append(("Left open" if index == 0 else " ", escape(said if index else f"{said} {_what_settles(reading, outcome.contract_id)}")))
+    for index, reading in enumerate(outcome.approved_readings):  # calm: a person read it beside the checks
+        rows.append(("Covers" if index == 0 else " ", escape(reading.without())))
+    review = _review_rows(outcome)
+    if outcome.passed_line and outcome.read_first:
+        rows += review  # right under the line that counts them
+    if outcome.attempts or outcome.terminal == "succeeded":  # before the first turn nothing was built on them
+        rows += _assumed_rows(outcome.assumed)
     # A graph run has already shown each attempt as it happened; the summary does not say it twice.
     listed = [] if outcome.engine == "graph" else outcome.attempts
     if outcome.engine == "graph" and len(outcome.attempts) > 1:
@@ -1282,15 +1376,8 @@ def _render(
         outside = ", ".join(outcome.outside_changes[:6])
         why = f"the run changed only what no commit holds: {escape(outside)}" if outside else "the run left no changes"
         rows.append(("Pull request", f"[dim]none: {why}[/]"))
-    # What reading the diff found: the notes themselves, the ones that need a person first.
-    order = {"high": 0, "medium": 1, "low": 2}
-    for index, note in enumerate(sorted(outcome.review, key=lambda n: order.get(n.severity, 3))[:4]):
-        where = f"{note.file}:{note.line}" if note.file and note.line else note.file
-        style = "red" if note.severity == "high" else "yellow" if note.severity == "medium" else "dim"
-        text = f"[{style}]{note.severity}[/] {escape(where)} [dim]·[/] {escape(note.explanation)}" if where else f"[{style}]{note.severity}[/] {escape(note.explanation)}"
-        rows.append(("Review" if index == 0 else " ", text))
-    if len(outcome.review) > 4:
-        rows.append((" ", f"[dim]and {len(outcome.review) - 4} more in the report[/]"))
+    if not (outcome.passed_line and outcome.read_first):
+        rows += review
     # The browser check a model drafted from a note, and what became of it: shown, so a person can judge it (#314).
     for note in outcome.review:
         if note.check is not None:
