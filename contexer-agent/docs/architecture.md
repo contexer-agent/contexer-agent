@@ -1707,7 +1707,8 @@ in exactly the same way twice or more (`repeated_line`); what it ends as
 does not change. The reason says "the same
 failure three times: the check may be one no page can pass, or the cause
 is outside the code", and names the check, what it expected and what it
-got. A repair turn that changed no file ends the count. With the default
+got. A repair turn that changed no file ends the count, also when a local
+database is another one after it: the app writes to that by itself. With the default
 of 2 repair rounds the rounds end at the third attempt first, so the rule
 changes nothing there; it stops a larger budget from being spent on a
 failure no turn moves. Seen on a live run: attempts 2 and 3 failed with
