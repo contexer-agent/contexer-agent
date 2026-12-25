@@ -38,6 +38,7 @@ from typing import TYPE_CHECKING, ParamSpec, TypeVar
 
 from contexer.checkpoint.ignored import among, ignored_now
 from contexer.checkpoint.shadow import TOOL_LEFTOVERS, left_out
+from contexer.checkpoint.there import is_junction
 from contexer.config.project import ProjectConfigError, load_project_config
 from contexer.contract import Contract
 from contexer.contract.models import UNCHECKED_HEADING, unchecked_line, unobservable_line
@@ -128,6 +129,9 @@ class HandoffPlan:
     untracked: frozenset[str] = frozenset()
     # What git ignored before any agent ran, from the repository's root (``checkpoint/ignored.py``). None of it is handed over.
     ignored: list[str] = field(default_factory=list)
+    # The links to another folder that the run made (``checkpoint/there.py``), from the root, with a slash at the end: git reads
+    # what is behind one as files of the repository, wherever it leads.
+    links: list[str] = field(default_factory=list)
     resumed: bool = False  # the run began before this plan was made: a commit since ``start`` can be the person's too
     withheld: list[str] = field(default_factory=list)  # what ``make_patch`` left out of the patch because it is on that list
 
@@ -317,7 +321,7 @@ def _left_behind(plan: HandoffPlan, diff: str, committed: list[str]) -> list[str
     prefix = plan.project.relative_to(plan.root)
     top = "" if prefix.as_posix() == "." else prefix.as_posix()
     there = [path for path in _untracked(plan.root, top) or [] if not left_out(_in_project(path, prefix))]
-    kept = set(among(plan.ignored, there))  # git ignored them: that this branch does not have them is no news
+    kept = set(among([*plan.ignored, *plan.links], there))  # git ignored them: that this branch does not have them is no news
     return left_behind(diff, committed, [path for path in there if path not in kept], top)
 
 
@@ -420,7 +424,7 @@ def hand_off(
     }
     quiet = _NO_HOOKS if hooks_changed or os.environ.get("GITHUB_ACTIONS") == "true" else ()
     prefix = plan.project.relative_to(plan.root)
-    paths = [(prefix / p).as_posix() for p in outcome.changed_files]
+    paths = _changed_here(plan, outcome)
     contract_file = (prefix / CONTEXER_DIR / CONTRACTS_DIR / f"{contract.id}.json").as_posix()
     note = "The repository's git hooks changed during the run, so they were not run for this commit or this push. " if hooks_changed else ""
     ignored = _ignored(plan.root, paths)
@@ -493,7 +497,7 @@ def hand_off(
             f"Not committed: {_listed(withheld)} (left out because {'its name says it holds' if one else 'their names say they hold'} secrets; if "
             f"{'it belongs' if one else 'they belong'} in the repository, commit {'it' if one else 'them'} yourself). "
         )
-    note += _withheld_note([_in_project(p, prefix) for p in private])
+    note += _withheld_note([_in_project(p, prefix) for p in private], [_in_project(link, prefix) for link in plan.links])
     ci_files = runs_in_ci([(path, mode == _DELETED) for mode, path in now_staged], _reader(plan.root, base=plan.start))
     note += _ci_note(ci_files)
     behind = _left_behind(plan, staged or "", [path for mode, path in now_staged if mode != _DELETED])
@@ -589,8 +593,8 @@ def hand_off(
             f"a commit on the branch holds {_listed([_in_project(p, prefix) for p in secret])}, and "
             f"{'its name says it holds' if one else 'their names say they hold'} secrets. The coding agent committed {'it' if one else 'them'} itself."
         ) if secret else (
-            f"git ignored {_listed([f'{_in_project(p, prefix)} (in commit {own.holding.get(p, commit)[:8]})' for p in kept_back])} when the run began. "
-            "Nothing left this computer."
+            f"git ignored {_listed([f'{_in_project(p, prefix)} (in commit {own.holding.get(p, commit)[:8]})' for p in kept_back])} when the run began"
+            f"{', or the run made a link to where it is' if plan.links else ''}. Nothing left this computer."
         )  # fmt: skip
         return Handoff(
             branch, commit, False, None, False, True,
@@ -757,21 +761,39 @@ def _unstage(root: Path, paths: Sequence[str], commit: str = "HEAD", index: Path
         _raw_or_fail(root, "update-index", "-z", "--index-info", data=back, index=index)
 
 
+def _changed_here(plan: HandoffPlan, outcome: RunOutcome) -> list[str]:
+    """The files the run changed, from the root, without those that a link it made hides (``HandoffPlan.links``, noted here).
+
+    `git add` of `src/a.ts` would take the file of that name in the folder that `src` leads to now.
+    """
+    prefix = plan.project.relative_to(plan.root)
+    plan.links = [f"{(prefix / path).as_posix()}/" for path in outcome.outside_changes if is_junction(plan.project / path)]
+    paths = [(prefix / path).as_posix() for path in outcome.changed_files]
+    hidden = among(plan.links, paths)
+    here = [path for path in paths if path not in hidden]
+    if paths and not here:
+        raise HandoffError(f"every file the run changed is behind {_listed(plan.links)}, a link to another folder that it made, so there is nothing to commit")
+    return here
+
+
 def _ignored_before(plan: HandoffPlan, entries: Iterable[tuple[str, str]]) -> list[str]:
-    """The files among ``entries``, (new mode, path), that git ignored before any agent ran (``HandoffPlan.ignored``).
+    """The files among ``entries``, (new mode, path), that git ignored before any agent ran (``HandoffPlan.ignored``), or that are
+    behind a link the run made.
 
     Never one that the commit the run started from has: git goes on with a file it has, whatever a rule says.
     """
-    found = among(plan.ignored, sorted({path for mode, path in entries if mode != _DELETED}))
+    paths = sorted({path for mode, path in entries if mode != _DELETED})
+    behind, found = among(plan.links, paths), among([*plan.ignored, *plan.links], paths)
     had = _git_raw(plan.root, "ls-tree", "-r", "--name-only", "-z", plan.start) if found else None
     known = set(had.stdout.decode("utf-8", errors="replace").split("\0")) if had is not None and had.returncode == 0 else set()
-    return [path for path in found if path not in known]
+    return [path for path in found if path in behind or path not in known]
 
 
-def _withheld_note(paths: Sequence[str]) -> str:
+def _withheld_note(paths: Sequence[str], links: Sequence[str] = ()) -> str:
     """The sentence for the hand-over's note. Empty when nothing was held back."""
     it, belongs = ("it", "it belongs") if len(paths) == 1 else ("them", "they belong")
-    return f"Not committed: {_listed(paths)} (git ignored {it} when the run began; if {belongs} in the repository, commit {it} yourself). " if paths else ""
+    why = f"git ignored {it} when the run began" + (f", or {_listed(links)} is a link to another folder that the run made" if links else "")
+    return f"Not committed: {_listed(paths)} ({why}; if {belongs} in the repository, commit {it} yourself). " if paths else ""
 
 
 _WITHHELD = "the run would have published files that git ignored when it began. "
@@ -853,7 +875,7 @@ def make_patch(plan: HandoffPlan, outcome: RunOutcome, contract: Contract) -> by
         return None
     _unchanged_or_fail(plan, outcome, contract)
     prefix = plan.project.relative_to(plan.root)
-    paths = [(prefix / p).as_posix() for p in outcome.changed_files]
+    paths = _changed_here(plan, outcome)
     ignored = _ignored(plan.root, paths)
     paths = [p for p in paths if p not in ignored and not is_secret_file(p)]
     if not paths:  # the repository ignores everything the run changed

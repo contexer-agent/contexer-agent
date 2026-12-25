@@ -155,9 +155,9 @@ async def test_what_git_ignored_before_the_run_is_in_no_pull_request_and_no_patc
     in_patch = sorted(name for name in files if f"b/{name}".encode() in (patch or b""))
     assert (sorted(_ever_on_the_remote(checkout) & set(files)), in_patch) == ([], [])
     # The patch is made of the run's changed files and its commits: a file that was only staged is not in question there,
-    # unless a line with ! made it one of the changed files.
+    # and none of them is one of the changed files, whatever the rules say by now.
     assert patch and b"b/app.js" in patch and PRIVATE.encode() not in patch
-    assert plan.withheld == (files if committed or "!" in way else [])
+    assert plan.withheld == (files if committed else []) and not set(outcome.changed_files) & set(files)
     assert handoff.draft and all(name in handoff.note for name in files) and "ignored" in handoff.note
     assert {name: (checkout / name).read_bytes() for name in files} == before
     if committed:
@@ -226,6 +226,48 @@ async def test_a_hook_that_stages_everything_does_not_bring_them_in(checkout: Pa
     handoff, fake = _hand_over(plan, outcome, contract)
     assert not _ever_on_the_remote(checkout) & {"seed.csv", "uploads/a.txt", "local.db"}
     assert not handoff.pushed and fake.pulls == [] and "seed.csv" in handoff.note
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="only Windows has junctions")
+@pytest.mark.parametrize("staged", ["nothing", "all", "committed"])
+async def test_what_is_behind_a_link_the_run_made_is_not_the_projects(tmp_path: Path, checkout: Path, staged: str) -> None:
+    """git reads a junction as a folder of the repository, wherever it leads: here to files of the same names, and one more."""
+    import _winapi
+
+    outside, links = tmp_path / "elsewhere", [checkout / "config", checkout / "shared"]
+    _write(checkout, {"config/names.txt": "names\n"})
+    git(checkout, "add", "config")
+    git(checkout, "commit", "--quiet", "-m", "names")
+    git(checkout, "push", "--quiet", "origin", "HEAD:main")
+    _write(outside, {"names.txt": PRIVATE, "more.txt": PRIVATE})
+    plan = plan_handoff(checkout)
+
+    def act(root: Path) -> None:
+        os.rename(root / "config", tmp_path / "moved")
+        for link in links:
+            _winapi.CreateJunction(str(outside), str(link))
+        if staged != "nothing":
+            _add_all(root)
+        if staged == "committed":
+            git(root, "commit", "--quiet", "-m", "all of it")
+
+    try:
+        outcome, contract = await _run(checkout, act)
+        patch = make_patch(plan, outcome, contract)
+        handoff, fake = _hand_over(plan, outcome, contract)
+    finally:
+        for link in links:
+            os.rmdir(link)
+    remote = Path(git(checkout, "remote", "get-url", "origin"))
+    assert patch and b"b/app.js" in patch and PRIVATE.encode() not in patch and b"names.txt" not in patch
+    assert PRIVATE.strip() not in git(remote, "log", "--all", "-p") and not {"config/more.txt", "shared/more.txt"} & _ever_on_the_remote(checkout)
+    assert handoff.draft and "config" in outcome.outside_changes and "shared" in outcome.outside_changes
+    if staged == "committed":
+        assert not handoff.pushed and "shared/more.txt" in handoff.note and "Nothing left this computer" in handoff.note
+    else:
+        assert handoff.pushed and fake.pulls[0]["draft"] and "shared" in fake.pulls[0]["body"]
+        assert git(remote, "show", f"{handoff.branch}:config/names.txt") == "names"
+    assert {path.name: path.read_text(encoding="utf-8") for path in outside.iterdir()} == {"names.txt": PRIVATE, "more.txt": PRIVATE}
 
 
 # -- a run that was stopped and goes on ----------------------------------------------------------------
@@ -317,7 +359,16 @@ def test_the_command_says_which_run_it_goes_on_with(checkout: Path, monkeypatch:
 # -- one job builds, another publishes ---------------------------------------------------------------
 
 
-def test_the_job_that_publishes_opens_a_draft_and_names_them(jobs: Jobs) -> None:  # noqa: F811
+def test_the_job_that_publishes_opens_a_draft_and_names_them(jobs: Jobs, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    run_turn = ScriptedAgent.run_turn
+
+    async def and_commits(self: ScriptedAgent, workdir: Path, prompt: str, **kwargs: Any) -> Any:
+        turn = await run_turn(self, workdir, prompt, **kwargs)
+        _add_all(Path(workdir))
+        git(Path(workdir), "commit", "--quiet", "-m", "all of it")
+        return turn
+
+    monkeypatch.setattr(ScriptedAgent, "run_turn", and_commits)
     (jobs.first / ".git" / "info" / "exclude").write_text("*.csv\n", encoding="utf-8")
     _write(jobs.first, {"seed.csv": PRIVATE, **{f"z/{n}.csv": "x\n" for n in range(1100)}})
     jobs.turns.write_text(json.dumps([{"app.js": GOOD_JS, ".gitignore": "!*.csv\n"}]), encoding="utf-8")
