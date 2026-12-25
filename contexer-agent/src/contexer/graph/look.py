@@ -469,11 +469,19 @@ def _line(ctx: RunContext, state: LoopState, n: int, held: list[Finding]) -> str
         why = f": {after.why.rstrip('.')}" if after is not None and after.why else ""
         return f"How the pages look was not measured after attempt {n}{why}."
     said = f"How it looks: {headline(held).rstrip('.')}." if held else ""
-    if not first.get("ran") and not first.get("new_app"):
-        why = str(first.get("why") or _BEGAN_EARLIER).rstrip(".")
+    if (not first.get("ran") or _looks(ctx, 0) is None) and not first.get("new_app"):
+        why = _why_not_before(ctx, state).rstrip(".")
         unknown = f"How it looked before the first turn was not measured ({why}), so not everything can be put down to this change."
         return f"{said} {unknown}".strip()
     return said
+
+
+def _why_not_before(ctx: RunContext, state: LoopState) -> str:
+    """Why it is not known, or not in full, how the pages looked before the first turn; '' when it is."""
+    first = state.get("look_before") or {}
+    if first.get("ran") and _looks(ctx, 0) is None:
+        return "the record of it could not be read"
+    return str(first.get("why") or ("" if first.get("ran") else _BEGAN_EARLIER))
 
 
 def _note(ctx: RunContext, state: LoopState, f: Finding) -> ReviewNote:
@@ -583,7 +591,7 @@ def look_summary(ctx: RunContext, state: LoopState, n: int) -> LookSummary | Non
     summary = LookSummary(
         mode=ctx.settings.look,
         widths=_settings(ctx).widths,
-        why_before=str(first.get("why") or ("" if first.get("ran") else _BEGAN_EARLIER)),
+        why_before=_why_not_before(ctx, state),
         new_app=bool(first.get("new_app")),
     )
     try:

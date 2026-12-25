@@ -385,6 +385,31 @@ async def test_a_correction_that_breaks_a_check_does_not_lose_the_attempt_that_p
     assert run.state["best"] == 1 and run.state["current"] == passed
 
 
+# -- what is said when the record is gone ---------------------------------------------------------------------
+
+
+def test_a_look_before_that_cannot_be_read_is_not_taken_for_nothing_new(tmp_path: Path) -> None:
+    (tmp_path / "baseline").mkdir()
+    (tmp_path / "baseline" / "look.json").write_text('{"looks": [', encoding="utf-8")
+    said: list[str] = []
+    ctx: Any = SimpleNamespace(
+        settings=RunSettings(look="report"),
+        config=lambda: None,
+        contract=None,
+        run=SimpleNamespace(path=tmp_path),
+        looks={1: Looks(looks=[Look(path="/", after="goal/new", pages=FACTS)])},
+        look_findings={},
+        shadow=SimpleNamespace(diff=lambda *_args, **_kwargs: ""),
+        secrets=list,
+        event=lambda _kind, message: said.append(message),
+    )
+    state: Any = {"n": 1, "look_before": {"ran": True, "why": "", "new_app": False}, "snapshots": {"0": "a", "1": "b"}}
+    summary = graph_look.look_summary(ctx, state, 1)
+    assert summary is not None and "could not be read" in summary.why_before
+    graph_look.look_notes(ctx, state)
+    assert len(said) == 1 and "could not be read" in said[0]
+
+
 # -- stopped inside the repair, and resumed -------------------------------------------------------------------
 
 
