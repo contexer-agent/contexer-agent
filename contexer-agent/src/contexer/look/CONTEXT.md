@@ -33,6 +33,7 @@ before a change. Group: Proof (`docs/decisions/0004-where-code-lives.md`).
 - New to this app is what counts. What the app had before is not reported, whatever it is. There is no score.
 - When nothing says whether a change made it, the origin is `unclear`: counted, never held against the change.
 - A page can lie: the script runs in an isolated world through CDP, not in the page's own.
+- In `facts.js` an element that may be a form goes through `plain`: `form.id` is its field of that name.
 - Text of the page (a name, an id, a class, a path, a font) is data: masked, then cut, kept in the finding's
   `path` and `elements`, never in `said` or `explain`.
 - A measure never costs a check or a run: it has a time limit, its errors end in `problem`, and the check's

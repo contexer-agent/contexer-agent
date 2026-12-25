@@ -9,6 +9,23 @@
 // `measure.py` masks it and then cuts it. What somebody typed into a field is never read.
 async (options) => {
   "use strict";
+  // A form answers `form.id` with its field of that name, in this world too. So one is read through a stand-in that has
+  // only what every form has. `childrenOf`, `up` and `topmost` give it; whatever else comes straight from the browser and
+  // may be a form goes through `plain`.
+  const standIns = new Map(), behind = new Map();
+  const plain = (it) => {
+    if (!(it instanceof HTMLFormElement)) return it;
+    if (!standIns.has(it)) {
+      const get = (_, name) => {
+        const value = Reflect.get(Object.getPrototypeOf(it), name, it);
+        return typeof value === "function" ? value.bind(it) : value;
+      };
+      standIns.set(it, new Proxy({}, { get }));
+      behind.set(standIns.get(it), it);
+    }
+    return standIns.get(it);
+  };
+  const computed = (el, which) => getComputedStyle(behind.get(el) || el, which);
   const root = document.documentElement;
   const body = document.body;
   const facts = { width: options.width, height: options.height, elements: 0, truncated: false, unknown_contrast: 0, problems: [], used: [], decor: [] };
@@ -45,12 +62,12 @@ async (options) => {
       return known.get(key);
     };
   };
-  const styleOf = memo((el) => getComputedStyle(el));
+  const styleOf = memo((el) => computed(el));
   const sides = (r) => ({ l: r.left, t: r.top, r: r.right, b: r.bottom, w: r.width, h: r.height });
   // Valid until the page is scrolled, which only the last rule does.
   const boxOf = memo((el) => sides(el.getBoundingClientRect()));
   // The parent as the page is drawn: a slotted element is in its slot, a shadow root in its host.
-  const up = (el) => el.assignedSlot || el.parentElement || (el.parentNode && el.parentNode.host) || null;
+  const up = (el) => plain(el.assignedSlot || el.parentElement || (el.parentNode && el.parentNode.host) || null);
   const within = (outer, el) => {
     for (let n = el; n; n = up(n)) if (n === outer) return true;
     return false;
@@ -190,9 +207,9 @@ async (options) => {
   };
 
   const childrenOf = (el) => {
-    if (el.shadowRoot) return [...el.shadowRoot.children];
+    if (el.shadowRoot) return [...el.shadowRoot.children].map(plain);
     const given = el.localName === "slot" ? el.assignedElements() : [];
-    return given.length ? given : [...el.children];
+    return (given.length ? given : [...el.children]).map(plain);
   };
   const textNodesOf = (el) => {
     if (el.shadowRoot || CLOSED.has(tagOf(el))) return [];
@@ -266,7 +283,7 @@ async (options) => {
       const apart = s.display.startsWith("inline") || s.display === "contents" ? "" : " ";
       words += apart;
       const given = n.localName === "slot" ? n.assignedNodes() : [];
-      for (const inside of given.length ? given : (n.shadowRoot || n).childNodes) read(inside);
+      for (const inside of given.length ? given : (n.shadowRoot || n).childNodes) read(plain(inside));
       words += apart;
     };
     read(el);
@@ -490,7 +507,7 @@ async (options) => {
   // -- clipped-text -----------------------------------------------------------------------------------------------
 
   const layersBehind = memo((el) =>
-    ["::before", "::after"].map((which) => getComputedStyle(el, which)).filter((s) => s.content !== "none" && s.content !== "normal" && s.display !== "none" && s.opacity > 0),
+    ["::before", "::after"].map((which) => computed(el, which)).filter((s) => s.content !== "none" && s.content !== "normal" && s.display !== "none" && s.opacity > 0),
   );
   // A preview that fades out is cut on purpose.
   const fades = memo((el) => {
@@ -699,7 +716,7 @@ async (options) => {
       if (!block) return false;
       let words = "";
       const read = (n) => {
-        for (const c of n.childNodes) {
+        for (const c of [...n.childNodes].map(plain)) {
           if (c.nodeType === 3) words += c.data + " ";
           else if (c.nodeType === 1 && !c.matches(CONTROL) && /^(inline|contents)$/.test(styleOf(c).display)) read(c);
         }
@@ -754,7 +771,7 @@ async (options) => {
   // The control being used is drawn in a state (its focus ring), which no page has when it opens.
   const inUse = new Set();
   {
-    let active = document.activeElement;
+    let active = plain(document.activeElement);
     while (active && active.shadowRoot && active.shadowRoot.activeElement) active = active.shadowRoot.activeElement;
     if (active && active !== body && active !== root) {
       inUse.add(active);
@@ -928,7 +945,7 @@ async (options) => {
       const words = wordsIn(el);
       if (words ? !emojiOnly(words) : !el.querySelector("svg, img, i, [class*=icon]")) return false;
       for (let n = el, i = 0; n && i < 3; n = up(n), i++) {
-        const beside = n.nextElementSibling;
+        const beside = plain(n.nextElementSibling);
         if (!beside) continue;
         const heading = beside.matches(HEADING) ? beside : beside.querySelector(HEADING);
         if (!heading || !entryOf.has(heading)) return false;
@@ -990,9 +1007,9 @@ async (options) => {
     const start = [scrollX, scrollY];
     const shifted = new Map();
     const topmost = (x, y) => {
-      let hit = document.elementFromPoint(x, y);
+      let hit = plain(document.elementFromPoint(x, y));
       while (hit && hit.shadowRoot) {
-        const inner = hit.shadowRoot.elementFromPoint(x, y);
+        const inner = plain(hit.shadowRoot.elementFromPoint(x, y));
         if (!inner || inner === hit) break;
         hit = inner;
       }

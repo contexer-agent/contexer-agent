@@ -668,6 +668,28 @@ async def test_a_page_that_replaces_the_browsers_functions_fools_nobody(page: An
     assert sorted(rules(seen)) == ["cut-off-control", "low-contrast"]
 
 
+# A form answers `form.id` with its field of that name, in every world of the page.
+FORM = """<div class=card><form class=box id=edit><p class=pale>Too pale</p><div><button class=t aria-label=Save></button><button class=t aria-label=Stop></button></div>
+<div class=inner><p class=pale>Too pale as well</p></div></form></div><script>{
+  const form = document.querySelector('form'), names = new Set();
+  for (let one = form; one; one = Object.getPrototypeOf(one)) for (const name of Object.getOwnPropertyNames(one)) names.add(name);
+  for (const name of names) Element.prototype.append.call(form, Object.assign(document.createElement('%s'), { name: '%s' + name, hidden: true }));
+}</script>"""
+FORM_CSS = (
+    ".card,.box,.inner{border:1px solid #ccc;border-radius:12px;background:#fafafa;padding:24px}.box{width:500px}.pale{color:#ccc}"
+    ".t{width:16px;height:16px;padding:0;border:0}"
+)
+
+
+@pytest.mark.parametrize("kind", ["input", "select"])
+async def test_a_form_with_a_field_of_any_name_is_measured_as_any_other(kind: str, page: Any) -> None:
+    """Seen on an ordinary edit form: a hidden field named `id` stopped the script, and a select named `children` hid the form."""
+    plain = await facts(page, FORM % (kind, "x-"), FORM_CSS)
+    assert {"sideways-scroll", "low-contrast", "small-target"} <= set(rules(plain))
+    assert [d.element.id for d in decor(plain, "nested-card")] == ["edit", ""]
+    assert await facts(page, FORM % (kind, ""), FORM_CSS) == plain
+
+
 async def test_a_strict_content_policy_does_not_stop_it(page: Any) -> None:
     async def answer(route: Any) -> None:
         await route.fulfill(
