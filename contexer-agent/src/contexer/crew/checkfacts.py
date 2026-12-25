@@ -23,8 +23,8 @@ So is a sixth (``not_told``, #350): the check names an item ``under`` a heading,
 not tell which item is meant: another heading says the same, a text stands between them, or the item is hidden. A
 page that is right can be like that, and a coding agent asked to repair it would rearrange it. An item that is nowhere
 on the page, or told by the same rules to be under other headings, is not in doubt: the app did not move it, or lost
-it, and that is repaired. The same fact is a text that should change and was not read on that page before the steps
-(#420): nobody can say that it changed, nor that it did not.
+it, and that is repaired. The same fact is a text that should change and was not read on that page before the steps,
+or was brought up by one of them and left alone by the others (#420): nobody can say that the app did what was asked.
 
 A fact is about the check as written. :func:`suspected` says when a failure the browser saw is that fact
 (the step is the one that failed, and the page did not have the item): only then does a run stop repairing
@@ -42,7 +42,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from contexer.contract.owndata import held_by_own_name
-from contexer.verification.checks import NOTHING_BEFORE, Check, CheckResult, Expectation, Locator, Step
+from contexer.verification.checks import UNTOLD, Check, CheckResult, Expectation, Locator, Step
 
 # Siblings shown for one failing check, the lines of each, and the length of a line.
 MAX_SIBLINGS = 3
@@ -291,10 +291,9 @@ def suspected(facts: Sequence[CheckFact], result: CheckResult) -> CheckFact | No
     enough whatever else failed: nothing of such a check is shown to the coding agent.
     """
     failed = [o for o in result.outcomes if not o.passed]
-    untold = next((o for o in failed if o.not_told), None)
-    not_told = f"it expects {untold.description}" if untold is not None else ""
-    if untold is not None and NOTHING_BEFORE in untold.actual:
-        return CheckFact("not_told", f"{not_told}, and {NOTHING_BEFORE}. The page may be right: let the check say what it has to show.")
+    not_told = next((f"it expects {o.description}" for o in failed if o.not_told), "")
+    if (why := result.in_doubt()) in UNTOLD:
+        return CheckFact("not_told", f"{not_told}, and {why}. The page may be right: let the check say what it has to show.")
     if result.not_told:
         not_told = "one of its steps acts in an item under a heading"
     if not_told:

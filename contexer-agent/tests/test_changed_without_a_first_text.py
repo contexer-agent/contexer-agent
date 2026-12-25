@@ -21,8 +21,9 @@ from urllib.parse import urlsplit
 import pytest
 
 from contexer.crew.checkfacts import suspected
+from contexer.verification import runner as runner_module
 from contexer.verification.checks import Check, CheckResult
-from contexer.verification.runner import CheckRunner
+from contexer.verification.runner import CheckRunner, SignInError
 
 pytestmark = pytest.mark.anyio
 
@@ -266,7 +267,7 @@ async def test_the_page_opened_again_is_compared_with_what_it_said(runner: Check
 
 
 async def test_a_text_that_differs_on_another_page_says_nothing_of_the_steps(runner: CheckRunner) -> None:
-    pages = {"index": HEAD, "dead": shop(DEAD), "works": shop(WORKS), "list": shop(DEAD), "kept": shop(STORES)}
+    pages = {"index": HEAD, "dead": shop(DEAD), "works": shop(WORKS), "list": shop(DEAD), "kept": shop(STORES), "adds": shop("draw()", drawn="")}
     pages |= {"other": HEAD + "<ul><li>Milk: on the shopping list</li></ul>", "empty": HEAD + "<button>Nothing</button>"}
     checks = {
         "dead, another text there": check(goto("dead"), TAKE, goto("other")),
@@ -277,6 +278,11 @@ async def test_a_text_that_differs_on_another_page_says_nothing_of_the_steps(run
         # The same text on both pages is as good as before: nothing changed.
         "dead, the same text there": check(goto("dead"), TAKE, goto("list")),
         "stays, the same text there": check(goto("dead"), TAKE, goto("list"), expect=text(changed=False)),
+        # It is read on the page the last step works on when it was not there before, and compared from there.
+        "dead, first seen there": check(goto("empty"), click("Nothing"), goto("dead"), TAKE),
+        "works, first seen there": check(goto("empty"), click("Nothing"), goto("works"), TAKE),
+        "added there": check(goto("empty"), click("Nothing"), goto("adds"), TAKE),
+        "works, first seen there, and then another": check(goto("empty"), click("Nothing"), goto("works"), TAKE, goto("other")),
         # Back on the page it was read on, whatever was opened in between.
         "dead, there and back": check(goto("dead"), TAKE, goto("other"), goto("dead")),
         "kept, there and back": check(goto("kept"), TAKE, goto("other"), goto("kept")),
@@ -289,30 +295,115 @@ async def test_a_text_that_differs_on_another_page_says_nothing_of_the_steps(run
         "stays, another text there": "in doubt",
         "dead, the same text there": "failed",
         "stays, the same text there": "passed",
+        "dead, first seen there": "in doubt",
+        "works, first seen there": "passed",
+        "added there": "passed",
+        "works, first seen there, and then another": "in doubt",
         "dead, there and back": "failed",
         "kept, there and back": "passed",
     }
 
 
-async def test_a_page_the_app_goes_to_itself(runner: CheckRunner) -> None:
-    """A text that was read is still compared: the app was asked and answered. One that was not there was never looked for here."""
+async def test_a_page_the_app_goes_to_is_its_answer(runner: CheckRunner) -> None:
+    """What was not there and is there now has changed, wherever the app went with it. A button that does nothing leads nowhere."""
+    search = HEAD + """<input aria-label="Search"><button onclick="CLICK">Go</button><ul></ul><script>
+const at = () => '?q=' + document.querySelector('input').value;
+const draw = () => { const q = new URLSearchParams(location.search).get('q'); document.querySelector('ul').innerHTML = q ? `<li>${q} 2 left</li>` : ''; };
+draw();
+</script>"""
+    form = HEAD + '<button onclick="CLICK">Save</button>'
+    says = "document.body.append(Object.assign(document.createElement('p'), {role: 'status', textContent: 'Saved'}))"
+    does = {
+        "search, the word in the address": (search, "history.pushState({}, '', at()); draw()", "passed"),
+        "search, a page of its own": (search, "location.search = at()", "passed"),
+        "search, dead": (search, DEAD, "failed"),
+        "search, the word is lost": (search, "history.pushState({}, '', '?q='); draw()", "failed"),
+        "save, to the list": (form, "localStorage.milk = 2; location.href = '/list'", "passed"),
+        "save, dead": (form, DEAD, "failed"),
+        "save, the row is lost": (form, "location.href = '/list'", "failed"),
+        "one page, a message at another address": (form, f"history.pushState({{}}, '', '#/done'); {says}", "passed"),
+        "one page, no message": (form, "history.pushState({}, '', '#/done')", "failed"),
+    }
+    # A text that was read before goes along to another page and is compared there.
     badge = '<b data-testid="badge">{}</b>'
-    pages = {
-        "index": HEAD,
-        "adds": HEAD + badge.format(0) + "<button onclick=\"location.href = '/cart'\">Add</button>",
-        "cart": HEAD + badge.format(1),
-        "form": HEAD + "<button onclick=\"location.href = '/list'\">Save</button>",
-        "list": shop(DEAD),
-        "view": HEAD + "<a href='#panel' onclick=\"document.body.append(Object.assign(document.createElement('i'), {id: 'new', textContent: 1}))\">Show</a>",
-    }
-    checks = {
-        "the badge goes along": check(goto("adds"), click("Add"), expect=text({"test_id": "badge"})),
-        "saved or not, the list has it": check(goto("form"), click("Save")),
-        "an anchor is no other page": check(goto("view"), click("Show", "link"), expect=text({"css": "#new"})),
-    }
+    pages = {"index": HEAD, "list": HEAD + "<ul></ul><script>if (localStorage.milk) document.querySelector('ul').innerHTML = '<li>Milk 2 left</li>';</script>"}
+    pages |= {"adds": HEAD + badge.format(0) + "<button onclick=\"location.href = '/cart'\">Add</button>", "cart": HEAD + badge.format(1)}
+    checks = {"the badge goes along": check(goto("adds"), click("Add"), expect=text({"test_id": "badge"}))}
+    for n, (name, (page, clicked, _)) in enumerate(does.items()):
+        pages[f"p{n}"] = page.replace("CLICK", clicked)
+        steps = [{"action": "fill", "target": {"label": "Search"}, "value": "Milk"}, click("Go")] if page is search else [click("Save")]
+        checks[name] = check(goto(f"p{n}"), *steps, expect=text({"role": "status"}) if name.startswith("one page") else text())
+    checks["save, to the list, and what it says"] = check(goto("p4"), click("Save"), expect=text(contains="2 left"))
     assert await verdicts(runner, pages, checks) == {
-        "the badge goes along": "passed", "saved or not, the list has it": "in doubt", "an anchor is no other page": "passed",
+        "the badge goes along": "passed", **{name: ends for name, (_, _, ends) in does.items()}, "save, to the list, and what it says": "passed",
     }  # fmt: skip
+
+
+async def test_a_sign_in_that_leads_to_what_was_not_there(runner: CheckRunner, monkeypatch: pytest.MonkeyPatch) -> None:
+    pages = {"login": HEAD + "<button onclick=\"location.href = '/home'\">Sign in</button>", "stays": HEAD + "<button>Sign in</button>", "home": HEAD + "<p id=user>Ann</p>"}
+    flow = check(click("Sign in"), expect=text({"css": "#user"}))
+    with served(pages) as url:
+        await runner.sign_in(url, "/login", flow)
+        monkeypatch.setattr(runner_module, "SIGN_IN_EXPECT_SECONDS", 1.0)
+        with pytest.raises(SignInError):
+            await runner.sign_in(url, "/stays", flow)
+
+
+# -- what a step before the last one brings up ----------------------------------------------------------
+
+OPEN = click("Open")
+
+
+async def test_what_an_earlier_step_brought_up_is_compared_with_what_it_said_then(runner: CheckRunner) -> None:
+    """A tab that is opened, and then a button that does nothing: the text differs from before the steps, and not by the button.
+
+    "Add, then close the drawer" looks the same to code, and is right. So the same text is a person's to judge, both ways.
+    """
+    opens = "<button onclick=\"draw()\">Open</button><button onclick=\"document.querySelector('li')?.remove()\">Clear</button>"
+    pages = {"index": HEAD, "dead": shop(DEAD, drawn="", more=opens), "works": shop(WORKS, drawn="", more=opens)}
+    pages |= {f"to-{page}": HEAD + f"<a href='/{page}-list'>Stock</a>" for page in ("dead", "works")}
+    pages |= {"dead-list": shop(DEAD), "works-list": shop(WORKS)}
+    pages["drawer"] = shop("draw()", drawn="", more='<button onclick="this.remove()">Close</button>')
+    link = click("Stock", "link")
+    steps = {
+        "tab, dead": ([goto("dead"), OPEN, TAKE], "in doubt", "in doubt"),
+        "tab, works": ([goto("works"), OPEN, TAKE], "passed", "failed"),
+        "tab, works, and a dead one": ([goto("works"), OPEN, TAKE, OPEN], "passed", "failed"),
+        "link, dead": ([goto("to-dead"), link, TAKE], "in doubt", "in doubt"),
+        "link, works": ([goto("to-works"), link, TAKE], "passed", "failed"),
+        "add, then close": ([goto("drawer"), TAKE, click("Close")], "in doubt", "in doubt"),
+        # Not there, there, not there: as before the steps.
+        "tab, and gone again": ([goto("dead"), OPEN, click("Clear")], "failed", "failed"),
+        "never there": ([goto("dead"), TAKE, TAKE], "failed", "failed"),
+    }
+    checks = {f"{name}: {how}": check(*does, expect=text(changed=how == "changes")) for name, (does, *_) in steps.items() for how in ("changes", "stays")}
+    seen = await results(runner, pages, checks)
+    assert {name: ended(result) for name, result in seen.items()} == {
+        f"{name}: {how}": ends for name, (_, *both) in steps.items() for how, ends in zip(("changes", "stays"), both, strict=True)
+    }  # fmt: skip
+    doubted = seen["tab, dead: changes"]
+    fact = suspected([], doubted)
+    assert fact is not None and fact.kind == "not_told"
+    for said in (doubted.outcomes[0].actual, fact.line, doubted.in_doubt()):
+        assert "an earlier step brought it up" in said and "nothing to compare" not in said and "heading" not in said
+
+
+@pytest.mark.parametrize("where", ["behind a link", "together with the button"])
+async def test_what_is_still_on_its_way_before_the_last_step(runner: CheckRunner, monkeypatch: pytest.MonkeyPatch, where: str) -> None:
+    """The list has to be fetched. It is looked for once its page is quiet, and once what the step acts on is there."""
+    read = CheckRunner._read_or_none
+
+    async def look(self: CheckRunner, page: Any, *args: Any) -> str | None:
+        text = await read(self, page, *args)
+        self.first_text_timeout = 30.0  # what is not there at first is waited for 1 s, and what is on its way has plenty of time
+        return text
+
+    monkeypatch.setattr(CheckRunner, "_read_or_none", look)
+    whole = "const all = document.body.innerHTML; const show = () => { document.body.innerHTML = all; draw(); }; document.body.innerHTML = '<button>Open</button>';"
+    whole += "document.querySelector('button').onclick = () => fetch('/held').then(show);"
+    pages = {"index": HEAD + "<a href='/stock'>Stock</a>", "stock": shop(DEAD, drawn=LATE), "tab": shop(DEAD, drawn=whole)}
+    steps = [click("Stock", "link"), TAKE] if where == "behind a link" else [goto("tab"), OPEN, TAKE]
+    assert await verdicts(runner, pages, {"dead": check(*steps)}) == {"dead": "in doubt"}
 
 
 # -- what is said, and what else the expectation asks ---------------------------------------------------

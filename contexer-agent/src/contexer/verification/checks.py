@@ -873,8 +873,10 @@ def _and(names: list[str]) -> str:
 _MAX_OTHER_CHARS = 240
 
 
-# How the evidence of a `changed` ends that has no first text to go by (runner.py: _compare, #420).
+# How the evidence of a `changed` ends that nobody can judge by its first text (runner.py: _compare, #420).
 NOTHING_BEFORE = "nothing to compare with was read on this page before the steps"
+SAME_SINCE = "an earlier step brought it up, and the steps after that changed nothing in it"
+UNTOLD = (NOTHING_BEFORE, SAME_SINCE)
 
 
 class ExpectationOutcome(BaseModel):
@@ -890,8 +892,8 @@ class ExpectationOutcome(BaseModel):
     # may be about another one, which is gone (runner.py: _held_before, #346). Such a check is doubted (crew/checkfacts.py).
     held_before: bool = False
     # A failed one only: its item is named ``under`` a heading the page has, and the page does not tell which item that
-    # is (runner.py: _not_told, #350), or it says "changes" and ``actual`` ends with ``NOTHING_BEFORE``. Such a check is
-    # doubted too: the page may be right.
+    # is (runner.py: _not_told, #350), or ``actual`` ends with one of ``UNTOLD``. Such a check is doubted
+    # too: the page may be right.
     not_told: bool = False
 
 
@@ -1058,11 +1060,9 @@ class CheckResult(BaseModel):
         No coding turn is spent on such a failure (``crew/checkfacts.py: suspected``). The text holds nothing of the page.
         """
         failed = [o for o in self.outcomes if not o.passed]
-        untold = next((o for o in failed if o.not_told), None)
-        if untold is not None and NOTHING_BEFORE in untold.actual:
-            return NOTHING_BEFORE
-        if self.not_told or untold is not None:
-            return "the page does not tell which item the check means"
+        doubted = next((o.actual for o in failed if o.not_told), None)
+        if self.not_told or doubted is not None:
+            return next((why for why in UNTOLD if (doubted or "").endswith(why)), "the page does not tell which item the check means")
         if failed and not self.failed_step and all(o.held_before for o in failed):
             return "what still holds a name it expects to be gone was there before its steps"
         return ""

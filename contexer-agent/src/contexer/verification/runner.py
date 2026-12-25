@@ -36,8 +36,10 @@ from contexer.verification.checks import (
     RATE_LIMIT_WAIT,
     RATE_LIMIT_WAIT_LIMIT,
     RESPONSE_KINDS,
+    SAME_SINCE,
     TEST_SECRET_PREFIX,
     UNANSWERED_DIALOG,
+    UNTOLD,
     Check,
     CheckResult,
     Expectation,
@@ -1085,8 +1087,8 @@ class CheckRunner:
                     self.cold = False  # nothing waits for a page after the step any more, so the step does
                 elif under_way is not None and step.target is not None:
                     await _first_page(page, step.target, left, under_way)
-                if n >= first_at and not firsts:
-                    firsts = await self._first_texts(page, check, step.target, asked_for)
+                if n in acting or n == first_at:
+                    await self._first_texts(page, check, step.target, asked_for, firsts)
                 try:
                     await self._perform(page, step, url)
                     opened, acted = (step.value or "", False) if step.action == "goto" else (opened, True)
@@ -1132,7 +1134,8 @@ class CheckRunner:
                         return finish(False, failed_step=late), page
 
             got_to = len(check.steps) + 1
-            firsts = firsts or await self._first_texts(page, check, None, asked_for)
+            if not firsts:
+                await self._first_texts(page, check, None, asked_for, firsts)
             await page.wait_for_timeout(self.settle_ms)
             if armed:
                 # The check said a dialog would open and none did: the app never asked.
@@ -1410,7 +1413,7 @@ class CheckRunner:
                     actual = f"{actual.partition(':')[0]}: {held}"
                 scoped = exp.target.model_copy(update={"within": exp.within}) if exp.target is not None and exp.within is not None else exp.target
                 compares = exp.changed is not None and before.text is None
-                not_told = not passed and (actual.endswith(NOTHING_BEFORE) or (scoped is not None and await _not_told(page, scoped, compares=compares)))
+                not_told = not passed and (actual.endswith(UNTOLD) or (scoped is not None and await _not_told(page, scoped, compares=compares)))
                 return ExpectationOutcome(
                     description=exp.describe(), passed=passed, actual=actual, by_own_name=by_name, held_before=bool(held), not_told=not_told
                 )
@@ -1492,40 +1495,38 @@ class CheckRunner:
             )
         raise ValueError(f"'{exp.kind}' has no readable value")
 
-    async def _first_texts(self, page: Page, check: Check, target: Locator | None, asked_for: Callable[[], str]) -> dict[int, _First]:
-        """What each expectation with ``changed`` says before the steps, on the page they begin on (#420).
+    async def _first_texts(self, page: Page, check: Check, target: Locator | None, asked_for: Callable[[], str], firsts: dict[int, _First]) -> None:
+        """Add to ``firsts`` what each expectation with ``changed`` says before a step that acts on ``target`` (#420).
 
         Read as soon as the first page had loaded it was nothing, or the "0" of an app that still fetched its data, and
-        every text differs from that: `changed` held for a button that did nothing. ``target`` is what the first step
-        acts on, and ``asked_for`` the address of the page the check opened last.
+        every text differs from that: `changed` held for a button that did nothing. What is not there before the first
+        such step gets one look before each later one, for an earlier step may bring it up and the last do nothing to it.
+        ``asked_for`` is the address of the page the check opened last.
         """
         compared = [(i, exp) for i, exp in enumerate(check.expect) if exp.changed is not None and exp.kind in _COMPARATOR_KINDS]
-        if not compared:
-            return {}
-        ends = time.monotonic() + self.first_text_timeout
+        if not (wanted := [(i, exp) for i, exp in compared if firsts.get(i, _First()).text is None]):
+            return
+        late, ends = bool(firsts), time.monotonic() + self.first_text_timeout
         await _quiet(page, self.first_text_timeout)
-        read: dict[int, tuple[str | None, bool]] = {}
-        for i, exp in compared:
+        here = [asked_for().rstrip("/"), page.url.rstrip("/")]
+
+        def opened_another() -> bool:  # by a `goto`, which is the check's doing: a page the app goes to is its answer
+            return asked_for().rstrip("/") not in here
+
+        for i, exp in wanted:
+            until = 0.0 if late else ends
             try:
-                text, drawn = await self._read_or_none(page, exp, ends), True
+                text, drawn = await self._read_or_none(page, exp, until), True
                 if text is None and target is not None:
-                    # A page without what the first step acts on is not drawn yet: that this is not there either says
+                    # A page without what the step acts on is not drawn yet: that this is not there either says
                     # nothing. What is drawn together with that is there at a second look.
-                    drawn = await (await _found(page, target)).count() > 0
-                    text = await self._read_or_none(page, exp, ends)
+                    while not (drawn := await (await _found(page, target)).count() > 0) and time.monotonic() < ends:
+                        await asyncio.sleep(0.05)
+                    text = await self._read_or_none(page, exp, until)
             except Exception as exc:  # noqa: BLE001 - it was there and could not be read: that is not "it was not there"
                 logger.debug("Nothing read before the steps for %s: %s", exp.describe(), _short(exc))
                 text, drawn = None, False
-            read[i] = text, drawn or text is not None
-        asked, at = _page_of(asked_for()), _page_of(page.url)
-
-        def moved() -> bool:  # what was not there was never looked for here
-            return _page_of(page.url) != at
-
-        def opened_another() -> bool:  # by a `goto`, which is the check's doing: a page a click leads to is the app's answer
-            return moved() and _page_of(asked_for()) != asked
-
-        return {i: _First(text, (moved if text is None else opened_another) if known else lambda: True) for i, (text, known) in read.items()}
+            firsts[i] = _First(text, opened_another if drawn or text is not None else lambda: True, late)
 
     async def _read_or_none(self, page: Page, exp: Expectation, ends: float | None = None) -> str | None:
         """What ``exp`` reads now, looked up as ``_probe`` does; None when it is not there until ``ends``. Raises why it cannot be told."""
@@ -1748,24 +1749,25 @@ class _First:
     text: str | None = None
     # Whether that says nothing of the page that is open now.
     untold: Callable[[], bool] = lambda: False
+    # It was not there before the first step, and this is what it said, or that it was still not there, before a later one.
+    late: bool = False
 
 
 def _compare(exp: Expectation, value: str | None, before: _First) -> tuple[bool, str]:
-    """Whether ``exp`` holds for ``value``, and what to add when only the first text is missing to tell: the check is in doubt then.
+    """Whether ``exp`` holds for ``value``, and why nobody can tell when only the first text is missing for that: the check is in doubt then.
 
-    The same text on two pages is as good as on one. When the rest of the expectation does not hold, the app is wrong
-    whatever it said before.
+    The same text on two pages is as good as on one, but not when it came up between the steps: "Add, then close" is
+    right, "open the tab, then a dead button" is not, and they look the same. When the rest of the expectation does not
+    hold, the app is wrong whatever it said before.
     """
-    if exp.changed is None or value == before.text or not before.untold():
+    if exp.changed is None or (value is None and before.late):
+        return exp.compare(value), ""  # gone again is as before the steps
+    same = value == before.text
+    why = SAME_SINCE if same and before.late else NOTHING_BEFORE if not same and before.untold() else ""
+    if not why:
         return exp.compare(value, before.text), ""
     rest = exp.compare(None, before.text) if value is None else exp.model_copy(update={"changed": None}).compare(value)
-    return False, f": {NOTHING_BEFORE}" if rest else ""
-
-
-def _page_of(address: str) -> str:
-    """The page an address opens. An anchor is a place on it, and what begins with a slash a page of its own ("#/stock")."""
-    page, _, place = address.partition("#")
-    return address if place.startswith(("/", "!")) else page.rstrip("/")
+    return False, f": {why}" if rest else ""
 
 
 async def _quiet(page: Page, seconds: float) -> None:
