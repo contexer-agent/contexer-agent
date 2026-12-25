@@ -173,7 +173,13 @@ _SPIN = "<div role=progressbar style='width:9px;height:9px'></div>"
         ("<h1>Orders</h1>" + "<p>Order 4711, sent on Monday</p>" * 20 + "<p>Loading...</p>", "part"),
         ("<div id=root></div>", "part"),
         ("<main><div style='width:300px;height:20px;background:#ddd'></div></main>", "part"),
+        # A word that ends so and three dots are a guess too, when there is something to press.
+        ("<h1>Report</h1><p>Drafting a summary...</p><button>Stop</button>", "part"),
         # Finished pages.
+        ("<h1>Notes</h1><p>Nothing here yet...</p><button>Add</button>", ""),
+        ("<h1>Orders</h1><p>Pending approval...</p><button>Remind</button>", ""),
+        ("<h1>Chat</h1><p>Waiting for the first message...</p>", ""),
+        ("<h1>Reports</h1><p>Coming soon...</p>", ""),
         ("<h1>Loans</h1><p>Car loan</p><button>New loan\u2026</button>", ""),
         ("<h1>Notes</h1><p>Buy milk and\u2026</p>", ""),
         ("<h1>Loading dock 4</h1><p>2 trucks</p>", ""),
@@ -215,6 +221,16 @@ async def test_a_page_that_loads_for_ever_is_read_when_the_time_is_up(app: str, 
     started = time.monotonic()
     seen = await PlaywrightObserver().observe(app + path, screenshot=False, patient=True)
     assert seen.success and seen.loading is loading and time.monotonic() - started < 15
+
+
+@pytest.mark.anyio
+async def test_a_page_that_opened_late_is_still_looked_at(app: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A dev server on a busy computer may take longer to open a page than a draft waits for it to load."""
+    monkeypatch.setattr(playwright_module, "DRAFT_LIMIT", 0.0)
+    monkeypatch.setattr(playwright_module, "_SHOWN_LIMIT", 2.0)
+    seen = await PlaywrightObserver().observe(app + "/for-ever", screenshot=False, patient=True)
+    assert seen.success and seen.loading
+    assert not (await PlaywrightObserver().observe(app + "/one-part", screenshot=False, patient=True)).loading
 
 
 @pytest.mark.anyio

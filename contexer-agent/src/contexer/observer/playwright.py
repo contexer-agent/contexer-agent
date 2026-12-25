@@ -172,9 +172,12 @@ _LOADING_JS = r"""() => new Promise((answer) => {
   const AROUND = 'nav, header, aside, footer, [role=navigation], [role=banner], [role=search], [role=contentinfo], [role=complementary]';
   const CONTROL = 'button, a, input:not([type=hidden]), select, textarea, [role=button], [role=link], [role=textbox]';
   const clean = (text) => (text || '').replace(/\s+/g, ' ').trim();
-  const saysLoading = (text) => text.length <= 60 && !/^\w+ more\b/i.test(text) && (
-    /^(loading|fetching|please wait|one moment|just a moment)\s*(\.{3}|\u2026)?$/i.test(text) || /^(loading|fetching) (your|the|data|page|app|content)\b/i.test(text)
-    || /^(\p{L}+ing\b.*|please wait.*|\p{L}+) ?(\.{3}|\u2026)$/iu.test(text));
+  const isShort = (text) => text.length <= 60 && !/^\w+ more\b/i.test(text);
+  const saysLoading = (text) => isShort(text) && (/^(loading|fetching|please wait|one moment|just a moment)\s*(\.{3}|\u2026)?$/i.test(text)
+    || /^(loading|fetching) (your|the|data|page|app|content)\b/i.test(text) || /^please wait.*(\.{3}|\u2026)$/i.test(text));
+  // "Analyzing your data...", "Cargando...". Not "Nothing here yet...", "Pending...", "Coming soon...".
+  const endsInDots = (text) => isShort(text) && /^(\p{L}+ing\b.*|\p{L}+) ?(\.{3}|\u2026)$/iu.test(text)
+    && !/^((no|any|some|every)thing|pending|coming|upcoming|missing|existing|waiting for)\b/i.test(text);
   const maySayLoading = (text) => text.length <= 60 && /^\p{L}+ing (your|the|our)\b/iu.test(text);
   const look = () => {
     if (!document.body) return answer('part');
@@ -193,6 +196,7 @@ _LOADING_JS = r"""() => new Promise((answer) => {
     const busy = Array.from(document.querySelectorAll('[aria-busy=true], [role=progressbar]:not([aria-valuenow]), progress:not([value])')).filter(isPage);
     const has = (selector) => Array.from(document.querySelectorAll(selector)).some(isPage);
     if (said.some(saysLoading)) return answer(all <= 200 && !has('input:not([type=hidden]), select, textarea') ? 'screen' : 'part');
+    if (said.some(endsInDots)) return answer(all <= 200 && !has(CONTROL) ? 'screen' : 'part');
     if (busy.length) return answer(texts.every((el) => busy.some((one) => one.contains(el))) && !has(CONTROL) ? 'screen' : 'part');
     if (!texts.length && !has(`${CONTROL}, img, canvas, video, iframe`)) return answer('part');
     answer(all <= 100 && said.some(maySayLoading) && !has(CONTROL) ? 'part' : '');
@@ -279,12 +283,12 @@ async def settled(page: Page, answers: Answers | None, deadline: float) -> bool:
         pass
     shown_until = time.monotonic() + _SHOWN_LIMIT
     quiet, loads = 0, ""
-    while answers is not None and time.monotonic() < deadline:
+    while answers is not None:
         asks = await answers.awaited(shown_until)
         loads = await _loading(page)  # also while it asks: a request that never ends does not make a page of a loading screen
         waits = asks or loads == "screen" or (loads == "part" and time.monotonic() < shown_until)
         quiet = 0 if waits else quiet + 1
-        if quiet == _QUIET_LOOKS:
+        if quiet == _QUIET_LOOKS or time.monotonic() >= deadline:
             break
         await page.wait_for_timeout(200)
     await page.wait_for_timeout(250)  # what the last answer made the page draw
@@ -360,7 +364,8 @@ class PlaywrightObserver:
                     timeout=int(timeout * 1000),
                     wait_until="domcontentloaded",
                 )
-                is_there = await settled(page, answers, deadline)
+                # A page that was long to open has a moment to load as well.
+                is_there = await settled(page, answers, max(deadline, time.monotonic() + _SHOWN_LIMIT))
                 landed = page_address(page.url)
 
                 status_code = response.status if response else None
