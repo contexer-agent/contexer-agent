@@ -30,7 +30,7 @@ import httpx
 
 from contexer.appserver.detect import StartPlan
 from contexer.appserver.installs import being_made, has_packages, linked_to, made, unfinished
-from contexer.appserver.listener import listener_in_tree
+from contexer.appserver.listener import listener_in_tree, listens_here
 from contexer.crew.transcript import Masker
 from contexer.procutil import ProcessTree, child_env, leave_if_stopping, run_tree, spawn_tree
 
@@ -94,21 +94,42 @@ def install_error_code(lines: Iterable[str]) -> str:
     return ""
 
 
-def port_in_use(port: int) -> bool:
-    """Whether something accepts connections on ``port`` of this machine right now."""
+def _accepts(port: int, seconds: float = 0.5) -> bool | None:
+    """Whether something accepts a connection on ``port`` of this machine; ``None`` when that was not told in time."""
+    late = False
     for host in ("127.0.0.1", "::1"):
         try:
-            with socket.create_connection((host, port), timeout=0.5):
+            with socket.create_connection((host, port), timeout=seconds):
                 return True
+        except TimeoutError:
+            late = True
         except OSError:
             continue
-    return False
+    return None if late else False
+
+
+def port_in_use(port: int) -> bool:
+    """Whether something accepts connections on ``port`` of this machine right now."""
+    return _accepts(port) is True
+
+
+def port_taken(port: int) -> bool:
+    """Whether a program has ``port``, also one too busy to answer: that is no sign that it was stopped (#432).
+
+    A free port is refused at once, but on Windows only after two seconds. So when no answer came in time the system is
+    asked who listens there. Where it cannot say (macOS), a port that stays silent for longer has somebody too.
+    """
+    accepts = _accepts(port)
+    if accepts is None:
+        listens = listens_here(port)
+        return listens if listens is not None else _accepts(port, 3.0) is not False
+    return accepts
 
 
 def still_held(port: int, while_waiting: Callable[[], None] = leave_if_stopping) -> bool:
     """Whether something answers on ``port`` for longer than a process that was just stopped may hold it."""
     deadline = time.monotonic() + _FREED_WITHIN
-    while port_in_use(port):
+    while port_taken(port):
         while_waiting()
         if time.monotonic() > deadline:
             return True
