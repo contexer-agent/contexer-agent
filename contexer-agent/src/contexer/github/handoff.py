@@ -292,16 +292,27 @@ def _base_on_remote(plan: HandoffPlan, remote: str) -> tuple[list[str], str]:
         )
     # What this machine has and the remote does not. When the remote has moved on to commits that were never
     # fetched, the last state fetched from it is compared instead; when neither is known, nothing is said.
-    ahead = _git(plan.root, "rev-list", "--count", f"{there}..HEAD") or _git(
-        plan.root, "rev-list", "--count", f"refs/remotes/{remote}/{base}..HEAD"
-    )
+    known = there if _git(plan.root, "rev-parse", "--verify", "--quiet", f"{there}^{{commit}}") else f"refs/remotes/{remote}/{base}"
+    ahead = _git(plan.root, "rev-list", "--count", f"{known}..HEAD")
     if ahead and ahead.isdigit() and int(ahead) > 0:
-        one = int(ahead) == 1
+        one, first = int(ahead) == 1, f"`git push {remote} {base}` first keeps it to this run's work."
+        kept = _not_meant_to_go(plan, f"{known}..HEAD")
+        if kept:  # they can be the person's own, so nothing is stopped
+            it, its, holds = ("it", "its name", "says it holds") if len(kept) == 1 else ("them", "their names", "say they hold")
+            first = f"Look at {drawn(_listed(kept))} there first: git is told to ignore {it}, or {its} {holds} secrets, and any push of this branch publishes {it}."
         return [
             f"{base} has {ahead} commit{'' if one else 's'} that {remote} does not have, so the pull request will show "
-            f"{'it' if one else 'them'} beside this run's work. `git push {remote} {base}` first keeps it to this run's work."
+            f"{'it' if one else 'them'} beside this run's work. {first}"
         ], there
     return [], there
+
+
+def _not_meant_to_go(plan: HandoffPlan, commits: str) -> list[str]:
+    """The files that ``commits`` add and that git is told to ignore, or that hold secrets by their name. Named from the project."""
+    log = _git_raw(plan.root, "log", "-m", "--root", "--format=", "--name-only", "-z", "--no-renames", "--diff-filter=A", commits, "--")
+    added = sorted({*log.stdout.decode("utf-8", errors="replace").split("\0")} - {""}) if log is not None and log.returncode == 0 else []
+    ignored = {*_ignored(plan.root, added, "--no-index")}  # git has them, so without that it says of none that it is ignored
+    return [_in_project(path, plan.project.relative_to(plan.root)) for path in added if path in ignored or is_secret_file(path)]
 
 
 def _untracked(root: Path, under: str = "") -> list[str] | None:
@@ -515,7 +526,7 @@ def hand_off(
     own = _own_commits(plan.root, plan.start, commit) if commit else None
     # Path by path, as publish_patch reads a patch: the same rules for what may be pushed.
     entries, staged = (own.entries, own.diff) if own is not None else (None, None)
-    if own is not None and (own.count > 1 or head != plan.start):  # and all of it against the start, which HEAD can be behind of
+    if own is not None and own.count > 1:  # and all of it against the start
         whole = _git_raw(plan.root, "diff", *_SCANNED, plan.start, commit, "--")
         staged = f"{_scanned(whole.stdout)}\n{own.diff}" if whole is not None and whole.returncode == 0 else None
         entries = _changes(plan.root, plan.start, commit)
@@ -601,59 +612,48 @@ def hand_off(
 
     if plan.remote is None:
         return Handoff(branch, commit, False, None, False, not succeeded, note + "The repository has no remote to push to.")
+    # Every reason to keep it here is said at once: who acts on one alone would push what the others are about.
+    why: list[str] = []
     if mine and not own_work_allowed:
         # Nobody chose to publish a file that was in no commit, and a push to a public repository is not taken back.
         names, was, it = _own_work_names(mine)
-        return Handoff(
-            branch, commit, False, None, False, True,
-            note + f"Not pushed: {names} {was} in the project before the run and not in git, so the commit holds all of {it}, "
-            f"not only the lines the run changed. {put_in(mine)}The work is committed on the local branch {branch}. If all of {it} may be "
-            f"published, push the branch yourself. If not, take {it} out of the commit (`git rm --cached`, then "
-            f"`git commit --amend`) and push; before the next run, commit {it} yourself or add {it} to .gitignore.",
-        )  # fmt: skip
+        why.append(
+            f"{names} {was} in the project before the run and not in git, so the commit holds all of {it}, not only the lines the run changed. "
+            f"{put_in(mine)}Before the next run, commit {it} yourself or add {it} to .gitignore. "
+        )
     # A draft is still a push. Whatever the outcome, a change that adds a secret stays on this machine.
     if staged is None or entries is None or own is None:
-        return Handoff(
-            branch, commit, False, None, False, True,
-            note + f"Not pushed: the change could not be read back to scan it for secrets. The work is committed on the local "
-            f"branch {branch}; look it over and push it yourself.",
-        )  # fmt: skip
+        why.append("the change could not be read back to scan it for secrets. ")
     # So does a workflow or another contract: a pushed workflow runs with the repository's secrets, unread.
     if refused:
         at_fault = [_in_project(path, prefix) for mode, path in now_staged + in_history if patch_problems([(mode, path)], contract_file)]
         more = f" and {len(refused) - 3} more" if len(refused) > 3 else ""
-        return Handoff(
-            branch, commit, False, None, False, True,
-            note + f"Not pushed: {'; '.join(refused[:3])}{more}. A pushed workflow runs with the repository's secrets, "
-            f"and the contracts are what later pull requests are held to. {put_in(at_fault)}The work is committed on the local branch "
-            f"{branch}; read it, then push it yourself.",
-        )  # fmt: skip
+        why.append(
+            f"{'; '.join(refused[:3])}{more}. A pushed workflow runs with the repository's secrets, and the contracts are what later "
+            f"pull requests are held to. {put_in(at_fault)}"
+        )
     # By its path, from git's own list: the scan below reads lines, and a binary, a UTF-16 or an empty file has none.
     secret = _secret_paths(now_staged + in_history)
-    kept_back = _ignored_before(plan, in_history)
-    if secret or kept_back:
-        one = len(secret or kept_back) == 1
-        why = (
-            f"a commit on the branch holds {_listed([_in_project(p, prefix) for p in secret])}, and "
-            f"{'its name says it holds' if one else 'their names say they hold'} secrets. {put_in([_in_project(p, prefix) for p in secret]).strip()}"
-        ) if secret else (
-            f"{_why_apart(kept_back, 'it' if one else 'them', _listed([f'{_in_project(p, prefix)} (in commit {own.holding.get(p, commit)[:8]})' for p in kept_back]))}"
-            f"{', or the run made a link to where it is' if plan.links else ''}. Nothing left this computer."
-        )  # fmt: skip
-        return Handoff(
-            branch, commit, False, None, False, True,
-            note + f"Not pushed: {why} The work is on the local branch {branch}. If {'it belongs' if one else 'they belong'} in the repository, push the branch yourself. If not, take "
-            f"{'it' if one else 'them'} out of every commit that has {'it' if one else 'them'} (a later commit that deletes a file still sends it), then push.",
-        )  # fmt: skip
-    leaked = [n for n in prescan(staged) if n.category == "security" and n.severity == "high"]
+    if secret:
+        named, one = [_in_project(p, prefix) for p in secret], len(secret) == 1
+        why.append(f"a commit on the branch holds {_listed(named)}, and {'its name says it holds' if one else 'their names say they hold'} secrets. {put_in(named)}")
+    kept_back = [path for path in _ignored_before(plan, in_history) if path not in secret]
+    if kept_back:
+        named = [f"{_in_project(p, prefix)} (in commit {own.holding.get(p, commit)[:8] if own else commit[:8]})" for p in kept_back]
+        why.append(f"{_why_apart(kept_back, 'it' if len(named) == 1 else 'them', _listed(named))}{', or the run made a link to where it is' if plan.links else ''}. ")
+    leaked = [n for n in prescan(staged or "") if n.category == "security" and n.severity == "high"]
     if leaked:
         # Once each: a line that a commit of the agent's added and that is still there is found in both readings.
         places = dict.fromkeys(f"{_in_project(n.file, prefix)}:{n.line}" if n.line else _in_project(n.file, prefix) for n in leaked)
-        where = ", ".join(list(places)[:3])
+        why.append(
+            f"the change adds what looks like a secret ({_listed(list(places), 3)}); revoke it if it is real. "
+            f"{put_in(_in_project(n.file, prefix) for n in leaked)}"
+        )
+    if why:
         return Handoff(
             branch, commit, False, None, False, True,
-            note + f"Not pushed: the change adds what looks like a secret ({where}). {put_in(_in_project(n.file, prefix) for n in leaked)}The work is committed on the local "
-            f"branch {branch}. Remove the secret (and revoke it if it is real), amend the commit, then push it yourself.",
+            note + f"Not pushed: {'Also: '.join(why)}Nothing left this computer: the work is committed on the local branch {branch}. "
+            "If all of it may be published, push the branch yourself. If not:", remote_fix=_without_it(plan, branch),
         )  # fmt: skip
     if nothing_passed(outcome, contract) and not unproven_allowed:
         # Seen on a real project: --pr --yes opened a draft on a public repository for code that failed all three of its checks.
@@ -730,6 +730,17 @@ def _compare(repo: str, base: str, branch: str) -> str:
 _REMOTE_NAME = re.compile(r"[A-Za-z0-9_.-]+")
 
 
+def _without_it(plan: HandoffPlan, branch: str) -> str:
+    """How to push the branch without what a note names. A commit on top that takes it out would still send it, so all since the
+    start becomes one commit. No command holds a file's name: an agent may have chosen it."""
+    push = f"`git push -u {plan.remote} {branch}`" if _REMOTE_NAME.fullmatch(plan.remote or "") else "push the branch"
+    return (
+        f"`git reset --soft {plan.start}` makes one change of every commit since the run began (`git status` lists it). Take each file named here out of it with "
+        "`git restore --staged` and its name, or change the line and `git add` the file. Then `git commit -C ORIG_HEAD`, and when "
+        f"`git show` has none of it any more, {push}."
+    )
+
+
 def _renamed(plan: HandoffPlan, old: str, new: str) -> str:
     """That the remote has the repository's old name, with the command that gives it the new one (#300).
 
@@ -770,15 +781,15 @@ def _keep_text(plan: HandoffPlan, outcome: RunOutcome, title: str, body: str) ->
     return f" Its title and text are in {where}: the first line is the title, the rest is the description."
 
 
-def _ignored(root: Path, paths: list[str]) -> list[str]:
+def _ignored(root: Path, paths: list[str], *how: str) -> list[str]:
     """Which of ``paths`` the repository ignores. `git add` refuses such a path, and stops there.
 
     The rules of the whole repository are asked: its ``.gitignore`` files at every level and its
-    ``.git/info/exclude``. A file that is in git already is never one of them, whatever a rule says.
+    ``.git/info/exclude``. A file that is in git already is never one of them, whatever a rule says, but with ``--no-index``.
     """
     if not paths:
         return []
-    asked = _git_raw(root, "check-ignore", "--stdin", "-z", data="\0".join(paths).encode("utf-8", errors="surrogateescape"))
+    asked = _git_raw(root, "check-ignore", *how, "--stdin", "-z", data="\0".join(paths).encode("utf-8", errors="surrogateescape"))
     if asked is None or asked.returncode != 0:  # 1 when it ignores none of them
         return []
     found = set(asked.stdout.decode("utf-8", errors="surrogateescape").split("\0"))

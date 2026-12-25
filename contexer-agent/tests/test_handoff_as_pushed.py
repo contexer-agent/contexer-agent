@@ -6,6 +6,7 @@ A real checkout with a local bare remote, real hooks, and a fake GitHub API. No 
 from __future__ import annotations
 
 import os
+import re
 import sys
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -516,6 +517,96 @@ def test_no_patch_is_made_of_it(checkout: Path) -> None:
     _commits(checkout, "letter.txt")
     with pytest.raises(HandoffError, match=r"letter\.txt was in the checkout before the run and not in git"):
         make_patch(plan, *_ran(checkout))
+
+
+# -- what a note says to do about it, done word for word ------------------------------------------------
+
+LEFT = {"letter.txt": PRIVATE, ".env.local": f"A={PRIVATE}"}  # beside `seed.csv`, which git ignores
+IN_COMMITS: dict[str, tuple[list[list[str]], list[str]]] = {
+    # the commits of the agent's, by what is in each, and what the note names
+    "a file of the person's": ([["letter.txt"]], ["letter.txt"]),
+    "a file git ignored": ([["seed.csv"]], ["seed.csv"]),
+    "a file with a secret's name": ([[".env.local"]], [".env.local"]),
+    "a key": ([["conf.js"]], ["conf.js"]),
+    "one of each, in a commit of its own": ([["letter.txt"], ["seed.csv"], [".env.local"], ["conf.js"]], ["letter.txt", "seed.csv", ".env.local", "conf.js"]),
+}
+
+
+def _follow(root: Path, handoff: Handoff, named: list[str]) -> list[str]:
+    """Run each command of the note as it stands there, with the names it asks for. What `git show` said, line by line."""
+    commands = re.findall(r"`git ([^`]+)`", handoff.note.partition("Not pushed")[2])
+    assert not [command for command in commands if any(name in command for name in (*named, "app.js"))]  # an agent chose the names
+    shown: list[str] = []
+    for command in commands:
+        words = command.split()
+        if words[0] == "restore":
+            files = [name for name in named if name != "conf.js"]
+            _ = git(root, *words, *files) if files else ""  # the key is in a line of a file that belongs there
+        elif words[0] == "add" and "conf.js" in named:
+            _write(root, {"conf.js": "const aws = process.env.AWS;\n"})
+            git(root, *words, "conf.js")
+        elif words[0] == "show":
+            shown = git(root, *words).splitlines()
+        elif words[0] != "add":
+            git(root, *words)
+    assert [command.split()[0] for command in commands][-1] == "push"
+    return shown
+
+
+def _every_object_there(root: Path) -> str:
+    """The content of every object the remote has, whether a branch leads to it or not."""
+    remote = root.parent / "remote.git"
+    named = git(remote, "cat-file", "--batch-all-objects", "--batch-check=%(objectname) %(objecttype)").splitlines()
+    return "\n".join(git(remote, "cat-file", "blob", name) for name, kind in map(str.split, named) if kind == "blob")
+
+
+@pytest.mark.parametrize("what", IN_COMMITS)
+def test_the_way_the_note_shows_sends_none_of_it(checkout: Path, what: str) -> None:
+    """Contexer's own commit is on top of the agent's: one that takes the file out again would send it all the same."""
+    commits, named = IN_COMMITS[what]
+    _write(checkout, LEFT)
+    plan = plan_handoff(checkout)
+    _write(checkout, {"conf.js": KEY_LINE} if "conf.js" in named else {})
+    for files in commits:
+        _commits(checkout, *files)
+    handoff, fake = _hand_over(checkout, plan)
+    assert _stays_here(checkout, handoff, fake) and all(name in handoff.note for name in named), handoff.note
+    said = git(checkout, "log", "-1", "--format=%B")
+    _follow(checkout, handoff, named)
+    sent = _every_object_there(checkout)
+    assert "let count = 1;" in sent and PRIVATE.strip() not in sent and AWS_KEY not in sent
+    assert git(checkout, "ls-remote", "--heads", "origin", handoff.branch) and git(checkout, "log", "-1", "--format=%B") == said
+    assert (checkout / named[0]).is_file()  # it is the person's, and stays with them
+
+
+def test_it_shows_what_a_hook_put_back(checkout: Path) -> None:
+    _write(checkout, {"letter.txt": PRIVATE})
+    _hook(checkout, "pre-commit", "git add -A")
+    handoff, _fake = _hand_over(checkout, plan_handoff(checkout))
+    assert not handoff.pushed and [line for line in _follow(checkout, handoff, ["letter.txt"]) if "letter.txt" in line]
+
+
+# -- commits from before the run that the remote does not have ------------------------------------------
+
+
+def test_what_git_ignores_in_a_commit_the_remote_does_not_have_is_named_before_the_run(checkout: Path) -> None:
+    """An earlier run without a pull request can have left them: they go out with this one."""
+    _write(checkout, {".env.local": f"A={PRIVATE}", "list.js": "let list = [];\n"})
+    _commits(checkout, "seed.csv", "list.js")
+    git(checkout, "rm", "--quiet", "--cached", "seed.csv")
+    _commits(checkout, ".env.local")
+    [said] = plan_handoff(checkout).warnings
+    assert "main has 2 commits that origin does not have" in said and ".env.local and seed.csv" in said.replace(", ", " and ")
+    assert "list.js" not in said and "git push" not in said  # that would publish them
+
+
+def test_nor_is_a_file_named_that_the_remote_has(checkout: Path) -> None:
+    _commits(checkout, "seed.csv")
+    git(checkout, "push", "--quiet", "origin", "HEAD:main")
+    _write(checkout, {"seed.csv": "a,b\n"})
+    _commits(checkout, "seed.csv")
+    [said] = plan_handoff(checkout).warnings
+    assert "main has 1 commit that origin does not have" in said and "seed.csv" not in said and "`git push origin main`" in said
 
 
 # -- what git ignored when the run began --------------------------------------------------------------
