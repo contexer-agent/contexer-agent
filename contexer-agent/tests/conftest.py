@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from typing import Any
+import re
+from collections.abc import Callable, Sequence
+from typing import Any, TypeVar
 
 import pytest
 
@@ -60,6 +61,30 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         default=False,
         help="Skip a test at the moment it starts a browser. For machines with no Chromium installed.",
     )
+    parser.addoption("--part", default=None, metavar="K/N", help="Run only every N-th test, from the K-th on. CI runs the parts side by side.")
+
+
+_Test = TypeVar("_Test")
+
+
+def part_of(tests: Sequence[_Test], part: str) -> tuple[list[_Test], list[_Test]]:
+    """The tests of ``part`` (``1/2``) and the others. The parts 1/N to N/N together are every test, each once.
+
+    One after the other and not file by file: the slow tests of one file would all be in one part.
+    """
+    found = re.fullmatch(r"([0-9]+)/([0-9]+)", part)
+    number, total = (int(found[1]), int(found[2])) if found else (0, 0)
+    if not 1 <= number <= total:
+        raise pytest.UsageError(f"--part takes K/N with K from 1 to N, such as 1/2, and not {part!r}")
+    return list(tests[number - 1 :: total]), [test for at, test in enumerate(tests) if at % total != number - 1]
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    part = config.getoption("--part")
+    if part is None:
+        return
+    items[:], others = part_of(items, part)
+    config.hook.pytest_deselected(items=others)
 
 
 _wanted_a_browser = pytest.StashKey[bool]()
