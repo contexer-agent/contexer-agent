@@ -4,9 +4,10 @@
 
 ### Added
 
-- **A field of the page's form that no check uses is named (#409).** Seen live: a goal asked to edit a loan, the form for a
-  loan has five fields, the checks used four, and nobody was told that the date cannot be edited. The drafting model is
-  now told of such a field once. What no check uses then is said beside the checks at the approval, in the result, the
+- **A field of the page's form that no check changes is named (#409).** Seen live: a goal asked to edit a loan, the form for
+  a loan has five fields, the checks used four, and nobody was told that the date cannot be edited. In another run they
+  used one, and the form that was built had the amount and nothing else. The drafting model is
+  now told of such fields once. What no check changes then is said beside the checks at the approval, in the result, the
   report and the pull request. It is a note and changes no result. The contract keeps it as `unused_fields`; a version
   before this one refuses a contract that has the key.
 
@@ -33,6 +34,12 @@
   and an app that shows the form in place of the row was repaired for it. Code now moves those texts to checks of their
   own: one after the form's "Cancel", and one after the page is opened again, where a refused value that was saved is seen
   all the same. What the list shows while the form is open is not looked at any more, and the check says so.
+- **The values of an open form are read from its fields (#404, #405).** Seen live: a check pressed "Edit" and expected the text
+  "8000", which a field holds and the page writes "$8,000". No right app could pass, and the coding agent added a line to the
+  app to satisfy it. Such a check goes back to the drafting model once, and its answer is taken only when it reads each
+  value from a field of its own. What is left is flagged.
+- **Two good answers of the drafting model are no longer refused.** A check that types 9102 and expects "$9,102" counts as one
+  that sees what it typed, and a new check may say that a row is still there.
 - **A `goto` to the address a check is on loads the page also when the address has a "#".** A browser does nothing for
   such an address, so a check that opened `/#/loans` again to see what was saved read the page it already had. An approved
   check of that kind can fail now where it passed: on an app that keeps in memory only what the check says is saved. Where

@@ -2415,6 +2415,15 @@ changed nothing (`go_on_after`), while a repair round is left.
   the check is left as it is and flagged. Not when the goal says
   where the form opens or that the row stays in sight. Both drafters do it,
   before the draft is tried or flagged (`contract/drafted.py: mended`).
+- **What a form's fields hold is not expected as text** (same module,
+  `values_of_the_open_form`). Seen live: a check pressed "Edit" and expected the
+  texts "8000", "4.5" and "150". A field holds no text, so no right app passes, and
+  the coding agent wrote a line into the app for it. It is told by a number the
+  row writes with a sign or commas ("$8,000", "4.5%"), right after a control
+  opened the form and before anything is typed. The check goes back to the model
+  once. Its answer is taken when each value is read from a field of its own by a
+  `value` expectation that `equals` it, and all else is as it was. What is left
+  is flagged.
 - **A control that is always there and is expected to be gone is flagged** (#346,
   `contract/gone.py`). `button "Save" is hidden` cannot hold on a page with a
   button "Save profile and spending", because the longer name is used where
@@ -2424,18 +2433,22 @@ changed nothing (`go_on_after`), while a repair round is left.
   run the check is doubted (section 5). Not when a step acts on the longer name
   or the goal says it: a "Delete Milk" that is still there is what the check is
   about. Nor for a count of none, which means the rows' buttons too.
-- **A field no check uses is named** (#409, `contract/unused.py`). The fields
+- **A field no check changes is named** (#409, `contract/unused.py`). The fields
   of a form on the pages the draft read are compared with the names the checks
-  use. A check uses a field when a step puts something into it or an expectation
-  reads its value, by the closest of its names (label, placeholder, test id):
-  "Email address" is not "Address", and a label that is there is no use. Nothing
-  is said when a step types by a CSS selector or an unknown test id.
-  When the checks use at least two fields of a form and more than half,
-  each other one goes back to the model once, and is then kept in the contract
+  use. A check changes a field when a step puts something into it, by the closest
+  of its names (label, placeholder, test id): "Email address" is not "Address".
+  A label that is there is no change, nor is a value that is read: an app may show
+  a field and not save it. Nothing is said when a step types by a CSS selector or
+  an unknown test id. It is said of a form the checks are about: they use at least
+  two of its fields and more than half, or they press "Edit" of a row and type into
+  one field that is called as in the form for such a row. Of a goal that says what
+  is changed ("change the rate of a loan"), only the fields it names there count.
+  The others go back to the model once, in one line for a form, so that one
+  check can change them all. What is left is kept in the contract
   (`unused_fields`, under its hash, only when there is one) and said beside the
   checks, in the result (`run.json`, `result.json`, the last `--json` event,
   the report) and in the pull request: `The form "Quick add loan" on the page
-  also has a date field without a name. No check uses it.` It changes no
+  also has a date field without a name. No check changes it.` It changes no
   verdict and adds no check: the goal may not mean that field.
 - **What the checks leave out together is flagged**
   (`contract/gaps.py: coverage_gaps`). Four shapes that two measurements
