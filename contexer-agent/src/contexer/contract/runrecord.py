@@ -1,4 +1,4 @@
-"""What a run's person approved, kept where the run's coding agent does not work: outside the project.
+"""What a run's person approved and what was there when it began, kept where its coding agent does not work: outside the project.
 
 A run folder is in the project, and the coding agent's code runs there as the person, so the contract, its
 approval and the run's checkpoint can all be rewritten while a run is stopped. A resume that compared the
@@ -8,10 +8,12 @@ So each run also keeps, under the per-user folder (``CONTEXER_HOME``, by default
 
     runs/<project hash>/<run id>.json   the contract's id, every content hash a person approved in the run,
                                         the digest of the files that define done, and the commit the run began
-                                        on with the paths git ignored then (``checkpoint/ignored.py``)
+                                        on with the paths git ignored then (``checkpoint/ignored.py``) and what
+                                        the run's first snapshot left out (``checkpoint/shadow.py: begin``)
 
 written when the run starts, when its checks are approved and when Contexer itself rewrites those files. A
-resume is refused when the project's copies disagree with it (``graph/engine.py: _prepare_resume``).
+resume is refused when the project's copies disagree with it (``graph/engine.py: _prepare_resume``). When the run
+has finished, only where it began is kept, for `contexer restore`; `contexer runs prune` removes that with the run.
 
 This is defence in depth, not a sandbox: the agent's code runs as the same user and could write this folder
 too. It has to know to, and a project's ``.env`` cannot move it (``config/project.py`` refuses
@@ -48,6 +50,9 @@ class RunRecord:
     # The commit the checkout was on before any agent ran, and what git ignored then. '' for a run of 0.11.1 or earlier.
     start: str = ""
     ignored: list[str] = field(default_factory=list)
+    # What was in the project and not in the run's first snapshot, and where its junctions led. None: nobody noted it.
+    left_out: list[str] | None = None
+    links: dict[str, str] = field(default_factory=dict)
 
 
 def project_key(project: Path) -> str:
@@ -72,7 +77,9 @@ def read_record(project: Path, run_id: str) -> RunRecord | None:
         approved = data.get("approved") or []
         guard = data.get("guard") or {}
         ignored = data.get("ignored") or []
-        if not isinstance(approved, list) or not isinstance(guard, dict) or not isinstance(ignored, list):
+        left_out, links = data.get("left_out"), data.get("links") or {}
+        lists = (approved, ignored, left_out or [])
+        if not all(isinstance(value, list) for value in lists) or not isinstance(guard, dict) or not isinstance(links, dict):
             raise ValueError("unexpected shape")
         return RunRecord(
             contract_id=str(data.get("contract_id") or ""),
@@ -80,15 +87,17 @@ def read_record(project: Path, run_id: str) -> RunRecord | None:
             guard={str(k): str(v) for k, v in guard.items()},
             start=str(data.get("start") or ""),
             ignored=[str(path) for path in ignored],
+            left_out=None if left_out is None else [str(path) for path in left_out],
+            links={str(path): str(target) for path, target in links.items()},
         )
     except (OSError, ValueError, AttributeError) as exc:
         raise RecordError(f"{path} cannot be read ({type(exc).__name__})") from exc
 
 
-def keep_start(project: Path, run_id: str, start: str, ignored: list[str]) -> None:
+def keep_start(project: Path, run_id: str, start: str, ignored: list[str], left_out: list[str] | None = None, links: dict[str, str] | None = None) -> None:
     """Note where the run began, before any agent runs. Raises OSError when the record cannot be written."""
     record = _current(project, run_id)
-    record.start, record.ignored = start, ignored
+    record.start, record.ignored, record.left_out, record.links = start, ignored, left_out, links or {}
     _write(project, run_id, record)
 
 
@@ -108,8 +117,20 @@ def keep_approval(project: Path, run_id: str, contract_id: str, content_hash: st
     _write(project, run_id, record)
 
 
+def finish(project: Path, run_id: str) -> None:
+    """Drop what only a resume reads: a finished run is never resumed. Where it began is still asked for by a restore."""
+    try:
+        began = read_record(project, run_id)
+        if began is not None and began.left_out is not None:
+            _write(project, run_id, RunRecord(start=began.start, ignored=began.ignored, left_out=began.left_out, links=began.links))
+            return
+    except (OSError, RecordError):
+        pass
+    forget(project, run_id)
+
+
 def forget(project: Path, run_id: str) -> None:
-    """Remove the record of a run that has finished: a finished run is never resumed."""
+    """Remove the record of a run whose snapshots are gone."""
     try:
         record_path(project, run_id).unlink(missing_ok=True)
     except OSError:
@@ -130,7 +151,8 @@ def _write(project: Path, run_id: str, record: RunRecord) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     body = json.dumps(
         {"project": str(Path(project).resolve()), "run_id": run_id, "contract_id": record.contract_id,
-         "approved": record.approved, "guard": record.guard, "start": record.start, "ignored": record.ignored},
+         "approved": record.approved, "guard": record.guard, "start": record.start, "ignored": record.ignored,
+         "left_out": record.left_out, "links": record.links},
         indent=2,
         sort_keys=True,
     )

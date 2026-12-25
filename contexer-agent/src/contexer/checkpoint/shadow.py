@@ -12,6 +12,9 @@ Restoring never deletes ignored files (``node_modules``) or files that hold
 secrets (``secretfiles.is_secret_file``, ignored or not): they are never part of
 a snapshot. Files created after the snapshot that are *not*
 ignored are removed, which is what makes a revert a real revert.
+It deletes and writes over only what a snapshot holds: what else stands in
+the way of a file stays, and is named (``there.py``). What the run's first snapshot
+left out is in no later one, whatever an ignore file says by then (``begin``).
 
 The repository is a folder in the project, so the coding agent can write to it.
 Before each git call its settings are put back to Contexer's own, and no
@@ -30,11 +33,13 @@ import shutil
 import subprocess
 import tempfile
 import time
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 
 from contexer.checkpoint import databases
-from contexer.checkpoint.outside import inside
+from contexer.checkpoint.ignored import among, fold, ignored_now
+from contexer.checkpoint.outside import inside, named
+from contexer.checkpoint.there import REPOSITORY, in_the_way, junction
 from contexer.procutil import REPOSITORY_TOKENS, run_to_the_end, to_the_end
 from contexer.secretfiles import is_secret_file, is_template
 
@@ -92,6 +97,7 @@ DEFAULT_EXCLUDES = (
     *(f"{folder}/" for folder in TOOL_LEFTOVERS),
 )
 # Paths git ignored at some snapshot of this project. Once here, a path stays out of every later snapshot.
+_SHORT_NAME = re.compile(r"~\d")  # `UPLOAD~1`: Windows opens a file by this name as well, and lists it by its own
 _FROZEN_FILE = "contexer-frozen"
 _MAX_FROZEN = 5000
 # There once the person's own repository has been asked what it ignores (``_freeze_ignored``).
@@ -174,6 +180,12 @@ def _named_in(listed: str) -> list[str]:
     return [line for line in listed.split("\n") if line]
 
 
+def _database_of(name: str) -> str:
+    """The database whose log ``name`` is, by its name, or ``name`` itself."""
+    log = _LOG.search(name)
+    return name[: log.start(1)] if log else name
+
+
 def _lone_logs(names: set[str]) -> list[str]:
     """The logs among ``names`` whose database is not there.
 
@@ -184,13 +196,24 @@ def _lone_logs(names: set[str]) -> list[str]:
 
 
 class ShadowRepo:
-    """Snapshots and restores one project directory."""
+    """Snapshots and restores one project directory.
 
-    def __init__(self, project_dir: str | Path) -> None:
+    ``run`` is the run whose snapshots are taken or gone back to: what was there when it began is in its record. Without
+    one, or for a run nobody noted it for, git's word of now is taken. ``say`` hears what is left out, or not put back.
+    """
+
+    def __init__(self, project_dir: str | Path, run: str = "", say: Callable[[str], object] | None = None) -> None:
         self.work_tree = Path(project_dir).resolve()
         self.git_dir = self.work_tree / SHADOW_DIR
         self._format = "sha1"  # the object format, as `git init` chose it (`_seal`)
         self._clean: dict[str, str] = {}  # snapshot -> the same with no secret file in it (`_without_secrets`)
+        self.say = say
+        self._said: set[str] = set()
+        self.left_out: list[str] | None = None  # what the run's first snapshot left out; None: not known
+        self.links: dict[str, str] = {}  # the junctions there when the run began (``fold``) -> where they led
+        self.made_links: list[str] = []  # those the run made or led elsewhere, as the last snapshot found them
+        if run:
+            self._read(run)
 
     # -- public API ---------------------------------------------------------------
 
@@ -210,6 +233,38 @@ class ShadowRepo:
             self._git("update-ref", f"refs/contexer/{ref}", commit)
         return commit
 
+    def _read(self, run: str) -> None:
+        """Take up what the record of ``run`` says was there when it began. Without one, nothing is known."""
+        from contexer.contract.runrecord import RecordError, read_record  # its package imports this module
+
+        try:
+            began = read_record(self.work_tree, run)
+        except (RecordError, ValueError) as exc:
+            self._tell(f"What was in the project when run {run} began cannot be read ({exc}), so this goes by what git ignores now.")
+            return
+        if began is not None:
+            self.left_out, self.links = began.left_out, began.links
+
+    def begin(self) -> None:
+        """Right after a run's first snapshot, before any agent runs: what that left out is the person's.
+
+        It stays out of every later snapshot, so no diff shows it and going back does not delete it. The junctions there now
+        are folders of the project, as git has them; one made later is left out (``_left_apart``).
+        """
+        self.left_out, self.links = self.beside_snapshot()
+
+    def beside_snapshot(self) -> tuple[list[str], dict[str, str]]:
+        """What the snapshot that was just taken left out, and the junctions in it -> where they lead (``left_out``, ``links``).
+
+        A path that the snapshot holds is never one of the first. The files of a repository inside the project are: git
+        records its commit only.
+        """
+        entries = self._entries()
+        ignored = ignored_now(self.work_tree, lambda *args: self._git(*args, errors="surrogateescape")) or []
+        repositories = [f"{path}/" for path, (mode, _) in entries.items() if mode == REPOSITORY]
+        links = {fold(folder): target for folder, target in self._junctions(entries).items()}
+        return sorted({*ignored, *repositories, *(self.left_out or ())}), links
+
     def tree(self) -> str:
         """The id of the current files as a tree: the same files give the same id. Records no snapshot."""
         self._ensure()
@@ -222,6 +277,7 @@ class ShadowRepo:
         A database that differs, in its file or its log, is replaced or removed together with its log
         (``databases.put``); one that does not is not touched, because an app may be using it. Returns the databases
         left as they are because a program has them open, where that keeps a file from being replaced (Windows).
+        A file is not put back where something stands that the index does not hold as it is now; that is said.
         """
         self._ensure()
         wanted = self._without_secrets(commit)  # no secret file passes through the index
@@ -233,9 +289,14 @@ class ShadowRepo:
         kept = self._own_databases(then) - links
         # Index the current state first so files created since the snapshot
         # are known to git and get removed by the reset.
-        logs = self._stage(kept)
+        logs = self._stage(kept, then)
         self._forget(_lone_logs(self._names()))  # git would remove it, and the rows in it
         now = self._entries() | logs
+        stays = self._in_the_way(then, now)
+        if stays:
+            wanted = self._without(wanted, sorted(stays))
+            then = {path: entry for path, entry in then.items() if path not in stays}
+            kept -= stays
         kept |= self._own_databases(now) - links
         if not kept:
             self._git("read-tree", "-u", "--reset", wanted)
@@ -271,6 +332,27 @@ class ShadowRepo:
         now = self.snapshot()
         held = {*self._databases(commit), *self._databases(now)}
         return [path for path in self.changed_paths(commit, now) if path in held and databases.in_use(self.work_tree / path)]
+
+    def _in_the_way(self, then: Mapping[str, tuple[str, str]], now: Mapping[str, tuple[str, str]]) -> set[str]:
+        """The files of ``then`` that are not put back, because something that ``now`` does not hold stands there (``there.py``)."""
+        known = {fold(path) for path, (mode, _) in now.items() if mode != REPOSITORY}
+
+        def held(path: str) -> bool:
+            return fold(path) in known or (path != _database_of(path) and fold(_database_of(path)) in known)
+
+        def foreign(folder: str) -> bool:
+            try:
+                return self._is_made(folder, junction(self.work_tree / folder), then)
+            except OSError:
+                return True
+
+        found = in_the_way(self.work_tree, {path: entry for path, entry in then.items() if fold(path) not in known}, held, foreign)
+        if found:
+            self._tell(
+                f"Not put back: {named(sorted(set(found.values())))}. What stands there now is in no snapshot, so it was left as it is. "
+                "Move it away and restore again to have the files of then."
+            )
+        return {path for path in then if path in found or _database_of(path) in found}
 
     def _names(self, commit: str | None = None) -> set[str]:
         """The files in the snapshot ``commit``, or in the index."""
@@ -499,8 +581,7 @@ class ShadowRepo:
         frozen_file = info / _FROZEN_FILE
         known = frozenset(frozen_file.read_text(encoding="utf-8").splitlines()) if frozen_file.is_file() else frozenset()
         self._refresh_excludes(known)
-        listed = self._git("ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z")
-        now = {_as_pattern(path) for path in listed.split("\0") if path}
+        now = {_as_pattern(path) for path in ignored_now(self.work_tree, self._git) or ()}
         above = self._ignored_by_repository()
         now |= {_as_pattern(path) for path in above or ()}
         if not (now <= known or len(known) >= _MAX_FROZEN):
@@ -563,13 +644,58 @@ class ShadowRepo:
             return None
         return proc.stdout if proc.returncode == 0 else None
 
-    def _stage(self, also: Iterable[str] = ()) -> dict[str, tuple[str, str]]:
+    def _junctions(self, paths: Iterable[str]) -> dict[str, str]:
+        """The Windows junctions among the folders ``paths`` are in -> where each leads."""
+        folders = {path.rpartition("/")[0] for path in paths} - {""} if os.name == "nt" else set[str]()
+        folders |= {folder[:at] for folder in folders for at, char in enumerate(folder) if char == "/"}
+        try:
+            return {folder: target for folder in sorted(folders) if (target := junction(self.work_tree / folder)) is not None}
+        except OSError as exc:  # nothing is recorded then, and nothing deleted
+            raise SnapshotError(f"a folder of the project cannot be looked at: {exc}") from exc
+
+    def _is_made(self, link: str, target: str | None, then: Iterable[str] | None = None) -> bool:
+        """Whether the junction ``link`` was not there, or led elsewhere, when the run began. When nobody noted that: whether
+        ``then``, the snapshot that is gone back to, has nothing behind it."""
+        if self.left_out is None:
+            return then is not None and not among([f"{link}/"], then)
+        return self.links.get(fold(link)) != target
+
+    def _left_apart(self, paths: Iterable[str], then: Iterable[str] | None = None) -> dict[str, str]:
+        """Those of ``paths`` that no snapshot of the run may hold -> the file or folder that is left out for it.
+
+        What was there when the run began and its first snapshot left out, a log beside such a database, and what is behind a
+        junction the run made: git reads that as a folder of the project, wherever it leads.
+        """
+        paths = list(paths)
+        logs = {path: database for path in paths if (database := _database_of(path)) != path}
+        before = among(self.left_out or (), {*paths, *logs.values()})
+        found = {path: before.get(path, path) for path in paths if path in before or logs.get(path) in before}
+        looks = self.left_out is not None or then is not None
+        there = self._junctions(path for path in paths if path not in found) if looks else {}
+        made = [link for link, target in there.items() if self._is_made(link, target, then)]
+        behind = among([f"{link}/" for link in made], made)
+        self.made_links = [link for link in made if link not in behind]
+        if found:
+            self._tell(f"Left out of the snapshots, and as it is: {named(sorted({*found.values()}))} (ignored, or a repository of its own, when the run began).")
+        for link in self.made_links:
+            self._tell(f"Left out of the snapshots, and as it is: {named([link])}, a link to another folder that was not there when the run began.")
+        return found | among((f"{link}/" for link in self.made_links), paths)
+
+    def _tell(self, line: str) -> None:
+        """Say ``line`` once."""
+        if self.say is not None and line not in self._said:
+            self._said.add(line)
+            self.say(line)
+
+    def _stage(self, also: Iterable[str] = (), then: Iterable[str] | None = None) -> dict[str, tuple[str, str]]:
         """Put the files as they are now into the index, except what is left out.
 
         A secret file (``secretfiles.is_secret_file``) is left out by its path, whatever an ignore file says and
         whether or not the person's own git has it. One an earlier version recorded is forgotten, not deleted.
         A database is not read by git, which fails on a file that changes meanwhile and takes its log at another
         moment (``_stage_databases``). ``also``: databases an earlier snapshot holds, though they are ignored now.
+        ``then``: the files of the snapshot that is gone back to. What was there before the run, or is behind a link the
+        run made, is left out whatever an ignore file says, and forgotten where an earlier version recorded it (``_left_apart``).
         Returns the entries of the logs beside the databases, which are in no index but a snapshot's own.
         """
         self._freeze_ignored()
@@ -578,11 +704,15 @@ class ShadowRepo:
         secret = self._secret_paths("--cached", "--others", "--exclude-standard")
         self._forget(secret)
         known = self._names()
+        if os.name == "nt":  # one that is really named so is added again below
+            self._forget([name for name in known if _SHORT_NAME.search(name)])
         self._forget([name for name in known if (log := _LOG.search(name)) and name[: log.start(1)] in known])  # left by a snapshot that was cut off
+        self._forget(sorted(set(self._left_apart(known, then).values())))
         listed = self._git("ls-files", "--cached", "--others", "--exclude-standard", "-z", errors="surrogateescape").split("\0")
-        held = {name for name in self._own_databases({*listed, *also}) if (self.work_tree / name).is_file()} - set(secret)
+        out = self._left_apart(listed, then)
+        held = {name for name in self._own_databases({*listed, *also} - out.keys()) if (self.work_tree / name).is_file()} - set(secret)
         apart = {*held, *(name + log for name in held for log in _LOGS)} & set(listed)  # git refuses to be told of one it ignores
-        self._git_on(["add", "--all"], [".", *(f":(exclude,literal){path}" for path in (*secret, *sorted(apart)))])
+        self._git_on(["add", "--all"], [".", *(f":(exclude,literal){path}" for path in (*secret, *sorted(apart | {*out.values()})))])
         return self._stage_databases(held | self._own_databases(self._entries()))
 
     def _secret_paths(self, *which: str) -> list[str]:

@@ -539,6 +539,9 @@ to the best attempt (or to how it was), and the unfinished work is kept:
 and `--undo` reverses a restore. A local database (`*.db`, `*.sqlite`) is not put
 back, unless your `.gitignore` takes it back in (`!seed.db`): when one was written
 to since then, by a migration for instance, it is named, and undoing that is up to you.
+A restore deletes and writes over only what a snapshot holds. When something else stands
+where a file goes, a folder git ignores for instance, it stays and is named: move it away
+and restore again.
 
 Files that hold secrets (`.env`, `.npmrc`, a key) are in no snapshot. A run
 copies them outside the project before its first coding turn. One the agent

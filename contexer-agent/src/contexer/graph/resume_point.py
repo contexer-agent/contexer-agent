@@ -132,7 +132,7 @@ def settle_left_asking(project: Path, resumed: str = "", *, look_only: bool = Fa
     if run is None:
         return ""
     n = asking_attempt(project / CONTEXER_DIR / RUNS_DIR / run)
-    if _as_the_kill_left_them(ShadowRepo(project), run, n):
+    if _as_the_kill_left_them(ShadowRepo(project, run), run, n):
         other = f"Run {resumed} would go on from that code" if resumed else "A new run would take that code for the project's own"
         raise FilesNotPutBack(
             f"{asking_line(project, run)} {other}, so it is not started. To go on with run {run} instead: "

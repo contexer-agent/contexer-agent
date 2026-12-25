@@ -2768,8 +2768,9 @@ changed nothing (`go_on_after`), while a repair round is left.
   define done (written by `RunContext.recapture_guard`, at the start and each
   time Contexer itself writes those files), and the commit the run began on with
   the paths git ignored then (`_keep_start`, for a hand-over planned after a
-  resume). The record is removed when the
-  graph reaches its end. Resume refuses a run with no checkpoint (one made
+  resume) and what the first snapshot left out (§10). When the graph reaches
+  its end, only where the run began is kept (`finish`), for `contexer restore`;
+  `runs prune` removes it. Resume refuses a run with no checkpoint (one made
   before 0.5.0, or a verification) and a finished run (its `run.json` is not
   read back and handed off as the run's result: `contexer runs show RUN`
   shows it). It refuses a run with no record outside the project (one started
@@ -2904,7 +2905,37 @@ changed nothing (`go_on_after`), while a repair round is left.
   `update-ref refs/contexer/<ref>`.
 - `restore(commit)`: index the current state first (so files created since
   are known), then `read-tree -u --reset`: created files are removed, ignored
-  files are left alone.
+  files are left alone. It deletes and writes over only what the index holds as
+  it is now, so what the snapshot before a restore holds too. git itself writes
+  over a file it does not know and deletes a folder that stands where a file
+  goes, so before it is asked, `there.py: in_the_way` looks at each file of the
+  snapshot that the index does not have: at each folder on the way, at what
+  stands there and, for a folder, at all that is in it. Something no snapshot
+  holds, or that the disk does not say anything about, stays; that file is not
+  put back, and it is said which.
+- What was there when the run began (`begin`, right after snapshot 0): the
+  paths git ignored and that snapshot left out, the repositories inside the
+  project (git records their commit only), and the junctions with where they
+  led. It is kept in the run's record outside the project
+  (`contract/runrecord.py`: `left_out`, `links`), so `contexer restore` and a
+  resume read the same. A path on that list is in no later snapshot, tree or
+  diff, whatever an ignore file says by then, so no diff shows it and no revert
+  removes it (`_left_apart`). No path that snapshot 0 holds is on it, and a
+  file the run made and ignored later goes on being recorded. For a run
+  without a record, git's word of now counts, as it did before.
+- The list is asked of the snapshot repository, not of the person's: that one
+  may have a `dist/` in git, which no snapshot holds. The hand-over has the
+  list of the person's own repository (`ignored`). Both come from
+  `checkpoint/ignored.py`, and `among` compares for both.
+- A Windows junction is a folder to git, wherever it leads. One that was not
+  there when the run began, or led elsewhere, is left out like a path on the
+  list and named, and its name is among what the attempt changed outside the
+  snapshots, so the pull request is a draft. The hand-over takes nothing from
+  behind it (`HandoffPlan.links`). Those the person had are folders of the
+  project, as before. A symbolic link is recorded as a link, never what is
+  behind it.
+- The snapshot before a `contexer restore` puts the ignore files back too, so
+  what it left out is noted as well (`<run>.undo`), and `--undo` goes by that.
 - `changed_paths` (`diff --name-only --no-renames`), `diff` (stat and patch,
   masked and cut at 200,000 characters; `max_chars=None` is all of it, unmasked,
   for code to read), `resolve(ref)`.
@@ -4214,9 +4245,10 @@ provider's own variable (`OPENROUTER_MODEL`, `OPENAI_MODEL`,
   model, base URL; `[agent]` name, model) and `credentials.toml` (`[keys]`,
   created with mode 0600 on POSIX, its folder with 0700 when Contexer creates
   it, whichever file is saved first (`home_dir`); on Windows the mode bits do nothing and the folder's access rules apply).
-  `runs/<project hash>/<run id>.json` is each unfinished run's record of what a person approved and of the
+  `runs/<project hash>/<run id>.json` is each run's record: while it is unfinished, of what a person approved and of the
   files that define done, which a resume checks the run folder against (`contract/runrecord.py`, §9 Resuming),
-  and of the commit it began on and the paths git ignored then.
+  and of the commit it began on, the paths git ignored then and what its first snapshot left out. That part stays when
+  the run has finished, for `contexer restore`, until `runs prune`.
   `unproven/<project hash>/<contract id>.json` marks an approved contract that has never passed (`contract/unproven.py`).
 - Both files are read with a byte-order mark allowed (Windows PowerShell 5.1
   writes one). A file that cannot be read gives no settings and every command

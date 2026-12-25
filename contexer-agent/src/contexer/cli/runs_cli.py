@@ -620,6 +620,7 @@ def _diff_style(line: str) -> str:
 # A run folder is named by `RunDir.create`. Prune removes folders with such a name and no others.
 _RUN_ID = re.compile(r"\d{8}-\d{6}-[0-9a-f]{4}")
 _JUNCTION = 0xA0000003  # IO_REPARSE_TAG_MOUNT_POINT
+_UNDO = ".undo"  # after a run's id: the record of what the snapshot before a restore from it left out
 
 
 @dataclass
@@ -726,7 +727,8 @@ def _prune(console: Console, project: Path, root: Path, keep: int, include_unfin
             _remove_tree(path)
             shadow.drop_run(path.name)  # only once the folder is gone: a run that is still listed keeps its snapshots
             KeptSecrets(project, path.name).drop()
-            runrecord.forget(project, path.name)  # what a resume of it was checked against (#225): nothing resumes it now
+            for record in (path.name, f"{path.name}{_UNDO}"):  # what a resume or a restore of it went by: nothing does now
+                runrecord.forget(project, record)
         except (OSError, SnapshotError) as exc:
             failed += 1
             term.note(console, "fail", f"[red]Could not remove {path.name}:[/] {escape(str(exc))}")
@@ -940,11 +942,15 @@ def restore(
     except RunLocked as exc:
         term.note(console, "fail", f"[red]Nothing was restored:[/] {escape(str(exc))}")
         raise typer.Exit(code=2) from None
+    except SnapshotError as exc:
+        term.note(console, "fail", f"[red]Not restored:[/] {escape(str(exc))}")
+        raise typer.Exit(code=1) from None
 
 
 def _restore(console: Console, project: Path, run_id: str, name: str, secrets: bool, number: int) -> None:
     """``name``: the snapshot, or '' for the run's own copy of the secret files, of which ``number`` is the version."""
-    shadow, run = ShadowRepo(project), escape(run_id)
+    stays: list[str] = []  # what is not put back, or in no snapshot, and why
+    shadow, run = ShadowRepo(project, f"{run_id}{_UNDO}" if name == "undo" else run_id, stays.append), escape(run_id)
     commit = shadow.resolve(f"{run_id}/{name or 0}")
     try:
         kept = KeptSecrets(project, run_id)
@@ -974,12 +980,18 @@ def _restore(console: Console, project: Path, run_id: str, name: str, secrets: b
         term.note(console, "fail", f"{what} Stop your app, close whatever else uses it, and run the command again.")
         raise typer.Exit(code=2)
     shadow.snapshot(f"{run_id}/undo", "before a restore")  # so the restore itself can be undone
+    try:  # the ignore files go back too, so what this left out may not be ignored when it is undone
+        runrecord.keep_start(project, f"{run_id}{_UNDO}", "", [], *shadow.beside_snapshot())
+    except (OSError, ValueError):
+        runrecord.forget(project, f"{run_id}{_UNDO}")
     left = shadow.restore(commit)
     if not left and name != "undo" and _RUN_ID.fullmatch(run_id):
         from contexer.graph.context import ASKING_FILE
 
         (project / CONTEXER_DIR / RUNS_DIR / run_id / ASKING_FILE).unlink(missing_ok=True)  # they are put back now
     console.print(f"[green]✓[/] Files restored to {run} {name}. Undo: `contexer restore {run} --undo`")
+    for line in stays:
+        term.note(console, "warn", escape(line))
     if left:  # opened after the question above
         what = f"Not restored: {escape(_names(left))}. A program opened it in the meantime. Stop that program, undo, and restore again."
         term.note(console, "warn", what)

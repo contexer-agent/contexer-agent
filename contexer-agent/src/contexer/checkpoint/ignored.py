@@ -1,7 +1,10 @@
-"""The paths git ignored when a run began: files of the person's, which no pull request and no patch holds.
+"""The paths git ignored when a run began: files of the person's, which no pull request, no patch and no snapshot holds.
 
 Paths, not rules: the coding agent can edit an ignore file, or use `git add -f`. The list is made before any agent runs and
 nothing is added to it later. What a run makes itself is on it only when its folder was ignored as a whole.
+
+Two repositories are asked. What the person's own ignores is for the hand-over. What the snapshot repository leaves out is
+for the snapshots: all of that, and what `shadow.py: DEFAULT_EXCLUDES` names, some of which the person's may have (`dist/`).
 """
 
 from __future__ import annotations
@@ -9,7 +12,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from itertools import pairwise
 from pathlib import Path
 
@@ -19,9 +22,13 @@ from contexer.procutil import REPOSITORY_TOKENS, run_to_the_end
 _ONE_CASE = sys.platform in ("win32", "darwin")
 
 
-def ignored_now(folder: Path) -> list[str] | None:
-    """What git ignores in ``folder``, named from there; a folder has a slash at its end. None when git cannot say."""
-    listed = _git(folder, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z")
+def ignored_now(folder: Path, ask: Callable[..., str] | None = None) -> list[str] | None:
+    """What git ignores in ``folder``, named from there; a folder has a slash at its end. None when git cannot say.
+
+    ``ask`` runs git in the snapshot repository; without it, the person's own repository is asked.
+    """
+    question = ("ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z")
+    listed = ask(*question) if ask is not None else _git(folder, *question)
     if listed is None:
         return None
     paths = sorted(path for path in listed.split("\0") if path)
@@ -37,17 +44,26 @@ def before_a_run(project: Path) -> tuple[str, list[str]] | None:
     return None if ignored is None else (commit, ignored)
 
 
-def among(ignored: Iterable[str], paths: Iterable[str]) -> list[str]:
-    """Those of ``paths`` that are on the list, or in a folder on it."""
-    listed = {_fold(path) for path in ignored}
+def among(ignored: Iterable[str], paths: Iterable[str]) -> dict[str, str]:
+    """Those of ``paths`` that are on the list, or in a folder on it -> that file or folder, in the letters of the path."""
+    listed = {fold(path) for path in ignored}
+    folders: dict[str, str] = {"": ""}  # a folder -> the one on the list that it is, or is in: each is looked up once
 
-    def on_it(path: str) -> bool:
-        return path in listed or any(path[: at + 1] in listed for at, char in enumerate(path) if char == "/")
+    def on_it(folder: str) -> str:
+        if folder not in folders:
+            folders[folder] = on_it(folder.rpartition("/")[0]) or (f"{folder}/" if fold(f"{folder}/") in listed else "")
+        return folders[folder]
 
-    return [path for path in paths if on_it(_fold(path))]
+    found: dict[str, str] = {}
+    for path in paths if listed else ():
+        by = on_it(path.rstrip("/").rpartition("/")[0]) or (path if fold(path) in listed else "")
+        if by:
+            found[path] = by
+    return found
 
 
-def _fold(path: str) -> str:
+def fold(path: str) -> str:
+    """``path`` in letters that are the same for every spelling of one file."""
     return path.casefold() if _ONE_CASE else path
 
 

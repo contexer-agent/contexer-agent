@@ -144,6 +144,18 @@
     ignore rule before the run.
   - `--resume RUN --pr` goes by what was ignored when the run first began, and reads the commits made since then too. A run
     that 0.11.1 or earlier began goes by what is ignored when it is resumed.
+- **Going back deletes and writes over only what a snapshot holds.** That goes for a run that goes back to an earlier
+  attempt and for `contexer restore`. Something else that stands where a file is to be put back stays as it is, is named,
+  and the rest is put back. Move it away and restore again to have that file too.
+  - What git ignored when the run began is in no snapshot of the run and in no diff, whatever the ignore files say later.
+    It stays when a run goes back, and the run and `contexer restore` name it when it is no longer ignored.
+  - A link to another folder (a Windows junction) that was not there when the run began is left out and named, and the
+    pull request is a draft. Its files are not in the commit.
+  - When a folder of the project cannot be looked at, nothing is put back there, and that is said.
+  - A file the run made in a folder that only holds ignored files, and is not ignored itself, is recorded now.
+  - For a run that 0.11.1 or earlier began, `contexer restore` goes by what is ignored now. It too deletes and writes over
+    only what a snapshot holds.
+  - The names of what was ignored stay in `~/.contexer/runs/` after the run has finished, until `contexer runs prune`.
 
 ## 0.11.1 — 2026-12-25
 

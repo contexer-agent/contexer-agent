@@ -9,7 +9,8 @@ Group: Records (`docs/decisions/0004-where-code-lives.md`).
 | --- | --- |
 | `shadow.py` | `ShadowRepo`: snapshots in a private git repository at `.contexer/shadow.git`; `left_out`, `ignored_by_git`, `cut_diff` |
 | `databases.py` | `read`, `put`, `in_use`: a SQLite database that the project keeps in git, with its log |
-| `ignored.py` | `ignored_now`, `among`: what git ignored before any agent ran, for the hand-over |
+| `ignored.py` | `ignored_now`, `among`: what git ignored before any agent ran, for the hand-over and the snapshots |
+| `there.py` | `in_the_way`, `junction`: what stands where a restore writes |
 | `lock.py` | `run_lock`, `RunLocked`: one run at a time; `this_process`, `still_running`: who holds a file |
 | `outside.py` | `fingerprint`, `changed`, `is_database`, `outside_line`: what the app loads that no snapshot holds; `written_since` |
 | `sqlitefile.py` | `look`, `same`: whether a local database holds the same rows |
@@ -23,17 +24,17 @@ Group: Records (`docs/decisions/0004-where-code-lives.md`).
 ## Outputs
 
 - `graph/`, `cli/`, `crew/`, `agents/`, `github/` and `integrations/` snapshot, diff and restore through it.
-- `appserver/reset.py`, `verification/uploads.py` and `workflow/` import `left_out`, `ignored_by_git` and `TOOL_LEFTOVERS`.
-- The hand-over, the reviewer and the changed-files list read the cut diff, not the agent's own log.
-- `graph/nodes.py` fingerprints with `outside.py` around each coding turn (#227). `contexer restore`
-  names each database written to since that the snapshot does not hold.
+- `appserver/reset.py`, `verification/uploads.py`, `workflow/`: `left_out`, `ignored_by_git`, `TOOL_LEFTOVERS`.
+- The hand-over, the reviewer and the changed-files list read the cut diff.
+- `graph/nodes.py` fingerprints with `outside.py` around each coding turn (#227); `contexer restore` names the
+  databases written to since.
 
 ## Rules
 
-- Never leave a project worse than found: snapshot first, restore exactly. Files created after a snapshot that
-  are not ignored are removed on restore; ignored ones (`.env`, `node_modules`) are never deleted.
+- Never leave a project worse than found: snapshot first, restore exactly. A restore deletes and writes over only
+  what a snapshot holds; the rest stays, named. What was ignored when the run began is in none (`begin`).
 - Never touch the user's own `.git`, branches, index or stash. Git runs with hooks, fsmonitor and external diff
-  switched off: what an agent left in a repository must not run inside Contexer's git.
+  off: what an agent left in a repository must not run.
 - The agent can write to `shadow.git`, so before each call its config is written again and `info/attributes`
   removed. No filter driver runs, whatever an attributes file says, and git gets no repository token.
 - Secret files (`secretfiles.py`: ignored by git or not), databases and the agent tools' leftover folders never
@@ -41,13 +42,13 @@ Group: Records (`docs/decisions/0004-where-code-lives.md`).
   comes back from `kept.py`, which writes over none unless a person asks: never from a git store, never kept
   under `.contexer/`. An older snapshot that holds one is read through `_without_secrets`.
 - A database with another state of its log is a damaged one: git never reads or writes either (`databases.py`).
-- SQLite opens only copies: opening a database changes its files. One behind a link is not read (#373).
+- SQLite opens only copies: opening a database changes it. One behind a link is not read (#373).
 - A home folder or a drive root is no work tree.
-- The lock names the holder by process id and start time; a dead holder's is taken over. Do not weaken it: a
-  second run's revert would wipe the first one's work.
+- The lock names the holder by process id and start time; a dead holder's is taken over. A second run's revert
+  would wipe the first one's work.
 
 ## Tests
 
-`tests/test_checkpoint.py`, `tests/test_snapshot_secrets.py`, `tests/test_kept_secrets.py`, `tests/test_ignored_above.py`,
+`tests/test_checkpoint.py`, `tests/test_going_back.py`, `tests/test_snapshot_secrets.py`, `tests/test_kept_secrets.py`, `tests/test_ignored_above.py`,
 `tests/test_diff_order.py`, `tests/test_local_databases.py`, `tests/test_agent_leftovers.py`, `tests/test_runs_prune.py`.
-Reference: `docs/architecture.md` (snapshots).
+Reference: `docs/architecture.md`, §10.
