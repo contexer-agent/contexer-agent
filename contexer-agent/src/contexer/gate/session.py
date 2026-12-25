@@ -353,6 +353,8 @@ class VerificationSession:
                 f"Page address: {home} (where the app puts a person who has signed in; a check starts at /, so a "
                 f"check about this page begins with a goto to {home})\n"
             )
+        if self.load.ui_snapshot and self.load.loading:
+            self.page_said += "This page was still loading when it was read: what it shows once it has loaded is not known.\n"
         self.load.ui_snapshot = self.page_said + self.load.ui_snapshot
         return self.load
 

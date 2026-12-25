@@ -165,20 +165,42 @@ _SHOWN_LIMIT = 10.0
 _POLL = 3
 _SHOWS_JS = "() => (document.body ? document.body.innerText : '').trim()"
 # Whether the page is still loading, once the browser has nothing to do: a page may run its own script for seconds, with no
-# request open, before it asks for its data (#419). "screen": it shows little more than that it loads. "part": one part does.
+# request open, before it asks for its data (#419). Asked of what stands inside the menus and headers, as they come first.
+# "screen": it says that it loads, and little else. "part": one part of it says so, or it may be loading: a wheel, a page
+# with nothing on it, "Analyzing your data". '' for a page that is there.
 _LOADING_JS = r"""() => new Promise((answer) => {
-  const shown = (el) => el.checkVisibility({ visibilityProperty: true }) && el.getClientRects().length > 0;
-  const says = (text) => /^(loading|fetching|please wait|one moment|just a moment)\b/i.test(text) || (text.length <= 60 && /(\.\.\.|\u2026)$/.test(text));
+  const AROUND = 'nav, header, aside, footer, [role=navigation], [role=banner], [role=search], [role=contentinfo], [role=complementary]';
+  const CONTROL = 'button, a, input:not([type=hidden]), select, textarea, [role=button], [role=link], [role=textbox]';
+  const clean = (text) => (text || '').replace(/\s+/g, ' ').trim();
+  const saysLoading = (text) => text.length <= 60 && !/^\w+ more\b/i.test(text) && (
+    /^(loading|fetching|please wait|one moment|just a moment)\s*(\.{3}|\u2026)?$/i.test(text) || /^(loading|fetching) (your|the|data|page|app|content)\b/i.test(text)
+    || /^(\p{L}+ing\b.*|please wait.*|\p{L}+) ?(\.{3}|\u2026)$/iu.test(text));
+  const maySayLoading = (text) => text.length <= 60 && /^\p{L}+ing (your|the|our)\b/iu.test(text);
   const look = () => {
-    if (!document.body) return answer('screen');
-    const busy = Array.from(document.querySelectorAll('[aria-busy=true], [role=progressbar]:not([aria-valuenow]), progress:not([value])')).some(shown);
-    const little = document.body.innerText.trim().length <= 200 && !document.querySelector('input:not([type=hidden]), select, textarea');
-    if (!little) return answer(busy ? 'part' : '');
-    const texts = Array.from(document.body.querySelectorAll('*')).filter((el) => !el.children.length && shown(el)).map((el) => el.textContent.trim());
-    answer(busy || texts.some(says) ? 'screen' : '');
+    if (!document.body) return answer('part');
+    const shown = (el) => el.checkVisibility({ visibilityProperty: true }) && el.getClientRects().length > 0;
+    const isPage = (el) => shown(el) && !el.closest(AROUND);
+    const texts = [], walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    for (let node = walk.nextNode(); node; node = walk.nextNode()) {
+      const el = node.parentElement;
+      if (node.nodeValue.trim() && !el.closest('script, style, noscript, template') && !el.closest(CONTROL) && isPage(el)) texts.push(el);
+    }
+    // "Loading" and its three dots may be four elements: each is read with the few around it.
+    const short = new Set(texts.flatMap((el) => [el, el.parentElement, el.parentElement?.parentElement]).filter((el) => el && el.textContent.length <= 200));
+    const said = Array.from(short).filter((el) => !el.querySelector(CONTROL) && !el.querySelector(AROUND)).map((el) => clean(el.innerText));
+    const length = (list) => list.reduce((sum, text) => sum + text.length, 0);
+    const all = length(texts.map((el) => clean(Array.from(el.childNodes).filter((n) => n.nodeType === 3).map((n) => n.nodeValue).join(' '))));
+    const busy = Array.from(document.querySelectorAll('[aria-busy=true], [role=progressbar]:not([aria-valuenow]), progress:not([value])')).filter(isPage);
+    const has = (selector) => Array.from(document.querySelectorAll(selector)).some(isPage);
+    if (said.some(saysLoading)) return answer(all <= 200 && !has('input:not([type=hidden]), select, textarea') ? 'screen' : 'part');
+    if (busy.length) return answer(texts.every((el) => busy.some((one) => one.contains(el))) && !has(CONTROL) ? 'screen' : 'part');
+    if (!texts.length && !has(`${CONTROL}, img, canvas, video, iframe`)) return answer('part');
+    answer(all <= 100 && said.some(maySayLoading) && !has(CONTROL) ? 'part' : '');
   };
   requestIdleCallback(look, { timeout: 2000 });
 })"""
+# How long that is waited for, in seconds.
+_ASK_LIMIT = 5.0
 # Seen quiet this often in a row a page is read: what it asks for once the browser is idle is waited for too.
 _QUIET_LOOKS = 2
 
@@ -237,9 +259,9 @@ class _WentOn(Exception):
 
 async def _loading(page: Page) -> str:
     try:
-        return str(await asyncio.wait_for(page.evaluate(_LOADING_JS), 5))
-    except Exception:  # noqa: BLE001 - another page is being opened, or a script holds this one
-        return "screen"
+        return str(await asyncio.wait_for(page.evaluate(_LOADING_JS), _ASK_LIMIT))
+    except Exception:  # noqa: BLE001 - another page is being opened, or a script holds this one: it is not known
+        return "part"
 
 
 async def settled(page: Page, answers: Answers | None, deadline: float) -> bool:
@@ -259,7 +281,7 @@ async def settled(page: Page, answers: Answers | None, deadline: float) -> bool:
     quiet, loads = 0, ""
     while answers is not None and time.monotonic() < deadline:
         asks = await answers.awaited(shown_until)
-        loads = "" if asks else await _loading(page)
+        loads = await _loading(page)  # also while it asks: a request that never ends does not make a page of a loading screen
         waits = asks or loads == "screen" or (loads == "part" and time.monotonic() < shown_until)
         quiet = 0 if waits else quiet + 1
         if quiet == _QUIET_LOOKS:
