@@ -265,3 +265,24 @@ def test_which_starts_install_first(tmp_path: Path) -> None:
     assert installs_first(tmp_path, AppSettings()) and not installs_first(tmp_path, AppSettings(install=False))
     (tmp_path / "package.json").write_text('{"name": "no-script-to-start"}', encoding="utf-8")
     assert not installs_first(tmp_path, AppSettings())  # it does not start, so nothing is installed for it
+
+
+# -- an app that limits its requests --------------------------------------------------------------------------
+
+
+async def test_the_pages_are_opened_at_the_pace_of_the_checks_and_not_after_a_429(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _starts(monkeypatch)
+    seen = _pages(monkeypatch, {"/b": LIMITED})
+    run = _run(tmp_path, toml="[checks]\npause = 2.5\n", checks={name: _shows(f"/{name}", name) for name in "abc"})
+    await _go(run, "baseline")
+    assert seen.asked == ["/", "/a", "/b"] and seen.pause == [2.5]
+    assert run.state["look_before"]["ran"] and "(429)" in run.state["look_before"]["why"]
+
+
+async def test_the_pages_of_signed_out_checks_are_not_opened_after_a_429_either(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen = _pages(monkeypatch, {"/a": LIMITED})
+    signs_in = '[auth]\nurl = "/login"\nsteps = [{action = "click", target = {text = "Sign in"}}]\nexpect = [{kind = "visible", target = {text = "Hi"}}]\n'
+    run = _run(tmp_path, toml=signs_in, checks={"a": _shows("/a", "a"), "open": _shows("/open", "open", login=False)})
+    run.ctx.app, run.ctx.signed_in_checked, run.ctx.signed_in_state = _App(), True, {"cookies": []}
+    await _go(run, "baseline")
+    assert seen.asked == ["/", "/a"]

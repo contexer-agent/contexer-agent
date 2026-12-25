@@ -1250,9 +1250,13 @@ or `unclear`, `said` is Contexer's sentence and `seen` is text of the page.
 What it does not see: hover, menus no check opened, dark mode, frames, pages
 no check visits, and text over an image or a gradient (its contrast is counted
 as not judged). It has no opinion on whether a layout is good. While a page is
-measured, the data it asks your server for is held back: measuring does not use
-up a request limit and changes nothing. It takes about a second a check, and
-stops after a minute in one replay; the report says when pages were left out.
+measured, the data it asks your server for is held back: measuring a page that a
+check opened uses up no request limit and changes nothing. The pages opened
+before the first turn are requests of their own, at most ten and ten more for
+signed-out checks. They are opened `[checks] pause` apart, and none is opened
+after your app answered `429`. Measuring takes about a second a check, and stops
+after a minute in one replay; the report says when pages were left out. That
+time counts towards the hour a run may take, as the replays do.
 
 ## Gate merges in CI
 

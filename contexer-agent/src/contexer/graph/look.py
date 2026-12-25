@@ -19,7 +19,7 @@ import asyncio
 import copy
 import subprocess
 import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from pathlib import Path, PurePosixPath
 from typing import Any, TypeVar
 
@@ -215,20 +215,35 @@ async def _open_pages(ctx: RunContext, app: RunningApp, meter: LookMeter, folder
     problem = await put_back() if put_back is not None else None
     if problem is not None:
         return "the [app] reset did not work before the first turn"
+    pause = max(session.verifier.runner.pause, ctx.runner.limits.pace)  # as between two checks
     with masking(session.verifier.runner.secrets):  # what [auth] types can stand on a page
         for paths, signed in ((_openable(pages), ctx.signed_in_state), (_openable(signed_out), None)):
             if paths:
                 await measure_pages(
                     app.url,
-                    paths,
+                    _until_limited(paths, meter.looks),
                     meter,
                     storage_state=signed,
                     routes=session.routes,
                     headless=ctx.runner.headless,
                     navigation_timeout=ctx.runner.navigation_timeout,
                     timeout_scale=DEV_SERVER_TIMEOUT_SCALE if app.kind == "dev" else 1.0,
+                    pause=pause,
                 )
-    return why
+    return "the app limits how many requests it answers, so no more pages were opened" if _limited(meter.looks) else why
+
+
+def _limited(looks: Sequence[Look]) -> bool:
+    """Whether the app answered 429 to the page that was opened last."""
+    return bool(looks) and "(429)" in looks[-1].problem
+
+
+def _until_limited(paths: Sequence[str], looks: Sequence[Look]) -> Iterator[str]:
+    """``paths``, and none after the first 429: what the app still answers is for the checks. ``looks``: of those opened so far."""
+    for path in paths:
+        if _limited(looks):
+            return
+        yield path
 
 
 def _openable(paths: Sequence[str]) -> list[str]:
