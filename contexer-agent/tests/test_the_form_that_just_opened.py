@@ -228,6 +228,8 @@ async def test_a_busy_page_is_waited_for_and_a_field_that_left_is_not(app_url: s
         fields = [page.get_by_role("spinbutton", name="Loan amount").nth(i) for i in range(2)]
         await page.evaluate("setTimeout(() => { const until = performance.now() + 1500; while (performance.now() < until); }, 0)")
         assert await came_last(page, fields) is fields[1]
+        # With one gone the places of the others have moved, so the answer would name the wrong one.
+        assert await came_last(page, [page.locator("#gone"), *fields]) is None
         await page.get_by_role("button", name="Cancel").click()
         began = time.monotonic()
         assert await came_last(page, fields) is None
