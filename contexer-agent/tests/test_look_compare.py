@@ -255,6 +255,28 @@ def test_a_new_problem_is_one_finding_over_widths_with_the_worst_number() -> Non
     assert found[0].path == "/" and found[0].after == ""
 
 
+def test_a_text_that_is_too_pale_is_named_with_its_two_colours() -> None:
+    """The measurement knew both, and who has to repair it guessed (#479)."""
+    pale = _pale("Book now", found="1.6:1").model_copy(update={"colours": ["#2c4a4f", "#0f6f74"]})
+    found = findings(_looks(_look()), _looks(_look(problems=[pale])))
+    assert found[0].elements == ['p "Book now" (#2c4a4f on #0f6f74)'] and found[0].widths == [375, 768, 1280]  # once for three widths
+    assert "#2c4a4f" not in found[0].said
+    assert absolute(_looks(_look(problems=[pale])))[0].elements == found[0].elements
+
+
+def test_of_pale_texts_one_for_each_pair_of_colours_is_named_first() -> None:
+    def pale(name: str, found: str, *colours: str) -> Problem:
+        return _pale(name, found=found).model_copy(update={"colours": list(colours)})
+
+    stars = [pale(f"Star {n}", "1.2:1", "#f4c95d", "#fffdf6") for n in "abcd"]
+    others = [pale("Note", "2.1:1", "#aaaaaa", "#ffffff"), pale("Book now", "1.6:1", "#2c4a4f", "#0f6f74")]
+    found = findings(_looks(_look()), _looks(_look(problems=[*stars, *others])))
+    assert found[0].elements == ['p "Star a" (#f4c95d on #fffdf6)', 'p "Book now" (#2c4a4f on #0f6f74)', 'p "Note" (#aaaaaa on #ffffff)']
+    assert found[0].count == 6
+    found = findings(_looks(_look()), _looks(_look(problems=[*stars, others[0]])))
+    assert [one.split(" (")[0] for one in found[0].elements] == ['p "Star a"', 'p "Note"', 'p "Star b"']  # then the worst that are left
+
+
 def test_a_problem_at_one_more_width_is_new_there_only() -> None:
     problem = _bad("cut-off-control", _el("Save", classes="btn"), "20 px past the edge")
     before = _looks(Look(path="/", pages=[_look(problems=[problem]).pages[0], *_look().pages[1:]]))
