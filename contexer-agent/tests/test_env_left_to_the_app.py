@@ -100,23 +100,18 @@ def test_an_exported_variable_and_app_env_reach_the_app(project: Path, monkeypat
 
 def test_a_service_is_given_nothing_of_env(project: Path) -> None:
     load_project_env(project)
-    service = ServiceSettings(name="api", start=_python("app.py 0"), ready_timeout=0.1, ready_url="http://127.0.0.1:1/")
-    (project / "app.py").write_text(WRITES + "import time; time.sleep(30)\n", encoding="utf-8")
-    services = services_of(project, [service])
+    services = services_of(project, [_service_that_ends(project)])
     try:
-        services.start(go_on=True)  # it never answers: what it was given is all that is asked
-        _wait_for(project / "seen.txt")
+        assert services.start(go_on=True) is not None
     finally:
         services.stop()
     assert (project / "seen.txt").read_text(encoding="utf-8") == "- - -"
 
 
-def _wait_for(file: Path) -> None:
-    import time
-
-    ends = time.monotonic() + 20
-    while not file.is_file() and time.monotonic() < ends:
-        time.sleep(0.05)
+def _service_that_ends(project: Path) -> ServiceSettings:
+    """It writes down what it was given and ends with an error, so its start is over once that is written, however slow the machine."""
+    (project / "api.py").write_text(WRITES + "raise SystemExit(1)\n", encoding="utf-8")
+    return ServiceSettings(name="api", start=_python("api.py"), ready_timeout=40, ready_url="http://127.0.0.1:1/")
 
 
 def test_the_reset_is_given_nothing_of_env(project: Path) -> None:
@@ -181,12 +176,9 @@ def test_pass_env_gives_the_values_to_the_app_its_services_and_the_reset(project
 
 
 def test_pass_env_reaches_a_service(project: Path) -> None:
-    (project / "app.py").write_text(WRITES + "import time; time.sleep(30)\n", encoding="utf-8")
     load_project_env(project)
-    service = ServiceSettings(name="api", start=_python("app.py 0"), ready_timeout=0.5, ready_url="http://127.0.0.1:1/")
-    with pytest.raises(AppStartError), open_app(project, settings=_settings(pass_env=True, services=[service])):
+    with pytest.raises(AppStartError), open_app(project, settings=_settings(pass_env=True, services=[_service_that_ends(project)])):
         pass
-    _wait_for(project / "seen.txt")
     assert (project / "seen.txt").read_text(encoding="utf-8") == f"{LIVE} made-up-live -"
 
 
