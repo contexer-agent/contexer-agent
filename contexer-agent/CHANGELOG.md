@@ -42,7 +42,8 @@
 
 - **An app with its own global `class Node` is read as any other (#462).** On such a page, common for lists, trees and
   graphs, a row whose words sit in neighbouring elements was not found, so a check that expects it to be gone passed, and
-  a click within a row failed. The same for `Element` and `Document`.
+  a click within a row failed. The same for `Document`. When a page cannot be read at all, as with a `class Element` and
+  the newest Playwright, no check passes any more because something was not found on it.
 - **Your app, its reset and your tests no longer work on the server that `.env` names when they would not without
   Contexer (#442).** Contexer gave every process it started the values of `.env` as variables, and those win over a file.
   So an app with a hosted server in `.env` and a local one in `.env.local` ran on the hosted one, a reset written for
