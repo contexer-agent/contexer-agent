@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Callable, Iterator, Sequence
 from typing import Any, TypeVar
@@ -136,11 +137,27 @@ def _no_browser(request: pytest.FixtureRequest) -> Iterator[None]:
         yield
 
 
+@pytest.fixture
+def _environment_put_back() -> Iterator[None]:
+    """The environment as it was, put back last: after ``monkeypatch`` has undone what a test changed with it.
+
+    A test that read a ``.env`` and then deleted what came from it had that value put back by ``monkeypatch``, and the
+    next test on the worker found a key it took for the person's own.
+    """
+    saved = dict(os.environ)
+    yield
+    os.environ.clear()
+    os.environ.update(saved)
+
+
+@pytest.fixture
+def monkeypatch(_environment_put_back: None, monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
+    return monkeypatch
+
+
 @pytest.fixture(autouse=True)
 def _isolated_user_settings(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch):
     """No test reads or writes a real ~/.contexer, and none leaks environment changes into the next."""
-    import os
-
     monkeypatch.setenv("CONTEXER_HOME", str(tmp_path_factory.mktemp("contexer-home")))
     # A developer's own .env may hold an OpenRouter key; asking OpenRouter about it is not hermetic.
     monkeypatch.setattr("contexer.llm.discovery.openrouter_free_quota", lambda *_a, **_k: None)
@@ -160,13 +177,10 @@ def _isolated_user_settings(tmp_path_factory: pytest.TempPathFactory, monkeypatc
     # What a project's .env gave goes with the environment it was read beside, and so does which files were read.
     from contexer.config import project
 
-    saved = dict(os.environ)
     saved_for_the_app = dict(project._APP_VALUES)
-    monkeypatch.setattr(project, "_ADDRESSES", {})
+    monkeypatch.setattr(project, "_GIVEN", {})
     monkeypatch.setattr(project, "_env_loaded", set())
     yield
-    os.environ.clear()
-    os.environ.update(saved)
     project._APP_VALUES.clear()
     project._APP_VALUES.update(saved_for_the_app)
 

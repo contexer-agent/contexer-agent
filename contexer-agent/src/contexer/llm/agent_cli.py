@@ -31,7 +31,7 @@ import shutil
 import subprocess
 import tempfile
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -107,11 +107,11 @@ async def _in_thread(function: Callable[..., Any], *args: Any, **kwargs: Any) ->
         LIVE.reset(token)
 
 
-def agent_environment() -> dict[str, str]:
+def agent_environment(provider: str | None = None, also: Collection[str] = ()) -> dict[str, str]:
     """The environment a coding agent's CLI is started with, for a model call as for a coding turn."""
     from contexer.agents.claude_code import agent_env
 
-    return agent_env()
+    return agent_env(provider, also)
 
 
 def installed() -> str | None:
@@ -164,7 +164,7 @@ def _communicate(argv: list[str], prompt: str, cwd: Path, timeout: float) -> tup
     """Run ``argv`` with ``prompt`` on stdin; the exit code and everything it printed. Its tree is killed on a timeout."""
     from contexer.procutil import spawn_tree
 
-    tree = spawn_tree(argv, cwd, agent_environment(), stdin=subprocess.PIPE)
+    tree = spawn_tree(argv, cwd, agent_environment("anthropic"), stdin=subprocess.PIPE)
     started = LIVE.get()
     if started is not None:
         started.append(tree)

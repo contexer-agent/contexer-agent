@@ -19,6 +19,7 @@ from contexer.cli import term
 from contexer.cli.term import escape
 from contexer.contract import Contract, ContractError, ContractStore
 from contexer.contract.lint import FLAG_LABEL, flag_summary
+from contexer.contract.store import not_read
 
 APPROVE_QUESTION = "Approve these checks as the definition of done?"
 # Said before the question about checks that only `--yes` had approved: a run of the same goal, a resume with --pr.
@@ -161,6 +162,8 @@ def _edit_contract(console: Console, store: ContractStore, contract_id: str) -> 
         problem = f"its id changed from '{contract_id}' to '{edited.id}'"
     elif edited is not None and not any(c.check for c in edited.criteria):
         problem = "it has no check that can be run"
+    elif edited is not None:
+        problem = not_read(edited)
     if problem or edited is None:
         path.write_bytes(before)
         term.note(console, "fail", f"The edit was not kept: {escape(problem)}. The contract was put back as it was.")

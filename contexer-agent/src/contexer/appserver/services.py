@@ -24,7 +24,7 @@ import collections
 import re
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO
@@ -127,8 +127,10 @@ class Service:
         on_status: Callable[[str], None] | None = None,
         secrets: Sequence[str] = (),
         started: StartedServices | None = None,
+        given: Mapping[str, str] | None = None,
     ) -> None:
         self.project = project
+        self.given = dict(given or {})
         self.settings = settings
         self.started = started if started is not None else StartedServices()
         self.name = settings.name
@@ -170,7 +172,7 @@ class Service:
         self.started.kept.discard(self.name)
         self.on_status(f"Starting the service \"{self.name}\" (`{self.display}`)")
         self._record(f"$ {self.display}")
-        env = child_env({**({"PORT": str(self.settings.port)} if self.settings.port is not None else {}), **self.settings.env})
+        env = child_env({**self.given, **({"PORT": str(self.settings.port)} if self.settings.port is not None else {}), **self.settings.env})
         env.setdefault("FORCE_COLOR", "0")
         env.setdefault("CI", "1")  # no interactive prompts from dev tooling
         try:
@@ -330,14 +332,16 @@ def services_of(
     on_status: Callable[[str], None] | None = None,
     secrets: Sequence[str] = (),
     started: StartedServices | None = None,
+    given: Mapping[str, str] | None = None,
 ) -> Services:
     """The services ``settings`` name, not started yet.
 
-    ``started`` is what the caller's run knows of services it started before, and is told of these.
+    ``started`` is what the caller's run knows of services it started before, and is told of these. ``given``: what the
+    project gives each of them, under its own ``env`` (``[app] pass_env``).
     """
     return Services(
         [
-            Service(project, each, log_dir / service_log_name(each.name) if log_dir is not None else None, on_status, secrets, started)
+            Service(project, each, log_dir / service_log_name(each.name) if log_dir is not None else None, on_status, secrets, started, given)
             for each in settings
         ]
     )
