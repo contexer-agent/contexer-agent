@@ -193,7 +193,7 @@ async def test_a_start_only_to_look_leaves_no_file_and_no_app(tmp_path: Path, mo
     run = _run(tmp_path, ScriptedAgent([], fail_after=0), look=look)
     await _go(run, "baseline")
     assert run.ctx.app is None and [app.stopped for app in started] == ([1] if look == "report" else [])
-    assert look == "off" or run.state["look_before"] == {"ran": True, "why": "", "new_app": False, "from": ""}
+    assert look == "off" or run.state["look_before"] == {"ran": True, "why": "", "new_app": False}
 
     await _go(run, "coder_turn", "guard_snapshot")
     assert run.state["changed"] == [] and run.state["terminal"] == "agent_error"

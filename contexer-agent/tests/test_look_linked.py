@@ -728,8 +728,8 @@ async def test_a_link_that_ends_the_session_under_another_name_costs_the_run_not
     why = "ended the session" if cookie else "session may have ended"
     assert why in it_ended.why_not_opened and it_ended.not_opened == 1
     assert outcome.look is not None and outcome.look.not_opened == 1 and why in outcome.look.why_not_opened and outcome.look.linked == ["/the-door"]
-    # The run's own and the replay's. After the replay there may be pages to open once more, so then somebody signs in again.
-    assert (tmp_path / "sign-ins.txt").read_text(encoding="utf-8") == ("xxx" if brought else "xx")
+    # The run's own and the replay's, and none to look at more pages: an app that allows few would have none left for a repair.
+    assert (tmp_path / "sign-ins.txt").read_text(encoding="utf-8") == "xx"
 
 
 async def test_a_run_that_fails_opens_no_page_more(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
