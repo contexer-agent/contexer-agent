@@ -40,6 +40,11 @@
 
 ### Fixed
 
+- **The lower bounds of Contexer's dependencies are versions it was tested with (#408).** They were so wide that pip once
+  worked for 15 minutes on an install and then gave up. A weekly job now runs the whole suite on exactly the lowest
+  versions. The README names `uv tool install contexer-agent` first, as the guide does. If you install Contexer with
+  `pip` into an environment that pins an older `pydantic`, `httpx` or `playwright`, use `uv tool` or `pipx`: both give it
+  an environment of its own.
 - **A check types into the form it has just opened (#445).** Seen live: a page has a form to add a loan and "Edit" opens
   another with the same field names. The check pressed "Edit" and typed into the first form, so a right app failed, and the
   coding agent renamed a field to satisfy it. Of several elements with one name, the one that came with the opened form is

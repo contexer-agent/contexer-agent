@@ -24,8 +24,8 @@ You make two decisions per task: **what "done" means**, and **whether to
 merge**.
 
 ```bash
-pip install contexer-agent     # or: uv tool install contexer-agent, pipx install contexer-agent
-contexer demo                  # no key needed: a todo app with a bug, caught in about ten seconds
+uv tool install contexer-agent   # or: pipx install contexer-agent, or: pip install contexer-agent
+contexer demo                    # no key needed: a todo app with a bug, caught in about ten seconds
 ```
 
 The package is `contexer-agent`; the command is `contexer`. Python 3.11 or
