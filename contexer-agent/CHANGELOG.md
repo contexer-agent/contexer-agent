@@ -32,15 +32,19 @@
   `.env.test` emptied the database of `.env`, and so did a test suite that reads no file and falls back to a local
   database. This is so in 0.6.0 to 0.11.1. If you have used one of them on a project whose `.env` names a live server or
   database, look at what is stored there.
-  **What changes for you:** nothing of `.env` is given to the app, its services, the install, the reset or your test
-  commands. They read their files themselves. If your app reads none, write `pass_env = true` under `[app]` in
-  `contexer.toml`; when it stops for want of such a name, the message says so. A value that changes in `.env` during a
+  **What changes for you:** nothing of `.env` is given to the app, its services, the install, the reset, your test
+  commands or a git hook that runs when a change is handed over. They read their files themselves. If your app reads none,
+  write `pass_env = true` under `[app]` in `contexer.toml`. When the app or the reset fails, or a check fails, and what was
+  printed names a variable of `.env`, the message names it and the setting, and a run stops before a coding turn is paid
+  for. Do not use the setting beside a `.env.local`: the value of `.env` would win, and the start says for which names. A value that changes in `.env` during a
   run now reaches the app at its next restart (#361).
-- **The coding agent gets no key of your app from `.env` (#448).** It got every name that ends in `_API_KEY`, `_AUTH_TOKEN`
+- **The coding agent gets no key from `.env` but that of its own model (#448).** It got every name that ends in `_API_KEY`, `_AUTH_TOKEN`
   or `_ORG_ID` and four `AWS_` names, `STRIPE_API_KEY` among them. A variable wins over a file, so `npm test` typed by the
-  agent used the live key of `.env` although `.env.local` holds a test key. It now gets the keys of model providers, and
-  the `AWS_` names only when it uses Bedrock. If your agent needs another one, export it: when a turn fails over a key, the
-  message says which names of `.env` were not given.
+  agent used the live key of `.env` although `.env.local` holds a test key. It now gets the key of the provider its model
+  is from (the `AWS_` names for Bedrock), and names that OpenCode's configuration refers to as `{env:NAME}`. If the agent
+  needs another one, for example for an MCP server, export it. When a turn fails and names such a variable, or its model is
+  not found, the message says what was not given. An app that uses the same provider as your agent still gets that key in
+  what the agent types.
 - **A draft is made from the part of the page the goal is about, and from the app's own data (#351).** Seen live: a page
   was cut after its first 4,000 characters, and the two loans the goal was about came after that. A draft now gets up to
   12,000 characters of a page. Of a longer one it gets what is nearest to the headings and names the goal uses, and a

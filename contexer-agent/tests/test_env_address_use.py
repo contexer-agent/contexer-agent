@@ -134,7 +134,7 @@ def test_an_address_of_the_file_is_for_contexer_and_the_app(
 ) -> None:
     _read(tmp_path, f"{key}={FILES}\n{address}={ELSEWHERE}\n")
     env = given(tmp_path, monkeypatch)
-    assert address not in env and env[key] == FILES
+    assert address not in env and env.get(key, FILES) == FILES  # which agent gets the key: test_agent_keys_from_env.py
     assert os.environ[address] == ELSEWHERE and passed_env()[address] == ELSEWHERE  # Contexer, and the app
 
 

@@ -1154,9 +1154,13 @@ always stopped on exit.
   Nothing a `.env` gave Contexer does: the app reads its files itself, and a
   variable that is set would win over `.env.local` and `.env.test` (#442).
   `[app] env` is applied last, and with `[app] pass_env` the values of `.env`
-  under it (`config/project.py: given_to_the_app`). When such a process fails and
-  what it printed names a variable of `.env`, the error says so
-  (`pass_env_hint`). The review's project commands never get them.
+  under it (`config/project.py: given_to_the_app`). When such a process fails, or a
+  check does, and what was printed names a variable of `.env`, the person is told
+  (`pass_env_hint`, `RunningApp.lacks_of_env`). A coding agent is not
+  (`for_an_agent`): contexer.toml is closed to it. Where `.env` holds a name the
+  app is not given, a run starts the app before the first turn is paid for and
+  stops when that is why it does not start (`graph/nodes.py: _env_problem`).
+  The review's project commands and the hooks of a hand-over's commit never get them.
 - Output goes to `server.log` and a 400-line ring buffer (ANSI stripped).
 - Ready when the port answers 200–399 or 400–403 (Playwright `webServer`
   semantics), polled every 0.5 s up to `ready_timeout` (120 s), on both
@@ -5238,9 +5242,10 @@ A `.env` file sets in Contexer's environment only the provider keys and their en
 (`CONTEXER_TEST_*` too), `OPENROUTER_*`, `OPENAI_MODEL`, `ANTHROPIC_MODEL`, `CODEX_API_KEY`,
 `OPENCODE_MODEL_PROVIDER`, `OPENCODE_MODEL_ID`, `GITHUB_TOKEN` and `GH_TOKEN`, and
 what a coding agent may read for a provider of its own: a name ending in `_API_KEY`, `_AUTH_TOKEN` or `_ORG_ID`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_REGION`. `<X>_RESOURCE_NAME` is taken as an address, with `<X>_API_KEY` from the same file
-(`config/project.py: file_may_set`). Of the names a file set, the agent is passed the keys of model providers
-(`_MODEL_PROVIDERS` and the catalog's), the `AWS_` names for Bedrock, and Contexer's own settings (`for_a_coding_agent`).
-`CONTEXER_NAMES_FROM_A_FILE` in its environment lists them, so a Contexer it starts does not take them for exported. A name with such an ending that begins `GITHUB_`, `GH_`, `ACTIONS_`,
+(`config/project.py: file_may_set`). Of the names a file set, the agent is passed the key of its model's provider, found by name (`NOVITA_API_KEY` for
+`novita-ai`, `_a_key_of`), the `AWS_` names for Bedrock, what OpenCode's configuration refers to
+(`names_in_the_config`) and Contexer's own settings (`for_a_coding_agent`). `CONTEXER_NAMES_FROM_A_FILE` in its
+environment lists them with a mark of each value, so a Contexer it starts does not take them for exported. A name with such an ending that begins `GITHUB_`, `GH_`, `ACTIONS_`,
 `LANGSMITH_` or `LANGCHAIN_` is not taken by its ending, and no endpoint of a provider outside the catalog
 is taken (`ZHIPU_BASE_URL`, `AWS_ENDPOINT_URL`): export those. It never sets `CONTEXER_HOME`, `OPENCODE_SERVER_URL`, `LANGFUSE_*`,
 `OTEL_*` or the Actions variables: export those. Every other name in the file is only kept, for a sign-in whose
@@ -5253,7 +5258,7 @@ to one `contexer setup` saved, to a credential Contexer or the coding agent read
 Contexer reads for itself (`file_may_set`, but not `CONTEXER_TEST_*`) is also left out when its value took anything from
 the environment, directly or through another name of the file. So a key filled in from outside is not one the file
 brought, and an address, a model or an organisation's id that is sent to an endpoint holds nothing the file did not say.
-A name is left out and not set empty: a variable that is set wins over the file in the app's own reader, and an empty
+A name is left out and not set empty: with `[app] pass_env` a variable that is set wins over the file in the app's own reader, and an empty
 one would switch a feature off without a word. The command line says each such name once, on stderr
 (`config/project.py: tell_left_out`).
 

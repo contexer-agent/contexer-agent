@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, ParamSpec, TypeVar
 
 from contexer.checkpoint.shadow import TOOL_LEFTOVERS, left_out
-from contexer.config.project import ProjectConfigError, load_project_config
+from contexer.config.project import ProjectConfigError, from_a_file, load_project_config
 from contexer.contract import Contract
 from contexer.contract.models import UNCHECKED_HEADING, unchecked_line, unobservable_line
 from contexer.contract.reading import DISPUTED, PASSED_FOR, Narrowed, first_of, read_words, smaller_choices
@@ -1927,8 +1927,11 @@ def _git_env(tokens: bool) -> dict[str, str]:
     given on the command line when the remote is the repository (``_to_remote``); a remote elsewhere (ssh with a
     deploy key, a folder) has no use for it, and that call reads the job's global git settings, which the coding
     agent could have written: a program named there would have found the token in its environment.
+
+    Nothing else of a ``.env``: a commit runs the project's hooks, and one that runs the tests would do so with the live
+    keys of that file (#442).
     """
     keep = tokens and os.environ.get("GITHUB_ACTIONS") != "true"
-    env = {k: v for k, v in os.environ.items() if keep or k not in REPOSITORY_TOKENS}
+    env = {k: v for k, v in os.environ.items() if (keep if k in REPOSITORY_TOKENS else not from_a_file(k))}
     env["GIT_TERMINAL_PROMPT"] = "0"  # never wait on a password prompt nobody sees
     return env

@@ -31,12 +31,12 @@ Settings: the project's `contexer.toml`, the person's saved choices and the envi
 - Everything in `contexer.toml` is optional; detection fills the gaps.
 - Keys live in `~/.contexer/credentials.toml`, never in a project. The file is created owner-only on POSIX.
   A key is masked in output and never echoed.
-- A `${NAME}` in a `.env` is filled in from the same file and from what the app may see (`file_values`). A name that
+- A `${NAME}` in a `.env` is filled in from the same file and from `child_env(files=True)` (`file_values`). A name that
   refers to anything else is left out, not empty, and the command says which (`tell_left_out`). Contexer's own settings
   take nothing from the environment that way. Never read such a file with `dotenv_values` alone.
 - `load_env_file` is the only `.env` loader. A file sets in Contexer's environment only the names Contexer
   reads (`file_may_set`), and names that only carry a credential (`_API_KEY`, `_AUTH_TOKEN`, `_ORG_ID`, four `AWS_`
-  names). The app gets none (`[app] pass_env`), the agent a model provider's (`for_a_coding_agent`). Names that steer
+  names). The app gets none (`[app] pass_env`), the agent its own provider's (`for_a_coding_agent`). Names that steer
   git, proxies, certificates, interpreters, `OTEL_`, `LANGFUSE_` and `CONTEXER_HOME` are refused outright. An
   endpoint is taken from a file only when every credential sent there is in that file (`_not_taken`): add a second
   credential a client sends along to `_SENT_ALONG`. So a file cannot send a key of the person to another address.

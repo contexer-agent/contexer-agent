@@ -349,17 +349,20 @@ pass_env = true
 
 Then the app, its services, the install and the reset get the values of `.env`
 as variables. In nearly every reader a variable wins over a file, so do not use
-it beside a `.env.local`. When the app or the reset fails and its output names a
-variable of `.env`, the message says that it was not given.
+it beside a `.env.local`; the start says for which names `.env` now wins. When
+the app or the reset fails, or a check fails, and what was printed names a
+variable of `.env`, the message names it. An app that starts, shows nothing and
+prints no name is not noticed: think of this setting then.
 
 The project's own test, lint and type commands never get anything of `.env`,
 also with `pass_env`: a test suite that falls back to a local database would
 otherwise work on the one named there.
 
-The coding agent gets from `.env` only the keys of model providers, and the
-`AWS_` names when it uses Bedrock. A key of your app, such as `STRIPE_API_KEY`,
-stays out: `npm test` typed by the agent would otherwise use it before the one
-in `.env.local`. If your agent needs a key it does not get, export it.
+The coding agent gets from `.env` only the key of the provider its model is from
+(the `AWS_` names for Bedrock), and what OpenCode's configuration refers to as
+`{env:NAME}`. A key of your app, such as `STRIPE_API_KEY`, stays out: `npm test`
+typed by the agent would otherwise use it before the one in `.env.local`. If your
+agent needs a key it does not get, for an MCP server for example, export it.
 
 `[auth]` finds a name in your exported variables and in `.env`, not in
 `.env.local`. Keep the test account in one of those two.

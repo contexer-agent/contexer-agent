@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import io
 import os
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from pathlib import Path
 from typing import NamedTuple
 
 from contexer.config.project import _carries_a_credential, file_may_set
@@ -18,6 +19,12 @@ from contexer.config.user import saved_names
 
 # The test account of the sign-in and the checks. It is typed into the app, so it is the app's to know.
 _TEST_ACCOUNT = "CONTEXER_TEST_"
+
+# What Next.js, Vite and others read before `.env` when an app is started for development; the last one wins.
+BEFORE_ENV = (".env.development", ".env.local", ".env.development.local")
+# An app of a monorepo is often started from the top (`npm run dev -w apps/web`) and reads the files of its own folder.
+_FOLDERS_DOWN = 3
+_NOT_LOOKED_IN = frozenset({"node_modules", "venv", "vendor", "dist", "build", "coverage", "target"})
 
 
 class FileValues(NamedTuple):
@@ -41,7 +48,7 @@ def file_values(content: bytes, environment: Mapping[str, str] | None = None) ->
       setting is only what the file says, so a key that was filled in is not one the file brought;
     * a name that was left out.
 
-    Left out and not empty, because a variable that is set wins over the file in the app's own reader (dotenv,
+    Left out and not empty, because with ``[app] pass_env`` a variable that is set wins over the file in the app's own reader (dotenv,
     Vite, Next.js): an empty one would switch a feature off without a word. An app that reads the file itself
     fills the reference in as it does without Contexer, from the environment it is given.
     """
@@ -89,6 +96,34 @@ def file_values(content: bytes, environment: Mapping[str, str] | None = None) ->
             if outside:
                 from_outside[name] = outside
     return FileValues(values, left_out)
+
+
+def env_files(folder: Path) -> Iterator[Path]:
+    """The environment files an app reads by itself in development, in ``folder`` and the folders below it."""
+    for here, below, files in os.walk(folder):
+        deep = len(Path(here).relative_to(folder).parts)
+        below[:] = sorted(name for name in below if deep < _FOLDERS_DOWN and not name.startswith(".") and name not in _NOT_LOOKED_IN)
+        for name in (".env", *BEFORE_ENV):
+            if name in files and (Path(here) / name).is_file():
+                yield Path(here) / name
+
+
+def names_before_env(folder: Path) -> dict[str, str]:
+    """Each name that a file read before ``.env`` sets, and that file as ``folder`` sees it. No value."""
+    from dotenv.main import DotEnv
+
+    found: dict[str, str] = {}
+    for path in env_files(folder):
+        if path.name == ".env":
+            continue
+        try:
+            text = io.TextIOWrapper(io.BytesIO(path.read_bytes()), encoding="utf-8-sig", errors="replace")
+        except OSError:
+            continue
+        for name, written in DotEnv(None, stream=text, interpolate=False).parse():
+            if written is not None:
+                found.setdefault(name, path.relative_to(folder).as_posix())
+    return found
 
 
 def _a_credential(name: str) -> bool:

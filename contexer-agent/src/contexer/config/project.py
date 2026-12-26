@@ -46,10 +46,11 @@ Everything is optional; detection fills the gaps. Example::
 from __future__ import annotations
 
 import difflib
+import hashlib
 import os
 import re
 import tomllib
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from pathlib import Path
 from typing import Annotated, Literal, get_args
 
@@ -671,17 +672,22 @@ _CONTEXER_NAMES = {
 # A value under such a name is sent to a provider's own address or is not used; it starts nothing.
 _CREDENTIAL_SUFFIXES = ("_API_KEY", "_AUTH_TOKEN", "_ORG_ID")
 _AWS_NAMES = {"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_REGION"}
-# Whose keys of a file reach the coding agent (``for_a_coding_agent``), by the words before the ending. Any other is the
-# app's (STRIPE_API_KEY), and in the agent's environment it would win over `.env.local` in the app the agent starts (#448).
-_MODEL_PROVIDERS = frozenset({
-    "AI_GATEWAY", "ANTHROPIC", "AZURE", "AZURE_COGNITIVE_SERVICES", "BASETEN", "CHUTES", "COHERE", "DASHSCOPE", "DEEPINFRA",
-    "GOOGLE", "GOOGLE_GENERATIVE_AI", "INCEPTION", "KIMI", "LLAMA", "LMSTUDIO", "MINIMAX", "MOONSHOT", "MORPH", "NEBIUS", "OPENAI",
-    "OPENCODE", "PERPLEXITY", "POE", "SILICONFLOW", "SYNTHETIC", "UPSTAGE", "V0", "VENICE", "ZAI", "ZHIPU",
-})  # fmt: skip
+# Providers whose key does not begin with their own first word, as in OpenCode's catalogue (``_a_key_of``).
+_NAMED_OTHERWISE = {
+    "google": "GEMINI", "zai": "ZHIPU", "zhipuai": "ZHIPU", "vercel": "AI_GATEWAY", "alibaba": "DASHSCOPE", "volcengine": "ARK", "moonshotai": "MOONSHOT",
+    "togetherai": "TOGETHER", "uncensuredai": "UNCENSURED", "the": "THEGRID", "coralbricks": "CORAL",
+}  # fmt: skip
 # How a Contexer tells one that its coding agent starts (the stop hook, the MCP server) which names of the agent's
-# environment came from a file: their names, with commas. Without it they would look exported there.
+# environment came from a file: each name, `=`, and a mark of its value, with commas. Without it they would look
+# exported there. A name counts only while it has that value, so one the person exports in the same shell is theirs.
 FROM_A_FILE = "CONTEXER_NAMES_FROM_A_FILE"
-_ABOUT_A_KEY = re.compile(r"\b(?:401|403)\b|api[ _-]?key|unauthori|authenticat|credential|not logged in|/login", re.IGNORECASE)
+_ABOUT_AWS = re.compile(r"\bAWS\b|\bbedrock\b|credentials from any provider", re.IGNORECASE)
+_NO_MODEL = re.compile(r"\b(?:model|provider)\b[^.\n]{0,40}\bnot found\b|ProviderModelNotFound|ProviderInitError", re.IGNORECASE)
+# What a tool prints whatever is wrong: no sign that an app lacks a value of `.env`.
+_SAID_BY_EVERY_TOOL = frozenset({"NODE_ENV", "DEBUG", "PORT", "HOST", "HOSTNAME", "ENV", "ENVIRONMENT"})
+_NOTHING_OF_ENV = "Contexer gives no value of .env to what it starts"
+_SAY_PASS_ENV = "If your app does not read that file itself, write `pass_env = true` under [app] in contexer.toml."
+_ADVICE = re.compile(rf" ?{re.escape(_NOTHING_OF_ENV)}, and the output names [^\n]*?{re.escape(_SAY_PASS_ENV)}")
 # Never by its ending alone: the repository's side (a token there is not a provider's key; ``GITHUB_TOKEN`` and
 # ``GH_TOKEN`` are named above), and the libraries that send traces, where a key from a file would send
 # Contexer's prompts to the file's account.
@@ -788,32 +794,55 @@ def from_a_file(name: str) -> bool:
     """Whether ``name`` still holds the value a ``.env`` gave Contexer's environment. An exported one was there before."""
     from contexer.config.user import as_the_system_reads
 
-    if name in os.environ and name in os.environ.get(FROM_A_FILE, "").split(","):
+    if name in os.environ and marked(name) in os.environ.get(FROM_A_FILE, "").split(","):
         return True  # the Contexer that started this one's agent read it
     given = _GIVEN.get(as_the_system_reads(name))
     return given is not None and os.environ.get(name) == given[0]
 
 
-def for_a_coding_agent(name: str, *, bedrock: bool = False) -> bool:
-    """Whether a name that a ``.env`` set in Contexer's environment is passed on to a coding agent: a model provider's
-    key, or a setting of Contexer's. The ``AWS_`` names only with ``bedrock``: elsewhere they are the app's bucket."""
+def marked(name: str) -> str:
+    """``name`` as ``FROM_A_FILE`` lists it."""
+    return f"{name}={hashlib.sha256(os.environ[name].encode()).hexdigest()[:16]}"
+
+
+def for_a_coding_agent(name: str, provider: str | None = None, also: Collection[str] = ()) -> bool:
+    """Whether a name that a ``.env`` set in Contexer's environment is passed on to a coding agent whose model is
+    ``provider``'s (``novita-ai``; None: not known, so any of Contexer's catalog).
+
+    The key of that provider, what the agent's own configuration refers to (``also``), and Contexer's settings. Every other
+    key is the app's (STRIPE_API_KEY): in the agent's environment it would win over ``.env.local`` in the app the agent
+    starts (#448). So would a test account, and Contexer reads that itself.
+    """
     from contexer.llm.catalog import PROVIDERS
 
     upper = name.upper()
-    if upper in _AWS_NAMES:
-        return bedrock
-    if upper in {spec.key_env for spec in PROVIDERS} or upper in _CONTEXER_NAMES or upper.startswith(_CONTEXER_PREFIXES):
+    if name in also:
         return True
-    return any(upper.removesuffix(suffix) in _MODEL_PROVIDERS for suffix in _CREDENTIAL_SUFFIXES if upper.endswith(suffix))
+    if upper in _AWS_NAMES:
+        return provider == "amazon-bedrock" or (provider == "anthropic" and _switched_on("CLAUDE_CODE_USE_BEDROCK"))
+    if upper in _CONTEXER_NAMES or upper.startswith("CONTEXER_"):
+        return not upper.startswith("CONTEXER_TEST_")
+    return _carries_a_credential(upper) and any(_a_key_of(each, upper) for each in ([provider] if provider else [spec.id for spec in PROVIDERS]))
 
 
-def keys_hint(said: str) -> str:
-    """For a coding agent that failed and ``said`` that a key or a sign-in is the reason: which names of ``.env`` it was
-    not given. Empty otherwise."""
-    if not _ABOUT_A_KEY.search(said):
-        return ""
-    kept = sorted(name for name in _GIVEN if from_a_file(name) and _carries_a_credential(name.upper()) and not for_a_coding_agent(name))
-    return "" if not kept else f"Of .env, a coding agent gets only the keys of model providers. Not given: {', '.join(kept)}. If it needs one, export it."
+def _a_key_of(provider: str, upper: str) -> bool:
+    """NOVITA_API_KEY for ``novita-ai``: both begin with the same word. Not a part of it: OPEN_WEATHER_API_KEY is no key of ``openai``."""
+    first = re.split(r"[^a-z0-9]+", provider.lower())[0]
+    return any(upper.startswith(f"{word}_") for word in (first.upper(), _NAMED_OTHERWISE.get(first)) if word)
+
+
+def _switched_on(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def keys_hint(said: str, provider: str | None = None, also: Collection[str] = ()) -> str:
+    """For a coding agent that failed: which names of ``.env`` it was not given, when what it ``said`` names one, or says
+    that its model does not exist and it has no key for ``provider``. Empty otherwise: a refused key is no missing one."""
+    kept = [name for name in sorted(_GIVEN) if from_a_file(name) and _carries_a_credential(name.upper()) and not for_a_coding_agent(name, provider, also)]
+    named = [name for name in kept if re.search(rf"(?<!\w){re.escape(name)}(?!\w)", said) or (name in _AWS_NAMES and _ABOUT_AWS.search(said))]
+    if not named and provider and _NO_MODEL.search(said) and not any(_carries_a_credential(n.upper()) and _a_key_of(provider, n.upper()) for n in os.environ):
+        named = kept
+    return f"Of .env, a coding agent gets only the key of its model's provider. Not given: {', '.join(named)}. If the agent needs one, export it." if named else ""
 
 
 def values_from_files() -> dict[str, str]:
@@ -833,13 +862,59 @@ def then_say(said: str, sentence: str) -> str:
     return f"{said.rstrip(' .')}. {sentence}" if sentence else said
 
 
-def pass_env_hint(printed: str, given: Mapping[str, str] | None = None) -> str:
-    """For a process that failed: the sentence about ``pass_env``, when what it ``printed`` names a variable that
-    stands in ``.env`` and was not ``given`` to it. Empty otherwise."""
-    held_back = values_from_files().keys() - (given or {}).keys()
-    if not any(re.search(rf"(?<!\w){re.escape(name)}(?!\w)", printed) for name in held_back):
+def held_back() -> set[str]:
+    """The names of ``.env`` that a process is not given, and whose absence can be why it fails."""
+    return values_from_files().keys() - _SAID_BY_EVERY_TOOL
+
+
+def named_of_env(printed: str, project: Path, given: Mapping[str, str] | None = None) -> list[str]:
+    """The names of ``.env`` in what a process ``printed`` that failed, which was not ``given`` them.
+
+    Not one that a file read before ``.env`` sets too: the app reads its files then, or it would lack that one as well,
+    and the value of ``.env`` may be the live server's. A word without ``_`` is matched as it is written, any other in
+    every case: pydantic prints the name of the field.
+    """
+    named = [name for name in sorted(held_back() - (given or {}).keys()) if re.search(rf"(?<!\w){re.escape(name)}(?!\w)", printed, re.IGNORECASE if "_" in name else 0)]
+    if not named:
+        return []
+    from contexer.config.envfile import names_before_env
+
+    elsewhere = names_before_env(Path(project))
+    return [name for name in named if name not in elsewhere]
+
+
+def pass_env_hint(printed: str, project: Path, given: Mapping[str, str] | None = None) -> str:
+    """For a process that failed: the sentence about ``pass_env``, when what it ``printed`` names a variable of ``.env``
+    that it was not ``given`` (:func:`named_of_env`). Empty otherwise."""
+    named = named_of_env(printed, project, given)
+    return f"{_NOTHING_OF_ENV}, and the output names {', '.join(named)}. {_SAY_PASS_ENV}" if named else ""
+
+
+def advice_in(text: str) -> str:
+    """The sentence of :func:`pass_env_hint` in ``text``, or ''."""
+    found = _ADVICE.search(text)
+    return found[0].strip() if found else ""
+
+
+def for_an_agent(text: str) -> str:
+    """``text`` without :func:`pass_env_hint`'s sentence: contexer.toml is closed to a coding agent, and one that
+    followed the advice would end its run as tampered."""
+    return _ADVICE.sub("", text)
+
+
+def overruled(settings: AppSettings, project: Path) -> str:
+    """What ``pass_env`` does beside ``.env.local``: its value no longer counts for a name that ``.env`` has too. '' when
+    there is no such name."""
+    from contexer.config.envfile import names_before_env
+
+    if not settings.pass_env:
         return ""
-    return "Contexer gives no value of .env to what it starts: an app reads that file itself. If yours reads none, write `pass_env = true` under [app] in contexer.toml."
+    given = values_from_files()
+    both = {name: file for name, file in names_before_env(Path(project)).items() if name in given}
+    if not both:
+        return ""
+    files = ", ".join(dict.fromkeys(both.values()))
+    return f"`pass_env = true` gives the app the value of .env for {', '.join(sorted(both))}, and it wins over the one in {files}"
 
 
 def tell_not_given(reads: str) -> None:

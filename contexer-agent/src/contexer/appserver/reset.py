@@ -175,7 +175,7 @@ def run_reset(
     if proc.returncode != 0:
         printed = proc.stdout.decode("utf-8", errors="replace")
         said = _first_lines(without_credentials_in(printed))
-        return then_say(f"`{shown}` exited with code {proc.returncode}" + (f": {said}" if said else ""), pass_env_hint(printed, env))
+        return then_say(f"`{shown}` exited with code {proc.returncode}" + (f": {said}" if said else ""), pass_env_hint(f"{command}\n{printed}", cwd, env))
     return None
 
 

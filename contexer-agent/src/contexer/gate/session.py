@@ -566,6 +566,9 @@ class VerificationSession:
             install_problem=app.install_problem if app else "",
         )
         made.decision = made.told(decision)
+        lacks = app.lacks_of_env() if app is not None and decision.outcome != "pass" else ""
+        if lacks and lacks not in made.decision.caveats:
+            made.decision.caveats.append(lacks)
         return made
 
 

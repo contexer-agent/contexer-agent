@@ -863,15 +863,21 @@ def _told_since(on_command: OnCommand | None, before: Sequence[CommandRun]) -> O
     return told
 
 
-def failing_before_line(runs: Sequence[CommandRun]) -> str:
-    """One sentence naming the commands that failed before the change, or '' when none did."""
+def failing_before_line(runs: Sequence[CommandRun], project_dir: Path) -> str:
+    """One sentence naming the commands that failed before the change, or '' when none did. And one more when their
+    output names a variable of ``.env``, which they are not given."""
+    from contexer.config.project import named_of_env
+
     failing = [f"`{run.command}`" for run in runs if run.status == "failed" or run.unstable]
     if not failing:
         return ""
     one = len(failing) == 1
+    named = named_of_env("\n".join(run.output_tail for run in runs if run.status == "failed" or run.unstable), project_dir)
+    lacks = f" The output names {', '.join(named)}, and Contexer gives a project's own commands nothing of .env: export what they need." if named else ""
     return (
         f"{' and '.join(failing)} {'fails' if one else 'fail'} before this change (the project as it was found). "
         f"If {'it fails' if one else 'they fail'} after it too, that is said in the review and no repair turn is spent on {'it' if one else 'them'}."
+        f"{lacks}"
     )
 
 
