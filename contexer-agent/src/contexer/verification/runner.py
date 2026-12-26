@@ -62,6 +62,7 @@ from contexer.verification.checks import (
     word_edges,
 )
 from contexer.verification.near import NOT_VISIBLE, describe_missing, places, why_not_visible, with_places_cut
+from contexer.verification.opened import NOTES_WHAT_COMES, came_last
 from contexer.verification.pagecut import names_in, with_page_cut
 from contexer.verification.readfacts import page_says
 from contexer.verification.shown_name import MAX_CONTROLS, cut_names, names_of_all, names_of_one
@@ -847,6 +848,7 @@ class CheckRunner:
             storage_state=cast(Any, storage_state) if signed_in else None,
         )
         await context.add_init_script(_PENDING_TIMERS_SCRIPT)
+        await context.add_init_script(NOTES_WHAT_COMES)
         # A trace keeps what each step typed, every input's value in its snapshots, and the requests with their
         # headers and bodies: a signed-in check's session cookie, and a ${NAME} value a check types to sign in
         # by its own steps. CI uploads the run folder. Only an explicit --trace on records those checks. The same
@@ -1287,7 +1289,9 @@ class CheckRunner:
             return
 
         target, matched, _called_so = await _step_target(page, step.target)
-        self._note_several(page, step.target, len(matched), await _where(step.target, matched))
+        opened = await came_last(page, matched)
+        target = opened or target
+        self._note_several(page, step.target, len(matched), await _where(step.target, matched), last=opened is not None)
         self._read_names(page, target, timeout)
         if self._names.get(page):
             # The action would wait for this too. What is noted has to come from a page that has drawn the target.
@@ -1331,11 +1335,11 @@ class CheckRunner:
             self._note_several(page, looks.target, len(matched), at)
             return
 
-    def _note_several(self, page: Page, target: Locator, matched: int, at: str) -> None:
-        """For the evidence: a step's target was ``matched`` elements, ``at`` these places, and the first was used."""
+    def _note_several(self, page: Page, target: Locator, matched: int, at: str, *, last: bool = False) -> None:
+        """For the evidence: a step's target was ``matched`` elements, ``at`` these places, and the first was used, or the one that came ``last``."""
         where = f"in {target.within.alone().removeprefix('any ')}" if target.within is not None else "on the page"
         if matched > 1:
-            said = f"the step on {target.describe()} matched {matched} elements {where}{f' ({at})' if at else ''}; the first was used"
+            said = f"the step on {target.describe()} matched {matched} elements {where}{f' ({at})' if at else ''}; the {'one that came last' if last else 'first'} was used"
             self._ambiguous.setdefault(page, []).append(said)
 
     async def _upload(self, page: Page, named: Sequence[PWLocator | ElementHandle], found: Upload, timeout: float) -> None:
@@ -1512,6 +1516,8 @@ class CheckRunner:
             return await page.title()
         assert exp.target is not None
         el = await _expected(scope if scope is not None else page, exp.target)
+        if exp.kind == "value" and (scope is None or scope is page):
+            el = await came_last(page, (await _step_target(page, exp.target))[1]) or el  # of the form that is open (#445)
         timeout = 500
         if exp.kind == "text":
             return await el.inner_text(timeout=timeout)

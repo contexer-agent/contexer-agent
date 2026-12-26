@@ -1300,6 +1300,11 @@ class CheckResult(BaseModel):
             }
         )
 
+    def which_was_used(self) -> list[str]:
+        """What is said to who repairs a failure of steps that several elements matched: the app may be right (#445)."""
+        said = self.ambiguous[:3]
+        return [*said, "the check may have used the wrong one: leave the app as it is when the other one does what the goal says"] if said else []
+
     def failure_report(self) -> str:
         """Multi-line expected-vs-actual report used in repair prompts."""
         if self.limited:

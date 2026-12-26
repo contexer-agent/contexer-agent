@@ -589,6 +589,22 @@ said there: `near` has why it is not one item, and the others of its name are
 not meant. A page that may be right (`CheckResult.in_doubt`) is not shown in
 `verdict`; of such a check a repair prompt has only the name (`graph/doubt.py`).
 
+**The form a check has just opened** (#445, `verification/opened.py`). Of several
+elements with the name a step uses, the first was always taken. On a page with
+"Quick Add Loan" and an edit form, both with a field "Loan amount", a check that
+pressed "Edit" typed into the first, and a right app was repaired. A script in
+every page now notes, before each press of a pointer or a key, which controls
+can be seen that could not be before. The one that came last, alone, is taken by
+a step, and by a `value` expectation, when a field to type into came with it. So
+"Save" and "Cancel" of that form count too, and a "Delete" in a new row does
+not. When all came at once (a list drawn anew), or in a shadow tree, the first is
+taken as before. So it is while the check is at work in the older form: it typed
+into the older field right before the press that brought the new one (that press
+added a row with a field of the same name), or typed there since the last press. The evidence says which one was used, and so do the repair
+prompt and the Diagnoser's when the check fails: the app may be right.
+Limits: a form that comes later than the next step looks is not waited for, and
+nothing is told inside a `within`, which names its item.
+
 An actual value is shown on one line, up to 120 characters. A `text`
 expectation that failed shows up to 320 (`MAX_TEXT_SHOWN`), cut at a word,
 and then says how long the whole text is: `"... Frontend Developer Globex…"

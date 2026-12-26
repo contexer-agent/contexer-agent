@@ -32,6 +32,11 @@
 
 ### Fixed
 
+- **A check types into the form it has just opened (#445).** Seen live: a page has a form to add a loan and "Edit" opens
+  another with the same field names. The check pressed "Edit" and typed into the first form, so a right app failed, and the
+  coding agent renamed a field to satisfy it. Of several elements with one name, the one that came with the opened form is
+  now used, and the evidence says so. When a check fails after using one of several, the coding agent is told that the app may
+  be right.
 - **A draft is made from the part of the page the goal is about, and from the app's own data (#351).** Seen live: a page
   was cut after its first 4,000 characters, and the two loans the goal was about came after that. A draft now gets up to
   12,000 characters of a page. Of a longer one it gets what is nearest to the headings and names the goal uses, and a
